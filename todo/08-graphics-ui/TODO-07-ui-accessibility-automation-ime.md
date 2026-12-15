@@ -38,15 +38,15 @@ title: "TODO-07 -- UI Accessibility, Automation, and IME Foundation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                                                    | Depends On        | Status |
-| --- | :---: | ------------------------------------------------------------------------------------------------------------------------------ | ----------------- | :----: |
-| 💎  |   1   | §1 Semantic node tree, roles, states, values, and action descriptors                                                           | --                |  [ ]   |
-| 💎  |   2   | §2 Provider/query API, focus/hit-test lookup, and accessibility events                                                         | §1                |  [ ]   |
-| 💎  |   3   | §3 Inspect bridge, screen-reader hooks, and automation subscription model                                                      | §1, §2            |  [ ]   |
-| 💎  |   4   | §4 IME and text-composition framework                                                                                          | §2, D06 T03 §2,§3 |  [ ]   |
-| 💎  |   5   | §5 Win32 and platform-service wiring                                                                                           | §1-§4             |  [ ]   |
-| ⭐  |   6   | §6 Deterministic automation transport for testing and assistive tooling                                                        | §2-§5             |  [ ]   |
-| 💎  |   7   | §7 Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors -- 6 left when its review chain stopped | §1                |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                                                 | Depends On        | Status |
+| --- | :---: | --------------------------------------------------------------------------------------------------------------------------- | ----------------- | :----: |
+| 💎  |   1   | §1 Semantic node tree, roles, states, values, and action descriptors                                                        | --                |  [ ]   |
+| 💎  |   2   | §2 Provider/query API, focus/hit-test lookup, and accessibility events                                                      | §1                |  [ ]   |
+| 💎  |   3   | §3 Inspect bridge, screen-reader hooks, and automation subscription model                                                   | §1, §2            |  [ ]   |
+| 💎  |   4   | §4 IME and text-composition framework                                                                                       | §2, D06 T03 §2,§3 |  [ ]   |
+| 💎  |   5   | §5 Win32 and platform-service wiring                                                                                        | §1-§4             |  [ ]   |
+| ⭐  |   6   | §6 Deterministic automation transport for testing and assistive tooling                                                     | §2-§5             |  [ ]   |
+| 💎  |   7   | §7 Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors -- what its closed review chain left | §1                |  [ ]   |
 
 > 💎 = parity work -- matches the accessibility and input-method layers that Windows 11 and Linux desktops already provide.
 > ⭐ = exclusive work -- Impossible OS gets a cleaner automation contract for both assistive tools and tests.
@@ -248,6 +248,16 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [x] Recovery assertion reads an uninitialized buffer on failure
   - P3, reconciliation pass at `6e259720b` on lane-14. Resolution: the test compares the text only after a successful read.
 
+- [ ] [plan-delivery] Terminal advertises an unsupported value-setting action
+  - P2, completion pass at `c097992e2`, `src/desktop/terminal.c:434-436`
+  - Recommendation: Publish the terminal output grid as read-only and omit SET_VALUE unless a genuine value replacement operation exists. Add assertions for ordinary operation and failed shell launch.
+- [ ] [plan-delivery] Hover state survives a window focus transfer
+  - P2, completion pass at `c097992e2`, `src/desktop/ui_access_tree.c:1262-1263`
+  - Recommendation: Clear the previous window's control hover state when pointer ownership changes, advance its control revision and mark it dirty. Exercise a Gallery hover followed by a direct press in another window and verify both partial and full tree refreshes.
+- [ ] [record] Section 1 understates registered accessibility test suites
+  - P3, completion pass at `c097992e2`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:76`
+  - Recommendation: Update the recorded count to fourteen or reference the registration function without maintaining a duplicate count.
+
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.
@@ -323,28 +333,75 @@ Add a first-class automation transport that lets Impossible OS do better than pi
 
 > **Spawned-by:** section 1 (review)
 
-> **User impact:** All 6 spawned review items below have been resolved in Section 1 after the desktop/WM lease expanded (`wm.h`, `wm.c`, `desktop.c`, `gallery.c`, `terminal.c`); this section remains as a reconciled record for `main` verification and stamping.
+> **User impact:** The fixes for seven races between typing, clicking, closing or resizing a window and what a screen reader is told have had tests but no round of review; a mistake in one drops a keystroke or reports the wrong focus. The rest is redraw and refresh cost a user feels with many controls or a busy terminal.
 
 Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [/] Background control focus changes still discard active-window keystrokes
+- [x] Background control focus changes still discard active-window keystrokes
   - P2, round pass at `4d219d89c`, `src/desktop/controls.c:1553-1575`
   - Resolution: Resolved in Section 1 via atomic `wm_bump_input_focus_if_active()` under `s_close_lock` + `test_uia_window_metadata_and_atomic_focus_rev`.
-- [/] Reusing a control slot can invalidate unrelated custom focus
+- [x] Reusing a control slot can invalidate unrelated custom focus
   - P2, round pass at `4d219d89c`, `src/desktop/controls.c:207-216`
   - Resolution: Resolved in Section 1 via generation-bound `ctrl_win_claim_rev`/`ctrl_win_claim_gen` in `controls.c` + regression in `test_ui_access.c`.
-- [/] Updating a custom parent leaves its descendants visibly available
+- [x] Updating a custom parent leaves its descendants visibly available
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:2606-2645`
   - Resolution: Resolved in Section 1 via immediate preorder descendant propagation in `ui_access_upsert_node()` + monotonic `pub_seq_before` guard + regression.
-- [/] An overlapping rebuild can permanently invalidate fresh custom geometry
+- [x] An overlapping rebuild can permanently invalidate fresh custom geometry
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1396-1406`
   - Resolution: Resolved in Section 1 via `custom_publish_seq` coherence guard + atomic `wm_snapshot_window()` under `s_close_lock`.
-- [/] Production desktop never publishes the semantic tree
+- [x] Production desktop never publishes the semantic tree
   - P2, round pass at `4d219d89c`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:69-84`
   - Resolution: Resolved in Section 1 (`desktop_init()` calls `ui_access_init()` + `ui_access_rebuild_tree()`, `wm_create_window()`/`wm_finish_destroy_slot()` refresh UIA on window lifecycle outside `wm_composite()`, `gallery.c` names `tb_input`, `terminal.c` registers/unregisters `term_ui_text_provider`).
-- [/] Window nodes still discard displayed captions, descriptions, and inventory IDs
+- [x] Window nodes still discard displayed captions, descriptions, and inventory IDs
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186` (extended at completion `815bde6a4` for `description` and `inventory_id`)
   - Resolution: Resolved in Section 1 via `wm_snapshot_window()` + `wm_set_window_accessible_metadata()` + `test_uia_window_metadata_and_atomic_focus_rev`.
+
+- [ ] A waiting replacement can reinstall a provider after its window closes
+  - P2, round pass at `90d173e98`, `src/desktop/ui_access_tree.c:2098-2119`
+  - Recommendation: Bind waiting replacements to the original registration generation and return STALE_HANDLE if retirement wins. Validate window generation before installing a fresh registration. Add a gated callback regression with concurrent replacement and window destruction.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] Delayed mouse hit testing can discard keys for a newer control
+  - P2, round pass at `90d173e98`, `src/desktop/controls.c:1327-1339`
+  - Recommendation: Capture the focus claim revision with the textbox snapshot and require the same focused control and claim revision before committing the measured caret. Test a focus change and queued key between measurement and commit.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] Queued key validation and textbox mutation remain separate transactions
+  - P2, round pass at `90d173e98`, `src/desktop/wm.c:2330-2354`
+  - Recommendation: Pass the captured generation and revision into targeted control dispatch. Revalidate them while holding the control lock immediately before mutation, using the established control-to-WM lock order. Distinguish rejected stale keys from unhandled keys so fallback cannot deliver them elsewhere.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] A delayed custom upsert can erase a newer focus declaration
+  - P2, round pass at `90d173e98`, `src/desktop/ui_access_tree.c:3537-3543`
+  - Recommendation: Validate the captured claim and focus revision against the published window before replacing or clearing its remembered declaration. Preserve a newer declaration when a delayed publication loses that comparison. Add a regression that checks focus immediately and after a full rebuild.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] A delayed upsert can publish pre-resize geometry after the resize has drained
+  - P2, round pass at `90d173e98`, `src/desktop/ui_access_tree.c:3414-3439`
+  - Recommendation: Associate the WM snapshot with a geometry revision and reject an obsolete publication when a newer geometry revision has already reached the tree. Preserve the supported child-first publication ordering before a pending resize rebuild. Test the delayed publication after the resize drain completes.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] A superseded custom focus winner survives an ineligible replacement
+  - P2, round pass at `90d173e98`, `src/desktop/ui_access_tree.c:1149-1164`
+  - Recommendation: Exclude custom nodes from the generic preferred-focus fallback unless they are the current eligible declaration. Test two competing custom declarations with the newer child unavailable, both before and after rebuilding.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] Control inventory validation does not preserve the validated identity
+  - P2, round pass at `90d173e98`, `src/desktop/controls.c:1855-1865`
+  - Recommendation: Store an owned copy of the validated ID in the control or immutable control-owned storage. Extend the boundary test to mutate the original buffer, reject the replacement, rebuild and verify that the original exact ID remains published.
+  - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
+- [ ] A round pass is owed on the code after `90d173e98`
+  - The spiral detector stopped section 1's rounds. Its closing performance pass read `41ffc9ed9` and `d9ec18d36`; the last round read `90d173e98`.
+- [ ] The tree holds 6 MB from boot on every machine, whether or not anything reads it
+  - `src/desktop/ui_access_tree.c`: two whole trees, two custom save areas and 32 window captures at full size. Create it when the first reader connects, and grow it with the nodes in use.
+- [ ] A focused terminal's refresh clears 32 KB of control storage it never uses
+  - P3, performance pass at `c097992e2`, `src/desktop/ui_access_tree.c:2798-2803`: clear only the capture's header, and only when another window has to be captured.
+- [ ] Publication with interrupts disabled is not measured, and a sparse tree still copies its empty slots
+  - P3, round and performance passes at `90d173e98`, `src/desktop/ui_access_tree.c`: keep a dense list of used slots, and measure the copy with the highest slot retained.
+- [ ] Replacing a window under the desktop renumbers its unchanged siblings twice
+  - P3, performance pass at `90d173e98`, `src/desktop/ui_access_tree.c`: keep the window's place when its subtree is replaced.
+- [ ] Deciding that the focused window is unchanged still copies its controls and scans every slot
+  - P3, performance pass at `90d173e98`, `src/desktop/ui_access_tree.c`: use the live window index and compare revisions before capturing controls.
+- [ ] One drain can rebuild a busy terminal's window twice in a frame
+  - P3, performance pass at `90d173e98`, `src/desktop/ui_access_tree.c`: leave ordinary output marks for the next drain.
+- [ ] Changing only the name or value of a custom parent reconciles the whole tree
+  - P3, performance pass at `90d173e98`, `src/desktop/ui_access_tree.c`: skip propagation and focus reconciliation when neither can change.
+- [ ] A textbox measures every glyph again on each redraw
+  - P3, performance pass at `90d173e98`, `src/desktop/controls.c`: cache advances and kerning by text and font.
 
 ---
 

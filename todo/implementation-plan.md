@@ -491,8 +491,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                          | none       |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                                  | none       |     5 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                        | none       |     6 |
-| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                    | none       |    68 |
-| [ ]  | `D08 T07 §7`  | Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors                  | none       |     6 |
+| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                    | none       |    71 |
+| [ ]  | `D08 T07 §7`  | Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors                  | none       |    22 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                             | none       |     7 |
 | [/]  | `D08 T01 §11` | Icon and Cursor Contract for Impossible Brand                                                        | none       |     9 |
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                                            | operator   |    10 |
