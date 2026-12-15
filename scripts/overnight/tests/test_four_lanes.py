@@ -5033,7 +5033,16 @@ def _handed_off(primary: Path, wt1: Path, todo: str, prefix: str) -> tuple[str, 
     return ho["handoff_id"], base, head
 
 
-def test_refusal_import_of_a_changed_or_split_integration_writes_nothing(four_repo):
+def _receipts_and_spend(primary: Path) -> tuple[list[dict], int]:
+    """Main's manifest as (its rows less the carried counts, the passes carried): a refused import may record
+    what the worker spent, never a receipt."""
+    rows = _manifest_rows(primary)
+    carried = [r for r in rows if r.get("kind") == "carried-spend"]
+    assert len(carried) <= 1 and all(set(r) == {"kind", "todo", "section", "jobs", "imported_from"} for r in carried)
+    return [r for r in rows if r not in carried], sum(len(r["jobs"]) for r in carried)
+
+
+def test_refusal_import_of_a_changed_or_split_integration_writes_no_receipt(four_repo):
     primary, wt1 = four_repo["primary"], four_repo["lane-1"]
     todo = "todo/02-kernel-core/TODO-01-sched.md"
     hid, base, head = _handed_off(primary, wt1, todo, "ch")
@@ -5045,7 +5054,8 @@ def test_refusal_import_of_a_changed_or_split_integration_writes_nothing(four_re
     before = _manifest_rows(primary)
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 66 and "does not make the change" in r.stderr, r.stdout + r.stderr
-    assert _manifest_rows(primary) == before
+    receipts, spend = _receipts_and_spend(primary)
+    assert receipts == before and spend >= 3
 
 
 def test_refusal_import_of_a_non_contiguous_run(four_repo):
@@ -5074,7 +5084,8 @@ def test_refusal_import_of_a_non_contiguous_run(four_repo):
     before = _manifest_rows(primary)
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 66 and "not one contiguous run" in r.stderr, r.stdout + r.stderr
-    assert _manifest_rows(primary) == before
+    receipts, spend = _receipts_and_spend(primary)
+    assert receipts == before and spend >= 3
 
 
 def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(four_repo):
@@ -5383,17 +5394,23 @@ def test_a_worker_review_after_the_handoff_stops_its_import(four_repo):
     with open(w_manifest, "a") as f:                       # a rerun that read the candidate and found a P2
         f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": head, "jobId": "af-rerun",
                             "route": "codex-dispatch.sh", "highest": "P2"}) + "\n")
-    before_m = m_manifest.read_text() if m_manifest.exists() else ""
+    before_m = _manifest_rows(primary)
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 66 and "reviewed the section again" in r.stderr and "af-rerun" in r.stderr, r.stderr
     assert "af-gone" not in r.stderr and "af-pending" not in r.stderr
     assert "review the section on main" in r.stderr         # the pick is recorded: main owns the recovery
-    assert (m_manifest.read_text() if m_manifest.exists() else "") == before_m
+    receipts, spend = _receipts_and_spend(primary)
+    assert receipts == before_m and spend >= 3
     w_manifest.write_text(before_w + '{"ts": 1, "kind": "round", "todo": "' + todo + '", "sec')   # a torn rerun
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 66 and "an unreadable line" in r.stderr, r.stderr
     w_manifest.write_text(before_w)
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "imported"
+    # The passes now arrive as receipts too, and none of them counts twice.
+    assert len(_receipts_and_spend(primary)[0]) > len(before_m)
+    sys.path.insert(0, str(REPO / "scripts"))
+    import review_pin
+    assert review_pin.spent_passes(m_manifest, todo, 1) == spend
 
 
 def test_a_worker_no_longer_reviews_a_section_it_handed_off(four_repo):
