@@ -64,7 +64,10 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] An ATA transaction test runs through a fake register backend: a write paused after drive select, a contending flush, the upper LBA bits kept and the channel handed over on release
   - From 02-kernel-core/TODO-12 section 44's round (P3): `test_ata_channel_serializes` proves only that a held gate refuses; the driver writes real ports, so the interleaving needs a register indirection first.
 - [ ] Commit: `"drivers: ATA and ATAPI media support"`
-
+- [ ] Move IDE sectors with string port I/O (`rep insw`, `rep outsw`) instead of one `inw` a word, then with bus-master DMA where the controller has it
+  - Measured 2026-12-15: booting from an IDE disk in QEMU takes 73 s on KVM and 5 s on TCG, since each word is a VM exit; VirtualBox guests with an IDE disk hit the same
+- [ ] Boot the image from an IDE disk in the smoke matrix: no leg has one today, so the PIO driver never runs against a controller
+  - Include one read left in its data phase, so the channel reset of `02-kernel-core/TODO-12` section 44 runs for real; done by hand on KVM and TCG on 2026-12-15
 ## 4. VirtIO-blk Production Integration
 
 - [ ] Register VirtIO-blk through the central PnP driver model.
