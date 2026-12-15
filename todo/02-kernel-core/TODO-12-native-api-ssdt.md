@@ -2508,6 +2508,11 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The timer regression expects success on a supported no-source fallback
   - P3, reconciliation pass at `5be0e922d`, `src/kernel/test/test_irq_timer.c:368-373`. Fixed: the test asks for the same counters as `timer_stall_us` and expects -1 where there is none.
 
+- [x] Preemption can shorten an inherited reset wait and fail a valid transaction
+  - P2, reconciliation pass at `eb4946e04`, `src/kernel/drivers/ata.c:379-388`. Fixed: the reset keeps one absolute time at which it is overdue, and every wait and check compares with that; nothing is computed from two clock reads (`test_ata_reset_is_proven_by_the_diagnostic`).
+- [x] ATA recovery tests still require a hardware counter on the supported fallback
+  - P3, reconciliation pass at `eb4946e04`, `src/kernel/test/test_storage.c:1354-1355`. Fixed: the recovery tests say themselves whether a wait is measured, and the timing test expects a refusal where there is no counter.
+
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
 > **Spawned-by:** §44 (split)

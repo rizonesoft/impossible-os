@@ -57,7 +57,6 @@
 #ifdef KERNEL_TESTS
 /* A fake channel: while set, the byte ports go to it, not the hardware. */
 static const struct ata_test_io *s_ata_test_io;
-static uint32_t s_ata_test_reset_ms;   /* stands in for ATA_RESET_MAX_MS; 0 = it does not */
 #endif
 
 /* Inline port I/O */
@@ -284,21 +283,9 @@ static int ata_soft_reset(void)
 #define ATA_RESET_MAX_MS 31000u
 static uint8_t  s_ata_channel_state;
 static uint8_t  s_ata_stuck_status;   /* what it read when found stuck, for the log */
-static uint64_t s_ata_reset_at;       /* when the reset under way was let go */
-
-/* What is left of the time the reset under way may take; 0 when it is overdue.
- * On mono_ns(): uptime_ns() can be a value from before the reset. */
-static uint64_t ata_reset_time_left(void)
-{
-    uint64_t max_ns = ATA_RESET_MAX_MS * 1000000ull;
-    uint64_t age = mono_ns() - s_ata_reset_at;
-
-#ifdef KERNEL_TESTS
-    if (s_ata_test_reset_ms)
-        max_ns = s_ata_test_reset_ms * 1000000ull;
-#endif
-    return age < max_ns ? max_ns - age : 0;
-}
+/* When the reset under way is overdue, on mono_ns(): uptime_ns() can be a
+ * value from before the reset. */
+static uint64_t s_ata_reset_by;
 
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
 static int ata_wait_bsy(void)
@@ -376,14 +363,12 @@ static int ata_may_start(const struct ata_txn *txn)
  * comes next: RESET_DUE after a reset that failed or is overdue. */
 static int ata_finish_reset(const struct ata_txn *txn)
 {
-    uint64_t now = mono_ns();       /* never behind uptime_ns(), so the wait is not cut short */
-    uint64_t left = ata_reset_time_left();
     uint64_t wait_by = txn->deadline;
 
-    if (wait_by > now && wait_by - now > left)
-        wait_by = now + left;
+    if (wait_by > s_ata_reset_by)
+        wait_by = s_ata_reset_by;
     if (ata_channel_idle(ata_read_status, wait_by) != 0) {
-        if (ata_reset_time_left() == 0)
+        if (mono_ns() >= s_ata_reset_by)
             s_ata_channel_state = ATA_CH_RESET_DUE;
         return -1;
     }
@@ -442,7 +427,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     txn->reset = s_ata_stuck_status;
     if (ata_soft_reset() != 0)
         return -1;
-    s_ata_reset_at = mono_ns();
+    s_ata_reset_by = mono_ns() + ATA_RESET_MAX_MS * 1000000ull;
     s_ata_channel_state = ATA_CH_RESETTING;
     return ata_finish_reset(txn) == 0 ? ata_may_start(txn) : -1;
 }
@@ -842,14 +827,13 @@ int ata_test_holder_start(uint32_t hold_ms)
     return kthread_create(ata_test_holder, (void *)0, 0);
 }
 
-void ata_test_set_reset_ms(uint32_t ms)
+void ata_test_reset_due_in(uint32_t ms)
 {
-    s_ata_test_reset_ms = ms;
+    s_ata_reset_by = mono_ns() + ms * 1000000ull;
 }
 
 void ata_test_set_io(const struct ata_test_io *io)
 {
-    s_ata_test_reset_ms = 0;
     s_ata_test_io = io;
     s_ata_test_reset_held = -1;
     s_ata_channel_state = ATA_CH_READY;   /* another device: what the last one left is not its state */

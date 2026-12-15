@@ -86,8 +86,8 @@ struct ata_test_io {
     int (*stall)(uint32_t us);      /* the measured wait; NULL for timer_stall_us() */
 };
 void ata_test_set_io(const struct ata_test_io *io);
-/* How long a reset may take from here on (0 = the standard's 31 s). */
-void ata_test_set_reset_ms(uint32_t ms);
+/* Make the reset under way overdue in ms, instead of after the standard's 31 s. */
+void ata_test_reset_due_in(uint32_t ms);
 /* How the last channel reset was logged: 1 with the channel still held,
  * 0 after it was given back, -1 none since ata_test_set_io(). */
 int ata_test_reset_logged_held(void);
