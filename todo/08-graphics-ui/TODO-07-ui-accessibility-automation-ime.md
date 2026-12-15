@@ -40,7 +40,7 @@ title: "TODO-07 -- UI Accessibility, Automation, and IME Foundation"
 
 | ⭐  | Order | Deliverable                                                                                                                 | Depends On        | Status |
 | --- | :---: | --------------------------------------------------------------------------------------------------------------------------- | ----------------- | :----: |
-| 💎  |   1   | §1 Semantic node tree, roles, states, values, and action descriptors                                                        | --                |  [ ]   |
+| 💎  |   1   | §1 Semantic node tree, roles, states, values, and action descriptors                                                        | --                |  [x]   |
 | 💎  |   2   | §2 Provider/query API, focus/hit-test lookup, and accessibility events                                                      | §1                |  [ ]   |
 | 💎  |   3   | §3 Inspect bridge, screen-reader hooks, and automation subscription model                                                   | §1, §2            |  [ ]   |
 | 💎  |   4   | §4 IME and text-composition framework                                                                                       | §2, D06 T03 §2,§3 |  [ ]   |
@@ -57,15 +57,15 @@ title: "TODO-07 -- UI Accessibility, Automation, and IME Foundation"
 
 Create the canonical semantic tree that turns windows and controls into accessible UI objects rather than anonymous pixels.
 
-- [ ] Add `ui_node_t`, `ui_role_t`, `ui_state_t`, `ui_action_t`, and `ui_value_t` in a new `include/ui_access.h` plus `src/desktop/ui_access_tree.c`
-- [ ] Model parent/child relationships for top-level windows, child windows, controls, menu items, list rows, tree nodes, and text surfaces
-- [ ] Extend control and window metadata so names, descriptions, checked/selected/expanded states, current values, and supported actions are published through one API
-- [ ] Upgrade the simple `ctrl_get_accessible_name/role()` plan from `TODO-05 §8` into real provider-backed node data instead of loose string helpers
-- [ ] Add explicit lifetime rules and stable node IDs so assistive and automation clients can survive redraws and focus changes
-- [ ] Carry an optional `inventoryId` on each node: the Windows 11 inventory record the control builds, set where the control is created
+- [x] Add `ui_node_t`, `ui_role_t`, `ui_state_t`, `ui_action_t`, and `ui_value_t` in a new `include/ui_access.h` plus `src/desktop/ui_access_tree.c`
+- [x] Model parent/child relationships for top-level windows, child windows, controls, menu items, list rows, tree nodes, and text surfaces
+- [x] Extend control and window metadata so names, descriptions, checked/selected/expanded states, current values, and supported actions are published through one API
+- [x] Upgrade the simple `ctrl_get_accessible_name/role()` plan from `TODO-05 §8` into real provider-backed node data instead of loose string helpers
+- [x] Add explicit lifetime rules and stable node IDs so assistive and automation clients can survive redraws and focus changes
+- [x] Carry an optional `inventoryId` on each node: the Windows 11 inventory record the control builds, set where the control is created
   - `TODO-17-win11-parity-inventory.md §16` matches built nodes to records by it; a node with none is reported, never guessed
-- [ ] Log node-tree rebuilds and invalid node references with `klog(LOG_INFO, "UIA", ...)` or `LOG_WARN` when invariants are violated
-- [ ] Commit: `"uia: semantic tree foundation -- nodes, roles, states, values, action descriptors"`
+- [x] Log node-tree rebuilds and invalid node references with `klog(LOG_INFO, "UIA", ...)` or `LOG_WARN` when invariants are violated
+- [x] Commit: `"uia: semantic tree foundation -- nodes, roles, states, values, action descriptors"`
 
 **Test checkpoint:** Focusing a window or control yields a stable semantic node with expected role/name/state fields; rebuilding a window tree preserves stable IDs where intended; serial shows `"UIA: tree rebuild nodes=N"`. Test on: QEMU WHPX + TCG; bare metal.
 
@@ -75,133 +75,133 @@ Create the canonical semantic tree that turns windows and controls into accessib
 > - Added `ui_access_register_text_provider()` for lock-order-safe text-surface snapshots and reconciled semantic focus against `wm_snapshot_focused_target()` so background/minimized controls are never focused.
 > - Registered the `TEST_CAT_DESKTOP` suites of `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
 
-- [/] [plan] Window focus changes can leave a background control semantically focused
+- [x] [plan] Window focus changes can leave a background control semantically focused
   - P2, plan pass at `7af602d64`, `src/desktop/controls.c:835-850`
   - Resolution: `ui_access_rebuild_tree()` reconciles control focus against `wm_snapshot_focused_target()` visible non-minimized window generation; covered by cross-window focus assertions in `test_uia_focus_minimize_dialog_and_actions`.
-- [/] [plan] The existing textbox has no accessible name source
+- [x] [plan] The existing textbox has no accessible name source
   - P2, plan pass at `7af602d64`, `src/desktop/gallery.c:149-152`
   - Resolution: Added `ctrl_set_accessible_name()`, wired `gallery.c` to name `tb_input` `"Gallery Text Input"`, and kept `UI_ROLE_TEXTBOX` name independent of live editable value text; API behavior covered by `test_uia_textbox_name_stable_across_value_edits` and dirty-flush control sync by `test_uia_production_terminal_and_dirty_sync`.
-- [/] [plan] Command Prompt remains an opaque window without a text provider
+- [x] [plan] Command Prompt remains an opaque window without a text provider
   - P2, plan pass at `7af602d64`, `src/desktop/terminal.c:1047-1064`
   - Resolution: Added `ui_access_register_text_provider()` invoked outside `s_uia_lock`, wired `term_ui_text_provider` registration in `terminal_open()` and teardown in `terminal_on_window_destroyed()`/`terminal_close()`; provider contract covered by `test_uia_text_surface_provider_and_lifecycle` and production `terminal_open()`/`terminal_close()` lifecycle by `test_uia_production_terminal_and_dirty_sync`.
 
-- [/] Updating a resized custom parent makes stale descendants visible again
+- [x] Updating a resized custom parent makes stale descendants visible again
   - P2, completion pass at `815bde6a4`, `src/desktop/ui_access_tree.c:2915-2918`
   - Resolution: `ui_access_upsert_node()` now compares each custom descendant's recorded `owner_w`/`owner_h` against `live_win_slot` during subtree state propagation so stale descendants stay `UI_STATE_UNAVAILABLE | UI_STATE_OFFSCREEN` until republished; covered by parent-only republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
-- [/] Canonical window descriptions and inventory IDs have no publication path
+- [x] Canonical window descriptions and inventory IDs have no publication path
   - P3, completion pass at `815bde6a4`, `src/desktop/ui_access_tree.c:1344-1397`
-  - Resolution: Explicitly tracked alongside displayed window captions in §7 (`wm.h`/`wm.c` leased by `TODO-08` §1 on `main`).
-- [/] The focus resolution cites a nonexistent regression
+  - Resolution: `src/desktop/wm.c` stores a description and inventory ID per window and the tree publishes them; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
+- [x] The focus resolution cites a nonexistent regression
   - P3, completion pass at `815bde6a4`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:78-80`
   - Resolution: Updated line 80 to cite `test_uia_focus_minimize_dialog_and_actions`.
 
-- [/] Parent propagation invalidates freshly republished children before the window rebuild
+- [x] Parent propagation invalidates freshly republished children before the window rebuild
   - P2, reconciliation pass at `3da0bbf1d`, `src/desktop/ui_access_tree.c:2918-2931`
   - Resolution: `ui_access_upsert_node()` now compares same-window custom descendants (whose `publish_seq <= pub_seq_before`) against a single atomic `wm_snapshot_window()` geometry snapshot (`cmeta.owner_w`/`owner_h`) instead of stale `live_win_slot`, falling back to `live_win_slot` only when `!cmeta.has_owner_geom`; covered by pre-rebuild resize + focused-child-then-parent republish regression in `test_uia_custom_subtrees_churn_and_rollback`.
 
-- [/] Retry exhaustion accepts a known stale geometry snapshot
+- [x] Retry exhaustion accepts a known stale geometry snapshot
   - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2802-2805`
   - Resolution: Removed the retry loop; `ui_access_upsert_node()` now captures `pub_seq_before` before a single atomic `wm_snapshot_window()` call and skips geometry-mismatch invalidation for any descendant with `publish_seq > pub_seq_before`.
-- [/] Geometry retries silently rebind unchanged screen coordinates to a moved window
+- [x] Geometry retries silently rebind unchanged screen coordinates to a moved window
   - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2771-2796`
   - Resolution: Eliminated geometry retries completely so `cmeta` is captured once per upsert from `wm_snapshot_window()` and never silently rebound.
-- [/] The WM geometry sample can combine dimensions from different resizes
+- [x] The WM geometry sample can combine dimensions from different resizes
   - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:2782-2795`
   - Resolution: Added atomic `wm_snapshot_window()` under `s_close_lock` (and locked `wm_move_window()`) and routed all UIA window/custom geometry reads through it; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
-- [/] Conditional input revision bump can discard another window's queued key
+- [x] Conditional input revision bump can discard another window's queued key
   - P2, reconciliation pass at `b44ab2465`, `src/desktop/controls.c:82-84`
   - Resolution: Added atomic `wm_bump_input_focus_if_active()` under a single `s_close_lock` acquisition and wired `ctrl_bump_input_focus_if_active_window()` to it; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
-- [/] Window publication discards actual captions and accessibility metadata
+- [x] Window publication discards actual captions and accessibility metadata
   - P2, reconciliation pass at `b44ab2465`, `src/desktop/ui_access_tree.c:1384-1389`
   - Resolution: Added `accessible_desc` and `inventory_id` to `wm_window`, `wm_set_window_accessible_metadata()`, and `wm_snapshot_window()`; `ui_access_tree.c` now publishes actual captions (fallback only when empty), descriptions, and inventory IDs; covered by `test_uia_window_metadata_and_atomic_focus_rev`.
-- [/] Follow-up inventory still counts repaired findings as outstanding
+- [x] Follow-up inventory still counts repaired findings as outstanding
   - P3, reconciliation pass at `b44ab2465`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:173-192`
   - Resolution: Reconciled all 6 Section 7 items below to `[/]` with their landed implementations now that the desktop/WM lease expanded into Section 1.
 
-- [/] Production semantic state stops updating after window creation
+- [x] Production semantic state stops updating after window creation
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/wm.c:1002-1003`
   - Resolution: Added lock-free `ui_access_mark_dirty()` at WM, control, and Terminal mutation sites and drained via `ui_access_flush_dirty_quiet()` in `wm_composite()` (zero work on paint-only frames, zero serial I/O); covered by `test_uia_production_terminal_and_dirty_sync`.
-- [/] Terminal text surface is published at the screen origin
+- [x] Terminal text surface is published at the screen origin
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/terminal.c:413-416`
   - Resolution: `term_ui_text_provider()` now snapshots coherent WM bounds via `wm_snapshot_window()` and computes screen-space client origin using decoration offsets; covered by `test_uia_production_terminal_and_dirty_sync`.
-- [/] Terminal accessibility reads hidden columns and reports an out-of-range caret
+- [x] Terminal accessibility reads hidden columns and reports an out-of-range caret
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/terminal.c:419-455`
   - Resolution: `term_ui_text_provider()` now shares `term_sync_view_col_off_locked()` and `term_effective_cursor_col_locked()`, slices rows from `term_view_col_off`, and reports viewport-relative clamped `caret_col`; covered by `test_uia_production_terminal_and_dirty_sync`.
-- [/] The actual drag writer bypasses the new atomic geometry snapshot
+- [x] The actual drag writer bypasses the new atomic geometry snapshot
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/wm.c:3326-3327`
   - Resolution: `wm_handle_mouse_at()` now commits drag `x`/`y` atomically under `s_close_lock` after validating `active && !closing && dragging`, keeping dirty-region math outside the lock.
-- [/] An older upsert can roll back a newer focus publication
+- [x] An older upsert can roll back a newer focus publication
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/ui_access_tree.c:2821-2824`
   - Resolution: Tracked `active_foc_rev` in `uia_state_t`; `ui_access_upsert_node()` and `ui_access_remove_subtree()` now refuse to roll back to a strictly older `foc_rev < active_foc_rev`, preserving the live tree's newer focus target.
-- [/] A busy rebuild can silently lose a window retirement
+- [x] A busy rebuild can silently lose a window retirement
   - P2, reconciliation pass at `1ee0bc094`, `src/desktop/ui_access_tree.c:1982-1988`
   - Resolution: `wm_finish_destroy_slot()` arms `UIA_DIRTY_RETIRE_BIT` via `ui_access_mark_retirement_dirty()` before calling `ui_access_rebuild_tree_quiet()`, and successful rebuild wrappers drain `UIA_DIRTY_RETIRE_BIT` synchronously via `ui_access_flush_dirty_quiet()` before returning the final node count (while provider registration/replacement arms per-window dirty bits at `ui_access_register_text_provider()`); covered by `test_uia_production_terminal_and_dirty_sync`.
-- [/] The reconciliation record still describes obsolete behavior and mock-only coverage
+- [x] The reconciliation record still describes obsolete behavior and mock-only coverage
   - P3, reconciliation pass at `1ee0bc094`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:196-202`
   - Resolution: Updated Section 1 line 100 (removed obsolete retry description), distinguished API-level vs production-lifecycle tests in lines 83/86, and updated Section 7's User impact statement to reflect all 6 items resolved in Section 1.
 
-- [/] Reentrant refresh invokes unrelated providers and breaks an existing regression
+- [x] Reentrant refresh invokes unrelated providers and breaks an existing regression
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2585-2588`
   - Resolution: Separated `UIA_DIRTY_RETIRE_BIT` (`ui_access_mark_retirement_dirty()`) from recursive provider rebuild calls; busy reentrant calls no longer arm `UIA_DIRTY_FULL_BIT`, and `ui_access_rebuild_window()` drains synchronously only for `UIA_DIRTY_RETIRE_BIT`, preserving partial-rebuild provider isolation.
-- [/] An older rebuild can still erase a newer custom focus publication
+- [x] An older rebuild can still erase a newer custom focus publication
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2131-2146`
   - Resolution: Both `uia_rebuild_tree_impl()` and `uia_rebuild_window_impl()` now check `(int32_t)(foc_rev - s_uia->active_foc_rev) < 0` under `s_uia_lock` before staging/committing, aborting and requeuing dirty work if a newer focus publication already landed.
-- [/] Pool exhaustion consumes dirty work without scheduling recovery
+- [x] Pool exhaustion consumes dirty work without scheduling recovery
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2599-2617`
   - Resolution: the pool reserves room for every window beside the custom-node limit, so a window rebuild cannot run out; `test_uia_custom_subtrees_churn_and_rollback` fills the custom limit, then checks that new windows publish, focus follows, IDs hold and a freed custom slot is reused.
-- [/] Rebuild wrappers return the node count from before pending retirement
+- [x] Rebuild wrappers return the node count from before pending retirement
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/ui_access_tree.c:2585-2588`
   - Resolution: `ui_access_rebuild_tree()`, `ui_access_rebuild_tree_quiet()`, and `ui_access_rebuild_window()` now return `ui_access_get_node_count()` after draining `UIA_DIRTY_RETIRE_BIT`; asserted in `test_uia_production_terminal_and_dirty_sync`.
-- [/] Terminal text silently drops visible output beyond 255 bytes
+- [x] Terminal text silently drops visible output beyond 255 bytes
   - P2, reconciliation pass at `9ad1bff99`, `src/desktop/terminal.c:465-482`
   - Resolution: `term_ui_text_provider()` anchors the inline summary to trailing visible rows with `text_row_offset = first_row` while keeping viewport-absolute `caret_row` (superseded by full-viewport `ui_access_read_text_range()` below).
-- [/] The narrowed Terminal regression does not verify viewport slicing or exact-width wrap
+- [x] The narrowed Terminal regression does not verify viewport slicing or exact-width wrap
   - P3, reconciliation pass at `9ad1bff99`, `src/kernel/test/test_ui_access.c:1930-1940`
   - Resolution: `test_uia_production_terminal_and_dirty_sync` now writes a 20-char line before shrinking to 96px (10 cols with 2*8px padding) and asserts `caret_col == 9u`, visible `"ABCDEFGHIJ"`, and hidden `"0123456789"` omitted, plus a separate 10-char exact-width pending-wrap check.
 
-- [/] The narrowed Terminal regression expects ten columns where only eight fit
+- [x] The narrowed Terminal regression expects ten columns where only eight fit
   - P2, reconciliation pass at `a5feb078f`, `src/kernel/test/test_ui_access.c:1931-1948`
   - Resolution: Resized narrowed test client to 96px (`2*TERM_PAD + 10*FONT_WIDTH`) for exact 10-column viewport and added a separate exact-width 10-char pending-wrap assertion.
-- [/] Trailing-row serialization still silently discards visible Terminal output
+- [x] Trailing-row serialization still silently discards visible Terminal output
   - P2, reconciliation pass at `a5feb078f`, `src/desktop/terminal.c:482-507`
   - Resolution: Added a range callback, registered with the provider, and `ui_access_read_text_range()` and `text_row_offset` (keeping viewport-absolute `caret_row`), wired `term_ui_text_range_provider` in `terminal.c`, and tested retrieving both row 0 and the latest `"C>"` prompt beyond 255 bytes in `test_uia_production_terminal_and_dirty_sync`.
-- [/] Busy partial rebuilds discard independent provider publication requests
+- [x] Busy partial rebuilds discard independent provider publication requests
   - P2, reconciliation pass at `a5feb078f`, `src/desktop/ui_access_tree.c:2251-2259`
   - Resolution: `ui_access_register_text_provider()` now calls `ui_access_mark_dirty(window_handle)` on successful registration/replacement so independent provider publications are never lost on a busy rebuild; verified for a minimized window in `test_uia_production_terminal_and_dirty_sync`.
-- [/] The reconciliation record describes a removed dirty-state mechanism
+- [x] The reconciliation record describes a removed dirty-state mechanism
   - P3, reconciliation pass at `a5feb078f`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:136-138`
   - Resolution: Updated lines 136-138 above to describe `UIA_DIRTY_RETIRE_BIT`, `ui_access_mark_retirement_dirty()`, conditional post-success wrapper drain, and provider-registration dirty marking accurately.
 
-- [/] Worker timeouts permit access to expired test stack storage
+- [x] Worker timeouts permit access to expired test stack storage
   - P1, reconciliation pass at `04cfe359b`, `src/kernel/test/test_ui_access.c:2373-2402`
   - Resolution: Moved worker gate/sync contexts to file-scope `static` storage and unconditionally release and drain every launched worker before `uia_test_teardown()`.
-- [/] Nested callbacks bypass strict cross-provider unregister rejection
+- [x] Nested callbacks bypass strict cross-provider unregister rejection
   - P2, reconciliation pass at `04cfe359b`, `src/desktop/ui_access_tree.c:1872-1877`
   - Resolution: Replaced bitmask check with LIFO innermost-slot lookup `uia_caller_cb_context_locked()`, allowing self-retire/self-replace only for the innermost callback; covered by nested A->B regression.
-- [/] Range fallback ignores the requested rows and returns retired content
+- [x] Range fallback ignores the requested rows and returns retired content
   - P2, reconciliation pass at `04cfe359b`, `src/desktop/ui_access_tree.c:2075-2089`
   - Resolution: `ui_access_read_text_range()` now rejects retired/absent providers with `UI_ACCESS_ERR_NOT_FOUND` and slices live non-range providers by `start_row`, `row_count`, and `text_row_offset` (reporting `UI_ACCESS_ERR_NO_SPACE` on short buffers).
-- [/] Terminal range reads silently succeed on overflow and short buffers
+- [x] Terminal range reads silently succeed on overflow and short buffers
   - P2, reconciliation pass at `04cfe359b`, `src/desktop/terminal.c:566-591`
   - Resolution: Clamped `row_count` before addition in `term_ui_text_range_provider()`, returned `UI_ACCESS_ERR_NO_SPACE` with exact required `*out_len` on short buffers, propagated it through `ui_access_read_text_range()`, and added overflow/short/exact-fit tests.
-- [/] Section 1 records conflicting caret coordinate conventions
+- [x] Section 1 records conflicting caret coordinate conventions
   - P3, reconciliation pass at `04cfe359b`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:157`
   - Resolution: Updated line 157 above to record viewport-absolute `caret_row` with separate `text_row_offset` consistently with line 167.
 
-- [/] Range reads accept a replacement provider for a stale node
+- [x] Range reads accept a replacement provider for a stale node
   - P2, reconciliation pass at `defb7fe60`, `src/desktop/ui_access_tree.c:2073-2085`
   - Resolution: `ui_access_read_text_range()` now checks `p->reg_gen == node.item_gen` and returns `UI_ACCESS_ERR_STALE_HANDLE` on mismatch; covered before dirty flush both with and without `range_fn`.
-- [/] Terminal boundary regression reopens without its test window creator
+- [x] Terminal boundary regression reopens without its test window creator
   - P2, reconciliation pass at `defb7fe60`, `src/kernel/test/test_ui_access.c:2555-2559`
   - Resolution: Reinstalled `uia_test_create_term_window` before reopening Terminal in item 9, asserted `s_term_test_wh >= 0`, and restored the creator to `NULL` after `terminal_close()`.
-- [/] Completed range workers retain four kernel thread slots
+- [x] Completed range workers retain four kernel thread slots
   - P2, reconciliation pass at `defb7fe60`, `src/kernel/test/test_ui_access.c:2476-2494`
   - Resolution: Joined `tid_b`, `t1`, `t2`, and `tu` via `thread_join()` after draining so every worker stack and thread slot is reaped before teardown.
-- [/] Out-of-range row requests report successful empty reads
+- [x] Out-of-range row requests report successful empty reads
   - P2, reconciliation pass at `defb7fe60`, `src/desktop/ui_access_tree.c:2114-2119`
   - Resolution: Separated `row_count == 0` (`UI_ACCESS_OK`) from `start_row >= total_rows` (`UI_ACCESS_ERR_NOT_FOUND`) in both `ui_access_read_text_range()` fallback and `term_ui_text_range_provider()`, with boundary tests for `total_rows` and `UINT32_MAX`.
 
-- [/] Unavailable text surfaces still return cached text as current
+- [x] Unavailable text surfaces still return cached text as current
   - P2, reconciliation pass at `dc74a513b`, `src/desktop/ui_access_tree.c:2107-2118`
   - Resolution: `ui_access_read_text_range()` inline fallback now rejects nodes with `UI_STATE_UNAVAILABLE` (`UI_ACCESS_ERR_NOT_FOUND`); extended transient-failure test in `test_ui_access.c` to verify rejection during failure and fresh text after recovery.
 
@@ -267,6 +267,10 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [x] [record] Pool recovery evidence cites a regression that no longer exists
   - P3, completion pass at `6e4561a0e`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:149-151`
   - Resolution: the resolution now describes the reserved capacity and the assertions that exist.
+
+> **Test runner:** `bash scripts/test.sh SUITE=desktop` runs the UI Access suites of `src/kernel/test/test_ui_access.c`.
+> **Verified:** 2026-12-15 | code at `55fa88817`, record at HEAD | 8/8 items | build OK | tests 81238 kernel + 17 user PASS | boot matrix 50/50 legs PASS (QEMU TCG and KVM) | static analysis clean | not run on WHPX or bare metal
+> **Quality reviewed:** 2026-12-15 | Astra, 58 passes (48 on lane-14, 10 on main; pass_cap 55 + closing 3 spent) | closed at the cap: performance clean at `6e4561a0e`; the last completion pass at `55fa88817` found two P2 in mouse routing, open in section 7 with the round and performance passes still owed | scope: desktop-code-quality, kernel-code-quality
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
@@ -343,7 +347,7 @@ Add a first-class automation transport that lets Impossible OS do better than pi
 
 > **Spawned-by:** section 1 (review)
 
-> **User impact:** The fixes for seven races between typing, clicking, closing or resizing a window and what a screen reader is told have had tests but no round of review; a mistake in one drops a keystroke or reports the wrong focus. The rest is redraw and refresh cost a user feels with many controls or a busy terminal.
+> **User impact:** A control in a window that is not focused shows no hover and is not announced under the mouse, and a press on a window's border that slides onto a button clicks it. Seven fixed races between typing, clicking, closing or resizing a window and what a screen reader is told have tests but no round of review. The rest is redraw and refresh cost a user feels with many controls or a busy terminal.
 
 Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
@@ -362,7 +366,7 @@ Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) st
 - [x] Production desktop never publishes the semantic tree
   - P2, round pass at `4d219d89c`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:69-84`
   - Resolution: Resolved in Section 1 (`desktop_init()` calls `ui_access_init()` + `ui_access_rebuild_tree()`, `wm_create_window()`/`wm_finish_destroy_slot()` refresh UIA on window lifecycle outside `wm_composite()`, `gallery.c` names `tb_input`, `terminal.c` registers/unregisters `term_ui_text_provider`).
-- [x] Window nodes still discard displayed captions, descriptions, and inventory IDs
+- [x] Window nodes still discard displayed captions
   - P2, round pass at `4d219d89c`, `src/desktop/ui_access_tree.c:1179-1186` (extended at completion `815bde6a4` for `description` and `inventory_id`)
   - Resolution: Resolved in Section 1 via `wm_snapshot_window()` + `wm_set_window_accessible_metadata()` + `test_uia_window_metadata_and_atomic_focus_rev`.
 
@@ -394,8 +398,8 @@ Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) st
   - P2, round pass at `90d173e98`, `src/desktop/controls.c:1855-1865`
   - Recommendation: Store an owned copy of the validated ID in the control or immutable control-owned storage. Extend the boundary test to mutate the original buffer, reject the replacement, rebuild and verify that the original exact ID remains published.
   - State: changed in `41ffc9ed9` with a regression test; no round has read that commit, so this stays open until one does.
-- [ ] A round pass is owed on the code after `90d173e98`
-  - The spiral detector stopped section 1's rounds. Its closing performance pass read `41ffc9ed9` and `d9ec18d36`; the last round read `90d173e98`.
+- [ ] A round pass is owed on the code after `90d173e98`, and a performance pass on `2feb60aaf`
+  - The spiral detector stopped section 1's rounds at `90d173e98`. Its last performance pass read `6e4561a0e`, its last completion pass `55fa88817`; no more could run past the ceiling.
 - [ ] The tree holds 6 MB from boot on every machine, whether or not anything reads it
   - `src/desktop/ui_access_tree.c`: two whole trees, two custom save areas and 32 window captures at full size. Create it when the first reader connects, and grow it with the nodes in use.
 - [ ] A focused terminal's refresh clears 32 KB of control storage it never uses
@@ -412,6 +416,29 @@ Section 1 (Semantic Node Tree, Roles, States, Values, and Action Descriptors) st
   - P3, performance pass at `90d173e98`, `src/desktop/ui_access_tree.c`: skip propagation and focus reconciliation when neither can change.
 - [ ] A textbox measures every glyph again on each redraw
   - P3, performance pass at `90d173e98`, `src/desktop/controls.c`: cache advances and kerning by text and font.
+
+- [ ] [plan-delivery] Terminal advertises an unsupported value-setting action
+  - P2, completion pass at `c097992e2`, `src/desktop/terminal.c:434-436`
+  - Recommendation: Publish the terminal output grid as read-only and omit SET_VALUE unless a genuine value replacement operation exists. Add assertions for ordinary operation and failed shell launch.
+  - State: fixed in `78048eca1` with a test; the completion pass at `6e4561a0e` verified it. Tick it when this section starts.
+- [ ] [plan-delivery] Hover state survives a window focus transfer
+  - P2, completion pass at `c097992e2`, `src/desktop/ui_access_tree.c:1262-1263`
+  - Recommendation: Clear the previous window's control hover state when pointer ownership changes, advance its control revision and mark it dirty. Exercise a Gallery hover followed by a direct press in another window and verify both partial and full tree refreshes.
+  - State: fixed in `78048eca1` and `2feb60aaf` with tests; what is left of it is the hover-follows-focus item below.
+- [ ] [plan-delivery] Title-bar focus transfers bypass hover cleanup
+  - P2, completion pass at `6e4561a0e`, `src/desktop/wm.c:3523-3529`
+  - Recommendation: Notify controls when WM determines that the pointer has left their window, including caption and drag paths. Add a regression through WM mouse dispatch that transfers focus through a title-bar press and release, then checks the old node without further movement.
+  - State: fixed in `2feb60aaf` with a test; the completion pass at `55fa88817` verified it. Tick it when this section starts.
+- [ ] [plan-delivery] Scrollbar release preserves hover on the wrong control
+  - P2, completion pass at `6e4561a0e`, `src/desktop/controls.c:1186-1191`
+  - Recommendation: Finish drag capture, then reconcile hover against the release coordinates while preserving the consumed release. Add a regression that releases over another control and verifies both semantic states after a dirty flush.
+  - State: fixed in `2feb60aaf` with a test; the completion pass at `55fa88817` verified it. Tick it when this section starts.
+- [ ] [plan-delivery] Hover follows keyboard focus instead of the window under the pointer
+  - P2, completion pass at `55fa88817`, `src/desktop/wm.c:3553-3569`
+  - Recommendation: Route uncaptured pointer movement to the topmost window at the pointer, preserving explicit drag capture separately. Add a WM-dispatch regression covering movement onto and away from an unfocused Gallery button without clicking.
+- [ ] [plan-delivery] A border press can become a synthetic control click
+  - P2, completion pass at `55fa88817`, `src/desktop/wm.c:3574-3579`
+  - Recommendation: Keep control button-edge state synchronized on undelivered WM samples, or pass authoritative press and release edges from the WM. Add a border-press, held-move and release regression asserting unchanged callback count, focus and status text.
 
 ---
 
