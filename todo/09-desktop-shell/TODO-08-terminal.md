@@ -57,6 +57,8 @@ title: "TODO-08 -- Terminal Emulator"
 
 ## 1. Terminal Cell Grid
 
+> **Parked work:** built on `lane/lane-3` (16 patches, conflicts in 27 files on 2026-12-15, most in scheduler, handle and memory code main has rewritten since). Land it, do not build it again: move the branch's commits onto main, resolve against today's code, then run the full build, the suites and the boot matrix, and review the landed change. It was sent back on 2026-12-09 only because the image passed the `0x800000` floor, which the higher-half kernel no longer has. Keep the branch until `git cherry origin/main <branch>` shows nothing left. Where main already fixed a kernel defect the branch also fixes, main's version stays.
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 `terminal_cell_t` (Unicode codepoint `uint32_t`, `fg_color`, `bg_color`, attrs byte). `terminal_t` struct (200-col × 2000-row PMM grid, cursor, viewport, ANSI parser state, selection, shell pipe). Spawn `shell.exe` via `task_create_user`; pipe shell stdout → `terminal_put_char()` → grid; pipe WM keyboard events → shell stdin.
