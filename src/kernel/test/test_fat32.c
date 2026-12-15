@@ -6539,12 +6539,28 @@ static void test_fat32_torn_entry_survives_remount(void)
     fx_close(&fx);
 }
 
+/* The newest fsck report in the log ring contains `text`. */
+static int fx_fsck_reported(const char *text)
+{
+    uint32_t n, head, i;
+    const klog_entry_t *ring = klog_get_ring(&n, &head);
+
+    for (i = 1; ring && i <= n; i++) {
+        const klog_entry_t *e = &ring[(head + KLOG_RING_SIZE - i) % KLOG_RING_SIZE];
+
+        if (strcmp(e->subsystem, "fsck") == 0 && strstr(e->message, "lost clusters -- "))
+            return strstr(e->message, text) != (char *)0;
+    }
+    return 0;
+}
+
 /* A marker that could not be read at mount, over a device that still says
  * clean: the repair that keeps lost clusters marks the volume in use itself,
  * because nothing else in the session need write, and the next mount would
  * otherwise trust the old clean marker. */
 static void test_fat32_kept_chain_marks_unread_marker(void)
 {
+    TEST_KLOG_EXPECT("fat32", "auto-fsck: errors remain (-1); refusing to mount");
     struct fx_volume fx;
     struct fat32_volume *mounted;
     uint32_t *disk_fat;
@@ -6556,13 +6572,38 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     disk_fat[500] = 0x0FFFFFFFu;                     /* a lost cluster, in both copies */
     disk_fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 500u] = 0x0FFFFFFFu;
     fx_disk_clean(&fx);
+
+    /* The marker cannot be written, then cannot be made durable: no mount is
+     * reported usable on a marker a power loss could take back. */
     fx.fail_read_lba = FX_RESERVED;                  /* the marker's sector fails its first read */
     fx.fail_read_once = 1;
+    fx.fail_write_lba = FX_RESERVED;
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted == (struct fat32_volume *)0, "a marker that cannot be written refuses the mount");
+    TEST_ASSERT(fx_fsck_reported("Errors remain"), "and the repair says it failed");
+    fx.fail_write_lba = FX_NO_FAULT;
+    fx.fail_read_lba = FX_RESERVED;
+    fx.fail_read_once = 1;
+    fx.fail_sync = 1;
+    if (!mounted)
+        mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted == (struct fat32_volume *)0, "and so does one the device cannot sync");
+    fx.fail_sync = 0;
+    if (mounted) {
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+
+    fx_disk_clean(&fx);
+    fx.fail_read_lba = FX_RESERVED;
+    fx.fail_read_once = 1;
+    fx.syncs = 0;
     mounted = fat32_init(&fx.dev);
     fx.fail_read_lba = FX_NO_FAULT;
     fx.fail_read_once = 0;
     TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts after its repair");
     if (!mounted) { fx_close(&fx); return; }
+    TEST_ASSERT(fx.syncs > 0u, "with the marker synced");
     TEST_ASSERT_EQ((uint64_t)(int64_t)fat32_mark_clean(mounted), (uint64_t)(int64_t)-1,
                    "shutdown withholds the clean marker");
     TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "and the old one is gone from the device");

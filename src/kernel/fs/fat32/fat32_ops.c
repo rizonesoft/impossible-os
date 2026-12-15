@@ -1863,6 +1863,14 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
         klog(LOG_WARN, "fat32",
              "auto-fsck: dirty volume detected; running repair before mount");
         int fsck_rc = fat32_fsck(vol, 1);
+        /* Something is left to repair, so the next mount must look again: the
+         * in-use marker the repair may have just written has to outlast a
+         * power loss. The sync is here, not in fsck, because a device's flush
+         * may take the volume lock an online fsck holds. */
+        if (fsck_rc == 0 && vol->needs_repair && !vol->read_only && blkdev_sync(dev) != 0) {
+            klog(LOG_WARN, "fat32", "auto-fsck: in-use marker did not reach the device");
+            fsck_rc = -1;
+        }
         if (fsck_rc == 0) {
             if (vol->needs_repair)
                 klog(LOG_WARN, "fat32",

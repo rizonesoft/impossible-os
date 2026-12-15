@@ -2367,7 +2367,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Checked at the driver open, rechecked under the volume lock at commit (`vfs_ops.replace`); `VFS_ATTR_*` and `vfs_ops.replace` are the interface 05-storage-filesystems/TODO-04 section 22 reuses.
 - [x] FAT32 directory delete-on-close through a mounted FAT32 volume removes only the empty directory (`test_fat32_native_replace_and_dir_delete`)
 - [x] A DELETE-only native open from ring 3 opens for an unrestricted task and is refused by the handler's gate under an unveil without create (`test_fileio.exe` 1e, which deletes only a file it created itself)
-  - The gate's pledge half, which ends the task, is tested in the kernel (`nt_file_open_gate` under `stdio rpath wpath`): a forked child would take a task slot later binaries need.
+  - The gate's pledge half, which ends the task, is tested in the kernel (`nt_file_open_gate` under `stdio rpath wpath`): a forked child would take a task slot later binaries need. The ring-3 pledge case is open in section 37.
 - [x] Read-only IXFS refuses changing opens: verified, `test_ixfs_read_only_refuses_changing_opens` passes
 - [x] A directory overwrite or supersede on a read-only volume collides as FILE_EXISTS before the driver's open: verified in `test_nt_file_native.c` (the read-only directory case)
 - [x] [record] The closing handoff omits three outstanding performance findings
@@ -2458,6 +2458,15 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, reconciliation pass at `50843765a`, `src/kernel/fs/fat32/fat32_fsck.c:774-778`. Fixed: the repair that keeps lost clusters writes the in-use marker itself when the mount could not confirm it (`test_fat32_kept_chain_marks_unread_marker`).
 - [x] BlackBox reports lost clusters after an ordinary mirror repair
   - P2, reconciliation pass at `50843765a`, `src/kernel/fs/partition.c:1011-1013`. Fixed: the line is gone; `fat32_init` reports what its repair left.
+
+- [x] [plan-delivery] The replacement dirty marker can disappear on power loss
+  - P2, completion pass at `ad813b4d9`, `src/kernel/fs/fat32/fat32_fsck.c:774-782`. Fixed: a mount whose repair left something syncs the device before it succeeds, and is refused when that fails (`test_fat32_kept_chain_marks_unread_marker`).
+- [x] [plan-delivery] A failed repair can still report the volume usable
+  - P2, completion pass at `ad813b4d9`, `src/kernel/fs/fat32/fat32_fsck.c:808-814`. Fixed: a repair that could not be written reports "Errors remain"; the same test reads the report.
+- [x] [plan-delivery] Restricted DELETE-only pledge coverage still bypasses ring-3 dispatch
+  - P3, completion pass at `ad813b4d9`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2369-2370`. Not built here, and not claimed: the ring-3 case is the open item of section 37 (it waits on ended tasks giving back their slots), and the item above says so.
+- [x] [record] Section 47 describes removed recovery behavior as still shipped
+  - P3, completion pass at `ad813b4d9`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2528-2555`. Fixed: the impact line and the commit references are corrected.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
