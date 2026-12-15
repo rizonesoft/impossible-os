@@ -1,23 +1,20 @@
 #!/usr/bin/env bash
-# steer.sh <main|registered name|number 1-19> '<one-line instruction>'
+# steer.sh <main|listed name> '<one-line instruction>'
 #
-# Targets come from the lane registry (scripts/lane_registry.py: the lane map and .conclave/registry.toml); a
-# number steers its one live writer. Exit 0: delivered (Claude Code's input box read empty, then holding exactly the
+# Targets come from .conclave/sessions.toml (scripts/watcher/sessions.py). Exit 0: delivered (Claude Code's input box read empty, then holding exactly the
 # steer, then empty after Enter). Exit 3, two outcomes the message names: "submitted, unverified" (a writer whose box
 # cannot be read, Codex or Antigravity, or a Claude box not confirmed empty after Enter) or "left unsubmitted" (typed
 # into a Claude box that then did not hold exactly the steer, so no Enter was pressed): check that pane at the next
-# check. Exit 2: the target is not registered. Exit 1: not delivered (nothing typed, or typed and failed).
+# check. Exit 2: the target is not listed. Exit 1: not delivered (nothing typed, or typed and failed).
 # Nothing is logged as delivered unless it was.
 #
-# Types the instruction into the writer's own pane so it lands mid-turn. A lane_bus message alone does
-# not: main reads its inbox only when a turn starts, and a run turn can last hours (measured 2026-12-02:
-# two steers sat unread through a 3 h 20 m turn). The writer's whole identity (name, socket, session, pane, kind,
-# engine) comes from one scripts/watcher/panes.py read; lanes go through `lane.sh send --now`, which routes to the
-# lane's recorded writer under its lock; any other writer is checked again, unchanged, immediately before typing.
+# Types the instruction into the writer's own pane so it lands mid-turn: a run turn can last hours
+# (measured 2026-12-02: two messages left for main sat unread through a 3 h 20 m turn). The writer's whole identity (name, socket, session, pane, kind,
+# engine) comes from one scripts/watcher/panes.py read, and is checked again, unchanged, immediately before typing.
 set -u
 T=${1:?target}; TEXT=${2:?message}; MSG="[Watcher] $TEXT"
 # A steer that stops or ends the run goes to main only when the operator named main for it: 2026-12-13 the watcher read
-# "the current Claude runner" as main when the operator meant lane 10, and the run idled two hours waiting for a stop.
+# "the current Claude runner" as main when the operator meant another session, and the run idled two hours waiting for a stop.
 # STEER_OPERATOR_NAMED=main is set only when the operator's own words name main (or the run) as the one to stop.
 if [ "$T" = main ] && [ "${STEER_OPERATOR_NAMED:-}" != main ] \
    && printf '%s' "$TEXT" | grep -qiE 'run\.sh stop|exit cleanly|then exit|then stop\b|and stop\b|end the session|take no next (section|row)'; then
@@ -60,7 +57,7 @@ finally:
 ' "$D/steering.log" "${NAME:-$T}:" "$1" "$TEXT" || true
   logged=1
 }
-# From the moment an Enter (or a lane send) is dispatched the steer may be submitted: a steer stopped from then on
+# From the moment an Enter is dispatched the steer may be submitted: a steer stopped from then on
 # (inside the Enter itself, a retry, a capture or the final log) records that once and exits 3; before, nothing went in.
 entered=0
 on_stop() {
@@ -71,8 +68,7 @@ on_stop() {
 }
 trap on_stop TERM INT HUP
 
-# Every step of a delivery (resolving the writer, waiting for its lock, checking it again, every tmux call, a lane's
-# send) shares one deadline: a server or resolver that stops answering ends the delivery as failed, and a steer
+# Every step of a delivery (resolving the writer, waiting for its lock, checking it again, every tmux call) shares one deadline: a server or resolver that stops answering ends the delivery as failed, and a steer
 # never holds the lock past it. Exit 124 from timeout reads as failed.
 DEADLINE=$((SECONDS + ${STEER_DEADLINE_SECS:-45}))    # STEER_DEADLINE_SECS: tests shorten it
 left() { echo $((DEADLINE - SECONDS)); }
@@ -83,28 +79,17 @@ tm() { bounded tmux -S "$SOCK" "$@"; }
 # (scripts/watcher/panes.py), never the first pane that looks like a writer: an operator split or a dead
 # writer pane must not take a steer the log then calls delivered (Astra, 2026-12-02).
 LINE=$(bounded python3 "$HERE/panes.py" --resolve "$T"); rc=$?
-[ "$rc" -eq 2 ] && { echo "$T is not a registered target; not delivered" >&2; exit 2; }
+[ "$rc" -eq 2 ] && { echo "$T is not a listed target; not delivered" >&2; exit 2; }
 [ "$rc" -eq 124 ] && { echo "resolving $T took past the delivery deadline; not delivered" >&2; exit 1; }
 [ "$rc" -eq 0 ] || { echo "no live writer for $T; not delivered" >&2; exit 1; }
 IFS=$'\t' read -r NAME SOCK SESS PANE KIND ENGINE <<< "$LINE"
 
 if [ "$KIND" = manual ]; then
-  echo "refused: $NAME is a manual lane; the watcher never steers or nudges manual lanes; nothing typed" >&2
+  echo "refused: $NAME is the operator's own session; the watcher never steers or nudges it; nothing typed" >&2
   exit 1
 fi
 
-if [ "$KIND" = lane ]; then
-  # Typed, Enter, then Alt+M (Antigravity queues typed text until its step ends) on the lane's own locked route,
-  # to the writer resolved above and no other.
-  # --expect: lane.sh sends nothing unless, under the lane lock, the lane's writer is still this one.
-  entered=1
-  out=$(cd "$ROOT" && bounded bash scripts/lane.sh send "$NAME" "$MSG" --now --expect "$SOCK:$SESS:$PANE" 2>&1) || { echo "delivery to $NAME failed: $out" >&2; exit 1; }
-  log "(sent, unverified) "
-  echo "$out; its input box cannot be read: unverified" >&2
-  exit 3
-fi
-
-# Any other writer has no lifecycle lock, so steers to it take the watcher's own lock for it, held through typing
+# Steers to one writer take the watcher's own lock for it, held through typing
 # and submission (two steers never interleave into one input); its identity is then read again and must be
 # unchanged.
 wait=$(left)
@@ -119,7 +104,7 @@ if [ "$ENGINE" != claude ]; then
   sleep 1
   entered=1
   tm send-keys -t "$PANE" Enter || { echo "Enter to $NAME ($SESS $PANE) failed; not delivered" >&2; exit 1; }
-  # Antigravity queues typed text until its step ends; Alt+M sends it now (as lane.sh send --now does for lanes).
+  # Antigravity queues typed text until its step ends; Alt+M sends it now.
   if [ "$ENGINE" = agy ]; then
     tm send-keys -t "$PANE" M-m || { echo "typed into $NAME ($PANE), but sending it now (Alt+M) failed; not delivered" >&2; exit 1; }
   fi

@@ -110,7 +110,7 @@ class TerminalTest(unittest.TestCase):
             self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
             made = [c for c in self.calls.read_text().splitlines() if c.startswith("new-session")][-1]
             self.assertIn(f"-c {wt} ", made)
-            self.assertTrue(made.endswith(f" {launched}"), made)
+            self.assertIn(f" {launched} ; set-environment -t =impossible-os-terminal-{engine} -F IMPOSSIBLE_OS_WRITER_PANE", made)
         self.assertNotEqual(self.open("lane-1").returncode, 0)
 
     def test_a_clean_worktree_follows_main_and_one_with_work_is_left_alone(self):

@@ -27,7 +27,7 @@ rm -rf "$tmp"
 name="Impossible OS - Watcher"
 # shellcheck disable=SC2016  # PowerShell source: its $env: names are PowerShell's
 SC_PATH="$desktop\\$name.lnk" SC_TARGET="$wt" SC_ICON="$icon" \
-SC_TIP="Start or attach the run watcher (steers the runner and lanes; detach: Ctrl-b d)" \
+SC_TIP="Start or attach the run watcher (steers the runner; detach: Ctrl-b d)" \
 SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $ROOT -- bash -l scripts/watcher/watcher.sh start" \
 WSLENV="SC_PATH/w:SC_TARGET/w:SC_ARGS/w:SC_TIP/w:SC_ICON/w" \
   powershell.exe -NoProfile -Command '

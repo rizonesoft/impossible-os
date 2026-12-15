@@ -5,8 +5,7 @@ Each writer's pane comes from its own record, never from the first pane that loo
 
 - main: the run identity (`.claude/state/run-identity`: socket, session) and the pane the run recorded as its
   writer when it started (`IMPOSSIBLE_OS_WRITER_PANE` in that session, `.claude/state/run-pane-id` beside it);
-- a lane: its lifecycle record (`lanes.read_life`: writer socket, session and pane);
-- a registered session (.conclave/registry.toml: the watcher, the mechanics session, standalone writers): the pane its
+- a listed session (.conclave/sessions.toml: the watcher, the Codex runners, the operator's terminals): the pane its
   launcher recorded in the session as IMPOSSIBLE_OS_WRITER_PANE;
 - a campaign of another repository: the pane, on the campaign's own tmux server and session, whose process is the pid
   (or in the process group) its run records (build/unattended-launch.json, build/unattended-run.json).
@@ -17,21 +16,16 @@ session, or a dead writer pane can therefore never take a steer or stand in for 
 (Astra review of the bootloader recovery section rounds, 2026-12-02).
 
     panes.py [TARGET ...]    one `target<TAB>socket<TAB>session<TAB>pane` line per resolved writer
-                             (no TARGET: main and every registered writer that is live). A TARGET is main,
-                             a lane or registered name, or a number 1 to 16 (its one live writer)
+                             (no TARGET: main and every listed writer that is live). A TARGET is main or a listed name
     panes.py --resolve TARGET  one `name<TAB>socket<TAB>session<TAB>pane<TAB>kind<TAB>engine` line: the writer's whole
                              identity from one read (steer.sh delivers by it and checks it again before typing)
-    panes.py --status        one `number<TAB>name<TAB>kind<TAB>state<TAB>socket<TAB>pane` row for main and every number
-                             1 to 16, stopped, unresolved, retired and missing ones included, from one snapshot
-                             (check.sh prints the rows and captures the live panes they name)
+    panes.py --status        one `name<TAB>kind<TAB>state<TAB>socket<TAB>pane` row for main and every listed session,
+                             stopped and unresolved ones included, from one snapshot (check.sh prints the rows and
+                             captures the live panes they name)
     panes.py --box MESSAGE   reads a captured screen and prints what Claude Code's input box holds: held (exactly
                              MESSAGE), empty, other or unreadable (box_state)
 
-Exit 0 when every named TARGET resolved, 1 when one did not, 2 when one is not registered (its reason on stderr).
-
-A number, or a name whose number has another live writer, resolves only when exactly one of its writers is live: two
-live writers on one number (lane 5's helper and its Codex session, which refuse to start beside each other) is a fault
-the watcher reports, never a choice it makes.
+Exit 0 when every named TARGET resolved, 1 when one did not, 2 when one is not listed (its reason on stderr).
 """
 from __future__ import annotations
 
@@ -44,10 +38,11 @@ import unicodedata
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
-lanes = __import__("lanes")
-lane_registry = __import__("lane_registry")
+for _p in (str(SCRIPTS), str(HERE)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+session_state = __import__("session_state")
+sessions = __import__("sessions")
 
 WRITERS = ("claude", "node", "agy", "codex")
 RECORD_MAX = 256 * 1024
@@ -58,8 +53,8 @@ class Unregistered(Exception):
 
 
 def socket_path(server: str) -> str:
-    """A registry entry's tmux server as a socket path (lane_registry.socket_of: the launchers' own rule)."""
-    return lane_registry.socket_of(server)
+    """An entry's tmux server as a socket path (sessions.socket_of: the launchers' own rule)."""
+    return sessions.socket_of(server)
 
 
 def _root():
@@ -71,14 +66,14 @@ def _root():
 
 
 _STALLED = None          # while status_rows takes a snapshot: sockets whose server did not answer in it
-_SNAP = None             # while a snapshot is taken: the registry rows and each writer's resolution, read once
+_SNAP = None             # while a snapshot is taken: the session list and each writer's resolution, read once
 
 
 def _rows(root):
     if _SNAP is None:
-        return lane_registry.rows(pathlib.Path(root))
+        return sessions.load(pathlib.Path(root))
     if "rows" not in _SNAP:
-        _SNAP["rows"] = lane_registry.rows(pathlib.Path(root))
+        _SNAP["rows"] = sessions.load(pathlib.Path(root))
     return _SNAP["rows"]
 
 
@@ -96,7 +91,7 @@ def _query(sock, *args):
         return None, f"unknown: tmux on {sock} did not answer ({type(exc).__name__})"
     if r.returncode == 0:
         return r.stdout, "ok"
-    if lanes._absent(r):
+    if session_state.tmux_absent(r):
         return None, "absent"
     return None, f"unknown: tmux on {sock} answered {(r.stderr or '').strip()[:100]!r}"
 
@@ -131,17 +126,17 @@ def verify(sock, session, pane):
 def _small_text(path):
     """A small state file's text, read bounded and without blocking (a FIFO never holds the digest), or None."""
     try:
-        text = lanes._read_record(pathlib.Path(path), max_bytes=4096).decode("utf-8")
+        text = session_state.read_record(pathlib.Path(path), max_bytes=4096).decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return None
     return None if "\0" in text else text
 
 
 def resolve_main(root):
-    # The runner's own format check (lanes.parse_run_identity, the one run-common.sh applies), read bounded.
+    # The runner's own format check (session_state.parse_run_identity, the one run-common.sh applies), read bounded.
     try:
-        sock, session, _heartbeat = lanes.parse_run_identity(
-            lanes._read_record(pathlib.Path(root, ".claude/state/run-identity"), max_bytes=4096))
+        sock, session, _heartbeat = session_state.parse_run_identity(
+            session_state.read_record(pathlib.Path(root, ".claude/state/run-identity"), max_bytes=4096))
     except (OSError, ValueError):
         return None, "no run identity run.sh wrote"
     env = _tmux(sock, "show-environment", "-t", f"={session}", "IMPOSSIBLE_OS_WRITER_PANE") or ""
@@ -152,27 +147,6 @@ def resolve_main(root):
         return None, f"run session {session} recorded no writer pane"
     why = verify(sock, session, pane)
     return (None, why) if why else ((sock, session, pane), "")
-
-
-def resolve_lane(lane, include_engine=False):
-    life, malformed = lanes.read_life(lane)
-    if malformed:
-        return None, f"cannot tell whether {lane} runs: its lifecycle record is damaged (lane.sh status {lane} repairs it)"
-    if life.get("writer_uncertain"):
-        return None, f"cannot tell whether {lane} runs: its lifecycle records its writer as uncertain"
-    w = life.get("writer") or {}
-    if not w:
-        return None, f"{lane} has no recorded writer"
-    sock, session, pane = w.get("socket"), w.get("session"), w.get("pane")
-    if not (sock and session and isinstance(pane, str) and pane.startswith("%")):
-        # A writer recorded before its pane is known (a start in progress): running, but not yet addressable.
-        return None, f"cannot tell whether {lane} runs: its writer is recorded without a complete route (starting?)"
-    why = verify(sock, session, pane)
-    if why:
-        return None, why
-    eng = life.get("engine") if include_engine else None
-    route = (sock, session, pane, eng) if eng else (sock, session, pane)
-    return route, ""
 
 
 def resolve_entry(entry, root):
@@ -196,7 +170,7 @@ def _read_json(path):
     """(record, error): ({}, "") when the file does not exist, ({}, why) when it cannot be read or is not a JSON
     object. Read bounded and without blocking: a FIFO in its place never holds the watcher."""
     try:
-        raw = lanes._read_record(pathlib.Path(path), max_bytes=RECORD_MAX)
+        raw = session_state.read_record(pathlib.Path(path), max_bytes=RECORD_MAX)
     except FileNotFoundError:
         return {}, ""
     except OSError as exc:
@@ -213,8 +187,7 @@ def resolve_campaign(entry, root, sock, session):
     marker, merr = _read_json(repo / "build/unattended-run.json")
     claim, cerr = _read_json(repo / "build/unattended-launch.json")
     # Ask for the session first: tmux 3.6 answers list-panes on a missing session with "can't find window", which
-    # is not one of its absence diagnostics, so a stopped campaign read as unknown and blocked every steer to the
-    # other writer on its number (2026-12-13, brand and brand-codex on 16). has-session says "can't find session".
+    # is not one of its absence diagnostics, so a stopped campaign read as unknown (2026-12-13). has-session says "can't find session".
     _out, state = _query(sock, "has-session", "-t", f"={session}")
     live = None
     if state == "ok":
@@ -270,69 +243,40 @@ def resolve_campaign(entry, root, sock, session):
     # The engine from this same validated snapshot: one agent the records agree on, else unknown (unverified).
     agents = [r.get("agent") for r in (marker, claim) if r]
     agent = agents[0] if agents and all(isinstance(a, str) and a == agents[0] for a in agents) else None
-    return (sock, session, found[0], agent if agent in lane_registry.ENGINES else ""), ""
+    return (sock, session, found[0], agent if agent in sessions.ENGINES else ""), ""
 
 
 def main_engine(root):
     """The engine the run on main was started with (.claude/state/run-engine, which run.sh writes at every start), or
     "" when that record is missing, empty or names no known engine: steer.sh then delivers unverified."""
     try:
-        raw = lanes._read_record(pathlib.Path(root, ".claude/state/run-engine"), max_bytes=64)
+        raw = session_state.read_record(pathlib.Path(root, ".claude/state/run-engine"), max_bytes=64)
     except OSError:
         return ""
     eng = raw.decode("utf-8", "replace").strip()
-    return eng if eng in lane_registry.ENGINES else ""
-
-
-def _writer_of(name, rows):
-    for row in rows:
-        for w in row["writers"]:
-            if w["name"] == name:
-                return row, w
-    return None, None
+    return eng if eng in sessions.ENGINES else ""
 
 
 def identify(target, root=None):
-    """The writer TARGET names, as one record: name, kind, engine, socket, session, pane; or None and why not.
-    A number, or a name sharing its number with another live writer, resolves only to its one live writer."""
+    """The writer TARGET names, as one record: name, kind, engine, socket, session, pane; or None and why not."""
     root = root or _root()
     if target == "main":
         got, why = resolve_main(root)
         return ({"name": "main", "kind": "run", "engine": main_engine(root), "socket": got[0], "session": got[1],
                  "pane": got[2]}, "") if got else (None, why)
-    reg = _rows(root)
-    if target.isdigit() and int(target) in lane_registry.NUMBERS:
-        row = reg[int(target) - 1]
-    else:
-        row, _w = _writer_of(target, reg)
-        if row is None:
-            raise Unregistered(f"{target} is not main, a lane or a registered name (python3 scripts/lane_registry.py list)")
-    live, why, unknown = [], f"number {row['number']} has no writer ({row['state']})", []
-    for w in row["writers"]:
-        got, why_w = _resolve_one(w, root)
-        if got:
-            live.append((w, got))
-            continue
-        if not stopped(why_w):
-            unknown.append(f"{w['name']} ({why_w})")
-        if w["name"] == target or len(row["writers"]) == 1:
-            why = why_w
-    if len(live) > 1:
-        return None, f"number {row['number']} has {len(live)} live writers ({', '.join(w['name'] for w, _ in live)})"
-    if not live or (not target.isdigit() and live[0][0]["name"] != target):
+    w = next((e for e in _rows(root) if e["name"] == target), None)
+    if w is None:
+        raise Unregistered(f"{target} is not main or a listed session (python3 scripts/watcher/sessions.py)")
+    got, why = _resolve_one(w, root)
+    if not got:
         return None, why
-    if unknown:
-        # Another writer of this number may be running: who owns the number cannot be told, so nothing is steered.
-        return None, f"number {row['number']}'s other writer cannot be read: {'; '.join(unknown)}"
-    w, got = live[0]
-    engine = got[3] if len(got) > 3 else w["engine"]
-    return {"name": w["name"], "kind": w["kind"], "engine": engine, "socket": got[0], "session": got[1],
-            "pane": got[2]}, ""
+    return {"name": w["name"], "kind": w["kind"], "engine": got[3] if len(got) > 3 else w["engine"], "socket": got[0],
+            "session": got[1], "pane": got[2]}, ""
 
 
 def stopped(why):
     """Whether a resolution failure proves the writer is not running (tmux said so, or no writer was recorded)."""
-    return "is not running" in why or "(not running)" in why or "has no recorded writer" in why
+    return "is not running" in why or "(not running)" in why
 
 
 def resolve(target, root=None):
@@ -346,14 +290,8 @@ def _resolve_one(w, root):
     if _SNAP is not None:
         key = ("w", w["name"])
         if key not in _SNAP:
-            _SNAP[key] = _resolve_writer(w, root)
+            _SNAP[key] = resolve_entry(w, root)
         return _SNAP[key]
-    return _resolve_writer(w, root)
-
-
-def _resolve_writer(w, root):
-    if w["kind"] == "lane":
-        return resolve_lane(w["name"], include_engine=True)
     return resolve_entry(w, root)
 
 
@@ -366,43 +304,37 @@ def status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
         else:
             rows = _status_rows(root, exclude_kinds=exclude_kinds, deadline_s=deadline_s)
         # A server that stalled after an earlier row on it resolved: that row's pane cannot be read either.
-        return [(*r[:3], f"unresolved: tmux on {r[4]} stopped answering during this check", "", "")
-                if r[3] == "live" and r[4] in _STALLED else r for r in rows]
+        return [(*r[:2], f"unresolved: tmux on {r[3]} stopped answering during this check", "", "")
+                if r[2] == "live" and r[3] in _STALLED else r for r in rows]
     finally:
         _STALLED, _SNAP = None, None
 
 
 def _status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
-    """One row for main and every number, from one registry snapshot: number, name, kind, state (`live` or why there
-    is none), socket, pane. A permanent number that lost its definition gets a `missing` row even when another
-    writer still holds it (lane 5's Codex session left after its mapped lane went)."""
+    """One row for main and every listed session, from one snapshot: name, kind, state (`live` or why there is none),
+    socket, pane."""
     import time
     deadline = time.monotonic() + deadline_s if deadline_s > 0 else None
     out = []
     try:
         got, why = resolve_main(root)
-    except Exception as exc:                         # noqa: BLE001  main's fault never hides the numbered rows
+    except Exception as exc:                         # noqa: BLE001  main's fault never hides the other rows
         got, why = None, f"cannot tell whether the run is live ({type(exc).__name__}: {exc})"
-    out.append(("main", "main", "run", "live" if got else f"unresolved: {why}", *(got[:1] + got[2:] if got else ("", ""))))
-    for row in _rows(root):
-        n = str(row["number"])
-        if row["state"] != "defined":
-            out.append((n, "-", "-", row["state"], "", ""))
-        for w in row["writers"]:
-            if exclude_kinds and w.get("kind") in exclude_kinds:
-                continue
-            if deadline is not None and time.monotonic() >= deadline:
-                out.append((n, w["name"], w["kind"], "unresolved: status resolution budget exceeded", "", ""))
-                continue
-            try:
-                got, why = _resolve_one(w, root)
-            except Exception as exc:                 # noqa: BLE001  one writer's fault never hides the other rows
-                got, why = None, f"cannot tell whether it runs ({type(exc).__name__}: {exc})"
-            if got:
-                out.append((n, w["name"], w["kind"], "live", got[0], got[2]))
-            else:
-                state = ("stopped: " if stopped(why) else "unresolved: ") + why
-                out.append((n, w["name"], w["kind"], state, "", ""))
+    out.append(("main", "run", "live" if got else f"unresolved: {why}", *(got[:1] + got[2:] if got else ("", ""))))
+    for w in _rows(root):
+        if exclude_kinds and w["kind"] in exclude_kinds:
+            continue
+        if deadline is not None and time.monotonic() >= deadline:
+            out.append((w["name"], w["kind"], "unresolved: status resolution budget exceeded", "", ""))
+            continue
+        try:
+            got, why = _resolve_one(w, root)
+        except Exception as exc:                     # noqa: BLE001  one writer's fault never hides the other rows
+            got, why = None, f"cannot tell whether it runs ({type(exc).__name__}: {exc})"
+        if got:
+            out.append((w["name"], w["kind"], "live", got[0], got[2]))
+        else:
+            out.append((w["name"], w["kind"], ("stopped: " if stopped(why) else "unresolved: ") + why, "", ""))
     return out
 
 
@@ -497,7 +429,7 @@ def main(argv=None):
         named = bool(argv)
         if not named:
             _STALLED, _SNAP = set(), {}
-        targets = argv or ["main"] + [w["name"] for r in _rows(root) for w in r["writers"]]                          # the whole listing is one snapshot: a stalled server, once
+        targets = argv or ["main"] + [w["name"] for w in _rows(root)]    # the whole listing is one snapshot: a stalled server, once
         rc = 0
         for t in targets:
             try:
@@ -511,7 +443,7 @@ def main(argv=None):
                 print(f"panes: {t}: {why}", file=sys.stderr)
                 rc = 1
         return rc
-    except (lane_registry.RegistryError, lanes.LaneError) as exc:
+    except sessions.SessionsError as exc:
         print(f"panes: {exc}", file=sys.stderr)
         return 2
     finally:

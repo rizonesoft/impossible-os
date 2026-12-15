@@ -39,7 +39,6 @@ class InfraShareTest(unittest.TestCase):
         self.assertEqual(record.infra_share_alerts({"todo/00-infrastructure/T.md#1": 10}), [])
 
 
-
 class ImageAlertTest(unittest.TestCase):
     def test_low_image_near_the_user_base_alerts(self):
         self.assertIn("0x800000", record.image_alert("0x7fe000"))
@@ -90,34 +89,41 @@ class PinAlert(unittest.TestCase):
             self.assertEqual(len(record.pin_alerts(pin, config)), 1)
 
 
-
-
-class NumberRows(unittest.TestCase):
-    """the lane registry: the digest lists every number 1 to 19, those with no writer included."""
-
-    def test_every_number_has_a_row_and_campaigns_carry_their_run_marker(self):
+class SessionRows(unittest.TestCase):
+    def test_every_listed_session_has_a_row_and_campaigns_carry_their_run_marker(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "os"
             (Path(d) / "sdk/build").mkdir(parents=True)
             (Path(d) / "sdk/build/unattended-run.json").write_text("{}")
             root.mkdir()
-            reg = []
-            for n in range(1, 20):
-                writers = [{"name": f"lane-{n}", "kind": "lane", "repository": ""}] if n <= 8 else []
-                if n == 15:
-                    writers = [{"name": "sdk", "kind": "campaign", "repository": "../sdk"}]
-                elif n in (17, 18, 19):
-                    writers = [{"name": f"lane-{n}", "kind": "manual", "repository": f"../impossible-os-lane-{n}"}]
-                reg.append({"number": n, "state": "retired" if n in (11, 12) else "defined" if writers else "missing",
-                            "writers": writers})
-            rows = record.number_rows(reg, root)
-        self.assertEqual(sorted({r["number"] for r in rows}), list(range(1, 20)))
-        by = {r["number"]: r for r in rows}
-        self.assertEqual(by[11]["state"], "retired")
-        self.assertEqual(by[9]["state"], "missing")
-        self.assertTrue(by[15]["run_marker"])
-        self.assertEqual(by[17]["kind"], "manual")
+            rows = record.session_rows([{"name": "sdk", "kind": "campaign", "repository": "../sdk"},
+                                        {"name": "brand", "kind": "campaign", "repository": "../brand"},
+                                        {"name": "terminal-agy", "kind": "manual", "repository": "../t"}], root)
+        self.assertEqual([r["name"] for r in rows], ["sdk", "brand", "terminal-agy"])
+        self.assertTrue(rows[0]["run_marker"])
+        self.assertFalse(rows[1]["run_marker"])
+        self.assertNotIn("run_marker", rows[2])
+
+    def test_the_shipped_list_names_the_sibling_campaigns_and_their_codex_runners(self):
+        import sessions
+        text = (Path(record.HERE).parents[1] / ".conclave/sessions.toml").read_text()
+        entries = {e["name"]: e for e in sessions.parse(text)}
+        for repo in ("sdk", "brand", "fonts"):
+            self.assertEqual(entries[repo]["kind"], "campaign")
+            self.assertEqual(entries[f"{repo}-codex"]["engine"], "codex")
+        for engine in ("claude", "codex", "agy"):
+            self.assertEqual(entries[f"terminal-{engine}"]["kind"], "manual")
+
+    def test_a_list_that_cannot_be_trusted_is_refused(self):
+        import sessions
+        one = '[[session]]\nname = "a"\nkind = "session"\nengine = "codex"\nrepository = "../a"\nsession = "s"\n'
+        self.assertEqual(len(sessions.parse(one)), 1)
+        for bad in (one + one, one + one.replace('"a"', '"b"'), one.replace('"a"', '"main"'), one.replace("codex", "gpt"),
+                    one.replace('"../a"', '"/a"'), one.replace('kind = "session"', 'kind = "lane"'),
+                    one + 'number = 3\n', one + 'server = "-L ../x"\n', "x = 1", "[["):
+            with self.assertRaises(sessions.SessionsError, msg=bad):
+                sessions.parse(bad)
 
 
 class ParkAlerts(unittest.TestCase):
@@ -168,14 +174,14 @@ class ReviewPasses(unittest.TestCase):
             m = Path(d) / "manifest.jsonl"
             m.write_text("null\n[]\n\"x\"\n" + json.dumps({"todo": "t.md", "section": "1", "ts": "late"}) + "\n"
                          + json.dumps({"todo": "t.md", "section": "1", "kind": "round", "ts": 10}) + "\n")
-            orig_root, orig_lanes, orig_reg = record.ROOT, record.LANES, record.REGISTRY
+            orig_root, orig_list = record.ROOT, record.SESSIONS
             try:
-                record.ROOT, record.LANES, record.REGISTRY = Path(d) / "x", (), []
+                record.ROOT, record.SESSIONS = Path(d) / "x", []
                 (Path(d) / "x/.claude/overnight/reviews").mkdir(parents=True)
                 (Path(d) / "x/.claude/overnight/reviews/manifest.jsonl").write_text(m.read_text())
                 self.assertEqual(record.review_passes(0), {"t.md#1": 1})
             finally:
-                record.ROOT, record.LANES, record.REGISTRY = orig_root, orig_lanes, orig_reg
+                record.ROOT, record.SESSIONS = orig_root, orig_list
 
 
 class Budgets(unittest.TestCase):
@@ -195,9 +201,8 @@ class Budgets(unittest.TestCase):
         orig = record.sh
         try:
             record.sh = lambda *cmd, timeout=40, **kw: seen.append(timeout) or "abc subject"
-            reg = [{"number": n, "state": "defined",
-                    "writers": [{"name": f"s{n}", "kind": "session", "repository": f"../s{n}"}]} for n in range(1, 17)]
-            record.number_rows(reg, Path("/tmp"))
+            record.session_rows([{"name": f"s{n}", "kind": "session", "repository": f"../s{n}"} for n in range(16)],
+                                Path("/tmp"))
         finally:
             record.sh = orig
         self.assertTrue(seen and max(seen) <= 5, seen)
@@ -262,28 +267,4 @@ class JudgeAlertTest(unittest.TestCase):
             p.write_text("{")
             self.assertIn("unreadable", record.judge_alerts(p, 1797267600.0)[0])
 
-
-class HandoffAlertTest(unittest.TestCase):
-    def _bus(self, d, **handoffs):
-        p = Path(d) / "handoffs.json"
-        p.write_text(json.dumps({"version": 1, "handoffs": handoffs}))
-        return p
-
-    def test_a_handoff_integrating_past_four_hours_alerts(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            p = self._bus(d, e545={"handoff_id": "e545a571f3", "lane": "lane-14", "state": "integrating",
-                                   "created_at": 1000.0, "todo_file": "t.md", "section": 17})
-            alerts = record.handoff_alerts(p, 1000.0 + 5 * 3600)
-            self.assertEqual(len(alerts), 1)
-            self.assertIn("e545a571f3", alerts[0])
-
-    def test_a_fresh_integration_and_other_states_are_silent(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            p = self._bus(d, a={"handoff_id": "a", "state": "integrating", "created_at": 1000.0},
-                          b={"handoff_id": "b", "state": "landed", "created_at": 0.0},
-                          c={"handoff_id": "c", "state": "ready", "created_at": 0.0})
-            self.assertEqual(record.handoff_alerts(p, 1000.0 + 3600), [])
-            self.assertEqual(record.handoff_alerts(Path(d) / "missing.json", 0.0), [])
 

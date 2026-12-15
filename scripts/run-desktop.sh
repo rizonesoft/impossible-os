@@ -61,7 +61,8 @@ open_terminal() {
     terminal_worktree "$wt" || return 1
     # The run's own variables may sit in the tmux server's environment; a hands-on session is never the run.
     tmux new-session -d -s "$session" -c "$wt" -- env -u OVERNIGHT_SEQUENCER_RUN -u RUN_ENGINE -u RUN_MODEL \
-      -u RUN_MAIN_LOCK -u CLAUDE_PROJECT_DIR "${cmd[@]}" || return 1
+      -u RUN_MAIN_LOCK -u CLAUDE_PROJECT_DIR "${cmd[@]}" \
+      \; set-environment -t "=$session" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}' || return 1   # the watcher reads it
   fi
   exec tmux attach -t "=$session"
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# watcher.sh -- the run watcher: a Claude session that watches the runner and the worker lanes on a
+# watcher.sh -- the run watcher: a Claude session that watches the runner and the sibling projects on a
 # self-paced loop and steers them (spirals, loops, stalls, product-first drift, dead sessions, red CI).
 #
 #   bash scripts/watcher/watcher.sh start      # recorder + watcher session (tmux), then attach

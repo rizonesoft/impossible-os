@@ -64,43 +64,38 @@ def loop_alerts(name: str, subjects: list[str]) -> list[str]:
 
 ROOT = Path(sh("git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
 D = ROOT / ".claude/overnight/watcher"
-if str(HERE.parent) not in sys.path:
-    sys.path.insert(0, str(HERE.parent))
+for _p in (str(HERE.parent), str(HERE)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
-def registry() -> tuple[list[dict], str]:
-    """The lane registry's rows (scripts/lane_registry.py: every number 1 to 19), and why not when it cannot be read."""
+def listed() -> tuple[list[dict], str]:
+    """The sessions of .conclave/sessions.toml, and why not when it cannot be read."""
     try:
-        import lane_registry                          # noqa: PLC0415  (scripts/, on the path above)
-        return lane_registry.rows(ROOT), ""
+        import sessions                               # noqa: PLC0415  (scripts/watcher/, this file's own directory)
+        return sessions.load(ROOT), ""
     except Exception as exc:                          # noqa: BLE001  any failure is reported as an ALERT, never hidden
         return [], f"{type(exc).__name__}: {exc}"
 
 
-def number_rows(reg: list[dict], root: Path) -> list[dict]:
-    """The digest's rows: one per writer of every number 1 to 19, and one for a number with none (retired or
-    missing), so the snapshot always lists all nineteen. A session's, manual lane's or campaign's row carries its
-    checkout's last commit; a campaign's whether its run marker exists (read only: the watcher never writes another
-    repository)."""
+def session_rows(entries: list[dict], root: Path) -> list[dict]:
+    """The snapshot's rows, one per listed session, each with its checkout's last commit; a campaign's also says
+    whether its run marker exists (read only: the watcher never writes another repository)."""
     out = []
     end = time.monotonic() + 20                       # every checkout probe together: the snapshot must still be saved
-    for r in reg:
-        for w in r["writers"] or [{"name": "-", "kind": "-", "repository": ""}]:
-            row = {"number": r["number"], "state": r["state"], "name": w["name"], "kind": w["kind"]}
-            if w["kind"] in ("session", "watcher", "campaign", "manual"):
-                repo = (root / w["repository"]).resolve()
-                left = int(end - time.monotonic())
-                row["head"] = (sh("git", "-C", str(repo), "log", "-1", "--format=%h %s", timeout=min(5, left))
-                               .strip()[:120] if left > 0 else "")
-                if w["kind"] == "campaign":
-                    row["run_marker"] = (repo / "build/unattended-run.json").exists()
-            out.append(row)
+    for e in entries:
+        repo = (root / e["repository"]).resolve()
+        left = int(end - time.monotonic())
+        row = {"name": e["name"], "kind": e["kind"],
+               "head": (sh("git", "-C", str(repo), "log", "-1", "--format=%h %s", timeout=min(5, left))
+                        .strip()[:120] if left > 0 else "")}
+        if e["kind"] == "campaign":
+            row["run_marker"] = (repo / "build/unattended-run.json").exists()
+        out.append(row)
     return out
 
 
-REGISTRY, REGISTRY_ERROR = registry()
-# The lane-system lanes the registry knows (every lane in the lane map); sessions and campaigns are read separately.
-LANES = tuple(w["name"] for r in REGISTRY for w in r["writers"] if w["kind"] == "lane")
+SESSIONS, SESSIONS_ERROR = listed()
 
 
 def git(*a: str) -> str:
@@ -143,15 +138,13 @@ def _manifest_lines(path: Path) -> list[str]:
 
 
 def review_passes(since: int) -> dict:
-    """Review passes per section since SINCE, across main and every lane worktree's manifest.
+    """Review passes per section since SINCE, across the run's manifest and each operator terminal's.
 
     A broker launch and its completion receipt are one pass: they share the prompt digest and kind."""
     c: collections.Counter = collections.Counter()
     manifests = [ROOT / ".claude/overnight/reviews/manifest.jsonl"]
-    manifests += [ROOT.parent / f"impossible-os-{ln}/.claude/overnight/reviews/manifest.jsonl" for ln in LANES]
-    # Registered sessions in OS worktrees (lane 10, lane 14's session, lane 5's Codex writer) review there too.
-    manifests += [(ROOT / w["repository"]).resolve() / ".claude/overnight/reviews/manifest.jsonl"
-                  for r in REGISTRY for w in r["writers"] if w["kind"] == "session"]
+    manifests += [(ROOT / e["repository"]).resolve() / ".claude/overnight/reviews/manifest.jsonl"
+                  for e in SESSIONS if e["kind"] == "manual"]
     seen = set()
     for m in manifests:
         lines = _manifest_lines(m)
@@ -179,7 +172,7 @@ SPIRAL_ACTIVE_S = 3 * 3600
 def spiral_alerts(day: dict, recent: dict) -> list[str]:
     """ALERT lines for a review chain of 20 or more passes in 24 h that is still running: a section with no pass in
     the last SPIRAL_ACTIVE_S has ended or moved on, and re-alerting it every check all day only buries live signals
-    (2026-12-13: two chains, one on lane 14 and one on main, alerted for hours after their last pass)."""
+    (2026-12-13: two chains, one of them on main, alerted for hours after their last pass)."""
     return [f"ALERT spiral? {sec} has {n} review passes in 24 h" for sec, n in day.items() if n >= 20 and sec in recent]
 
 
@@ -230,30 +223,6 @@ def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
 STUCK_INTEGRATING_SECONDS = 4 * 3600
 
 
-def handoff_alerts(handoffs_path: Path, now: float) -> list[str]:
-    """ALERT for a handoff that has been integrating for more than four hours: main finished or dropped it but the bus
-    still holds it, so its lane cannot claim. 2026-12-14: lane-14 e545a571f3 sat integrating from 14:20 to past 21:00
-    after its changes were on main, because integrate-done could not record a landing made under another handoff, and
-    the watcher read only the lane's last line ("blocking wait") and missed it. Main's longest real integration that
-    day took about 3.5 h. No bus file means no lanes and no alert."""
-    try:
-        data = json.loads(handoffs_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        return [f"ALERT lane bus handoffs {handoffs_path} unreadable"]
-    handoffs = data.get("handoffs", {}) if isinstance(data, dict) else {}
-    out = []
-    for h in (handoffs.values() if isinstance(handoffs, dict) else handoffs):
-        if not isinstance(h, dict) or h.get("state") != "integrating":
-            continue
-        since = h.get("created_at")
-        if isinstance(since, (int, float)) and now - since > STUCK_INTEGRATING_SECONDS:
-            out.append(f"ALERT handoff {h.get('handoff_id')} ({h.get('lane')}: {h.get('todo_file')} s{h.get('section')}) "
-                       f"integrating for {int((now - since) // 3600)} h: landed but not closed, or stalled on main")
-    return out
-
-
 def judge_alerts(spend_path: Path, now: float) -> list[str]:
     """ALERT when the mechanics judge cannot answer: a paid call's pending marker older than an hour (the judge then
     refuses every paid call; 2026-12-12 22:06 to 2026-12-14 19:30 it did, unseen, because a judge failure falls back
@@ -282,11 +251,11 @@ def judge_alerts(spend_path: Path, now: float) -> list[str]:
     return out
 
 
-# A writer that waits for someone else to decide (CLAUDE.md Operating Mandate: decide, record, build). 2026-12-12: lane 14
+# A writer that waits for someone else to decide (CLAUDE.md Operating Mandate: decide, record, build). 2026-12-12: a writer
 # wrote "I'll check main and Helio for a decision on the accent calculation" and waited; the watcher read only its last
 # line ("Waiting for background terminal") and the operator caught it. Steer text is skipped: steers quote these words.
 # Codex's hook-trust prompt (its own strings: "Hooks need review", "1 hook is new or changed.", "Trust all and
-# continue") holds a restarted writer in a new checkout or after a hook change until someone answers it (lanes s47).
+# continue") holds a restarted writer in a new checkout or after a hook change until someone answers it.
 _PARK = re.compile(r"\b(for|on|awaiting|await|wait(ing)? (for|on)) (a|an|the|your|operator|owner)?[ -]?(decision|approval|confirmation|sign-off|go-ahead)"
                    r"|decision (for you|from (main|the operator|helio))|shall i (proceed|continue)|should i (proceed|continue)"
                    r"|waiting (for|on) (the )?(operator|owner|you)\b|holding for (your|the|an?) |run\.sh stop|goal (stalled|blocked)|(can|will) resume once|blocked by shared infrastructure"
@@ -302,7 +271,7 @@ def park_alerts(name: str, screen: str) -> list[str]:
 
 
 # A Codex writer whose turn has ended sits at its composer with no "Working"/"Waiting" line: it does nothing until
-# someone types. Codex lanes never stop between sections, so that is always a fault (2026-12-13: lane 5 stamped a
+# someone types. Codex runners never stop between sections, so that is always a fault (2026-12-13: one stamped a
 # section at 10:01 and sat idle until the operator saw it; the recorder only looked for decision phrasing).
 _CODEX_BUSY = re.compile(r"(Working|Waiting for background terminal|Compacting context|Running) \(|esc to interrupt")
 _CODEX_DONE = re.compile(r"Worked for [^•]*•\s*(\d{1,2}:\d{2})")
@@ -329,18 +298,18 @@ def pane_screens(root: Path) -> dict[str, str]:
     out = {}
     for row in sh("python3", "scripts/watcher/panes.py", "--status-automated", cwd=root, timeout=20).splitlines():
         f = row.split("\t")
-        if len(f) < 6 or f[2] in ("watcher", "manual"):  # watcher quotes alerts; manual lanes are operator-driven (never idle/park alerted)
+        if len(f) < 5 or f[1] in ("watcher", "manual"):  # watcher quotes alerts; manual sessions are the operator's
             continue
-        if f[3] == "live" and f[5]:
-            out[f[1]] = sh("tmux", "-S", f[4], "capture-pane", "-p", "-S", "-60", "-t", f[5], timeout=5)
-        elif (m := _NO_PANE.search(f[3])):
-            out[f[1]] = sh("tmux", "capture-pane", "-p", "-S", "-60", "-t", f"={m.group(1)}:", timeout=5)
+        if f[2] == "live" and f[4]:
+            out[f[0]] = sh("tmux", "-S", f[3], "capture-pane", "-p", "-S", "-60", "-t", f[4], timeout=5)
+        elif (m := _NO_PANE.search(f[2])):
+            out[f[0]] = sh("tmux", "capture-pane", "-p", "-S", "-60", "-t", f"={m.group(1)}:", timeout=5)
     return out
 
 
 def stash_alerts(listing: str, now: int, max_age: int = 3600) -> list[str]:
     """ALERT for each stash older than MAX_AGE: refs/stash is shared by every worktree, so one listing covers every
-    lane and session. 2026-12-12: lane 14 left its clip and transform work in a stash after two queue cut-offs, and the
+    session. 2026-12-12: a writer left its clip and transform work in a stash after two queue cut-offs, and the
     watcher did not see it. LISTING is `git stash list --format=%ct%x09%gs`."""
     out = []
     for line in listing.splitlines():
@@ -367,24 +336,10 @@ def main() -> int:
         start = int(time.time())
         (D / "start_epoch").write_text(f"{start}\n")
     now = int(time.time())
-    live = {}
-    try:
-        live = json.loads(sh("python3", "scripts/lanes.py", "live", cwd=ROOT) or "{}")
-    except ValueError:
-        pass  # fail-direction: unparseable lane state reads as no lanes live, so no stall alert fires
     run = sh("bash", "scripts/run.sh", "status", cwd=ROOT)
     origin = git("rev-parse", "origin/main").strip()
     main_recent = git("log", "-8", "--no-merges", "--format=%s", "main").splitlines()
-    lanes = {}
-    for ln in LANES:
-        b = f"lane/{ln}"
-        last = git("log", "-1", "--format=%ct%x09%s", b).strip().split("\t", 1)
-        lanes[ln] = {"head": git("rev-parse", "--short", b).strip(),
-                     "new": len(git("log", f"--since=@{start}", "--oneline", b, "--not", "HEAD").splitlines()),
-                     "last_commit": int(last[0]) if last and last[0].isdigit() else 0,
-                     "subj": last[1][:120] if len(last) > 1 else "",
-                     "recent": git("log", "-8", "--format=%s", b).splitlines()}
-    numbers = number_rows(REGISTRY, ROOT)
+    rows = session_rows(SESSIONS, ROOT)
     ci_raw = sh("gh", "run", "list", "--branch", "main", "--limit", "20", "--json",
                 "headSha,conclusion,status,workflowName", cwd=ROOT)
     try:
@@ -398,31 +353,19 @@ def main() -> int:
     except OSError:
         pass  # fail-direction: no build log yet means no image size to judge
     snap = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "t": now, "elapsed_h": round((now - start) / 3600, 2),
-            "bus": sh("python3", "scripts/lane_bus.py", "status", cwd=ROOT), "live": live, "run": run,
+            "run": run,
             "origin_main": origin[:9], "main": commit_split(f"@{start}"),
-            "lanes": {k: {kk: vv for kk, vv in v.items() if kk != "recent"} for k, v in lanes.items()},
-            "passes_24h": review_passes(now - 86400), "image_end": img, "numbers": numbers,
+            "passes_24h": review_passes(now - 86400), "image_end": img, "sessions": rows,
             "ci_head": [f"{r['workflowName']}:{r['status']}/{r.get('conclusion')}" for r in ci]}
     with (D / "snapshots.jsonl").open("a") as f:
         f.write(json.dumps(snap) + "\n")
 
-    if REGISTRY_ERROR:
-        print(f"ALERT lane registry unreadable: {REGISTRY_ERROR[:160]}")
-    for row in numbers:
-        if row["state"] == "missing":
-            print(f"ALERT lane {row['number']} has no definition in the lane map or .conclave/registry.toml")
+    if SESSIONS_ERROR:
+        print(f"ALERT session list unreadable: {SESSIONS_ERROR[:160]}")
     for a in spiral_alerts(snap["passes_24h"], review_passes(now - SPIRAL_ACTIVE_S)):
         print(a)
     for a in infra_share_alerts(snap["passes_24h"]):
         print(a)
-    for ln, v in lanes.items():
-        base = max(v["last_commit"], start)
-        if live.get(ln) == "live" and now - base > 3 * 3600:
-            print(f"ALERT stall? {ln} live, no commit for {(now - base) // 3600}h ({v['subj'][:60]})")
-        if live.get(ln) == "damaged":
-            print(f"ALERT {ln} lane record damaged")
-        for a in loop_alerts(ln, v["recent"]):
-            print(a)
     for a in loop_alerts("main", main_recent):
         print(a)
     if any(r.get("conclusion") == "failure" for r in ci):
@@ -431,13 +374,6 @@ def main() -> int:
         if line.startswith(("session:", "heartbeat:")) and "alive" not in line:
             print(f"ALERT main run {line.strip()}")
     for a in pin_alerts(ROOT / ".conclave/reviewers.toml", Path.home() / ".codex/config.toml"):
-        print(a)
-    try:
-        import lanes as _lanes_mod
-        _handoffs = _lanes_mod.bus_dir() / "handoffs.json"
-    except Exception:  # noqa: BLE001  fail-direction: no bus directory means no lanes and no handoff alert
-        _handoffs = None
-    for a in handoff_alerts(_handoffs, now) if _handoffs else []:
         print(a)
     for a in judge_alerts(Path.home() / ".conclave" / "mechanics-spend.json", now):
         print(a)

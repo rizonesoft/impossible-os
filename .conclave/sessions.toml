@@ -1,0 +1,82 @@
+# The sessions the watcher knows beside the run on main, each by its name. Read through scripts/watcher/sessions.py,
+# which refuses a file it cannot fully validate.
+#
+# Each [[session]]: name; kind (watcher | session | campaign | manual); engine; repository (relative to this repository's
+# root); session (its tmux session). server: a tmux socket path or "-L <label>", when it is not the default one.
+# A campaign's writer is the pane its run record names, a session's the pane its launcher recorded. The watcher reads
+# and reports manual sessions and never steers, nudges or alerts on them.
+
+[[session]]
+name = "watcher"
+kind = "watcher"
+engine = "claude"
+repository = "."
+session = "impossible-os-watcher"
+
+# Their launchers run plain tmux, whose default socket follows $TMUX_TMPDIR: "-L default" resolves the same way.
+[[session]]
+name = "sdk"
+kind = "campaign"
+engine = "claude"
+repository = "../SDK"
+session = "impossible-sdk-run"
+server = "-L default"
+
+[[session]]
+name = "sdk-codex"
+kind = "session"
+engine = "codex"
+repository = "../SDK"
+session = "impossible-sdk-codex"
+
+[[session]]
+name = "brand"
+kind = "campaign"
+engine = "claude"
+repository = "../Brand"
+session = "impossible-brand-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "brand-codex"
+kind = "session"
+engine = "codex"
+repository = "../Brand"
+session = "impossible-brand-codex"
+
+[[session]]
+name = "fonts"
+kind = "campaign"
+engine = "claude"
+repository = "../Fonts"
+session = "impossible-fonts-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "fonts-codex"
+kind = "session"
+engine = "codex"
+repository = "../Fonts"
+session = "impossible-fonts-codex"
+
+# The operator's own terminals (scripts/run-desktop.sh terminal <engine>).
+[[session]]
+name = "terminal-claude"
+kind = "manual"
+engine = "claude"
+repository = "../impossible-os-terminal-claude"
+session = "impossible-os-terminal-claude"
+
+[[session]]
+name = "terminal-codex"
+kind = "manual"
+engine = "codex"
+repository = "../impossible-os-terminal-codex"
+session = "impossible-os-terminal-codex"
+
+[[session]]
+name = "terminal-agy"
+kind = "manual"
+engine = "agy"
+repository = "../impossible-os-terminal-agy"
+session = "impossible-os-terminal-agy"

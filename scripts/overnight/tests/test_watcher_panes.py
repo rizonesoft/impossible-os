@@ -9,6 +9,7 @@ killed at teardown.
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import shutil
@@ -116,19 +117,6 @@ def test_a_custom_socket_run_beside_a_same_named_default_session(tmp_path, serve
     assert panes.resolve_main(root)[0] == (real, "impossible-os-run", writer)
 
 
-def test_a_lane_resolves_from_its_lifecycle_record(tmp_path, servers, monkeypatch):
-    sock = servers("lanes")
-    agy = str(servers.bin / "agy")
-    writer = _session(sock, "impossible-os-lane-2-x", [agy, "600"])
-    _split(sock, "impossible-os-lane-2-x", [agy, "600"])           # a second writer-looking pane
-    _wait_cmd(sock, writer, "agy")
-    life = {"writer": {"socket": sock, "session": "impossible-os-lane-2-x", "pane": writer}}
-    monkeypatch.setattr(panes.lanes, "read_life", lambda lane: (life if lane == "lane-2" else {}, False))
-    assert panes.resolve_lane("lane-2")[0] == (sock, "impossible-os-lane-2-x", writer)
-    got, why = panes.resolve_lane("lane-5")
-    assert got is None and "no recorded writer" in why
-
-
 def test_steer_and_check_use_the_resolver():
     steer = (SCRIPTS / "watcher/steer.sh").read_text()
     check = (SCRIPTS / "watcher/check.sh").read_text()
@@ -188,16 +176,12 @@ def test_box_cli_prints_a_state_word():
 
 
 def _registry_root(tmp_path, entries):
-    """A primary checkout with a lane map (main, lanes 1 to 3) and a registry of ENTRIES (the lane registry)."""
-    sys.path.insert(0, str(SCRIPTS / "overnight" / "tests"))
-    import test_four_lanes as fl
+    """A primary checkout whose session list (.conclave/sessions.toml) holds ENTRIES."""
     root = tmp_path / "root"
     (root / ".conclave").mkdir(parents=True, exist_ok=True)
     (root / ".claude/state").mkdir(parents=True, exist_ok=True)
-    (root / ".conclave/lanes.toml").write_text(fl.FOUR_LANE_MAP)
-    (root / ".conclave/registry.toml").write_text("".join(
-        "[[entry]]\n" + "".join(f'{k} = {v!r}\n'.replace("'", '"') if isinstance(v, str) else f"{k} = {v}\n"
-                                for k, v in e.items()) + "\n" for e in entries))
+    (root / ".conclave/sessions.toml").write_text("".join(
+        "[[session]]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in e.items()) + "\n" for e in entries))
     return root
 
 
@@ -208,13 +192,12 @@ def test_a_registered_session_resolves_its_recorded_writer_not_an_operator_split
     split = _split(sock, "impossible-os-mechanics", [node, "600"])        # an operator's split running a writer
     _wait_cmd(sock, writer, "node")
     _wait_cmd(sock, split, "node")
-    root = _registry_root(tmp_path, [{"number": 10, "name": "mechanics", "kind": "session", "engine": "claude",
+    root = _registry_root(tmp_path, [{"name": "mechanics", "kind": "session", "engine": "claude",
                                       "repository": "../m", "session": "impossible-os-mechanics", "server": sock}])
     got, why = panes.resolve("mechanics", root)
     assert got is None and "recorded no writer pane" in why                 # nothing recorded: never a guess
     _tmux(sock, "set-environment", "-t", "=impossible-os-mechanics", "IMPOSSIBLE_OS_WRITER_PANE", writer)
     assert panes.resolve("mechanics", root)[0] == (sock, "impossible-os-mechanics", writer)
-    assert panes.resolve("10", root)[0] == (sock, "impossible-os-mechanics", writer)
 
 
 def test_a_campaign_resolves_on_its_own_server_by_its_run_record(tmp_path, servers):
@@ -226,7 +209,7 @@ def test_a_campaign_resolves_on_its_own_server_by_its_run_record(tmp_path, serve
     _wait_cmd(named, writer, "node")
     _wait_cmd(named, split, "node")
     pid = int(_tmux(named, "display-message", "-p", "-t", writer, "#{pane_pid}").strip())
-    root = _registry_root(tmp_path, [{"number": 16, "name": "brand", "kind": "campaign", "engine": "claude",
+    root = _registry_root(tmp_path, [{"name": "brand", "kind": "campaign", "engine": "claude",
                                       "repository": "../brand", "session": "impossible-brand-run", "server": named}])
     got, why = panes.resolve("brand", root)
     assert got is None and "no run record" in why
@@ -240,35 +223,17 @@ def test_a_campaign_resolves_on_its_own_server_by_its_run_record(tmp_path, serve
 def test_a_target_the_registry_does_not_know_is_refused(tmp_path, monkeypatch, capsys):
     root = _registry_root(tmp_path, [])
     monkeypatch.setattr(panes, "_root", lambda: root)
-    assert panes.main(["nosuch"]) == 2 and "not main, a lane" in capsys.readouterr().err
+    assert panes.main(["nosuch"]) == 2 and "not main or a listed session" in capsys.readouterr().err
     steer = (SCRIPTS / "watcher/steer.sh").read_text()
-    assert '[ "$rc" -eq 2 ] && { echo "$T is not a registered target; not delivered" >&2; exit 2; }' in steer
+    assert '[ "$rc" -eq 2 ] && { echo "$T is not a listed target; not delivered" >&2; exit 2; }' in steer
 
 
-def test_a_number_with_two_live_writers_is_refused(tmp_path, servers, monkeypatch):
-    sock = servers("two")
-    agy, node = str(servers.bin / "agy"), str(servers.bin / "node")
-    lane = _session(sock, "impossible-os-lane-2-x", [agy, "600"])
-    other = _session(sock, "impossible-os-lane-2-codex", [node, "600"])
-    _wait_cmd(sock, lane, "agy")
-    _wait_cmd(sock, other, "node")
-    _tmux(sock, "set-environment", "-t", "=impossible-os-lane-2-codex", "IMPOSSIBLE_OS_WRITER_PANE", other)
-    life = {"writer": {"socket": sock, "session": "impossible-os-lane-2-x", "pane": lane}}
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: (life if ln == "lane-2" else {}, False))
-    root = _registry_root(tmp_path, [{"number": 2, "name": "lane-2-codex", "kind": "session", "engine": "codex",
-                                      "repository": "../c", "session": "impossible-os-lane-2-codex", "server": sock}])
-    got, why = panes.resolve("2", root)
-    assert got is None and "2 live writers" in why
-
-
-def test_the_status_rows_show_every_number_with_no_live_writer(tmp_path, monkeypatch):
-    root = _registry_root(tmp_path, [{"number": 15, "name": "sdk", "kind": "campaign", "engine": "claude",
+def test_the_status_rows_show_every_listed_session_with_no_live_writer(tmp_path):
+    root = _registry_root(tmp_path, [{"name": "sdk", "kind": "campaign", "engine": "claude",
                                       "repository": "../sdk", "session": "impossible-sdk-run"}])
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
     rows = {r[0]: r for r in panes.status_rows(root)}
-    assert set(rows) >= {"main", *map(str, range(1, 17))}
-    assert rows["11"][3] == "retired" and rows["4"][3] == "retired" and rows["9"][3] == "missing"
-    assert rows["15"][1] == "sdk" and rows["15"][3].startswith(("stopped", "unresolved"))
+    assert set(rows) == {"main", "sdk"}
+    assert rows["sdk"][1] == "campaign" and rows["sdk"][2].startswith(("stopped", "unresolved"))
 
 
 def _campaign_fixture(tmp_path, servers):
@@ -277,7 +242,7 @@ def _campaign_fixture(tmp_path, servers):
     writer = _session(sock, "impossible-brand-run", [node, "600"])
     _wait_cmd(sock, writer, "node")
     pid = int(_tmux(sock, "display-message", "-p", "-t", writer, "#{pane_pid}").strip())
-    root = _registry_root(tmp_path, [{"number": 16, "name": "brand", "kind": "campaign", "engine": "claude",
+    root = _registry_root(tmp_path, [{"name": "brand", "kind": "campaign", "engine": "claude",
                                       "repository": "../brand", "session": "impossible-brand-run", "server": sock}])
     (tmp_path / "brand/build").mkdir(parents=True)
     return sock, writer, pid, root, tmp_path / "brand/build"
@@ -311,23 +276,6 @@ def test_a_damaged_or_mismatched_campaign_record_never_reads_as_stopped_or_picks
     assert ident["pane"] == writer and ident["engine"] == "agy"                         # the live engine, not the registry's
 
 
-def test_a_named_writer_sharing_its_number_with_another_live_writer_is_refused(tmp_path, servers, monkeypatch):
-    sock = servers("named")
-    agy, node = str(servers.bin / "agy"), str(servers.bin / "node")
-    lane = _session(sock, "impossible-os-lane-2-x", [agy, "600"])
-    other = _session(sock, "impossible-os-lane-2-codex", [node, "600"])
-    _wait_cmd(sock, lane, "agy")
-    _wait_cmd(sock, other, "node")
-    _tmux(sock, "set-environment", "-t", "=impossible-os-lane-2-codex", "IMPOSSIBLE_OS_WRITER_PANE", other)
-    life = {"writer": {"socket": sock, "session": "impossible-os-lane-2-x", "pane": lane}}
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: (life if ln == "lane-2" else {}, False))
-    root = _registry_root(tmp_path, [{"number": 2, "name": "lane-2-codex", "kind": "session", "engine": "codex",
-                                      "repository": "../c", "session": "impossible-os-lane-2-codex", "server": sock}])
-    for target in ("lane-2-codex", "lane-2"):
-        got, why = panes.resolve(target, root)
-        assert got is None and "2 live writers" in why
-
-
 def test_the_main_engine_is_the_one_the_run_was_started_with(tmp_path):
     root = tmp_path / "r"
     (root / ".claude/state").mkdir(parents=True)
@@ -336,17 +284,6 @@ def test_the_main_engine_is_the_one_the_run_was_started_with(tmp_path):
     assert panes.main_engine(root) == "agy"
     (root / ".claude/state/run-engine").write_text("gpt\n")
     assert panes.main_engine(root) == ""
-
-
-def test_status_keeps_a_missing_row_beside_a_surviving_writer(tmp_path, monkeypatch):
-    # Number 4 stands in for a number the lane map must define (the shipped rule requires only 1 to 3, which the
-    # fixture map has): its lane is gone while a registered session still holds the number.
-    monkeypatch.setattr(panes.lane_registry, "REQUIRED_IN_MAP", (1, 2, 3, 4))
-    root = _registry_root(tmp_path, [{"number": 4, "name": "lane-4-codex", "kind": "session", "engine": "codex",
-                                      "repository": "../c", "session": "s4"}])
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
-    rows = [r for r in panes.status_rows(root) if r[0] == "4"]
-    assert ("4", "-", "-", "missing", "", "") in rows and any(r[1] == "lane-4-codex" for r in rows)
 
 
 def _steer_env(tmp_path, root):
@@ -359,13 +296,13 @@ def test_steer_refuses_an_unregistered_target_and_reports_a_codex_steer_unverifi
     writer = _session(sock, "lane-9-codex", [str(servers.bin / "codex"), "600"])
     _wait_cmd(sock, writer, "codex")
     _tmux(sock, "set-environment", "-t", "=lane-9-codex", "IMPOSSIBLE_OS_WRITER_PANE", writer)
-    root = _registry_root(tmp_path, [{"number": 9, "name": "w9", "kind": "session", "engine": "codex",
+    root = _registry_root(tmp_path, [{"name": "w9", "kind": "session", "engine": "codex",
                                       "repository": "../c", "session": "lane-9-codex", "server": sock}])
     steer = str(SCRIPTS / "watcher/steer.sh")
     r = subprocess.run(["bash", steer, "nosuch", "hello"], env=_steer_env(tmp_path, root), capture_output=True,
                        text=True, timeout=60)
-    assert r.returncode == 2 and "not a registered target" in r.stderr, r.stderr
-    r = subprocess.run(["bash", steer, "9", "hello"], env=_steer_env(tmp_path, root), capture_output=True,
+    assert r.returncode == 2 and "not a listed target" in r.stderr, r.stderr
+    r = subprocess.run(["bash", steer, "w9", "hello"], env=_steer_env(tmp_path, root), capture_output=True,
                        text=True, timeout=60)
     assert r.returncode == 3 and "unverified" in r.stderr, r.stderr + r.stdout
     log = (root / ".claude/overnight/watcher/steering.log").read_text()
@@ -428,7 +365,7 @@ def _fake_claude(tmp_path, sock, source, session="w10"):
     writer = _session(sock, session, ["bash", "-c", f"exec -a claude {sys.executable} {fake}"])
     _wait_cmd(sock, writer, "claude")
     _tmux(sock, "set-environment", "-t", f"={session}", "IMPOSSIBLE_OS_WRITER_PANE", writer)
-    return _registry_root(tmp_path, [{"number": 10, "name": "mechanics", "kind": "session", "engine": "claude",
+    return _registry_root(tmp_path, [{"name": "mechanics", "kind": "session", "engine": "claude",
                                       "repository": "../m", "session": session, "server": sock}])
 
 
@@ -455,37 +392,10 @@ def test_a_tmux_that_cannot_be_asked_reads_unresolved_never_stopped(tmp_path, mo
     shut = tmp_path / "shut"
     shut.mkdir(mode=0o000)                           # a socket directory tmux cannot enter: not proof of absence
     try:
-        root = _registry_root(tmp_path, [{"number": 10, "name": "mechanics", "kind": "session", "engine": "claude",
+        root = _registry_root(tmp_path, [{"name": "mechanics", "kind": "session", "engine": "claude",
                                           "repository": "../m", "session": "s10", "server": str(shut / "s.sock")}])
-        monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
-        row = next(r for r in panes.status_rows(root) if r[1] == "mechanics")
-        assert row[3].startswith("unresolved: cannot tell"), row
-    finally:
-        shut.chmod(0o700)
-
-
-def test_a_damaged_lane_record_reads_unresolved(tmp_path, monkeypatch):
-    root = _registry_root(tmp_path, [])
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, ln == "lane-2"))
-    row = next(r for r in panes.status_rows(root) if r[1] == "lane-2")
-    assert row[3].startswith("unresolved: cannot tell"), row
-
-
-def test_a_writer_is_not_steered_while_its_number_s_other_writer_cannot_be_read(tmp_path, servers, monkeypatch):
-    sock = servers("compete")
-    agy = str(servers.bin / "agy")
-    lane = _session(sock, "impossible-os-lane-2-x", [agy, "600"])
-    _wait_cmd(sock, lane, "agy")
-    shut = tmp_path / "shut"
-    shut.mkdir(mode=0o000)                           # lane 2's Codex session sits where tmux cannot be asked
-    try:
-        life = {"writer": {"socket": sock, "session": "impossible-os-lane-2-x", "pane": lane}}
-        monkeypatch.setattr(panes.lanes, "read_life", lambda ln: (life if ln == "lane-2" else {}, False))
-        root = _registry_root(tmp_path, [{"number": 2, "name": "lane-2-codex", "kind": "session", "engine": "codex",
-                                          "repository": "../c", "session": "c2", "server": str(shut / "s.sock")}])
-        for target in ("2", "lane-2"):
-            got, why = panes.resolve(target, root)
-            assert got is None and "other writer cannot be read" in why, why
+        row = next(r for r in panes.status_rows(root) if r[0] == "mechanics")
+        assert row[2].startswith("unresolved: cannot tell"), row
     finally:
         shut.chmod(0o700)
 
@@ -503,7 +413,7 @@ def test_bad_campaign_fields_never_crash_the_digest_or_pick_a_pane(tmp_path, ser
         (build / "unattended-launch.json").write_text(
             f'{{"session": "r", "tmux_session": "impossible-brand-run", "pid": {pid}, "agent": {bad}}}')
         rows = panes.status_rows(root)                                    # never raises
-        assert len([r for r in rows if r[0] != "main"]) >= 16
+        assert [r[0] for r in rows] == ["main", "brand"]
         ident, _ = panes.identify("brand", root)
         assert ident is None or ident["engine"] == ""
     for bad in ('"1"', "true", "-5"):
@@ -516,29 +426,19 @@ def test_bad_campaign_fields_never_crash_the_digest_or_pick_a_pane(tmp_path, ser
     (build / "unattended-run.json").unlink()
 
 
-def test_an_uncertain_or_starting_lane_writer_reads_unresolved(tmp_path, monkeypatch):
-    root = _registry_root(tmp_path, [])
-    records = {"lane-2": {"writer_uncertain": True}, "lane-3": {"writer": {"socket": "/s", "session": "x"}}}
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: (records.get(ln, {}), False))
-    rows = {r[1]: r for r in panes.status_rows(root)}
-    assert rows["lane-2"][3].startswith("unresolved: cannot tell"), rows["lane-2"]
-    assert rows["lane-3"][3].startswith("unresolved: cannot tell"), rows["lane-3"]
-    assert rows["lane-1"][3].startswith("stopped"), rows["lane-1"]
-
-
-def test_a_damaged_or_blocking_main_record_never_hides_the_numbered_rows(tmp_path, monkeypatch):
+def test_a_damaged_or_blocking_main_record_never_hides_the_other_rows(tmp_path):
     import time
-    root = _registry_root(tmp_path, [])
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
+    root = _registry_root(tmp_path, [{"name": "a", "kind": "session", "engine": "codex", "repository": "../a",
+                                      "session": "sa", "server": str(tmp_path / "none.sock")}])
     ident = root / ".claude/state/run-identity"
     ident.write_text("/tmp/s\x00ck\nimpossible-os-run\n")
     rows = panes.status_rows(root)
-    assert rows[0][3].startswith("unresolved") and len(rows) >= 17
+    assert rows[0][2].startswith("unresolved") and [r[0] for r in rows] == ["main", "a"]
     ident.unlink()
     os.mkfifo(ident)                                  # a FIFO at the record's path: read without blocking
     t = time.monotonic()
     rows = panes.status_rows(root)
-    assert time.monotonic() - t < 10 and rows[0][3].startswith("unresolved")
+    assert time.monotonic() - t < 10 and rows[0][2].startswith("unresolved")
 
 
 def test_a_null_process_field_is_refused_not_ignored(tmp_path, servers):
@@ -655,7 +555,7 @@ def test_an_antigravity_writer_gets_alt_m_and_codex_does_not(tmp_path, servers):
         writer = _session(sock, f"s-{engine}", [str(exe), "600"])
         _wait_cmd(sock, writer, name)
         _tmux(sock, "set-environment", "-t", f"=s-{engine}", "IMPOSSIBLE_OS_WRITER_PANE", writer)
-        root = _registry_root(case, [{"number": 9, "name": "w9", "kind": "session", "engine": engine,
+        root = _registry_root(case, [{"name": "w9", "kind": "session", "engine": engine,
                                       "repository": "../c", "session": f"s-{engine}", "server": sock}])
         env = {**_steer_env(tmp_path, root), "PATH": f"{_shim(case, 99)}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
         r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "w9", "hello"], env=env,
@@ -672,16 +572,16 @@ def test_two_steers_to_one_writer_never_interleave(tmp_path, servers):
     writer = _session(sock, "s-c", [str(exe), "600"])
     _wait_cmd(sock, writer, "codex")
     _tmux(sock, "set-environment", "-t", "=s-c", "IMPOSSIBLE_OS_WRITER_PANE", writer)
-    root = _registry_root(tmp_path, [{"number": 9, "name": "w9", "kind": "session", "engine": "codex",
+    root = _registry_root(tmp_path, [{"name": "w9", "kind": "session", "engine": "codex",
                                       "repository": "../c", "session": "s-c", "server": sock}])
     env = {**_steer_env(tmp_path, root), "PATH": f"{_shim(tmp_path, 99)}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
-    procs = [subprocess.Popen(["bash", str(SCRIPTS / "watcher/steer.sh"), t, f"steer-{t}"], env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for t in ("w9", "9")]
+    procs = [subprocess.Popen(["bash", str(SCRIPTS / "watcher/steer.sh"), "w9", f"steer-{t}"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for t in ("one", "two")]
     for p in procs:
         p.wait(timeout=90)
     keys = [k.split()[-1] for k in _keys(tmp_path)]
     assert [p.returncode for p in procs] == [3, 3], [p.stderr.read() for p in procs]
-    assert keys == [keys[0], "Enter", keys[2], "Enter"] and {keys[0], keys[2]} == {"steer-w9", "steer-9"}, keys
+    assert keys == [keys[0], "Enter", keys[2], "Enter"] and {keys[0], keys[2]} == {"steer-one", "steer-two"}, keys
 
 
 AGY_CAMPAIGN = {"agent": "agy", "session": "r", "tmux_session": "impossible-brand-run"}
@@ -695,7 +595,7 @@ def test_an_antigravity_campaign_steer_ends_with_alt_m_and_fails_without_it(tmp_
     writer = _session(sock, "impossible-brand-run", [str(exe), "600"])
     _wait_cmd(sock, writer, "agy")
     pid = int(_tmux(sock, "display-message", "-p", "-t", writer, "#{pane_pid}").strip())
-    root = _registry_root(tmp_path, [{"number": 16, "name": "brand", "kind": "campaign", "engine": "claude",
+    root = _registry_root(tmp_path, [{"name": "brand", "kind": "campaign", "engine": "claude",
                                       "repository": "../brand", "session": "impossible-brand-run", "server": sock}])
     (tmp_path / "brand/build").mkdir(parents=True)
     (tmp_path / "brand/build/unattended-launch.json").write_text(_json.dumps({**AGY_CAMPAIGN, "pid": pid}))
@@ -727,7 +627,7 @@ def test_a_steer_ending_in_a_semicolon_reaches_the_pane_whole(tmp_path, servers)
     writer = _session(sock, "s-c", ["bash", "-c", "exec -a codex cat"])
     _wait_cmd(sock, writer, "codex")
     _tmux(sock, "set-environment", "-t", "=s-c", "IMPOSSIBLE_OS_WRITER_PANE", writer)
-    root = _registry_root(tmp_path, [{"number": 9, "name": "w9", "kind": "session", "engine": "codex",
+    root = _registry_root(tmp_path, [{"name": "w9", "kind": "session", "engine": "codex",
                                       "repository": "../c", "session": "s-c", "server": sock}])
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "w9", "use a\\;;"], env=_steer_env(tmp_path, root),
                        capture_output=True, text=True, timeout=60)
@@ -757,9 +657,8 @@ def test_a_stalled_server_ends_the_delivery_and_frees_the_lock(tmp_path, servers
 def test_one_stalled_server_costs_one_timeout_per_snapshot(tmp_path, monkeypatch):
     sock = str(tmp_path / "stalled.sock")
     root = _registry_root(tmp_path, [
-        {"number": 9, "name": "a", "kind": "session", "engine": "codex", "repository": "../a", "session": "sa", "server": sock},
-        {"number": 10, "name": "b", "kind": "session", "engine": "codex", "repository": "../b", "session": "sb", "server": sock}])
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
+        {"name": "a", "kind": "session", "engine": "codex", "repository": "../a", "session": "sa", "server": sock},
+        {"name": "b", "kind": "session", "engine": "codex", "repository": "../b", "session": "sb", "server": sock}])
     calls = []
     real = subprocess.run
 
@@ -769,9 +668,9 @@ def test_one_stalled_server_costs_one_timeout_per_snapshot(tmp_path, monkeypatch
             raise subprocess.TimeoutExpired(cmd, 10)
         return real(cmd, *a, **kw)
     monkeypatch.setattr(panes.subprocess, "run", fake_run)
-    rows = {r[1]: r for r in panes.status_rows(root)}
+    rows = {r[0]: r for r in panes.status_rows(root)}
     assert len(calls) == 1, calls
-    assert rows["a"][3].startswith("unresolved") and rows["b"][3].startswith("unresolved")
+    assert rows["a"][2].startswith("unresolved") and rows["b"][2].startswith("unresolved")
     assert panes._STALLED is None                                     # steering probes stay fresh
 
 
@@ -794,10 +693,9 @@ def test_a_hung_resolver_ends_the_steer_at_the_delivery_deadline(tmp_path, serve
 def test_the_default_listing_asks_a_stalled_server_once_and_a_later_stall_unseats_a_live_row(tmp_path, monkeypatch, capsys):
     sock = str(tmp_path / "stalled.sock")
     root = _registry_root(tmp_path, [
-        {"number": 9, "name": "a", "kind": "session", "engine": "codex", "repository": "../a", "session": "sa", "server": sock},
-        {"number": 10, "name": "b", "kind": "session", "engine": "codex", "repository": "../b", "session": "sb", "server": sock}])
+        {"name": "a", "kind": "session", "engine": "codex", "repository": "../a", "session": "sa", "server": sock},
+        {"name": "b", "kind": "session", "engine": "codex", "repository": "../b", "session": "sb", "server": sock}])
     monkeypatch.setattr(panes, "_root", lambda: root)
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
     calls = []
     real = subprocess.run
 
@@ -811,21 +709,20 @@ def test_the_default_listing_asks_a_stalled_server_once_and_a_later_stall_unseat
     assert len(calls) == 1 and panes._STALLED is None, calls
     # A row that resolved live before its server stalled is reported unresolved, not handed to check.sh to capture.
     monkeypatch.setattr(panes, "_status_rows", lambda r: (panes._STALLED.add(sock),
-                                                           [("9", "a", "session", "live", sock, "%1")])[1])
-    assert panes.status_rows(root)[0][3].startswith("unresolved: tmux on")
+                                                           [("a", "session", "live", sock, "%1")])[1])
+    assert panes.status_rows(root)[0][2].startswith("unresolved: tmux on")
 
 
 def test_a_listing_reads_the_registry_and_each_writer_once(tmp_path, monkeypatch):
-    root = _registry_root(tmp_path, [{"number": 5, "name": "lane-5-codex", "kind": "session", "engine": "codex",
+    root = _registry_root(tmp_path, [{"name": "listed-codex", "kind": "session", "engine": "codex",
                                       "repository": "../c", "session": "c5", "server": str(tmp_path / "s.sock")}])
     monkeypatch.setattr(panes, "_root", lambda: root)
-    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
     loads, resolved = [], []
-    real_rows, real_writer = panes.lane_registry.rows, panes._resolve_writer
-    monkeypatch.setattr(panes.lane_registry, "rows", lambda r: loads.append(1) or real_rows(r))
-    monkeypatch.setattr(panes, "_resolve_writer", lambda w, r: resolved.append(w["name"]) or real_writer(w, r))
+    real_load, real_entry = panes.sessions.load, panes.resolve_entry
+    monkeypatch.setattr(panes.sessions, "load", lambda r: loads.append(1) or real_load(r))
+    monkeypatch.setattr(panes, "resolve_entry", lambda w, r: resolved.append(w["name"]) or real_entry(w, r))
     panes.main([])
-    assert len(loads) == 1 and len(resolved) == len(set(resolved)), (len(loads), resolved)
+    assert len(loads) == 1 and resolved == ["listed-codex"], (len(loads), resolved)
     assert panes._SNAP is None and panes._STALLED is None
 
 
@@ -858,22 +755,22 @@ def test_enter_retries_that_run_out_are_submitted_unverified(tmp_path, servers):
 def test_every_digest_row_ends_even_for_a_blank_live_pane(tmp_path, servers):
     sock = servers("blank")
     pane = _session(sock, "blank", ["sleep", "600"])                   # a live pane with nothing on its screen
-    rows = f"10\tmechanics\tsession\tlive\t{sock}\t{pane}\n11\t-\t-\tretired\t\t\n"
+    rows = f"mechanics\tsession\tlive\t{sock}\t{pane}\nsdk\tcampaign\tstopped: no session\t\t\n"
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/digest-rows.sh")], input=rows, capture_output=True,
                        text=True, timeout=60)
-    assert r.stdout.splitlines() == ["10 mechanics: (no text on screen)", "11 - (-): retired"], r.stdout
+    assert r.stdout.splitlines() == ["mechanics: (no text on screen)", "sdk (campaign): stopped: no session"], r.stdout
 
 
 def test_a_digest_row_shows_the_lines_above_the_last(tmp_path, servers):
-    """2026-12-14: lane-14's last line said "blocking wait" while the line above said why; the digest shows both."""
+    """2026-12-14: a writer's last line said "blocking wait" while the line above said why; the digest shows both."""
     sock = servers("tail")
     pane = _session(sock, "tail", ["bash", "-c", "printf 'one\\ntwo\\nthree\\nwhy it waits\\nblocking wait\\n'; sleep 600"])
-    rows = f"14\tlane-14\tlane\tlive\t{sock}\t{pane}\n"
+    rows = f"writer\tsession\tlive\t{sock}\t{pane}\n"
     import time
     time.sleep(1)
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/digest-rows.sh")], input=rows, capture_output=True,
                        text=True, timeout=60)
-    assert r.stdout.splitlines() == ["14 lane-14: blocking wait", "    | two", "    | three", "    | why it waits"], r.stdout
+    assert r.stdout.splitlines() == ["writer: blocking wait", "    | two", "    | three", "    | why it waits"], r.stdout
 
 
 def test_a_wrapped_row_with_any_non_ascii_character_never_matches():
@@ -998,33 +895,8 @@ def test_a_stopped_campaign_on_a_live_server_reads_as_not_running(tmp_path, serv
     # The server answers, the campaign's session is not on it: that is a stopped writer, never "cannot tell".
     sock = servers("camp")
     _session(sock, "something-else", [str(servers.bin / "node"), "600"])
-    root = _registry_root(tmp_path, [{"number": 16, "name": "brand", "kind": "campaign", "engine": "claude",
+    root = _registry_root(tmp_path, [{"name": "brand", "kind": "campaign", "engine": "claude",
                                       "repository": "../brand", "session": "impossible-brand-run", "server": sock}])
     got, why = panes.resolve("brand", root)
     assert got is None and "not running" in why and "cannot tell" not in why, why
 
-
-def test_identify_reports_recorded_engine_after_map_flip(tmp_path, servers, monkeypatch):
-    """When .conclave/lanes.toml flips lane 5's engine while the writer stays armed on its earlier engine,
-    panes.identify reports the recorded running engine, not the new map engine."""
-    sock = servers("l5eng")
-    agy = str(servers.bin / "agy")
-    pane = _session(sock, "impossible-os-lane-5-x", [agy, "600"])
-    _wait_cmd(sock, pane, "agy")
-    root = tmp_path / "repo"
-    (root / ".conclave").mkdir(parents=True)
-    (root / ".conclave/lanes.toml").write_text(
-        'stale_secs = 180\ngenerated = ["COUNT.md", "README.md"]\n'
-        '[lane.main]\nengine = "claude"\nmodel = "session"\nworktree = "."\npaths = []\noutput = "commits"\n'
-        'role = "orchestrator"\nbranch = "main"\nlimits = {}\n'
-        '[lane.lane-5]\nengine = "codex"\nmodels = { agy = "gemini-4-neon-medium", codex = "gpt-6.3-astra" }\n'
-        'effort = "medium"\nworktree = "../w5"\npaths = []\noutput = "commits"\nrole = "worker"\n'
-        'branch = "lane/lane-5"\nhelper = true\npile = ["spawned-by:*"]\nlimits = {}\n'
-    )
-    (root / ".conclave/registry.toml").write_text("")
-    life = {"root": str(root), "armed": True, "engine": "agy", "model": "gemini-4-neon-medium",
-            "writer": {"token": "t", "socket": sock, "session": "impossible-os-lane-5-x", "pane": pane}}
-    monkeypatch.setattr(panes.lanes, "read_life", lambda lane: (life if lane == "lane-5" else {}, False))
-    ident, why = panes.identify("lane-5", str(root))
-    assert ident is not None and not why, why
-    assert ident["engine"] == "agy" and ident["pane"] == pane, ident
