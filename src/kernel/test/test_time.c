@@ -507,7 +507,7 @@ static void test_mono_stopped_clock_is_replaced(void)
     uint32_t first = mono_clock_source_id();
     uint32_t src = first, stages = 0, late = 0, stayed = 0, back = 0, short_waits = 0;
     uint64_t stood, after;
-    int pm_left;
+    int poll, poll_last;
     event_t nap;
     kernel_timer_t backstop;
     KDPC dpc;
@@ -538,14 +538,17 @@ static void test_mono_stopped_clock_is_replaced(void)
             back += mono_clock_source_id() != src;
         }
     }
-    pm_left = mono_clock_pm_timer_usable();
+    poll = sleep_poll_counter_now();
+    mono_clock_test_mark_stopped(MONO_SRC_TSC);     /* it may never have been the clock */
+    poll_last = sleep_poll_counter_now();
     mono_clock_test_thaw(first);
     TEST_ASSERT_EQ(late, 0u, "every wait begun on a stopped clock times out");
     TEST_ASSERT_EQ(stayed, 0u, "the clock moves to another source each time");
     TEST_ASSERT_EQ(src, MONO_SRC_LAPIC, "to the tick count when every counter has stopped");
     TEST_ASSERT_EQ(short_waits, 0u, "time goes on from where it stood, without a leap");
     TEST_ASSERT_EQ(back, 0u, "a late verdict on the first source moves nothing");
-    TEST_ASSERT_EQ((uint64_t)pm_left, 0ull, "a wait that reads the PM timer itself no longer uses it");
+    TEST_ASSERT(poll != SLEEP_POLL_PM, "a wait that reads a counter itself passes over a stopped PM timer");
+    TEST_ASSERT_EQ((uint64_t)poll_last, (uint64_t)SLEEP_POLL_SPIN, "and a stopped TSC");
     TEST_ASSERT_EQ(mono_clock_source_id(), first, "and the test leaves the clock as it was");
 }
 

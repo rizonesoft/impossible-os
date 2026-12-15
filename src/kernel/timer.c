@@ -33,7 +33,7 @@ timer_driver_t *g_system_timer = (timer_driver_t *)0;
  * gives up early. */
 #define SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS (1u << 14)
 
-static inline uint64_t sleep_rdtsc(void)
+static uint64_t sleep_rdtsc(void)
 {
     uint32_t lo, hi;
 
@@ -49,15 +49,16 @@ static inline uint64_t sleep_rdtsc(void)
  * extended by the timer interrupt, which cannot run here), else the TSC at
  * the rate the loader calibrated, else an uncalibrated spin. This is the case
  * before mono_clock_init, when storage discovery runs its probes on an AP
- * inside an interrupt-gate IPI. An HPET or PM timer that stops cannot hold
- * the CPU: those waits also end after a bounded number of reads a millisecond,
- * several times what a working counter needs (an HPET read takes 100 ns or
- * more, a glitch-filtered PM read three port reads of 300 ns or more). The
- * TSC does not stop and is cheap to read, so its waits have no such bound.
+ * inside an interrupt-gate IPI. A counter the clock found stopped is passed
+ * over, and one that stops unnoticed cannot hold the CPU: every wait also ends
+ * after a bounded number of reads a millisecond, several times what a working
+ * counter needs (an HPET read takes 100 ns or more, a glitch-filtered PM read
+ * three port reads of 300 ns or more, a TSC read and its pause 10 ns or more).
  * The PM timer comes before the loader's TSC rate: that rate is not known to
  * hold across frequency changes. */
 #define SLEEP_POLL_HPET_READS_PER_MS (1u << 16)
 #define SLEEP_POLL_PM_READS_PER_MS   (1u << 13)
+#define SLEEP_POLL_TSC_READS_PER_MS  (1u << 20)
 
 int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz)
 {
@@ -70,27 +71,41 @@ int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz)
     return tsc_hz ? SLEEP_POLL_TSC : SLEEP_POLL_SPIN;
 }
 
+static int pm_timer_usable(void)
+{
+    return acpi_get_pmtimer_port() != 0 && !mono_clock_source_stopped(MONO_SRC_PMTMR);
+}
+
+int sleep_poll_counter_now(void)
+{
+    uint64_t tsc_hz = mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : boot_timing_tsc_freq();
+
+    return sleep_poll_counter(mono_clock_source_id(), pm_timer_usable(), tsc_hz);
+}
+
+int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads)
+{
+    uint64_t start = now();
+
+    while (now() - start < span) {
+        if (reads-- == 0)
+            return -1;
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
 static void sleep_ms_polled(uint32_t ms)
 {
     uint64_t span = (uint64_t)ms * 1000000ULL;
-    uint64_t tsc_hz = boot_timing_tsc_freq();
 
-    switch (sleep_poll_counter(mono_clock_source_id(), mono_clock_pm_timer_usable(), tsc_hz)) {
-    case SLEEP_POLL_MONO_TSC: {
-        uint64_t start = mono_ns();
-
-        while (mono_ns() - start < span)
-            __asm__ volatile("pause");
+    switch (sleep_poll_counter_now()) {
+    case SLEEP_POLL_MONO_TSC:
+        (void)sleep_poll_span(mono_ns, span, (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
         return;
-    }
-    case SLEEP_POLL_MONO_HPET: {
-        uint64_t start = mono_ns();
-        uint64_t cap = (uint64_t)ms * SLEEP_POLL_HPET_READS_PER_MS;
-
-        while (mono_ns() - start < span && cap--)
-            __asm__ volatile("pause");
+    case SLEEP_POLL_MONO_HPET:
+        (void)sleep_poll_span(mono_ns, span, (uint64_t)ms * SLEEP_POLL_HPET_READS_PER_MS);
         return;
-    }
     case SLEEP_POLL_PM: {
         /* Each delta spans less than one wrap (4.69 s for a 24-bit counter):
          * the loop reads it every microsecond or so. */
@@ -108,14 +123,10 @@ static void sleep_ms_polled(uint32_t ms)
         }
         return;
     }
-    case SLEEP_POLL_TSC: {
-        uint64_t start = sleep_rdtsc();
-        uint64_t cycles = (uint64_t)ms * (tsc_hz / 1000u);
-
-        while (sleep_rdtsc() - start < cycles)
-            __asm__ volatile("pause");
+    case SLEEP_POLL_TSC:
+        (void)sleep_poll_span(sleep_rdtsc, (uint64_t)ms * (boot_timing_tsc_freq() / 1000u),
+                              (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
         return;
-    }
     default:
         for (uint64_t i = (uint64_t)ms * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
             __asm__ volatile("pause");
@@ -202,7 +213,7 @@ static int timer_stall_by(uint32_t src, uint32_t us)
         return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_TSC);
     if (src == MONO_SRC_HPET)
         return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_HPET);
-    if (mono_clock_pm_timer_usable())
+    if (pm_timer_usable())
         return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_PM);
     sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
     return -1;

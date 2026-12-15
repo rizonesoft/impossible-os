@@ -2528,6 +2528,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, same pass, `src/kernel/time/mono_clock.c:820-821`. Fixed: the interrupt only switches; the watchdog job logs it.
   - P2, same pass, `src/kernel/time/mono_clock.c:745-751`. Fixed: a demotion names the source it judged, and does nothing once the clock has left it.
   - P3, same pass, `src/kernel/time/mono_clock.c:801-808`. Fixed: the check reads the PM timer value the tick has just banked, not the port again.
+  - P1, performance pass at `8a57b5b7b`, `src/kernel/timer.c:73-116`. Fixed: an interrupts-off sleep passes over a stopped TSC as well, and every such wait ends after a bounded number of reads (`test_sleep_poll_span_is_bounded`).
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

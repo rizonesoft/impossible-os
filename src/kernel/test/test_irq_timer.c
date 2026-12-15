@@ -264,8 +264,7 @@ static struct sleep_mark test_sleep_mark(void)
 {
     struct sleep_mark m;
 
-    m.kind = sleep_poll_counter(mono_clock_source_id(), acpi_get_pmtimer_port() != 0,
-                                boot_timing_tsc_freq());
+    m.kind = sleep_poll_counter_now();
     switch (m.kind) {
     case SLEEP_POLL_MONO_TSC:
     case SLEEP_POLL_MONO_HPET: m.v = mono_ns(); break;
@@ -312,6 +311,19 @@ static void test_sleep_ms_with_irqs_off(void)
     }
     TEST_ASSERT(span >= 2000000ULL, "an interrupts-off sleep_ms(2) waits at least 2 ms on its own counter");
     TEST_ASSERT(span < 200000000ULL, "and returns");
+}
+
+static uint64_t test_stopped_counter(void)
+{
+    return 12345u;
+}
+
+/* A counter that stops unnoticed does not hold an interrupts-off sleep. */
+static void test_sleep_poll_span_is_bounded(void)
+{
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_stopped_counter, 1000u, 5000u),
+                   (uint64_t)(int64_t)-1, "a stopped counter ends the wait after its reads");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_stopped_counter, 0u, 0u), 0ull, "nothing to wait for");
 }
 
 /* A PIT sleep waits at least what it was asked: at 100 Hz a 1 ms sleep is one
@@ -631,6 +643,8 @@ void test_register_irq_timer(void)
         test_system_timer_selected, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: an interrupts-off sleep ends when its counter stops",
+        test_sleep_poll_span_is_bounded, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep reads the PM timer before the loader TSC",
         test_sleep_poll_counter_order, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a device stall is measured or fails",

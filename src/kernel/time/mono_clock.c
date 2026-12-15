@@ -440,19 +440,18 @@ void mono_clock_tick_rebase(uint32_t new_freq_hz)
  * clock or by a wait that reads the counter itself. */
 static uint8_t s_src_stopped[MONO_SRC_PMTMR + 1];
 
+int mono_clock_source_stopped(uint32_t src)
+{
+    return src <= MONO_SRC_PMTMR && __atomic_load_n(&s_src_stopped[src], __ATOMIC_ACQUIRE);
+}
+
 static int mono_source_usable(uint32_t src)
 {
     /* The tick count needs a timer that ticks, whichever that is (the PIT on a
      * machine whose LAPIC was never calibrated), not the LAPIC's descriptor. */
     if (src == MONO_SRC_LAPIC)
         return __atomic_load_n(&s_tick_epoch_freq, __ATOMIC_RELAXED) != 0u;
-    return mono_source_qualify(src) && !__atomic_load_n(&s_src_stopped[src], __ATOMIC_ACQUIRE);
-}
-
-int mono_clock_pm_timer_usable(void)
-{
-    return acpi_get_pmtimer_port() != 0 &&
-           !__atomic_load_n(&s_src_stopped[MONO_SRC_PMTMR], __ATOMIC_ACQUIRE);
+    return mono_source_qualify(src) && !mono_clock_source_stopped(src);
 }
 
 #ifdef KERNEL_TESTS
@@ -1005,6 +1004,11 @@ uint32_t mono_clock_test_freeze(void)
     s_test_frozen_at[src] = src == MONO_SRC_PMTMR ? mono_pmtmr_count() : mono_raw_ns(src);
     (void)__atomic_fetch_or(&s_test_frozen, 1u << src, __ATOMIC_RELEASE);
     return src;
+}
+
+void mono_clock_test_mark_stopped(uint32_t src)
+{
+    __atomic_store_n(&s_src_stopped[src], 1u, __ATOMIC_RELEASE);
 }
 
 void mono_clock_test_thaw(uint32_t src)

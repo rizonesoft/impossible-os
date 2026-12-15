@@ -54,6 +54,10 @@ void sleep_ms(uint32_t ms);
 #define SLEEP_POLL_PM        3
 #define SLEEP_POLL_TSC       4
 int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz);
+/* The one such a sleep would use now. */
+int sleep_poll_counter_now(void);
+/* Wait until now() has moved by `span`; -1 when it had not after `reads`. */
+int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads);
 
 /* Busy-wait a minimum time a device's specification demands, and say whether
  * it was measured: 0 when at least `us` microseconds passed on a hardware

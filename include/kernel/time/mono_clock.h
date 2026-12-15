@@ -177,13 +177,14 @@ uint32_t mono_drift_ppm(uint64_t ref_ns, uint64_t src_ns);
  * moves the clock to the next one that runs, from where it stood. */
 void mono_clock_stall_check(void);
 
-/* Whether the ACPI PM timer is there and was not found stopped: what a wait
- * that reads it directly asks first. */
-int mono_clock_pm_timer_usable(void);
+/* Whether the clock found this source standing still: what a wait that reads
+ * the counter itself asks first. */
+int mono_clock_source_stopped(uint32_t src);
 
 #ifdef KERNEL_TESTS
 /* Stop the active source, and put everything back with `src` active. */
 uint32_t mono_clock_test_freeze(void);
+void mono_clock_test_mark_stopped(uint32_t src);
 void mono_clock_test_thaw(uint32_t src);
 #endif
 
