@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                                              | none       |     3 |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    90 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    93 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none       |     6 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     6 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     5 |

@@ -341,21 +341,21 @@ void lapic_send_nmi(uint8_t target_apic_id)
     lapic_irq_restore(flags);
 }
 
-/* Wait for the ICR to go idle, until mono_tsc_raw() reaches `deadline`. 0 when
+/* Wait for the ICR to go idle, until `wait` is over. 0 when
  * it did, -1 when a delivery was still pending: the caller must not write it. */
-static int ipi_idle_by(uint64_t deadline)
+static int ipi_idle_by(smp_wait_t *wait)
 {
     while (lapic_read(LAPIC_REG_ICR_LO) & (1 << 12)) {
-        if ((int64_t)(mono_tsc_raw() - deadline) >= 0)
+        if (smp_wait_over(wait))
             return -1;
         __asm__ volatile("pause");
     }
     return 0;
 }
 
-int lapic_send_init(uint8_t target_apic_id, uint64_t deadline)
+int lapic_send_init(uint8_t target_apic_id, struct smp_wait *wait)
 {
-    if (!lapic_base || ipi_idle_by(deadline) != 0)
+    if (!lapic_base || ipi_idle_by(wait) != 0)
         return -1;
 
     /* INIT IPI: level-triggered, assert */
@@ -365,7 +365,7 @@ int lapic_send_init(uint8_t target_apic_id, uint64_t deadline)
                 ICR_INIT | ICR_DEST_FIELD |
                 ICR_LEVEL_ASSERT | ICR_TRIGGER_LEVEL);
 
-    if (ipi_idle_by(deadline) != 0)
+    if (ipi_idle_by(wait) != 0)
         return -1;
 
     /* De-assert INIT */
@@ -377,9 +377,9 @@ int lapic_send_init(uint8_t target_apic_id, uint64_t deadline)
     return 0;
 }
 
-int lapic_send_sipi(uint8_t target_apic_id, uint8_t vector_page, uint64_t deadline)
+int lapic_send_sipi(uint8_t target_apic_id, uint8_t vector_page, struct smp_wait *wait)
 {
-    if (!lapic_base || ipi_idle_by(deadline) != 0)
+    if (!lapic_base || ipi_idle_by(wait) != 0)
         return -1;
 
     /* SIPI: startup vector = page number (phys addr = vector_page * 0x1000) */

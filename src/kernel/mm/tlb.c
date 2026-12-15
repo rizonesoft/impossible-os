@@ -27,7 +27,6 @@
 #include "kernel/klog.h"
 #include "kernel/drivers/lapic.h"
 #include "kernel/sched/spinlock.h"
-#include "kernel/time/mono_clock.h"
 
 #define TLB_PAGE_SIZE 4096u
 
@@ -49,6 +48,7 @@ static uint32_t s_tlb_probe_cpu;
 static uint32_t s_tlb_probe_busy;           /* set while the probe's CPU may be in it */
 static uint32_t s_tlb_fail_next;            /* CPU + 1 whose next rounds report failure */
 static uint32_t s_tlb_fail_rounds;          /* how many, that CPU's own to write */
+static uint32_t s_tlb_lose_next;            /* CPU + 1 whose rounds reach no other CPU */
 #endif
 
 static inline uint64_t tlb_read_cr3(void)
@@ -133,7 +133,8 @@ void tlb_shootdown_init(void)
 int tlb_shootdown(uintptr_t va, uint32_t pages)
 {
     uint32_t self, targets, missing = 0u, i;
-    uint64_t flags, start, budget, gen;
+    uint64_t flags, gen;
+    smp_wait_t wait;
     int ok = 1;
 
     va &= ~((uintptr_t)TLB_PAGE_SIZE - 1u);
@@ -183,14 +184,13 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
         return -1;
     }
 
-    start = mono_tsc_raw();
-    budget = smp_ticks(TLB_SHOOTDOWN_TIMEOUT_MS * 1000u);
+    smp_wait_begin(&wait, TLB_SHOOTDOWN_TIMEOUT_MS * 1000u);
 
     /* Take the round with interrupts off, serving our own requests while we
      * wait, so two CPUs that start a shootdown together cannot deadlock. */
     while (!spin_trylock(&s_tlb_lock)) {
         tlb_shootdown_service();
-        if ((uint64_t)(mono_tsc_raw() - start) >= budget) {
+        if (smp_wait_over(&wait)) {
             __atomic_store_n(&s_tlb_owed, 1u, __ATOMIC_RELEASE);
             local_irq_restore(flags);
             klog(LOG_ERROR, "smp", "TLB shootdown timed out waiting for the round lock");
@@ -216,12 +216,16 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
         struct per_cpu_data *pc;
         if (!(targets & (1u << i)))
             continue;
+#ifdef KERNEL_TESTS
+        if (__atomic_load_n(&s_tlb_lose_next, __ATOMIC_ACQUIRE) == self + 1u)
+            continue;
+#endif
         __atomic_store_n(&s_tlb_req[i], gen, __ATOMIC_RELEASE);
         pc = smp_get_cpu(i);
         if (!pc)
             continue;
         while (!lapic_send_ipi_nowait((uint8_t)pc->lapic_id, VECTOR_IPI_TLB_SHOOTDOWN)) {
-            if ((uint64_t)(mono_tsc_raw() - start) >= budget)
+            if (smp_wait_over(&wait))
                 break;
             __asm__ volatile("pause");
         }
@@ -236,7 +240,7 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
         }
         if (!missing)
             break;
-        if ((uint64_t)(mono_tsc_raw() - start) >= budget) {
+        if (smp_wait_over(&wait)) {
             ok = 0;
             __atomic_store_n(&s_tlb_owed, 1u, __ATOMIC_RELEASE);
             break;
@@ -265,11 +269,12 @@ uint64_t tlb_test_served(void) { return __atomic_load_n(&s_tlb_served, __ATOMIC_
 
 int tlb_test_clear_remote_probe(uint32_t us)
 {
-    uint64_t start = mono_tsc_raw(), budget = smp_ticks(us);
+    smp_wait_t wait;
 
+    smp_wait_begin(&wait, us);
     __atomic_store_n(&s_tlb_probe_fn, (void (*)(void *))0, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&s_tlb_probe_busy, __ATOMIC_SEQ_CST)) {
-        if ((uint64_t)(mono_tsc_raw() - start) >= budget)
+        if (smp_wait_over(&wait))
             return -1;
         __asm__ volatile("pause");
     }
@@ -284,6 +289,11 @@ int tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg)
     s_tlb_probe_arg = arg;
     __atomic_store_n(&s_tlb_probe_fn, fn, __ATOMIC_SEQ_CST);
     return 0;
+}
+
+void tlb_test_lose(uint32_t cpu, int on)
+{
+    __atomic_store_n(&s_tlb_lose_next, on ? cpu + 1u : 0u, __ATOMIC_RELEASE);
 }
 
 void tlb_test_fail_next(uint32_t rounds)

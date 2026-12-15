@@ -80,6 +80,9 @@ typedef uint64_t (*timer_step_fn)(timer_step_t *s);
  * a row have proved nothing, and the step of a TSC that reads `tsc`
  * on `cpu` (exposed for their tests). */
 int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
+/* The wait by the current source, again in full if that changes during it
+ * (exposed for its test). */
+int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us);
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
 
 /* Reads in a row that prove nothing and so mean the counter has stopped. A

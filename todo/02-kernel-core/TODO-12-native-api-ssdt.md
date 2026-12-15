@@ -2502,7 +2502,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] An already overdue reset consumes another caller's entire deadline
   - P2, reconciliation pass at `5be0e922d`, `src/kernel/drivers/ata.c:371-379`. Fixed: a wait ends when the reset's time is up, and the caller that finds it overdue resets again itself (`test_ata_reset_is_proven_by_the_diagnostic`, shown red first).
 - [x] A stopped PM timer adds millions of port reads to storage discovery
-  - P2, reconciliation pass at `5be0e922d`, `src/kernel/timer.c:185-206`. Fixed: each counter has its own limit of reads that prove nothing, 4096 for the PM timer, some milliseconds (`test_timer_stall_is_measured_or_fails` covers the limit on a stopped counter).
+  - P2, reconciliation pass at `5be0e922d`, `src/kernel/timer.c:185-206`. Fixed: a counter is given up after a limit of reads that prove nothing, 1,024 for any of them, about 1.5 ms at most (`test_timer_stall_is_measured_or_fails` covers the limit on a stopped counter).
 - [x] Zero-delay PCI transitions can poison power management without a clock
   - P3, reconciliation pass at `5be0e922d`, `src/kernel/drivers/pci_pm.c:443-445`. Fixed: a wait of no time succeeds before any clock is asked (`test_timer_stall_is_measured_or_fails`).
 - [x] The timer regression expects success on a supported no-source fallback
@@ -2514,7 +2514,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P3, reconciliation pass at `eb4946e04`, `src/kernel/test/test_storage.c:1354-1355`. Fixed: the recovery tests say themselves whether a wait is measured, and the timing test expects a refusal where there is no counter.
 - [x] A reset is begun only with the time its waits can take, and a wait whose counter is given up moves to the next one
   - P2 x 2, performance pass at `c1cc71a80`. A reset needs 4 ms left, since its two waits take 3 ms where no counter measures them (`test_ata_reset_fits_the_deadline`, shown red first).
-  - A TSC demoted during a wait ends that wait at once and the whole wait runs again on the new source (`test_timer_stall_is_measured_or_fails`, `timer_stall_us()`).
+  - A TSC demoted during a wait ends that wait at once and the whole wait runs again on the new source (`test_timer_stall_starts_again_on_the_next_counter`, `timer_stall_us()`).
 - [x] A clock that stops for good while a reset is waited for is replaced by the clock layer, so the wait ends (Q156)
   - P1, performance pass at `c1cc71a80`, `src/kernel/drivers/ata.c:364-373` -> XREF: `02-kernel-core/TODO-08-time-filetime-management.md` section 18 (item: "An active clock that stops after boot is noticed and replaced")
   - P1 again, performance pass at `e02b9975b`, `src/kernel/drivers/ata.c:168-185`. Fixed: the tick interrupt moves the clock off a source that has stopped (`mono_clock_stall_check()`, `test_mono_stopped_clock_is_replaced`).
@@ -2533,6 +2533,14 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, performance pass at `da6db6159`, `src/kernel/drivers/ata.c:278-286`. Fixed: the trial wait that the previous fix put before a reset is gone, so nothing waits between judging the time left and starting it.
   - P2, performance pass at `202cc1b89`, `src/kernel/drivers/ata.c:432-441`. Fixed by the same removal: a caller with no time left waits for nothing.
   - P2, performance pass at `b26826483`, `src/kernel/drivers/ata.c:434-443`. Fixed: any counter is given up after 1,024 reads that do not move (it was 65,536 on the HPET), and the build refuses a reset allowance smaller than what that can cost.
+
+- [x] TLB shootdown can hang after the clock layer rejects a stopped TSC
+  - P1, reconciliation pass at `a279c82c4`, `src/kernel/mm/tlb.c:186-244`. Fixed for the class: one wait type in `src/kernel/smp/smp.c` ends by time, or after a bounded number of looks at a counter that does not move.
+  - The shootdown, the rendezvous, the AP startup IPIs and the AP startup delays all use it. With the bound taken out, `test_cross_cpu_wait_always_ends` failed and the suite with `test_tlb_shootdown_ends_on_a_stopped_tsc` never finished.
+- [x] Timer regression rejects the supported stopped-PMTMR fallback
+  - P2, reconciliation pass at `a279c82c4`, `src/kernel/test/test_irq_timer.c:385-390`. Fixed: the test expects no counter when the PM timer was found stopped. `test_mono_stopped_clock_is_replaced` asks for a measured wait with the port present and the timer rejected.
+- [x] The cited regression never exercises a measured wait restarting on another source
+  - P3, reconciliation pass at `a279c82c4`, `src/kernel/test/test_irq_timer.c:405-413`. Fixed: `test_timer_stall_starts_again_on_the_next_counter` replaces the source part way and sees the whole wait run on the new one, and failed with the retry taken out.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

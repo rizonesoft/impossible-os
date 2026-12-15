@@ -456,14 +456,61 @@ uint64_t smp_ticks(uint32_t us)
     return smp_us_to_tsc(us, smp_tsc_hz());
 }
 
+#ifdef KERNEL_TESTS
+static uint32_t s_test_still_cpu;       /* CPU + 1 */
+static uint32_t s_test_still_looks;
+
+static uint64_t smp_test_still_tsc(void)
+{
+    return 1u;
+}
+
+void smp_wait_test_freeze(uint32_t cpu, uint32_t looks)
+{
+    s_test_still_looks = looks;
+    __atomic_store_n(&s_test_still_cpu, looks ? cpu + 1u : 0u, __ATOMIC_RELEASE);
+}
+#endif
+
+void smp_wait_begin(smp_wait_t *w, uint32_t us)
+{
+    w->now = mono_tsc_raw;
+    w->budget = smp_ticks(us);
+    w->still = 0;
+    w->still_max = (uint64_t)us * SMP_WAIT_STILL_PER_US;
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_still_cpu, __ATOMIC_ACQUIRE) == smp_cpu_id() + 1u) {
+        w->now = smp_test_still_tsc;
+        w->still_max = s_test_still_looks;
+    }
+#endif
+    w->start = w->last = w->now();
+}
+
+int smp_wait_over(smp_wait_t *w)
+{
+    uint64_t now = w->now();
+
+    /* An elapsed difference, so that a counter wrap ends nothing early. */
+    if (now - w->start >= w->budget)
+        return 1;
+    if (now != w->last) {
+        w->last = now;
+        w->still = 0;
+        return 0;
+    }
+    return ++w->still >= w->still_max;
+}
+
 /* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
  * are minimums from the MP startup protocol, so the TSC times them, not a port
- * 0x80 loop. Interrupts may be masked: mono_tsc_raw() keeps advancing. */
+ * 0x80 loop. Interrupts may be masked. */
 static void smp_delay_us(uint32_t us)
 {
-    uint64_t budget = smp_ticks(us), start = mono_tsc_raw();
+    smp_wait_t w;
 
-    while (mono_tsc_raw() - start < budget)
+    smp_wait_begin(&w, us);
+    while (!smp_wait_over(&w))
         __asm__ volatile("pause");
 }
 
@@ -861,6 +908,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *revoked)
 static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count, int inited)
 {
     uint32_t ap = s_inject_late_ap, ms;
+    smp_wait_t ipi;
 
     /* The late start the revoke exists for: the AP runs now, finds no ARMED
      * record for its ID and parks before it loads a stack. Its own refusal
@@ -871,8 +919,8 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count, int init
         uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
         uint32_t st;
 
-        ms = lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12,
-                             mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US)) == 0 ? 0u : 200u;
+        smp_wait_begin(&ipi, AP_IPI_PASS_US);
+        ms = lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12, &ipi) == 0 ? 0u : 200u;
         for (; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
             delay_ms(1);
         st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
@@ -902,7 +950,7 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count, int init
 
 void smp_init(void)
 {
-    uint64_t ipi_deadline;          /* one per pass of startup IPIs */
+    smp_wait_t ipi_wait;            /* one per pass of startup IPIs */
     uint64_t window_ticks;
     uint32_t polls = 0;             /* milliseconds waited for APs to answer */
     int ipi_rc = 0;                 /* -1: the local APIC stopped delivering */
@@ -1199,9 +1247,9 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
-    ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
+    smp_wait_begin(&ipi_wait, AP_IPI_PASS_US);
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
-        ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
+        ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, &ipi_wait);
     if (ap_count && ipi_rc == 0)
         smp_delay_us(10000);
 
@@ -1229,7 +1277,7 @@ void smp_init(void)
         for (w = 0; w < 2u && pending; w++) {
             /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
              * minimum before anything else. A CPU already running ignores it. */
-            ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
+            smp_wait_begin(&ipi_wait, AP_IPI_PASS_US);
             for (i = 1; i <= ap_count && ipi_rc == 0; i++) {
                 if (!(pending & (1u << i)))
                     continue;
@@ -1238,7 +1286,7 @@ void smp_init(void)
                     continue;
 #endif
                 ipi_rc = lapic_send_sipi((uint8_t)cpu_data[i].lapic_id,
-                                         AP_TRAMPOLINE_ADDR >> 12, ipi_deadline);
+                                         AP_TRAMPOLINE_ADDR >> 12, &ipi_wait);
                 if (ipi_rc == 0)
                     sent |= 1u << i;
             }
@@ -1889,7 +1937,8 @@ int smp_rendezvous_begin(uint32_t timeout_ms)
     uint32_t targets = 0u;
     uint32_t online_snapshot;
     uint32_t i;
-    uint64_t start, budget, flags;
+    uint64_t flags;
+    smp_wait_t wait;
 
     if (timeout_ms == 0u)
         timeout_ms = SMP_RENDEZVOUS_TIMEOUT_MS;
@@ -1920,8 +1969,7 @@ int smp_rendezvous_begin(uint32_t timeout_ms)
      * ICR delivery-status polls PER TARGET and reports no failure, so sampling
      * the deadline after the send loop would leave the owner at IF=0 with APs
      * parked for an unaccounted multiple of the requested bound. */
-    start  = mono_tsc_raw();
-    budget = smp_ticks(timeout_ms * 1000u);
+    smp_wait_begin(&wait, timeout_ms * 1000u);
 
     /* ARM FIRST, WITH NO TARGETS, then snapshot. The generation bump is what
      * closes admission, so opening the round before the scan is what makes the
@@ -1984,7 +2032,7 @@ int smp_rendezvous_begin(uint32_t timeout_ms)
          * the retry loop is OURS and every iteration re-checks the deadline. */
         while (!lapic_send_ipi_nowait((uint8_t)pc->lapic_id,
                                       VECTOR_IPI_RENDEZVOUS)) {
-            if ((uint64_t)(mono_tsc_raw() - start) >= budget)
+            if (smp_wait_over(&wait))
                 goto send_deadline;
             __asm__ volatile("pause");
         }
@@ -1992,9 +2040,7 @@ int smp_rendezvous_begin(uint32_t timeout_ms)
 
 send_deadline:
     while (!smp_rendezvous_complete(&s_rendezvous)) {
-        /* Unsigned elapsed-difference compare, not an absolute deadline, so a
-         * counter wrap cannot make the timeout fire immediately or never. */
-        if ((uint64_t)(mono_tsc_raw() - start) >= budget) {
+        if (smp_wait_over(&wait)) {
             /* FAIL CLOSED. Release whoever did park before returning: a
              * partial rendezvous reported as success is the hazard this
              * primitive exists to prevent, and CPUs left parked behind a

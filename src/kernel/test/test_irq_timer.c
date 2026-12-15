@@ -383,7 +383,7 @@ static void test_timer_stall_is_measured_or_fails(void)
 
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_us(0u), 0ull, "no time at all needs no counter");
     if (mono_clock_source_id() != MONO_SRC_TSC && mono_clock_source_id() != MONO_SRC_HPET &&
-        acpi_get_pmtimer_port() == 0) {
+        (acpi_get_pmtimer_port() == 0 || mono_clock_source_stopped(MONO_SRC_PMTMR))) {
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)-1, "with no hardware counter a wait is not proven");
     } else {
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a wait on a hardware counter is measured");
@@ -408,6 +408,47 @@ static void test_timer_stall_is_measured_or_fails(void)
                    "and one the kernel gave up during the wait");
     s_stall_revoked = 0;
     TEST_ASSERT_EQ(s_stall_calls, 2u, "fails it at once");
+}
+
+static uint32_t s_stall_source, s_stall_waits;
+static uint32_t stall_fake_source(void)
+{
+    return s_stall_source;
+}
+
+/* On TSC the counter dies after 10 us and the clock moves to the HPET, which runs. */
+static int stall_fake_by(uint32_t src, uint32_t us)
+{
+    s_stall_waits++;
+    s_stall_reads = 0;
+    s_stall_live = src == MONO_SRC_TSC ? 10u : 1000u;
+    if (src == MONO_SRC_TSC)
+        s_stall_source = MONO_SRC_HPET;
+    return timer_stall_on(stall_fake_step, us, 500u);
+}
+
+static int stall_fake_by_dead(uint32_t src, uint32_t us)
+{
+    (void)src;
+    (void)us;
+    s_stall_waits++;
+    return -1;
+}
+
+/* What a counter measured before it was replaced does not count: the next one
+ * measures the whole wait. */
+static void test_timer_stall_starts_again_on_the_next_counter(void)
+{
+    s_stall_waits = 0;
+    s_stall_source = MONO_SRC_TSC;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_across(stall_fake_source, stall_fake_by, 50u), 0ull,
+                   "a wait whose counter is replaced is measured on the new one");
+    TEST_ASSERT_EQ(s_stall_waits, 2u, "in a second wait");
+    TEST_ASSERT_EQ(s_stall_reads, 51u, "of its full time");
+    s_stall_waits = 0;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_across(stall_fake_source, stall_fake_by_dead, 50u),
+                   (uint64_t)(int64_t)-1, "one that fails with no replacement");
+    TEST_ASSERT_EQ(s_stall_waits, 1u, "is not tried again");
 }
 
 /* Two CPUs' TSCs need not agree: only a step between two reads on one CPU is
@@ -649,6 +690,8 @@ void test_register_irq_timer(void)
         test_sleep_poll_counter_order, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a device stall is measured or fails",
         test_timer_stall_is_measured_or_fails, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: a measured wait starts again on the next counter",
+        test_timer_stall_starts_again_on_the_next_counter, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a device stall counts one CPU's TSC at a time",
         test_timer_stall_ignores_another_cpus_tsc, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a PIT sleep waits at least one tick",

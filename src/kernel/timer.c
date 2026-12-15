@@ -218,18 +218,23 @@ static int timer_stall_by(uint32_t src, uint32_t us)
     return -1;
 }
 
-int timer_stall_us(uint32_t us)
+int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us)
 {
-    uint32_t src = mono_clock_source_id();
-    int rc = us == 0 ? 0 : timer_stall_by(src, us);
+    uint32_t src = source();
+    int rc = us == 0 ? 0 : by(src, us);
 
     /* The clock was moved to another counter during the wait: the whole wait
      * again, on that one. It moves only to a lesser source, so this ends. */
-    while (rc != 0 && mono_clock_source_id() != src) {
-        src = mono_clock_source_id();
-        rc = timer_stall_by(src, us);
+    while (rc != 0 && source() != src) {
+        src = source();
+        rc = by(src, us);
     }
     return rc;
+}
+
+int timer_stall_us(uint32_t us)
+{
+    return timer_stall_across(mono_clock_source_id, timer_stall_by, us);
 }
 
 void sleep_ms(uint32_t ms)

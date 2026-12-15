@@ -133,6 +133,41 @@ static void test_us_to_tsc(void)
                    "max us at 2^43 Hz: exact ceiling, no 64-bit overflow");
 }
 
+static uint64_t s_wait_tsc, s_wait_step;
+static uint64_t wait_fake_tsc(void)
+{
+    s_wait_tsc += s_wait_step;
+    return s_wait_tsc;
+}
+
+static uint32_t wait_looks(smp_wait_t *w)
+{
+    uint32_t n = 1;
+
+    while (n < 1000u && !smp_wait_over(w))
+        n++;
+    return n;
+}
+
+/* A cross-CPU wait runs with interrupts off, so its own counter is all that can
+ * end it: by time while that moves, by looks once it has stopped. */
+static void test_cross_cpu_wait_always_ends(void)
+{
+    smp_wait_t w = { wait_fake_tsc, 0, 100u, 0, 0, 50u };
+
+    s_wait_tsc = 0;
+    s_wait_step = 1u;
+    TEST_ASSERT_EQ(wait_looks(&w), 100u, "a counter that moves ends it by time, past the limit of looks");
+    w.start = w.last = s_wait_tsc;
+    w.still = 0;
+    s_wait_step = 0;
+    TEST_ASSERT_EQ(wait_looks(&w), 50u, "one that has stopped ends it after the limit");
+    TEST_ASSERT(smp_wait_over(&w), "and it stays over");
+    smp_wait_begin(&w, 2000u);
+    TEST_ASSERT_EQ(w.budget, smp_ticks(2000u), "a wait lasts the time asked");
+    TEST_ASSERT_EQ(w.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");
+}
+
 /* One rate for every cross-CPU wait: the qualified clock, then the loader;
  * never a guess. */
 static void test_pick_tsc_hz(void)
@@ -502,6 +537,7 @@ static void test_ist_guard_reason(void)
 
 void test_register_ap_bringup(void)
 {
+    test_suite_register_cat("ap_bringup: a cross-CPU wait always ends", test_cross_cpu_wait_always_ends, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: envelope via direct map", test_envelope_view, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: bootstrap root shape", test_boot_root_shape, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: present is the discovery count", test_present_is_discovery, TEST_CAT_X86);

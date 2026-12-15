@@ -168,6 +168,26 @@ uint64_t smp_measure_tick_rate(uint64_t budget);
  * and only a machine with one processor and no loader rate reads 0 here. */
 uint64_t smp_ticks(uint32_t us);
 
+/* A wait for another CPU or its interrupt controller, usable with interrupts
+ * off. It is over after `us` microseconds of the TSC, or once that has not moved
+ * for SMP_WAIT_STILL_PER_US looks in a row for each of them: nothing else runs on
+ * this CPU then to notice that the counter has stopped. A look costs a fenced
+ * TSC read and the caller's pause, 10 to 60 ns, so a wait on a stopped counter is
+ * never shorter than asked and at most about eight times as long. */
+#define SMP_WAIT_STILL_PER_US 128u
+typedef struct smp_wait {
+    uint64_t (*now)(void);
+    uint64_t start, budget;
+    uint64_t last, still, still_max;
+} smp_wait_t;
+void smp_wait_begin(smp_wait_t *w, uint32_t us);
+int smp_wait_over(smp_wait_t *w);       /* stays over */
+#ifdef KERNEL_TESTS
+/* Waits begun on `cpu` read a stopped counter and end after `looks` of it;
+ * looks 0 ends that. */
+void smp_wait_test_freeze(uint32_t cpu, uint32_t looks);
+#endif
+
 #define AP_CANARY_MAGIC        0xDEADC0DE
 
 /* Total bytes the AP data area occupies, derived from its last field (the

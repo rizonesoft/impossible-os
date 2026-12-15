@@ -818,6 +818,32 @@ static void test_tlb_shootdown_remote_stale(void)
     pmm_free_frame(fb);
 }
 
+/* The TSC has stopped and a CPU does not answer: the round still ends, as a
+ * failure, and the next one makes good for it. */
+static void test_tlb_shootdown_ends_on_a_stopped_tsc(void)
+{
+    uint64_t flags;
+    uint32_t me;
+    int lost, next;
+
+    if ((smp_online_mask() & (smp_online_mask() - 1u)) == 0u) {
+        TEST_SKIP("one CPU online: no CPU to leave a round unanswered");
+        return;
+    }
+    TEST_KLOG_SUPPRESS("smp");
+    flags = local_irq_save();
+    me = smp_cpu_id();
+    tlb_test_lose(me, 1);
+    smp_wait_test_freeze(me, 1000u);
+    lost = tlb_shootdown((uintptr_t)&s_shoot_seen, 1);
+    smp_wait_test_freeze(me, 0);
+    tlb_test_lose(me, 0);
+    local_irq_restore(flags);
+    next = tlb_shootdown((uintptr_t)&s_shoot_seen, 1);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)lost, (uint64_t)(int64_t)-1, "an unanswered round fails without a counter");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)next, 0ull, "and the next is answered");
+}
+
 static volatile int s_guard_probe_rc, s_guard_next_rc;
 
 /* Fault-recoverable reads (never a guard panic): the page at s_shoot_va, then
@@ -1812,6 +1838,8 @@ void test_register_vmm(void)
     test_suite_register_cat("vmm: pages for a new address space", test_vmm_fill_user_pages, TEST_CAT_MM);
     test_suite_register_cat("VMM: copy of a process's pages",
                             test_vmm_copy_user_pages, TEST_CAT_MM);
+    test_suite_register_cat("VMM: shootdown ends when the TSC has stopped",
+                            test_tlb_shootdown_ends_on_a_stopped_tsc, TEST_CAT_MM);
     test_suite_register_cat("VMM: shootdown clears a remote cached translation",
                             test_tlb_shootdown_remote_stale, TEST_CAT_MM);
     test_suite_register_cat("VMM: stack guard refused on a remote CPU",
