@@ -56,12 +56,10 @@ scripts/agy-hook-bridge.py
 .claude/hooks/edit_preflight.py
 
 # Commit-time gate the runner's own section commits must pass
-# The lane check (TODO-11 section 2) and the hooks that run it beside pre-commit and commit-msg
+# What the run, the push lock and the watcher share
 scripts/session_state.py
-scripts/lane.sh
-scripts/overnight/lane-heartbeat.sh
+scripts/push_lock.py
 .githooks/prepare-commit-msg
-.githooks/pre-applypatch
 .claude/hooks/section_commit_gate.py
 
 # The machinery that runs this suite at commit (2026-11-17): the staged-tree

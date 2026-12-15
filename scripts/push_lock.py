@@ -5,6 +5,8 @@
 
 The command runs holding an exclusive flock on the lock file (session_state.push_lock_path), which it inherits, so
 the lock lasts while any of it runs; it is stopped with its whole process group after PUSH_SECS.
+
+    python3 scripts/push_lock.py --held     exit 0 inside such a command, 1 anywhere else (.githooks/pre-push asks)
 """
 from __future__ import annotations
 
@@ -214,8 +216,28 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
         signal.signal(signal.SIGTERM, old)
 
 
+def held() -> bool:
+    """True only when this process inherited an open file description holding an exclusive flock on the lock file.
+    Reads /proc/self/fdinfo (read-only: it never acquires or upgrades a lock)."""
+    if os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_HELD") != "1":
+        return False
+    raw_fd = os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_FD", "").strip()
+    if not raw_fd.isdigit() or int(raw_fd) <= 2:
+        return False
+    try:
+        lock_st, fd_st = os.stat(session_state.push_lock_path()), os.fstat(int(raw_fd))
+        if (fd_st.st_dev, fd_st.st_ino) != (lock_st.st_dev, lock_st.st_ino):
+            return False
+        info = Path(f"/proc/self/fdinfo/{int(raw_fd)}").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line.startswith("lock:") and {"FLOCK", "WRITE"} <= set(line.split()) for line in info.splitlines())
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
+    if args == ["--held"]:
+        return 0 if held() else 1
     return push_locked(args[1:] if args[:1] == ["--"] else args)
 
 

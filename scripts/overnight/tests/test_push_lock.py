@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -187,3 +188,43 @@ def test_lock_bound_does_not_trap_orphaned_grandchildren_as_zombies():
     )
     r = subprocess.run(push_lock.lock_bound([sys.executable, "-c", probe], 30.0), timeout=10)
     assert r.returncode == 0
+
+
+def test_held_is_true_only_inside_the_locked_command(lock):
+    """An unlocked descriptor on the lock file proves nothing, whether the lock is taken or free."""
+    ask = [sys.executable, str(SCRIPT), "--held"]
+    assert subprocess.run(ask, timeout=20).returncode == 1
+    assert subprocess.run([sys.executable, str(SCRIPT), "--", *ask], timeout=60).returncode == 0
+    holder, other = os.open(lock, os.O_RDWR), os.open(lock, os.O_RDONLY)
+    env = {**os.environ, "IMPOSSIBLE_OS_PUSH_LOCK_HELD": "1", "IMPOSSIBLE_OS_PUSH_LOCK_FD": str(other)}
+    try:
+        for op in (fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN):
+            fcntl.flock(holder, op)
+            assert subprocess.run(ask, env=env, pass_fds=(other,), timeout=20).returncode == 1
+    finally:
+        os.close(other)
+        os.close(holder)
+
+
+def test_a_worktree_beside_the_run_pushes_only_under_the_lock(tmp_path):
+    repo = SCRIPTS.parent
+    def git(cwd, *a, **k):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(cwd), *a],
+                              capture_output=True, text=True, timeout=120, **k)
+    bare, main_tree, side = tmp_path / "o.git", tmp_path / "main", tmp_path / "side"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
+    git(tmp_path, "clone", "-q", str(bare), str(main_tree))
+    shutil.copytree(repo / ".githooks", main_tree / ".githooks")
+    (main_tree / "scripts").mkdir()
+    for name in ("push_lock.py", "session_state.py"):
+        shutil.copy(SCRIPTS / name, main_tree / "scripts" / name)
+    git(main_tree, "add", ".")
+    git(main_tree, "commit", "-qm", "one", check=True)
+    git(main_tree, "worktree", "add", "-q", "--detach", str(side), check=True)
+    git(main_tree, "config", "core.hooksPath", ".githooks")
+    blocked = "holds the push lock"
+    assert blocked in git(side, "push", "origin", "HEAD:refs/heads/main").stderr
+    assert blocked not in git(main_tree, "push", "--dry-run", "origin", "HEAD:refs/heads/main").stderr
+    r = subprocess.run([sys.executable, str(SCRIPT), "--", "git", "-C", str(side), "push", "--dry-run", "origin", "HEAD:refs/heads/main"],
+                       capture_output=True, text=True, timeout=120)
+    assert blocked not in r.stderr

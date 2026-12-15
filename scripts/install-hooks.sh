@@ -12,10 +12,7 @@
 #   - .githooks/commit-msg   always-on: the dash check for a merge that
 #                            `git merge` commits without pre-commit.
 #   - .githooks/prepare-commit-msg  always-on: refuses a git commit that
-#                            skipped pre-commit (--no-verify in any spelling);
-#                            runs the lane check for a revert, cherry-pick,
-#                            merge or rebase.
-#   - .githooks/pre-applypatch  always-on: the lane check for git am.
+#                            skipped pre-commit (--no-verify in any spelling).
 #   - .githooks/post-commit  always-on: regenerates COUNT.md (core code +
 #                            supporting text counts), amends commit.
 #   - .githooks/pre-push     always-on: the branch policy, the review debt,
