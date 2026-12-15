@@ -380,12 +380,6 @@ check() {
       run_release_main_lock
       return 10
     fi
-    # Relaunch only when run.sh start would admit the run: the four lanes judged by their records
-    # (run_check_four_lane_conflict), never by the name of a tmux session.
-    if ! run_check_four_lane_conflict >/dev/null 2>&1; then
-      run_release_main_lock
-      return 0
-    fi
     run_session_state "$RUN_T" || wst=$?
     if [ "$wst" -ne 1 ]; then                 # alive again, or cannot be told: nothing is relaunched
       run_release_main_lock
@@ -469,27 +463,6 @@ if [ "${1:-}" = "--once" ]; then
   rc=$?
   [ "$rc" -eq 10 ] && exit 0
   exit "$rc"
-fi
-# The Orchestrator's record on the lane bus (section 79). Workers read main as off once the record is older than
-# the map's stale_secs (180 s) and then hold back a second claim, but a tick is 300 s and can run far longer (the
-# supervisor), so a beat every 60 s runs beside the ticks for as long as this heartbeat lives, under its pid. It
-# checks its parent every 5 s, so it ends within 5 s of the heartbeat whatever ended it, and the exit trap stops
-# it and its sleep at once. A Claude run only: an agy main is beaten by its own bridge.
-bus_beat() {
-  local hb="$1" n=0
-  while kill -0 "$hb" 2>/dev/null; do
-    if [ "$n" -eq 0 ]; then
-      timeout 20 python3 scripts/lane_bus.py --repo-root "$ROOT" beat main --pid "$hb" --task orchestrator \
-        --status working >/dev/null 2>&1 || true
-    fi
-    n=$(( (n + 1) % 12 ))
-    sleep 5
-  done
-}
-if [ "$RUN_ENGINE" = claude ] && [ -f .conclave/lanes.toml ]; then
-  bus_beat "$$" &
-  BUS_BEAT_PID=$!
-  trap 'pkill -P "$BUS_BEAT_PID" 2>/dev/null; kill "$BUS_BEAT_PID" 2>/dev/null' EXIT
 fi
 # Ticks are scheduled from their start on the monotonic clock: a check that took part of the tick (a slow
 # supervisor or loop assessment) sleeps only what is left of it, so the next recovery check keeps its time, and a

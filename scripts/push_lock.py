@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""The lane bus push lock: one push to main at a time, for every session (main, the worker lanes, the manual lanes).
+"""The push lock: one push to main at a time, for every session of this repository (the run and the operator's own).
 
     python3 scripts/push_lock.py -- bash -c 'git fetch -q origin && git rebase -q origin/main && git push origin HEAD:main'
 
-The command runs holding an exclusive flock on <lane bus>/push.lock, which it inherits, so the lock lasts while any
-of it runs; it is stopped with its whole process group after PUSH_SECS. `.githooks/pre-push` refuses a manual lane's
-push made outside it (`lanes.py check-push-lock`). Taken out of the retired scripted integrator (the three-lane simplification, docs/specs/2026-12-14-three-lane-simplification-design.md),
-whose `integrate.py push-lock` it replaces; the lock file is the same, so either holds off the other.
+The command runs holding an exclusive flock on the lock file (session_state.push_lock_path), which it inherits, so
+the lock lasts while any of it runs; it is stopped with its whole process group after PUSH_SECS.
 """
 from __future__ import annotations
 
@@ -20,11 +18,10 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import lanes  # noqa: E402
+import session_state  # noqa: E402
 
 EXIT_REFUSED = 3
 EXIT_PUSH_TIMEOUT = 124      # the locked command ran past PUSH_SECS and its group was stopped (timeout's own code)
-PUSH_LOCK = "push.lock"      # in the bus directory: one push to main at a time
 PUSH_SECS = 3600             # the pre-push gates (the CI-parity suite among them) run before the push
 LOCK_POLL = 1.0
 GROUP_GRACE = 2.0            # seconds a finished command's group has to empty
@@ -140,10 +137,10 @@ def _stop_group(proc: subprocess.Popen) -> None:
 
 @contextlib.contextmanager
 def push_lock(timeout: float | None = None):
-    """The bus directory's push lock, waited for up to `timeout` seconds (PUSH_SECS): one push to main at a
+    """The push lock, waited for up to `timeout` seconds (PUSH_SECS): one push to main at a
     time. Never taken twice by one process: a second open file would wait on the first."""
     timeout = PUSH_SECS if timeout is None else timeout
-    path = lanes.bus_dir() / PUSH_LOCK
+    path = session_state.push_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
@@ -162,13 +159,13 @@ def push_lock(timeout: float | None = None):
 
 
 def push_locked(argv: list[str]) -> int:
-    """Run `argv` holding the bus push lock (every session's final rebase and push to main). The command inherits
+    """Run `argv` holding the push lock (every session's final rebase and push to main). The command inherits
     the locked descriptor, so the lock lasts while any of it runs, even if this wrapper is killed; it keeps the
     caller's environment, so the pre-push hook still sees the run."""
     if not argv:
         print("push-lock: needs a command after --", file=sys.stderr)
         return 2
-    path = lanes.bus_dir() / PUSH_LOCK
+    path = session_state.push_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)    # inheritable: the command holds it too
     try:

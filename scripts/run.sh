@@ -23,9 +23,9 @@ _SELF_DIR="${_SELF%/*}"
 [ "$_SELF_DIR" = "$_SELF" ] && _SELF_DIR="."
 ROOT="$(cd "$_SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
-# Every start, stop and reconcile holds the runner lock while it calls tmux, so each has a deadline: a lane
-# command passes its own, a boot resume sets one (autostart), and a command run by hand gets this default, so
-# a tmux server that stops answering ends it with status 124 instead of holding the lock (section 82).
+# Every start, stop and reconcile holds the runner lock while it calls tmux, so each has a deadline: a boot resume
+# sets one (autostart), and a command run by hand gets this default, so a tmux server that stops answering ends it
+# with status 124 instead of holding the lock (section 82).
 RUN_HAND_DEADLINE_SECS="${RUN_HAND_DEADLINE_SECS:-600}"
 case "$RUN_HAND_DEADLINE_SECS" in
   ''|*[!0-9]*) RUN_HAND_DEADLINE_SECS=600 ;;
@@ -95,8 +95,8 @@ install_autostart() {
     echo "RestartSteps=5"
     echo "RestartMaxDelaySec=300"
     echo "Environment=\"PATH=$(sd_quote "$PATH")\""
-    # The runner lock this start took and the state home it read the lanes from, so the boot resume takes the
-    # same lock and sees the same lanes as every operator command.
+    # The runner lock this start took and its state home, so the boot resume takes the same lock as every
+    # operator command.
     echo "Environment=\"RUN_MAIN_LOCK=$(sd_quote "$RUN_MAIN_LOCK")\""
     echo "Environment=\"XDG_STATE_HOME=$(sd_quote "$(run_xdg_state_home)")\""
     echo "ExecStart=/bin/bash \"$(sd_quote "$ROOT/scripts/run.sh" exec)\" autostart"
@@ -218,11 +218,6 @@ case "${1:-status}" in
     run_check_session_id || { rc=$?; run_release_main_lock; exit "$rc"; }   # before anything is recorded or armed
     RUN_T="$(run_target "$RUN_SESSION")"
     HEART_T="$(run_target "$RUN_HEARTBEAT_SESSION")"
-    run_check_four_lane_conflict || {
-      rc=$?
-      run_release_main_lock
-      exit "$rc"
-    }
     run_verify_session_owner "$RUN_T" || { run_release_main_lock; exit 1; }
     run_verify_session_owner "$HEART_T" || { run_release_main_lock; exit 1; }
     is_live=0
@@ -249,8 +244,8 @@ case "${1:-status}" in
     fi
     mkdir -p .claude/state
     # Everything above only read. From here the start changes state, so it first records what it is about to
-    # do (an interrupted start is settled from this record by the next holder of the lock), and a lane
-    # command's start whose deadline has already passed changes nothing (section 82).
+    # do (an interrupted start is settled from this record by the next holder of the lock), and a
+    # start whose deadline has already passed changes nothing (section 82).
     # A marker beside a verified fixpoint is a finished run, not an armed one: a start from it is fresh.
     armed_before=0; [ -f "$RUN_MARKER" ] && [ ! -f .claude/state/sequencer-fixpoint ] && armed_before=1
     creates_limit=0; limit=""
@@ -269,7 +264,7 @@ case "${1:-status}" in
     esac
     if [ -n "$RUN_CMD_DEADLINE" ] && [ "$(run_time_left 1)" -le 0 ]; then
       run_release_main_lock
-      echo "REFUSED: the lane command's deadline passed before the start could arm; nothing was started" >&2
+      echo "REFUSED: the start's deadline passed before the start could arm; nothing was started" >&2
       exit 124
     fi
     # The conversation binding as found (engine, session id, transcript path), before the record: a start that
@@ -278,7 +273,7 @@ case "${1:-status}" in
     # The identity is published before the record, so the server this start acts on is named for every later
     # command at every point after it (a refused start, above, still records none).
     run_publish_identity || { run_release_main_lock; echo "REFUSED: could not record the run's identity" >&2; exit 1; }
-    run_op_write op=start "pid=$$" "gen=$RUN_ADMITTED_GEN" "resume=$start_resume" "live_before=$is_live" \
+    run_op_write op=start "pid=$$" "resume=$start_resume" "live_before=$is_live" \
       "heart_before=$heart_before" "creates_limit=$creates_limit" "limit=$limit" \
       "sock=$RUN_TMUX_SOCKET" "session=$RUN_SESSION" "heartbeat=$RUN_HEARTBEAT_SESSION" \
       launched=0 committed=0 \
@@ -337,10 +332,10 @@ case "${1:-status}" in
         rm -f "$RUN_SESSION_ID_FILE" "$RUN_TRANSCRIPT_PATH_FILE"
       fi
       printf '%s\n' "$RUN_ENGINE" > "$RUN_ENGINE_FILE"
-      # The last moment the deadline is checked before the run is armed: a start the lane command already
+      # The last moment the deadline is checked before the run is armed: a start its caller already
       # gave up on never arms later.
       if [ -n "$RUN_CMD_DEADLINE" ] && [ "$(run_time_left 1)" -le 0 ]; then
-        echo "REFUSED: the lane command's deadline passed before the start could arm; nothing was started" >&2
+        echo "REFUSED: the start's deadline passed before the start could arm; nothing was started" >&2
         start_failed 124
       fi
       date -Is > "$RUN_MARKER" || start_failed 1
@@ -372,8 +367,7 @@ case "${1:-status}" in
     RUN_START_DEADLINE="$(( $(date +%s) + RUN_BOOT_START_SECS ))" exec bash "$ROOT/scripts/run.sh" start --resume
     ;;
   reconcile)
-    # Settle a start or stop another command left unfinished, under the lock this command takes itself (the
-    # lane tool runs it before it takes any lock, so a reconcile never outlives the lock it runs under).
+    # Settle a start or stop another command left unfinished, under the lock this command takes itself.
     run_acquire_main_lock || exit $?
     rc=0
     run_reconcile || rc=$?

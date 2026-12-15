@@ -57,12 +57,9 @@ scripts/agy-hook-bridge.py
 
 # Commit-time gate the runner's own section commits must pass
 # The lane check (TODO-11 section 2) and the hooks that run it beside pre-commit and commit-msg
-scripts/lanes.py
-scripts/lane_bus.py
+scripts/session_state.py
 scripts/lane.sh
-scripts/lane-desktop.sh
 scripts/overnight/lane-heartbeat.sh
-.conclave/lanes.toml
 .githooks/prepare-commit-msg
 .githooks/pre-applypatch
 .claude/hooks/section_commit_gate.py

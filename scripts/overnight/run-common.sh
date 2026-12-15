@@ -9,7 +9,7 @@ run_target() { printf '=%s' "$1"; }
 # The run's identity is one record: the tmux server and the two session names. `run.sh start` resolves it
 # under the main-runner lock before any ownership check (run_resolve_identity) and records it once every
 # check has passed, right before anything is created (run_publish_identity, in run_launch).
-# Everything after that (stop, status, attach, the heartbeat, four-lane admission) takes the identity
+# Everything after that (stop, status, attach, the heartbeat) takes the identity
 # from the record, never from the caller's environment, so a stop from a shell on another server, or
 # without the start's RUN_SESSION overrides, still reaches the run. `stop` removes it.
 RUN_IDENTITY_FILE=".claude/state/run-identity"
@@ -17,8 +17,8 @@ RUN_TMUX_SOCKET=""
 RUN_SESSION_REQUESTED="$RUN_SESSION"
 RUN_HEARTBEAT_SESSION_REQUESTED="$RUN_HEARTBEAT_SESSION"
 # The identity record's one format, checked by one validator (run_identity_valid) on whatever a start
-# resolves, before anything is recorded or armed, and on every record read; scripts/lanes.py
-# (_run_identity) checks the same rules: exactly three lines, an absolute socket path, and two
+# resolves, before anything is recorded or armed, and on every record read; scripts/session_state.py
+# (parse_run_identity, the watcher's reader) checks the same rules: exactly three lines, an absolute socket path, and two
 # different session names of 1 to 64 characters from [A-Za-z0-9_-], all of it UTF-8 (tmux rewrites "." and ":" in a
 # session name, so a name holding one would not be the name tmux created). run_load_identity answers
 # 0 (loaded), 1 (no record) or 2 (a record that breaks the format: an error to fix, never "no record").
@@ -103,7 +103,7 @@ run_configure_tmux_io() {
   # tmux 3.6 set-option requires trailing ':' when using exact '=session' targets.
   local sess_target="${target}:"
   # Enable mouse wheel/click selection, focus events, extended keys (Shift+Enter/Ctrl),
-  # OSC 52 clipboard, and generous scrollback so every interactive lane handles keyboard + mouse smoothly.
+  # OSC 52 clipboard, and generous scrollback so every session handles keyboard + mouse smoothly.
   local opt val
   for opt in mouse focus-events extended-keys set-clipboard history-limit; do
     case "$opt" in
@@ -138,20 +138,6 @@ run_verify_session_owner() {
   [ "$st" -eq 1 ] && return 0
   if [ "$st" -eq 2 ]; then
     echo "REFUSED: cannot tell whether tmux session '${target#=}' exists (tmux did not answer); run the command again" >&2
-    return 1
-  fi
-  # A session a four-lane launch made (it carries the lane lifecycle tag) is never the runner's, whatever
-  # its name: refusing it keeps a single-lane stop or start from touching a lane writer.
-  # The tag is read with its status: tmux answers "unknown variable" when it is absent, and anything else
-  # (a timeout under a deadline, a lost server) cannot rule a lane session out, so it refuses (section 82).
-  local lane_out="" lane_rc=0
-  lane_out="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_LANE_PROC 2>&1)" || lane_rc=$?
-  if [ "$lane_rc" -eq 0 ] && [[ "$lane_out" == IMPOSSIBLE_OS_LANE_PROC=* ]]; then
-    echo "REFUSED: tmux session '${target#=}' is a four-lane lane session, not the single-lane runner's" >&2
-    return 1
-  fi
-  if [ "$lane_rc" -ne 0 ] && [[ "$lane_out" != *"unknown variable"* ]]; then
-    echo "REFUSED: cannot read whether tmux session '${target#=}' is a four-lane lane session; run the command again" >&2
     return 1
   fi
   local env_line="" sess_root="" cur_common="" sess_common=""
@@ -196,198 +182,17 @@ run_xdg_state_home() {
   esac
 }
 RUN_MAIN_LOCK="${RUN_MAIN_LOCK:-$(run_xdg_state_home)/impossible-os/main-runner.lock}"
-# Whether the four-lane bus belongs to this repository: 0 yes (or no bus marker), 1 another
-# repository's, 2 the marker cannot be read. Shared by single-lane admission and stop.
-run_four_lane_bus_is_ours() {
-  local meta rc=0
-  meta="$(run_xdg_state_home)/impossible-os/lanes/bus/repo.json"
-  [ -e "$meta" ] || return 0
-  python3 - "$PWD" "$meta" <<'PY' || rc=$?
-import json, subprocess, sys
-from pathlib import Path
-pwd, meta = Path(sys.argv[1]), Path(sys.argv[2])
-try:
-    data = json.loads(meta.read_text(encoding="utf-8"))
-except (OSError, ValueError) as exc:
-    print(f"REFUSED: unreadable 4-lane bus repo marker {meta}: {exc}", file=sys.stderr)
-    sys.exit(2)
-if not isinstance(data, dict):
-    print(f"REFUSED: corrupt 4-lane bus repo marker {meta}: expected JSON object", file=sys.stderr)
-    sys.exit(2)
-raw_owner = data.get("common_dir")
-if not isinstance(raw_owner, str) or not raw_owner.strip():
-    print(f"REFUSED: corrupt 4-lane bus repo marker {meta}: common_dir must be a non-empty string", file=sys.stderr)
-    sys.exit(2)
-owner = raw_owner.strip()
-res = subprocess.run(["git", "-C", str(pwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True, timeout=5)
-if res.returncode != 0 or not res.stdout.strip():
-    print(f"REFUSED: cannot resolve git common dir in {pwd} to verify {meta}", file=sys.stderr)
-    sys.exit(2)
-cur = str(Path(res.stdout.strip()).resolve())
-if owner != cur:
-    sys.exit(10)
-sys.exit(0)
-PY
-  case "$rc" in 0) return 0 ;; 10) return 1 ;; *) return 2 ;; esac
-}
-
-# Whether this repository's four lanes (or lane LANE) are armed, running or uncertain, by their
-# lifecycle (scripts/lanes.py lane busy, which reconciles each lane's record with what runs first).
-# run_four_lanes_state answers 0 busy, 1 idle, 2 cannot tell (the reason on stdout); only an explicit
-# idle answer (exit 3 from lanes.py) is idle. A checkout without the four-lane tools has none.
-run_four_lanes_state() {
-  [ -f "$PWD/scripts/lanes.py" ] || return 1
-  local out rc=0
-  out="$(XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lanes.py" lane busy "${1:-all}" 2>&1)" || rc=$?
-  case "$rc" in
-    3) return 1 ;;
-    0) printf '%s\n' "$out"; return 0 ;;
-    *) printf 'cannot tell whether the 4-lane Gemini lanes are running (lanes.py lane busy exited %s): %s\n' "$rc" "$out"
-       return 2 ;;
-  esac
-}
-# 0 busy, 1 not, for admission: cannot tell counts as busy.
-run_four_lanes_busy() {
-  local rc=0
-  run_four_lanes_state "${1:-all}" || rc=$?
-  [ "$rc" -eq 1 ] && return 1
-  return 0
-}
-
-# 0 when the four-lane orchestrator (lane main) may be running. Never decided by a tmux session name.
-run_main_lane_running() {
-  run_four_lanes_busy main >/dev/null
-}
-
-# A start the lane tool admitted (lane.sh start orchestrator) passes the stop journal's generation it was
-# admitted on. Asked here, under the main-runner lock, so a stop of main requested after that generation
-# wins however long the start was suspended: a stop published before this lock was taken refuses the start,
-# and one published after it waits on this lock and stops what started (section 75 round 1).
-run_check_stop_after_start() {
-  [ -n "$RUN_ADMITTED_GEN" ] || return 0
-  case "$RUN_ADMITTED_GEN" in
-    *[!0-9]*) echo "REFUSED: RUN_START_BEGAN ($RUN_ADMITTED_GEN) is not a stop-journal generation" >&2; return 2 ;;
-  esac
-  local rc=0 left
-  left="$(run_time_left 30)"
-  [ "$left" -gt 0 ] || { echo "REFUSED: the lane command's deadline passed before the stop journal was read" >&2; return 2; }
-  timeout -k 1 "$left" python3 "$PWD/scripts/lanes.py" lane stopped-since orchestrator "$RUN_ADMITTED_GEN" || rc=$?
-  case "$rc" in
-    0) echo "REFUSED: a stop of main was requested after this start began; main stays stopped" >&2; return 2 ;;
-    3) return 0 ;;
-    *) echo "REFUSED: could not read the stop journal (rc=$rc); run the start again" >&2; return 2 ;;
-  esac
-}
-# 0 when .conclave/lanes.toml puts the claude runner on main (section 79), 1 otherwise or unreadable. The map is
-# read by lanes.working_map (nonblocking and size-capped, so a FIFO in its place cannot hold the runner lock) and
-# the read runs within the command's remaining deadline (section 82 performance pass 2). No `-f` test first: the
-# reader checks the opened descriptor, so a swap between a check and the open cannot slip past it.
-run_main_engine_claude() {
-  local left; left="$(run_time_left 10)"
-  [ "$left" -gt 0 ] || return 1
-  timeout -k 1 "$left" python3 - "$PWD" <<'PY' 2>/dev/null
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
-import lanes
-lane = lanes.working_map(Path(sys.argv[1])).get("lanes", {}).get("main", {})
-sys.exit(0 if isinstance(lane, dict) and lane.get("engine") == "claude" else 1)
-PY
-}
-run_check_four_lane_conflict() {
-  run_check_stop_after_start || return $?
-  local lanes_base rc=0
-  # Lanes are judged by their lifecycle records reconciled with what runs (run_four_lanes_busy), never
-  # by the names of tmux sessions, which an operator's window can keep open after a lane stopped.
-  lanes_base="$(run_xdg_state_home)/impossible-os/lanes"
-  local same_repo=1 rc=0
-  run_four_lane_bus_is_ours || rc=$?
-  if [ "$rc" -eq 1 ]; then
-    same_repo=0
-  elif [ "$rc" -ne 0 ]; then
-    return "$rc"
-  fi
-  [ "$same_repo" -eq 1 ] || return 0
-  local why="" scope=all
-  # With main on the claude engine this runner is the Orchestrator and the agy workers run beside it
-  # (the Claude Orchestrator switch): only a four-lane writer recorded for main itself conflicts.
-  run_main_engine_claude && scope=main
-  if why="$(run_four_lanes_busy "$scope")"; then
-    echo "REFUSED: ${why:-a 4-lane Gemini lane may still be running} (run 'bash scripts/lane.sh stop all' before starting single-lane run.sh)" >&2
-    return 2
-  fi
-  if [ -f "$PWD/scripts/lane_bus.py" ] && { [ -e "$lanes_base/bus/claims.json" ] || [ -e "$lanes_base/bus/handoffs.json" ]; }; then
-    if ! XDG_STATE_HOME="$(run_xdg_state_home)" python3 "$PWD/scripts/lane_bus.py" --repo-root "$PWD" reap-stale --apply --include-main >/dev/null 2>&1; then
-      echo "REFUSED: failed to reconcile 4-lane Gemini bus state before starting single-lane run.sh" >&2
-      return 2
-    fi
-  fi
-  if [ -e "$lanes_base/bus/claims.json" ]; then
-    python3 - "$lanes_base/bus/claims.json" <<'PY' || rc=$?
-import json, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-try:
-    data = json.loads(p.read_text(encoding="utf-8"))
-except (OSError, ValueError) as exc:
-    print(f"REFUSED: unreadable 4-lane Gemini bus file {p}: {exc}", file=sys.stderr)
-    sys.exit(2)
-if not isinstance(data, dict) or not isinstance(data.get("claims"), dict):
-    print(f"REFUSED: corrupt 4-lane Gemini bus file {p}: expected object with 'claims' map", file=sys.stderr)
-    sys.exit(2)
-PY
-    [ "$rc" -eq 0 ] || return "$rc"
-  fi
-  if [ -e "$lanes_base/bus/handoffs.json" ]; then
-    python3 - "$lanes_base/bus/handoffs.json" "$scope" <<'PY' || rc=$?
-import json, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-try:
-    data = json.loads(p.read_text(encoding="utf-8"))
-except (OSError, ValueError) as exc:
-    print(f"REFUSED: unreadable 4-lane Gemini bus file {p}: {exc}", file=sys.stderr)
-    sys.exit(2)
-if not isinstance(data, dict) or not isinstance(data.get("handoffs"), dict):
-    print(f"REFUSED: corrupt 4-lane Gemini bus file {p}: expected object with 'handoffs' map", file=sys.stderr)
-    sys.exit(2)
-handoffs = data["handoffs"]
-in_flight = [h for h in handoffs.values() if isinstance(h, dict) and h.get("state") in ("integrating", "rolling-back")]
-if in_flight and sys.argv[2] == "main":
-    # This runner is the Orchestrator: it is what finishes or rejects the landing, so a run that died in the
-    # middle of one must start again (a refusal here also keeps the heartbeat from restarting it).
-    for h in in_flight:
-        print(f"note: handoff '{h.get('handoff_id')}' is {h.get('state')}; the run resumes it")
-elif in_flight:
-    h = in_flight[0]
-    print(
-        f"REFUSED: unfinished 4-lane Gemini handoff '{h.get('handoff_id')}' ({h.get('state')}) on main; "
-        "resume Gemini orchestrator to finish or reject it before starting single-lane run.sh",
-        file=sys.stderr,
-    )
-    sys.exit(2)
-ready = [h for h in handoffs.values() if isinstance(h, dict) and h.get("state") == "ready"]
-if ready:
-    print(f"note: {len(ready)} queued 4-lane Gemini handoff(s) remain on lane/* branches; single-lane run.sh will skip their leased files until integrated or released")
-sys.exit(0)
-PY
-    [ "$rc" -eq 0 ] || return "$rc"
-  fi
-  return 0
-}
 _RUN_MAIN_LOCK_HELD=0
-# A lane command that runs run.sh start, stop or reconcile passes its own deadline (epoch seconds) in
-# RUN_START_DEADLINE, RUN_STOP_DEADLINE or RUN_RECONCILE_DEADLINE (scripts/lanes.py _run_runner, the single-transaction lane lifecycle). Then every tmux
-# call is bounded by the time left, and one that does not answer in time ends this command with an error:
-# never read as "the session is gone", which would let a failed stop report success. With neither set
-# (a run.sh started by hand or by the boot service) tmux runs exactly as before.
+# Every start, stop and reconcile carries a deadline (epoch seconds) in RUN_START_DEADLINE, RUN_STOP_DEADLINE or
+# RUN_RECONCILE_DEADLINE (run.sh sets its own when the caller gave none). Every tmux call is then bounded by the
+# time left, and one that does not answer in time ends this command with an error: never read as "the session is
+# gone", which would let a failed stop report success. With none set (the other verbs) tmux runs unbounded.
 RUN_CMD_DEADLINE="${RUN_STOP_DEADLINE:-${RUN_START_DEADLINE:-${RUN_RECONCILE_DEADLINE:-}}}"
 case "$RUN_CMD_DEADLINE" in *[!0-9]*) RUN_CMD_DEADLINE="" ;; esac
-RUN_ADMITTED_GEN="${RUN_START_BEGAN:-}"
-# The deadline and the admission belong to this one command: a tmux server a start creates copies its
+# The deadline belongs to this one command: a tmux server a start creates copies its
 # client's environment, so exported they would reach the heartbeat, which would then refuse every tmux
 # call once the start's deadline passed (section 75 round 2).
-unset RUN_STOP_DEADLINE RUN_START_DEADLINE RUN_RECONCILE_DEADLINE RUN_START_BEGAN
+unset RUN_STOP_DEADLINE RUN_START_DEADLINE RUN_RECONCILE_DEADLINE
 run_time_left() {
   local now; now="$(date +%s)"
   if [ -z "$RUN_CMD_DEADLINE" ]; then echo "${1:-10}"; return; fi
@@ -420,7 +225,7 @@ tmux() {
   if [ "$rc" = "124" ] || [ "$rc" = "137" ]; then
     echo "REFUSED: tmux did not answer within the command's deadline; run the command again" >&2
     [ "${RUN_TMUX_RETURN:-}" = 1 ] && return 124
-    exit 124                                  # the deadline's own status, which the lane tool reads as a timeout
+    exit 124                                  # the deadline's own status
   fi
   return "$rc"
 }
@@ -430,17 +235,17 @@ run_acquire_main_lock() {
     echo "REFUSED: flock utility is required for main runner locking" >&2
     return 1
   fi
-  # A lane command whose deadline has already passed changes nothing: it is refused with the deadline's own
+  # A command whose deadline has already passed changes nothing: it is refused with the deadline's own
   # status before it takes the lock (section 82: a launcher that timed out never arms later).
   if [ -n "$RUN_CMD_DEADLINE" ] && [ "$(run_time_left 1)" -le 0 ]; then
-    echo "REFUSED: the lane command's deadline passed before the main runner lock was taken" >&2
+    echo "REFUSED: the command's deadline passed before the main runner lock was taken" >&2
     return 124
   fi
   exec 9>"$RUN_MAIN_LOCK" || return 1
   if ! flock -w "$(run_time_left 10)" 9; then
     exec 9>&-
     echo "REFUSED: timed out waiting for main runner lock ($RUN_MAIN_LOCK)" >&2
-    [ -n "$RUN_CMD_DEADLINE" ] && return 124    # the lane command's deadline ran out: its timeout status
+    [ -n "$RUN_CMD_DEADLINE" ] && return 124    # the command's deadline ran out: its timeout status
     return 1
   fi
   _RUN_MAIN_LOCK_HELD=1
@@ -673,8 +478,7 @@ run_launch() {
 #     path, snapshotted before the record) is put back exactly. A start that found the run live or armed, or
 #     was a resume, then keeps the run armed with the bound it was asked to create; any other is discarded
 #     with its marker and the bound it created.
-# A session state that cannot be told keeps the record for a retry; nothing is discarded on a guess. A lane
-# stop still pending is finished by the lane tool's finisher, which runs `run.sh stop`.
+# A session state that cannot be told keeps the record for a retry; nothing is discarded on a guess.
 #
 # Boot recovery reads RUN_RESUME_OK: written only once a start committed (its writer and heartbeat up) and
 # removed by a stop before anything else. RUN_RECORDS_FLAG says this checkout has committed a start or begun
@@ -734,7 +538,7 @@ run_write_file() {
 # run_stop_locked: the stop, with the lock held. Every step can be repeated, so a stop interrupted at any
 # point is finished by running this again; it leaves its record when it fails, for that retry.
 run_stop_locked() {
-  local t st lane_state=1
+  local t st
   mkdir -p .claude/state
   if [ "$(run_op_get op)" = stop ]; then
     # A replay acts on the server and sessions the interrupted stop recorded, never on this caller's.
@@ -782,7 +586,7 @@ run_stop_locked() {
       return 1
     fi
   done
-  # The phase is cleared whenever it is still active and the four-lane orchestrator does not own it, so a
+  # The phase is cleared whenever it is still active, so a
   # stop retried after an interruption (sessions and marker already gone) still clears it; a failed clear
   # fails the stop, and the retry clears it then.
   # Whether the phase is active is read once, with its status: a read that fails keeps the record.
@@ -796,13 +600,6 @@ run_stop_locked() {
     fi
   fi
   if [ "$active" -eq 0 ]; then
-    if run_four_lanes_state main >/dev/null; then lane_state=0; else lane_state=$?; fi
-  fi
-  if [ "$lane_state" -eq 2 ]; then
-    echo "REFUSED: cannot tell whether the four-lane orchestrator owns the run phase; run 'bash scripts/run.sh stop' again" >&2
-    return 1
-  fi
-  if [ "$active" -eq 0 ] && [ "$lane_state" -eq 1 ]; then
     if ! python3 .claude/hooks/run_phase_guard.py clear "stopped via run.sh" >/dev/null 2>&1; then
       echo "REFUSED: could not clear the run phase; run 'bash scripts/run.sh stop' again" >&2
       return 1

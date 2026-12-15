@@ -39,7 +39,7 @@ GROUP_GRACE = 5.0
 
 
 def _resolved_state_home() -> Path:
-    """Match scripts/lanes.py state_dir() XDG_STATE_HOME resolution."""
+    """Match scripts/session_state.py state_home() XDG_STATE_HOME resolution."""
     base = os.environ.get("XDG_STATE_HOME", "")
     if not os.path.isabs(base):
         base = os.path.join(os.path.expanduser("~"), ".local", "state")

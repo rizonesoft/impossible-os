@@ -1,7 +1,4 @@
-"""The lane bus push lock (scripts/push_lock.py): one push to main at a time for every session.
-
-Moved with the lock out of the retired scripted integrator (the three-lane simplification, docs/specs/2026-12-14-three-lane-simplification-design.md); the cases are the integrator's
-push-lock and lock-bound regressions, now against the standalone script.
+"""The push lock (scripts/push_lock.py): one push to main at a time for every session.
 """
 from __future__ import annotations
 
@@ -23,10 +20,10 @@ SCRIPT = SCRIPTS / "push_lock.py"
 
 
 @pytest.fixture(autouse=True)
-def bus(tmp_path, monkeypatch):
-    """Every test gets its own lane state directory, so the real bus lock is never taken."""
+def lock(tmp_path, monkeypatch):
+    """Every test gets its own state directory, so the real push lock is never taken."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
-    return push_lock.lanes.bus_dir()
+    return push_lock.session_state.push_lock_path()
 
 
 def _gone(pid):
@@ -52,7 +49,7 @@ def _lock_taken():
         return True
 
 
-def test_the_command_runs_holding_the_lock_it_inherits(bus):
+def test_the_command_runs_holding_the_lock_it_inherits(lock):
     """The command holds the push lock (a second taker is refused while it runs), keeps the caller's environment,
     and its exit status is the script's."""
     probe = ("import fcntl,os,sys;fd=os.open(sys.argv[1],os.O_RDWR)\n"
@@ -61,7 +58,6 @@ def test_the_command_runs_holding_the_lock_it_inherits(bus):
              "if not mine: sys.exit(7)\n"                       # the locked descriptor was not inherited
              "try:\n fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);sys.exit(9)\n"
              "except BlockingIOError:\n sys.exit(int(os.environ.get('PUSH_LOCK_PROBE','0')))\n")
-    lock = bus / push_lock.PUSH_LOCK
     env = dict(os.environ, PUSH_LOCK_PROBE="5")
     r = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", probe, str(lock)],
                        env=env, capture_output=True, text=True, timeout=60)
@@ -69,9 +65,9 @@ def test_the_command_runs_holding_the_lock_it_inherits(bus):
     assert push_lock.push_locked([]) == 2
 
 
-def test_the_lock_file_is_the_one_the_old_integrator_wrapper_took(bus):
-    """Old and new callers exclude each other while main still runs an older checkout: same file in the bus dir."""
-    assert push_lock.PUSH_LOCK == "push.lock" and bus == push_lock.lanes.state_dir() / "bus"
+def test_the_lock_file_is_where_sessions_on_an_older_checkout_take_it(lock, tmp_path):
+    """The run and the operator's sessions pull at different times: a moved file would let two pushes run at once."""
+    assert lock == tmp_path / "xdg/impossible-os/lanes/bus/push.lock"
 
 
 def test_a_stalled_command_and_its_group_stop_at_the_deadline(tmp_path, monkeypatch):
@@ -191,15 +187,3 @@ def test_lock_bound_does_not_trap_orphaned_grandchildren_as_zombies():
     )
     r = subprocess.run(push_lock.lock_bound([sys.executable, "-c", probe], 30.0), timeout=10)
     assert r.returncode == 0
-
-
-def test_the_retired_integrator_still_forwards_push_lock(bus):
-    """A session on an older checkout pushes with `integrate.py push-lock`: it reaches the same lock until every
-    live session has rebased; every other verb of the retired integrator is refused."""
-    shim = SCRIPTS / "overnight" / "integrate.py"
-    probe = "import sys; sys.exit(0 if __import__('os').environ.get('IMPOSSIBLE_OS_PUSH_LOCK_HELD') == '1' else 9)"
-    r = subprocess.run([sys.executable, str(shim), "push-lock", "--", sys.executable, "-c", probe],
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run([sys.executable, str(shim), "cycle"], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 2 and "retired" in r.stderr

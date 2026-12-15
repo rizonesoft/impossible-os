@@ -36,7 +36,6 @@ def _fixture(d, alive=True, idle=0):
         f'echo "tmux $*" >> "$LOG"\n'
         f'sock=""; while [ "$1" = -S ] || [ "$1" = -L ]; do sock="$2"; shift 2; done   # global options come first\n'
         f'[ -n "${{STALL_HAS:-}}" ] && [ "$1" = has-session ] && sleep "${{STALL_HAS_SECS:-30}}"\n'
-        f'[ -n "${{LANE_TAG_STALL:-}}" ] && [ "$1" = show-environment ] && [[ "$*" == *LANE_PROC* ]] && sleep 15\n'
         # WRITER_PROBE_FAIL=N: the Nth has-session for the writer gets no answer; KILL_FAIL: kill-session does nothing.
         f'if [ -n "${{WRITER_PROBE_FAIL:-}}" ] && [ "$1" = has-session ] && [[ "$*" == *=impossible-os-run* ]]; then\n'
         f'  c=$(( $(cat "$LOG.wprobe" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$LOG.wprobe"\n'
@@ -264,11 +263,9 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
                        env={**env2, "MOCK_PANES": ""}, capture_output=True, text=True, timeout=15, creationflags=no_win)
         assert "send-keys" not in log2.read_text()
 
-        # 4. Stopping an active run clears sequencer-run.json unless the four-lane orchestrator is running,
-        #    judged by lane main's writer record, never by the name of a tmux session: an unrelated session
-        #    named impossible-os-orchestrator does not keep the phase state.
+        # 4. Stopping an active run clears sequencer-run.json.
         seq_file = root2 / ".claude/state/sequencer-run.json"
-        for rel in ("scripts/run.sh", "scripts/lanes.py", ".claude/hooks/run_phase_guard.py"):
+        for rel in ("scripts/run.sh", ".claude/hooks/run_phase_guard.py"):
             (root2 / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO / rel, root2 / rel)
         bindir2 = pathlib.Path(d + "/sub2") / "bin"
@@ -277,40 +274,14 @@ def test_stop_acquires_main_lock_refuses_unowned_session_and_aborts_locked_relau
             'while [ "$1" = -S ] || [ "$1" = -L ]; do shift 2; done   # tmux global options come before the command\n'
             'case "$1" in\n'
             '  has-session) echo "can\'t find session: x" >&2; exit 1;;\n'
-            '  list-sessions) echo "impossible-os-orchestrator";;\n'
             'esac\nexit 0\n'
         )
-        lane_state = pathlib.Path(d) / "lane-state"
-        stop_env = {**env2, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m2.lock"), "XDG_STATE_HOME": str(lane_state)}
-        main_sdir = lane_state / "impossible-os" / "lanes" / "sessions" / "main"
-        owner = subprocess.Popen(["bash", "-c", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"],
-                                 start_new_session=True,   # tagged as lane main's writer, as a launch tags it
-                                 env={**os.environ, "IMPOSSIBLE_OS_LANE_PROC": "writer:main:t",
-                                      "IMPOSSIBLE_OS_PRIMARY_ROOT": str(root2.resolve())})
-        try:
-            other_clone = pathlib.Path(d) / "other-clone"
-            subprocess.run(["git", "init", "-q", str(other_clone)], check=True, timeout=30)
-            bus_marker = lane_state / "impossible-os" / "lanes" / "bus" / "repo.json"
-            for writer_running, foreign_bus, kept in ((True, False, True), (False, False, False), (True, True, False)):
-                bus_marker.parent.mkdir(parents=True, exist_ok=True)
-                if foreign_bus:          # the lanes belong to another clone sharing this XDG state home
-                    bus_marker.write_text(json.dumps({"common_dir": str((other_clone / ".git").resolve())}))
-                else:
-                    bus_marker.unlink(missing_ok=True)
-                (root2 / ".claude/state/sequencer-armed").write_text("1\n")       # an active run
-                seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
-                main_sdir.mkdir(parents=True, exist_ok=True)
-                writer = None
-                if writer_running:                # lane main's lifecycle record (scripts/lanes.py) names it
-                    start = pathlib.Path(f"/proc/{owner.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
-                    writer = {"pid": owner.pid, "start": start, "token": "t", "session": "s", "socket": "", "pane": "%1"}
-                (main_sdir / "life.json").write_text(json.dumps({"armed": False, "writer": writer}))
-                subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2, env=stop_env,
-                               check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
-                assert ('"active": true' in seq_file.read_text()) == kept, (writer_running, foreign_bus, seq_file.read_text())
-        finally:
-            os.killpg(owner.pid, signal.SIGKILL)
-            owner.wait(timeout=10)
+        (root2 / ".claude/state/sequencer-armed").write_text("1\n")               # an active run
+        seq_file.write_text('{"active": true, "phase": "SECTIONS"}\n')
+        subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root2,
+                       env={**env2, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m2.lock")},
+                       check=True, capture_output=True, text=True, timeout=15, creationflags=no_win)
+        assert '"active": true' not in seq_file.read_text(), seq_file.read_text()
 
         # 5. heartbeat.sh aborts send-keys when the pinned writer pane vanishes between lookup and delivery.
         root3, log3, env3 = _fixture(d + "/sub3", alive=True, idle=4000)
@@ -1126,38 +1097,6 @@ def test_stop_reaches_the_run_by_the_identity_its_start_recorded():
             subprocess.run([real, "-S", str(sock), "kill-server"], capture_output=True, timeout=30)
 
 
-def test_a_stop_that_cannot_tell_who_owns_the_phase_fails_and_its_retry_clears_it():
-    """Whether the four-lane orchestrator owns the run phase cannot be told while its lane lock is held:
-    the stop fails and keeps the phase, and the retry, once it can tell, clears it."""
-    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    with tempfile.TemporaryDirectory() as d:
-        root, log, env = _fixture(d, alive=False)
-        for rel in ("scripts/run.sh", "scripts/lanes.py", ".claude/hooks/run_phase_guard.py"):
-            (root / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(REPO / rel, root / rel)
-        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=30)
-        seq = root / ".claude/state/sequencer-run.json"
-        seq.write_text('{"active": true, "phase": "SECTIONS"}\n')
-        stop_env = {**env, "RUN_MAIN_LOCK": str(pathlib.Path(d) / "m.lock")}
-        lock = pathlib.Path(env["XDG_STATE_HOME"]) / "impossible-os/lanes/locks/main.lock"
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        holder = subprocess.Popen(["flock", str(lock), "sleep", "60"], start_new_session=True)
-        try:
-            time.sleep(0.5)
-            r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=stop_env,
-                               capture_output=True, text=True, timeout=120, creationflags=no_win)
-            assert r.returncode == 1 and "cannot tell whether the four-lane orchestrator" in r.stderr, (r.returncode, r.stderr)
-            assert '"active": true' in seq.read_text()
-        finally:
-            os.killpg(holder.pid, signal.SIGKILL)
-            holder.wait(timeout=10)
-        r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=stop_env,
-                           capture_output=True, text=True, timeout=120, creationflags=no_win)
-        assert r.returncode == 0, r.stderr
-        assert '"active": true' not in seq.read_text()
-
-
-
 def test_a_launch_records_its_tmux_server_before_it_creates_the_writer():
     """The run's server is recorded before run_launch creates anything there, and the writer is created
     on that explicit server: a start interrupted right after creating its writer has already said where
@@ -1254,35 +1193,6 @@ def test_stop_reads_the_identity_after_it_takes_the_lock():
                 os.killpg(stop.pid, signal.SIGKILL)
                 stop.wait(timeout=10)
             subprocess.run([real, "-S", str(sock), "kill-server"], capture_output=True, timeout=30)
-
-
-def test_a_lane_session_is_never_taken_for_the_runner():
-    """A start asked to use a live four-lane writer's session name is refused and records no identity,
-    and a stop pointed at that name (an identity left by an older start) refuses rather than killing the
-    lane writer."""
-    real = shutil.which("tmux")
-    if not real:
-        return                                        # no tmux on this host
-    with tempfile.TemporaryDirectory() as d:
-        root, log, env, _ = _autostart_fixture(d)
-        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=30)
-        env = _real_tmux_env(d, env)
-        lane_sess = "impossible-os-lane-1-20261129000000-abcd"
-        loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done"
-        subprocess.run(["tmux", "new-session", "-d", "-s", lane_sess, "-e", f"IMPOSSIBLE_OS_PRIMARY_ROOT={root}",
-                        "-e", "IMPOSSIBLE_OS_LANE_PROC=writer:lane-1:feedfacefeedface", loop], check=True, timeout=30, env=env)
-        try:
-            r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root, env={**env, "RUN_SESSION": lane_sess},
-                               capture_output=True, text=True, timeout=60)
-            assert r.returncode != 0 and "four-lane lane session" in r.stderr, (r.returncode, r.stderr)
-            assert not (root / ".claude/state/run-identity").exists()
-            sock = f"{env['TMUX_TMPDIR']}/tmux-{os.getuid()}/default"
-            (root / ".claude/state/run-identity").write_text(f"{sock}\n{lane_sess}\nimpossible-os-heartbeat\n")
-            r = subprocess.run(["bash", "scripts/run.sh", "stop"], cwd=root, env=env, capture_output=True, text=True, timeout=60)
-            assert r.returncode != 0 and "four-lane lane session" in r.stderr, (r.returncode, r.stderr)
-            assert subprocess.run(["tmux", "has-session", "-t", f"={lane_sess}"], env=env, timeout=30).returncode == 0
-        finally:
-            subprocess.run(["tmux", "kill-server"], env=env, capture_output=True, timeout=30)
 
 
 def test_one_name_for_both_sessions_is_refused_before_anything_exists():
@@ -2154,7 +2064,7 @@ def test_a_stop_that_finished_while_autostart_waited_leaves_the_run_down():
             holder.wait(timeout=10)
 
 
-def test_a_lane_start_past_its_deadline_arms_nothing():
+def test_a_start_past_its_deadline_arms_nothing():
     with tempfile.TemporaryDirectory() as d:
         root, log, env, _ = _autostart_fixture(d)
         st = _state(root)
@@ -2625,19 +2535,6 @@ def test_a_start_whose_session_owner_cannot_be_read_is_kept_not_rolled_back():
         assert len(sessions.read_text().splitlines()) == 2 and (st / "run-ship-limit").exists()
 
 
-def test_a_stop_whose_lane_tag_read_times_out_never_ends_the_session():
-    """The lane-tag read under the stop's deadline times out (10 s), then tmux answers again: the session might
-    be a four-lane writer, so the stop refuses rather than reading the timeout as "no tag"."""
-    with tempfile.TemporaryDirectory() as d:
-        root, log, env, _ = _autostart_fixture(d)
-        sessions = pathlib.Path(d) / "sessions"
-        sessions.write_text("/tmp/sockA impossible-os-run\n")
-        r = _run_sh(root, {**env, "SESSION_STATE_FILE": str(sessions), "TMUX": "/tmp/sockA,1,0",
-                           "LANE_TAG_STALL": "1", "RUN_HAND_DEADLINE_SECS": "60"}, "stop", timeout=90)
-        assert r.returncode != 0, r
-        assert sessions.read_text().splitlines() == ["/tmp/sockA impossible-os-run"]
-
-
 def test_reconcile_first_after_a_crash_keeps_a_start_whose_heartbeat_is_up():
     """The start created its heartbeat and was killed; its writer died; a command, not the heartbeat, takes the
     lock first. The heartbeat on the recorded server proves the launch finished: the start is completed."""
@@ -3044,22 +2941,3 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
     finally:
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
 
-
-def test_main_engine_probe_reads_the_map_without_hanging_on_a_fifo(tmp_path):
-    """Section 82 performance pass: a FIFO swapped in for the lane map cannot hold the runner lock."""
-    (tmp_path / "scripts").symlink_to(REPO / "scripts")
-    (tmp_path / ".conclave").mkdir()
-    probe = (f'. "{REPO}/scripts/overnight/run-common.sh"; RUN_CMD_DEADLINE=$(( $(date +%s) + 3 )); '
-             'run_main_engine_claude; echo rc=$?')
-    shutil.copy(REPO / ".conclave/lanes.toml", tmp_path / ".conclave/lanes.toml")
-    r = subprocess.run(["bash", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30,
-                       start_new_session=True)
-    assert "rc=0" in r.stdout, r                       # control: the real map puts claude on main
-    (tmp_path / ".conclave/lanes.toml").unlink()
-    r = subprocess.run(["bash", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30)
-    assert "rc=1" in r.stdout, r                       # no map: not the claude engine
-    os.mkfifo(tmp_path / ".conclave/lanes.toml")
-    started = time.monotonic()
-    r = subprocess.run(["bash", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30,
-                       start_new_session=True)
-    assert "rc=1" in r.stdout and time.monotonic() - started < 6, (r, time.monotonic() - started)
