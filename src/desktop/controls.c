@@ -1074,7 +1074,7 @@ static int     ctrl_pointer_window = -1;      /* window the mouse last reached, 
 /* The mouse now reports to WINDOW_HANDLE, so the window it reported to before gets no event
  * that would end its hover: end it here, or that control looks, and reads, as under the pointer
  * for as long as its window stays in the background. */
-static void ctrl_pointer_enters_window(int window_handle)
+void ctrl_pointer_enters_window(int window_handle)
 {
     uint64_t flags;
     uint32_t i;
@@ -1184,11 +1184,12 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
         }
 
         if (left_released) {
+            /* The drag ends here; what the pointer is over now is settled below. */
             c->data.scrollbar.dragging = 0;
             ctrl_bump_win_rev_locked(window_handle, live_gen);
             consumed = 1;
-            spin_unlock_irqrestore(&s_ctrl_lock, flags);
-            return consumed;
+            dirty = 1;
+            break;
         }
     }
 

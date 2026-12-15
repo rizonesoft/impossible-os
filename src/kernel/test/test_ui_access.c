@@ -3223,9 +3223,9 @@ static void test_uia_late_input_and_publication_lose(void)
 
 static void test_uia_hover_ends_when_the_mouse_goes_to_another_window(void)
 {
-    int a, b, btn;
+    int a, b, btn, bar;
     uint32_t i;
-    ui_node_id_t id;
+    ui_node_id_t id = UI_NODE_ID_NONE;
     ui_node_t n;
 
     uia_test_setup();
@@ -3248,6 +3248,31 @@ static void test_uia_hover_ends_when_the_mouse_goes_to_another_window(void)
         TEST_ASSERT_EQ(ui_access_get_node(id, &n), UI_ACCESS_OK, "get button again");
         TEST_ASSERT((n.states & UI_STATE_HOVERED) == 0u, "hover ended with the pointer elsewhere");
     }
+
+    /* A press on another window's title bar reaches no controls at all. */
+    wm_focus_window(a);
+    wm_handle_mouse_at(10 + (int32_t)WM_BORDER_WIDTH + 20, 10 + (int32_t)WM_TITLEBAR_HEIGHT + 20, 0u, 0ULL);
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(id, &n), UI_ACCESS_OK, "get button under the pointer");
+    TEST_ASSERT((n.states & UI_STATE_HOVERED) != 0u, "hover through the window manager");
+    wm_handle_mouse_at(350, 18, 1u, 0ULL);
+    wm_handle_mouse_at(350, 18, 0u, 0ULL);
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(id, &n), UI_ACCESS_OK, "get button after the title bar");
+    TEST_ASSERT((n.states & UI_STATE_HOVERED) == 0u, "a title bar press ends the hover");
+
+    /* A scrollbar drag released over the button leaves the pointer on the button. */
+    bar = ctrl_create_scrollbar(a, 120, 10, 16, 80, CTRL_SCROLLBAR_VERT, 100u, 20u);
+    TEST_ASSERT(bar >= 0, "create scrollbar");
+    (void)ctrl_handle_mouse(a, 126, 14, 0u);
+    (void)ctrl_handle_mouse(a, 126, 14, 1u);
+    (void)ctrl_handle_mouse(a, 20, 20, 1u);
+    TEST_ASSERT_EQ(ctrl_handle_mouse(a, 20, 20, 0u), 1, "the release ends the drag");
+    ui_access_flush_dirty_quiet();
+    TEST_ASSERT_EQ(ui_access_get_node(uia_ctrl_node(a, bar), &n), UI_ACCESS_OK, "get scrollbar");
+    TEST_ASSERT((n.states & UI_STATE_HOVERED) == 0u, "scrollbar is no longer under the pointer");
+    TEST_ASSERT_EQ(ui_access_get_node(uia_ctrl_node(a, btn), &n), UI_ACCESS_OK, "get drop target");
+    TEST_ASSERT((n.states & UI_STATE_HOVERED) != 0u, "the button is");
     uia_test_teardown();
 }
 

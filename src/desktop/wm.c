@@ -3277,8 +3277,10 @@ uint8_t wm_test_get_last_buttons(void)
 }
 #endif
 
-void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_ns)
+/* Returns 1 when the event was delivered to a window's controls, 0 when it was not. */
+static int wm_route_mouse(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_ns)
 {
+    int delivered = 0;
     uint8_t left_pressed  = (buttons & MOUSE_BTN_LEFT) &&
                             !(prev_buttons & MOUSE_BTN_LEFT);
     uint8_t left_released = !(buttons & MOUSE_BTN_LEFT) &&
@@ -3439,7 +3441,7 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                                             px, py, pw, ph);
                 }
             }
-            return;
+            return delivered;
         }
     }
 
@@ -3463,14 +3465,14 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
             if (in_close_button(w, mx, my)) {
                 reset_dblclick_state();
                 wm_destroy_window(handle);
-                return;
+                return delivered;
             }
 
             /* Minimize button click */
             if (in_min_button(w, mx, my)) {
                 reset_dblclick_state();
                 wm_minimize(handle);
-                return;
+                return delivered;
             }
 
             /* Maximize / restore button click */
@@ -3481,7 +3483,7 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                 else
                     wm_maximize(handle);
                 wm_refresh_caption_hover(mx, my);
-                return;
+                return delivered;
             }
 
             /* Title bar click: double-click within 300 ms toggles maximize/restore
@@ -3507,7 +3509,7 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                         else
                             wm_maximize(handle);
                         wm_refresh_caption_hover(mx, my);
-                        return;
+                        return delivered;
                     }
 
                     s_last_tb_click_handle = handle;
@@ -3526,7 +3528,7 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                     w->drag_offset_x = mx - w->x;
                     w->drag_offset_y = my - w->y;
                 }
-                return;
+                return delivered;
             }
 
             reset_dblclick_state();
@@ -3540,6 +3542,7 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                     (uint32_t)cy < w->height)
                 {
                     ctrl_handle_mouse(handle, cx, cy, buttons);
+                    delivered = 1;
                 }
             }
         } else {
@@ -3560,10 +3563,20 @@ void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_
                 int32_t cx = mx - (w->x + (int32_t)WM_BORDER_WIDTH);
                 int32_t cy = my - (w->y + (int32_t)WM_TITLEBAR_HEIGHT);
                 ctrl_handle_mouse((int)i, cx, cy, buttons);
+                delivered = 1;
             }
             break;
         }
     }
+    return delivered;
+}
+
+void wm_handle_mouse_at(int32_t mx, int32_t my, uint8_t buttons, uint64_t event_ns)
+{
+    /* Title bars, caption buttons, drags and the desktop are not controls: whatever was under
+     * the pointer no longer is. */
+    if (!wm_route_mouse(mx, my, buttons, event_ns))
+        ctrl_pointer_enters_window(-1);
 }
 
 void wm_handle_mouse(int32_t mx, int32_t my, uint8_t buttons)

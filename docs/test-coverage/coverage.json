@@ -1,6 +1,6 @@
 {
   "total_suites": 4337,
-  "total_assertions": 24864,
+  "total_assertions": 24874,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -130,7 +130,7 @@
     {"file": "test_tpm_transport.c", "suites": 8, "assertions": 136},
     {"file": "test_uefi_advanced.c", "suites": 13, "assertions": 42},
     {"file": "test_uefi_boot.c", "suites": 71, "assertions": 284},
-    {"file": "test_ui_access.c", "suites": 15, "assertions": 604},
+    {"file": "test_ui_access.c", "suites": 15, "assertions": 614},
     {"file": "test_unwind.c", "suites": 46, "assertions": 191},
     {"file": "test_url.c", "suites": 4, "assertions": 21},
     {"file": "test_usb_boot.c", "suites": 14, "assertions": 117},

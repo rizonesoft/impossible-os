@@ -189,6 +189,10 @@ void ctrl_draw_all(int window_handle);
 int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                       uint8_t buttons);
 
+/* The mouse reports to this window from now on (-1: to no window's controls, as over a title
+ * bar or the desktop). Ends the hover of the window it reported to before. */
+void ctrl_pointer_enters_window(int window_handle);
+
 /* Handle a keyboard event for the focused control in this window.
  * Returns 1 if a control consumed the key, 0 otherwise. */
 int ctrl_handle_key(int window_handle, char key);
