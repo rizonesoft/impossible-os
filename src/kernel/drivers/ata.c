@@ -21,6 +21,7 @@
 #include "kernel/boot_probe.h"
 #include "kernel/timer.h"
 #include "kernel/sched/mutex.h"
+#include "kernel/sched/event.h"
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
 /* Primary ATA bus ports */
@@ -106,9 +107,9 @@ static struct ata_drive drives[2];  /* [0] = master, [1] = slave */
  * never keeps a preempted owner from finishing its transaction (a polling
  * waiter stays runnable and, on one CPU, starved the owner until the budget
  * ran out). A spinlock would hold IRQs off across a PIO transfer. */
-#define ATA_CHANNEL_WAIT_MS 5000u
+#define ATA_TRANSACTION_MS 5000u   /* from the wait for the channel to the completion */
 static mutex_t s_ata_channel = MUTEX_INIT("ata_channel");
-static uint32_t s_ata_channel_wait_ms = ATA_CHANNEL_WAIT_MS;
+static uint32_t s_ata_budget_ms = ATA_TRANSACTION_MS;
 #ifdef KERNEL_TESTS
 static uint32_t s_ata_test_transactions;   /* transactions that took the channel */
 static uint8_t s_ata_test_skew_at;          /* ATA_TEST_SKEW_*: where the caller is preempted */
@@ -142,11 +143,48 @@ static int ata_channel_can_block(uint64_t start)
     return start != 0 && KeGetCurrentIrql() <= APC_LEVEL && thread_current() != NULL;
 }
 
-static int ata_channel_take(void)
+/* One transaction: when it must be over (uptime_ns; 0 for a caller that
+ * cannot sleep, whose polls are counted instead), and the status a channel
+ * reset found. The deadline is set once, as the caller starts to wait for the
+ * channel, and covers the idle check, every data phase and the completion, so
+ * no caller waits and no transaction holds the channel past it. */
+struct ata_txn {
+    uint64_t deadline;
+    int      reset;
+};
+#define ATA_NO_RESET (-1)
+
+#define ATA_POLL_LIMIT 100000u   /* status reads allowed with no deadline */
+#define ATA_POLL_SPIN  1000u     /* status reads (about 1 ms) before sleeping between them */
+
+/* Whether to read the status again, asked after a read that decided nothing,
+ * so a device that is ready passes however late it is asked. Past a short
+ * spin the thread sleeps between reads: a drive may take seconds over a cache
+ * flush, and spinning at the caller's priority would keep others off the CPU. */
+static int ata_poll_again(uint64_t deadline, uint32_t *polls)
 {
-    uint32_t wait_ms = s_ata_channel_wait_ms;
+    ++*polls;
+    if (deadline == 0)
+        return *polls < ATA_POLL_LIMIT;
+    if (uptime_ns() >= deadline)
+        return 0;
+    if (*polls >= ATA_POLL_SPIN) {
+        event_t nap;
+
+        event_init(&nap, "ata_poll", EVENT_MANUAL_RESET, 0);
+        (void)event_wait_timeout(&nap, 1u);
+    }
+    return 1;
+}
+
+static int ata_channel_take(struct ata_txn *txn)
+{
+    uint32_t wait_ms = s_ata_budget_ms;
     uint64_t start = uptime_ns();
     int got;
+
+    txn->reset = ATA_NO_RESET;
+    txn->deadline = 0;
 
     /* The budget is elapsed time on the monotonic clock. A caller that gets
      * the channel past its budget gives it back even if it just came free:
@@ -160,8 +198,10 @@ static int ata_channel_take(void)
     if (s_ata_test_skew_at == ATA_TEST_SKEW_BEFORE)
         s_ata_test_skew_ns = (uint64_t)wait_ms * 1000000ull;
 #endif
-    if (wait_ms != 0 && ata_channel_can_block(start))
-        got = mutex_lock_deadline(&s_ata_channel, start + (uint64_t)wait_ms * 1000000ull);
+    if (wait_ms != 0 && ata_channel_can_block(start)) {
+        txn->deadline = start + (uint64_t)wait_ms * 1000000ull;
+        got = mutex_lock_deadline(&s_ata_channel, txn->deadline);
+    }
     else
         got = mutex_trylock(&s_ata_channel);
     if (!got)
@@ -194,10 +234,10 @@ static void ata_delay(void)
     inb(ATA_ALT_STATUS);
 }
 
-/* --- Wait for BSY to clear (with timeout) --- */
+/* --- Wait for BSY to clear (with timeout; the init probe only) --- */
 static int ata_wait_bsy(void)
 {
-    uint32_t timeout = 100000;
+    uint32_t timeout = ATA_POLL_LIMIT;
     while (inb(ATA_STATUS) & ATA_SR_BSY) {
         if (--timeout == 0)
             return -1;  /* timed out */
@@ -210,9 +250,9 @@ static uint8_t ata_read_status(void)
     return inb(ATA_STATUS);
 }
 
-int ata_command_result(uint8_t (*read_status)(void))
+int ata_command_result(uint8_t (*read_status)(void), uint64_t deadline)
 {
-    uint32_t timeout = 100000;
+    uint32_t polls = 0;
     uint8_t status;
 
     /* Done is BSY and DRQ both clear with DRDY set: a device still asking
@@ -229,13 +269,13 @@ int ata_command_result(uint8_t (*read_status)(void))
             if (!(status & ATA_SR_DRQ))
                 return (status & ATA_SR_DRDY) ? 0 : -1;
         }
-    } while (--timeout);
+    } while (ata_poll_again(deadline, &polls));
     return -1;  /* timed out */
 }
 
-int ata_channel_idle(uint8_t (*read_status)(void))
+int ata_channel_idle(uint8_t (*read_status)(void), uint64_t deadline)
 {
-    uint32_t timeout = 100000;
+    uint32_t polls = 0;
 
     /* Ready for a new command is BSY and DRQ both clear: a DRQ left over from
      * a transaction that timed out is a data phase the device still expects
@@ -243,27 +283,33 @@ int ata_channel_idle(uint8_t (*read_status)(void))
     do {
         if (!(read_status() & (ATA_SR_BSY | ATA_SR_DRQ)))
             return 0;
-    } while (--timeout);
+    } while (ata_poll_again(deadline, &polls));
     return -1;
 }
 
 /* Wait until the channel can take a command. A channel left mid-transfer by
  * a timed-out transaction is reset once (SRST), which abandons that transfer
  * cleanly; if it is still not idle the command is refused, never issued. The
- * status it found is left in *reset for ata_report_reset() to log once the
- * channel is given back: klog can write the live disk log, which takes a
- * volume lock whose holder may be waiting for this channel. */
-#define ATA_NO_RESET (-1)
-static int ata_ready_for_command(int *reset)
+ * first wait takes at most half of the time left, so the reset has the rest to
+ * work in. The status it found is left in the transaction for
+ * ata_report_reset() to log once the channel is given back: klog can write the
+ * live disk log, which takes a volume lock whose holder may be waiting for
+ * this channel. */
+static int ata_ready_for_command(struct ata_txn *txn)
 {
-    if (ata_channel_idle(ata_read_status) == 0)
+    uint64_t idle_by = txn->deadline;
+    uint64_t now = uptime_ns();
+
+    if (idle_by > now)
+        idle_by = now + (idle_by - now) / 2u;
+    if (ata_channel_idle(ata_read_status, idle_by) == 0)
         return 0;
-    *reset = inb(ATA_STATUS);
+    txn->reset = inb(ATA_STATUS);
     outb(ATA_DEV_CTRL, 0x04);
     ata_delay();
     outb(ATA_DEV_CTRL, 0x00);
     ata_delay();
-    return ata_channel_idle(ata_read_status);
+    return ata_channel_idle(ata_read_status, txn->deadline);
 }
 
 /* Called with the channel given back. */
@@ -278,12 +324,12 @@ static void ata_report_reset(int reset)
 }
 
 /* --- Wait for DRQ to set --- */
-static int ata_wait_drq(void)
+static int ata_wait_drq(uint64_t deadline)
 {
-    uint32_t timeout = 100000;
+    uint32_t polls = 0;
     uint8_t status;
 
-    while (timeout--) {
+    do {
         status = inb(ATA_STATUS);
         if (status & ATA_SR_ERR)
             return -1;
@@ -291,7 +337,7 @@ static int ata_wait_drq(void)
             return -1;
         if (status & ATA_SR_DRQ)
             return 0;
-    }
+    } while (ata_poll_again(deadline, &polls));
 
     return -1;  /* timeout */
 }
@@ -348,7 +394,7 @@ static int ata_identify_drive(uint8_t drive_num)
         return BOOT_PROBE_ABSENT;  /* not an ATA disk */
 
     /* Wait for DRQ or ERR */
-    if (ata_wait_drq() != 0) {
+    if (ata_wait_drq(0) != 0) {
         klog(LOG_ERROR, "ata", "drive %u: IDENTIFY aborted (status 0x%x)",
              (uint64_t)drive_num, (uint64_t)inb(ATA_STATUS));
         return BOOT_PROBE_FAILED;
@@ -461,7 +507,7 @@ int ata_init(void)
     return s_ata_attempted ? BOOT_PROBE_FAILED : BOOT_PROBE_ABSENT;
 }
 
-static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, int *reset)
+static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, struct ata_txn *txn)
 {
     uint16_t *buf = (uint16_t *)buffer;
     uint8_t sc = count;
@@ -474,7 +520,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, in
         return -1;
 
     /* Wait for drive to be ready */
-    if (ata_ready_for_command(reset) < 0)
+    if (ata_ready_for_command(txn) < 0)
         return -1;
 
     /* Select drive + LBA mode + top 4 bits of LBA */
@@ -493,7 +539,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, in
     for (i = 0; i < sc; i++) {
         ata_delay();
 
-        if (ata_wait_drq() != 0)
+        if (ata_wait_drq(txn->deadline) != 0)
             return -1;
 
         /* Read 256 words (512 bytes) */
@@ -504,7 +550,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, in
     return 0;
 }
 
-static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer, int *reset)
+static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer, struct ata_txn *txn)
 {
     const uint16_t *buf = (const uint16_t *)buffer;
     uint8_t sc = count;
@@ -516,7 +562,7 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     if (count == 0)
         return -1;
 
-    if (ata_ready_for_command(reset) < 0)
+    if (ata_ready_for_command(txn) < 0)
         return -1;
 
     /* Select drive + LBA mode + top 4 bits */
@@ -533,7 +579,7 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     for (i = 0; i < sc; i++) {
         ata_delay();
 
-        if (ata_wait_drq() != 0)
+        if (ata_wait_drq(txn->deadline) != 0)
             return -1;
 
         /* Write 256 words (512 bytes) */
@@ -546,65 +592,68 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
      * 400 ns settle after the last data word and after each command issue
      * lets the device raise BSY before its status is read as final. */
     ata_delay();
-    if (ata_command_result(ata_read_status) != 0)
+    if (ata_command_result(ata_read_status, txn->deadline) != 0)
         return -1;
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
     ata_delay();
-    return ata_command_result(ata_read_status);
+    return ata_command_result(ata_read_status, txn->deadline);
 }
 
-static int ata_flush_locked(int *reset)
+static int ata_flush_locked(struct ata_txn *txn)
 {
     if (!drives[0].present)
         return -1;
-    if (ata_ready_for_command(reset) < 0)
+    if (ata_ready_for_command(txn) < 0)
         return -1;
     outb(ATA_DRIVE_HEAD, 0xE0);  /* master, LBA mode */
     ata_delay();
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
     ata_delay();
-    return ata_command_result(ata_read_status);
+    return ata_command_result(ata_read_status, txn->deadline);
 }
 
 int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
 {
-    int rc, reset = ATA_NO_RESET;
+    struct ata_txn txn;
+    int rc;
 
     if (!drives[0].present || count == 0)
         return -1;
-    if (ata_channel_take() != 0)
+    if (ata_channel_take(&txn) != 0)
         return -1;
-    rc = ata_read_sectors_locked(lba, count, buffer, &reset);
+    rc = ata_read_sectors_locked(lba, count, buffer, &txn);
     ata_channel_give();
-    ata_report_reset(reset);
+    ata_report_reset(txn.reset);
     return rc;
 }
 
 int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer)
 {
-    int rc, reset = ATA_NO_RESET;
+    struct ata_txn txn;
+    int rc;
 
     if (!drives[0].present || count == 0)
         return -1;
-    if (ata_channel_take() != 0)
+    if (ata_channel_take(&txn) != 0)
         return -1;
-    rc = ata_write_sectors_locked(lba, count, buffer, &reset);
+    rc = ata_write_sectors_locked(lba, count, buffer, &txn);
     ata_channel_give();
-    ata_report_reset(reset);
+    ata_report_reset(txn.reset);
     return rc;
 }
 
 int ata_flush(void)
 {
-    int rc, reset = ATA_NO_RESET;
+    struct ata_txn txn;
+    int rc;
 
     if (!drives[0].present)
         return -1;
-    if (ata_channel_take() != 0)
+    if (ata_channel_take(&txn) != 0)
         return -1;
-    rc = ata_flush_locked(&reset);
+    rc = ata_flush_locked(&txn);
     ata_channel_give();
-    ata_report_reset(reset);
+    ata_report_reset(txn.reset);
     return rc;
 }
 
@@ -615,7 +664,7 @@ int ata_flush(void)
 uint32_t ata_test_channel(int fake_present, int skew_at, uint32_t wait_ms)
 {
     drives[0].present = (uint8_t)(fake_present != 0);
-    s_ata_channel_wait_ms = wait_ms;
+    s_ata_budget_ms = wait_ms;
     s_ata_test_skew_at = (uint8_t)skew_at;
     s_ata_test_skew_ns = 0;
     return s_ata_test_transactions;
@@ -624,7 +673,9 @@ uint32_t ata_test_channel(int fake_present, int skew_at, uint32_t wait_ms)
 /* Take the channel and give it back, with no register touched. */
 int ata_test_channel_cycle(void)
 {
-    if (ata_channel_take() != 0)
+    struct ata_txn txn;
+
+    if (ata_channel_take(&txn) != 0)
         return -1;
     ata_channel_give();
     return 0;

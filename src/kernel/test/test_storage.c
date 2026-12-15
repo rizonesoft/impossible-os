@@ -966,7 +966,7 @@ static int ata_fake_result(const uint8_t *seq, uint32_t len)
     ata_fake_seq = seq;
     ata_fake_len = len;
     ata_fake_pos = 0;
-    return ata_command_result(ata_fake_status);
+    return ata_command_result(ata_fake_status, 0);
 }
 
 /* A cache flush or write that ends with ERR or DF set is a failure, not a
@@ -996,10 +996,10 @@ static void test_ata_command_result_reads_errors(void)
     TEST_ASSERT_EQ(ata_fake_result(absent, 1), -1, "a status of zero (no device) is not a completion");
     TEST_ASSERT_EQ(ata_fake_result(gone, 3), -1, "nor is zero after the busy and data phases");
     ata_fake_seq = drq_stuck; ata_fake_len = 1; ata_fake_pos = 0;
-    TEST_ASSERT_EQ(ata_channel_idle(ata_fake_status), -1,
+    TEST_ASSERT_EQ(ata_channel_idle(ata_fake_status, 0), -1,
                    "a channel left mid-transfer is not ready for the next command");
     ata_fake_seq = drq; ata_fake_len = 3; ata_fake_pos = 0;
-    TEST_ASSERT_EQ(ata_channel_idle(ata_fake_status), 0, "it is once DRQ clears");
+    TEST_ASSERT_EQ(ata_channel_idle(ata_fake_status, 0), 0, "it is once DRQ clears");
     TEST_ASSERT_EQ(ata_fake_pos, 3u, "and not before");
     if (!ata)
         TEST_SKIP("no ata0 disk on this machine");
@@ -1235,7 +1235,7 @@ static void test_ata_reset_logged_after_channel_given(void)
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_fake_was_reset = 0;
-    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5000u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 100u);
     ata_test_set_io(&io);
     rc = ata_flush();
     (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
@@ -1244,6 +1244,78 @@ static void test_ata_reset_logged_after_channel_given(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_test_reset_logged_held(), 0ull,
                    "and logs the reset with the channel given back");
     ata_test_set_io((const struct ata_test_io *)0);
+}
+
+/* A device that is idle until it is given a command, then busy for
+ * s_ata_fake_busy_ns (0 = for ever). */
+static uint64_t s_ata_fake_busy_ns;
+static uint64_t s_ata_fake_cmd_at;
+static uint32_t s_ata_fake_reads;
+static uint8_t ata_slow_port_in(uint16_t port)
+{
+    (void)port;
+    if (s_ata_fake_cmd_at == 0)
+        return 0x40u;
+    /* The clock is read every 64th time: a status read costs about what a
+     * port read does, not what a clock read does. */
+    if (s_ata_fake_busy_ns && (++s_ata_fake_reads & 63u) == 0u &&
+        uptime_ns() - s_ata_fake_cmd_at >= s_ata_fake_busy_ns)
+        s_ata_fake_cmd_at = 0;
+    return s_ata_fake_cmd_at ? 0x80u : 0x40u;
+}
+
+static void ata_slow_port_out(uint16_t port, uint8_t val)
+{
+    (void)val;
+    if (port == 0x1F7u)
+        s_ata_fake_cmd_at = uptime_ns();
+}
+
+/* A healthy drive may take far longer over a cache flush than a fixed number
+ * of status reads: the flush is bounded by time, not by the read count. */
+static void test_ata_slow_flush_completes(void)
+{
+    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    int rc;
+
+    s_ata_fake_cmd_at = 0;
+    s_ata_fake_busy_ns = 300ull * 1000000ull;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5000u);
+    ata_test_set_io(&io);
+    rc = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a flush the drive takes 300 ms over completes");
+}
+
+/* One deadline covers the wait for the channel and the command: a caller that
+ * spent most of it waiting does not get a fresh one for a device that never
+ * answers (performance pass at f29c23b1b, P2). */
+static void test_ata_deadline_covers_the_command(void)
+{
+    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint64_t start, ms;
+    int rc, tid;
+
+    s_ata_fake_cmd_at = 0;
+    s_ata_fake_busy_ns = 0;
+    tid = ata_hold_channel(300u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 400u);
+    ata_test_set_io(&io);
+    start = uptime_ns();
+    rc = ata_flush();
+    ms = (uptime_ns() - start) / 1000000ull;
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    ata_unhold_channel(tid);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)-1, "a command that never ends fails");
+    TEST_ASSERT(s_ata_fake_cmd_at != 0, "after it was issued");
+    TEST_ASSERT(ms >= 380u, "once the whole budget is spent");
+    TEST_ASSERT(ms < 600u, "and not a second budget after the wait for the channel");
 }
 
 void test_register_storage(void)
@@ -1264,6 +1336,10 @@ void test_register_storage(void)
                             test_ata_channel_irqs_off_waiter_blocks, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA channel reset is logged after the channel is given back",
                             test_ata_reset_logged_after_channel_given, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: a slow ATA flush completes",
+                            test_ata_slow_flush_completes, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: one deadline covers an ATA command",
+                            test_ata_deadline_covers_the_command, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

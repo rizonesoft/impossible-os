@@ -53,11 +53,13 @@ int ata_flush(void);
 
 /* How the command in flight ended, read through `read_status`: 0 when BSY and
  * DRQ cleared with DRDY set and neither ERR nor DF, -1 otherwise (an absent
- * device's 0x00 included, and on a timeout). */
-int ata_command_result(uint8_t (*read_status)(void));
+ * device's 0x00 included, and on a timeout). It waits until `deadline`
+ * (uptime_ns), sleeping between reads once a short spin has passed; 0 is for a
+ * caller that cannot sleep, and bounds the wait by a count of reads. */
+int ata_command_result(uint8_t (*read_status)(void), uint64_t deadline);
 /* 0 once the channel can take a new command (BSY and DRQ clear), -1 when it
- * stays busy or mid-transfer. */
-int ata_channel_idle(uint8_t (*read_status)(void));
+ * stays busy or mid-transfer until `deadline` (as above). */
+int ata_channel_idle(uint8_t (*read_status)(void), uint64_t deadline);
 
 /* Get info about detected drives */
 const struct ata_drive *ata_get_drive(uint8_t drive_num);
