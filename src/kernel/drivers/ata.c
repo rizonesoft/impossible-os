@@ -259,9 +259,11 @@ static void ata_delay(void)
 #define ATA_SRST        0x04u
 #define ATA_SRST_US     5u
 #define ATA_SRST_OFF_US 2000u
-/* More than a reset takes at worst: its 2 ms wait run twice, when the clock moves
- * to another counter at its very end, or a counter given up as dead (4 ms). */
+/* More than a reset takes at worst: both waits run twice, when the clock moves to
+ * another counter at their very end, each time after the old one is found dead. */
 #define ATA_SRST_NEED_NS 8000000ull
+_Static_assert(2u * (TIMER_STALL_DEAD_MAX_NS + (ATA_SRST_US + ATA_SRST_OFF_US) * 1000ull) <= ATA_SRST_NEED_NS,
+               "a reset that loses its counter part way must fit the time it is admitted with");
 static int ata_stall_us(uint32_t us)
 {
 #ifdef KERNEL_TESTS

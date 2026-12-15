@@ -2532,6 +2532,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, performance pass at `f47658c07`, `src/kernel/timer.c:126-129`. Fixed: the measured wait fails at once when there is no counter, so a reset nothing can time releases the channel at once and is not trusted (`test_mono_stopped_clock_is_replaced`).
   - P2, performance pass at `da6db6159`, `src/kernel/drivers/ata.c:278-286`. Fixed: the trial wait that the previous fix put before a reset is gone, so nothing waits between judging the time left and starting it.
   - P2, performance pass at `202cc1b89`, `src/kernel/drivers/ata.c:432-441`. Fixed by the same removal: a caller with no time left waits for nothing.
+  - P2, performance pass at `b26826483`, `src/kernel/drivers/ata.c:434-443`. Fixed: any counter is given up after 1,024 reads that do not move (it was 65,536 on the HPET), and the build refuses a reset allowance smaller than what that can cost.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

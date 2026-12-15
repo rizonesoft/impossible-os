@@ -210,11 +210,11 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
 static int timer_stall_by(uint32_t src, uint32_t us)
 {
     if (src == MONO_SRC_TSC)
-        return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_TSC);
+        return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_READS);
     if (src == MONO_SRC_HPET)
-        return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_HPET);
+        return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_READS);
     if (pm_timer_usable())
-        return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_PM);
+        return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_READS);
     return -1;
 }
 

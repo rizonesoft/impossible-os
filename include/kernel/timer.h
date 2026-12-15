@@ -82,13 +82,12 @@ typedef uint64_t (*timer_step_fn)(timer_step_t *s);
 int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
 
-/* Reads in a row that prove nothing and so mean the counter has stopped. Each
- * counter moves on every read or nearly so; the limits differ by what a read
- * costs, and keep a dead one to some milliseconds: the PM timer takes three
- * port reads (about 1 us) a sample, the HPET one slow bus read. */
-#define TIMER_STALL_DEAD_TSC  1000000u
-#define TIMER_STALL_DEAD_HPET 65536u
-#define TIMER_STALL_DEAD_PM   4096u
+/* Reads in a row that prove nothing and so mean the counter has stopped. A
+ * running one moves on every read or nearly so: the slowest, the PM timer,
+ * counts every 280 ns and its sample is three port reads. That sample is also
+ * the dearest, up to 1.5 us, and so sets what finding a dead counter costs. */
+#define TIMER_STALL_DEAD_READS   1024u
+#define TIMER_STALL_DEAD_MAX_NS  (TIMER_STALL_DEAD_READS * 1500ull)
 
 /* Return the monotonic tick counter from the active timer backend.
  * Safe to call before g_system_timer is set (returns 0). */
