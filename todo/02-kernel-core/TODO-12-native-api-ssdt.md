@@ -2671,6 +2671,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 
 - [ ] The reconciliation pass of section 44's last state is owed: Q158, and the commit that corrects the startup delay comment
   - The pass cap ended the chain before any pass judged them. Q158 declines the three findings below, so a pass first says whether its limits hold; a finding it upholds is fixed here.
+  - It also covers `b0a55fc5e`, which no pass has read: `user/test/test_perf_syscall.c` takes rounds for 10^9 cycles and judges the best, because one round at the start measured the CI engine and not the kernel.
 - [ ] AP startup still trusts an intermittently stalled loader calibration
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/smp/smp.c:526-530`
   - Recommendation: Use the conservative maximum for minimum delays whenever no independent counter proves elapsed time. Add a regression covering a plausible but underestimated loader rate followed by recovery.
