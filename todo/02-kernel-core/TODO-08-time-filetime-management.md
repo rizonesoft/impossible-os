@@ -552,6 +552,11 @@ Continuously cross-check the active monotonic clock source against a reference a
 - [ ] PMTMR is selected on the presence of a FADT port alone, with no probe that the counter actually advances (`src/kernel/time/mono_clock.c:234`)
   - `mono_clock_init()` publishes `MONO_SRC_PMTMR` when `acpi_get_pmtimer_port() != 0`; unlike the TSC path it never range-checks a measured rate, so a wedged or absent-but-decoded PM timer is selected and `mono_ns()` then returns a constant. Found while building the PCI D-state recovery delay, which has to trust that a qualified source advances.
   - Blocker/owner: this section owns clocksource qualification, and the fix is a boot-time progress probe (sample the counter twice across a known interval and refuse a source that did not move) rather than a change in any consumer. Consumers currently defend themselves individually -> XREF: `02-kernel-core/TODO-26-power-management.md` §8 (item: "A transition that cannot observe its recovery interval POISONS the module rather than reporting success")
+- [ ] An active clock that stops after boot is noticed and replaced: today `mono_ns()` then returns a constant, no timer expires, and every sleep and timed wait in the kernel hangs
+  - Found by the performance pass of `02-kernel-core/TODO-12` section 44: an ATA owner waiting for a reset would hold the channel for ever (decision Q156 in `todo/answers.md`).
+  - The tick interrupt does not depend on the HPET or the PM timer, so it can see that the active source has not moved over several ticks and switch to a qualified one that has, the tick count last.
+  - `mono_watchdog_tick` cannot do it: it watches only an active TSC, and its worker sleeps on the same clock.
+  - Done when a test source that stops is replaced, time goes on from where it stood, and a sleep begun before the stop ends.
 - [x] Continuous NTP freq/slew APPLICATION + per-tick lock-hold audit: shipped in §19 (the §17-deferred wall-time discipline, behind the generation-aware wall floor).
 - [x] Commit: `"kernel: time -- clocksource quality watchdog with drift demotion"`
 

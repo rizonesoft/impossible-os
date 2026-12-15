@@ -1153,3 +1153,7 @@ A: (decided by the section 61 session, 2026-12-15) Only the ones whose work is t
 ## Q155 (02-kernel-core/TODO-12 section 44): is a volume whose repair kept lost chains marked clean?
 
 A: (run decision, 2026-12-15) No. The volume mounts writable, but it is not marked clean at shutdown and `fat32_is_dirty` reports it, the rule the driver already applies to every other lost cluster. Marking it clean told the user the disk was repaired and stopped anything from looking again. The cost: each mount of such a volume runs the full repair pass until section 45 recovers the chains to files. Reversal: remove the `needs_repair` line in the lost-cluster branch of `fat32_fsck()`.
+
+## Q156 (02-kernel-core/TODO-12 section 44, 02-kernel-core/TODO-08 section 18): does the ATA driver bound its waits against a system clock that stops?
+
+A: (run decision, 2026-12-15) No. Three review passes asked for it at three different waits. When the active clock stops, every timer, sleep and timed wait in the kernel stops with it, so a bound in one driver hides one case and leaves the machine hung. The clock layer detects a stopped source and replaces it (TODO-08 section 18, filed), after which the ATA wait ends by itself. The driver keeps what only it can do: the short waits that time a reset are measured on the counter and fail when it does not move. Cost until then: a machine whose HPET or PM timer dies while it is the active clock hangs, as it did before section 44. Reversal: bound `ata_poll_again()` by a count of reads and replace its sleep with a yield.

@@ -1174,7 +1174,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T08 §15` | Leap Second Policy                                                                                | none       |     6 |
 | [x]  | `D02 T08 §16` | Coarse Time Fast Path                                                                             | none       |     6 |
 | [x]  | `D02 T08 §17` | NTP Clock Adjustment Hooks                                                                        | none       |     9 |
-| [ ]  | `D02 T08 §18` | Clocksource Quality Watchdog                                                                      | none       |    11 |
+| [ ]  | `D02 T08 §18` | Clocksource Quality Watchdog                                                                      | none       |    12 |
 | [x]  | `D02 T08 §19` | NTP Continuous Wall-Time Discipline                                                               | none       |     5 |
 | [ ]  | `D02 T08 §20` | CMOS RTC Time Basis: UTC or Local (RealTimeIsUniversal)                                           | none       |     4 |
 | [ ]  | `D02 T08 §21` | CMOS RTC Read: Coherent, Validated, Century-Safe Wall-Clock Seed                                  | none       |     4 |
