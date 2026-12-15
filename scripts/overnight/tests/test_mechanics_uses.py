@@ -1,6 +1,5 @@
-"""The smart-mechanics uses outside the review dispatcher (the smart-mechanics work): lifecycle routing, the loop
-check, the duplicate-section warning and the park matcher. The judge is a fake; nothing reads the operator's
-checkout except the tracked lane map."""
+"""The smart-mechanics uses outside the review dispatcher (the smart-mechanics work): the loop check, the
+duplicate-section warning and the park matcher. The judge is a fake; nothing reads the operator's checkout."""
 import json
 import os
 import pathlib
@@ -13,8 +12,6 @@ import pytest
 REPO = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "overnight"))
-import lane_bus  # noqa: E402
-import lanes  # noqa: E402
 import loop_detect as ld  # noqa: E402
 import mechanics  # noqa: E402
 import todo_judge as tj  # noqa: E402
@@ -23,32 +20,6 @@ import todo_judge as tj  # noqa: E402
 def via(answer):
     """A fake judge returning `answer` through the use's own accept(), as mechanics.ask does."""
     return lambda *a, **k: answer if answer is not None and k.get("accept", lambda x: True)(answer) else None
-
-
-# ---------------------------------------------------------------------------------------------- routing
-
-def test_the_tracked_map_routes_lifecycle_code_to_claude():
-    lane_map = lanes.working_map(REPO)
-    assert "scripts/lanes.py" in lane_map["claude_paths"]
-    assert lanes.routed_to_claude(lane_map, "scripts/lanes.py") == "scripts/lanes.py"
-    assert lanes.routed_to_claude(lane_map, "scripts/") == "scripts/lanes.py"       # a directory lease holding it
-    assert lanes.routed_to_claude(lane_map, "src/kernel/") is None
-
-
-def test_no_worker_grant_holds_a_routed_path_but_main_may():
-    lane_map = lanes.working_map(REPO)
-    assert "Claude Orchestrator" in lane_bus._refuse_claude_routed(lane_map, ["scripts/lane_bus.py"], False)
-    assert "Claude Orchestrator" in lane_bus._refuse_claude_routed(lane_map, ["scripts/overnight/"], False)
-    assert lane_bus._refuse_claude_routed(lane_map, ["scripts/lane_bus.py"], True) is None
-    assert lane_bus._refuse_claude_routed(lane_map, ["src/desktop/"], False) is None
-
-
-def test_a_bad_routing_table_is_refused():
-    text = (REPO / ".conclave" / "lanes.toml").read_text()
-    with pytest.raises(lanes.LaneError, match="routing"):
-        lanes.parse_map(text.replace("[routing]\nclaude = [", "[routing]\nother = [", 1))
-    with pytest.raises(lanes.LaneError, match="routing"):
-        lanes.parse_map(text.replace('"scripts/lanes.py",', '"../escape.py",', 1))
 
 
 # ---------------------------------------------------------------------------------------------- loop check

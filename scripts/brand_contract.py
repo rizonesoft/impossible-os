@@ -2801,119 +2801,6 @@ def validate_xcursor(data: bytes, rules: dict) -> dict:
 
 # ---------------------------------------------------------------- command line
 
-def _worker_git_dirs(root: Path, *, deadline: float | None = None) -> tuple[Path, Path] | None:
-    rc, stdout, _stderr = _run_bounded(
-        ["git", "-C", str(root), "rev-parse", "--git-dir", "--git-common-dir"],
-        timeout=15, deadline=deadline, label="git rev-parse",
-    )
-    lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
-    if rc != 0 or len(lines) < 2:
-        return None
-    gd, cd = Path(lines[0]), Path(lines[1])
-    gd = (gd if gd.is_absolute() else (root / gd)).resolve()
-    cd = (cd if cd.is_absolute() else (root / cd)).resolve()
-    return gd, cd
-
-
-def _worker_git_dir(root: Path, *, deadline: float | None = None,
-                    git_dirs: object = _UNSET) -> Path | None:
-    dirs = _worker_git_dirs(root, deadline=deadline) if git_dirs is _UNSET else git_dirs
-    return dirs[0] if dirs is not None else None
-
-
-def _import_lanes():
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    try:
-        import lanes
-        return lanes
-    except Exception:
-        return None
-
-
-def _classify_failed_git_discovery(root: Path) -> tuple[str, None]:
-    resolved = root.resolve()
-    in_repo = bool(os.environ.get("GIT_DIR")) or (resolved / ".conclave" / "lanes.toml").exists() or any(
-        (p / ".git").exists() for p in (resolved, *resolved.parents)
-    )
-    return ("unauthorized", None) if in_repo else ("main", None)
-
-
-def _worker_contract_auth(root: Path, *, deadline: float | None = None,
-                          git_dirs: object = _UNSET) -> tuple[str, tuple[str, str, str] | None]:
-    """Return ('main', None), ('authorized', (lane, claim_id, base_sha)), or ('unauthorized', None)."""
-    dirs = _worker_git_dirs(root, deadline=deadline) if git_dirs is _UNSET else git_dirs
-    if dirs is None:
-        return _classify_failed_git_discovery(root)
-    lanes = _import_lanes()
-    if lanes is None:
-        gd, cd = dirs
-        if gd != cd or cd.name != ".git" or root.resolve() != cd.parent.resolve():
-            return ("unauthorized", None)
-        return ("main", None)
-    return lanes.worker_protected_auth(root, CONTRACT, git_dirs=dirs)
-
-
-def _worker_lane_authorized_for_contract(root: Path, *, deadline: float | None = None,
-                                         git_dirs: object = _UNSET) -> tuple[str, str, str] | None:
-    """Return (lane_name, claim_id, base_sha) when ROOT is an authorized worker worktree; otherwise None."""
-    state, info = _worker_contract_auth(root, deadline=deadline, git_dirs=git_dirs)
-    return info if state == "authorized" else None
-
-
-def _worker_pending_contract(root: Path, staged_bytes: bytes, *, deadline: float | None = None) -> bytes | None:
-    gdirs = _worker_git_dirs(root, deadline=deadline)
-    auth = _worker_lane_authorized_for_contract(root, deadline=deadline, git_dirs=gdirs)
-    if not auth:
-        return None
-    _lane_name, claim_id, _base_sha = auth
-    gdir = _worker_git_dir(root, deadline=deadline, git_dirs=gdirs)
-    if gdir is None:
-        return None
-    req_path = gdir / "protected-edits.json"
-    lanes = _import_lanes()
-    try:
-        if lanes is not None:
-            items = lanes.read_protected_edits(req_path)
-        else:
-            if req_path.is_symlink() or not req_path.is_file() or req_path.stat().st_size > 1024 * 1024:
-                return None
-            items = json.loads(req_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(items, list):
-        return None
-    staged_sha = hashlib.sha256(staged_bytes).hexdigest()
-    for item in items:
-        if (isinstance(item, dict) and item.get("path") == CONTRACT
-                and item.get("base_sha256") == staged_sha
-                and (not claim_id or item.get("claim_id") in (None, "", claim_id))
-                and isinstance(item.get("content"), str) and "\x00" not in item["content"]):
-            return item["content"].encode("utf-8")
-    return None
-
-
-def _write_protected_edit_file(path: Path, entry: dict) -> None:
-    lanes = _import_lanes()
-    if lanes is not None:
-        lanes.update_protected_edits(path, entry)
-        return
-    if path.exists() and (path.is_symlink() or not path.is_file()):
-        raise ContractError(f"protected-edits destination {path} is not a regular file")
-    existing = []
-    if path.exists():
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, list) or not all(isinstance(e, dict) for e in loaded):
-            raise ContractError(f"protected-edits file {path} is malformed; refusing to overwrite")
-        existing = [e for e in loaded if e.get("path") != entry["path"]]
-    existing.append(entry)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(existing, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--check", action="store_true", help="fail when the committed contract differs from a fresh one")
@@ -2921,8 +2808,6 @@ def main(argv=None) -> int:
     ap.add_argument("--sizes", action="store_true", help="print the packed icon sizes")
     ap.add_argument("--validate-sources", nargs="+", metavar="SVG", help="validate SVG files against the profile")
     ap.add_argument("--literal-colours", action="store_true", help="with --validate-sources: refuse theme tokens")
-    ap.add_argument("--protected-out", type=Path, default=None,
-                    help="write the brand-contract.json update as a protected-edit request JSON instead of modifying docs/design/brand-contract.json")
     ap.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     tree = Tree(args.root, staged=args.staged, deadline=time.monotonic() + _COMPILE_DEADLINE_S)
@@ -2945,11 +2830,10 @@ def main(argv=None) -> int:
             except ContractError as error:
                 print(f"brand-contract: {error}; run: python3 scripts/brand_contract.py", file=sys.stderr)
                 return 1
-            effective = _worker_pending_contract(args.root, raw, deadline=tree.deadline) or raw
-            if effective == dumps(contract).encode("utf-8"):
+            if raw == dumps(contract).encode("utf-8"):
                 return 0
             try:
-                where = first_difference(json.loads(dumps(contract)), json.loads(effective))
+                where = first_difference(json.loads(dumps(contract)), json.loads(raw))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 where = None
             what = f"is stale at {where}" if where else "differs from the generated bytes (formatting, key order or duplicates)"
@@ -2957,60 +2841,6 @@ def main(argv=None) -> int:
             return 1
         if args.staged:
             ap.error("--staged needs --check or --sizes")
-        gdirs = _worker_git_dirs(args.root, deadline=tree.deadline)
-        auth_state, auth = _worker_contract_auth(args.root, deadline=tree.deadline, git_dirs=gdirs)
-        if auth_state == "unauthorized":
-            raise ContractError(
-                f"worker checkout lacks an active claim authorizing {CONTRACT}; refusing direct write"
-            )
-        if args.protected_out is not None or auth_state == "authorized":
-            base_rc, base_out, base_err = _run_bounded_bytes(
-                ["git", "-C", str(args.root), "show", f":{CONTRACT}"],
-                timeout=15, deadline=tree.deadline, label=f"git show :{CONTRACT}",
-            )
-            if base_rc == 0:
-                base_bytes = base_out
-            else:
-                err_txt = base_err.decode("utf-8", errors="replace").lower()
-                if "does not exist" not in err_txt and "exists on disk, but not in" not in err_txt:
-                    raise ContractError(f"git show :{CONTRACT} failed: {err_txt.strip()}")
-                wt_contract = args.root / CONTRACT
-                try:
-                    fd_c = os.open(str(wt_contract), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-                except OSError as error:
-                    raise ContractError(f"cannot open {CONTRACT}: {error}") from None
-                try:
-                    st_c = os.fstat(fd_c)
-                    if not stat.S_ISREG(st_c.st_mode):
-                        raise ContractError(f"{CONTRACT} is not a regular file")
-                    if st_c.st_size > 1_048_576:
-                        raise ContractError(f"{CONTRACT} exceeds 1 MiB limit")
-                    with os.fdopen(fd_c, "rb") as f_c:
-                        fd_c = -1
-                        base_bytes = f_c.read(1_048_577)
-                    if len(base_bytes) > 1_048_576:
-                        raise ContractError(f"{CONTRACT} exceeds 1 MiB limit")
-                finally:
-                    if fd_c >= 0:
-                        os.close(fd_c)
-            entry = {
-                "path": CONTRACT,
-                "base_sha256": hashlib.sha256(base_bytes).hexdigest(),
-                "content": dumps(contract),
-            }
-            if auth:
-                entry["claim_id"] = auth[1]
-                entry["base_sha"] = auth[2]
-            gdir = _worker_git_dir(args.root, deadline=tree.deadline, git_dirs=gdirs)
-            try:
-                if gdir is not None:
-                    _write_protected_edit_file(gdir / "protected-edits.json", entry)
-                if args.protected_out is not None:
-                    _write_protected_edit_file(args.protected_out, entry)
-            except (OSError, ValueError, json.JSONDecodeError) as error:
-                raise ContractError(f"cannot write protected-edit request: {error}") from None
-            print(f"brand-contract: wrote protected-edit request for {CONTRACT} ({len(contract['icons'])} icons, {len(contract['cursors']['shapes'])} cursors)")
-            return 0
         out = args.root / CONTRACT
         fd, tmp = tempfile.mkstemp(prefix=".brand-contract-", suffix=".tmp", dir=out.parent)
         if out.exists():

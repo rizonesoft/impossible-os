@@ -392,7 +392,7 @@ if __name__ == "__main__":
 def test_a_file_longer_than_the_timeout_runs_in_batches_that_each_fit():
     """The per-child timeout bounds a batch of a file's tests, not the whole file.
 
-    On 2026-12-13 test_lane_lifecycle.py grew to 120 tests and 680 s on a loaded host; the
+    On 2026-12-13 one suite grew to 120 tests and 680 s on a loaded host; the
     600 s per-file timeout then killed it on every push with no test failing. A file is run in
     batches of RUN_ALL_CHUNK tests, each under its own timeout, and the counts are summed.
     """

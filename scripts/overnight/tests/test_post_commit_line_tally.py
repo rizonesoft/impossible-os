@@ -39,8 +39,6 @@ def _clean_env(**extra: str) -> dict[str, str]:
     for key in (
         "SKIP_COUNT",
         "COUNT_ONLY",
-        "IMPOSSIBLE_OS_LANE",
-        "IMPOSSIBLE_OS_LANE_ROLE",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_INDEX_FILE",

@@ -96,25 +96,11 @@ def _packet(nxt):
     return json.loads(out.getvalue())
 
 
-def test_a_section_a_lane_holds_is_not_counted_as_deferred():
+def test_a_blocked_queue_says_only_deferrals_are_left():
+    got = _packet({"status": "BLOCKED", "file": None})
+    assert got["action"] == "blocked" and "recoverable deferrals" in got["note"], got
     secs = [{"n": 1, "class": "NEEDS_WORK"}, {"n": 2, "class": "BLOCKED"}, {"n": 3, "class": "BLOCKED"}]
-    held = [{"file": "todo/x.md", "section": 2, "lane": "userland"}, {"file": "todo/y.md", "section": 3, "lane": "a"},
-            {"lanes_error": "why"}]
-    nxt = {"status": "NEEDS_WORK", "file": "todo/x.md", "sections": secs, "lane_reserved": held}
-    got = _packet(nxt)["sections_summary"]
-    assert got["deferred"] == 1 and got["lane_held"] == {"2": "userland"}, got
-    got = _packet(dict(nxt, lane_reserved=[]))["sections_summary"]
-    assert got["deferred"] == 2 and "lane_held" not in got, got
-
-
-def test_a_queue_a_lane_blocks_says_which_lane():
-    held = [{"file": "todo/x.md", "section": 2, "lane": "userland"}]
-    got = _packet({"status": "BLOCKED", "file": None, "lane_reserved": held})
-    assert got["action"] == "blocked" and "userland" in got["note"] and "deferrals" not in got["note"], got
-    held = [{"lanes_error": "the map is broken"}, {"file": "todo/x.md", "section": 2, "lane": "unknown"}]
-    got = _packet({"status": "BLOCKED", "file": None, "lane_reserved": held})["note"]
-    assert "the map is broken" in got and "live lanes" not in got, got
-    assert "recoverable deferrals" in _packet({"status": "BLOCKED", "file": None})["note"]
+    assert _packet({"status": "NEEDS_WORK", "file": "todo/x.md", "sections": secs})["sections_summary"]["deferred"] == 2
 
 
 def test_runnable_sections_go_in_plan_row_order_after_any_owing_only_review():

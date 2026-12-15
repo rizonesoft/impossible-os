@@ -651,44 +651,9 @@ def _publish(path, before, lines):
                         "dispatch the filing again") from exc
 
 
-@functools.lru_cache(maxsize=1)
-def _lanes():
-    spec = importlib.util.spec_from_file_location("lanes_for_spawn", HERE / "lanes.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _worker_tree(root):
-    """True when `root` is a worker lane's worktree. The implementation plan is the orchestrator's alone there
-    (lanes.ORCHESTRATOR_ONLY_PATHS: a handoff touching it is refused), so a worker's filing leaves it to main,
-    which syncs it when it stamps the integrated section (section 18 of the lanes-and-integration TODO).
-    A checkout with no lane map is no lane's; one whose map or lane cannot be read (a map that is a directory
-    or a dangling link, a git call that stalled) is not guessed either way: the filing is refused as a
-    plan-sync failure, which a retry repairs."""
-    lanes = _lanes()
-    root = pathlib.Path(root)
-    try:
-        os.lstat(root / lanes.MAP)
-    except FileNotFoundError:
-        return False                                # absent; anything else there is read (and refused) below
-    except OSError:
-        pass                                        # cannot be looked at (EACCES): working_map says why
-    try:
-        lane_map = lanes.working_map(root)
-        name = lanes.committer(lane_map, root)
-    except (lanes.LaneError, OSError) as exc:
-        raise FileError(f"the TODO holds the findings, but whether {root} is a worker lane's tree could not be "
-                        f"read ({exc}), so the plan was not synced; dispatch the filing again", 3) from exc
-    return bool(name) and name != lanes.MAIN and lane_map["lanes"][name].get("role") == "worker"
-
-
 def _sync(root):
     """Re-sync the implementation plan; raises FileError (exit 3) with the planner's own reason on failure.
-    Run on every filing, also one that found every item already filed, so a retry repairs a stale plan; never
-    in a worker lane's tree, whose plan main syncs."""
-    if _worker_tree(root):
-        return
+    Run on every filing, also one that found every item already filed, so a retry repairs a stale plan."""
     plan = pathlib.Path(root) / "scripts" / "todo-plan.py"
     if not plan.is_file():
         raise FileError(f"the TODO holds the findings but the planner {plan} is missing, so the plan was not synced", 3)

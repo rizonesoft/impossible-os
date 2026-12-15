@@ -70,7 +70,7 @@ review_prompt_todo_path() {
     return 0
 }
 
-# Whether a TODO path is in canonical repo-relative form (matches lane_bus._todo_file_ok):
+# Whether a TODO path is in canonical repo-relative form:
 # starts with todo/, ends with .md, `/`-separated, no empty, `.` or `..` segments, and only
 # [A-Za-z0-9._/-] characters.
 review_prompt_todo_is_canonical() {

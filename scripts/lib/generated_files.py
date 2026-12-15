@@ -1,7 +1,7 @@
 """Shared classification of repository-generated statistics files.
 
-Used by section_commit_gate.py, review_candidate.py, review_pin.py, review_spawn.py,
-and lane_bus.py so every layer applies the exact same rule:
+Used by section_commit_gate.py, review_candidate.py, review_pin.py and review_spawn.py
+so every layer applies the exact same rule:
   - Only the exact generator outputs (`COUNT.md`, `docs/test-coverage/coverage.json`,
     `docs/test-coverage/coverage.md`) are pure generated files.
   - `README.md` is generated-only strictly when its working-tree bytes differ from HEAD

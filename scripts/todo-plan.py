@@ -852,11 +852,11 @@ TRACK_REF_RE = re.compile("`(" + REF_PATTERN + ")`")
 
 
 def track_grammar(text: str) -> tuple:
-    """A track read the one way both its writer and scripts/lane_bus.py read it: ({phase: [ref, ...]}, [bad line]).
+    """A track read the one way its writer reads it: ({phase: [ref, ...]}, [bad line]).
     Rows under no phase heading are under phase None. A bad line is one that is neither a row the sync reads nor a
     table frame while it sits in a table (from a header line to the first blank line), or that carries part of a
     row (four or more cell bars, a box cell, or a section address beside a cell bar) outside one: a row edited out
-    of shape would otherwise drop silently out of the track and out of a temporary lane's pins."""
+    of shape would otherwise drop silently out of the track."""
     phases: dict = {}
     bad, in_table, phase = [], False, None
     for ln in text.replace("\r\n", "\n").split("\n"):
@@ -887,7 +887,7 @@ def track_grammar(text: str) -> tuple:
     return phases, bad
 
 
-FOCUS_TRACK = "todo/focus-plan.md"                    # the track temporary lanes' pins are read from
+FOCUS_TRACK = "todo/focus-plan.md"
 
 
 def _read_regular(path: Path, cap: int) -> str:
@@ -901,31 +901,13 @@ def _read_regular(path: Path, cap: int) -> str:
         return f.read(cap).decode("utf-8")
 
 
-def missing_pinned_phases(root: Path, track: Path, phases: dict) -> list:
-    """The phases the lane map's temporary pins name that the focus plan holds no row under: the sync never
-    certifies a focus plan whose pinned phase vanished (a heading reworded so its rows fell into another phase)."""
-    if track.relative_to(root).as_posix() != FOCUS_TRACK:
-        return []
-    try:
-        import tomllib
-        lanes_map = tomllib.loads(_read_regular(root / ".conclave" / "lanes.toml", 128 * 1024)).get("lane", {})
-    except FileNotFoundError:
-        return []                                     # no lane map: no pins to keep
-    except (OSError, ValueError) as exc:
-        raise PlanError(f".conclave/lanes.toml cannot be read ({exc}); the focus plan's pinned phases cannot be "
-                        "checked") from None
-    named = {int(m.group(1)) for cfg in lanes_map.values() if isinstance(cfg, dict)
-             for r in cfg.get("pin") or () if isinstance(r, str) for m in [re.fullmatch(r"phase (\d{1,2})", r)] if m}
-    return sorted(ph for ph in named if not phases.get(ph))
-
-
 def malformed_table_lines(text: str) -> list:
     """The bad lines of a track (track_grammar): the sync refuses to certify a track that has any."""
     return track_grammar(text)[1]
 
 
 def track_body(text: str) -> str:
-    """A track's text without its end mark: what the mark's hash certifies (lane_bus.py reads it the same way)."""
+    """A track's text without its end mark: what the mark's hash certifies."""
     lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if not TRACK_END_RE.match(ln.strip())]
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -933,7 +915,7 @@ def track_body(text: str) -> str:
 def certified(text: str) -> str:
     """TEXT ending with the end mark that certifies it: the sha256 of its body. A reader that finds the mark and a
     matching hash knows the file is exactly what the sync wrote, so a save cut short or edited since is never taken
-    for a whole plan (scripts/lane_bus.py reads a temporary lane's pins from the focus plan this way)."""
+    for a whole plan."""
     body = track_body(text)
     return f"{body}\n<!-- track: end sha256={hashlib.sha256(body.encode('utf-8')).hexdigest()} -->\n"
 
@@ -1085,7 +1067,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.ignore_freshness and not args.check:
         ap.error("--ignore-freshness goes with --check")
-    # A caller that stops this planner (lane_bus.py claim-next at its deadline) sends TERM to its whole
+    # A caller that stops this planner sends TERM to its whole
     # process group: exit through Python so the private graph caches (TemporaryDirectory) are removed.
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     root = args.repo_root.resolve()
@@ -1147,11 +1129,6 @@ def main(argv=None) -> int:
                                     "copy has: a save was cut short. Restore the file (git checkout or the editor's "
                                     "copy), then sync; the sync never marks a cut file whole")
                 phases, bad = track_grammar(told)            # one parse serves both checks
-                lost = missing_pinned_phases(root, tp, phases)
-                if lost:
-                    raise PlanError(f"{tp.relative_to(root)} has no rows under phase {', '.join(map(str, lost))}, which "
-                                    "a temporary lane's pin in .conclave/lanes.toml names: restore the phase heading "
-                                    "(`## N. Title`) or change the pin, then sync")
                 if bad:
                     raise PlanError(f"{tp.relative_to(root)} has a table line the sync cannot read ({bad[0][:60]!r}); "
                                     "fix the row (`| [ ] | `Dnn Tnn \u00a7n` | ... |`), then sync")

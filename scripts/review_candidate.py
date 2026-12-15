@@ -401,7 +401,7 @@ def prepare(base, head, exclude="", committed_only=False):
 
 def commit_index(commit: str) -> str:
     """Compute the exact `staged-<sha256>` index identity that `launch()` produces for a clean index
-    at `commit` (matching `lane_bus._clean_index_name`)."""
+    at `commit`."""
     top = _top()
     raw = _git(top, "ls-tree", "-r", "-z", "--full-tree", commit)
     entries = []

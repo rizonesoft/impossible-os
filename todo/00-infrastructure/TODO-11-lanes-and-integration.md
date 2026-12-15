@@ -8,7 +8,7 @@ title: "TODO-11 -- Lanes and Integration"
 
 # TODO-11 -- Lanes and Integration
 
-> **Goal:** The lane system: the runner on main and its worker and helper lanes, the lane map and bus, path leases, the lane lifecycle and shortcuts, and the integration of worker handoffs onto main.
+> **Goal:** The record of the lane system, which ran from 2026-11-20 and was removed on 2026-12-16 ([section 61](#61-the-lane-system-is-removed-main-builds-everything)), and the open findings in the parts that stay: the watcher, the plan tracks, the imports and the check receipts.
 
 > **Moved:** these sections were sections of [TODO-08 -- Automation Hardening](TODO-08-automation-hardening.md) until 2026-12-04, when the operator split that file by subject; their old numbers are in the table below and every reference was rewritten.
 
@@ -35,8 +35,8 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                                                                                               | §2                                        |  [/]   |
 | ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                                                                                    | §2                                        |  [x]   |
 | ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                                                                                 | §14                                       |  [x]   |
-| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                                                 | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
-| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                                       | §15                                       |  [ ]   |
+| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                                                 | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [/]   |
+| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                                       | §15                                       |  [/]   |
 | ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                                          | §16                                       |  [x]   |
 | ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                                        | --                                        |  [x]   |
 | ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                                     | §18, §19, TODO-12 §5                      |  [x]   |
@@ -56,30 +56,30 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened                    | §24                                       |  [/]   |
 | ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                                          | §24                                       |  [/]   |
 | ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                                  | §33                                       |  [/]   |
-| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                                        | §21, §33                                  |  [ ]   |
+| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                                        | §21, §33                                  |  [/]   |
 | ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                                             | §16                                       |  [x]   |
 | ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                                            | §38                                       |  [x]   |
 | ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                                   | §38                                       |  [x]   |
 | ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped                 | §38                                       |  [ ]   |
 | ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped                  | §39                                       |  [ ]   |
 | ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                                         | --                                        |  [x]   |
-| ⭐  |  44   |   §44   | Every imported source updates itself                                                                                                       | §43, §21                                  |  [ ]   |
+| ⭐  |  44   |   §44   | Every imported source updates itself                                                                                                       | §43                                       |  [ ]   |
 | ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                                         | §40                                       |  [x]   |
 | ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                                         | §40                                       |  [x]   |
 | ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                                   | §40                                       |  [x]   |
-| ⭐  |  48   |   §48   | Review follow-up: Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise -- 1 left at the review cap           | §45                                       |  [ ]   |
-| ⭐  |  49   |   §49   | Codex lanes exclude networking and security rows and hand off filter refusals                                                              | §45                                       |  [ ]   |
-| ⭐  |  50   |   §50   | A clean tools checkout kept at origin/main for lane machinery                                                                              | §21                                       |  [ ]   |
+| ⭐  |  48   |   §48   | Review follow-up: Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise -- 1 left at the review cap           | §45                                       |  [/]   |
+| ⭐  |  49   |   §49   | Codex lanes exclude networking and security rows and hand off filter refusals                                                              | §45                                       |  [/]   |
+| ⭐  |  50   |   §50   | A clean tools checkout kept at origin/main for lane machinery                                                                              | §21                                       |  [/]   |
 | ⭐  |  51   |   §51   | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work                                                           | §39                                       |  [x]   |
 | ⭐  |  52   |   §52   | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file -- 9 left at the review cap           | §46                                       |  [ ]   |
-| ⭐  |  53   |   §53   | Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work -- 1 left when its review chain stopped | §51                                       |  [ ]   |
-| ⭐  |  54   |   §54   | Review follow-up: The runner hands integration to the integrator -- 4 left when its review chain stopped                                   | §21                                       |  [ ]   |
-| ⭐  |  55   |   §55   | A waiting worker blocks on the bus instead of polling with model turns                                                                     | §21                                       |  [ ]   |
-| ⭐  |  56   |   §56   | Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated                                                | §21                                       |  [ ]   |
-| ⭐  |  57   |   §57   | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)                                       | §25                                       |  [ ]   |
-| ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [ ]   |
+| ⭐  |  53   |   §53   | Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work -- 1 left when its review chain stopped | §51                                       |  [/]   |
+| ⭐  |  54   |   §54   | Review follow-up: The runner hands integration to the integrator -- 4 left when its review chain stopped                                   | §21                                       |  [/]   |
+| ⭐  |  55   |   §55   | A waiting worker blocks on the bus instead of polling with model turns                                                                     | §21                                       |  [/]   |
+| ⭐  |  56   |   §56   | Plan tracks are hand-written: a merge or a commit never loses their rows                                                                   | --                                        |  [ ]   |
+| ⭐  |  57   |   §57   | Activate the integrator culprit judge replay (`anthropic/claude-opus-5-5` with the `integrator` key)                                       | §25                                       |  [/]   |
+| ⭐  |  58   |   §58   | Review follow-up: Receipt binding and worker handoff: transcript, lock and manifest fixes -- 3 left at the review cap                      | §22                                       |  [/]   |
 | ⭐  |  59   |   §59   | Review follow-up: Integration check scope: path equivalence, stalled checks and guest locks -- 3 left when its review chain stopped        | §23                                       |  [ ]   |
-| ⭐  |  60   |   §60   | Review follow-up: Shadow report: bounded line alignment -- 3 left when its review chain stopped                                            | §31                                       |  [ ]   |
+| ⭐  |  60   |   §60   | Review follow-up: Shadow report: bounded line alignment -- 3 left when its review chain stopped                                            | §31                                       |  [/]   |
 | ⭐  |  61   |   §61   | The lane system is removed: main builds everything                                                                                         | none                                      |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
@@ -307,7 +307,7 @@ The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude
 > - How it integrates: `lane_main` sets the deadline; `life_stop` chooses each target's finisher and publishes in one journal-lock hold (an owner, or one waiting successor that takes over when the owner retires on its bounded clock); a heartbeat tick that meets a pending stop starts the finisher instead of tearing down in its own session.
 > - Review: the stop's recovery owner, the runner watchdog (it leads its session and kills it on expiry), three-way tmux and git answers (absent only when the tool says so) and bounded record reads came from ten rounds and two performance passes; rounds 4 to 10 kept reopening the finisher's expiry, so the handoff was replaced by the successor model.
 > - Downstream effects: the stop journal is never deleted (its counter must not restart); the shape before the counter still reads.
-> - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md).
+> - Canonical doc: [the sessions page](../../docs/infrastructure/sessions.md).
 > - Scope boundary: the runner's own start and boot recovery are [TODO-08 §82](TODO-08-automation-hardening.md#82-the-runners-start-and-boot-recovery-are-crash-safe); the lifecycle's recurring costs (tmux and `/proc` per tick, the bus mailbox query) are [§17](#17-the-lane-lifecycles-recurring-costs); seven plan passes grew this section past one review unit.
 > **Verified:** 2026-11-30 | commit `f6dff1582` | 8/8 items (one with its stated limit) | lane and run suites on the completion-pass candidate: 467 collected, 466 passed, the failure a test fake fixed; every later fix with its regression in `test_lane_stop_recovery.py` (68 passed) and the runner-suite gate (113 passed)
 > **Quality reviewed:** 2026-11-30 | Codex: plan 7, round 10, performance 2, completion 1, reconciliation 3 (23 passes: pass_cap 20 plus closing_cap 3) | every finding through the last reconciliation was fixed with a regression; rounds 4 to 10 reopened the finisher's expiry, so the handoff was replaced | open, filed in [§17](#17-the-lane-lifecycles-recurring-costs): the final closing pass's three P2s and the first performance pass's remaining findings
@@ -317,7 +317,7 @@ The commit gate's judgment of a lane's ship (its Astra receipt instead of Claude
 > **Spawned-by:** root (operator, 2026-11-28 decision; 2026-11-29 spec and ordering, todo/answers.md Q72)
 > **User impact:** the four-lane system runs agy on every lane, so the integrator that merges, builds, boots and pushes is the engine with the weaker stop judgment, and the Claude runner can never use a worker.
 
-The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md)). The runner works alone exactly as today; workers are optional. It depends on [§15](#15-single-transaction-lane-lifecycle-redesign): its plan pass found that `run.sh stop` draining workers inherits §15's unbounded bus lock, a P1 hang even for a solo stop. The session builds and tests it; the operator starts the campaign.
+The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, never `--effort`) becomes the Orchestrator on `main`; lane-1 to lane-3 stay agy workers on their worktree branches ([the sessions page](../../docs/infrastructure/sessions.md)). The runner works alone exactly as today; workers are optional. It depends on [§15](#15-single-transaction-lane-lifecycle-redesign): its plan pass found that `run.sh stop` draining workers inherits §15's unbounded bus lock, a P1 hang even for a solo stop. The session builds and tests it; the operator starts the campaign.
 
 - [x] Engine flip: `.conclave/lanes.toml` `[lane.main] engine = "claude"`; main starts, stops, restarts and attaches through `run.sh` via §14's reconcile, gaps filled there
 - [/] The runner works alone: with no worker running `run.sh` is unchanged; workers refuse to start with no runner live and stop with it
@@ -329,12 +329,14 @@ The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, ne
   - Replaced while the scripted integrator is live, and kept as the fallback: [§20](#20-the-scripted-integrators-shadow-cycle), [§24](#24-the-scripted-integrator-lands-live-batches) and [§21](#21-the-runner-hands-integration-to-the-integrator).
   - A worker whose findings repeat in code its own last fix added gets a redesign request through `lane_bus` instead of a merge.
   - Lock, liveness, signal, deadline, kernel and boot sections stay with the runner; bounded sections go to workers.
-- [ ] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
+- [/] Desktop shortcuts match the operator's desktop: `run-desktop.sh` creates "Impossible OS Claude campaign", keeps Watch and Stop, and removes an old "Start run"
   - `lane-desktop.sh` creates no Orchestrator shortcut and keeps the three "Impossible OS Lane N Gemini campaign" shortcuts; `test_run_desktop_icons.py` and the lane-desktop check follow.
 - [x] Doc sync: CLAUDE.md "Two engines, one gate set", `parallel-lanes.md` and `GEMINI.md` describe the runner as Orchestrator with optional agy workers
   - todo/answers.md gets the evidence (agy's section 14 waves 1 to 5 against Claude's rounds) and the reversal cost (`[lane.main] engine = "agy"`, re-run `lane-desktop.sh install`).
 
 **Test checkpoint:** a solo `run.sh` section completes as before; a fixture campaign integrates one worker handoff and stops with no orphan process.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 17. The lane lifecycle's recurring costs
 
@@ -343,25 +345,27 @@ The Claude runner (`scripts/run.sh`; Opus 5.5 at medium by the session model, ne
 
 Found by [§15](#15-single-transaction-lane-lifecycle-redesign)'s first performance pass (2026-11-30). §15 fixed its two P1s there (a suspended publisher kept a finisher alive; a FIFO in place of a record blocked every stop) and the unused tmux probes in `run.sh stop`; these are the rest, none a correctness defect of the lifecycle.
 
-- [ ] Four heartbeat ticks make at most one tmux listing per real server each
+- [/] Four heartbeat ticks make at most one tmux listing per real server each
   - The server is identified once and names are filtered to the lane before tags are read; ownership is still verified per candidate. A test counts every tmux call across four ticks and a teardown.
-- [ ] Read-only inventory scans `/proc` once per command, indexed by lane and kind, the scan checks the deadline and an interrupted scan counts as incomplete; teardown keeps its fresh scans
-- [ ] `_await_tag` and `_tag_of` take only the time left, and `_tag_of` runs only where its result is used
-- [ ] The runner watchdog's cleanup time is reserved inside the caller's deadline, and the deadline reaches `run.sh` with subsecond precision
-- [ ] A finisher waits only for stops of its own lane, and its attempt budget is computed after that wait
-- [ ] `_bus_is_ours` resolves this checkout's git directory before taking the bus lock
-- [ ] The heartbeat asks the bus a bounded yes-or-no "work pending?" instead of `poll --json`
-- [ ] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
-- [ ] A stop published, then suspended past every finisher's lifetime and killed, is still finished unattended
+- [/] Read-only inventory scans `/proc` once per command, indexed by lane and kind, the scan checks the deadline and an interrupted scan counts as incomplete; teardown keeps its fresh scans
+- [/] `_await_tag` and `_tag_of` take only the time left, and `_tag_of` runs only where its result is used
+- [/] The runner watchdog's cleanup time is reserved inside the caller's deadline, and the deadline reaches `run.sh` with subsecond precision
+- [/] A finisher waits only for stops of its own lane, and its attempt budget is computed after that wait
+- [/] `_bus_is_ours` resolves this checkout's git directory before taking the bus lock
+- [/] The heartbeat asks the bus a bounded yes-or-no "work pending?" instead of `poll --json`
+- [/] A finisher started by a publisher is handed its lock without an unlocked startup interval (no duplicate launches in a burst)
+- [/] A stop published, then suspended past every finisher's lifetime and killed, is still finished unattended
   - Needs a trigger outside the finishers (the boot and start recovery of [TODO-08 §82](TODO-08-automation-hardening.md#82-the-runners-start-and-boot-recovery-are-crash-safe), or a pending-stop check in the runner's own heartbeat); today `bash scripts/lane.sh stop <lane>` finishes it (`stop orchestrator` for a claude main).
-- [ ] A stop's result reports the teardown it actually completed, never a request kept for a later one
+- [/] A stop's result reports the teardown it actually completed, never a request kept for a later one
   - Overlapping publications (generation 2 published before the first stop locks main) with the map unreadable must not exit 0; a claude main prints "stopped" only after its runner stop succeeded.
-- [ ] `run_load_identity` validates the file it reads: one no-follow, nonblocking open, `fstat` of that descriptor, at most 4097 bytes from it
-- [ ] Under host load the lane commands still finish: `test_lane_lifecycle_interrupts.py` passes with the host at twice its core count
+- [/] `run_load_identity` validates the file it reads: one no-follow, nonblocking open, `fstat` of that descriptor, at most 4097 bytes from it
+- [/] Under host load the lane commands still finish: `test_lane_lifecycle_interrupts.py` passes with the host at twice its core count
   - 2026-12-08, load 11.8 on 6 cores: the suite failed twice (a writer left with no recorded pid after an interrupted start; a stop refused as "git rev-parse: this command's deadline passed before it could run"), then passed 3 of 3 with no change.
   - The fix sizes the commands' git deadlines for a loaded host, never the test's waits. A run of the suite beside a CPU-bound load is the regression.
 
 **Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 18. Review receipts bind to the diff, and workers run the whole chain
 
@@ -2039,7 +2043,7 @@ Section 29 (Shadow report: landing survival check and rollback detection) stoppe
 
 ---
 
-> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 32. Integrator checkout: symbolic targets and Git metadata trust
 
@@ -2082,7 +2086,7 @@ Section 30 (Lane bus: stale calls must not overwrite newer landing receipts) reo
   - P2, plan pass at `2ea276be5`, `scripts/lane_bus.py:5463-5470`
   - Recommendation: Require exactly one matching full ref for shorthand, reject ambiguity even for equal object IDs, and carry the same canonical ref through the initial scan and final hold. Test colliding local, remote and tag names.
 
-> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 33. Live candidates: ambiguous handoff records and stamp cost
 
@@ -2210,7 +2214,7 @@ Section 24 (The scripted integrator lands live batches) ran its second round pas
   - P3, round pass at `79f7ae9b4`, `scripts/overnight/tests/test_integrate_land.py`
   - Fix: stop the real requeue after its intent and claim writes, resume with unchanged, revived-pick and revived-stamp tips, and assert the handoff, claim, lease and held record.
 
-> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 35. Scripted integrator: rollback and polling performance
 
@@ -2276,7 +2280,7 @@ Section 24 (The scripted integrator lands live batches) ran its performance pass
 
 ---
 
-> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 36. Live candidates: Git read failures and deadline misclassification
 
@@ -2297,7 +2301,7 @@ Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped i
 
 ---
 
-> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "Remove the scripted integrator (integrate.py, serve, shadow, culprit judge, integration read) with its tests and docs")
+> **Deferred:** Removed by the three-lane system (operator 2026-12-14, Q153): the scripted integrator is gone and main lands every handoff by hand; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 37. A handoff that changes an item count still carries its review chain
 
@@ -2307,15 +2311,17 @@ Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped i
 
 `integrate-import` carries a chain only when the integrated range makes exactly the worker's change (`review_pin.transition`, a whole-tree `diff-tree`). A worker never edits `todo/implementation-plan.md` (orchestrator-only), but lint Check 37 refuses a main commit whose TODO item counts differ from the plan, so the landing must add a plan row the worker's range does not have, and the transitions differ.
 
-- [ ] The comparison ignores `todo/implementation-plan.md` on both sides, because the plan is generated from the TODO files the comparison already reads
+- [/] The comparison ignores `todo/implementation-plan.md` on both sides, because the plan is generated from the TODO files the comparison already reads
   - A difference anywhere else still refuses the import
-- [ ] `integrate-record --adapted` accepts a commit whose only orchestrator-only path is the plan, synced by `todo-plan.py --sync`
-- [ ] Regression: a handoff whose section gains an item is picked, the plan synced in the same commit, and the import carries the chain; a range that also changes another file is refused
-- [ ] The three lane fixes main landed on opt-outs in the 2026-12-08 drain get an Astra round
+- [/] `integrate-record --adapted` accepts a commit whose only orchestrator-only path is the plan, synced by `todo-plan.py --sync`
+- [/] Regression: a handoff whose section gains an item is picked, the plan synced in the same commit, and the import carries the chain; a range that also changes another file is refused
+- [/] The three lane fixes main landed on opt-outs in the 2026-12-08 drain get an Astra round
   - `e624367c9` a spiral-stopped chain hands off with its stop, `c11fea8a2` an adapted landing survives a rebase of main, `bd4d40ced` `integrate-import` returns its rows on both paths
-- [ ] Commit: `"lanes: a handoff that changes an item count still carries its review chain"`
+- [/] Commit: `"lanes: a handoff that changes an item count still carries its review chain"`
 
 **Test checkpoint:** the regression passes, and `test_lane_bus_integrator.py` and `test_four_lanes.py` pass from a shell outside the run.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 38. Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
@@ -2350,7 +2356,7 @@ Temporary: they exist for the focus plan and are removed when its independent ph
 > - A pin is focus-plan phases narrowed by TODO files; the bus reads the focus plan only under the sync's hash certificate, through the writer's own `track_grammar` (`scripts/todo-plan.py`).
 > - `todo-plan.py --sync` now certifies every track, refuses malformed table lines, phase-like headings, dead rows, a lost end mark and a lost pinned phase, and places cross-file review follow-ups after their parents.
 > - Retire keeps every displaced map (renameat2 exchange into the git directory), never deletes main or a branch main lacks, and holds only the lane's locks for its slow cleanup.
-> - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md); lane 14 is section 40, the lane registry section 39, the deleted-section follow-up section 41.
+> - Canonical doc: [the sessions page](../../docs/infrastructure/sessions.md); lane 14 is section 40, the lane registry section 39, the deleted-section follow-up section 41.
 > **Verified:** 2026-12-12 | commit `72579c319` | 34/34 items | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 406 passed (bosun: four-lane, lifecycle, integrator, watcher, recorder, todo-plan, todo_fence)
 > **Deferred:** [M] An assignment can name a section its TODO file no longer holds (reason: bus-wide, not a pin) -> XREF: 00-infrastructure/TODO-11 §41 (item: "Removing a referenced section leaves its old certificate valid")
 > **Deferred:** [L] Retire and focus-plan regressions narrower than the review asked (reason: found after the pass cap) -> XREF: 00-infrastructure/TODO-11 §41 (item: "The pending-handoff regression stops before receipt import and integration")
@@ -2606,7 +2612,7 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 
 > **Spawned-by:** section 38 (review)
 
-> **User impact:** an assignment can name a section its TODO file no longer holds, and the retire and focus-plan regressions are narrower than section 38's review asked, until this section lands.
+> **User impact:** the plan sync could certify a cut-short focus plan, and the watcher can log a steer that never reached its session.
 
 Section 38 (Temporary lanes 11 to 13 for focus-plan work, with strict pins) stopped its review chain (the spiral detector) with findings open after its last passes. Five of them have fixes that landed after the passes ran (each says where); the owed round and performance pass confirms them. The rest: the deleted-section assignment and three test-depth items from the completion pass.
 
@@ -2614,39 +2620,39 @@ Section 38 (Temporary lanes 11 to 13 for focus-plan work, with strict pins) stop
   - P2, round pass at `4e56c0ff7`, `scripts/todo-plan.py:858-859`
   - Recommendation: Confirm that HEAD names an unborn branch before allowing initialization. Refuse indeterminate HEAD resolution and add a regression for a fatal HEAD probe against a truncated committed track.
   - Fix landed in section 38 (`72579c319`): only a repository with no ref is unborn; unreviewed until the owed pass below reads it
-- [ ] A Markdown row without its optional leading pipe silently loses its pin
+- [/] A Markdown row without its optional leading pipe silently loses its pin (ended with the lane system, section 61: the code it names is gone)
   - P2, round pass at `4e56c0ff7`, `scripts/lane_bus.py:1607-1613`
   - Recommendation: Parse focus table rows consistently with the track writer, or reject unrecognized nonblank lines within a focus table. Add a regression for a row missing its leading pipe.
   - Fix landed in section 38 (`72579c319`): one certified grammar; unreviewed until the owed pass below reads it
-- [ ] Removing a referenced section leaves its old certificate valid
+- [/] Removing a referenced section leaves its old certificate valid (ended with the lane system, section 61: the code it names is gone)
   - P2, plan pass at `4e56c0ff7`, `scripts/todo-plan.py:1093-1096`
   - Recommendation: Make admission verify that certified references still resolve to current sections, or bind certification to the relevant section inventory and invalidate it when that inventory changes. Test deleting a referenced section without editing the certified track, then running sync and attempting assignment.
   - Moved from section 38: an assignment naming a section that no longer exists is the bus's behaviour for any section, not a pin's; `assign` and `claim-section` should refuse a section the TODO file does not hold
-- [ ] [plan-delivery] The pending-handoff regression stops before receipt import and integration
+- [/] [plan-delivery] The pending-handoff regression stops before receipt import and integration (ended with the lane system, section 61: the code it names is gone)
   - P3, completion pass at `72579c319`, `scripts/overnight/tests/test_lane_lifecycle.py:1702-1712`
   - Recommendation: Exercise an actual handoff with review evidence, attempt retirement, then complete receipt import and integration and verify that the original evidence survives.
-- [ ] [plan-delivery] Retirement regressions omit the promised upstream and restart orderings
+- [/] [plan-delivery] Retirement regressions omit the promised upstream and restart orderings (ended with the lane system, section 61: the code it names is gone)
   - P3, completion pass at `72579c319`, `scripts/overnight/tests/test_lane_lifecycle.py:1676-1688`
   - Recommendation: Add the upstream-ahead-of-main case and deterministic lifecycle tests for a start waiting behind retirement and retirement waiting behind a start, including interruption after publishing retirement intent.
-- [ ] [record] Checked certification regressions overstate end-to-end coverage
+- [/] [record] Checked certification regressions overstate end-to-end coverage (ended with the lane system, section 61: the code it names is gone)
   - P3, completion pass at `72579c319`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2081-2126`
   - Recommendation: Add a shared sync-to-admission regression covering malformed rows, heading edits, CRLF and the existing lettered TODO reference, or accurately record which narrower checks were performed.
-- [ ] A round and a performance pass are owed on section 38's completion fixes (`b088914a6`: the retire shortcut exit on WSL, the reserved lane names)
+- [/] A round and a performance pass are owed on section 38's completion fixes (`b088914a6`: the retire shortcut exit on WSL, the reserved lane names) (ended with the lane system, section 61: the code it names is gone)
   - Section 38 spent its pass cap and closing passes; review these two changes here before anything else in this section
 
 - [ ] Repeated bare TODO prefixes still monopolize the bus lock
   - P2, performance pass at `4e56c0ff7`, `scripts/todo_fence.py:177-178`
   - Recommendation: Bound filename matching in both successor alternatives or tokenize declarations in a single linear scan. Add a regression covering repeated bare TODO prefixes without a .md suffix.
   - Fix landed in section 38 (`72579c319`), unreviewed until the owed pass below reads it: every repeat in the successor pattern is bounded (test_a_successor_line_of_unclosed_brackets_is_read_in_linear_time)
-- [ ] [plan-delivery] Retirement can report success while leaving a desktop shortcut installed
+- [/] [plan-delivery] Retirement can report success while leaving a desktop shortcut installed (ended with the lane system, section 61: the code it names is gone)
   - P2, completion pass at `72579c319`, `scripts/lanes.py:3134-3145`
   - Recommendation: Distinguish a host with no Windows desktop from an unavailable desktop dependency. Keep retirement retryable when removal cannot be verified, and test PowerShell becoming unavailable after installation.
   - Fix landed in `b088914a6`, unreviewed until the owed pass below reads it: on WSL a missing PowerShell is a failed removal, so retire retries (test_lane_desktop_remove_one_never_reads_a_damaged_map)
-- [ ] [plan-delivery] Reserved lanes 9 and 10 remain admissible as workers
+- [/] [plan-delivery] Reserved lanes 9 and 10 remain admissible as workers (ended with the lane system, section 61: the code it names is gone)
   - P2, completion pass at `72579c319`, `scripts/lanes.py:172-175`
   - Recommendation: Reject lane-9 and lane-10 in map validation and add negative tests for both reserved names. This does not require implementing the section 39 registry.
   - Fix landed in `b088914a6`, unreviewed until the owed pass below reads it: parse_map refuses lane-9 and lane-10 (test_lanes_9_and_10_are_reserved_and_never_in_the_map)
-- [ ] Lane 10 and lane 14 restarts keep unpushed commits: a clean detached HEAD moves to origin/main only when origin/main contains it (XREF: 02-kernel-core/TODO-12 section 43)
+- [/] Lane 10 and lane 14 restarts keep unpushed commits: a clean detached HEAD moves to origin/main only when origin/main contains it (XREF: 02-kernel-core/TODO-12 section 43) (ended with the lane system, section 61: the code it names is gone)
 - [ ] `steer.sh` logs a delivery only on a confirmed submit: a failed pane capture or inspector error is indeterminate (XREF: 02-kernel-core/TODO-12 section 43)
 
 ---
@@ -2941,11 +2947,13 @@ On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible
 
 Section 45 (Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Claim-next still takes the last duplicate heading's title
+- [/] Claim-next still takes the last duplicate heading's title
   - P2, round pass at `83af92dac`, `scripts/lane_bus.py:1043-1051`
   - Recommendation: Retain the first section block's title alongside its text in the bus index and use it for on-disk candidates. Assert that claim-next returns and persists First debt in the duplicate-heading regression.
-- [ ] Run the owed performance pass for section 45 (blocked past the review cap)
-- [ ] Run the owed completion pass for section 45 (blocked past the review cap)
+- [/] Run the owed performance pass for section 45 (blocked past the review cap)
+- [/] Run the owed completion pass for section 45 (blocked past the review cap)
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 49. Codex lanes exclude networking and security rows and hand off filter refusals
 
@@ -2953,14 +2961,16 @@ Section 45 (Lane 5's engine is one line of the map: Codex while it has quota, Ge
 
 > **User impact:** OpenAI's cybersecurity filter refused a Codex lane 5 turn mid-section on 2026-12-13 (network interface manager: DHCP reply validation, ARP update races); work was kept on local branch `lane5/netif-handoff` (`f9e5b650e`) in `../impossible-os-lane-5-codex`. Section 45 retired `lane-5-codex.md`, so the brief can no longer carry the rule, and Codex lanes can still claim networking or security rows only to stall mid-section.
 
-- [ ] `.conclave/lanes.toml` and `scripts/lanes.py` carry an engine-aware row exclusion rule so any `codex`-engine lane excludes network-stack and security rows (domain `07-networking`, firewall, crypto, auth)
-- [ ] `scripts/lane_bus.py` enforces the engine exclusion across `claim-next`, `claim-section`, `assign`, `_pin_match`, and lane 5's debt/ready selection from the primary checkout
-- [ ] `worker.md` and `lane_bus.py` define filter-refusal handoff: commit partial work to a handoff branch, release naming branch and SHA, and take the next row
-- [ ] `D07 T01 §5` (Network Interface Manager) and local branch `lane5/netif-handoff` (`f9e5b650e`) in `../impossible-os-lane-5-codex` are handed to a non-Codex writer
-- [ ] Regression: Codex skips `07-networking`, firewall, crypto, and auth rows across claim routes while non-Codex lanes claim them; filter-refusal release records the handoff branch
-- [ ] Commit: `"lanes: exclude networking and security rows from Codex lanes and hand off filter refusals"`
+- [/] `.conclave/lanes.toml` and `scripts/lanes.py` carry an engine-aware row exclusion rule so any `codex`-engine lane excludes network-stack and security rows (domain `07-networking`, firewall, crypto, auth)
+- [/] `scripts/lane_bus.py` enforces the engine exclusion across `claim-next`, `claim-section`, `assign`, `_pin_match`, and lane 5's debt/ready selection from the primary checkout
+- [/] `worker.md` and `lane_bus.py` define filter-refusal handoff: commit partial work to a handoff branch, release naming branch and SHA, and take the next row
+- [/] `D07 T01 §5` (Network Interface Manager) and local branch `lane5/netif-handoff` (`f9e5b650e`) in `../impossible-os-lane-5-codex` are handed to a non-Codex writer
+- [/] Regression: Codex skips `07-networking`, firewall, crypto, and auth rows across claim routes while non-Codex lanes claim them; filter-refusal release records the handoff branch
+- [/] Commit: `"lanes: exclude networking and security rows from Codex lanes and hand off filter refusals"`
 
 **Test checkpoint:** `test_four_lanes.py` and `test_lane_bus_integrator.py` pass through `bosun run --`.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 50. A clean tools checkout kept at origin/main for lane machinery
 
@@ -2968,13 +2978,15 @@ Section 45 (Lane 5's engine is one line of the map: Codex while it has quota, Ge
 
 > **User impact:** lane machinery currently runs from the runner's primary checkout `~/impossible/OS`, which only fast-forwards when the runner pushes a section (2026-12-13: 94 commits behind for 11 hours during one FAT32 section). As a result `lane.sh`, the lane registry, watcher scripts (`steer`, `panes`, `record`), and launchers lag `origin/main`; lane 14 could not join the lane system, the SDK Codex entry did not resolve, and section 47 did not reach Codex lanes. The scripted integrator does not fix this.
 
-- [ ] Maintain a dedicated never-edited tools worktree (kept fast-forwarded to `origin/main` on every fetch) as the script and config root for lane machinery
-- [ ] `scripts/lane.sh`, `scripts/watcher/` (`steer`, `panes`, `record`), `scripts/lane_registry.py`, and lane launchers resolve the tools checkout as their root instead of the runner's `~/impossible/OS` checkout
-- [ ] Note the Codex limit: `.codex/hooks.json` and project trust still load from `~/impossible/OS`, so hook updates reach Codex lanes only once primary advances and the lane restarts
-- [ ] Regression: when the runner's primary checkout lags `origin/main` by one or more commits, `lane.sh`, `lane_registry.py`, and watcher `panes`/`record`/`steer` still resolve current map entries and scripts from the tools checkout
-- [ ] Commit: `"lanes: resolve lane machinery from a clean tools checkout kept at origin/main"`
+- [/] Maintain a dedicated never-edited tools worktree (kept fast-forwarded to `origin/main` on every fetch) as the script and config root for lane machinery
+- [/] `scripts/lane.sh`, `scripts/watcher/` (`steer`, `panes`, `record`), `scripts/lane_registry.py`, and lane launchers resolve the tools checkout as their root instead of the runner's `~/impossible/OS` checkout
+- [/] Note the Codex limit: `.codex/hooks.json` and project trust still load from `~/impossible/OS`, so hook updates reach Codex lanes only once primary advances and the lane restarts
+- [/] Regression: when the runner's primary checkout lags `origin/main` by one or more commits, `lane.sh`, `lane_registry.py`, and watcher `panes`/`record`/`steer` still resolve current map entries and scripts from the tools checkout
+- [/] Commit: `"lanes: resolve lane machinery from a clean tools checkout kept at origin/main"`
 
 **Test checkpoint:** `test_lane_registry.py`, `test_watcher_panes.py`, and `test_lane_lifecycle.py` pass through `bosun run --`.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 51. Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work
 
@@ -3058,23 +3070,23 @@ Quality reviewed: 2026-12-13, Astra four-pass chain (`plan`, `round`, `performan
 
 > **Spawned-by:** section 46 (review)
 
-> **User impact:** A switch after pre_head still reverses main, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** a hand-run SDK-needs filing holds the import ledger through a plan rebuild, and a failed one can erase edits made meanwhile.
 
 Section 46 (A worker builds a row that touches an orchestrator-only file; main lands that file) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] A switch after pre_head still reverses main
+- [/] A switch after pre_head still reverses main (ended with the lane system, section 61: the code it names is gone)
   - P2, round pass at `9ab21db20`, `scripts/lane_bus.py:5041-5073`
   - Recommendation: Protect checkout reconciliation against concurrent checkout transitions or safely reconcile the verified unintended reversal before returning. Inject the switch immediately before executing the reverse read-tree and assert that main retains its new protected files with a clean index and working tree.
-- [ ] Exact-tip recovery leaves a concurrent revert staged for reversal
+- [/] Exact-tip recovery leaves a concurrent revert staged for reversal (ended with the lane system, section 61: the code it names is gone)
   - P2, round pass at `9ab21db20`, `scripts/lane_bus.py:5230-5232`
   - Recommendation: Bind reconciliation to the validated main tip and safely restore any changes attributable to reconciliation when that tip moves, preserving independent edits. Extend the exact-tip regression to assert that the reverted content and clean index survive the refusal before performing cleanup.
-- [ ] [repair-adversarial] Partial recovery still overwrites concurrent staged edits
+- [/] [repair-adversarial] Partial recovery still overwrites concurrent staged edits (ended with the lane system, section 61: the code it names is gone)
   - P1, reconciliation pass at `db698c29f`, `scripts/lane_bus.py:5163-5175`
   - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and add a regression that stages an edit between observation and advancement.
-- [ ] [repair-integration] The new HEAD check can reject the scheduled detached filing job
+- [x] [repair-integration] The new HEAD check can reject the scheduled detached filing job: fixed with section 61, `imports.py` has no worker check left
   - P2, reconciliation pass at `db698c29f`, `scripts/imports.py:928-937`
   - Recommendation: Positively identify the detached checkout using the scheduled job's existing ownership record and verified Git worktree identity. Preserve worker refusal and test both checkout types against a historical primary.
-- [ ] Partial recovery still overwrites concurrent staged edits
+- [/] Partial recovery still overwrites concurrent staged edits (ended with the lane system, section 61: the code it names is gone)
   - P1, performance pass at `db698c29f`, `scripts/lane_bus.py:5163-5175`
   - Recommendation: Validate and advance all affected entries in one exclusive index transaction. Reject changed or unmerged entries and test a concurrent stage between observation and advancement.
 - [ ] Manual filing holds the ledger lock across graph and plan rebuilds
@@ -3083,10 +3095,10 @@ Section 46 (A worker builds a row that touches an orchestrator-only file; main l
 - [ ] [plan-delivery] Manual filing rollback can erase concurrent working edits
   - P1, reconciliation pass at `db698c29f`, `scripts/imports.py:1023-1035`
   - Recommendation: Prepare and validate generated changes in isolation. Publish against verified snapshots and preserve any displaced file whose contents have changed. Add a regression that edits a touched file during failed validation.
-- [ ] [repair-integration] The scheduled detached filing job can still be refused
+- [x] [repair-integration] The scheduled detached filing job can still be refused: fixed with section 61, `imports.py` has no worker check left
   - P2, reconciliation pass at `db698c29f`, `scripts/imports.py:928-937`
   - Recommendation: Identify the scheduled detached checkout through its existing ownership record and verified Git worktree identity. Test both scheduled and configured worker checkouts against a historical primary.
-- [ ] [repair-adversarial] Partial recovery can overwrite concurrent staged edits
+- [/] [repair-adversarial] Partial recovery can overwrite concurrent staged edits (ended with the lane system, section 61: the code it names is gone)
   - P1, reconciliation pass at `db698c29f`, `scripts/lane_bus.py:5163-5175`
   - Recommendation: Validate and advance all affected entries within one exclusive index transaction. Reject changed or unmerged entries and test concurrent staging between observation and advancement.
 
@@ -3099,7 +3111,9 @@ Section 46 (A worker builds a row that touches an orchestrator-only file; main l
 
 Section 51 (Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; reconciled against `5d3137d01` and section 51's completion repair.
 
-- [ ] Add an end-to-end interrupted-publication to `cmd_integrate_begin` regression for new and deduplicated ecosystem requests in `scripts/lane_bus.py` (ordering and replay landed in section 51)
+- [/] Add an end-to-end interrupted-publication to `cmd_integrate_begin` regression for new and deduplicated ecosystem requests in `scripts/lane_bus.py` (ordering and replay landed in section 51)
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ---
 
@@ -3111,25 +3125,27 @@ Section 51 (Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on o
 
 Section 21 (The runner hands integration to the integrator) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Rollback footer regex breaks focus-plan admission
+- [/] Rollback footer regex breaks focus-plan admission
   - P1, round pass at `4bdd9b1e2`, `scripts/lane_bus.py:8425`
   - Recommendation: Reuse the existing strict footer regex or give the proof regex a distinct name. Add a regression that loads the complete module and reads the certified focus plan through _focus_rows.
-- [ ] Concurrent track regeneration conflicts before normalization runs
+- [/] Concurrent track regeneration conflicts before normalization runs
   - P2, round pass at `4bdd9b1e2`, `scripts/overnight/integrate.py:3237-3246`
   - Recommendation: Construct and verify the track inverse using the same authored-content representation before applying the reverse, then regenerate synchronized cells and the footer. Exercise a real certified track changed by both the batch and a later runner commit.
-- [ ] Rollback proof disagrees with the planner's row grammar
+- [/] Rollback proof disagrees with the planner's row grammar
   - P2, round pass at `4bdd9b1e2`, `scripts/lane_bus.py:8422-8437`
   - Recommendation: Use the existing planner ROW_RE through _load_todo_plan(), normalize only its recognized generated cells, and preserve unrecognized lines exactly. Test alphanumeric references, trailing whitespace and extra cells.
-- [ ] Track comparison discards file modes and authored byte differences
+- [/] Track comparison discards file modes and authored byte differences
   - P2, round pass at `4bdd9b1e2`, `scripts/lane_bus.py:8476-8499`
   - Recommendation: Compare track entry modes and types before normalizing blob contents. Preserve authored line delimiters and final-newline presence, and retain the pinned track mode when constructing the rollback index.
 
-- [ ] [repair-adversarial] A non-UTF-8 staged filename crashes stamp rejection
+- [/] [repair-adversarial] A non-UTF-8 staged filename crashes stamp rejection
   - P1, reconciliation pass at `8548f315a`, `scripts/overnight/integrate.py:2084-2088`
   - Recommendation: Use lossless filesystem decoding for both path enumerations and escape undecodable bytes in diagnostic text before writing artifacts. Add a regression covering an invalid-byte staged path and verify that rejection settles normally.
-- [ ] [record] The carriage-return regression still bypasses stamp validation
+- [/] [record] The carriage-return regression still bypasses stamp validation
   - P3, reconciliation pass at `8548f315a`, `scripts/overnight/tests/test_integrate_live.py:2231-2236`
   - Recommendation: Stage a modification to the tracked carriage-return filename and assert that _stamp_bound accepts it while rejecting an unrelated staged path.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ---
 
@@ -3141,35 +3157,35 @@ Section 21 (The runner hands integration to the integrator) stopped its review c
 
 The worker brief says to "wait cleanly and re-poll later" (`docs/infrastructure/lane-prompts/worker.md`, step 2), and `lane_bus.py poll` returns at once, so the only way an agent can wait is a model-driven timer.
 
-- [ ] `lane_bus.py wait <lane> [--timeout S]` blocks in one command until something changes for the lane, then exits 0; 124 on timeout
+- [/] `lane_bus.py wait <lane> [--timeout S]` blocks in one command until something changes for the lane, then exits 0; 124 on timeout
   - Something changes: an unread message (`landed`, `fix_request`, `steer`, `assign` and the rest), or `claim-next` no longer answering `waiting-for-orchestrator`
   - It prints what changed and sleeps between checks with no model involved
   - The default timeout stays under every engine's command limit (agy, Claude Code, Codex), so one call waits as long as one tool call may run
-- [ ] The worker brief replaces "wait cleanly and re-poll later" with: run `wait`, and on 124 run it again; no timers while a handoff or assignment is pending
-- [ ] Regression: a waiting lane wakes within one check interval of `landed` and of `fix_request`, returns 124 on timeout, and starts no model turn while it waits
-- [ ] Commit: `"lanes: a waiting worker blocks on the bus instead of polling with model turns"`
+- [/] The worker brief replaces "wait cleanly and re-poll later" with: run `wait`, and on 124 run it again; no timers while a handoff or assignment is pending
+- [/] Regression: a waiting lane wakes within one check interval of `landed` and of `fix_request`, returns 124 on timeout, and starts no model turn while it waits
+- [/] Commit: `"lanes: a waiting worker blocks on the bus instead of polling with model turns"`
 
 **Test checkpoint:** `test_four_lanes.py` and `test_lane_lifecycle.py` pass through `bosun run --`; a live lane with a pending handoff shows one `wait` call per timeout period and no timer turns.
 
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
+
 ---
 
-## 56. Plan tracks are hand-written: no merge, rollback or patch identity treats them as generated
+## 56. Plan tracks are hand-written: a merge or a commit never loses their rows
 
 > **Spawned-by:** root
 
-> **User impact:** operator-pinned focus-plan rows vanished twice. A plan regeneration after a rebase (b5d241e5e, 2026-12-12) took the older `todo/focus-plan.md` and dropped the Brand import rows the operator had pinned that day (Q145), and a section commit (72764a8bd, 2026-12-11) dropped the scheduler's lost-wakeup row (D03 T06 section 15). No lane would have built either; both were restored by hand on 2026-12-13 (9b578284d, 3cd814256).
+> **User impact:** operator-pinned focus-plan rows vanished twice. A plan regeneration after a rebase (b5d241e5e, 2026-12-12) took the older `todo/focus-plan.md` and dropped the Brand import rows the operator had pinned that day (Q145), and a section commit (72764a8bd, 2026-12-11) dropped the scheduler's lost-wakeup row (D03 T06 section 15). Both were restored by hand on 2026-12-13 (9b578284d, 3cd814256).
 
-`scripts/lane_bus.py` (`_generated_pathspec_uncached`) leaves `todo/*-plan.md` out of a commit's patch identity because "the plan tracks are rewritten by the plan sync", and `scripts/overnight/integrate.py` (`_inverse`) leaves them out of a rollback for the same reason. The sync rewrites only each row's box, title, Needs and item count; which rows a track holds, their order and the prose around them are written by hand, by the operator or a session acting on the operator's decision. A commit that only adds or reorders track rows therefore reads as empty, and a merge that takes either side of a track loses decisions.
+The sync rewrites only each row's box, title, Needs and item count; which rows a track holds, their order and the prose around them are written by hand, by the operator or a session acting on the operator's decision. A merge that takes either side of a track therefore loses decisions. The lanes' patch identity and the scripted integrator's rollback made the same mistake; both went with the lane system (section 61).
 
-- [ ] Patch identity and rollback treat a track's hand-written content as source; only its derived columns and end mark are left out
-  - Derived: box, title, Needs, Items. A commit that adds, removes or reorders a row is never empty, and a rollback restores the rows it removed
 - [ ] A conflicted track is merged row by row and then synced, never resolved by taking one side
   - The union of both sides' rows in the newer side's order, prose from the side that changed it; a row one side removed goes only when that side's commit says why
 - [ ] `todo-plan.py --check` refuses a commit that drops an open section's row from a track unless the commit message names the row
-- [ ] Regression: a commit that only adds a focus-plan row is not "already landed", a rollback restores a removed row, and a rebase keeps both sides' rows
-- [ ] Commit: `"lanes: plan tracks are hand-written; merges, rollbacks and patch identity keep their rows"`
+- [ ] Regression: a rebase keeps both sides' rows, and a commit that drops an open row without naming it is refused
+- [ ] Commit: `"todo-plan: plan tracks are hand-written; a merge or a commit never loses their rows"`
 
-**Test checkpoint:** `test_lane_bus_integrator.py`, `test_integrate.py` and the todo-plan tests pass through `bosun run --`; the lost-row scan over the focus plan's history finds no open section dropped by a commit that does not name it.
+**Test checkpoint:** the todo-plan tests pass; the lost-row scan over the focus plan's history finds no open section dropped by a commit that does not name it.
 
 ---
 
@@ -3178,8 +3194,10 @@ The worker brief says to "wait cleanly and re-poll later" (`docs/infrastructure/
 > **Spawned-by:** section 25 (review)
 > **User impact:** The integrator's `culprit` judge stays in report-only mode (falling back to binary-search halving on red batches) until an authorized host with the `integrator` key records genuine passing replay evidence.
 
-- [ ] Record passing `culprit` replay evidence on an authorized host with the `integrator` key and enable live culprit selection in `.conclave/mechanics.json`
+- [/] Record passing `culprit` replay evidence on an authorized host with the `integrator` key and enable live culprit selection in `.conclave/mechanics.json`
   - Run `python3 scripts/overnight/replay/mechanics/replay.py culprit --record --provider anthropic/claude-opus-5-5`, verify `mechanics.may_act('culprit')` returns `True`, and commit `scripts/overnight/replay/mechanics/culprit@anthropic-claude-opus-5-5.json` with `.conclave/mechanics.json`.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ---
 
@@ -3191,28 +3209,30 @@ The worker brief says to "wait cleanly and re-poll later" (`docs/infrastructure/
 
 Section 22 (Receipt binding and worker handoff: transcript, lock and manifest fixes) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] [repair-adversarial] Spend reads remain independent of both manifest integrity checks
+- [/] [repair-adversarial] Spend reads remain independent of both manifest integrity checks
   - P2, reconciliation pass at `70cdc9c56`, `scripts/lane_bus.py:4155-4161`
   - Recommendation: Calculate spend and section depth from the same immutable manifest snapshot used for receipt selection. Add a capped-handoff regression that temporarily substitutes a plan-only manifest specifically during spent_passes, restores the original before verification, and requires either a retry or plan-only handoff.
-- [ ] Receipt selection still accepts a stale clean chain
+- [/] Receipt selection still accepts a stale clean chain
   - P2, round pass at `f0da741a7`, `scripts/lane_bus.py:4280-4283`
   - Recommendation: Select newest receipts from the same frozen history used for spend, preserving refusal and unreadable-line semantics. Add a regression that temporarily removes the newest blocking round during selection and requires refusal.
-- [ ] Section-start lookup can still change the effective pass cap
+- [/] Section-start lookup can still change the effective pass cap
   - P2, round pass at `f0da741a7`, `scripts/lane_bus.py:4122-4127`
   - Recommendation: Derive the covering start from the validated snapshot plan using plan_start and retain the existing ancestry checks. Add a regression exercising the ordinary-to-deep cap transition during a transient section-start substitution.
 
-- [ ] Import bypasses the manifest line limit and can exhaust memory
+- [/] Import bypasses the manifest line limit and can exhaust memory
   - P1, performance pass at `97e86aeef`, `scripts/lane_bus.py:7076-7080`
   - Recommendation: Share the bounded LF-delimited manifest reader across handoff and both import scans. Reject oversized records before materializing them and add import regressions for damaged worker and main manifests.
-- [ ] [repair-integration] Later chain refusals lose worker stop obligations
+- [/] [repair-integration] Later chain refusals lose worker stop obligations
   - P2, reconciliation pass at `17daf7462`, `scripts/lane_bus.py:7254-7261`
   - Recommendation: Transfer stop obligations through a shared, revalidated publication path for every chain refusal that routes review to main. Add a regression covering an existing native main review and an unfiled worker stop.
-- [ ] [repair-adversarial] A stale import can publish stops after requeue
+- [/] [repair-adversarial] A stale import can publish stops after requeue
   - P2, reconciliation pass at `17daf7462`, `scripts/lane_bus.py:7254-7260`
   - Recommendation: Reacquire the bus and revalidate the live handoff, attempt and placement immediately before publishing refusal-path stops. Use nonblocking ledger acquisition and test a requeue between snapshot and section-lock acquisition.
-- [ ] [record] The final candidate lacks the required round and performance coverage
+- [/] [record] The final candidate lacks the required round and performance coverage
   - P2, reconciliation pass at `17daf7462`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:951-953`
   - Recommendation: Keep these obligations open. Record the outstanding candidate-specific reviews in section 58 under the cap procedure and obtain qualifying evidence before declaring them complete.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ---
 
@@ -3243,15 +3263,17 @@ Section 23 (Integration check scope: path equivalence, stalled checks and guest 
 
 Section 31 (Shadow report: bounded line alignment) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; all three items were subsequently implemented with regressions in `db6905ebf`, `a836bfdbb`, and `83ba2d62f` and await verification sign-off in this follow-up pass.
 
-- [ ] Shifted replacements retain unchanged interior lines
+- [/] Shifted replacements retain unchanged interior lines
   - P2, round pass at `64f8bebaf`, `scripts/lane_bus.py:6849-6862`
   - Recommendation: Re-diff replacement spans exposed by shifts under the shared work budget, including interior equal runs. Add this reproduction on both sides of the edit limit.
-- [ ] Carry limit rejects valid terminated records below the cap
+- [/] Carry limit rejects valid terminated records below the cap
   - P2, round pass at `64f8bebaf`, `scripts/lane_bus.py:6413-6439`
   - Recommendation: Complete the carried record at the first applicable separator, enforce its individual limit, then process subsequent records separately. Test identical long records with different surrounding chunk offsets and trailing lines.
-- [ ] Git fallback materializes all diff lines before checking the deadline
+- [/] Git fallback materializes all diff lines before checking the deadline
   - P2, round pass at `64f8bebaf`, `scripts/lane_bus.py:7049-7053`
   - Recommendation: Parse Git output incrementally with bounded reads or chunk scans and deadline checks before materializing more records. Add a regression that expires during parsing.
+
+> **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ---
 
@@ -3267,12 +3289,13 @@ Operator decision 2026-12-16 (`todo/answers.md` Q160), superseding the three int
 - [x] Every `lane/*` and `lane5/*` branch and worktree is deleted; copies in `~/backups/impossible-os-lane-branches-20261216.bundle`
 - [x] `run-desktop.sh terminal <claude|codex|agy>` opens a hands-on session in its own worktree; no desktop icon carries a number
 - [ ] The manual lane 17 to 19 shortcuts are replaced by the three terminals once the primary tree holds the launcher
-- [ ] What the kept parts share leaves `scripts/lanes.py` for a small module of its own: bounded record reads, the run identity, the flock and the push lock's directory
-- [ ] The run starts, stops, beats and recovers with no lane map, lane bus or lane record (`run-common.sh`, `run.sh`, `heartbeat.sh`, the triage oracle)
-- [ ] Commits, pushes and reviews are judged with no lane identity (`.githooks/`, `.claude/hooks/`, `codex-dispatch.sh`, `review_spawn.py`, `imports.py`, `brand_contract.py`, lint)
-- [ ] The watcher names its targets (main, sdk, brand, fonts, the terminals) instead of numbering them
-- [ ] The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs
-- [ ] `CLAUDE.md`, the skills and the docs describe one run; the open sections of this file are closed Deferred citing this one, and the worker-hosts plan keeps only what runs suites
+- [x] What the kept parts share leaves `scripts/lanes.py` for a small module of its own: bounded record reads, the run identity, the flock and the push lock's directory
+- [x] The run starts, stops, beats and recovers with no lane map, lane bus or lane record (`run-common.sh`, `run.sh`, `heartbeat.sh`, the triage oracle)
+- [x] Commits, pushes and reviews are judged with no lane identity (`.githooks/`, `.claude/hooks/`, `codex-dispatch.sh`, `review_spawn.py`, `imports.py`, `brand_contract.py`, lint)
+- [x] The watcher names its targets (main, sdk, brand, fonts, the terminals) instead of numbering them
+- [x] The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs
+- [x] `CLAUDE.md`, the skills and the docs describe one run, and the sections that ended with the lanes are closed
+  - Closed Deferred citing this section, here and in TODO-14; sections 41, 42, 44, 52, 56 and 59 stay open for findings in code that stays. The worker-hosts plan keeps only what runs suites.
 - [ ] The last stash (`lane5` timer fixes, in the backup) and `../impossible-os-lane-17` go when the run is next stopped
 
 **Test checkpoint:** the runner suites and `scripts/test-ai-system.sh` pass; `git grep` finds no lane code outside git history, specs and closed sections; a run started from a fresh shell builds and ships a section.

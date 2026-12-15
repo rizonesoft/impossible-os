@@ -251,8 +251,8 @@ def _file_key(md_path, st):
 
 
 def _read_scan(md_path):
-    """(text, scan, sections) of one TODO. The last file read is kept (_file_key): classification and
-    the lane reservations read a file one straight after the other."""
+    """(text, scan, sections) of one TODO. The last file read is kept (_file_key): its readers come
+    one straight after the other."""
     st = os.stat(md_path)
     key = _file_key(md_path, st)
     hit = _SCAN_MEMO.get(key)
@@ -552,7 +552,6 @@ def _owed_reviews(root, deadline=None):
         return frozenset(), []
     if not owed:
         return frozenset(), []
-    import subprocess
     secs = OUTAGE_PROBE_TIMEOUT if deadline is None else min(OUTAGE_PROBE_TIMEOUT, deadline - time.monotonic())
     if secs <= 0:  # fail-direction: unknown -> the ordinary order
         return frozenset(), []
@@ -669,116 +668,10 @@ def _work_order(s):
     return (2, s["plan_order"]) if "plan_order" in s else (2, float("inf"))
 
 
-LANE_MAP_SECS = 2                                      # inside the Stop hook's 5 s, beside the classification
+PROBE_SECS = 2                                         # inside the Stop hook's 5 s, beside the classification
 
 
-def _has_lane_map(root, deadline):
-    """Whether this checkout has a lane map, in its working tree or at HEAD: a working tree missing it (and the
-    reader) is still the committed map's. Only a git that answers "absent" counts as no."""
-    if os.path.exists(os.path.join(root, ".conclave", "lanes.toml")):
-        return True
-    if not os.path.exists(os.path.join(root, ".git")):
-        return False                                   # no checkout, so no commits and no lanes
-    left = (deadline - time.monotonic()) if deadline else LANE_MAP_SECS
-    if left <= 0:
-        return True
-    try:
-        done = subprocess.run(["git", "--no-replace-objects", "-C", root, "ls-tree", "--name-only", "HEAD", "--", ".conclave/lanes.toml"],
-                              capture_output=True, timeout=left)
-    except (subprocess.TimeoutExpired, OSError):
-        return True
-    return done.returncode != 0 or bool(done.stdout.strip())
-
-
-def _lane_context(root, deadline=None):
-    """(context, error text): the context is (module, committed map, lane states, leases, claims), None when
-    no lane holds anything, and has no map (every open section is then held, and the packet says why) when
-    ownership cannot be read: the reader does not load, or the map is unreadable while a lane has a record."""
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("lanes_for_triage", os.path.join(root, "scripts", "lanes.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        # No record and no active claim: no lane is live, damaged, or holding a handoff, so skip git reads.
-        try:
-            has_claims = (mod.bus_dir() / "claims.json").exists()
-            if not mod.has_records() and not has_claims:
-                return None, ""
-        except OSError as exc:
-            why = f"the lane records cannot be listed: {type(exc).__name__}"
-            return (mod, None, why), why
-        # The map the commit check judges by, read within a budget the Stop hook can afford. A lane has a
-        # record, so ownership that cannot be read must never read as nothing held: every open section is held
-        # until it can (lane_reservations), and the packet says why.
-        try:
-            lane_map = mod.committed_map(Path(root), deadline=deadline or time.monotonic() + LANE_MAP_SECS)
-        except mod.LaneError as exc:
-            why = f"the committed lane map cannot be read: {exc}"
-            return (mod, None, why), why
-        lane_states = mod.states(lane_map)
-        leases = mod.dynamic_leases(lane_map, lane_states)
-        claims = mod.active_section_claims()
-        claim_leases, claims_bad = mod.active_claim_leases()
-        if claims_bad:
-            why = "bus/claims.json cannot be read"
-            return (mod, None, why), why
-        other_claims = {k: v for k, v in claims.items() if v != mod.MAIN}
-        other_claim_leases = {k: v for k, v in claim_leases.items() if k != mod.MAIN}
-        if not mod.any_reserving(lane_map, lane_states, leases=leases, claim_leases=other_claim_leases) and not other_claims:
-            return None, ""                            # no lane holds anything: no file needs a second read
-        return (mod, lane_map, lane_states, leases, other_claims, other_claim_leases), ""
-    except Exception as exc:                           # fail-direction: a tree with no map has no lanes
-        why = f"{type(exc).__name__}: {exc}"
-        mapped = _has_lane_map(root, deadline)
-        return ((None, None, why) if mapped else None), why     # mapped: ownership unknown, so nothing is free
-
-
-def lane_reservations(entry, per, root, ctx):
-    """(per with every section a live lane holds turned BLOCKED, [{file, section, lane}] for each). A section
-    is held when its TODO file is a live lane's, or its text names a path in one (it cannot be finished outside
-    that lane). `ctx` is _lane_context's value; None reserves nothing."""
-    if ctx is None or not any(c == NEEDS_WORK for _n, c in per):
-        return per, []
-    if len(ctx) == 3:
-        mod, lane_map, lane_states = ctx
-        leases, claims, claim_leases = None, {}, None
-    elif len(ctx) == 5:
-        mod, lane_map, lane_states, leases, claims = ctx
-        claim_leases = None
-    else:
-        mod, lane_map, lane_states, leases, claims, claim_leases = ctx
-    file_path = entry["file_path"]
-    if lane_map is None or ("", -1) in claims:         # ownership unknown while a lane record or claim exists
-        held = [{"file": file_path, "section": n, "lane": "unknown"} for n, c in per if c == NEEDS_WORK]
-        return [(n, BLOCKED if c == NEEDS_WORK else c) for n, c in per], held
-    whole = mod.reserved_by(lane_map, lane_states, file_path, leases=leases, claim_leases=claim_leases, exclude=mod.MAIN)
-    texts = {}
-    if not whole:
-        open_work = {n for n, c in per if c == NEEDS_WORK}
-        try:
-            _text, scan, sections = _read_scan(os.path.join(root, file_path))
-            # The heading counts too: a path named only in the title is still the section's work.
-            texts = {num: "\n".join(scan.lines[ln:end]) for num, ln, _start, end in sections
-                     if num in open_work}
-        except OSError:
-            texts = {}
-    out, held = [], []
-    for n, c in per:
-        claimed_by = claims.get((file_path, n)) if c == NEEDS_WORK else None
-        lane = claimed_by or whole or (
-            mod.names_reserved_path(lane_map, lane_states, texts.get(n, ""),
-                                    os.path.dirname(file_path), leases=leases, claim_leases=claim_leases)
-            if c == NEEDS_WORK else None
-        )
-        if c == NEEDS_WORK and lane:
-            out.append((n, BLOCKED))
-            held.append({"file": file_path, "section": n, "lane": lane})
-        else:
-            out.append((n, c))
-    return out, held
-
-
-def pick_next(cache, root, ready="unset", want_ready=False, reserved=None, blockers=None):
+def pick_next(cache, root, ready="unset", want_ready=False, blockers=None):
     """The next file to work, else (None, BLOCKED) when only recoverable-deferred
     files remain, else (None, None) at true DONE. Returns (entry, class, waiting).
 
@@ -795,24 +688,12 @@ def pick_next(cache, root, ready="unset", want_ready=False, reserved=None, block
     saw_blocked = False
     needs = {}
     order = []
-    # One budget for both lookups. The lane map goes first: its read is a few milliseconds, and an unread map holds
-    # every section, while an outage probe left without time changes nothing.
-    deadline = time.monotonic() + LANE_MAP_SECS
-    ctx, lane_err = _lane_context(root, deadline)
-    blocked, recovered = owed_reviews(root, deadline)
-    held_all = [] if reserved is None else reserved
-    if lane_err:
-        held_all.append({"lanes_error": lane_err})     # the packet says why no lane reservation was applied
+    blocked, recovered = owed_reviews(root, time.monotonic() + PROBE_SECS)
     for entry in traversal_order(cache):
         cls, per = classify_file(entry, root)
         if blockers is not None:                       # while the file's scan is in hand
             blockers += _blocked_sections(entry, per, root)
         if cls == NEEDS_WORK:
-            per, held = lane_reservations(entry, per, root, ctx)
-            held_all.extend(held)
-            if held and not any(c == NEEDS_WORK for _n, c in per):
-                saw_blocked = True                     # every open section waits on a live lane: never DONE
-                continue
             built = {s.get("n") for s in entry.get("sections") or [] if (s.get("status") or "").strip() == "x"}
             if all((entry["file_path"], n) in blocked and n in built for n, c in per if c == NEEDS_WORK):
                 # Everything this file still owes is a review the reviewer cannot give yet.
@@ -893,13 +774,12 @@ def cmd_blockers(cache, root):
 
 
 def cmd_next(cache, root):
-    reserved, blockers = [], []
-    entry, cls, waiting, ready, per = pick_next(cache, root, want_ready=True, reserved=reserved, blockers=blockers)
-    lanes = {"lane_reserved": reserved} if reserved else {}
+    blockers = []
+    entry, cls, waiting, ready, per = pick_next(cache, root, want_ready=True, blockers=blockers)
     if entry is None:
         if cls == BLOCKED:
             print(json.dumps({"status": BLOCKED, "file": None,
-                              "blockers": blockers, **lanes}))
+                              "blockers": blockers}))
             return 0
         print(json.dumps({"status": "DONE", "file": None}))
         return 0
@@ -916,19 +796,8 @@ def cmd_next(cache, root):
         # The chosen file's sections from the same plan snapshot, so a caller
         # needs no second `--classify` (and no second plan computation).
         "sections": section_list(entry, per, ready, owed_reviews(root)),
-        **lanes,
     }))
     return 0
-
-
-def classify_reserved(entry, root, ctx):
-    """classify_file under the reservations --next applies (a section a live lane holds is never offered), plus
-    what is held: (class, per, held). A file whose open sections are all held is BLOCKED."""
-    cls, per = classify_file(entry, root)
-    per, held = lane_reservations(entry, per, root, ctx)
-    if held and cls == NEEDS_WORK and not any(c == NEEDS_WORK for _n, c in per):
-        cls = BLOCKED
-    return cls, per, held
 
 
 def cmd_classify(cache, root, target):
@@ -938,8 +807,7 @@ def cmd_classify(cache, root, target):
         print(json.dumps({"error": f"file not in cache: {target}"}))
         return 1
     entry = match[0]
-    ctx, lane_err = _lane_context(root)
-    cls, per, held = classify_reserved(entry, root, ctx)
+    cls, per = classify_file(entry, root)
     lc = file_lifecycle(os.path.join(root, entry["file_path"]), root, entry["file_path"])
     print(json.dumps({
         "file": entry["file_path"],
@@ -948,8 +816,6 @@ def cmd_classify(cache, root, target):
         "stages_1_2_done": lc["validated"] and lc["gap_audited"],
         # `waiting`: still needs work, but a section it depends on is not done.
         "sections": section_list(entry, per, plan_ready(root, cache), owed_reviews(root)),
-        "lane_reserved": held,
-        **({"lanes_error": lane_err} if lane_err else {}),
     }, indent=1))
     return 0
 
@@ -961,15 +827,12 @@ def cmd_summary(cache, root):
     # (found 2026-07-27 -- the live tree has such files, so --summary was dead
     # for the operator while --next, a separate path, kept working).
     counts = {DONE: 0, NEEDS_WORK: 0, BLOCKED: 0}
-    ctx, lane_err = _lane_context(root)
     for entry in traversal_order(cache):
-        cls, _per, _held = classify_reserved(entry, root, ctx)
+        cls, _per = classify_file(entry, root)
         counts[cls] = counts.get(cls, 0) + 1
         print(f"{cls:14s} {entry['file_path']}")
     print(f"\n-- {counts[DONE]} DONE | {counts[NEEDS_WORK]} NEEDS_WORK "
           f"| {counts[BLOCKED]} BLOCKED --")
-    if lane_err:
-        print(f"-- {lane_err} --")
     return 0
 
 

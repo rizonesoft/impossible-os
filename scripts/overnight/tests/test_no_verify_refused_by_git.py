@@ -31,11 +31,6 @@ def _repo(root: pathlib.Path, post_commit: bool = False) -> pathlib.Path:
     shutil.copy(REPO / ".githooks/prepare-commit-msg", hooks / "prepare-commit-msg")
     shutil.copy(REPO / ".githooks/lib/pre-commit-mark.sh", hooks / "lib/pre-commit-mark.sh")
     (hooks / "pre-commit").write_text(STUB_PRE_COMMIT)
-    # prepare-commit-msg runs the lane check for a revert or cherry-pick, as in a real checkout.
-    (root / "repo" / "scripts").mkdir()
-    shutil.copy(REPO / "scripts/lanes.py", root / "repo" / "scripts/lanes.py")
-    (root / "repo" / ".conclave").mkdir()
-    shutil.copy(REPO / ".conclave/lanes.toml", root / "repo" / ".conclave/lanes.toml")
     if post_commit:
         shutil.copy(REPO / ".githooks/post-commit", hooks / "post-commit")
     for h in hooks.iterdir():
@@ -45,7 +40,6 @@ def _repo(root: pathlib.Path, post_commit: bool = False) -> pathlib.Path:
                  ["config", "user.name", "t"], ["config", "user.email", "t@example.invalid"],
                  ["config", "alias.ci", "commit"]):
         _git(repo, *args)
-    _git(repo, "add", "--", ".conclave/lanes.toml")    # the lane check judges with the map the commit stands on
     return repo
 
 

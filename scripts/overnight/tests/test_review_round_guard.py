@@ -201,7 +201,7 @@ def test_the_ceiling_counts_the_passes_the_manifest_records(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT), "--status", *common], text=True, capture_output=True)
     assert "round 55," in r.stdout, r.stdout
     listed = tmp_path / "paths"
-    listed.write_text("scripts/lanes.py\n")
+    listed.write_text("scripts/mechanics.py\n")
     r = subprocess.run([sys.executable, str(SCRIPT), "--bump", f"{todo}#7", "--highest", "P2", "--progress", "new",
                         "--paths-file", str(listed), *common], text=True, capture_output=True)
     assert r.returncode == 2 and "CAPPED" in r.stdout, (r.returncode, r.stdout, r.stderr)

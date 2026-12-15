@@ -45,10 +45,6 @@
 #   *  -- whatever node exits with (when exec succeeded).
 
 set -u
-# Every reviewer launch, both routes, runs as a reviewer and never as the writer that started it (lanes section 47):
-# the writer markers are dropped and IMPOSSIBLE_OS_REVIEWER=1 set, so the Codex Stop hook never holds a review pass.
-# Only env options here: env reads -u only before its first NAME=value, so the marker is set beside the others below.
-REVIEWER_ENV="-u IMPOSSIBLE_OS_LANE -u IMPOSSIBLE_OS_CODEX_WRITER"
 # This script never waits on its caller. Its stderr goes through a relay it does not wait for: every line it
 # writes there is short (far under a pipe's 64 KiB), so a caller that keeps stderr open without reading can stall
 # only the relay, never the review, its receipt or its .done (performance review, 2026-11-23). The relay ends at
@@ -204,7 +200,6 @@ unlocked() {
     # Runs "$@" without this dispatcher's section lock descriptors: a child left alive after the receipt (a
     # tail in uninterruptible I/O on the caller's file, which is signalled and never waited for) must not hold
     # the lock that a handoff or an import of the section then takes (performance pass of section 91).
-    [ -z "${HOLDFD:-}" ] || exec {HOLDFD}>&-
     [ -z "${RUNFD:-}" ] || exec {RUNFD}>&-
     exec "$@"
 }
@@ -286,10 +281,10 @@ run_companion() {
     if [ -n "${CODEX_BROKER_JOB:-}" ] && [ -n "${CODEX_REVIEW_MAX_SECS:-}" ]; then
         deadline=(--no-deadline)
     fi
-    unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" PASS_REVIEWER_ENV="$REVIEWER_ENV" \
+    unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" \
         python3 "$LIMITER" "${deadline[@]}" 'p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
-            exec env $PASS_REVIEWER_ENV -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
-                -u CODEX_COMPANION_APP_SERVER_LOG_FILE IMPOSSIBLE_OS_REVIEWER=1 CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
+            exec env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
+                -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
                 node "$PASS_COMPANION" adversarial-review ${PASS_EFFORT:+--effort "$PASS_EFFORT"} -- "${p%x}"' \
         >> "$log" 2>&1 &
     PASS_SUPERVISOR=$!
@@ -328,7 +323,7 @@ SCOPE_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_scope.py"
 # HEAD, the index digest and the working-tree fingerprint, read together (scripts/review_candidate.py launch).
 # Every candidate read runs under `timeout` (CANDIDATE_READ_SECS, 300 by default): a read held by failing
 # storage refuses the pass, or reads the candidate as unreadable, instead of holding the dispatcher. A read
-# the kernel keeps uninterruptible ends only when its I/O does; that is a recorded limit of the lane machinery.
+# the kernel keeps uninterruptible ends only when its I/O does; that is a recorded limit.
 CANDIDATE_READ_SECS="${CANDIDATE_READ_SECS:-300}"
 # Every git command this dispatcher runs is bounded the same way: a function in front of the binary, so a
 # slow ancestry walk or a stalled lookup refuses the pass (each caller's failure branch) instead of holding it.
@@ -616,7 +611,7 @@ This section was built while the reviewer was unavailable."
     # Whether a scoped pass counts a finding in settled code at its own level (COUNT_DEEP=1) or only as a P1: always
     # at its own level on DEEP_PATHS (SECTION_DEEP); elsewhere narrowed unless the narrow-scope judge, once it acts,
     # says the fix range is not safe to narrow, and an unanswered judgment keeps the full scope (operator, 2026-12-05).
-    # Decided only for a scoped pass, and only once the section lock, the lane and the cap have admitted it: the
+    # Decided only for a scoped pass, and only once the section lock and the cap have admitted it: the
     # scope paragraph waits as SCOPE_MARK in the prompt until then, so a refused pass never waits on a judgment
     # no reviewer would use (performance passes of the lineage rule, 2026-12-06).
     COUNT_DEEP="$SECTION_DEEP"; SCOPE_FROM=""; SCOPE_HEAD=""; SCOPE_MARK="@@SCOPE-PARAGRAPH@@"
@@ -755,7 +750,7 @@ if [ -n "$LOG_FILE" ]; then
         # Under the repository's git-common-dir, so every worktree of it and both routes (direct and broker, whatever
         # their CODEX_REVIEWS_DIR) take the same lock for a section (review of section 78, round 4).
         # Both git directories are read once and must be read: a failed read is never "the primary tree" or a
-        # checkout-local lock, either of which would let a lane review beside its handoff (section 91).
+        # checkout-local lock, either of which would let two worktrees review one section at once.
         # One rev-parse answers both, each on its own line.
         COMMON_DIR=""; GIT_DIR_ABS=""
         _dirs="$(git rev-parse --path-format=absolute --git-common-dir --git-dir 2>/dev/null)" \
@@ -770,34 +765,12 @@ if [ -n "$LOG_FILE" ]; then
         RUN_LOCK="$LOCK_DIR/$(printf '%s#%s' "$TODO_PATH" "$SECTION_KEY" | sha256sum | cut -c1-24).lock"
         LINKED=0
         [ "$GIT_DIR_ABS" = "$COMMON_DIR" ] || LINKED=1
-        # Every pass holds the lock's `.hold` twin SHARED from here to its end, and a handoff or an import takes
-        # it EXCLUSIVE before anything else (lane_bus._section_review_lock): neither starts beside the other, on
-        # any tree, whatever the one-pass replay allows for two passes (section 91 of the automation-hardening
-        # TODO). Taken first, so no window lies between the two locks.
-        if ! { exec {HOLDFD}>>"$RUN_LOCK.hold" && flock -s -n "$HOLDFD"; } 2>/dev/null; then
-            say "[$SELF_NAME] BLOCK -- a handoff or an import of $TODO_PATH section $SECTION holds its review lock"; exit 2
-        fi
         if ! { exec {RUNFD}>>"$RUN_LOCK" && flock -n "$RUNFD"; } 2>/dev/null; then
-            # A linked worktree (a lane's) never runs beside another pass: the admission below is an answer only
-            # while it holds the section lock.
+            # A linked worktree never runs beside another pass: the busy check below reads only its own manifest.
             [ "$LINKED" = "0" ] || {
                 say "[$SELF_NAME] BLOCK -- the review lock of $TODO_PATH section $SECTION is held by another pass"; exit 2; }
             python3 "$GATES" busy "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" --state-dir "$REVIEWS_DIR" || {
                 say "[$SELF_NAME] BLOCK -- another pass of $TODO_PATH section $SECTION is running"; exit 2; }
-        fi
-        # A worker lane that has handed this section off no longer reviews it: main imports and stamps its
-        # chain, and a pass now could land a verdict behind that chain. Asked under the lock the handoff and
-        # the import take, in a linked worktree only (a lane's).
-        if [ "$LINKED" = "1" ]; then
-            ADMIT_RC=0
-            ADMIT_MSG="$(python3 "$(dirname "$GATES")/lane_bus.py" review-admit "$TODO_PATH" "$SECTION" 2>&1)" \
-                || ADMIT_RC=$?
-            if [ "$ADMIT_RC" = "3" ]; then
-                say "[$SELF_NAME] BLOCK -- $ADMIT_MSG"; exit 2
-            elif [ "$ADMIT_RC" != "0" ]; then
-                say "[$SELF_NAME] BLOCK -- whether this lane still owns the section's review could not be read: $(
-                    printf '%s' "$ADMIT_MSG")"; exit 2
-            fi
         fi
         # The spend is checked again under the section's lock: two dispatchers that both passed the first check
         # with one slot left would otherwise both run (review of section 78).
@@ -1093,12 +1066,12 @@ LOG_RW=""
 FALLBACK_SECS="${CODEX_REVIEW_MAX_SECS:-$PASS_LIMIT_SECS}"
 [[ "$FALLBACK_SECS" =~ ^[1-9][0-9]{0,8}$ ]] || {
     say "[$SELF_NAME] BLOCK -- CODEX_REVIEW_MAX_SECS must be a whole number of seconds"; exit 2; }
-printf '%s' "$PROMPT" | PASS_COMPANION="$COMPANION" PASS_DIR_LIB="$PASS_DIR_LIB" PASS_REVIEWER_ENV="$REVIEWER_ENV" \
+printf '%s' "$PROMPT" | PASS_COMPANION="$COMPANION" PASS_DIR_LIB="$PASS_DIR_LIB" \
     python3 "$LIMITER" "$FALLBACK_SECS" '. "$PASS_DIR_LIB" && d="$(new_pass_dir "${TMPDIR:-/tmp}")" || exit 2
         trap "rm -rf -- \"\$d\"" EXIT
         p="$(cat && printf x)"
-        env $PASS_REVIEWER_ENV -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
-            -u CODEX_COMPANION_APP_SERVER_LOG_FILE IMPOSSIBLE_OS_REVIEWER=1 CLAUDE_PLUGIN_DATA="$d" TMPDIR="$d" \
+        env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
+            -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$d" TMPDIR="$d" \
             node "$PASS_COMPANION" adversarial-review -- "${p%x}"' 2>&1 &
 PASS_SUPERVISOR=$!
 wait "$PASS_SUPERVISOR"

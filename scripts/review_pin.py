@@ -1220,7 +1220,7 @@ def spent_passes(manifest, todo, section, cap=None, pending=False, jobs=None):
     and the stamp it may take never disagree (2026-11-29: the guard kept its own hand-bumped counter, read 42
     while the manifest held 60 passes, and the four-lane workflow section ran past its cap). With `cap`, the count stops at it.
     Refused when the manifest cannot be read; unreadable lines are skipped (they credit nothing).
-    A job counts once: a worker's pass imported into main's manifest (lane_bus.py integrate-import) can be
+    A job counts once: a worker's pass imported into main's manifest (the lanes did so until 2026-12-16) can be
     published again with a newer placement, and it is still one pass."""
     import json
     foreign = _foreign_root(manifest)
@@ -1361,7 +1361,7 @@ def section_start(manifest, todo, section):
 
 def placed_head(receipt):
     """Where a receipt's candidate sits in this history: its head, or, for a pass a worker lane ran and main
-    imported (lane_bus.py integrate-import, section 18 of the lanes-and-integration TODO), the commit the import
+    imported (until the lanes went, 2026-12-16; the manifest keeps those rows), the commit the import
     placed it at (moved_to), which the import checked makes the very change the worker reviewed and where the
     commit gate credits it. The worker's own head is not in main's history after a cherry-pick."""
     moved = receipt.get("moved_to")

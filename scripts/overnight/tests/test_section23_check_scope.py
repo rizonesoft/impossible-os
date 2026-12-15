@@ -5,6 +5,7 @@ and generated-only dirty review receipts."""
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import importlib.util
 import json
@@ -26,7 +27,6 @@ for p in (SCRIPTS, SCRIPTS / "lib", OVERNIGHT, HOOKS):
         sys.path.insert(0, str(p))
 
 import generated_files
-import lane_bus
 import receipts
 import review_candidate
 import review_pin
@@ -413,7 +413,7 @@ def test_review_candidate_classifies_generated_only_dirt_and_rejects_manual_read
     assert d3["generated_only_dirty"] is False
 
 
-def test_worktree_is_clean_consistent_across_pin_spawn_gate_and_lane_bus():
+def test_worktree_is_clean_consistent_across_pin_spawn_and_gate():
     spec = importlib.util.spec_from_file_location("scg_s23_wt", HOOKS / "section_commit_gate.py")
     scg = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(scg)
@@ -626,96 +626,6 @@ def test_cancellation_with_descendant_keeps_lock_until_reaped(tmp_path: Path):
     )
 
 
-def test_generated_only_receipt_survives_full_worker_handoff_and_import(tmp_path: Path):
-    """End-to-end worker handoff -> integrate-begin -> integrate-record -> integrate-import
-    must preserve `generated_only_dirty: true` into main's manifest."""
-    primary = _init_git_repo(tmp_path / "p")
-    (primary / "scripts").mkdir()
-    (primary / ".conclave").mkdir()
-    shutil.copy2(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
-    (primary / ".conclave" / "lanes.toml").write_text(
-        'stale_secs = 180\ngenerated = ["COUNT.md", "README.md"]\n\n'
-        '[lane.main]\nengine = "agy"\nmodel = "gemini-4-neon-medium"\nworktree = "."\n'
-        'output = "commits"\npaths = []\nlimits = {}\nrole = "orchestrator"\n\n'
-        '[lane.lane-1]\nengine = "agy"\nmodel = "gemini-4-neon-medium"\nworktree = "../worker"\n'
-        'output = "commits"\npaths = []\nlimits = {}\nrole = "worker"\n',
-        encoding="utf-8",
-    )
-    todo = "todo/02-kernel-core/TODO-01-sched.md"
-    (primary / "todo" / "02-kernel-core").mkdir(parents=True)
-    (primary / todo).write_text("# T\n## 1. S\n- [ ] x\n", encoding="utf-8")
-    _git(primary, "add", ".")
-    _git(primary, "commit", "-qm", "setup")
-    worker = tmp_path / "p" / "worker"
-    _git(primary, "worktree", "add", "-b", "lane/lane-1", str(worker), "HEAD")
-    state = tmp_path / "state"
-    state.mkdir()
-
-    def _bus(*args, cwd=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_", "GIT_"))}
-        env["XDG_STATE_HOME"] = str(state)
-        env["IMPOSSIBLE_OS_PRIMARY_ROOT"] = str(primary)
-        return subprocess.run(
-            [sys.executable, str(SCRIPTS / "lane_bus.py"), "--repo-root", str(primary), *args],
-            cwd=cwd or primary, env=env, capture_output=True, text=True, timeout=30,
-        )
-
-    assert _bus("claim-section", "lane-1", "--todo", todo, "--section", "1", "--paths", "src/a.c").returncode == 0
-    base = _git(worker, "rev-parse", "HEAD").stdout.strip()
-    (worker / "src" / "a.c").write_text("int a(void) { return 3; }\n", encoding="utf-8")
-    _git(worker, "add", "src/a.c")
-    _git(worker, "commit", "-qm", "worker change")
-    head = _git(worker, "rev-parse", "HEAD").stdout.strip()
-    idx_tree = lane_bus._clean_index_name(worker, head)
-
-    rev = worker / review_pin.REVIEWS_TAIL
-    rev.mkdir(parents=True)
-
-    def _mk(name, kind):
-        p = rev / name
-        body = "# Codex Adversarial Review\n\nHIGHEST: none\n" + (
-            "COMPLETION: complete\n" if kind == "completion" else ""
-        ) + "Turn completed (rc=0)\n"
-        p.write_text(body, encoding="utf-8")
-        (rev / f"{name}.done").write_text("0\n", encoding="utf-8")
-        return {
-            "ts": 1700000000, "kind": kind, "todo": todo, "section": 1,
-            "jobId": f"j-imp-{name}", "head": base if kind == "plan" else head, "base": base,
-            "prompt_sha256": "a" * 64, "rc": 0, "pass_checked": True, "highest": "none",
-            "route": "codex-dispatch.sh", "done_file": True, "logFile": str(p),
-            "index_tree": idx_tree, "worktree_sha256": "1" * 64,
-            "dirty_paths": ["COUNT.md", "README.md"], "dirty_overflow": False,
-            "generated_only_dirty": True,
-        }
-
-    rows = [_mk("p.out", "plan"), _mk("r.out", "round"), _mk("f.out", "performance"), _mk("c.out", "completion")]
-    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-
-    ho = _bus(
-        "handoff", "lane-1", "--base", base, "--head", head,
-        "--astra-receipts", ",".join(r["jobId"] for r in rows), "--summary", "gen-only import",
-        cwd=worker,
-    )
-    assert ho.returncode == 0, ho.stderr + ho.stdout
-    hid = next(iter(json.loads((state / "impossible-os" / "lanes" / "bus" / "handoffs.json").read_text())["handoffs"]))
-    assert _bus("integrate-begin", hid).returncode == 0
-    _git(primary, "cherry-pick", head)
-    picked = _git(primary, "rev-parse", "HEAD").stdout.strip()
-    assert _bus("integrate-record", hid, "--shas", picked).returncode == 0
-    imp = _bus("integrate-import", hid)
-    assert imp.returncode == 0, imp.stderr + imp.stdout
-
-    main_rows = [
-        json.loads(ln)
-        for ln in (primary / review_pin.REVIEWS_TAIL / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
-        if ln.strip()
-    ]
-    imported_round = next(r for r in main_rows if r.get("jobId") == "j-imp-r.out")
-    assert imported_round.get("generated_only_dirty") is True
-    assert review_pin.worktree_is_clean(imported_round) is True
-
-
-
 def test_post_commit_reserve_skips_lookup_when_low_and_real_delay_falls_back(tmp_path: Path, monkeypatch, capsys):
     repo = _init_git_repo(tmp_path)
     spec = importlib.util.spec_from_file_location("pcsb_s23_res", HOOKS / "post_commit_smoketest_boot.py")
@@ -730,75 +640,6 @@ def test_post_commit_reserve_skips_lookup_when_low_and_real_delay_falls_back(tmp
     monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 50.0))
     b = pcsb._receipt_lookup_budget()
     assert 0.0 < b <= 5.5
-
-
-def test_lane_bus_validate_astra_receipts_accepts_generated_only_and_rejects_unverified_readme(
-    tmp_path: Path, monkeypatch,
-):
-    repo = _init_git_repo(tmp_path)
-    (repo / ".conclave").mkdir()
-    shutil.copy2(REPO / ".conclave" / "reviewers.toml", repo / ".conclave" / "reviewers.toml")
-    todo = "todo/02-kernel-core/TODO-01-sched.md"
-    (repo / "todo" / "02-kernel-core").mkdir(parents=True)
-    (repo / todo).write_text("# T\n## 1. S\n- [ ] x\n", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "base")
-    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    (repo / "src" / "a.c").write_text("int a(void) { return 2; }\n", encoding="utf-8")
-    _git(repo, "add", "src/a.c")
-    _git(repo, "commit", "-qm", "work")
-    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    idx_tree = lane_bus._clean_index_name(repo, head)
-
-    rev = repo / review_pin.REVIEWS_TAIL
-    rev.mkdir(parents=True)
-
-    def _mk(name, kind, extra=None):
-        p = rev / name
-        body = "# Codex Adversarial Review\n\nHIGHEST: none\n" + (
-            "COMPLETION: complete\n" if kind == "completion" else ""
-        ) + "Turn completed (rc=0)\n"
-        p.write_text(body, encoding="utf-8")
-        (rev / f"{name}.done").write_text("0\n", encoding="utf-8")
-        row = {
-            "ts": 1700000000, "kind": kind, "todo": todo, "section": 1,
-            "jobId": f"j-{name}", "head": base if kind == "plan" else head, "base": base,
-            "prompt_sha256": "a" * 64, "rc": 0, "pass_checked": True, "highest": "none",
-            "route": "codex-dispatch.sh", "done_file": True, "logFile": str(p),
-            "index_tree": idx_tree, "worktree_sha256": "1" * 64,
-            "dirty_paths": ["COUNT.md", "README.md"], "dirty_overflow": False,
-            "generated_only_dirty": True,
-        }
-        if extra:
-            row.update(extra)
-        return row
-
-    rows = [_mk("p.out", "plan"), _mk("r.out", "round"), _mk("f.out", "performance"), _mk("c.out", "completion")]
-    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    monkeypatch.setattr(review_pin, "REPO", repo)
-    monkeypatch.setattr(lane_bus, "_load_review_pin", lambda: review_pin)
-
-    # 1) Verified generated_only_dirty=True with matching index_tree passes handoff validation.
-    ids, carried, ok_carry, _, _ = lane_bus._validate_astra_receipts(
-        repo, todo, 1, base, head, [r["jobId"] for r in rows],
-    )
-    assert ok_carry is True and len(carried) == 4
-
-    # 2) Mismatched index_tree still fails even with generated_only_dirty=True.
-    bad_idx = [dict(r, index_tree="staged-" + ("0" * 64)) if r["kind"] == "round" else r for r in rows]
-    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in bad_idx) + "\n", encoding="utf-8")
-    with pytest.raises(lane_bus.BusError, match="index_tree"):
-        lane_bus._validate_astra_receipts(repo, todo, 1, base, head, [r["jobId"] for r in rows])
-
-    # 3) Pre-flag historical receipt naming unverified README.md (no generated_only_dirty key) is refused.
-    unverified = []
-    for r in rows:
-        nr = dict(r)
-        nr.pop("generated_only_dirty", None)
-        unverified.append(nr)
-    (rev / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in unverified) + "\n", encoding="utf-8")
-    with pytest.raises(lane_bus.BusError, match="uncommitted changes"):
-        lane_bus._validate_astra_receipts(repo, todo, 1, base, head, [r["jobId"] for r in rows])
 
 
 def test_makeflags_dash_e_env_override_changes_build_input_key_and_misses_receipt(
@@ -836,6 +677,11 @@ def test_makeflags_dash_e_env_override_changes_build_input_key_and_misses_receip
     assert k_bounds is not None
     assert k_bounds != k_shift
     assert receipts.check_build(repo)[0] is False
+
+
+def _index_of(repo: Path, commit: str) -> str:
+    with contextlib.chdir(repo):
+        return review_candidate.commit_index(commit)
 
 
 def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoint(tmp_path: Path):
@@ -901,7 +747,7 @@ def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoi
         "jobId": "legacy-1", "head": comp_oid, "base": base_oid,
         "prompt_sha256": "a" * 64, "rc": 0, "pass_checked": True, "highest": "none",
         "route": "codex-dispatch.sh", "done_file": True, "logFile": str(legacy_log),
-        "index_tree": lane_bus._clean_index_name(repo, comp_oid),
+        "index_tree": _index_of(repo, comp_oid),
         "worktree_sha256": "1" * 64,
         "dirty_paths": ["README.md"], "dirty_overflow": False,
     }) + "\n", encoding="utf-8")
@@ -960,7 +806,7 @@ def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoi
     assert rec.get("deep") is False
     assert rec.get("head") == repair_oid
     assert rec.get("head") != head_oid
-    assert rec.get("index_tree") == lane_bus._clean_index_name(repo, repair_oid)
+    assert rec.get("index_tree") == _index_of(repo, repair_oid)
     assert rec.get("worktree_sha256") == review_pin.CLEAN_WORKTREE
     assert review_pin.repair_base(str(rev / "manifest.jsonl"), todo_rel, 19) == repair_oid
 

@@ -42,13 +42,13 @@ def _named_paths(rel: str) -> set[str]:
 
 @pytest.mark.parametrize("paths,tier", [
     (["todo/00-infrastructure/TODO-08-automation-hardening.md"], "docs"),
-    (["docs/infrastructure/parallel-lanes.md", "README.md", "LICENSE"], "docs"),
-    (["scripts/lane_bus.py"], "tooling"),
+    (["docs/infrastructure/sessions.md", "README.md", "LICENSE"], "docs"),
+    (["scripts/review_spawn.py"], "tooling"),
     ([".claude/skills/implement-todo-section/SKILL.md"], "tooling"),
     (["src/apps/notepad/notepad.c"], "product"),
     (["include/desktop/theme_tokens.h", "user/libc/string.c"], "product"),
     (["src/kernel/smp/smp.c"], "boot"),
-    (["todo/x.md", "scripts/lane_bus.py", "src/apps/a.c"], "product"),
+    (["todo/x.md", "scripts/review_spawn.py", "src/apps/a.c"], "product"),
     (["todo/x.md", "src/apps/a.c", "src/kernel/smp/smp.c"], "boot"),
     ([], "docs"),
 ])
@@ -371,7 +371,7 @@ def test_the_post_commit_smoke_hook_reads_the_landed_trees_tiers(tmp_path):
     import post_commit_smoketest_boot as hook
     assert hook._needs_smoke(["src/apps/notepad/notepad.c"]) is True
     assert hook._needs_smoke(["src/kernel/smp/smp.c"]) is True
-    assert hook._needs_smoke(["todo/x.md", "scripts/lane_bus.py"]) is False
+    assert hook._needs_smoke(["todo/x.md", "scripts/review_spawn.py"]) is False
     assert hook._needs_smoke([]) is False
     assert not hasattr(hook, "_BOOT_PATHS")
     other = tmp_path / "other"
@@ -448,8 +448,8 @@ def test_the_commit_gate_reads_the_shared_boot_list_and_fails_toward_boot(monkey
 def test_a_committed_tree_whose_classifier_fails_to_load_counts_every_path_as_boot(tmp_path):
     import section_commit_gate as scg
     _write(tmp_path, "scripts/overnight/verify_tier.py", "raise ImportError('broken in this commit')\n")
-    assert scg._smoke_boot_paths(["todo/x.md", "scripts/lane_bus.py"], tmp_path) == ["todo/x.md",
-                                                                                     "scripts/lane_bus.py"]
+    assert scg._smoke_boot_paths(["todo/x.md", "scripts/review_spawn.py"], tmp_path) == ["todo/x.md",
+                                                                                     "scripts/review_spawn.py"]
 
 
 def _todo(box: str) -> str:

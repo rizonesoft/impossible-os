@@ -4400,7 +4400,7 @@ if __name__ == "__main__":
 
 def test_a_successor_line_of_unclosed_brackets_is_read_in_linear_time():
     """A malformed declaration (thousands of `[`) must not stall the readers that hold a lock while they read it
-    (scripts/lane_bus.py follows a pinned file's successors under the bus lock; 80,000 brackets took 17 s)."""
+    (80,000 brackets took 17 s)."""
     import time as _time
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
     import todo_fence

@@ -2252,8 +2252,8 @@ _SAME_TRANSITION: dict[tuple[str, str, str, str, str], bool] = {}
 def _candidate_head(root: Path, kind: str, receipt: dict, current_head: str) -> tuple[str, str]:
     """(the commit in this history standing for what the pass read, why not).
 
-    The receipt's own head when it is HEAD or an ancestor. Otherwise a receipt the integrator imported from a
-    worker (`scripts/lane_bus.py integrate-import`) stands at `moved_to`, the last commit of its integrated range,
+    The receipt's own head when it is HEAD or an ancestor. Otherwise a receipt imported from a worker lane
+    (until the lanes went, 2026-12-16; the manifest keeps those rows) stands at `moved_to`, the last commit of its integrated range,
     when `moved_from..moved_to` makes exactly the change `moved_src_base..head` made where it was reviewed
     (review_pin.same_transition: every path from the same bytes to the same bytes, recomputed here, never read
     from the receipt). A clean cherry-pick or rebase keeps the change; a conflict resolution, a whitespace edit or

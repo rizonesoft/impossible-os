@@ -36,9 +36,6 @@ if present scripts/brand_contract.py; then
     if [ "$SCOPE" = "--staged" ]; then
         COPY_DIR=$(mktemp -d)
         git -C "$ROOT" show ":scripts/brand_contract.py" > "$COPY_DIR/brand_contract.py" || exit 1
-        if present scripts/lanes.py; then
-            git -C "$ROOT" show ":scripts/lanes.py" > "$COPY_DIR/lanes.py" || exit 1
-        fi
         CHECKER="$COPY_DIR/brand_contract.py"
     else
         CHECKER="$ROOT/scripts/brand_contract.py"

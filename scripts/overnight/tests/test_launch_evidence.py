@@ -2223,9 +2223,8 @@ def test_an_answer_whose_last_write_crosses_the_deadline_is_not_delivered_in_tim
 
 
 def test_no_child_of_a_pass_holds_the_section_lock(tmp_path):
-    """The dispatcher holds the section lock and its `.hold` twin itself; the reviewer and the output tail run
-    without them, so a tail left alive after the receipt (stuck writing to the caller) never keeps a handoff
-    or an import of the section out (performance pass of section 18 of the lanes-and-integration TODO)."""
+    """The dispatcher holds the section lock itself; the reviewer and the output tail run without it, so a tail
+    left alive after the receipt (stuck writing to the caller) never keeps the next pass of the section out."""
     import hashlib
     repo = _repo(tmp_path / "r")
     started, release = tmp_path / "started", tmp_path / "release"
@@ -2253,7 +2252,7 @@ def test_no_child_of_a_pass_holds_the_section_lock(tmp_path):
                 fds = [os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")]
             except OSError:
                 continue
-            if comm in ("tail", "node", "python3", "env") and {str(lock), str(lock) + ".hold"} & set(fds):
+            if comm in ("tail", "node", "python3", "env") and str(lock) in fds:
                 holders.append((pid, comm))
         assert holders == [], holders
     finally:
@@ -2266,10 +2265,8 @@ def test_no_child_of_a_pass_holds_the_section_lock(tmp_path):
 
 
 def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
-    """A lane's linked worktree runs a pass only while it holds the section's review lock: the handoff and the
-    import hold it, and the admission (lane_bus.py review-admit) is an answer only under it. With the lock held
-    the dispatcher refuses before the reviewer starts, whatever the one-pass replay says; the primary tree keeps
-    its own rule (the busy check)."""
+    """A linked worktree runs a pass only while it holds the section's review lock, which every worktree shares: its
+    busy check would read only its own manifest. The primary tree keeps its own rule (the busy check)."""
     import fcntl
     import hashlib
     repo = _repo(tmp_path / "r")
@@ -2286,7 +2283,7 @@ def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
     name = hashlib.sha256(f"{TODO}#1".encode()).hexdigest()[:24] + ".lock"
     env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD"}
     with open(lock_dir / name, "a") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)        # a handoff validating its chain
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)        # another worktree's pass
         r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
                        text=True, timeout=60, cwd=wt, env=env)
     assert r.returncode == 2 and "review lock" in r.stderr and "is held" in r.stderr, r.stderr[-1500:]
@@ -2303,63 +2300,4 @@ def test_a_linked_worktree_never_reviews_without_the_section_lock(tmp_path):
                        text=True, timeout=60, cwd=wt, env={**env, "PATH": f"{shim}:{env['PATH']}"})
         assert r.returncode == 2 and "git directories could not be read" in r.stderr, (failing, r.stderr[-1500:])
         assert not ran.exists()
-    # The primary tree falls back to its busy check while a pass holds the lock, but never beside a handoff or
-    # an import: they take the `.hold` twin exclusive first (lane_bus._section_review_lock), here before even
-    # the section lock, which is the window between their two acquisitions.
-    with open(lock_dir / (name + ".hold"), "a") as hold:
-        fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        r = _run_group(["bash", str(REPO / "scripts/codex-dispatch.sh"), _prompt("round")], capture_output=True,
-                       text=True, timeout=60, cwd=repo, env=env)
-    assert r.returncode == 2 and "a handoff or an import" in r.stderr, r.stderr[-1500:]
-    assert not ran.exists()
-    # And the other side: a pass holds the twin shared for its whole life, so no handoff or import starts
-    # beside it, even one whose section lock it never took (lane_bus refuses on the exclusive twin first).
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("lane_bus_t", REPO / "scripts" / "lane_bus.py")
-    lane_bus = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lane_bus)
-    with open(lock_dir / (name + ".hold"), "a") as hold:
-        fcntl.flock(hold.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)      # a running pass on the busy fallback
-        try:
-            lane_bus._section_review_lock(repo, TODO, "1")
-            raise AssertionError("an import started beside a running pass")
-        except lane_bus.BusError as exc:
-            assert "is running" in str(exc)
-    held = lane_bus._section_review_lock(repo, TODO, "1")          # free again: taken, then released
-    held.close()
 
-
-def test_a_broker_registers_nothing_beside_a_handoff_or_an_import(tmp_path):
-    """A broker's registration is a pass of its section (integrate-import waits for one), so it is appended under
-    the section's `.hold` twin, shared: while a handoff or an import holds the twin exclusive, between reading
-    main's manifest and writing it, the broker refuses and registers nothing."""
-    import fcntl
-    import hashlib
-    repo = _broker_repo(tmp_path)
-    (tmp_path / "c.js").write_text("process.stdout.write('Verdict: approve\\nHIGHEST: none\\n');\n")
-    env = {**os.environ, "CODEX_COMPANION_PATH": str(tmp_path / "c.js"), "CODEX_OUTAGE_OVERRIDE": "1",
-           "REVIEW_BASE": "HEAD"}
-    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            capture_output=True, text=True, check=True).stdout.strip()
-    lock_dir = pathlib.Path(common) / "review-locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    hold_path = lock_dir / (hashlib.sha256(b"todo/x.md#9").hexdigest()[:24] + ".lock.hold")
-    manifest = pathlib.Path(repo) / ".claude/overnight/reviews/manifest.jsonl"
-    before = manifest.read_text() if manifest.exists() else ""
-    with open(hold_path, "a") as hold:
-        fcntl.flock(hold.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)          # an import between scan and write
-        r = subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
-                            "[review-kind: design] todo/x.md section 9\nReview it."],
-                           capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
-    assert r.returncode == 2 and "nothing was registered" in r.stderr, (r.returncode, r.stderr[-1500:])
-    assert (manifest.read_text() if manifest.exists() else "") == before
-    # A lock that cannot be prepared refuses too, never registers without it.
-    for f in lock_dir.iterdir():
-        f.unlink()
-    lock_dir.rmdir()
-    lock_dir.write_text("not a directory\n")
-    r = subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
-                        "[review-kind: design] todo/x.md section 9\nReview it."],
-                       capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
-    assert r.returncode == 2 and "could not be prepared" in r.stderr, (r.returncode, r.stderr[-1500:])
-    assert (manifest.read_text() if manifest.exists() else "") == before

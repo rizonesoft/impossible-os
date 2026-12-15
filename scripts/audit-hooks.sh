@@ -374,26 +374,17 @@ event_func_map = {
     "Stop": ("handle_stop",),
 }
 
-# A Claude hook whose job the bridge does natively, named with the bridge function that does it. It counts
-# for an event only when that event's own handler calls the function, so removing the call from one handler
-# brings that event's drift back.
-bridge_native = {
-    "lane_bus_inbox.py": "_lane_inbox_message",   # the bus inbox for every lane, main included
-}
-
 bridge_hooks = set()
 for ev, fn_names in event_func_map.items():
     ev_bridge = set()
     for fn in fn_names:
         ev_bridge.update(func_hooks.get(fn, set()))
-        # A hook run by a helper the handler calls is reached by that handler (lanes section 47: the Stop hooks
-        # moved into _stop_reason, which the agy and the Codex Stop handlers both call). One level only, so a
+        # A hook run by a helper the handler calls is reached by that handler (the Stop hooks
+        # run in _stop_reason, which the Stop handler calls). One level only, so a
         # helper the handler no longer calls brings the drift back.
         for callee in func_calls.get(fn, set()):
             if callee.startswith("_"):
                 ev_bridge.update(func_hooks.get(callee, set()) & settings_by_event.get(ev, set()))
-    ev_bridge.update(h for h, native in bridge_native.items()
-                     if any(native in func_calls.get(fn, set()) for fn in fn_names))
     bridge_hooks.update(ev_bridge)
     for h in sorted(settings_by_event.get(ev, set()) - ev_bridge):
         print(f"DRIFT::{ev} hook in .claude/settings.json missing from bridge ({', '.join(fn_names)}): {h}")

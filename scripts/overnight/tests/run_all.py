@@ -18,23 +18,17 @@ import tokenize
 _GIT_ENV_KEYS = frozenset("GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_AUTHOR_DATE GIT_COMMITTER_DATE GIT_EDITOR".split())
 _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE$)")
 # The live run's own identity. A suite started from inside the run (a commit or push hook, the runner checking
-# its own work) inherits these, and lanes.py then refuses "a running lane session cannot stop lanes" in every
-# lane test (79 failures on 2026-11-30); TMUX also points a test at the operator's real tmux server.
+# its own work) inherits these, and TMUX also points a test at the operator's real tmux server.
 # RUN_MAIN_LOCK names the live runner lock: inherited, a fixture's run.sh takes the real lock instead of its
 # own, so a test that holds its own lock never makes it wait (the autostart test failed so on 2026-12-05).
 SESSION_ENV_KEYS = frozenset(
-    "OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK"
-    # A Codex writer's and a reviewer's identity: inherited, the Stop bridge holds or frees a fixture's session
-    # as that writer (lanes section 47, Astra round 10, 2026-12-13).
-    " IMPOSSIBLE_OS_CODEX_WRITER IMPOSSIBLE_OS_REVIEWER CODEX_REVIEWER_DISPATCH".split())
-# Every variable a lane session sets names that lane (scripts/lanes.py reads them as the caller's identity), so
-# the whole prefix is session identity: a worker's commit ran the gate suites as the worker otherwise.
-SESSION_ENV_PREFIX = "IMPOSSIBLE_OS_LANE"
+    "OVERNIGHT_SEQUENCER_RUN TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK"
+    " CODEX_REVIEWER_DISPATCH".split())
 
 
 def is_session_key(key: str) -> bool:
-    """True for a variable that carries the live run's or a lane's identity into a suite."""
-    return key in SESSION_ENV_KEYS or key.startswith(SESSION_ENV_PREFIX)
+    """True for a variable that carries the live run's identity into a suite."""
+    return key in SESSION_ENV_KEYS
 _PYTEST_FINAL_RE = re.compile(r"^(\d+ [a-z][a-z ]*?(?:, \d+ [a-z][a-z ]*?)*) in [0-9.]+s")
 _PYTEST_PLURAL = {"warning": "warnings", "error": "errors"}
 
@@ -51,9 +45,8 @@ _MAX_OUT_BYTES = 262144
 
 
 def private_state_home() -> str:
-    """A fresh XDG_STATE_HOME, removed when this process exits. The suites never see the live lane and run
-    records under ~/.local/state: while lanes ran, the lane check inside fixture repositories read them and
-    refused the fixtures' own commits (2026-12-01, four suites)."""
+    """A fresh XDG_STATE_HOME, removed when this process exits. The suites never see the live run's
+    records and push lock under ~/.local/state."""
     import atexit
     import shutil
     import tempfile
@@ -62,26 +55,12 @@ def private_state_home() -> str:
     return path
 
 
-def lane_boundary_env() -> dict[str, str]:
-    """XDG_STATE_HOME and the lane tool's test boundary for one suite run: a private state home, and a random
-    token in a file of the harness's own, named with the token in the environment, so the lane tool's caller
-    check stops its ancestry walk at the harness instead of reading the live run above it (scripts/lanes.py
-    `_test_boundary`, section 89)."""
-    import secrets
-    home = private_state_home()
-    token = secrets.token_hex(32)
-    marker = os.path.join(home, "lane-test-boundary")
-    with open(marker, "w", encoding="utf-8") as fh:
-        fh.write(token + "\n")
-    return {"XDG_STATE_HOME": home, "IMPOSSIBLE_OS_TEST_BOUNDARY": f"{marker}:{token}"}
-
-
 def _scrub_env() -> dict[str, str]:
     cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and (_OPT_OUT_RE.match(k) or is_session_key(k)))
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS and k not in cleared}
     if cleared:
         print(f"run-all: cleared inherited opt-out env before gate tests: {' '.join(cleared)}", file=sys.stderr)
-    env.update(lane_boundary_env())
+    env["XDG_STATE_HOME"] = private_state_home()
     return env
 
 
@@ -174,7 +153,7 @@ def main() -> int:
     jobs = int(raw_jobs) if raw_jobs.isdigit() and int(raw_jobs) > 0 else min(max(os.cpu_count() or 1, 1), 3)
     timeout = float(raw_to) if raw_to.replace(".", "", 1).isdigit() and float(raw_to) > 0 else 600.0
     # A file's pytest tests run in batches of `chunk`, each its own child under `timeout`: the timeout guards a hang,
-    # and a file that grows past it (test_lane_lifecycle.py, 120 tests in 680 s on 2026-12-13) must not fail whole.
+    # and a file that grows past it (one held 120 tests in 680 s on 2026-12-13) must not fail whole.
     raw_chunk = env.get("RUN_ALL_CHUNK", "").strip()
     chunk = int(raw_chunk) if raw_chunk.isascii() and raw_chunk.isdigit() and 0 < len(raw_chunk) <= 6 and int(raw_chunk) > 0 else 25
     lock, active_pgids, killed_pgids, cancel_sig, seq = threading.Lock(), set(), set(), [0], iter(range(1 << 30))

@@ -15,7 +15,7 @@ title: "TODO-02 -- AI Development System"
 
 ## Authority Hierarchy (read this first)
 
-> **Claude Code and Antigravity CLI are interchangeable writers.** Doctrine files tell the writer what to do, skills tell the writer how to do it, and external reviewers tell the writer what might be wrong. The only other executors are the operator-started lanes and attended sessions named in `CLAUDE.md`. When this TODO uses the term "source of truth" it always identifies WHICH file or tool owns a particular kind of authority.
+> **Claude Code and Antigravity CLI are interchangeable writers.** Doctrine files tell the writer what to do, skills tell the writer how to do it, and external reviewers tell the writer what might be wrong. The only other executors are the attended sessions named in `CLAUDE.md`. When this TODO uses the term "source of truth" it always identifies WHICH file or tool owns a particular kind of authority.
 
 | Layer                   | Role                                             | Authority over                                                                                                                                                                                                          |
 | ----------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -31,7 +31,7 @@ title: "TODO-02 -- AI Development System"
 2. **Skills live in `.claude/skills/` only.** No parallel skill trees (`.cursor/skills/`, `.codex/skills/`, `.agents/skills/` etc.).
 3. **External reviewers return findings, never edits.** Codex review output is information the active writer reads and judges. Each finding is verified at file:line and classified Fix / Reject / Accept-XREF before action.
 4. **CLAUDE.md wins on conflict.** If a skill, a hook message, or an external-tool config contradicts `CLAUDE.md`, `CLAUDE.md` is right and the other layer is the bug. Fix the drift, don't fork the doctrine.
-5. **Only the operator's lanes and attended sessions commit.** Claude Code and Antigravity CLI (`agy`) are interchangeable writers; every lane and writer session passes the same gates and the same Astra review. External reviewers return findings only.
+5. **Only the run and attended sessions commit.** Claude Code and Antigravity CLI (`agy`) are interchangeable writers; every lane and writer session passes the same gates and the same Astra review. External reviewers return findings only.
 
 > [!IMPORTANT]
 > **Current state:** Claude Code (`claude`) and Antigravity CLI (`agy`) are interchangeable writers sharing `CLAUDE.md`, `.claude/skills/` (`.agents/skills.json`), `.claude/settings.json` + `.agents/hooks.json` (`scripts/agy-hook-bridge.py`), `.mcp.json` + `.agents/plugins/impossible-os-mcp/mcp_config.json`, `.githooks/`, tests, and `scripts/run.sh`. Codex reviews in read-only mode (GPT-6.3 Astra), finding-only and received through review discipline; its one writing use is attended `task --write` rescue, where the operator reviews the diff and authors the commit ([CLAUDE.md Model Roles](../../CLAUDE.md#model-roles)).

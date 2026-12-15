@@ -6,8 +6,7 @@
 # Canonical hook path: .githooks/ (set via core.hooksPath). Once configured,
 # git runs every executable in .githooks/ that matches a hook name; the
 # .git/hooks/ directory is ignored. The repo ships six hooks:
-#   - .githooks/pre-commit   always-on: the lane check, then lints staged
-#                            .c/.h; blocks on a live lane's paths, lint
+#   - .githooks/pre-commit   always-on: lints staged .c/.h; blocks on a lint
 #                            failure or a file that gains a dash.
 #   - .githooks/commit-msg   always-on: the dash check for a merge that
 #                            `git merge` commits without pre-commit.

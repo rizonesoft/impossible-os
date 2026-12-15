@@ -890,33 +890,3 @@ def test_a_phase_heading_carries_nothing_of_a_row_and_may_be_indented():
     assert plan.track_grammar(f"###8. Not a phase\n\n{table}| [ ] | `D01 T01 {S}2` | y |\n")[1]
     assert plan.track_grammar(f"## 8 No dot\n\n{table}| [ ] | `D01 T01 {S}2` | y |\n")[1]   # redesign pass 7
 
-
-def test_the_sync_never_certifies_a_focus_plan_that_lost_a_pinned_phase():
-    """Redesign pass 8: `## Phase 8. ...` is no phase heading, so phase 8's rows fall into phase 7; with phase 8
-    pinned in the lane map, the sync refuses instead of certifying a plan that would block every worker."""
-    with tempfile.TemporaryDirectory() as d:
-        root = make_repo(d)
-        assert run(root, "--seed").returncode == 0
-        (root / ".conclave").mkdir()
-        (root / ".conclave" / "lanes.toml").write_text('[lane.lane-13]\ntemporary = true\npin = ["phase 8"]\n')
-        table = "| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
-        focus = root / "todo" / "focus-plan.md"
-        focus.write_text(f"# Focus\n\n## 7. Seven\n\n{table}| [ ] | `D01 T01 {S}1` | x | none | 0 |\n\n"
-                         f"## 8. Eight\n\n{table}| [ ] | `D01 T01 {S}2` | y | none | 0 |\n")
-        assert run(root, "--sync").returncode == 0, run(root, "--sync").stderr
-        focus.write_text(focus.read_text().replace("## 8. Eight", "## Phase 8. Eight"))
-        r = run(root, "--sync")
-        assert r.returncode != 0 and "phase 8" in r.stderr, r.stderr
-
-
-def test_a_fifo_in_place_of_the_lane_map_fails_the_sync_at_once():
-    """Performance pass: the focus plan's pin check never waits on a FIFO while the sync holds its lock."""
-    with tempfile.TemporaryDirectory() as d:
-        root = make_repo(d)
-        assert run(root, "--seed").returncode == 0
-        (root / ".conclave").mkdir()
-        os.mkfifo(root / ".conclave" / "lanes.toml")
-        table = "| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
-        (root / "todo" / "focus-plan.md").write_text(f"# Focus\n\n## 7. Seven\n\n{table}| [ ] | `D01 T01 {S}1` | x | none | 0 |\n")
-        r = run(root, "--sync")                       # run() bounds it at 300 s; a blocking read would hit that
-        assert r.returncode != 0 and "lanes.toml" in r.stderr, r.stderr

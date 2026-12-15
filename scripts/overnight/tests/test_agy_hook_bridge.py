@@ -673,27 +673,6 @@ def test_post_tool_skill_detection_error_short_circuit_agents_and_pre_invocation
     )
     assert stop_cancel == {"decision": "allow"}, stop_cancel
 
-    # 7b. Codex's Stop hook reaches the same decision (lanes section 47): held while the run holds an agy stop, with
-    # Codex's own answer, and allowed when the run is not armed for this session.
-    codex_held = _run_bridge(
-        "codex-stop",
-        {"session_id": CONV_ID, "cwd": str(root), "transcript_path": "", "hook_event_name": "Stop"},
-        cwd=root,
-        env_over={"OVERNIGHT_SEQUENCER_RUN": "1"},
-        bridge_path=mini_bridge,
-    )
-    assert codex_held["decision"] == "block" and codex_held.get("reason"), codex_held
-    assert codex_held["reason"] == stop_cont["reason"], (codex_held, stop_cont)
-    codex_free = _run_bridge(
-        "codex-stop",
-        {"session_id": CONV_ID, "cwd": str(root), "transcript_path": "", "hook_event_name": "Stop"},
-        cwd=root,
-        env_over={"OVERNIGHT_SEQUENCER_RUN": "0"},
-        bridge_path=mini_bridge,
-    )
-    assert codex_free == {}, codex_free
-    codex_bad = _run_bridge_raw("codex-stop", "{not json", cwd=root, bridge_path=mini_bridge)
-    assert codex_bad["decision"] == "block" and "malformed hook stdin" in codex_bad["reason"], codex_bad
 
 
 def test_edit_retry_reminder_and_tooling_receipt_surface(tmp_path):
@@ -1154,9 +1133,9 @@ def test_postcommit_lock_deadline_and_sigterm_cleanup(tmp_path, monkeypatch):
 
 
 def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypatch):
-    """Bridge timing, the whole class (four-lane workflow): required agent records are written first in
+    """Bridge timing, the whole class : required agent records are written first in
     one recorder call whatever the budget; optional work stops starting once the budget is gone; a failed
-    record or spool write makes the bridge fail; the lane comes from IMPOSSIBLE_OS_LANE alone."""
+    record or spool write makes the bridge fail; checkout discovery starts no process."""
     import importlib
 
     sys.path.insert(0, str(REPO / "scripts"))
@@ -1205,26 +1184,16 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
     assert bridge_mod._FAILURES, bridge_mod._FAILURES
     bridge_mod._FAILURES.clear()
 
-    # Lane detection: one environment variable, no subprocess and no git; unset means main.
     def _no_subprocess(*_a, **_kw):
-        raise AssertionError("lane detection and checkout discovery must not start a process")
+        raise AssertionError("checkout discovery must not start a process")
 
     monkeypatch.setattr(bridge_mod.subprocess, "run", _no_subprocess)
     monkeypatch.setattr(bridge_mod.subprocess, "check_output", _no_subprocess)
-    monkeypatch.delenv("IMPOSSIBLE_OS_LANE", raising=False)
-    monkeypatch.setenv("IMPOSSIBLE_OS_LANE_ROLE", "worker")      # ignored: the lane variable decides
-    assert bridge_mod._lane() == "main" and not bridge_mod._is_worker_context()
     assert bridge_mod._resolve_root({"cwd": str(REPO)}) == REPO
     hooks_run: list[str] = []
     monkeypatch.setattr(bridge_mod, "_run_hook", lambda _r, hook, *_a, **_kw: hooks_run.append(hook) or (0, "", ""))
-    monkeypatch.setattr(bridge_mod, "_run_lane_bus_cmd", lambda *_a, **_kw: (0, ""))
     bridge_mod.handle_session_start({"conversationId": CONV_ID, "cwd": str(tmp_path)}, tmp_path)
-    assert "heliograph_inbox.py" in hooks_run, hooks_run
-    hooks_run.clear()
-    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-2")
-    assert bridge_mod._lane() == "lane-2" and bridge_mod._is_worker_context()
-    bridge_mod.handle_session_start({"conversationId": CONV_ID, "cwd": str(tmp_path)}, tmp_path)
-    assert "heliograph_inbox.py" not in hooks_run and "session_brief_inject.py" in hooks_run, hooks_run
+    assert "heliograph_inbox.py" in hooks_run and "session_brief_inject.py" in hooks_run, hooks_run
     monkeypatch.undo()
 
     # Real agent_dispatch_recorder.py reports nonzero + stderr when state path is unwritable, and records
@@ -1255,25 +1224,26 @@ def test_post_tool_runs_all_agent_recorders_before_slow_cache(tmp_path, monkeypa
 
 def test_pending_message_survives_a_failed_delivery(tmp_path):
     """A spooled message is removed only after the output carrying it was written."""
-    env = {**os.environ, "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(tmp_path / "sdir")}
-    env.pop("IMPOSSIBLE_OS_LANE", None)
-    spool = tmp_path / "sdir" / f"agy-pending-{CONV_ID}.jsonl"
-    spool.parent.mkdir()
+    root = _init_mini_repo(tmp_path)                       # its own state folder, never the primary checkout's
+    bridge = root / "scripts" / "agy-hook-bridge.py"
+    env = dict(os.environ)
+    spool = root / ".claude" / "state" / f"agy-pending-{CONV_ID}.jsonl"
+    spool.parent.mkdir(exist_ok=True)
     spool.write_text(json.dumps({"systemMessage": "deliver me"}) + "\n")
-    stdin = json.dumps({"conversationId": CONV_ID, "cwd": str(REPO)})
+    stdin = json.dumps({"conversationId": CONV_ID, "cwd": str(root)})
 
     # stdout is a pipe whose reader is already gone: the write fails, so the message must stay.
     r_fd, w_fd = os.pipe()
     os.close(r_fd)
     try:
-        proc = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin.encode(),
+        proc = subprocess.run([sys.executable, str(bridge), "post-invocation"], input=stdin.encode(),
                               stdout=w_fd, stderr=subprocess.PIPE, env=env, timeout=30)
     finally:
         os.close(w_fd)
     assert proc.returncode != 0, proc.stderr
     assert "deliver me" in spool.read_text()
 
-    delivered = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin, text=True,
+    delivered = subprocess.run([sys.executable, str(bridge), "post-invocation"], input=stdin, text=True,
                                capture_output=True, env=env, timeout=30)
     assert delivered.returncode == 0, delivered.stderr
     assert "deliver me" in delivered.stdout and not spool.exists()
@@ -1287,7 +1257,7 @@ def test_spool_write_failure_fails_the_bridge(tmp_path, monkeypatch, capsys):
     sys.path.insert(0, str(REPO / "scripts"))
     bridge_mod = importlib.import_module("agy-hook-bridge")
     (tmp_path / "not-a-dir").write_text("a file where the spool directory should be\n")
-    monkeypatch.setenv("IMPOSSIBLE_OS_LANE_SESSION_DIR", str(tmp_path / "not-a-dir"))
+    monkeypatch.setattr(bridge_mod, "_spool_base_dir", lambda _root: tmp_path / "not-a-dir")
     monkeypatch.setattr(bridge_mod, "_FAILURES", [])
     monkeypatch.setattr(bridge_mod, "handle_post_tool",
                         lambda _p, root: bridge_mod._append_spool(root, CONV_ID, ["reminder"]) and {} or {})
@@ -1302,31 +1272,23 @@ def test_seventeen_pending_messages_survive_a_failed_delivery(tmp_path):
 
     sys.path.insert(0, str(REPO / "scripts"))
     bridge_mod = importlib.import_module("agy-hook-bridge")
-    sdir = tmp_path / "sdir"
-    env = {**os.environ, "IMPOSSIBLE_OS_LANE_SESSION_DIR": str(sdir)}
-    env.pop("IMPOSSIBLE_OS_LANE", None)
-    saved = os.environ.get("IMPOSSIBLE_OS_LANE_SESSION_DIR")
-    os.environ["IMPOSSIBLE_OS_LANE_SESSION_DIR"] = str(sdir)
-    try:
-        for i in range(17):
-            assert bridge_mod._append_spool(REPO, CONV_ID, [f"reminder {i}"])
-    finally:
-        if saved is None:
-            os.environ.pop("IMPOSSIBLE_OS_LANE_SESSION_DIR", None)
-        else:
-            os.environ["IMPOSSIBLE_OS_LANE_SESSION_DIR"] = saved
-    stdin = json.dumps({"conversationId": CONV_ID, "cwd": str(REPO)})
+    root = _init_mini_repo(tmp_path)                       # its own state folder, never the primary checkout's
+    bridge = root / "scripts" / "agy-hook-bridge.py"
+    env = dict(os.environ)
+    for i in range(17):
+        assert bridge_mod._append_spool(root, CONV_ID, [f"reminder {i}"])
+    stdin = json.dumps({"conversationId": CONV_ID, "cwd": str(root)})
     r_fd, w_fd = os.pipe()
     os.close(r_fd)
     try:
-        failed = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin.encode(),
+        failed = subprocess.run([sys.executable, str(bridge), "post-invocation"], input=stdin.encode(),
                                 stdout=w_fd, stderr=subprocess.PIPE, env=env, timeout=30)
     finally:
         os.close(w_fd)
     assert failed.returncode != 0
 
     def deliver() -> list[str]:
-        r = subprocess.run([sys.executable, str(BRIDGE), "post-invocation"], input=stdin, text=True,
+        r = subprocess.run([sys.executable, str(bridge), "post-invocation"], input=stdin, text=True,
                            capture_output=True, env=env, timeout=30)
         assert r.returncode == 0, r.stderr
         out = json.loads(r.stdout)
@@ -1392,137 +1354,9 @@ def _bridge_module():
     return importlib.import_module("agy-hook-bridge")
 
 
-def test_a_lane_writer_is_held_while_it_holds_a_claim_and_never_while_it_is_stopped(monkeypatch):
-    # Lanes section 47 (Astra, 2026-12-13): the run's guards allow a worker lane's stop, so the bridge holds it on the
-    # work it can still do; a lane with a stop pending or recorded, damaged state and an operator are never held.
-    bridge_mod = _bridge_module()
-    import lanes
-    monkeypatch.setattr(bridge_mod, "_primary_lanes", lambda: lanes)
-    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
-    monkeypatch.delenv("IMPOSSIBLE_OS_CODEX_WRITER", raising=False)
-    monkeypatch.setattr(lanes, "actionable_claims", lambda lane: ["todo/a.md section 3"] if lane == "lane-9" else [])
-    monkeypatch.setattr(lanes, "stop_pending", lambda lane: False)
-    reason = bridge_mod._writer_hold_reason(str(REPO))
-    assert reason and "todo/a.md section 3" in reason, reason
-    monkeypatch.setattr(lanes, "stop_pending", lambda lane: True)
-    assert bridge_mod._writer_hold_reason(str(REPO)) is None
-    monkeypatch.setattr(lanes, "stop_pending", lambda lane: False)
-    monkeypatch.setattr(lanes, "actionable_claims", lambda lane: None)       # damaged bus: never held
-    assert bridge_mod._writer_hold_reason(str(REPO)) is None
-    monkeypatch.setattr(lanes, "actionable_claims", lambda lane: [])
-    assert bridge_mod._writer_hold_reason(str(REPO)) is None
-    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "main")
-    assert bridge_mod._writer_hold_reason(str(REPO)) is None
-    monkeypatch.delenv("IMPOSSIBLE_OS_LANE")
-    assert bridge_mod._writer_hold_reason(str(REPO)) is None
-
-
-def test_a_standalone_codex_writer_is_held_while_its_checkout_has_work_left(tmp_path, monkeypatch):
-    bridge_mod = _bridge_module()
-    monkeypatch.delenv("IMPOSSIBLE_OS_LANE", raising=False)
-    origin, wt = tmp_path / "origin.git", tmp_path / "wt"
-    git = lambda *a, cwd=wt: subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True)
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-    subprocess.run(["git", "clone", "-q", str(origin), str(wt)], check=True, capture_output=True)
-    git("config", "user.email", "t@example.invalid"); git("config", "user.name", "t")
-    (wt / "f").write_text("1\n"); git("add", "f"); git("commit", "-qm", "one"); git("push", "-q", "origin", "HEAD:main")
-    git("fetch", "-q")
-    monkeypatch.delenv("IMPOSSIBLE_OS_CODEX_WRITER", raising=False)
-    (wt / "f").write_text("2\n")
-    assert bridge_mod._writer_hold_reason(str(wt)) is None          # an operator's session is never held
-    monkeypatch.setenv("IMPOSSIBLE_OS_CODEX_WRITER", "lane-5")
-    assert "1 uncommitted change" in bridge_mod._writer_hold_reason(str(wt))
-    git("commit", "-qam", "two")
-    assert "1 commit(s) not on origin" in bridge_mod._writer_hold_reason(str(wt))
-    git("push", "-q", "origin", "HEAD:main"); git("fetch", "-q")
-    assert bridge_mod._writer_hold_reason(str(wt)) is None
-
-
-def test_only_a_claim_the_lane_can_still_work_on_holds_it(tmp_path, monkeypatch):
-    # A section handed off (ready), landed, or in a recovery or notify state is main's to move, never the worker's;
-    # an unreadable claims file or bus owner file holds nothing (None).
-    sys.path.insert(0, str(REPO / "scripts"))
-    import lanes
-    monkeypatch.setattr(lanes, "bus_dir", lambda: tmp_path)
-    claims = {"claims": {
-        "a": {"owner": "lane-9", "state": "claimed", "todo_file": "todo/a.md", "section": 3},
-        "e": {"owner": "lane-9", "state": "assigned", "todo_file": "todo/e.md", "section": 5},
-        "b": {"owner": "lane-9", "state": "ready", "todo_file": "todo/b.md", "section": 1},
-        "c": {"owner": "lane-9", "state": "landed", "todo_file": "todo/c.md", "section": 2},
-        "f": {"owner": "lane-9", "state": "pending-ready-notify", "todo_file": "todo/f.md", "section": 6},
-        "h": {"owner": "lane-9", "state": "fix-requested", "todo_file": "todo/h.md", "section": 7},
-        "g": {"owner": "lane-9", "state": "claimed", "todo_file": "todo/g.md"},
-        "d": {"owner": "lane-2", "state": "claimed", "todo_file": "todo/d.md", "section": 4},
-    }}
-    (tmp_path / "claims.json").write_text(json.dumps(claims))
-    assert lanes.actionable_claims("lane-9") is None                # an unbound bus (no repo.json) holds nothing
-    mine = str(lanes._rev_path(lanes.LIFE_ROOT, "--path-format=absolute", "--git-common-dir").resolve())
-    (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
-    assert lanes.actionable_claims("lane-9") == ["todo/a.md section 3", "todo/e.md section 5", "todo/h.md section 7"]
-    for owner in ("{torn", "{}", json.dumps({"common_dir": ""}), json.dumps({"common_dir": "/elsewhere/.git"})):
-        (tmp_path / "repo.json").write_text(owner)          # the bus would refuse this worker's release
-        assert lanes.actionable_claims("lane-9") is None, owner
-    (tmp_path / "repo.json").write_text(json.dumps({"common_dir": mine}))
-    claims["claims"]["n"] = None                            # one damaged entry beside a valid claim: the bus fails
-    (tmp_path / "claims.json").write_text(json.dumps(claims))     # its release on it, so nothing is held
-    assert lanes.actionable_claims("lane-9") is None
-    (tmp_path / "claims.json").write_text("{torn")
-    assert lanes.actionable_claims("lane-9") is None
-    (tmp_path / "claims.json").unlink()
-    assert lanes.actionable_claims("lane-9") is None
-
-
-def test_a_lane_with_a_stop_requested_or_a_damaged_record_is_stopping(monkeypatch):
-    sys.path.insert(0, str(REPO / "scripts"))
-    import lanes
-    monkeypatch.setattr(lanes, "read_life", lambda lane: ({"armed": True}, False))
-    monkeypatch.setattr(lanes, "_stop_request", lambda: {"lane-9": 1})
-    assert lanes.stop_pending("lane-9") is True                     # published before the stop takes the lock
-    monkeypatch.setattr(lanes, "_stop_request", lambda: {})
-    assert lanes.stop_pending("lane-9") is False
-    monkeypatch.setattr(lanes, "read_life", lambda lane: ({}, True))
-    assert lanes.stop_pending("lane-9") is True
-
-
-def test_an_operator_codex_session_beside_an_armed_run_is_never_held(tmp_path):
-    # The run's guards judge only the run's own sessions (OVERNIGHT_SEQUENCER_RUN=1); an operator's Codex session in
-    # the same checkout carries no marker and stops freely. A reviewer the run started is never held either, even
-    # with the run's marker inherited.
-    root = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    (root / ".claude/state").mkdir(parents=True)
-    (root / ".claude/state/sequencer-armed").write_text("1\n")
-    (root / ".claude/state/sequencer-run.json").write_text(json.dumps({"active": True, "phase": "SECTIONS"}))
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("OVERNIGHT_SEQUENCER_RUN", "IMPOSSIBLE_OS_LANE", "IMPOSSIBLE_OS_CODEX_WRITER",
-                        "IMPOSSIBLE_OS_REVIEWER", "CODEX_REVIEWER_DISPATCH")}
-    for extra in ({}, {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE": "lane-9", "IMPOSSIBLE_OS_REVIEWER": "1"},
-                  {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_CODEX_WRITER": "lane-5", "CODEX_REVIEWER_DISPATCH": "1"}):
-        proc = subprocess.run([sys.executable, str(BRIDGE), "codex-stop"],
-                              input=json.dumps({"session_id": CONV_ID, "cwd": str(root)}), cwd=str(root),
-                              env={**env, **extra}, capture_output=True, text=True, timeout=60)
-        assert proc.returncode == 0 and json.loads(proc.stdout) == {}, (extra, proc.stdout, proc.stderr)
-
-
-def test_a_linked_writer_reads_the_primary_checkouts_lane_library(tmp_path, monkeypatch):
-    # IMPOSSIBLE_OS_PRIMARY_ROOT names the primary checkout; its lanes.py (and so its stop journal and bus owner) is
-    # the one loaded, never the linked worktree's copy; a missing or wrong root holds nothing.
-    bridge_mod = _bridge_module()
-    monkeypatch.setitem(sys.modules, "impossible_os_primary_lanes", None)
-    sys.modules.pop("impossible_os_primary_lanes")
-    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(REPO))
-    lanes_mod = bridge_mod._primary_lanes()
-    assert pathlib.Path(lanes_mod.__file__).resolve() == (REPO / "scripts" / "lanes.py").resolve()
-    assert lanes_mod.LIFE_ROOT.resolve() == REPO.resolve()
-    sys.modules.pop("impossible_os_primary_lanes")
-    monkeypatch.setenv("IMPOSSIBLE_OS_PRIMARY_ROOT", str(tmp_path))
-    monkeypatch.setenv("IMPOSSIBLE_OS_LANE", "lane-9")
-    assert bridge_mod._writer_hold_reason(str(tmp_path)) is None
-
-
 def test_writer_and_reviewer_identity_is_scrubbed_from_suites():
-    # A suite run from a Codex writer's or a reviewer's session must not judge its fixtures as that session.
+    # A suite run from the run's or a reviewer's session must not judge its fixtures as that session.
     from run_all import is_session_key
-    for key in ("IMPOSSIBLE_OS_CODEX_WRITER", "IMPOSSIBLE_OS_REVIEWER", "CODEX_REVIEWER_DISPATCH"):
+    for key in ("CODEX_REVIEWER_DISPATCH", "OVERNIGHT_SEQUENCER_RUN"):
         assert is_session_key(key), key
 

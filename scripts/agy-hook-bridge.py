@@ -585,9 +585,6 @@ def _primary_repo_root(root: Path) -> Path:
 
 
 def _spool_base_dir(root: Path) -> Path:
-    sdir = str(os.environ.get("IMPOSSIBLE_OS_LANE_SESSION_DIR") or "").strip()
-    if sdir:
-        return Path(sdir)
     return _primary_repo_root(root) / ".claude" / "state"
 
 
@@ -723,140 +720,6 @@ def _dedupe(items: list[str]) -> list[str]:
     return out
 
 
-def _lane() -> str:
-    """The lane this session runs as: IMPOSSIBLE_OS_LANE, which lane.sh sets in the session environment
-    at launch. Unset means main. No subprocess and no git, so it costs no hook budget."""
-    return os.environ.get("IMPOSSIBLE_OS_LANE", "").strip() or "main"
-
-
-def _is_worker_context(_root: Path | None = None) -> bool:
-    return _lane() != "main"
-
-
-def _run_lane_bus_cmd(bus_script: Path, repo_root: str, *args: str, timeout: float = 2.0) -> tuple[int, str]:
-    proc = None
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, str(bus_script), "--repo-root", repo_root, *args],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            cwd=repo_root,
-            text=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        out, _err = proc.communicate(timeout=max(0.2, timeout))
-        return proc.returncode, (out or "").strip()
-    except Exception:
-        if proc is not None and proc.poll() is None:
-            proc.kill()
-        return 1, ""
-
-
-def _lane_inbox_message(
-    root: Path,
-    conv_id: str = "",
-    *,
-    initial: bool = True,
-    deadline: float | None = None,
-) -> str:
-    """Poll direct local bus inbox for the current lane (initial summary or mid-slice delta)."""
-    lane = _lane()
-    bus_script = root / "scripts" / "lane_bus.py"
-    if not bus_script.is_file():
-        bus_script = SCRIPT_REPO / "scripts" / "lane_bus.py"
-    if not bus_script.is_file():
-        return ""
-    if deadline is not None and (deadline - time.monotonic()) <= 0.3:
-        return ""
-    cmd_timeout = 2.0 if deadline is None else min(2.0, max(0.2, deadline - time.monotonic()))
-    repo_root = str(os.environ.get("IMPOSSIBLE_OS_PRIMARY_ROOT") or _primary_repo_root(root))
-    safe = _safe_conv_id(conv_id) or "default"
-    seen_path = _spool_base_dir(root) / f"agy-seen-bus-{safe}-{lane}.json"
-
-    if initial:
-        rc_hi, hi_out = _run_lane_bus_cmd(bus_script, repo_root, "hook-inbox", lane, "--json", timeout=cmd_timeout)
-        if rc_hi != 0 or not hi_out:
-            return ""
-        try:
-            snap = json.loads(hi_out)
-        except ValueError:
-            return hi_out
-        text = str(snap.get("text") or "").strip()
-        msg_ids = [str(x) for x in snap.get("msg_ids", []) if x]
-        ho_ids = [str(x) for x in snap.get("handoff_ids", []) if x]
-        if text and (msg_ids or ho_ids):
-            _AFTER_EMIT.append(lambda: _mark_seen(seen_path, msg_ids, ho_ids))
-        return text
-
-    rc_poll, poll_out = _run_lane_bus_cmd(bus_script, repo_root, "poll", lane, "--json")
-    if rc_poll != 0 or not poll_out:
-        return ""
-    try:
-        data = json.loads(poll_out)
-    except ValueError:
-        return ""
-
-    with _spool_lock(seen_path):
-        prev = {"messages": [], "handoffs": []}
-        if seen_path.exists():
-            raw_seen = seen_path.read_text(encoding="utf-8").strip()
-            if raw_seen:
-                try:
-                    prev = json.loads(raw_seen)
-                except ValueError:
-                    prev = {"messages": [], "handoffs": []}
-        seen_m_set = set(prev.get("messages", []))
-        seen_h_set = set(prev.get("handoffs", []))
-        new_msgs = [m for m in data.get("messages", []) if m.get("id") and m["id"] not in seen_m_set]
-        new_ready = [h for h in data.get("ready_handoffs", []) if h.get("handoff_id") and h["handoff_id"] not in seen_h_set]
-        rendered_ready = new_ready[:5]
-        rendered_msgs = new_msgs[:5]
-        if not rendered_msgs and not rendered_ready:
-            return ""
-        lines: list[str] = []
-        for h in rendered_ready:
-            lines.append(
-                f"[lane-bus] NEW ready handoff {h['handoff_id']} ({h.get('lane')}: {h.get('todo_file')} \u00a7{h.get('section')})"
-            )
-        for m in rendered_msgs:
-            payload = m.get("payload") if isinstance(m.get("payload"), dict) else {}
-            detail = str(payload.get("summary") or payload.get("resolution") or payload.get("reason") or payload.get("main_sha") or "").strip()
-            snippet = f": {detail[:80]}" if detail else ""
-            lines.append(
-                f"[lane-bus] NEW {m.get('kind')} from {m.get('from')}{snippet} (`python3 scripts/lane_bus.py poll {lane} --ack`)"
-            )
-        new_m = [m["id"] for m in rendered_msgs]
-        new_h = [h["handoff_id"] for h in rendered_ready]
-    _AFTER_EMIT.append(lambda: _mark_seen(seen_path, new_m, new_h))
-    return "\n".join(lines)
-
-
-def _mark_seen(seen_path: Path, msg_ids: list[str], ho_ids: list[str]) -> None:
-    """Record delivered inbox IDs. Run by main() only after the output carrying them was written, so a
-    failed delivery shows the same notifications again on the next invocation."""
-    try:
-        with _spool_lock(seen_path):
-            prev: dict = {}
-            if seen_path.exists():
-                try:
-                    prev = json.loads(seen_path.read_text(encoding="utf-8") or "{}")
-                except ValueError:
-                    prev = {}
-            seen_m = list(dict.fromkeys([*prev.get("messages", []), *msg_ids]))[-500:]
-            seen_h = list(dict.fromkeys([*prev.get("handoffs", []), *ho_ids]))[-500:]
-            _atomic_write(seen_path, json.dumps({"messages": seen_m, "handoffs": seen_h}))
-    except OSError as exc:
-        _FAILURES.append(f"inbox seen-state write failed ({seen_path}): {exc}")
-
-
-def _inbox_hooks_for_lane(root: Path | None = None) -> tuple[tuple[str, list[str]], ...]:
-    """Worker lanes communicate directly on the local bus; only main reads cross-repo Heliograph."""
-    if _is_worker_context(root or SCRIPT_REPO):
-        return ()
-    return (("heliograph_inbox.py", []),)
-
-
 def handle_session_start(
     payload: dict[str, Any], root: Path, *, deadline: float | None = None,
 ) -> dict[str, Any]:
@@ -864,19 +727,9 @@ def handle_session_start(
     transcript = payload.get("transcriptPath")
     if os.environ.get("OVERNIGHT_SEQUENCER_RUN") == "1" and conv_id:
         try:
-            if os.environ.get("IMPOSSIBLE_OS_LANE_SESSION") != "1":
-                _atomic_write(root / ".claude" / "state" / "run-session-id", conv_id + "\n")
-                if isinstance(transcript, str) and transcript.strip():
-                    _atomic_write(
-                        root / ".claude" / "state" / "run-transcript-path",
-                        transcript.strip() + "\n",
-                    )
-            lane_sdir = str(os.environ.get("IMPOSSIBLE_OS_LANE_SESSION_DIR") or "").strip()
-            if lane_sdir:
-                sdir = Path(lane_sdir)
-                _atomic_write(sdir / "session-id", conv_id + "\n")
-                if isinstance(transcript, str) and transcript.strip():
-                    _atomic_write(sdir / "transcript-path", transcript.strip() + "\n")
+            _atomic_write(root / ".claude" / "state" / "run-session-id", conv_id + "\n")
+            if isinstance(transcript, str) and transcript.strip():
+                _atomic_write(root / ".claude" / "state" / "run-transcript-path", transcript.strip() + "\n")
         except Exception as exc:
             _FAILURES.append(f"session state write failed: {exc}")
 
@@ -893,13 +746,11 @@ def handle_session_start(
         time.monotonic() + float(os.environ.get("AGY_SESSION_START_BUDGET_SECS", "12"))
     )
     emit_reserve = 1.5
-    work_deadline = start_deadline - emit_reserve
-    inbox_hooks: tuple[tuple[str, list[str]], ...] = () if _is_worker_context() else (("heliograph_inbox.py", []),)
     for hook, args in (
         ("session_brief_inject.py", []),
         ("session_start.py", []),
         ("overnight_guard.py", ["session-start"]),
-        *inbox_hooks,
+        ("heliograph_inbox.py", []),
     ):
         rem = start_deadline - time.monotonic() - emit_reserve
         if rem <= 0.5:
@@ -912,13 +763,6 @@ def handle_session_start(
             include_stderr=(hook == "overnight_guard.py"),
             include_plain_stdout=(hook == "heliograph_inbox.py"),
         ))
-    poll_deadline = start_deadline - emit_reserve
-    if poll_deadline - time.monotonic() > 0.5:
-        lane_msg = _lane_inbox_message(
-            root, conv_id, initial=True, deadline=poll_deadline,
-        )
-        if lane_msg:
-            messages.append(lane_msg)
     return _to_inject_steps(_dedupe(messages))
 
 
@@ -1155,8 +999,6 @@ def handle_post_tool(payload: dict[str, Any], root: Path) -> dict[str, Any]:
 def handle_post_tool_commit(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     if payload.get("error"):
         return {}
-    if _is_worker_context(root):
-        return {}
     translated, _skill = translate_tool_payload(payload, root)
     if translated.get("tool_name") != "Bash":
         return {}
@@ -1195,12 +1037,11 @@ def handle_pre_invocation(
             "session_id": conv_id,
             "cwd": _effective_cwd(payload, root),
         }
-        inbox_hooks: tuple[tuple[str, list[str]], ...] = () if _is_worker_context() else (("heliograph_inbox.py", []),)
         for hook, args in (
             ("user_prompt_doctrine.py", []),
             ("interactive_offload_router.py", []),
             ("overnight_guard.py", ["prompt"]),
-            *inbox_hooks,
+            ("heliograph_inbox.py", []),
         ):
             rem = work_deadline - time.monotonic()
             if rem <= 0.5:
@@ -1211,19 +1052,7 @@ def handle_pre_invocation(
                 include_stderr=(hook == "overnight_guard.py"),
                 include_plain_stdout=(hook == "heliograph_inbox.py"),
             ))
-        if work_deadline - time.monotonic() > 0.5:
-            lane_msg = _lane_inbox_message(
-                root, conv_id, initial=True, deadline=work_deadline,
-            )
-            if lane_msg:
-                hook_messages.append(lane_msg)
-    elif work_deadline - time.monotonic() > 0.5:
-        delta_msg = _lane_inbox_message(
-            root, conv_id, initial=False, deadline=work_deadline,
-        )
-        if delta_msg:
-            hook_messages.append(delta_msg)
-    # Drain spooled messages AFTER potentially slow hooks/polling so queued messages
+    # Drain spooled messages AFTER potentially slow hooks so queued messages
     # are never lost if the harness terminates the bridge before it returns.
     messages = _take_spool(root, conv_id)
     messages.extend(hook_messages)
@@ -1236,100 +1065,17 @@ def handle_post_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any
     return _to_inject_steps(_dedupe(messages))
 
 
-def _git_lines(cwd: str, *args: str, deadline: float | None = None) -> list[str] | None:
-    left = 10.0 if deadline is None else min(10.0, deadline - time.monotonic())
-    if left <= 0.5:
-        return None                                  # no budget left: the read fails, and a failed read holds nothing
-    try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=left)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return r.stdout.splitlines() if r.returncode == 0 else None
-
-
-def _primary_lanes():
-    """The lane library of the primary checkout, loaded from its own file: its LIFE_ROOT names the stop journal and
-    the bus owner, so a writer in a linked worktree reads the primary repository's state, never its worktree's
-    (Astra, round 2, 2026-12-13). The launcher passes IMPOSSIBLE_OS_PRIMARY_ROOT to every lane writer."""
-    import importlib.util  # noqa: PLC0415
-    root = Path(os.environ.get("IMPOSSIBLE_OS_PRIMARY_ROOT") or "")
-    if not root.is_absolute() or not (root / "scripts" / "lanes.py").is_file():
-        raise RuntimeError("IMPOSSIBLE_OS_PRIMARY_ROOT does not name the primary checkout")
-    name = "impossible_os_primary_lanes"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, root / "scripts" / "lanes.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _writer_hold_reason(cwd: str, deadline: float | None = None) -> str | None:
-    """Why an unattended writer may not stop yet, from the work it still holds (lanes section 47), or None.
-
-    The run's guards hold only the session armed as the run; a worker lane and a standalone Codex writer were allowed
-    to stop with work left, and only the heartbeat's idle nudge brought them back (Astra, plan pass, 2026-12-13). A
-    lane writer (IMPOSSIBLE_OS_LANE, never main) is held while it holds a section it can still work on (claimed or
-    assigned), never while a stop of its lane is pending or recorded. A standalone writer (IMPOSSIBLE_OS_CODEX_WRITER,
-    set by its launcher) is held while its checkout has uncommitted work or commits origin lacks. An operator's
-    session carries neither and is never held, and a read that fails or finds damaged state holds nothing: the guard
-    must never trap a writer on a fault it cannot clear."""
-    lane = os.environ.get("IMPOSSIBLE_OS_LANE", "")
-    if lane and lane != "main":
-        try:
-            lanes = _primary_lanes()
-            if lane in getattr(lanes, "MANUAL_LANE_NAMES", ()):
-                return None
-            if lanes.stop_pending(lane):
-                return None
-            held = lanes.actionable_claims(lane)
-        except Exception:  # noqa: BLE001  fail-direction: an unreadable lane state holds nothing
-            return None
-        if held:
-            return (f"[lane-stop] {lane} still holds {', '.join(held)}: finish it and hand it off, or release the "
-                    "claim, before you stop. Then poll the bus and claim the next row.")
-        return None
-    writer = os.environ.get("IMPOSSIBLE_OS_CODEX_WRITER", "")
-    if not writer:
-        return None
-    left = []
-    dirty = _git_lines(cwd, "status", "--porcelain", deadline=deadline)
-    if dirty:
-        left.append(f"{len(dirty)} uncommitted change(s)")
-    ahead = _git_lines(cwd, "rev-list", "--count", "HEAD", "--not", "--remotes=origin", deadline=deadline)
-    if ahead and ahead[0].strip().isdigit() and int(ahead[0]) > 0:
-        left.append(f"{int(ahead[0])} commit(s) not on origin")
-    if left:
-        return (f"[writer-stop] {writer} has work left: {', '.join(left)}. Finish and push it, then take the next "
-                "row. Stop only at plan exhaustion or the halt class.")
-    return None
-
-
-def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, run_only: bool = False) -> str | None:
-    """Why this stop is held, or None when it is allowed: the one decision every engine's Stop hook reaches.
+def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool) -> str | None:
+    """Why this stop is held, or None when it is allowed.
 
     `stop_audit.py` records the stop first; an operator's cancel is never held; then `overnight_guard.py stop` and
     `run_phase_guard.py stop` decide, all inside one budget, exactly as Claude Code's own Stop hooks do."""
     deadline = time.monotonic() + _STOP_BUDGET_S
     audit_rem = deadline - time.monotonic()
-    # stop_audit.py reads a Claude Code transcript; a Codex transcript is another format, so Codex's hook skips it
-    # (Astra, performance pass, 2026-12-13: it rescanned the whole transcript at every Codex turn for nothing).
-    if not run_only and audit_rem > 0.5:
+    if audit_rem > 0.5:
         _run_hook(root, "stop_audit.py", [], claude_payload, timeout=max(1, min(10, int(audit_rem))))
     if cancelled:
         return None
-    # With RUN_ONLY (Codex's hook) the run's guards judge only the unattended run's own sessions: one the run started
-    # carries OVERNIGHT_SEQUENCER_RUN=1, and an operator's Codex session in the same checkout is never held by the
-    # run's state (Astra, plan pass, 2026-12-13: overnight_guard reads checkout-wide state without asking whose session
-    # it is). Antigravity's hook keeps its fail-closed contract unchanged.
-    # A read-only Astra pass a writer started (codex-dispatch.sh marks it) is never held, by any guard: it inherits
-    # the writer's run markers, and holding it would starve the writer of the verdict it waits for.
-    if run_only and (os.environ.get("IMPOSSIBLE_OS_REVIEWER") == "1"
-                     or os.environ.get("CODEX_REVIEWER_DISPATCH") == "1"):   # every review route exports this
-        return None
-    if run_only and os.environ.get("OVERNIGHT_SEQUENCER_RUN") != "1":
-        return _writer_hold_reason(str(claude_payload.get("cwd") or root), deadline)
     for hook, args, timeout in (
         ("overnight_guard.py", ["stop"], 5),
         ("run_phase_guard.py", ["stop"], 10),
@@ -1342,7 +1088,7 @@ def _stop_reason(claude_payload: dict[str, Any], root: Path, cancelled: bool, ru
         reason = _block_reason(rc, out, err, blocking=True, hook_name=hook)
         if reason is not None:
             return reason
-    return _writer_hold_reason(str(claude_payload.get("cwd") or root), deadline)
+    return None
 
 
 def handle_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -1355,18 +1101,6 @@ def handle_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     reason = _stop_reason(claude_payload, root, payload.get("terminationReason") == "USER_CANCELED")
     return {"decision": "continue", "reason": reason} if reason is not None else {"decision": "allow"}
 
-
-def handle_codex_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
-    """Codex's Stop hook (`.codex/hooks.json`): Codex sends Claude Code's payload (`session_id`, `transcript_path`,
-    `cwd`) and is held with `{"decision": "block"}`; an allowed stop answers `{}`. Lanes section 47 (2026-12-13):
-    a Codex session had no Stop hook, so Codex lanes stopped with work left."""
-    claude_payload = {
-        "session_id": str(payload.get("session_id") or ""),
-        "transcript_path": str(payload.get("transcript_path") or ""),
-        "cwd": _effective_cwd(payload, root),
-    }
-    reason = _stop_reason(claude_payload, root, cancelled=False, run_only=True)
-    return {"decision": "block", "reason": reason} if reason is not None else {}
 
 def _selftest() -> int:
     em = chr(0x2014)
@@ -1398,17 +1132,6 @@ def _selftest() -> int:
         SCRIPT_REPO,
     )
     assert res_codex["decision"] == "deny" and "codex-flag-block" in res_codex["reason"], res_codex
-    prev_lane = os.environ.get("IMPOSSIBLE_OS_LANE")
-    try:
-        os.environ["IMPOSSIBLE_OS_LANE"] = "lane-2"
-        assert _inbox_hooks_for_lane() == ()
-        os.environ.pop("IMPOSSIBLE_OS_LANE")
-        assert _lane() == "main" and _inbox_hooks_for_lane() == (("heliograph_inbox.py", []),)
-    finally:
-        if prev_lane is None:
-            os.environ.pop("IMPOSSIBLE_OS_LANE", None)
-        else:
-            os.environ["IMPOSSIBLE_OS_LANE"] = prev_lane
     print("agy-hook-bridge selftest OK")
     return 0
 
@@ -1425,7 +1148,6 @@ def main(argv: list[str]) -> int:
         "pre-invocation": handle_pre_invocation,
         "post-invocation": handle_post_invocation,
         "stop": handle_stop,
-        "codex-stop": handle_codex_stop,
     }
     budget_env = {"session-start": "AGY_SESSION_START_BUDGET_SECS", "pre-invocation": "AGY_PRE_INVOCATION_BUDGET_SECS"}
     deadline = time.monotonic() + float(os.environ.get(budget_env.get(cmd, ""), "12"))
@@ -1440,9 +1162,6 @@ def main(argv: list[str]) -> int:
             return 0
         if cmd == "stop":
             print(json.dumps({"decision": "continue", "reason": f"[agy-hook-bridge] BLOCK: malformed hook stdin ({stdin_err})"}))
-            return 0
-        if cmd == "codex-stop":
-            print(json.dumps({"decision": "block", "reason": f"[agy-hook-bridge] BLOCK: malformed hook stdin ({stdin_err})"}))
             return 0
     root = _resolve_root(payload)
     if cmd in ("session-start", "pre-invocation"):

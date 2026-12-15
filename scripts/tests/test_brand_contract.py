@@ -735,7 +735,7 @@ class ContractGeneration(unittest.TestCase):
         self.assertTrue(child_pidfile.exists(), "sleeper descendant was never launched")
         self.assertEqual(_host_pids_after_kill(tok_sib), [], "sibling descendant survived cancellation")
 
-        # Enclosing process-group SIGKILL (matching lane_bus._run_gate_pgroup) also kills BOTH
+        # Enclosing process-group SIGKILL also kills BOTH
         # ordinary children AND setsid()-detached workers atomically when PID namespaces are active.
         if bc._resolve_pidns_tools()[0] == "pidns":
             enc_child = self.tmp / "enc_child.pid"
@@ -995,39 +995,6 @@ class ContractGeneration(unittest.TestCase):
             self.assertLess(time.monotonic() - t0, 3.0)
             self.assertTrue(helper_pidfile.exists())
             self.assertEqual(_host_pids_after_kill(tok_gh), [])
-
-        # P1: Final worker discovery (_worker_pending_contract / _worker_git_dirs) honours the
-        # shared gate deadline even when git rev-parse stalls.
-        stall_bin = self.tmp / "fake_git_stall"
-        stall_bin.mkdir(exist_ok=True)
-        stall_pidfile = self.tmp / "git_stall.pid"
-        tok_gst = f"bc_gst_{uuid.uuid4().hex}"
-        stall_git = stall_bin / "git"
-        stall_git.write_text(
-            f"#!/bin/sh\necho $$ > '{stall_pidfile}'\nexec '{sys.executable}' -c 'import time; time.sleep(30)' '{tok_gst}'\n"
-        )
-        stall_git.chmod(0o755)
-        old_path = os.environ.get("PATH", "")
-        t0 = time.monotonic()
-        with mock.patch.dict(os.environ, {"PATH": f"{stall_bin}:{old_path}"}):
-            with self.assertRaises(bc.ContractError) as ctx_wd:
-                bc._worker_pending_contract(self.root, b"{}", deadline=time.monotonic() + 0.4)
-        self.assertIn("timed out", str(ctx_wd.exception))
-        self.assertLess(time.monotonic() - t0, 3.0)
-        self.assertEqual(_host_pids_after_kill(tok_gst), [])
-
-        # P2: Failed or malformed git rev-parse discovery runs git ONCE and never falls back to
-        # lanes.worker_protected_auth (which would run an unsupervised subprocess.run).
-        for label, resp in (("nonzero", (128, "", "not a git repo")), ("malformed", (0, "only-one-line\n", ""))):
-            calls = []
-            def fake_run(cmd, *a, **kw):
-                calls.append(cmd)
-                return resp
-            lanes_mod = bc._import_lanes()
-            with mock.patch.object(bc, "_run_bounded", side_effect=fake_run), \
-                 mock.patch.object(lanes_mod, "worker_protected_auth", side_effect=AssertionError("must not call lanes on failed discovery")):
-                self.assertIsNone(bc._worker_pending_contract(self.root, b"{}", deadline=time.monotonic() + 5.0))
-            self.assertEqual(len(calls), 1, f"{label}: expected exactly 1 git rev-parse call, got {len(calls)}")
 
         # P2: Tree.prefetch loads staged blobs in ONE git cat-file --batch call and preserves
         # missing-blob failures without issuing per-file git show calls for cached blobs.
@@ -1793,45 +1760,6 @@ class Xcursor(unittest.TestCase):
     def test_both_kernel_buffers_bound_the_frame(self):
         rules = dict(self.rules, target_size=64, max_axis=64, frame_pixels=min(64 * 64, 48 * 48), save_under=48)
         self.bad(xcursor([(64, 64, 64, 1, 1, IMG)]), "does not fit", rules)
-
-
-class ProtectedWorkerContract(unittest.TestCase):
-    def test_worker_pending_contract_requires_matching_claim_base_and_hash(self):
-        import hashlib
-        from unittest import mock
-
-        base_bytes = b'{"version": 1}\n'
-        new_content = '{"version": 2}\n'
-        base_sha256 = hashlib.sha256(base_bytes).hexdigest()
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            gdir = root / ".git"
-            gdir.mkdir()
-            entry = {
-                "path": bc.CONTRACT,
-                "base_sha256": base_sha256,
-                "content": new_content,
-                "claim_id": "claim-1",
-                "base_sha": "a" * 40,
-            }
-            bc._write_protected_edit_file(gdir / "protected-edits.json", entry)
-
-            with mock.patch.object(bc, "_worker_git_dir", return_value=gdir):
-                # Unauthorized worker gets None.
-                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=None):
-                    self.assertIsNone(bc._worker_pending_contract(root, base_bytes))
-                # Matching claim_id, base_sha, and base_sha256 returns pending bytes.
-                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=("lane-14", "claim-1", "a" * 40)):
-                    self.assertEqual(bc._worker_pending_contract(root, base_bytes), new_content.encode("utf-8"))
-                    # Mismatched base_sha256 returns None.
-                    self.assertIsNone(bc._worker_pending_contract(root, b'{"version": 99}\n'))
-                # Different claim_id returns None (no stale cross-claim leakage).
-                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=("lane-14", "claim-2", "a" * 40)):
-                    self.assertIsNone(bc._worker_pending_contract(root, base_bytes))
-                # Supported rebase onto a newer main base with unchanged brand-contract.json (matching base_sha256)
-                # preserves the claim-bound pending request.
-                with mock.patch.object(bc, "_worker_lane_authorized_for_contract", return_value=("lane-14", "claim-1", "b" * 40)):
-                    self.assertEqual(bc._worker_pending_contract(root, base_bytes), new_content.encode("utf-8"))
 
 
 class SubreaperShimReaper(unittest.TestCase):
