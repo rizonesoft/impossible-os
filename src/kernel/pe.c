@@ -363,6 +363,18 @@ static void pe_dz_free_chunks(pe_dz_chunk_t *chunks, uint32_t count)
     kfree(chunks);
 }
 
+/* The number of chunks in `chunks[0..count)` holding a per-page split buffer. */
+static uint32_t pe_dz_split_count(const pe_dz_chunk_t *chunks, uint32_t count)
+{
+    uint32_t k, n = 0;
+
+    for (k = 0; chunks && k < count; k++) {
+        if (chunks[k].pages)
+            n++;
+    }
+    return n;
+}
+
 static pe_dz_chunk_t *pe_dz_build_chunks(uint64_t img_base, uint32_t mapped_size,
                                          const pe_dz_run_t *runs, uint32_t count,
                                          uint32_t *out_chunks)
@@ -493,7 +505,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         pe_dz_run_t   *orig = (pe_dz_run_t *)0;
         const pe_active_image_t *img;
         uint64_t rflags, snap_gen;
-        uint32_t chunk_count, split_count = 0, orig_count, k;
+        uint32_t chunk_count, split_count, orig_count, k;
         int rc = -1;
 
         spin_lock_irqsave(&s_pe_lock, &rflags);
@@ -510,10 +522,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         }
         snap_gen = img->prot_gen;
         chunk_count = img->dz_chunks ? img->dz_chunk_count : 0;
-        for (k = 0; k < chunk_count; k++) {
-            if (img->dz_chunks[k].pages)
-                split_count++;
-        }
+        split_count = pe_dz_split_count(img->dz_chunks, chunk_count);
         orig_count = img->orig_count;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (chunk_count) {
@@ -542,14 +551,18 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
         spin_lock_irqsave(&s_pe_lock, &rflags);
         for (to = 0; to < PE_MAX_ACTIVE_IMAGES && s_pe_images[to].in_use; to++)
             ;
-        /* An image on its way out, mid-protection, or mutated since snap_gen is not copied. */
+        /* An image on its way out, mid-protection, or mutated since snap_gen is not copied.
+         * The split pages are recounted rather than inferred from prot_gen: the copy below
+         * takes one pre-allocated page per split chunk, so the counts must match exactly. */
         if (to < PE_MAX_ACTIVE_IMAGES && img->in_use && img->root == src &&
             !img->unloading && !img->prot_busy && img->prot_gen == snap_gen &&
             (img->dz_chunks ? img->dz_chunk_count : 0) == chunk_count &&
-            img->orig_count == orig_count) {
+            img->orig_count == orig_count &&
+            pe_dz_split_count(img->dz_chunks, chunk_count) == split_count) {
             uint8_t *pool[PE_DZ_MAX_CHUNKS];
             uint32_t pi = 0;
-            for (k = 0; k < split_count; k++) {
+            /* split_count <= chunk_count, and chunks is NULL only when chunk_count is 0. */
+            for (k = 0; chunks && k < split_count; k++) {
                 pool[k] = chunks[k].pages;
                 chunks[k].pages = (uint8_t *)0;
             }
@@ -559,7 +572,7 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             s_pe_images[to].root = dst;
             for (k = 0; k < chunk_count; k++) {
                 chunks[k].uniform_enc = img->dz_chunks[k].uniform_enc;
-                if (img->dz_chunks[k].pages) {
+                if (img->dz_chunks[k].pages && pi < split_count) {
                     chunks[k].pages = pool[pi++];
                     memcpy(chunks[k].pages, img->dz_chunks[k].pages, PE_DZ_CHUNK_PAGES);
                 }
