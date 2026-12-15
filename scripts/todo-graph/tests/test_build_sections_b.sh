@@ -3108,8 +3108,8 @@ fi
 # Sub-test 37h: MULTI-CLAUSE PARSING SCALES LINEARLY. The first cut copied
 # `text[:limit]` once per clause, so a many-clause line grew quadratically
 # (~1.47s at 64k clauses, ~6.92s at 128k). Every match is `endpos`-bounded now.
-# The assertion is on the RATIO, not a wall-clock budget, so it does not become
-# a flake on a loaded host.
+# The assertion is on the RATIO of CPU time, each side the best of five runs: one
+# wall-clock sample of a few milliseconds read 9.2x on a loaded CI runner (2026-12-16).
 T37H="$(python3 - <<'PY'
 import sys, time
 sys.path.insert(0, "scripts/todo-graph")
@@ -3117,9 +3117,13 @@ import cache_schema as cs
 
 def elapsed(n):
     line = "x" + " -> XREF: TODO-01-a.md §1" * n
-    t = time.monotonic()
-    c = sum(1 for _ in cs.iter_xref_clauses(line))
-    return time.monotonic() - t, c
+    best = None
+    for _ in range(5):
+        t = time.process_time()
+        c = sum(1 for _ in cs.iter_xref_clauses(line))
+        spent = time.process_time() - t
+        best = spent if best is None else min(best, spent)
+    return best, c
 
 t1, c1 = elapsed(2000)
 t2, c2 = elapsed(8000)
