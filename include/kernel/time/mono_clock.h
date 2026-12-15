@@ -184,7 +184,7 @@ int mono_clock_source_stopped(uint32_t src);
 #ifdef KERNEL_TESTS
 /* Stop the active source, and put everything back with `src` active. */
 uint32_t mono_clock_test_freeze(void);
-void mono_clock_test_mark_stopped(uint32_t src);
+void mono_clock_test_mark_stopped(uint32_t src, int stopped);
 void mono_clock_test_thaw(uint32_t src);
 #endif
 

@@ -149,18 +149,21 @@ uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz);
 uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
 
 /* The TSC rate to time waits with on a machine whose loader gave none: the
- * cycles over SMP_TICK_SPAN ticks, held inside [MONO_TSC_HZ_MIN,
- * MONO_TSC_HZ_MAX]. A pending tick is up to one period late, so the span is
- * counted as SMP_TICK_SPAN - 1 periods, and a thousandth covers a PIT that ticks
- * a little faster than the rate it reports (divisor 11931): the rate reads about a quarter high at most and
- * never low, and no wait is cut short. A paused host reads higher still.
- * smp_tick_rate() is pure. smp_measure_tick_rate() needs interrupts on; after
- * `budget` TSC cycles without the ticks it gives MONO_TSC_HZ_MAX, the longest
- * waits. */
+ * cycles over SMP_TICK_SPAN ticks, MONO_TSC_HZ_MAX at most. A pending tick is up
+ * to one period late, so the span is counted as SMP_TICK_SPAN - 1 periods, and a
+ * thousandth covers a PIT that ticks a little faster than the rate it reports
+ * (divisor 11931): the rate reads about a quarter high at most and never low,
+ * and no wait is cut short. A paused host reads higher still.
+ * A counter too slow to be a TSC stood still for a while and is no rate:
+ * MONO_TSC_HZ_MAX then, the longest waits. smp_tick_rate() is pure.
+ * smp_measure_tick_rate() needs interrupts on, and gives the same when `budget`
+ * cycles of `now` pass without the ticks or `now` stands still for
+ * SMP_TICK_STILL looks. */
 #define SMP_TICK_SPAN       5u
+#define SMP_TICK_STILL      4096u           /* a running TSC moves on every look */
 #define SMP_TICK_BUDGET     5000000000ull   /* half a second at 10 GHz, 2.5 s at 2 GHz */
 uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz);
-uint64_t smp_measure_tick_rate(uint64_t budget);
+uint64_t smp_measure_tick_rate(uint64_t (*now)(void), uint64_t budget);
 
 /* TSC ticks for at least `us` microseconds: the one conversion every cross-CPU wait uses
  * (AP startup, startup IPI delivery, TLB shootdown, rendezvous). There is no

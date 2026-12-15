@@ -2522,7 +2522,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, performance pass at `e02b9975b`, `src/kernel/timer.c:216-221`. Fixed: the reset is admitted with 5 ms left, which covers the second wait run twice.
 - [x] A reset is admitted on a clock value that may be old
   - P2, performance pass at `e02b9975b`, `src/kernel/drivers/ata.c:422-427`. Fixed: the driver reads one precise clock for its deadline, its polls and the admission (`ata_now_ns()`).
-- [x] The clock layer remembers a source it found stopped, and nothing uses that source again
+- [x] The clock layer remembers a source it found stopped, and neither the clock nor a timed sleep chooses it again
+  - Cross-CPU waits, the virtio poll and the panic countdown still read the raw TSC, each with a limit of its own. The TPM steps and the boot prompt have none yet: they are the open item in [the clocksource section](TODO-08-time-filetime-management.md#18-clocksource-quality-watchdog).
   - P1, performance pass at `4bb68317b`, `src/kernel/time/mono_clock.c:817-823`. Fixed: the tick count replaces the last counter whichever timer ticks, the PIT included (`test_mono_stopped_clock_is_replaced` stops each source in turn).
   - P2, same pass, `src/kernel/drivers/ata.c:262-281`. Fixed: waits that read the PM timer themselves drop it once it is found stopped, a reset whose first wait failed skips the second, and a reset is admitted with 8 ms left.
   - P2, same pass, `src/kernel/time/mono_clock.c:820-821`. Fixed: the interrupt only switches; the watchdog job logs it.
@@ -2543,6 +2544,15 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, reconciliation pass at `a279c82c4`, `src/kernel/test/test_irq_timer.c:385-390`. Fixed: the test expects no counter when the PM timer was found stopped. `test_mono_stopped_clock_is_replaced` asks for a measured wait with the port present and the timer rejected.
 - [x] The cited regression never exercises a measured wait restarting on another source
   - P3, reconciliation pass at `a279c82c4`, `src/kernel/test/test_irq_timer.c:405-413`. Fixed: `test_timer_stall_starts_again_on_the_next_counter` replaces the source part way and sees the whole wait run on the new one, and failed with the retry taken out.
+
+- [x] A recovered TSC can cut AP startup delays short
+  - P2, reconciliation pass at `7fab355a4`, `src/kernel/smp/smp.c:475-519`. Fixed: a counter that stands still while its rate is measured, or reads slower than any TSC, gives the longest waits (`test_tick_rate` measures a stopped counter).
+- [x] The AP calibration regression still fails on a stopped TSC
+  - P2, reconciliation pass at `7fab355a4`, `src/kernel/test/test_ap_bringup.c:205-220`. Fixed: a zero budget ends the measurement whatever the counter does, and the comparison with the loader is skipped when the TSC does not run.
+- [x] Clock recovery fixture clears genuine stopped-source state
+  - P2, reconciliation pass at `7fab355a4`, `src/kernel/time/mono_clock.c:1014-1025`. Fixed: the fixture puts back what the kernel had found before the test (`test_mono_stopped_clock_is_replaced` begins with a rejected source).
+- [x] Q156 and section 44 still promise more than the implementation
+  - P3, reconciliation pass at `7fab355a4`, `todo/answers.md:1159`. Fixed: both now say which waits the clock layer ends, which have a limit of their own and which are still open.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

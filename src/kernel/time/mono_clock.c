@@ -997,18 +997,25 @@ void mono_clock_watchdog_init(void)
 }
 
 #ifdef KERNEL_TESTS
+/* What the kernel had found for itself before the first freeze of a test. */
+static uint8_t s_test_had_stopped[MONO_SRC_PMTMR + 1], s_test_had_log[MONO_SRC_PMTMR + 1];
+
 uint32_t mono_clock_test_freeze(void)
 {
-    uint32_t src = __atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE);
+    uint32_t src = __atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE), i;
 
+    for (i = 0; s_test_frozen == 0 && i <= MONO_SRC_PMTMR; i++) {
+        s_test_had_stopped[i] = __atomic_load_n(&s_src_stopped[i], __ATOMIC_ACQUIRE);
+        s_test_had_log[i] = __atomic_load_n(&s_stop_to_log[i], __ATOMIC_ACQUIRE);
+    }
     s_test_frozen_at[src] = src == MONO_SRC_PMTMR ? mono_pmtmr_count() : mono_raw_ns(src);
     (void)__atomic_fetch_or(&s_test_frozen, 1u << src, __ATOMIC_RELEASE);
     return src;
 }
 
-void mono_clock_test_mark_stopped(uint32_t src)
+void mono_clock_test_mark_stopped(uint32_t src, int stopped)
 {
-    __atomic_store_n(&s_src_stopped[src], 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_src_stopped[src], (uint8_t)(stopped != 0), __ATOMIC_RELEASE);
 }
 
 void mono_clock_test_thaw(uint32_t src)
@@ -1017,8 +1024,8 @@ void mono_clock_test_thaw(uint32_t src)
 
     __atomic_store_n(&s_test_frozen, 0u, __ATOMIC_RELEASE);
     for (i = 0; i <= MONO_SRC_PMTMR; i++) {
-        __atomic_store_n(&s_src_stopped[i], 0u, __ATOMIC_RELEASE);
-        __atomic_store_n(&s_stop_to_log[i], 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_src_stopped[i], s_test_had_stopped[i], __ATOMIC_RELEASE);
+        __atomic_store_n(&s_stop_to_log[i], s_test_had_log[i], __ATOMIC_RELEASE);
     }
     s_wd_primed = 0;    /* the drift watchdog may hold a frozen sample */
     s_wd_strikes = 0;

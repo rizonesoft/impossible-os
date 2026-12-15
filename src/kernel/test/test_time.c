@@ -507,7 +507,8 @@ static void test_mono_stopped_clock_is_replaced(void)
     uint32_t first = mono_clock_source_id();
     uint32_t src = first, stages = 0, late = 0, stayed = 0, back = 0, short_waits = 0;
     uint64_t stood, after;
-    int poll, poll_last, stall;
+    uint32_t other;
+    int poll, poll_last, stall, had, kept;
     uint64_t ticks;
     event_t nap;
     kernel_timer_t backstop;
@@ -518,6 +519,14 @@ static void test_mono_stopped_clock_is_replaced(void)
         return;
     }
     TEST_KLOG_SUPPRESS("time");
+    /* A source the kernel gave up before the test is still given up after one. */
+    other = first == MONO_SRC_PMTMR ? MONO_SRC_HPET : MONO_SRC_PMTMR;
+    had = mono_clock_source_stopped(other);
+    mono_clock_test_mark_stopped(other, 1);
+    (void)mono_clock_test_freeze();
+    mono_clock_test_thaw(first);
+    kept = mono_clock_source_stopped(other);
+    mono_clock_test_mark_stopped(other, had);
     while (src != MONO_SRC_LAPIC && stages < 4u) {
         event_init(&nap, "stopped_clock", EVENT_MANUAL_RESET, 0);
         KeInitializeDpc(&dpc, stopped_clock_backstop, &nap);
@@ -543,9 +552,10 @@ static void test_mono_stopped_clock_is_replaced(void)
     ticks = system_get_ticks();
     stall = timer_stall_us(500000u);
     ticks = system_get_ticks() - ticks;
-    mono_clock_test_mark_stopped(MONO_SRC_TSC);     /* it may never have been the clock */
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);     /* it may never have been the clock */
     poll_last = sleep_poll_counter_now();
     mono_clock_test_thaw(first);
+    TEST_ASSERT(kept, "the test gives no rejected source back");
     TEST_ASSERT_EQ(late, 0u, "every wait begun on a stopped clock times out");
     TEST_ASSERT_EQ(stayed, 0u, "the clock moves to another source each time");
     TEST_ASSERT_EQ(src, MONO_SRC_LAPIC, "to the tick count when every counter has stopped");

@@ -418,26 +418,28 @@ uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz)
     if (tick_hz == 0 || hz > MONO_TSC_HZ_MAX / tick_hz)
         return MONO_TSC_HZ_MAX;
     hz *= tick_hz;
-    return hz < MONO_TSC_HZ_MIN ? MONO_TSC_HZ_MIN : hz;
+    /* Slower than any TSC: it stood still for a while, so this is no rate. */
+    return hz < MONO_TSC_HZ_MIN ? MONO_TSC_HZ_MAX : hz;
 }
 
-uint64_t smp_measure_tick_rate(uint64_t budget)
+uint64_t smp_measure_tick_rate(uint64_t (*now)(void), uint64_t budget)
 {
-    uint64_t start = mono_tsc_raw(), first = 0;
+    uint64_t first = now();
+    smp_wait_t w = { now, first, budget, first, 0, SMP_TICK_STILL };
     uint32_t i;
 
     for (i = 0; i <= SMP_TICK_SPAN; i++) {
         uint64_t n = system_get_ticks();
 
         while (system_get_ticks() == n) {
-            if (mono_tsc_raw() - start > budget)
+            if (smp_wait_over(&w))
                 return MONO_TSC_HZ_MAX;
             __asm__ volatile("pause");
         }
         if (i == 0)
-            first = mono_tsc_raw();
+            first = now();
     }
-    return smp_tick_rate(mono_tsc_raw() - first, system_get_freq());
+    return smp_tick_rate(now() - first, system_get_freq());
 }
 
 /* Measured by smp_init() against the running tick, only when nothing else
@@ -1033,7 +1035,7 @@ void smp_init(void)
     cpu_count = acpi_get_cpu_count();
     /* Every cross-CPU wait needs a rate. Interrupts are on and the tick runs. */
     if (cpu_count > 1 && smp_tsc_hz() == 0) {
-        s_tick_tsc_hz = smp_measure_tick_rate(SMP_TICK_BUDGET);
+        s_tick_tsc_hz = smp_measure_tick_rate(mono_tsc_raw, SMP_TICK_BUDGET);
         klog(LOG_INFO, "smp", "TSC rate measured against the tick: %u MHz at most, 1 ms is %u cycles",
              s_tick_tsc_hz / 1000000u, smp_ticks(1000));
         if (s_tick_tsc_hz == MONO_TSC_HZ_MAX)
