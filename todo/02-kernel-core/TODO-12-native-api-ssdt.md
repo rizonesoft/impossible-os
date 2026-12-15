@@ -2557,6 +2557,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Intermittent TSC stalls still shorten AP startup delays
   - P2, reconciliation pass at `6b293a43c`, `src/kernel/smp/smp.c:425-442`. Fixed: an AP startup delay is shown to have passed by a counter (`timer_stall_us()`), or runs at the fastest TSC rate when none can show it. The rate measured against the tick only times waits that give up on another CPU (`test_tick_rate`).
   - P2, performance pass at `317adc5ec`, `src/kernel/smp/smp.c:526-536`. Fixed: the pause between two looks for an answer is no minimum and reads the raw TSC as before, so a dead PM timer is not tried once a millisecond. No test of its own; the abandoned-AP and late-AP boots of the matrix run it.
+  - P2, performance pass at `8d1840799`, `src/kernel/smp/smp.c:536-543`. Declined, with the numbers in Q157: a stopped TSC and a CPU that never answers, together, add about a second to one boot.
 - [x] Fixture teardown erases genuine fallback failures discovered during injection
   - P2, reconciliation pass at `6b293a43c`, `src/kernel/time/mono_clock.c:1025-1029`. Fixed: the fixture undoes only the sources it froze, so a failure the kernel finds meanwhile is kept (`test_mono_stopped_clock_is_replaced`).
 - [x] Calibration regression still fails when the TSC stops after its initial probe
