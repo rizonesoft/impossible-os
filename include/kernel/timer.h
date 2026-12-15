@@ -55,6 +55,21 @@ void sleep_ms(uint32_t ms);
 #define SLEEP_POLL_TSC       4
 int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz);
 
+/* Busy-wait a minimum time a device's specification demands, and say whether
+ * it was measured: 0 when at least `us` microseconds passed on a clock read
+ * directly from hardware, -1 when that could not be shown (no such clock yet,
+ * or it stopped). A caller that gets -1 does not treat the device as having
+ * had its time. Touches no device and works with interrupts off. */
+int timer_stall_us(uint32_t us);
+
+/* The wait itself, on a given nanosecond clock (exposed for its tests). */
+int timer_stall_on(uint64_t (*now_ns)(void), uint32_t us);
+
+/* Consecutive identical reads that end a wait as a stopped clock rather than
+ * spinning forever. The clocks used advance on every read or nearly so: a
+ * million identical samples is not a coarse clock, it is a dead one. */
+#define TIMER_STALL_DEAD_READS 1000000u
+
 /* Return the monotonic tick counter from the active timer backend.
  * Safe to call before g_system_timer is set (returns 0). */
 uint64_t system_get_ticks(void);

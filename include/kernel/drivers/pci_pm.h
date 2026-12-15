@@ -131,12 +131,6 @@ _Static_assert(PCI_CAP_WALK_MAX
 #define PCI_PM_D3HOT_DELAY_US     10000u
 #define PCI_PM_D2_DELAY_US          200u
 
-/* Consecutive identical reads of the monotonic clock that end a wait as a
- * stalled clock rather than spinning forever. Only the hardware-counter sources
- * are permitted to time a recovery interval and they advance on every read, so
- * a million identical samples is not a coarse clock -- it is a dead one. */
-#define PCI_PM_CLOCK_STALL_SPINS  1000000u
-
 /* Bounded readiness poll after a D3hot->D0 transition. The recovery delay is
  * the spec minimum before the device may be ACCESSED; a device that came back
  * uninitialised can still take longer to answer config cycles at all, and a

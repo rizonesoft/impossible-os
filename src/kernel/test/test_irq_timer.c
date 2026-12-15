@@ -343,6 +343,43 @@ static void test_sleep_poll_counter_order(void)
     TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_LAPIC, 0, 0), SLEEP_POLL_SPIN, "nothing: an uncalibrated spin");
 }
 
+/* A clock that moves 1 us a read until it has been read `s_stall_live` times. */
+static uint64_t s_stall_ns;
+static uint32_t s_stall_live, s_stall_reads;
+static uint64_t stall_fake_ns(void)
+{
+    if (s_stall_reads < s_stall_live) {
+        s_stall_reads++;
+        s_stall_ns += 1000u;
+    }
+    return s_stall_ns;
+}
+
+/* A measured wait lasts its time, and one whose clock stops ends and says so,
+ * whether it stopped before the wait or part of the way through it. */
+static void test_timer_stall_is_measured_or_fails(void)
+{
+    uint64_t start = mono_ns();
+    int rc = timer_stall_us(200u);
+    uint32_t src = mono_clock_source_id();
+
+    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET || src == MONO_SRC_PMTMR) {
+        TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a wait on a hardware clock is measured");
+        TEST_ASSERT(mono_ns() - start >= 200000u, "and lasts at least its time");
+    }
+    s_stall_ns = ~0ull - 2500u;                     /* wraps during the wait */
+    s_stall_reads = 0;
+    s_stall_live = 100u;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_ns, 50u), 0ull, "a running clock ends the wait");
+    TEST_ASSERT_EQ(s_stall_reads, 51u, "after 50 us of it, across its wrap");
+    s_stall_reads = 0;
+    s_stall_live = 10u;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_ns, 50u), (uint64_t)(int64_t)-1,
+                   "one that stops part way fails it");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_ns, 50u), (uint64_t)(int64_t)-1,
+                   "as does one that never moves");
+}
+
 static void test_uptime_ns_monotonic(void)
 {
     uint64_t a = uptime_ns();
@@ -560,6 +597,8 @@ void test_register_irq_timer(void)
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep reads the PM timer before the loader TSC",
         test_sleep_poll_counter_order, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: a device stall is measured or fails",
+        test_timer_stall_is_measured_or_fails, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a PIT sleep waits at least one tick",
         test_pit_sleep_rounds_up, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: uptime_ns monotonic",

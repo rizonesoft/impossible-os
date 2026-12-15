@@ -12,11 +12,11 @@
 #include "kernel/drivers/pci.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/irql.h"
+#include "kernel/timer.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/klog.h"
 #include "kernel/drivers/serial.h"
 
-#define NS_PER_US   1000ULL
 #define US_PER_SEC  1000000ULL
 
 /* ---------------------------------------------------------------------------
@@ -250,11 +250,6 @@ static int pci_pm_guarded_read8(uint8_t bus, uint8_t dev, uint8_t fn,
     return PCI_DX_OK;
 }
 
-static inline void pci_pm_relax(void)
-{
-    __asm__ volatile("pause" ::: "memory");
-}
-
 /* ---------------------------------------------------------------------------
  * Pure helpers
  * ------------------------------------------------------------------------- */
@@ -438,49 +433,16 @@ int pci_pm_plan_transition(uint16_t pmc, uint16_t pmcsr, uint8_t target,
  * HAL is up, and its backends can depend on timer interrupts, which a device
  * transition may run with disabled.
  *
- * The wait is a plain elapsed-subtraction spin on mono_ns(), with NO second
- * counter. What makes that safe is pci_pm_timebase_ready() below, which admits
- * only the sources read directly from hardware; the tick-derived source, which
- * stops advancing when interrupts are off, is refused before the write rather
- * than compensated for afterwards.
- *
- * Source identity proves the counter is read from hardware, not that the
- * hardware is alive, so the loop still ends on PCI_PM_CLOCK_STALL_SPINS
- * identical samples -- as a FAILURE (PCI_DX_CLOCK_STALLED), because the
- * interval genuinely was not observed. It does not substitute a second estimate
- * for the clock; it refuses.
+ * timer_stall_on() spins on mono_ns() with NO second counter. What makes that
+ * safe is pci_pm_timebase_ready() below, which admits only the sources read
+ * directly from hardware; the tick-derived source, which stops advancing when
+ * interrupts are off, is refused before the write rather than compensated for
+ * afterwards. A counter that dies during the wait ends it as a FAILURE
+ * (PCI_DX_CLOCK_STALLED), because the interval genuinely was not observed.
  * ------------------------------------------------------------------------- */
 static int pci_pm_delay_us(uint32_t us)
 {
-    if (us == 0)
-        return PCI_DX_OK;
-
-    uint64_t ns_start = mono_ns();
-    uint64_t need_ns  = (uint64_t)us * NS_PER_US;
-    uint64_t last     = ns_start;
-    uint32_t stalled  = 0;
-
-    /* Elapsed-subtraction rather than an absolute deadline: it cannot be
-     * defeated by a counter that wraps. mono_ns() is per-CPU corrected and
-     * globally floored, so migrating mid-wait cannot move it backwards. */
-    for (;;) {
-        uint64_t now = mono_ns();
-        if ((now - ns_start) >= need_ns)
-            return PCI_DX_OK;
-
-        /* Qualifying the SOURCE proves it is read from hardware rather than
-         * banked by an interrupt; it does not prove the hardware is alive. A
-         * counter that has stopped would otherwise spin this CPU forever with
-         * the device claimed, so the wait ends -- as a failure, because the
-         * interval genuinely was not observed. */
-        if (now != last) {
-            last = now;
-            stalled = 0;
-        } else if (++stalled > PCI_PM_CLOCK_STALL_SPINS) {
-            return PCI_DX_CLOCK_STALLED;
-        }
-        pci_pm_relax();
-    }
+    return timer_stall_on(mono_ns, us) == 0 ? PCI_DX_OK : PCI_DX_CLOCK_STALLED;
 }
 
 /* Non-zero when a recovery interval can actually be MEASURED here.

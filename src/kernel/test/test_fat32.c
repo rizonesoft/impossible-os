@@ -6596,6 +6596,15 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     TEST_ASSERT(fx_fsck_reported("Lost clusters kept"), "whose repair reports the cluster it kept");
     TEST_ASSERT(!fx_fsck_reported("Usable"), "and leaves calling the volume usable to the mount");
     fx.fail_sync = 0;
+
+    /* The retry reads the marker back from the device's cache, so it has
+     * nothing to write; what it read still has to be made durable. */
+    fx.synced_fat1[0] = fx.synced_fat1[1] = 0x0FFFFFFFu;
+    if (!mounted)
+        mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the retry mounts");
+    TEST_ASSERT_EQ((fx.synced_fat1[0] | fx.synced_fat1[1]) & 0x08000000u, 0u,
+                   "with the marker the failed sync left behind made durable");
     if (mounted) {
         fat32_dir_index_release(mounted);
         pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);

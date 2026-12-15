@@ -241,59 +241,29 @@ static void ata_delay(void)
     inb(ATA_ALT_STATUS);
 }
 
-/* The longest ata_wait_us(us) takes: a clock that moves only at a timer tick
- * can be a whole tick behind when the wait begins. */
-static uint64_t ata_wait_max_ns(uint32_t us)
-{
-    uint32_t freq = system_get_freq();
-
-    return (uint64_t)us * 1000u + (freq ? NSEC_PER_SEC / freq : 0);
-}
-
-/* Wait at least `us` microseconds, on any clock or none. Over once the clock
- * has moved by that and one timer tick, which holds for one that moves only at
- * a tick; or sooner, once the alternate status has been read for that long at
- * the 100 ns a read is taken to last, unless the clock moved and says less. */
-static void ata_wait_us(uint32_t us)
-{
-    uint64_t want = (uint64_t)us * 1000u;
-    uint64_t most = ata_wait_max_ns(us);
-    uint64_t start = uptime_ns();
-    uint32_t reads = 0;
-
-    for (;;) {
-        uint64_t gone;
-
-        (void)inb(ATA_ALT_STATUS);
-        if (++reads % 10u != 0)
-            continue;
-        gone = uptime_ns() - start;
-        if (gone >= most && gone != 0)
-            return;
-        if (reads >= us * 10u && (gone == 0 || gone >= want))
-            return;
-    }
-}
-
 /* Software reset of the channel, by the times the ATA standard sets: SRST
- * held for 5 us, and the status not looked at until 2 ms after it is let go.
- * A controller may ignore a shorter one, or show a passing idle status. The
- * caller then waits for BSY to clear. */
+ * held for 5 us, and no status register read until 2 ms after it is let go. A
+ * controller may ignore a shorter one, or show a passing idle status. SRST is
+ * let go whatever the clock did. The caller then waits for BSY to clear.
+ * Returns -1 when the times could not be shown to have passed. */
 #define ATA_SRST        0x04u
 #define ATA_SRST_US     5u
 #define ATA_SRST_OFF_US 2000u
-static void ata_soft_reset(void)
+static int ata_soft_reset(void)
 {
+    int rc;
+
     outb(ATA_DEV_CTRL, ATA_SRST);
-    ata_wait_us(ATA_SRST_US);
+    rc = timer_stall_us(ATA_SRST_US);
     outb(ATA_DEV_CTRL, 0x00);
-    ata_wait_us(ATA_SRST_OFF_US);
+    return timer_stall_us(ATA_SRST_OFF_US) != 0 ? -1 : rc;
 }
 
-/* The channel was found stuck by an owner with no time left to reset it, so
- * the next one resets it at once if it is still stuck. Guarded by
- * s_ata_channel. */
-static uint8_t s_ata_needs_reset;
+/* What the last owner left for the next one. Guarded by s_ata_channel. */
+#define ATA_CH_READY     0u
+#define ATA_CH_STUCK     1u   /* found busy, with no time left to reset it */
+#define ATA_CH_RESETTING 2u   /* reset, and not yet seen to have passed */
+static uint8_t s_ata_channel_state;
 
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
 static int ata_wait_bsy(void)
@@ -348,6 +318,15 @@ int ata_channel_idle(uint8_t (*read_status)(void), uint64_t deadline)
     return -1;
 }
 
+/* What the master leaves in the task file after a reset it passed: diagnostic
+ * code 1 (bit 7 is the slave's own failure) and the ATA signature. BSY clear
+ * alone says only that the diagnostic ended. */
+static int ata_reset_passed(void)
+{
+    return (inb(ATA_ERROR) & 0x7Fu) == 0x01u && inb(ATA_SECT_CNT) == 0x01u && inb(ATA_LBA_LO) == 0x01u &&
+           inb(ATA_LBA_MID) == 0x00u && inb(ATA_LBA_HI) == 0x00u;
+}
+
 /* Judged once the channel is idle: a caller whose time went while it waited
  * sets no command up. One already set up runs on while the device answers at
  * once, since stopping it would tear a write the device is taking. */
@@ -362,7 +341,9 @@ static int ata_may_start(const struct ata_txn *txn)
  * first wait takes at most half of the time left, so the reset has the rest to
  * work in. A caller with less left than a reset takes begins none, since it
  * would hold the channel past its deadline for a command it can no longer
- * start; it leaves the reset to the next one. The status found is left
+ * start; it leaves the reset to the next one. A reset counts once the disk's
+ * own diagnostic says so: until then every owner waits for that, or resets
+ * again, and no command is issued. The status found is left
  * in the transaction for ata_report_reset() to log once the channel is given
  * back: klog can write the live disk log, which takes a volume lock whose
  * holder may be waiting for this channel. */
@@ -370,25 +351,31 @@ static int ata_ready_for_command(struct ata_txn *txn)
 {
     uint64_t idle_by = txn->deadline;
     uint64_t now = uptime_ns();
+    int idle;
 
     if (idle_by > now)
         idle_by = now + (idle_by - now) / 2u;
     /* A channel the last owner found stuck is looked at once, not waited on. */
-    if (s_ata_needs_reset ? !(ata_read_status() & (ATA_SR_BSY | ATA_SR_DRQ))
-                          : ata_channel_idle(ata_read_status, idle_by) == 0) {
-        s_ata_needs_reset = 0;
+    if (s_ata_channel_state == ATA_CH_STUCK)
+        idle = !(ata_read_status() & (ATA_SR_BSY | ATA_SR_DRQ));
+    else
+        idle = ata_channel_idle(ata_read_status, idle_by) == 0;
+    if (idle && (s_ata_channel_state != ATA_CH_RESETTING || ata_reset_passed())) {
+        s_ata_channel_state = ATA_CH_READY;
         return ata_may_start(txn);
     }
     if (txn->deadline != 0 &&
-        uptime_ns() + ata_wait_max_ns(ATA_SRST_US) + ata_wait_max_ns(ATA_SRST_OFF_US) >= txn->deadline) {
-        s_ata_needs_reset = 1;
+        uptime_ns() + (ATA_SRST_US + ATA_SRST_OFF_US) * 1000ull >= txn->deadline) {
+        if (s_ata_channel_state == ATA_CH_READY)
+            s_ata_channel_state = ATA_CH_STUCK;
         return -1;
     }
-    s_ata_needs_reset = 0;
+    s_ata_channel_state = ATA_CH_RESETTING;
     txn->reset = inb(ATA_STATUS);
-    ata_soft_reset();
-    if (ata_channel_idle(ata_read_status, txn->deadline) != 0)
+    if (ata_soft_reset() != 0 || ata_channel_idle(ata_read_status, txn->deadline) != 0 ||
+        !ata_reset_passed())
         return -1;
+    s_ata_channel_state = ATA_CH_READY;
     return ata_may_start(txn);
 }
 
@@ -526,8 +513,9 @@ int ata_init(void)
     s_ata_attempted = 0u;
     s_ata_usable    = 0u;
 
-    /* Soft reset the primary ATA bus */
-    ata_soft_reset();
+    /* Soft reset the primary ATA bus. Nothing is outstanding here and IDENTIFY
+     * judges each drive next, so a boot with no clock yet goes on. */
+    (void)ata_soft_reset();
 
     /* Wait for reset to complete (skip if no IDE controller) */
     if (ata_wait_bsy() < 0) {
@@ -790,7 +778,7 @@ void ata_test_set_io(const struct ata_test_io *io)
 {
     s_ata_test_io = io;
     s_ata_test_reset_held = -1;
-    s_ata_needs_reset = 0;      /* another device: what the last one left is not its state */
+    s_ata_channel_state = ATA_CH_READY;   /* another device: what the last one left is not its state */
 }
 
 int ata_test_reset_logged_held(void)

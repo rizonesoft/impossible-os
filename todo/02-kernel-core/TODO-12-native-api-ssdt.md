@@ -2477,6 +2477,15 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The durability regression does not establish write-before-sync ordering
   - P3, reconciliation pass at `7b969519e`, `src/kernel/test/test_fat32.c:6597-6616`. Fixed: the fixture keeps what the last good sync left of both markers, and the remount starts from that.
 
+- [x] A stalled clock can hang ATA reset indefinitely
+  - P1, reconciliation pass at `4eb477a29`, `src/kernel/drivers/ata.c:264-275`. Fixed: the wait moved to the timer layer (`timer_stall_us()`, shared with `pci_pm.c`), and a clock that stops ends it as a failure (`test_timer_stall_is_measured_or_fails`).
+- [x] The reset delay still permits premature status access
+  - P2, reconciliation pass at `4eb477a29`, `src/kernel/drivers/ata.c:253-290`. Fixed: the wait reads a hardware clock directly and no ATA port, and the fixture watches both status registers (`test_ata_reset_keeps_the_standard_times`).
+- [x] A remount can accept a marker whose previous flush failed
+  - P2, reconciliation pass at `4eb477a29`, `src/kernel/fs/fat32/fat32_ops.c:1865-1878`. Fixed: a mount that keeps lost clusters always syncs the device, also when it read the marker rather than wrote it.
+- [x] Recovery treats an idle channel as a successful reset despite failed diagnostics
+  - P2, reconciliation pass at `4eb477a29`, `src/kernel/drivers/ata.c:389-392`. Fixed: a reset counts once the diagnostic code and the ATA signature say it passed; until then no command is issued (`test_ata_reset_is_proven_by_the_diagnostic`).
+
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
 > **Spawned-by:** §44 (split)

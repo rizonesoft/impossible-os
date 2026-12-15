@@ -121,6 +121,42 @@ static void sleep_ms_polled(uint32_t ms)
     }
 }
 
+/* Elapsed subtraction, not an absolute deadline, so a clock that wraps cannot
+ * defeat it. A hardware source can still die while it is being read; the wait
+ * then ends as a failure, wherever in the interval it stopped. */
+int timer_stall_on(uint64_t (*now_ns)(void), uint32_t us)
+{
+    uint64_t need = (uint64_t)us * 1000u;
+    uint64_t start = now_ns();
+    uint64_t last = start;
+    uint32_t same = 0;
+
+    while (last - start < need) {
+        uint64_t now = now_ns();
+
+        if (now != last) {
+            last = now;
+            same = 0;
+        } else if (++same > TIMER_STALL_DEAD_READS) {
+            return -1;
+        }
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
+int timer_stall_us(uint32_t us)
+{
+    uint32_t src = mono_clock_source_id();
+
+    /* mono_ns(), not uptime_ns(): on the PM timer the latter is a value the
+     * timer interrupt last stored, which can be older than the wait. */
+    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET || src == MONO_SRC_PMTMR)
+        return timer_stall_on(mono_ns, us);
+    sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
+    return -1;
+}
+
 void sleep_ms(uint32_t ms)
 {
     if (!g_system_timer || !g_system_timer->sleep_ms)

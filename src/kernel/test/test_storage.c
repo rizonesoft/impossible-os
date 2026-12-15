@@ -9,6 +9,7 @@
 #include "kernel/test/klog_suppress.h"
 #include "kernel/drivers/ahci.h"
 #include "kernel/sched/event.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/timer.h"
 #include "kernel/mm/kimage.h"   /* MM_DMA_INVALID */
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
@@ -1257,12 +1258,26 @@ static void ata_late_port_out(uint16_t port, uint8_t val)
         s_ata_fake_commands++;
 }
 
+/* What a disk that passed its reset leaves in the task file: diagnostic code 1
+ * and the ATA signature. Any other port reads idle and ready. */
+static uint8_t s_ata_fake_diag = 0x01u;
+static uint8_t ata_after_reset_in(uint16_t port)
+{
+    switch (port) {
+    case 0x1F1u: return s_ata_fake_diag;
+    case 0x1F2u:
+    case 0x1F3u: return 0x01u;
+    case 0x1F4u:
+    case 0x1F5u: return 0x00u;
+    default:     return 0x40u;
+    }
+}
+
 /* A channel that is busy until reset and ready after it. */
 static int s_ata_fake_was_reset;
 static uint8_t ata_fake_port_in(uint16_t port)
 {
-    (void)port;
-    return s_ata_fake_was_reset ? 0x40u : 0x80u;   /* DRDY after the reset, BSY before it */
+    return s_ata_fake_was_reset ? ata_after_reset_in(port) : 0x80u;
 }
 
 static void ata_fake_port_out(uint16_t port, uint8_t val)
@@ -1297,30 +1312,77 @@ static void test_ata_reset_logged_after_channel_given(void)
 }
 
 /* A channel busy until reset that notes when the reset was asserted, when it
- * was released, and when its status was first read after that. */
+ * was released, and when a status register was first read after that. With
+ * s_ata_srst_slow set it stays busy after the reset until that is cleared. */
+static int s_ata_srst_slow;
+static uint32_t s_ata_resets;
 static uint64_t s_ata_srst_at, s_ata_srst_off_at, s_ata_srst_read_at;
 static uint32_t s_ata_reads_before_srst;   /* status reads while it was busy */
 static uint8_t ata_timed_port_in(uint16_t port)
 {
-    if (port != 0x1F7u)
-        return 0x80u;
+    if (port != 0x1F7u && port != 0x3F6u)
+        return s_ata_srst_off_at ? ata_after_reset_in(port) : 0x80u;
     if (s_ata_srst_off_at == 0) {
         s_ata_reads_before_srst++;
         return 0x80u;
     }
     if (s_ata_srst_read_at == 0)
-        s_ata_srst_read_at = uptime_ns();
-    return 0x40u;
+        s_ata_srst_read_at = mono_ns();
+    return s_ata_srst_slow ? 0x80u : 0x40u;
 }
 
 static void ata_timed_port_out(uint16_t port, uint8_t val)
 {
     if (port != 0x3F6u)
         return;
-    if (val & 0x04u)
-        s_ata_srst_at = uptime_ns();
-    else
-        s_ata_srst_off_at = uptime_ns();
+    if (val & 0x04u) {
+        s_ata_resets++;
+        s_ata_srst_at = mono_ns();
+    } else {
+        s_ata_srst_off_at = mono_ns();
+    }
+}
+
+/* An idle status after a reset is not yet a working disk: its diagnostic says
+ * whether it passed. One that failed gets no command, from this caller or the
+ * next. One that only needed longer than the first caller had is taken as it
+ * is, without a second reset. */
+static void test_ata_reset_is_proven_by_the_diagnostic(void)
+{
+    static const struct ata_test_io bad_io = { ata_fake_port_in, ata_fake_port_out };
+    static const struct ata_test_io slow_io = { ata_timed_port_in, ata_timed_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    int first, second, passed, slow, after;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_fake_was_reset = 0;
+    s_ata_fake_diag = 0x02u;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
+    ata_test_set_io(&bad_io);
+    first = ata_flush();
+    second = ata_flush();
+    s_ata_fake_diag = 0x81u;                        /* this disk passed; the other one did not */
+    passed = ata_flush();
+    s_ata_fake_diag = 0x01u;
+
+    s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
+    s_ata_resets = 0;
+    s_ata_srst_slow = 1;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 40u);
+    ata_test_set_io(&slow_io);
+    slow = ata_flush();
+    s_ata_srst_slow = 0;
+    after = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)-1, "a failed diagnostic refuses the flush");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)second, (uint64_t)(int64_t)-1, "and the next one, though the status is idle");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)passed, 0ull, "a passed one lets it through");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)slow, (uint64_t)(int64_t)-1,
+                   "a disk still resetting at the deadline fails the flush");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)after, 0ull, "and serves the next once it is done");
+    TEST_ASSERT_EQ(s_ata_resets, 1u, "after one reset, not two");
 }
 
 /* The software reset keeps the times the ATA standard sets: SRST asserted for
@@ -1544,6 +1606,8 @@ void test_register_storage(void)
                             test_ata_reset_logged_after_channel_given, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset keeps the standard's times",
                             test_ata_reset_keeps_the_standard_times, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA reset is proven by the disk's diagnostic",
+                            test_ata_reset_is_proven_by_the_diagnostic, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset fits the caller's deadline",
                             test_ata_reset_fits_the_deadline, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA DRQ seen while busy moves no data",
