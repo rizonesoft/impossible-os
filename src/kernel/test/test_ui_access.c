@@ -670,11 +670,20 @@ static void test_uia_textbox_name_stable_across_value_edits(void)
                     wm_snapshot_focused_target(&fw, &fg, &rev_b);
                     TEST_ASSERT_EQ(rev_b, rev_a,
                                    "redundant ctrl_set_focus preserved WM input focus_rev");
+                    /* Draw first: the click is resolved against the displayed viewport, and only
+                     * a draw scrolls it to the caret after the typed 'Z'. */
+                    ctrl_draw(wh, tb_ex);
                     (void)ctrl_handle_mouse(wh, 10 + (int32_t)exact_w - 5, 170 + 12, 0x01);
                     (void)ctrl_handle_mouse(wh, 10 + (int32_t)exact_w - 5, 170 + 12, 0x00);
                     wm_snapshot_focused_target(&fw, &fg, &rev_b);
                     TEST_ASSERT_EQ(rev_b, rev_a,
                                    "redundant same-textbox click preserved WM input focus_rev");
+                    /* A click that does move the caret must advance it, once. */
+                    (void)ctrl_handle_mouse(wh, 10 + 4, 170 + 12, 0x01);
+                    (void)ctrl_handle_mouse(wh, 10 + 4, 170 + 12, 0x00);
+                    wm_snapshot_focused_target(&fw, &fg, &rev_b);
+                    TEST_ASSERT_EQ(rev_b, rev_a + 1u,
+                                   "caret-moving click advanced WM input focus_rev");
                     ctrl_destroy(wh, tb_ex);
                 }
             }
