@@ -83,6 +83,8 @@ title: "TODO-03 -- Advanced Kernel Allocator"
 | 💎   |  15   | §15 `/sys/slab` + `/sys/pooltags` + shell commands                                                                                        | §4, §6, VFS ready |  [ ]   |
 | 💎   |  16   | §16 Growable heap follow-up                                                                                                               | §1                |  [ ]   |
 | 💎   |  17   | §17 Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression -- 3 left when its review chain stopped | §16               |  [ ]   |
+| 💎   |  18   | §18 Per-processor free-page caches                                                                                                        | §1                |  [ ]   |
+| ⭐   |  19   | §19 Memory benchmark against Linux on the same machine                                                                                    | --                |  [ ]   |
 
 > 💎 = parity (Windows + Linux both have equivalent). ⭐ = exclusive (neither OS does this in production, or Impossible OS does it better).
 
@@ -852,6 +854,49 @@ Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Reg
 - [ ] Early production growth reports remain pending after queue creation
   - P2, round pass at `ea7110283`, `src/kernel/main/boot_desktop.c:170-177`
   - Recommendation: Have the owning main lane publish sys_wq with release semantics and flush the production reporter immediately after successful creation. Verify delivery without additional growth.
+
+---
+
+## 18. Per-Processor Free-Page Caches
+
+> **Spawned-by:** root
+
+> **User impact:** every processor takes one lock for every free page, so programs that use memory at the same time wait for each other.
+
+Each processor keeps a small stock of single free frames and goes to the shared frame bitmap only to refill or drain it, many frames at a time. Linux has per-CPU page lists; today every allocation takes the one PMM lock (`pmm_lock()` in `src/kernel/mm/pmm.c`).
+
+**Files:** `src/kernel/mm/pmm.c`, `include/kernel/mm/pmm.h`
+
+- -> XREF: `03-memory-concurrency/TODO-03-advanced-allocator.md §4` -- caches small kernel objects per processor; this section caches whole frames and does not re-cover it
+
+- [ ] A single-frame allocation and free use the current processor's cache, with interrupts off and no shared lock while it has stock
+- [ ] Refill and drain move a batch of frames under one hold of the PMM lock
+- [ ] Cached frames count as free in every statistic and pressure level, and a double free of one is still caught
+- [ ] Memory pressure, a failed contiguous allocation and a processor going offline drain the caches
+- [ ] Measured with the section 19 benchmark at 1, 2 and 4 processors, before and after, with the numbers recorded here
+
+**Test checkpoint:** every frame is returned after concurrent allocation and free on 2 processors; an allocation that needs the last cached frames succeeds.
+
+---
+
+## 19. Memory Benchmark Against Linux on the Same Machine
+
+> **Spawned-by:** root
+
+> **User impact:** nothing shows today whether our memory is faster or slower than Linux, so a claim to beat it has no proof.
+
+One small benchmark, built from the same source for both systems and run in the same virtual machine settings on the same host. It comes first in phase 8 of the focus plan, so every later section records what it gained.
+
+**Files:** `tools/membench/` (new)
+
+- -> XREF: `15-installer-release/TODO-04-release-qa.md §6` -- owns release benchmarks and their regression gate; this section owns the comparison with Linux
+
+- [ ] Measure page allocation and first touch, small allocations, mapping and unmapping, protection change, and `fork()` of a small and a large process
+- [ ] Each runs at 1, 2 and 4 processors, reports the median and the spread, and says when a feature is missing instead of giving a number
+- [ ] One command runs both systems with the same processors, memory and accelerator, and prints one table with the kernel versions and settings used
+- [ ] The first baseline is recorded here with its date and commit, losses included
+
+**Test checkpoint:** two runs on an idle host agree within the spread they report.
 
 ---
 

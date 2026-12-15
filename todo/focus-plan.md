@@ -213,10 +213,11 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 
 ## 8. Memory faster than Windows and Linux
 
-Memory is used only when touched, a full PC makes room, compresses and then uses the page file, keeping the window in use quick, and only when both are full is an allocation refused, instead of killing a program, and copying a process is nearly free (operator, 2026-12-11). It waits for phase 3, whose idle processors do the clearing, and is measured against Linux on the same machine.
+Memory is used only when touched, a full PC makes room, compresses and then uses the page file, keeping the window in use quick, and only when both are full is an allocation refused, instead of killing a program, and copying a process is nearly free (operator, 2026-12-11). It waits for phase 3, whose idle processors do the clearing, and is measured against Linux on the same machine: the benchmark comes first, so each later section records what it gained (operator, 2026-12-15, who also added the per-processor caches, 2 MiB pages and compaction).
 
 | Done | Section       | Deliverable                                                                                   | Needs | Items |
 | :--: | ------------- | --------------------------------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D03 T03 §19` | Memory Benchmark Against Linux on the Same Machine                                            | none  |     4 |
 | [x]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                         | none  |    56 |
 | [ ]  | `D03 T01 §17` | Private-Memory Protection Under Concurrent Dispatch                                           | none  |    10 |
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                     | none  |    15 |
@@ -231,8 +232,12 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [x]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                           | none  |    35 |
 | [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression                   | none  |    58 |
 | [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |     3 |
+| [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                                  | none  |    10 |
+| [ ]  | `D03 T03 §18` | Per-Processor Free-Page Caches                                                                | none  |     5 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                       | none  |     7 |
+| [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                            | none  |     7 |
+| [ ]  | `D03 T05 §12` | Physical Memory Compaction                                                                    | none  |     5 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=6c1c845591129ee2ab7ddb1a2bcd97ddcd2cbf1d9a3d1fa05be001899e94e941 -->
+<!-- track: end sha256=fb0a6b0159d625e89e4bb661697376cdc7ac3fe4c065f9e7a1a4650c445d9497 -->

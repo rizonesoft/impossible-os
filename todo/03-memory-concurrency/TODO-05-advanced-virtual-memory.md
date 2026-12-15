@@ -54,6 +54,7 @@ title: "TODO-05 -- Advanced Virtual Memory"
 | 💎  |   9   | §9 NUMA-aware PMM                          | ACPI SRAT, CPUID                 |  [ ]   |
 | ⭐  |  10   | §10 Transparent huge pages collapser       | §2, §4, scheduler tick           |  [ ]   |
 | 💎  |  11   | §11 Address Windowing Extensions (AWE)     | per-process page tables, §1      |  [ ]   |
+| 💎  |  12   | §12 Physical memory compaction             | §2                               |  [ ]   |
 
 > ⭐ = exclusive -- COW `fork()` is a POSIX capability Windows does not have; the THP collapser is a Linux-specific optimization Impossible OS adds on top of the huge-page foundation.
 > 💎 = parity -- Windows and Linux both implement huge pages, madvise, Section Objects, DMA pools, compressed memory, NUMA, and AWE-style physical-page windowing (`AllocateUserPhysicalPages` / `MAP_HUGETLB` reservation).
@@ -272,6 +273,29 @@ Windows AWE lets a process reserve physical pages it owns (`NtAllocateUserPhysic
 **Test checkpoint:** `NtAllocateUserPhysicalPages(4)` returns 4 frame numbers; `NtMapUserPhysicalPages` maps them into the reserved window and a read/write round-trips; remap to NULL unmaps; `NtFreeUserPhysicalPages` returns the frames and a subsequent map of a freed frame is rejected.
 
 **Inputs (XREFs):** -> XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §9 (the three AWE SSDT stubs this section replaces); per-process page-table prerequisite tracked with the Win32 PE loader / VirtualAlloc isolation work.
+
+---
+
+## 12. Physical Memory Compaction
+
+> **Spawned-by:** root
+
+> **User impact:** after hours of use free memory is scattered, so a 2 MiB page or a long buffer can be refused while plenty of memory is free.
+
+Move user pages together so that free frames form long runs again. Windows and Linux both do this. Kernel buffers that only need to look contiguous use `vmalloc` instead and never wait for it.
+
+**Files:** `src/kernel/mm/compact.c` (new), `src/kernel/mm/pmm.c`, `src/kernel/mm/vmm.c`
+
+- -> XREF: `03-memory-concurrency/TODO-03-advanced-allocator.md §3` -- `vmalloc` serves kernel buffers that need no physical run
+- -> XREF: `03-memory-concurrency/TODO-05-advanced-virtual-memory.md §10` -- the collapser is the main user of the 2 MiB runs this makes
+
+- [ ] A frame's owner and address can be found from the frame, for private user pages
+- [ ] A page moves safely while its process runs: write access is withdrawn on every processor (`tlb_shootdown()`), the page is copied and the mapping switched, and a fault in between waits
+- [ ] Pinned, shared, DMA and kernel frames are never moved
+- [ ] A failed request for a 2 MiB or longer run compacts once within a bounded time, then retries; background work runs only on an idle processor
+- [ ] Measured: after a run that scatters free memory, how many 2 MiB pages can be had before and after, and the longest pause of a running program
+
+**Test checkpoint:** with free memory scattered on purpose, a 2 MiB allocation fails without compaction and succeeds with it, and the moved pages keep their contents.
 
 ---
 
