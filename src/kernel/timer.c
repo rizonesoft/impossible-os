@@ -75,7 +75,7 @@ static void sleep_ms_polled(uint32_t ms)
     uint64_t span = (uint64_t)ms * 1000000ULL;
     uint64_t tsc_hz = boot_timing_tsc_freq();
 
-    switch (sleep_poll_counter(mono_clock_source_id(), acpi_get_pmtimer_port() != 0, tsc_hz)) {
+    switch (sleep_poll_counter(mono_clock_source_id(), mono_clock_pm_timer_usable(), tsc_hz)) {
     case SLEEP_POLL_MONO_TSC: {
         uint64_t start = mono_ns();
 
@@ -202,7 +202,7 @@ static int timer_stall_by(uint32_t src, uint32_t us)
         return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_TSC);
     if (src == MONO_SRC_HPET)
         return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_HPET);
-    if (acpi_get_pmtimer_port() != 0)
+    if (mono_clock_pm_timer_usable())
         return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_PM);
     sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
     return -1;

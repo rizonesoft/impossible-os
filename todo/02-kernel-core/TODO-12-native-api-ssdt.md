@@ -2522,6 +2522,12 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, performance pass at `e02b9975b`, `src/kernel/timer.c:216-221`. Fixed: the reset is admitted with 5 ms left, which covers the second wait run twice.
 - [x] A reset is admitted on a clock value that may be old
   - P2, performance pass at `e02b9975b`, `src/kernel/drivers/ata.c:422-427`. Fixed: the driver reads one precise clock for its deadline, its polls and the admission (`ata_now_ns()`).
+- [x] The clock layer remembers a source it found stopped, and nothing uses that source again
+  - P1, performance pass at `4bb68317b`, `src/kernel/time/mono_clock.c:817-823`. Fixed: the tick count replaces the last counter whichever timer ticks, the PIT included (`test_mono_stopped_clock_is_replaced` stops each source in turn).
+  - P2, same pass, `src/kernel/drivers/ata.c:262-281`. Fixed: waits that read the PM timer themselves drop it once it is found stopped, a reset whose first wait failed skips the second, and a reset is admitted with 8 ms left.
+  - P2, same pass, `src/kernel/time/mono_clock.c:820-821`. Fixed: the interrupt only switches; the watchdog job logs it.
+  - P2, same pass, `src/kernel/time/mono_clock.c:745-751`. Fixed: a demotion names the source it judged, and does nothing once the clock has left it.
+  - P3, same pass, `src/kernel/time/mono_clock.c:801-808`. Fixed: the check reads the PM timer value the tick has just banked, not the port again.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

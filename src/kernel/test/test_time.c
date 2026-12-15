@@ -499,40 +499,54 @@ static void stopped_clock_backstop(KDPC *dpc, void *context, void *arg1, void *a
 }
 
 /* When the active clock stops, the tick notices and moves to one that runs, so
- * time goes on from where it stood and a wait that began on it ends. A timer
- * counted in ticks ends the wait if nothing else does. */
+ * time goes on from where it stood and a wait that began on it ends. Every
+ * source is stopped in turn, until the tick count is all there is. A timer
+ * counted in ticks ends each wait if nothing else does. */
 static void test_mono_stopped_clock_is_replaced(void)
 {
-    uint32_t src = mono_clock_source_id();
-    uint32_t now_src;
+    uint32_t first = mono_clock_source_id();
+    uint32_t src = first, stages = 0, late = 0, stayed = 0, back = 0, short_waits = 0;
     uint64_t stood, after;
-    int signalled;
+    int pm_left;
     event_t nap;
     kernel_timer_t backstop;
     KDPC dpc;
 
-    if (src != MONO_SRC_TSC && src != MONO_SRC_HPET) {
-        TEST_SKIP("the active clock has no test stop");
+    if (first == MONO_SRC_NONE || first == MONO_SRC_LAPIC) {
+        TEST_SKIP("no hardware clock to stop");
         return;
     }
     TEST_KLOG_SUPPRESS("time");
-    event_init(&nap, "stopped_clock", EVENT_MANUAL_RESET, 0);
-    KeInitializeDpc(&dpc, stopped_clock_backstop, &nap);
-    KeInitializeTimer(&backstop);
-    stood = mono_ns();
-    (void)mono_clock_test_freeze();
-    KeSetTimer(&backstop, system_get_ticks() + 2u * system_get_freq(), &dpc);
-    signalled = event_wait_timeout(&nap, 20u);
-    now_src = mono_clock_source_id();
-    after = mono_ns();
-    mono_clock_test_thaw(src);
-    (void)KeCancelTimer(&backstop);
-    KeFlushQueuedDpcs();
-    TEST_ASSERT_EQ((uint64_t)(int64_t)signalled, 0ull, "a wait begun on the stopped clock times out");
-    TEST_ASSERT(now_src != src, "the clock moved to another source");
-    TEST_ASSERT(after >= stood + 20000000u, "time goes on from where it stood");
-    TEST_ASSERT(after < stood + 10000000000ull, "without a leap");
-    TEST_ASSERT_EQ(mono_clock_source_id(), src, "and the test leaves the clock as it was");
+    while (src != MONO_SRC_LAPIC && stages < 4u) {
+        event_init(&nap, "stopped_clock", EVENT_MANUAL_RESET, 0);
+        KeInitializeDpc(&dpc, stopped_clock_backstop, &nap);
+        KeInitializeTimer(&backstop);
+        stood = mono_ns();
+        (void)mono_clock_test_freeze();
+        KeSetTimer(&backstop, system_get_ticks() + 2u * system_get_freq(), &dpc);
+        late += event_wait_timeout(&nap, 20u) != 0;
+        after = mono_ns();
+        (void)KeCancelTimer(&backstop);
+        KeFlushQueuedDpcs();
+        short_waits += after < stood + 20000000u || after > stood + 10000000000ull;
+        stayed += mono_clock_source_id() == src;
+        src = mono_clock_source_id();
+        stages++;
+        /* A drift verdict on a source already replaced changes nothing. */
+        if (src != MONO_SRC_LAPIC && src != first) {
+            mono_clock_demote(first, MONO_SRC_LAPIC, 0);
+            back += mono_clock_source_id() != src;
+        }
+    }
+    pm_left = mono_clock_pm_timer_usable();
+    mono_clock_test_thaw(first);
+    TEST_ASSERT_EQ(late, 0u, "every wait begun on a stopped clock times out");
+    TEST_ASSERT_EQ(stayed, 0u, "the clock moves to another source each time");
+    TEST_ASSERT_EQ(src, MONO_SRC_LAPIC, "to the tick count when every counter has stopped");
+    TEST_ASSERT_EQ(short_waits, 0u, "time goes on from where it stood, without a leap");
+    TEST_ASSERT_EQ(back, 0u, "a late verdict on the first source moves nothing");
+    TEST_ASSERT_EQ((uint64_t)pm_left, 0ull, "a wait that reads the PM timer itself no longer uses it");
+    TEST_ASSERT_EQ(mono_clock_source_id(), first, "and the test leaves the clock as it was");
 }
 
 /* Clocksource watchdog drift classify: mono_drift_ppm() computes the absolute

@@ -1027,8 +1027,10 @@ static void ata_busy_port_out(uint16_t port, uint8_t val)
 /* The wait of a reset, measured or not as the test says and not as the machine
  * can: only test_ata_reset_keeps_the_standard_times depends on its counters. */
 static int s_ata_stall_fails;
+static uint32_t s_ata_stalls;
 static int ata_fake_stall(uint32_t us)
 {
+    s_ata_stalls++;
     if (s_ata_stall_fails)
         return -1;
     (void)timer_stall_us(us);
@@ -1438,19 +1440,21 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     int was_present = d ? d->present : 0;
     int first, second, third;
     uint64_t read_at;
-    uint32_t resets;
+    uint32_t resets, stalls;
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
     s_ata_resets = 0;
     s_ata_srst_slow = 0;
     s_ata_stall_fails = 1;
+    s_ata_stalls = 0;
     (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
     ata_test_set_io(&io);
     first = ata_flush();
     second = ata_flush();
     read_at = s_ata_srst_read_at;
     resets = s_ata_resets;
+    stalls = s_ata_stalls;
     s_ata_stall_fails = 0;
     third = ata_flush();
     ata_test_set_io((const struct ata_test_io *)0);
@@ -1459,6 +1463,7 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)second, (uint64_t)(int64_t)-1, "and the next caller's");
     TEST_ASSERT_EQ(read_at, 0ull, "with no status read after either");
     TEST_ASSERT_EQ(resets, 2u, "each having reset the channel");
+    TEST_ASSERT_EQ(stalls, 2u, "and waited no longer on one whose first wait failed");
     TEST_ASSERT_EQ((uint64_t)(int64_t)third, 0ull, "a measured one is trusted");
 }
 
@@ -1502,7 +1507,7 @@ static void test_ata_reset_fits_the_deadline(void)
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
-    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 9u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 14u);
     ata_test_set_io(&io);
     late = ata_flush();
     late_reset = s_ata_srst_at;
@@ -1512,14 +1517,14 @@ static void test_ata_reset_fits_the_deadline(void)
     next = ata_flush();
     ata_test_set_io((const struct ata_test_io *)0);
     (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
-    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "half of 9 ms is too little: the flush fails");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "half of 14 ms is too little: the flush fails");
     TEST_ASSERT_EQ(late_reset, 0ull, "without starting a reset it cannot finish in time");
     TEST_ASSERT_EQ((uint64_t)(int64_t)next, 0ull, "the next flush completes");
     TEST_ASSERT(s_ata_reads_before_srst <= 2u, "having looked once and reset the channel, not waited on it");
 
     /* The device finishes by itself between the two callers. */
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
-    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 9u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 14u);
     ata_test_set_io(&io);
     late = ata_flush();
     s_ata_srst_off_at = 1u;                         /* the fake reads idle from here on */

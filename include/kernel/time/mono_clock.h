@@ -177,19 +177,22 @@ uint32_t mono_drift_ppm(uint64_t ref_ns, uint64_t src_ns);
  * moves the clock to the next one that runs, from where it stood. */
 void mono_clock_stall_check(void);
 
+/* Whether the ACPI PM timer is there and was not found stopped: what a wait
+ * that reads it directly asks first. */
+int mono_clock_pm_timer_usable(void);
+
 #ifdef KERNEL_TESTS
-/* Stop the active source (a TSC or an HPET), and put it back as it was. */
+/* Stop the active source, and put everything back with `src` active. */
 uint32_t mono_clock_test_freeze(void);
 void mono_clock_test_thaw(uint32_t src);
 #endif
 
-/* Demote the active monotonic source to to_src at runtime, from a thread (the
- * watchdog kworker job) or the timer interrupt (mono_clock_stall_check).
- * Re-anchors to_src to the current
- * mono value, engages the mono-wide floor, then atomically publishes the new
- * active descriptor so mono_ns() never tears or steps backward. No-op if to_src
- * is not an initialized source or is already active. drift_ppm is logged. */
-void mono_clock_demote(uint32_t to_src, uint32_t drift_ppm);
+/* Demote the active monotonic source from from_src to to_src at runtime (the
+ * drift watchdog's thread). Re-anchors to_src to the current mono value,
+ * engages the mono-wide floor, then atomically publishes the new active
+ * descriptor so mono_ns() never tears or steps backward. No-op if the clock is
+ * no longer on from_src or to_src cannot be used. drift_ppm is logged. */
+void mono_clock_demote(uint32_t from_src, uint32_t to_src, uint32_t drift_ppm);
 
 /* Register the drift watchdog on the kworker pool (Phase 3, after the scheduler
  * + kworker_init). Idempotent; no-op when no independent reference source exists
