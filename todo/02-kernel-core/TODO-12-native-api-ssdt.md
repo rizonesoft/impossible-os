@@ -2497,6 +2497,17 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Repeated callers can continually restart a legitimate slow reset
   - P2, reconciliation pass at `934760476`, `src/kernel/drivers/ata.c:356-375`. Fixed: a measured reset is waited for across owners and started over only after the 31 s the standard allows (`test_ata_reset_is_proven_by_the_diagnostic`).
 
+- [x] A coarse timestamp can restart a legitimate reset before 31 seconds
+  - P2, reconciliation pass at `5be0e922d`, `src/kernel/drivers/ata.c:288-296`. Fixed: the reset is dated and aged on `mono_ns()`, read after the release, never on the cached `uptime_ns()`. No test: the machines the suite runs on do not use the PM timer as their clock.
+- [x] An already overdue reset consumes another caller's entire deadline
+  - P2, reconciliation pass at `5be0e922d`, `src/kernel/drivers/ata.c:371-379`. Fixed: a wait ends when the reset's time is up, and the caller that finds it overdue resets again itself (`test_ata_reset_is_proven_by_the_diagnostic`, shown red first).
+- [x] A stopped PM timer adds millions of port reads to storage discovery
+  - P2, reconciliation pass at `5be0e922d`, `src/kernel/timer.c:185-206`. Fixed: each counter has its own limit of reads that prove nothing, 4096 for the PM timer, some milliseconds (`test_timer_stall_is_measured_or_fails` covers the limit on a stopped counter).
+- [x] Zero-delay PCI transitions can poison power management without a clock
+  - P3, reconciliation pass at `5be0e922d`, `src/kernel/drivers/pci_pm.c:443-445`. Fixed: a wait of no time succeeds before any clock is asked (`test_timer_stall_is_measured_or_fails`).
+- [x] The timer regression expects success on a supported no-source fallback
+  - P3, reconciliation pass at `5be0e922d`, `src/kernel/test/test_irq_timer.c:368-373`. Fixed: the test asks for the same counters as `timer_stall_us` and expects -1 where there is none.
+
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
 > **Spawned-by:** §44 (split)

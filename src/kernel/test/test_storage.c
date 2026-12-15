@@ -1382,7 +1382,7 @@ static void test_ata_reset_is_proven_by_the_diagnostic(void)
     slow2 = ata_flush() | ata_flush();
     resets_slow = s_ata_resets;
     ata_test_set_reset_ms(1u);                      /* it has had as long as a reset may take */
-    aged = ata_flush() | ata_flush();
+    aged = ata_flush();
     resets_aged = s_ata_resets;
     s_ata_srst_slow = 0;
     after = ata_flush();
@@ -1398,7 +1398,7 @@ static void test_ata_reset_is_proven_by_the_diagnostic(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)slow2, (uint64_t)(int64_t)-1, "as do the callers right behind it");
     TEST_ASSERT_EQ(resets_slow, 1u, "none of which starts its reset over");
     TEST_ASSERT_EQ((uint64_t)(int64_t)aged, (uint64_t)(int64_t)-1, "past the longest a reset takes it still fails");
-    TEST_ASSERT_EQ(resets_aged, 2u, "and is reset once more");
+    TEST_ASSERT_EQ(resets_aged, 2u, "the caller that finds it overdue having reset it again");
 }
 
 /* A reset whose times could not be measured is no reset: until one is, every

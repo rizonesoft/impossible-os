@@ -171,7 +171,7 @@ static uint64_t stall_step_pm(timer_step_t *s)
 
 /* The counter itself and never mono_ns(), whose value another CPU's reading
  * can push ahead in the middle of the wait. */
-int timer_stall_on(timer_step_fn step_ns, uint32_t us)
+int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
 {
     /* The first and last reads can each be up to one count late; a count of
      * the slowest counter (the PM timer) is 280 ns. */
@@ -187,7 +187,7 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us)
         gone += d;
         if (d != 0)
             still = 0;
-        else if (++still > TIMER_STALL_DEAD_READS)
+        else if (++still > dead_reads)
             return -1;
         __asm__ volatile("pause");
     }
@@ -198,12 +198,14 @@ int timer_stall_us(uint32_t us)
 {
     uint32_t src = mono_clock_source_id();
 
+    if (us == 0)
+        return 0;
     if (src == MONO_SRC_TSC)
-        return timer_stall_on(stall_step_tsc, us);
+        return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_TSC);
     if (src == MONO_SRC_HPET)
-        return timer_stall_on(stall_step_hpet, us);
+        return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_HPET);
     if (acpi_get_pmtimer_port() != 0)
-        return timer_stall_on(stall_step_pm, us);
+        return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_PM);
     sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
     return -1;
 }

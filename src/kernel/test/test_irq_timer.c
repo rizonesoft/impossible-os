@@ -344,9 +344,10 @@ static void test_sleep_poll_counter_order(void)
 }
 
 /* A counter that moves 1 us a read until it has been read `s_stall_live` times. */
-static uint32_t s_stall_live, s_stall_reads;
+static uint32_t s_stall_live, s_stall_reads, s_stall_calls;
 static uint64_t stall_fake_step(timer_step_t *s)
 {
+    s_stall_calls++;
     if (!s->primed) {
         s->primed = 1;
         return 0;
@@ -365,22 +366,27 @@ static void test_timer_stall_is_measured_or_fails(void)
     int rc = timer_stall_us(200u);
     uint64_t took = mono_ns() - start;
 
-    if (mono_clock_source_id() == MONO_SRC_LAPIC && acpi_get_pmtimer_port() == 0) {
-        TEST_SKIP("no hardware counter to measure a wait on");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_us(0u), 0ull, "no time at all needs no counter");
+    if (mono_clock_source_id() != MONO_SRC_TSC && mono_clock_source_id() != MONO_SRC_HPET &&
+        acpi_get_pmtimer_port() == 0) {
+        TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)-1, "with no hardware counter a wait is not proven");
     } else {
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a wait on a hardware counter is measured");
         TEST_ASSERT(took >= 200000u, "and lasts at least its time");
     }
     s_stall_reads = 0;
     s_stall_live = 100u;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u), 0ull, "a running counter ends the wait");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), 0ull,
+                   "a running counter ends the wait");
     TEST_ASSERT_EQ(s_stall_reads, 51u, "after its 50 us and the one its reads may be late by");
     s_stall_reads = 0;
     s_stall_live = 10u;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u), (uint64_t)(int64_t)-1,
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), (uint64_t)(int64_t)-1,
                    "one that stops part way fails it");
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u), (uint64_t)(int64_t)-1,
+    s_stall_calls = 0;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), (uint64_t)(int64_t)-1,
                    "as does one that never moves");
+    TEST_ASSERT_EQ(s_stall_calls, 502u, "within the reads its counter is allowed");
 }
 
 /* Two CPUs' TSCs need not agree: only a step between two reads on one CPU is

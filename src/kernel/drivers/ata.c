@@ -20,6 +20,7 @@
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
 #include "kernel/timer.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/sched/mutex.h"
 #include "kernel/sched/event.h"
 #include "kernel/sched/irql.h"
@@ -285,15 +286,18 @@ static uint8_t  s_ata_channel_state;
 static uint8_t  s_ata_stuck_status;   /* what it read when found stuck, for the log */
 static uint64_t s_ata_reset_at;       /* when the reset under way was let go */
 
-static int ata_reset_overdue(void)
+/* What is left of the time the reset under way may take; 0 when it is overdue.
+ * On mono_ns(): uptime_ns() can be a value from before the reset. */
+static uint64_t ata_reset_time_left(void)
 {
-    uint64_t max_ms = ATA_RESET_MAX_MS;
+    uint64_t max_ns = ATA_RESET_MAX_MS * 1000000ull;
+    uint64_t age = mono_ns() - s_ata_reset_at;
 
 #ifdef KERNEL_TESTS
     if (s_ata_test_reset_ms)
-        max_ms = s_ata_test_reset_ms;
+        max_ns = s_ata_test_reset_ms * 1000000ull;
 #endif
-    return uptime_ns() - s_ata_reset_at >= max_ms * 1000000ull;
+    return age < max_ns ? max_ns - age : 0;
 }
 
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
@@ -367,16 +371,24 @@ static int ata_may_start(const struct ata_txn *txn)
     return (txn->deadline == 0 || uptime_ns() < txn->deadline) ? 0 : -1;
 }
 
-/* Wait, as long as the caller has, for a measured reset to end and judge it. */
+/* Wait for the reset under way to end, as long as both the caller and the reset
+ * have, and judge it: 0 the channel is ready, -1 it is not. The state says what
+ * comes next: RESET_DUE after a reset that failed or is overdue. */
 static int ata_finish_reset(const struct ata_txn *txn)
 {
-    if (ata_channel_idle(ata_read_status, txn->deadline) != 0) {
-        if (ata_reset_overdue())
+    uint64_t now = mono_ns();       /* never behind uptime_ns(), so the wait is not cut short */
+    uint64_t left = ata_reset_time_left();
+    uint64_t wait_by = txn->deadline;
+
+    if (wait_by > now && wait_by - now > left)
+        wait_by = now + left;
+    if (ata_channel_idle(ata_read_status, wait_by) != 0) {
+        if (ata_reset_time_left() == 0)
             s_ata_channel_state = ATA_CH_RESET_DUE;
         return -1;
     }
     s_ata_channel_state = ata_reset_passed() ? ATA_CH_READY : ATA_CH_RESET_DUE;
-    return s_ata_channel_state == ATA_CH_READY ? ata_may_start(txn) : -1;
+    return s_ata_channel_state == ATA_CH_READY ? 0 : -1;
 }
 
 /* Wait until the channel can take a command. A channel left mid-transfer by
@@ -387,10 +399,10 @@ static int ata_finish_reset(const struct ata_txn *txn)
  * would hold the channel past its deadline for a command it can no longer
  * start; it leaves the reset to the next one. No command is issued after a
  * reset before the disk's own diagnostic says it passed, however many owners
- * that takes (ATA_CH_*). The status found is left
- * in the transaction for ata_report_reset() to log once the channel is given
- * back: klog can write the live disk log, which takes a volume lock whose
- * holder may be waiting for this channel. */
+ * that takes (ATA_CH_*). The status found is left in the transaction for
+ * ata_report_reset() to log once the channel is given back: klog can write the
+ * live disk log, which takes a volume lock whose holder may be waiting for
+ * this channel. */
 static int ata_ready_for_command(struct ata_txn *txn)
 {
     uint64_t idle_by = txn->deadline;
@@ -407,7 +419,10 @@ static int ata_ready_for_command(struct ata_txn *txn)
         ready = !(ata_read_status() & (ATA_SR_BSY | ATA_SR_DRQ));
         break;
     case ATA_CH_RESETTING:
-        return ata_finish_reset(txn);
+        ready = ata_finish_reset(txn) == 0;
+        if (!ready && s_ata_channel_state == ATA_CH_RESETTING)
+            return -1;              /* it still has time; this caller has none */
+        break;
     default:
         break;
     }
@@ -427,9 +442,9 @@ static int ata_ready_for_command(struct ata_txn *txn)
     txn->reset = s_ata_stuck_status;
     if (ata_soft_reset() != 0)
         return -1;
-    s_ata_reset_at = uptime_ns();
+    s_ata_reset_at = mono_ns();
     s_ata_channel_state = ATA_CH_RESETTING;
-    return ata_finish_reset(txn);
+    return ata_finish_reset(txn) == 0 ? ata_may_start(txn) : -1;
 }
 
 /* Called with the channel given back. */

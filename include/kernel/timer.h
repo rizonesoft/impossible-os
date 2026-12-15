@@ -57,7 +57,7 @@ int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz);
 
 /* Busy-wait a minimum time a device's specification demands, and say whether
  * it was measured: 0 when at least `us` microseconds passed on a hardware
- * counter, -1 when that could not be shown (no such counter, or it stopped).
+ * counter (or `us` is 0), -1 when that could not be shown (no such counter, or it stopped).
  * A caller that gets -1 does not treat the device as having had its time.
  * Touches no device and works with interrupts off. */
 int timer_stall_us(uint32_t us);
@@ -71,15 +71,19 @@ typedef struct timer_step {
 } timer_step_t;
 typedef uint64_t (*timer_step_fn)(timer_step_t *s);
 
-/* The wait itself, on a given counter, and the step of a TSC that reads `tsc`
+/* The wait itself, on a given counter that is dead once `dead_reads` reads in
+ * a row have proved nothing, and the step of a TSC that reads `tsc`
  * on `cpu` (exposed for their tests). */
-int timer_stall_on(timer_step_fn step_ns, uint32_t us);
+int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
 
-/* Consecutive reads that prove nothing and so end a wait as a stopped counter
- * rather than spinning forever. The counters used advance on every read or
- * nearly so: a million such reads is not a coarse counter, it is a dead one. */
-#define TIMER_STALL_DEAD_READS 1000000u
+/* Reads in a row that prove nothing and so mean the counter has stopped. Each
+ * counter moves on every read or nearly so; the limits differ by what a read
+ * costs, and keep a dead one to some milliseconds: the PM timer takes three
+ * port reads (about 1 us) a sample, the HPET one slow bus read. */
+#define TIMER_STALL_DEAD_TSC  1000000u
+#define TIMER_STALL_DEAD_HPET 65536u
+#define TIMER_STALL_DEAD_PM   4096u
 
 /* Return the monotonic tick counter from the active timer backend.
  * Safe to call before g_system_timer is set (returns 0). */
