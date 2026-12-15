@@ -9019,14 +9019,19 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
     except BusError as exc:
         raise BusRetry(str(exc)) from None
     try:
-        chain_refusal = _chain_refusal(handoff, args.handoff_id)
-        if chain_refusal:
+        try:
+            chain_refusal = _chain_refusal(handoff, args.handoff_id)
+            if chain_refusal:
+                raise BusChainRefused(chain_refusal)
+            return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin, tree=wt)
+        except BusChainRefused:
+            # Main finishes the chain, whatever refused it, and a stop is never dropped: without it main runs
+            # the rounds the worker's chain had ended, and never asks for the findings the stop left open.
             if handoff.get("stop_lines"):
                 main_manifest = repo_root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
                 main_manifest.parent.mkdir(parents=True, exist_ok=True)
                 _import_stops(review_pin, main_manifest, handoff.get("stop_lines"))
-            raise BusChainRefused(chain_refusal)
-        return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin, tree=wt)
+            raise
     except lanes.BusContention as exc:
         raise BusRetry(str(exc)) from None
     finally:

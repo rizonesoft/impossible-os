@@ -1771,6 +1771,14 @@ def test_a_chain_the_spiral_detector_stopped_hands_off_and_main_reads_the_stop(f
     assert gate._active_stop(primary, TODO, "1")
     receipts, readable = gate._pass_receipts(primary, TODO, "1")
     assert fl._judge(gate)(primary, "1", receipts, readable, picked, True, todo=TODO, stopped=True) == []
+    # Main reviewed the integrated code before importing: the passes are refused, the stop still arrives.
+    ledger.unlink()
+    with open(ledger.parent / "manifest.jsonl", "a") as f:
+        f.write(json.dumps({"kind": "round", "todo": TODO, "section": 1, "head": picked, "jobId": "main-r",
+                            "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True, "highest": "P2"}) + "\n")
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 66 and "main already reviewed" in r.stderr, r.stdout + r.stderr
+    assert [json.loads(x) for x in ledger.read_text().splitlines() if x.strip()] == [stop]
 
 
 @pytest.mark.parametrize("carried", [True, False])
