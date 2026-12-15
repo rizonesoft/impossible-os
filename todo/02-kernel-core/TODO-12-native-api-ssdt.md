@@ -2529,8 +2529,9 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P2, same pass, `src/kernel/time/mono_clock.c:745-751`. Fixed: a demotion names the source it judged, and does nothing once the clock has left it.
   - P3, same pass, `src/kernel/time/mono_clock.c:801-808`. Fixed: the check reads the PM timer value the tick has just banked, not the port again.
   - P1, performance pass at `8a57b5b7b`, `src/kernel/timer.c:73-116`. Fixed: an interrupts-off sleep passes over a stopped TSC as well, and every such wait ends after a bounded number of reads (`test_sleep_poll_span_is_bounded`).
-  - P2, performance pass at `f47658c07`, `src/kernel/timer.c:126-129`. Fixed: a reset nothing can time is not started, and the measured wait fails at once when there is no counter (`test_ata_unmeasured_reset_is_not_trusted`).
-  - P2, performance pass at `da6db6159`, `src/kernel/drivers/ata.c:278-286`. Fixed: the counter is tried before the time left is judged, so a caller held up there starts no reset (same test).
+  - P2, performance pass at `f47658c07`, `src/kernel/timer.c:126-129`. Fixed: the measured wait fails at once when there is no counter, so a reset nothing can time releases the channel at once and is not trusted (`test_mono_stopped_clock_is_replaced`).
+  - P2, performance pass at `da6db6159`, `src/kernel/drivers/ata.c:278-286`. Fixed: the trial wait that the previous fix put before a reset is gone, so nothing waits between judging the time left and starting it.
+  - P2, performance pass at `202cc1b89`, `src/kernel/drivers/ata.c:432-441`. Fixed by the same removal: a caller with no time left waits for nothing.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
