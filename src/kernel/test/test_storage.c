@@ -1502,7 +1502,7 @@ static void test_ata_reset_fits_the_deadline(void)
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
-    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 9u);
     ata_test_set_io(&io);
     late = ata_flush();
     late_reset = s_ata_srst_at;
@@ -1512,14 +1512,14 @@ static void test_ata_reset_fits_the_deadline(void)
     next = ata_flush();
     ata_test_set_io((const struct ata_test_io *)0);
     (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
-    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "half of 5 ms is too little: the flush fails");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)late, (uint64_t)(int64_t)-1, "half of 9 ms is too little: the flush fails");
     TEST_ASSERT_EQ(late_reset, 0ull, "without starting a reset it cannot finish in time");
     TEST_ASSERT_EQ((uint64_t)(int64_t)next, 0ull, "the next flush completes");
     TEST_ASSERT(s_ata_reads_before_srst <= 2u, "having looked once and reset the channel, not waited on it");
 
     /* The device finishes by itself between the two callers. */
     s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
-    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 9u);
     ata_test_set_io(&io);
     late = ata_flush();
     s_ata_srst_off_at = 1u;                         /* the fake reads idle from here on */

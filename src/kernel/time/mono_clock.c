@@ -508,8 +508,17 @@ void mono_clock_pmtmr_sync(void)
  * caller passes the source id it acquire-loaded so a concurrent demotion cannot
  * change the source mid-read. Also used by mono_clock_demote() to read the new
  * target's raw value before computing its continuation offset. */
+#ifdef KERNEL_TESTS
+static uint32_t s_test_frozen_src = MONO_SRC_NONE;   /* this source reads s_test_frozen_ns */
+static uint64_t s_test_frozen_ns;
+#endif
+
 static uint64_t mono_raw_ns(uint32_t s)
 {
+#ifdef KERNEL_TESTS
+    if (s != MONO_SRC_NONE && __atomic_load_n(&s_test_frozen_src, __ATOMIC_ACQUIRE) == s)
+        return s_test_frozen_ns;
+#endif
     switch (s) {
     case MONO_SRC_TSC: {
         uint64_t ticks = rdtsc_ordered();
@@ -760,6 +769,60 @@ void mono_clock_demote(uint32_t to_src, uint32_t drift_ppm)
          mono_src_name(cur), mono_src_name(to_src), (uint64_t)drift_ppm);
 }
 
+/* ---- A source that stops -------------------------------------------------- *
+ * When the active source stops, mono_ns() returns a constant: no nanosecond
+ * timer expires, and every sleep and timed wait on one hangs. The tick
+ * interrupt does not depend on the source, so it is what notices. Only the BSP
+ * ticks, so the state below has one writer. */
+#define MONO_STALL_CHECK_TICKS 8u   /* a PM timer sample is slow port I/O */
+#define MONO_STALL_STRIKES     2u   /* checks in a row that found it where it was */
+
+static int mono_source_moves(uint32_t src)
+{
+    uint64_t first = mono_raw_ns(src);
+    uint32_t i;
+
+    if (src == MONO_SRC_LAPIC)
+        return 1;                   /* the tick this is called from */
+    for (i = 0; i < 64u; i++)
+        if (mono_raw_ns(src) != first)
+            return 1;
+    return 0;
+}
+
+void mono_clock_stall_check(void)
+{
+    static const uint32_t k_fallback[] = { MONO_SRC_HPET, MONO_SRC_PMTMR, MONO_SRC_LAPIC };
+    static uint32_t s_ticks, s_strikes, s_src = MONO_SRC_NONE;
+    static uint64_t s_last;
+    uint32_t src, i;
+    uint64_t now;
+
+    if (++s_ticks < MONO_STALL_CHECK_TICKS)
+        return;
+    s_ticks = 0;
+    src = __atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE);
+    if (src == MONO_SRC_NONE || src == MONO_SRC_LAPIC)
+        return;
+    now = mono_raw_ns(src);
+    if (src != s_src || now != s_last) {
+        s_src = src;
+        s_last = now;
+        s_strikes = 0;
+        return;
+    }
+    if (++s_strikes < MONO_STALL_STRIKES)
+        return;
+    s_strikes = 0;
+    for (i = 0; i < sizeof(k_fallback) / sizeof(k_fallback[0]); i++) {
+        if (k_fallback[i] == src || !mono_source_qualify(k_fallback[i]) || !mono_source_moves(k_fallback[i]))
+            continue;
+        klog(LOG_WARN, "time", "clocksource: %s has stopped", mono_src_name(src));
+        mono_clock_demote(k_fallback[i], MONO_DRIFT_PPM_MAX);
+        return;
+    }
+}
+
 /* ---- Watchdog kworker job ------------------------------------------------- *
  * Runs at PASSIVE on the kworker pool (~0.5 s). Monitors ONLY an active TSC --
  * the one source that drifts under SMM/C-state/thermal effects -- against an
@@ -875,3 +938,22 @@ void mono_clock_watchdog_init(void)
              "clocksource watchdog: monitoring TSC against HPET reference");
     }
 }
+
+#ifdef KERNEL_TESTS
+uint32_t mono_clock_test_freeze(void)
+{
+    uint32_t src = __atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE);
+
+    s_test_frozen_ns = mono_raw_ns(src);
+    __atomic_store_n(&s_test_frozen_src, src, __ATOMIC_RELEASE);
+    return src;
+}
+
+void mono_clock_test_thaw(uint32_t src)
+{
+    __atomic_store_n(&s_test_frozen_src, MONO_SRC_NONE, __ATOMIC_RELEASE);
+    s_wd_primed = 0;    /* the drift watchdog may hold a frozen sample */
+    s_wd_strikes = 0;
+    __atomic_store_n(&s_active_src, src, __ATOMIC_RELEASE);
+}
+#endif

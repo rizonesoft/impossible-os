@@ -2515,8 +2515,13 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] A reset is begun only with the time its waits can take, and a wait whose counter is given up moves to the next one
   - P2 x 2, performance pass at `c1cc71a80`. A reset needs 4 ms left, since its two waits take 3 ms where no counter measures them (`test_ata_reset_fits_the_deadline`, shown red first).
   - A TSC demoted during a wait ends that wait at once and the whole wait runs again on the new source (`test_timer_stall_is_measured_or_fails`, `timer_stall_us()`).
-- [x] A clock that stops for good while a reset is waited for is the clock layer's: every timed wait and sleep hangs with it, so no driver can bound it alone (Q156)
+- [x] A clock that stops for good while a reset is waited for is replaced by the clock layer, so the wait ends (Q156)
   - P1, performance pass at `c1cc71a80`, `src/kernel/drivers/ata.c:364-373` -> XREF: `02-kernel-core/TODO-08-time-filetime-management.md` section 18 (item: "An active clock that stops after boot is noticed and replaced")
+  - P1 again, performance pass at `e02b9975b`, `src/kernel/drivers/ata.c:168-185`. Fixed: the tick interrupt moves the clock off a source that has stopped (`mono_clock_stall_check()`, `test_mono_stopped_clock_is_replaced`).
+- [x] A clock change late in the reset's wait can use more time than was set aside for it
+  - P2, performance pass at `e02b9975b`, `src/kernel/timer.c:216-221`. Fixed: the reset is admitted with 5 ms left, which covers the second wait run twice.
+- [x] A reset is admitted on a clock value that may be old
+  - P2, performance pass at `e02b9975b`, `src/kernel/drivers/ata.c:422-427`. Fixed: the driver reads one precise clock for its deadline, its polls and the admission (`ata_now_ns()`).
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

@@ -11,9 +11,14 @@
  * ============================================================================ */
 
 #include "kernel/test/test.h"
+#include "kernel/test/klog_suppress.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/time/timer_resolution.h"
 #include "kernel/sched/task.h"
+#include "kernel/sched/dpc.h"
+#include "kernel/sched/ktimer.h"
+#include "kernel/sched/event.h"
+#include "kernel/timer.h"
 #include "kernel/time/wall_clock.h"
 #include "kernel/time/timezone.h"
 #include "kernel/time/ntp_adj.h"
@@ -485,6 +490,51 @@ static void test_set_system_time_invalidates_ntp(void)
                    "manual set clears stored NTP slew");
 }
 
+static void stopped_clock_backstop(KDPC *dpc, void *context, void *arg1, void *arg2)
+{
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+    event_set((event_t *)context);
+}
+
+/* When the active clock stops, the tick notices and moves to one that runs, so
+ * time goes on from where it stood and a wait that began on it ends. A timer
+ * counted in ticks ends the wait if nothing else does. */
+static void test_mono_stopped_clock_is_replaced(void)
+{
+    uint32_t src = mono_clock_source_id();
+    uint32_t now_src;
+    uint64_t stood, after;
+    int signalled;
+    event_t nap;
+    kernel_timer_t backstop;
+    KDPC dpc;
+
+    if (src != MONO_SRC_TSC && src != MONO_SRC_HPET) {
+        TEST_SKIP("the active clock has no test stop");
+        return;
+    }
+    TEST_KLOG_SUPPRESS("time");
+    event_init(&nap, "stopped_clock", EVENT_MANUAL_RESET, 0);
+    KeInitializeDpc(&dpc, stopped_clock_backstop, &nap);
+    KeInitializeTimer(&backstop);
+    stood = mono_ns();
+    (void)mono_clock_test_freeze();
+    KeSetTimer(&backstop, system_get_ticks() + 2u * system_get_freq(), &dpc);
+    signalled = event_wait_timeout(&nap, 20u);
+    now_src = mono_clock_source_id();
+    after = mono_ns();
+    mono_clock_test_thaw(src);
+    (void)KeCancelTimer(&backstop);
+    KeFlushQueuedDpcs();
+    TEST_ASSERT_EQ((uint64_t)(int64_t)signalled, 0ull, "a wait begun on the stopped clock times out");
+    TEST_ASSERT(now_src != src, "the clock moved to another source");
+    TEST_ASSERT(after >= stood + 20000000u, "time goes on from where it stood");
+    TEST_ASSERT(after < stood + 10000000000ull, "without a leap");
+    TEST_ASSERT_EQ(mono_clock_source_id(), src, "and the test leaves the clock as it was");
+}
+
 /* Clocksource watchdog drift classify: mono_drift_ppm() computes the absolute
  * ppm deviation between a reference-clock delta and the active-source delta over
  * the same window. The watchdog demotes when this exceeds MONO_DRIFT_UNSTABLE_PPM.
@@ -874,6 +924,8 @@ void test_register_time(void)
                             test_ntp_source_for_correction, TEST_CAT_SCHED);
     test_suite_register_cat("time: manual set invalidates NTP discipline",
                             test_set_system_time_invalidates_ntp, TEST_CAT_SCHED);
+    test_suite_register_cat("time: a clock that stops is replaced",
+                            test_mono_stopped_clock_is_replaced, TEST_CAT_SCHED);
     test_suite_register_cat("time: clocksource watchdog drift ppm classify",
                             test_mono_drift_ppm, TEST_CAT_SCHED);
     test_suite_register_cat("time: NTP wall-floor clamp + generation gate",

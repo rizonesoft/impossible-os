@@ -92,6 +92,7 @@ static uint64_t pit_irq_handler(struct interrupt_frame *frame)
     extern void nt_timer_tick(void);
     extern uint32_t ktimer_expire_current_cpu(void);
     extern void mono_clock_pmtmr_advance(void);
+    extern void mono_clock_stall_check(void);
     /* Same post-tick order as lapic_timer_handler(): tick + callback,
      * EOI, PMTMR epoch advance (no-op unless PMTMR is the active source),
      * KUSD time for user readers, NT timer scan (sees fresh KUSD),
@@ -101,6 +102,7 @@ static uint64_t pit_irq_handler(struct interrupt_frame *frame)
     pit_tick_increment();
     irq_eoi(IRQ_TIMER);
     mono_clock_pmtmr_advance();
+    mono_clock_stall_check();
     kusd_update_time();
     nt_timer_tick();
     ktimer_expire_current_cpu();

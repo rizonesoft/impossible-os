@@ -173,8 +173,19 @@ uint32_t mono_drift_ppm(uint64_t ref_ns, uint64_t src_ns);
 #define MONO_WATCHDOG_MAX_SKEW_NS  50000u   /* 50 us */
 
 
-/* Demote the active monotonic source to to_src at runtime (PASSIVE/thread
- * context only -- the watchdog kworker job). Re-anchors to_src to the current
+/* Called by the timer interrupt: notices an active source that has stopped and
+ * moves the clock to the next one that runs, from where it stood. */
+void mono_clock_stall_check(void);
+
+#ifdef KERNEL_TESTS
+/* Stop the active source (a TSC or an HPET), and put it back as it was. */
+uint32_t mono_clock_test_freeze(void);
+void mono_clock_test_thaw(uint32_t src);
+#endif
+
+/* Demote the active monotonic source to to_src at runtime, from a thread (the
+ * watchdog kworker job) or the timer interrupt (mono_clock_stall_check).
+ * Re-anchors to_src to the current
  * mono value, engages the mono-wide floor, then atomically publishes the new
  * active descriptor so mono_ns() never tears or steps backward. No-op if to_src
  * is not an initialized source or is already active. drift_ppm is logged. */

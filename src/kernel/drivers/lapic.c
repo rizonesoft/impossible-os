@@ -1233,7 +1233,9 @@ static uint64_t lapic_timer_handler(struct interrupt_frame *frame)
      * fresh far faster than the 24-bit ~4.69 s wrap. */
     {
         extern void mono_clock_pmtmr_advance(void);
+        extern void mono_clock_stall_check(void);
         mono_clock_pmtmr_advance();
+        mono_clock_stall_check();
     }
 
     /* Update KUSER_SHARED_DATA time fields for user-mode readers */

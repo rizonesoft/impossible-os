@@ -1,6 +1,6 @@
 {
-  "total_suites": 4317,
-  "total_assertions": 24229,
+  "total_suites": 4318,
+  "total_assertions": 24234,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -113,7 +113,7 @@
     {"file": "test_storage.c", "suites": 42, "assertions": 300},
     {"file": "test_swap.c", "suites": 1, "assertions": 4},
     {"file": "test_syscall_filter.c", "suites": 8, "assertions": 42},
-    {"file": "test_time.c", "suites": 25, "assertions": 135},
+    {"file": "test_time.c", "suites": 26, "assertions": 140},
     {"file": "test_timer_tick_cb.c", "suites": 4, "assertions": 8},
     {"file": "test_tpm_attest.c", "suites": 17, "assertions": 154},
     {"file": "test_tpm_attest_report.c", "suites": 9, "assertions": 160},

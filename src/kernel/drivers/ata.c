@@ -121,11 +121,20 @@ static uint32_t s_ata_test_hold_ms;         /* the holder's own hold, 0 = until 
 static int s_ata_test_reset_held = -1;      /* the last reset log: 1 channel held, 0 given back */
 #endif
 
-/* Whether a take that started at `start` (uptime_ns) has spent its budget.
+/* The driver's one clock. uptime_ns() alone can be up to eight ticks behind
+ * where the PM timer is the clock; it serves where there is no mono_ns(). */
+static uint64_t ata_now_ns(void)
+{
+    uint64_t ns = mono_ns();
+
+    return ns ? ns : uptime_ns();
+}
+
+/* Whether a take that started at `start` (ata_now_ns) has spent its budget.
  * With no clock running nothing was waited for, so nothing is spent. */
 static int ata_channel_expired(uint64_t start, uint32_t wait_ms)
 {
-    uint64_t now = uptime_ns();
+    uint64_t now = ata_now_ns();
 
 #ifdef KERNEL_TESTS
     now += s_ata_test_skew_ns;
@@ -144,7 +153,7 @@ static int ata_channel_can_block(uint64_t start)
     return start != 0 && KeGetCurrentIrql() <= APC_LEVEL && thread_current() != NULL;
 }
 
-/* One transaction: when it must be over (uptime_ns; 0 for a caller that
+/* One transaction: when it must be over (ata_now_ns; 0 for a caller that
  * cannot sleep, whose polls are counted instead), and the status a channel
  * reset found. The deadline is set once, as the caller starts to wait for the
  * channel, and covers the idle check, every data phase and the completion. It
@@ -172,7 +181,7 @@ static int ata_poll_again(uint64_t deadline, uint32_t *polls)
     ++*polls;
     if (deadline == 0)
         return *polls < ATA_POLL_LIMIT;
-    now = uptime_ns();
+    now = ata_now_ns();
     if (now >= deadline)
         return 0;
     if (*polls >= ATA_POLL_SPIN) {
@@ -188,7 +197,7 @@ static int ata_poll_again(uint64_t deadline, uint32_t *polls)
 static int ata_channel_take(struct ata_txn *txn)
 {
     uint32_t wait_ms = s_ata_budget_ms;
-    uint64_t start = uptime_ns();
+    uint64_t start = ata_now_ns();
     int got;
 
     txn->reset = ATA_NO_RESET;
@@ -250,8 +259,9 @@ static void ata_delay(void)
 #define ATA_SRST        0x04u
 #define ATA_SRST_US     5u
 #define ATA_SRST_OFF_US 2000u
-/* What the two waits take at most: 3 ms where no counter measures them. */
-#define ATA_SRST_NEED_NS 4000000ull
+/* What the two waits take at most: twice their time, when the clock moves to
+ * another counter at their very end, and 3 ms where no counter measures them. */
+#define ATA_SRST_NEED_NS 5000000ull
 static int ata_stall_us(uint32_t us)
 {
 #ifdef KERNEL_TESTS
@@ -285,8 +295,7 @@ static int ata_soft_reset(void)
 #define ATA_RESET_MAX_MS 31000u
 static uint8_t  s_ata_channel_state;
 static uint8_t  s_ata_stuck_status;   /* what it read when found stuck, for the log */
-/* When the reset under way is overdue, on mono_ns(): uptime_ns() can be a
- * value from before the reset. */
+/* When the reset under way is overdue. */
 static uint64_t s_ata_reset_by;
 
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
@@ -357,7 +366,7 @@ static int ata_reset_passed(void)
  * once, since stopping it would tear a write the device is taking. */
 static int ata_may_start(const struct ata_txn *txn)
 {
-    return (txn->deadline == 0 || uptime_ns() < txn->deadline) ? 0 : -1;
+    return (txn->deadline == 0 || ata_now_ns() < txn->deadline) ? 0 : -1;
 }
 
 /* Wait for the reset under way to end, as long as both the caller and the reset
@@ -370,7 +379,7 @@ static int ata_finish_reset(const struct ata_txn *txn)
     if (wait_by > s_ata_reset_by)
         wait_by = s_ata_reset_by;
     if (ata_channel_idle(ata_read_status, wait_by) != 0) {
-        if (mono_ns() >= s_ata_reset_by)
+        if (ata_now_ns() >= s_ata_reset_by)
             s_ata_channel_state = ATA_CH_RESET_DUE;
         return -1;
     }
@@ -393,7 +402,7 @@ static int ata_finish_reset(const struct ata_txn *txn)
 static int ata_ready_for_command(struct ata_txn *txn)
 {
     uint64_t idle_by = txn->deadline;
-    uint64_t now = uptime_ns();
+    uint64_t now = ata_now_ns();
     int ready = 0;
 
     switch (s_ata_channel_state) {
@@ -420,7 +429,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     if (s_ata_channel_state != ATA_CH_RESET_DUE)
         s_ata_stuck_status = inb(ATA_STATUS);
     if (txn->deadline != 0 &&
-        uptime_ns() + ATA_SRST_NEED_NS >= txn->deadline) {
+        ata_now_ns() + ATA_SRST_NEED_NS >= txn->deadline) {
         if (s_ata_channel_state == ATA_CH_READY)
             s_ata_channel_state = ATA_CH_STUCK;
         return -1;
@@ -429,7 +438,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     txn->reset = s_ata_stuck_status;
     if (ata_soft_reset() != 0)
         return -1;
-    s_ata_reset_by = mono_ns() + ATA_RESET_MAX_MS * 1000000ull;
+    s_ata_reset_by = ata_now_ns() + ATA_RESET_MAX_MS * 1000000ull;
     s_ata_channel_state = ATA_CH_RESETTING;
     return ata_finish_reset(txn) == 0 ? ata_may_start(txn) : -1;
 }
@@ -811,9 +820,9 @@ static void ata_test_holder(void *arg)
 
     (void)arg;
     mutex_lock(&s_ata_channel);
-    until = uptime_ns() + (uint64_t)s_ata_test_hold_ms * 1000000ull;
+    until = ata_now_ns() + (uint64_t)s_ata_test_hold_ms * 1000000ull;
     s_ata_test_holding = 1;
-    while (s_ata_test_hold_ms ? uptime_ns() < until : !s_ata_test_release) {
+    while (s_ata_test_hold_ms ? ata_now_ns() < until : !s_ata_test_release) {
         sleep_ms(1);
         yield();                           /* runnable, and preemptible with or without a tick */
     }
@@ -831,7 +840,7 @@ int ata_test_holder_start(uint32_t hold_ms)
 
 void ata_test_reset_due_in(uint32_t ms)
 {
-    s_ata_reset_by = mono_ns() + ms * 1000000ull;
+    s_ata_reset_by = ata_now_ns() + ms * 1000000ull;
 }
 
 void ata_test_set_io(const struct ata_test_io *io)
