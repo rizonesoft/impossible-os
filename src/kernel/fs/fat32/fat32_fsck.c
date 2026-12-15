@@ -806,12 +806,12 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     }
 
     /* Report */
-    klog((traversal_failed || (fix && repair_failed)) ? LOG_WARN : LOG_INFO, "fsck",
+    klog((traversal_failed || (fix && (repair_failed || lost_clusters))) ? LOG_WARN : LOG_INFO, "fsck",
          "%u errors, %u cross-links, %u lost clusters -- %s",
          (uint64_t)errors, (uint64_t)cross_links, (uint64_t)lost_clusters,
          traversal_failed ? "Errors remain (partial walk)" :
          (fix && repair_failed) ? "Errors remain (a repair could not be written)" :
-         (fix ? (lost_clusters ? "Usable, lost clusters kept" : errors ? "Fixed" : "Clean") :
+         (fix ? (lost_clusters ? "Lost clusters kept for repair" : errors ? "Fixed" : "Clean") :
                 (errors ? "Errors remain" : "Clean")));
 
     /* Return contract:

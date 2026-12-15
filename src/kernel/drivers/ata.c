@@ -241,6 +241,47 @@ static void ata_delay(void)
     inb(ATA_ALT_STATUS);
 }
 
+/* Wait at least `us` microseconds, on any clock or none. Over once the clock
+ * has moved by that and one timer tick, which holds for one that moves only at
+ * a tick; or sooner, once the alternate status has been read for that long at
+ * the 100 ns a read is taken to last, unless the clock moved and says less. */
+static void ata_wait_us(uint32_t us)
+{
+    uint32_t freq = system_get_freq();
+    uint64_t tick = freq ? NSEC_PER_SEC / freq : 0;
+    uint64_t want = (uint64_t)us * 1000u;
+    uint64_t start = uptime_ns();
+    uint32_t reads = 0;
+
+    for (;;) {
+        uint64_t gone;
+
+        (void)inb(ATA_ALT_STATUS);
+        if (++reads % 10u != 0)
+            continue;
+        gone = uptime_ns() - start;
+        if (gone >= want + tick && gone != 0)
+            return;
+        if (reads >= us * 10u && (gone == 0 || gone >= want))
+            return;
+    }
+}
+
+/* Software reset of the channel, by the times the ATA standard sets: SRST
+ * held for 5 us, and the status not looked at until 2 ms after it is let go.
+ * A controller may ignore a shorter one, or show a passing idle status. The
+ * caller then waits for BSY to clear. */
+#define ATA_SRST        0x04u
+#define ATA_SRST_US     5u
+#define ATA_SRST_OFF_US 2000u
+static void ata_soft_reset(void)
+{
+    outb(ATA_DEV_CTRL, ATA_SRST);
+    ata_wait_us(ATA_SRST_US);
+    outb(ATA_DEV_CTRL, 0x00);
+    ata_wait_us(ATA_SRST_OFF_US);
+}
+
 /* --- Wait for BSY to clear (with timeout; the init probe only) --- */
 static int ata_wait_bsy(void)
 {
@@ -307,10 +348,10 @@ static int ata_may_start(const struct ata_txn *txn)
  * cleanly; if it is still not idle the command is refused, never issued. The
  * first wait takes at most half of the time left, so the reset has the rest to
  * work in; a caller with none left still resets, or the next one would spend
- * half of its own time on the same stuck channel. The status it found is left in the transaction for
- * ata_report_reset() to log once the channel is given back: klog can write the
- * live disk log, which takes a volume lock whose holder may be waiting for
- * this channel. */
+ * half of its own time on the same stuck channel. The status it found is left
+ * in the transaction for ata_report_reset() to log once the channel is given
+ * back: klog can write the live disk log, which takes a volume lock whose
+ * holder may be waiting for this channel. */
 static int ata_ready_for_command(struct ata_txn *txn)
 {
     uint64_t idle_by = txn->deadline;
@@ -321,10 +362,7 @@ static int ata_ready_for_command(struct ata_txn *txn)
     if (ata_channel_idle(ata_read_status, idle_by) == 0)
         return ata_may_start(txn);
     txn->reset = inb(ATA_STATUS);
-    outb(ATA_DEV_CTRL, 0x04);
-    ata_delay();
-    outb(ATA_DEV_CTRL, 0x00);
-    ata_delay();
+    ata_soft_reset();
     if (ata_channel_idle(ata_read_status, txn->deadline) != 0)
         return -1;
     return ata_may_start(txn);
@@ -349,9 +387,9 @@ static int ata_wait_drq(uint64_t deadline)
 
     do {
         status = inb(ATA_STATUS);
-        if (status & ATA_SR_ERR)
-            return -1;
-        if (status & ATA_SR_DF)
+        if (status & ATA_SR_BSY)
+            continue;   /* no other bit means anything while BSY is set */
+        if (status & (ATA_SR_ERR | ATA_SR_DF))
             return -1;
         if (status & ATA_SR_DRQ)
             return 0;
@@ -465,10 +503,7 @@ int ata_init(void)
     s_ata_usable    = 0u;
 
     /* Soft reset the primary ATA bus */
-    outb(ATA_DEV_CTRL, 0x04);    /* Set SRST bit */
-    ata_delay();
-    outb(ATA_DEV_CTRL, 0x00);    /* Clear SRST bit */
-    ata_delay();
+    ata_soft_reset();
 
     /* Wait for reset to complete (skip if no IDE controller) */
     if (ata_wait_bsy() < 0) {

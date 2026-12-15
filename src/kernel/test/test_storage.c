@@ -1249,6 +1249,14 @@ static void test_ata_channel_irqs_off_waiter_blocks(void)
                    "a waiter with interrupts off takes the channel once its owner lets go");
 }
 
+static int s_ata_fake_commands;   /* writes of the command register */
+static void ata_late_port_out(uint16_t port, uint8_t val)
+{
+    (void)val;
+    if (port == 0x1F7u)
+        s_ata_fake_commands++;
+}
+
 /* A channel that is busy until reset and ready after it. */
 static int s_ata_fake_was_reset;
 static uint8_t ata_fake_port_in(uint16_t port)
@@ -1277,7 +1285,7 @@ static void test_ata_reset_logged_after_channel_given(void)
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_fake_was_reset = 0;
-    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 100u);
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
     ata_test_set_io(&io);
     rc = ata_flush();
     (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
@@ -1286,6 +1294,83 @@ static void test_ata_reset_logged_after_channel_given(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)ata_test_reset_logged_held(), 0ull,
                    "and logs the reset with the channel given back");
     ata_test_set_io((const struct ata_test_io *)0);
+}
+
+/* A channel busy until reset that notes when the reset was asserted, when it
+ * was released, and when its status was first read after that. */
+static uint64_t s_ata_srst_at, s_ata_srst_off_at, s_ata_srst_read_at;
+static uint8_t ata_timed_port_in(uint16_t port)
+{
+    if (port != 0x1F7u)
+        return 0x80u;
+    if (s_ata_srst_off_at == 0)
+        return 0x80u;
+    if (s_ata_srst_read_at == 0)
+        s_ata_srst_read_at = uptime_ns();
+    return 0x40u;
+}
+
+static void ata_timed_port_out(uint16_t port, uint8_t val)
+{
+    if (port != 0x3F6u)
+        return;
+    if (val & 0x04u)
+        s_ata_srst_at = uptime_ns();
+    else
+        s_ata_srst_off_at = uptime_ns();
+}
+
+/* The software reset keeps the times the ATA standard sets: SRST asserted for
+ * at least 5 us, and no status read until 2 ms after it is released. A
+ * controller may ignore a shorter reset or show a passing idle status. */
+static void test_ata_reset_keeps_the_standard_times(void)
+{
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    int rc;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
+    ata_test_set_io(&io);
+    rc = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a flush on a channel left busy completes");
+    TEST_ASSERT(s_ata_srst_off_at - s_ata_srst_at >= 5000u, "the reset is held for 5 us");
+    TEST_ASSERT(s_ata_srst_read_at - s_ata_srst_off_at >= 2000000u, "and the status left alone for 2 ms after it");
+}
+
+/* A device that raises DRQ while it is still busy, then fails the command. */
+static uint32_t s_ata_busy_drq_reads;
+static uint8_t ata_busy_drq_port_in(uint16_t port)
+{
+    if (port != 0x1F7u || s_ata_fake_commands == 0)
+        return 0x40u;
+    return ++s_ata_busy_drq_reads <= 3u ? 0x88u : 0x41u;
+}
+
+/* While BSY is set no other status bit means anything: a DRQ seen with it
+ * starts no data phase, so the read reports the error that follows instead of
+ * returning 512 bytes the device never offered. */
+static void test_ata_drq_while_busy_moves_no_data(void)
+{
+    static const struct ata_test_io io = { ata_busy_drq_port_in, ata_late_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint8_t buf[512] = { 0 };
+    int rc;
+
+    s_ata_fake_commands = 0;
+    s_ata_busy_drq_reads = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 100u);
+    ata_test_set_io(&io);
+    rc = ata_read_sectors(0u, 1, buf);
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)-1, "the read fails with the device's error");
+    TEST_ASSERT(s_ata_busy_drq_reads > 3u, "seen once BSY cleared");
 }
 
 /* A device that is idle until it is given a command, then busy for
@@ -1364,7 +1449,6 @@ static void test_ata_deadline_covers_the_command(void)
 
 /* A device that answers ready, to a caller held up past its deadline while it
  * asked. */
-static int s_ata_fake_commands;
 static uint8_t ata_late_port_in(uint16_t port)
 {
     uint64_t until = uptime_ns() + 80ull * 1000000ull;
@@ -1373,13 +1457,6 @@ static uint8_t ata_late_port_in(uint16_t port)
     while (s_ata_fake_commands == 0 && uptime_ns() < until)
         ;
     return 0x40u;
-}
-
-static void ata_late_port_out(uint16_t port, uint8_t val)
-{
-    (void)val;
-    if (port == 0x1F7u)
-        s_ata_fake_commands++;
 }
 
 /* A caller preempted past its deadline after it took the channel starts no
@@ -1419,6 +1496,10 @@ void test_register_storage(void)
                             test_ata_channel_irqs_off_waiter_blocks, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA channel reset is logged after the channel is given back",
                             test_ata_reset_logged_after_channel_given, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA reset keeps the standard's times",
+                            test_ata_reset_keeps_the_standard_times, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA DRQ seen while busy moves no data",
+                            test_ata_drq_while_busy_moves_no_data, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: a slow ATA flush completes",
                             test_ata_slow_flush_completes, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: one deadline covers an ATA command",

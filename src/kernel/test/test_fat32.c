@@ -62,6 +62,7 @@ struct fx_volume {
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
     uint32_t             syncs;             /* device-cache syncs asked for */
     int                  fail_sync;         /* a sync reports failure */
+    uint32_t             synced_fat1[2];    /* FAT[1] of each copy as the last good sync left it */
     int                  clean_during_sync; /* an unmount marks the volume clean while a sync runs */
     int                  lock_watch;        /* count device I/O done outside the volume lock */
     uint32_t             io_irqs_off;       /* device I/O with interrupts off */
@@ -153,7 +154,11 @@ static int fx_flush(void *data)
         fx->clean_during_sync = 0;
         fat32_mark_clean(fx->vol);
     }
-    return fx->fail_sync ? -1 : 0;
+    if (fx->fail_sync)
+        return -1;
+    memcpy(&fx->synced_fat1[0], fx->disk + FX_RESERVED * 512u + 4u, 4u);
+    memcpy(&fx->synced_fat1[1], fx->disk + (FX_RESERVED + FX_FAT_SECTORS) * 512u + 4u, 4u);
+    return 0;
 }
 
 /* A volume of `sectors` sectors in clusters of `spc` sectors (the FAT's
@@ -6588,6 +6593,8 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     if (!mounted)
         mounted = fat32_init(&fx.dev);
     TEST_ASSERT(mounted == (struct fat32_volume *)0, "and so does one the device cannot sync");
+    TEST_ASSERT(fx_fsck_reported("Lost clusters kept"), "whose repair reports the cluster it kept");
+    TEST_ASSERT(!fx_fsck_reported("Usable"), "and leaves calling the volume usable to the mount");
     fx.fail_sync = 0;
     if (mounted) {
         fat32_dir_index_release(mounted);
@@ -6597,13 +6604,16 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     fx_disk_clean(&fx);
     fx.fail_read_lba = FX_RESERVED;
     fx.fail_read_once = 1;
-    fx.syncs = 0;
+    fx.synced_fat1[0] = fx.synced_fat1[1] = 0x0FFFFFFFu;   /* what the device holds: clean */
     mounted = fat32_init(&fx.dev);
     fx.fail_read_lba = FX_NO_FAULT;
     fx.fail_read_once = 0;
     TEST_ASSERT(mounted != (struct fat32_volume *)0, "the volume mounts after its repair");
     if (!mounted) { fx_close(&fx); return; }
-    TEST_ASSERT(fx.syncs > 0u, "with the marker synced");
+    TEST_ASSERT_EQ((fx.synced_fat1[0] | fx.synced_fat1[1]) & 0x08000000u, 0u,
+                   "and the marker was written before the device was synced");
+    disk_fat[1] = fx.synced_fat1[0];                 /* a power loss: only what was synced is left */
+    disk_fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 1u] = fx.synced_fat1[1];
     TEST_ASSERT_EQ((uint64_t)(int64_t)fat32_mark_clean(mounted), (uint64_t)(int64_t)-1,
                    "shutdown withholds the clean marker");
     TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "and the old one is gone from the device");

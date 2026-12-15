@@ -2468,6 +2468,15 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] [record] Section 47 describes removed recovery behavior as still shipped
   - P3, completion pass at `ad813b4d9`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2528-2555`. Fixed: the impact line and the commit references are corrected.
 
+- [x] ATA transfers data while the device is still busy
+  - P1, reconciliation pass at `7b969519e`, `src/kernel/drivers/ata.c:350-358`. Fixed: a data phase starts only with BSY clear (`test_ata_drq_while_busy_moves_no_data`).
+- [x] ATA recovery violates the software-reset timing requirements
+  - P2, reconciliation pass at `7b969519e`, `src/kernel/drivers/ata.c:323-330`. Fixed: one reset helper, for recovery and for the probe at boot, holds SRST 5 us and waits 2 ms before the status is read (`test_ata_reset_keeps_the_standard_times`).
+- [x] A failed marker sync still produces a usable-volume report
+  - P2, reconciliation pass at `7b969519e`, `src/kernel/fs/fat32/fat32_ops.c:1865-1873`. Fixed: fsck reports "Lost clusters kept for repair", and only the mount, after its sync, calls the volume usable.
+- [x] The durability regression does not establish write-before-sync ordering
+  - P3, reconciliation pass at `7b969519e`, `src/kernel/test/test_fat32.c:6597-6616`. Fixed: the fixture keeps what the last good sync left of both markers, and the remount starts from that.
+
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
 > **Spawned-by:** §44 (split)
