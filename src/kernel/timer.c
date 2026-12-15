@@ -22,6 +22,7 @@
 #include "kernel/time/mono_clock.h"
 #include "kernel/boot_timing.h"
 #include "kernel/acpi.h"
+#include "kernel/drivers/hpet.h"
 
 /* THE single source of truth -- set once by timer_hal_init() */
 timer_driver_t *g_system_timer = (timer_driver_t *)0;
@@ -121,25 +122,73 @@ static void sleep_ms_polled(uint32_t ms)
     }
 }
 
-/* Elapsed subtraction, not an absolute deadline, so a clock that wraps cannot
- * defeat it. A hardware source can still die while it is being read; the wait
- * then ends as a failure, wherever in the interval it stopped. */
-int timer_stall_on(uint64_t (*now_ns)(void), uint32_t us)
+/* Two reads of the TSC say how much time passed only when the same CPU took
+ * both: the counters of two CPUs need not agree, and nothing here corrects
+ * them. A step across a migration counts for nothing, which lengthens the
+ * wait and never shortens it. */
+uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz)
 {
-    uint64_t need = (uint64_t)us * 1000u;
-    uint64_t start = now_ns();
-    uint64_t last = start;
-    uint32_t same = 0;
+    uint64_t d = (s->primed && cpu == s->cpu && tsc > s->last) ? tsc - s->last : 0;
 
-    while (last - start < need) {
-        uint64_t now = now_ns();
+    s->last = tsc;
+    s->cpu = cpu;
+    s->primed = 1;
+    if (hz == 0)
+        return 0;
+    return d / hz * NSEC_PER_SEC + d % hz * NSEC_PER_SEC / hz;
+}
 
-        if (now != last) {
-            last = now;
-            same = 0;
-        } else if (++same > TIMER_STALL_DEAD_READS) {
+static uint64_t stall_step_tsc(timer_step_t *s)
+{
+    unsigned long flags = local_irq_save();
+    uint32_t cpu = smp_cpu_id();
+    uint64_t tsc = mono_tsc_raw();
+
+    local_irq_restore(flags);
+    return timer_tsc_step(s, cpu, tsc, mono_tsc_hz());
+}
+
+static uint64_t stall_step_hpet(timer_step_t *s)
+{
+    uint64_t now = hpet_ns();
+    uint64_t d = (s->primed && now > s->last) ? now - s->last : 0;
+
+    s->last = now;
+    s->primed = 1;
+    return d;
+}
+
+static uint64_t stall_step_pm(timer_step_t *s)
+{
+    uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
+    uint32_t now = acpi_pmtimer_read_value() & mask;
+    uint64_t d = s->primed ? mono_pmtmr_delta_ns((uint32_t)s->last, now, mask) : 0;
+
+    s->last = now;
+    s->primed = 1;
+    return d;
+}
+
+/* The counter itself and never mono_ns(), whose value another CPU's reading
+ * can push ahead in the middle of the wait. */
+int timer_stall_on(timer_step_fn step_ns, uint32_t us)
+{
+    /* The first and last reads can each be up to one count late; a count of
+     * the slowest counter (the PM timer) is 280 ns. */
+    uint64_t need = (uint64_t)us * 1000u + 1000u;
+    uint64_t gone = 0;
+    uint32_t still = 0;
+    timer_step_t s = { 0, 0, 0 };
+
+    (void)step_ns(&s);
+    while (gone < need) {
+        uint64_t d = step_ns(&s);
+
+        gone += d;
+        if (d != 0)
+            still = 0;
+        else if (++still > TIMER_STALL_DEAD_READS)
             return -1;
-        }
         __asm__ volatile("pause");
     }
     return 0;
@@ -149,10 +198,12 @@ int timer_stall_us(uint32_t us)
 {
     uint32_t src = mono_clock_source_id();
 
-    /* mono_ns(), not uptime_ns(): on the PM timer the latter is a value the
-     * timer interrupt last stored, which can be older than the wait. */
-    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET || src == MONO_SRC_PMTMR)
-        return timer_stall_on(mono_ns, us);
+    if (src == MONO_SRC_TSC)
+        return timer_stall_on(stall_step_tsc, us);
+    if (src == MONO_SRC_HPET)
+        return timer_stall_on(stall_step_hpet, us);
+    if (acpi_get_pmtimer_port() != 0)
+        return timer_stall_on(stall_step_pm, us);
     sleep_ms_polled((us + 999u) / 1000u);   /* the best there is, and not proof */
     return -1;
 }

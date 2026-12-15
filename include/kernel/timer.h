@@ -56,18 +56,29 @@ void sleep_ms(uint32_t ms);
 int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz);
 
 /* Busy-wait a minimum time a device's specification demands, and say whether
- * it was measured: 0 when at least `us` microseconds passed on a clock read
- * directly from hardware, -1 when that could not be shown (no such clock yet,
- * or it stopped). A caller that gets -1 does not treat the device as having
- * had its time. Touches no device and works with interrupts off. */
+ * it was measured: 0 when at least `us` microseconds passed on a hardware
+ * counter, -1 when that could not be shown (no such counter, or it stopped).
+ * A caller that gets -1 does not treat the device as having had its time.
+ * Touches no device and works with interrupts off. */
 int timer_stall_us(uint32_t us);
 
-/* The wait itself, on a given nanosecond clock (exposed for its tests). */
-int timer_stall_on(uint64_t (*now_ns)(void), uint32_t us);
+/* What a counter proves to have passed since the last call, in nanoseconds;
+ * the first call only notes where it stands. */
+typedef struct timer_step {
+    uint64_t last;
+    uint32_t cpu;
+    int      primed;
+} timer_step_t;
+typedef uint64_t (*timer_step_fn)(timer_step_t *s);
 
-/* Consecutive identical reads that end a wait as a stopped clock rather than
- * spinning forever. The clocks used advance on every read or nearly so: a
- * million identical samples is not a coarse clock, it is a dead one. */
+/* The wait itself, on a given counter, and the step of a TSC that reads `tsc`
+ * on `cpu` (exposed for their tests). */
+int timer_stall_on(timer_step_fn step_ns, uint32_t us);
+uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
+
+/* Consecutive reads that prove nothing and so end a wait as a stopped counter
+ * rather than spinning forever. The counters used advance on every read or
+ * nearly so: a million such reads is not a coarse counter, it is a dead one. */
 #define TIMER_STALL_DEAD_READS 1000000u
 
 /* Return the monotonic tick counter from the active timer backend.

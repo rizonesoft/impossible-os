@@ -1,6 +1,6 @@
 {
-  "total_suites": 4315,
-  "total_assertions": 24202,
+  "total_suites": 4317,
+  "total_assertions": 24219,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -60,7 +60,7 @@
     {"file": "test_highhalf.c", "suites": 17, "assertions": 133},
     {"file": "test_idt.c", "suites": 4, "assertions": 19},
     {"file": "test_ipc.c", "suites": 9, "assertions": 34},
-    {"file": "test_irq_timer.c", "suites": 26, "assertions": 113},
+    {"file": "test_irq_timer.c", "suites": 27, "assertions": 121},
     {"file": "test_ixfs.c", "suites": 33, "assertions": 213},
     {"file": "test_ixfs_fsck.c", "suites": 26, "assertions": 34},
     {"file": "test_json_builder.c", "suites": 10, "assertions": 23},
@@ -110,7 +110,7 @@
     {"file": "test_smbios_parse.c", "suites": 11, "assertions": 20},
     {"file": "test_smp_lifecycle.c", "suites": 35, "assertions": 138},
     {"file": "test_smp_rendezvous.c", "suites": 28, "assertions": 131},
-    {"file": "test_storage.c", "suites": 41, "assertions": 287},
+    {"file": "test_storage.c", "suites": 42, "assertions": 296},
     {"file": "test_swap.c", "suites": 1, "assertions": 4},
     {"file": "test_syscall_filter.c", "suites": 8, "assertions": 42},
     {"file": "test_time.c", "suites": 25, "assertions": 135},

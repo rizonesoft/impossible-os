@@ -1024,7 +1024,7 @@ static void ata_busy_port_out(uint16_t port, uint8_t val)
     if (port == 0x1F7u)
         s_ata_busy_commands++;
 }
-static const struct ata_test_io s_ata_busy_io = { ata_busy_port_in, ata_busy_port_out };
+static const struct ata_test_io s_ata_busy_io = { ata_busy_port_in, ata_busy_port_out, 0 };
 
 /* Start a holder thread and wait for it to own the channel; its tid, or -1
  * with no thread left behind, on which the caller must stop. */
@@ -1261,6 +1261,7 @@ static void ata_late_port_out(uint16_t port, uint8_t val)
 /* What a disk that passed its reset leaves in the task file: diagnostic code 1
  * and the ATA signature. Any other port reads idle and ready. */
 static uint8_t s_ata_fake_diag = 0x01u;
+static uint8_t s_ata_fake_head = 0xA0u;            /* master, head 0, the two obsolete bits set */
 static uint8_t ata_after_reset_in(uint16_t port)
 {
     switch (port) {
@@ -1269,6 +1270,7 @@ static uint8_t ata_after_reset_in(uint16_t port)
     case 0x1F3u: return 0x01u;
     case 0x1F4u:
     case 0x1F5u: return 0x00u;
+    case 0x1F6u: return s_ata_fake_head;
     default:     return 0x40u;
     }
 }
@@ -1293,7 +1295,7 @@ static void ata_fake_port_out(uint16_t port, uint8_t val)
  * (performance pass 7 P2). */
 static void test_ata_reset_logged_after_channel_given(void)
 {
-    static const struct ata_test_io io = { ata_fake_port_in, ata_fake_port_out };
+    static const struct ata_test_io io = { ata_fake_port_in, ata_fake_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -1349,11 +1351,12 @@ static void ata_timed_port_out(uint16_t port, uint8_t val)
  * is, without a second reset. */
 static void test_ata_reset_is_proven_by_the_diagnostic(void)
 {
-    static const struct ata_test_io bad_io = { ata_fake_port_in, ata_fake_port_out };
-    static const struct ata_test_io slow_io = { ata_timed_port_in, ata_timed_port_out };
+    static const struct ata_test_io bad_io = { ata_fake_port_in, ata_fake_port_out, 0 };
+    static const struct ata_test_io slow_io = { ata_timed_port_in, ata_timed_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
-    int first, second, passed, slow, after;
+    int first, second, head, passed, slow, slow2, aged, after;
+    uint32_t resets_slow, resets_aged;
 
     TEST_KLOG_SUPPRESS("ata");
     s_ata_fake_was_reset = 0;
@@ -1362,6 +1365,10 @@ static void test_ata_reset_is_proven_by_the_diagnostic(void)
     ata_test_set_io(&bad_io);
     first = ata_flush();
     second = ata_flush();
+    s_ata_fake_diag = 0x01u;
+    s_ata_fake_head = 0xB0u;                        /* the slave still selected */
+    head = ata_flush();
+    s_ata_fake_head = 0xA0u;
     s_ata_fake_diag = 0x81u;                        /* this disk passed; the other one did not */
     passed = ata_flush();
     s_ata_fake_diag = 0x01u;
@@ -1372,17 +1379,66 @@ static void test_ata_reset_is_proven_by_the_diagnostic(void)
     (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 40u);
     ata_test_set_io(&slow_io);
     slow = ata_flush();
+    slow2 = ata_flush() | ata_flush();
+    resets_slow = s_ata_resets;
+    ata_test_set_reset_ms(1u);                      /* it has had as long as a reset may take */
+    aged = ata_flush() | ata_flush();
+    resets_aged = s_ata_resets;
     s_ata_srst_slow = 0;
     after = ata_flush();
     ata_test_set_io((const struct ata_test_io *)0);
     (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
     TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)-1, "a failed diagnostic refuses the flush");
     TEST_ASSERT_EQ((uint64_t)(int64_t)second, (uint64_t)(int64_t)-1, "and the next one, though the status is idle");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)head, (uint64_t)(int64_t)-1, "a signature with the wrong disk selected too");
     TEST_ASSERT_EQ((uint64_t)(int64_t)passed, 0ull, "a passed one lets it through");
     TEST_ASSERT_EQ((uint64_t)(int64_t)slow, (uint64_t)(int64_t)-1,
                    "a disk still resetting at the deadline fails the flush");
     TEST_ASSERT_EQ((uint64_t)(int64_t)after, 0ull, "and serves the next once it is done");
-    TEST_ASSERT_EQ(s_ata_resets, 1u, "after one reset, not two");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)slow2, (uint64_t)(int64_t)-1, "as do the callers right behind it");
+    TEST_ASSERT_EQ(resets_slow, 1u, "none of which starts its reset over");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)aged, (uint64_t)(int64_t)-1, "past the longest a reset takes it still fails");
+    TEST_ASSERT_EQ(resets_aged, 2u, "and is reset once more");
+}
+
+/* A reset whose times could not be measured is no reset: until one is, every
+ * owner resets again, and none reads a status or issues a command. */
+static int s_ata_stall_fails;
+static int ata_fake_stall(uint32_t us)
+{
+    (void)us;
+    return s_ata_stall_fails ? -1 : 0;
+}
+
+static void test_ata_unmeasured_reset_is_not_trusted(void)
+{
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    int first, second, third;
+    uint64_t read_at;
+    uint32_t resets;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_srst_at = s_ata_srst_off_at = s_ata_srst_read_at = 0;
+    s_ata_resets = 0;
+    s_ata_srst_slow = 0;
+    s_ata_stall_fails = 1;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 200u);
+    ata_test_set_io(&io);
+    first = ata_flush();
+    second = ata_flush();
+    read_at = s_ata_srst_read_at;
+    resets = s_ata_resets;
+    s_ata_stall_fails = 0;
+    third = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)-1, "an unmeasured reset fails the flush");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)second, (uint64_t)(int64_t)-1, "and the next caller's");
+    TEST_ASSERT_EQ(read_at, 0ull, "with no status read after either");
+    TEST_ASSERT_EQ(resets, 2u, "each having reset the channel");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)third, 0ull, "a measured one is trusted");
 }
 
 /* The software reset keeps the times the ATA standard sets: SRST asserted for
@@ -1390,7 +1446,7 @@ static void test_ata_reset_is_proven_by_the_diagnostic(void)
  * controller may ignore a shorter reset or show a passing idle status. */
 static void test_ata_reset_keeps_the_standard_times(void)
 {
-    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out };
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -1412,7 +1468,7 @@ static void test_ata_reset_keeps_the_standard_times(void)
  * next caller resets at once instead of waiting on a channel known stuck. */
 static void test_ata_reset_fits_the_deadline(void)
 {
-    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out };
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint64_t late_reset;
@@ -1464,7 +1520,7 @@ static uint8_t ata_busy_drq_port_in(uint16_t port)
  * returning 512 bytes the device never offered. */
 static void test_ata_drq_while_busy_moves_no_data(void)
 {
-    static const struct ata_test_io io = { ata_busy_drq_port_in, ata_late_port_out };
+    static const struct ata_test_io io = { ata_busy_drq_port_in, ata_late_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint8_t buf[512] = { 0 };
@@ -1510,7 +1566,7 @@ static void ata_slow_port_out(uint16_t port, uint8_t val)
  * of status reads: the flush is bounded by time, not by the read count. */
 static void test_ata_slow_flush_completes(void)
 {
-    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out };
+    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -1530,7 +1586,7 @@ static void test_ata_slow_flush_completes(void)
  * answers (performance pass at f29c23b1b, P2). */
 static void test_ata_deadline_covers_the_command(void)
 {
-    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out };
+    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint64_t start, ms;
@@ -1571,7 +1627,7 @@ static uint8_t ata_late_port_in(uint16_t port)
  * command, though the device is ready for one. */
 static void test_ata_no_command_after_the_deadline(void)
 {
-    static const struct ata_test_io io = { ata_late_port_in, ata_late_port_out };
+    static const struct ata_test_io io = { ata_late_port_in, ata_late_port_out, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -1608,6 +1664,8 @@ void test_register_storage(void)
                             test_ata_reset_keeps_the_standard_times, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset is proven by the disk's diagnostic",
                             test_ata_reset_is_proven_by_the_diagnostic, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA reset that was not measured is not trusted",
+                            test_ata_unmeasured_reset_is_not_trusted, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset fits the caller's deadline",
                             test_ata_reset_fits_the_deadline, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA DRQ seen while busy moves no data",

@@ -2486,6 +2486,17 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Recovery treats an idle channel as a successful reset despite failed diagnostics
   - P2, reconciliation pass at `4eb477a29`, `src/kernel/drivers/ata.c:389-392`. Fixed: a reset counts once the diagnostic code and the ATA signature say it passed; until then no command is issued (`test_ata_reset_is_proven_by_the_diagnostic`).
 
+- [x] A stopped clock can still strand the next ATA owner indefinitely
+  - P1, reconciliation pass at `934760476`, `src/kernel/drivers/ata.c:359-377`. Fixed: after a reset that was not measured no owner reads a status or waits; the next one resets again (`test_ata_unmeasured_reset_is_not_trusted`).
+- [x] The shared monotonic floor can shorten a hardware reset interval
+  - P2, reconciliation pass at `934760476`, `src/kernel/timer.c:148-155`. Fixed: the wait adds up steps of one hardware counter, and a TSC step counts only between two reads on one CPU (`test_timer_stall_ignores_another_cpus_tsc`).
+- [x] A failed timing proof is forgotten on channel handoff
+  - P2, reconciliation pass at `934760476`, `src/kernel/drivers/ata.c:362-377`. Fixed: the channel state tells a reset that is due from a measured one under way.
+- [x] Reset validation omits the Device/Head signature register
+  - P2, reconciliation pass at `934760476`, `src/kernel/drivers/ata.c:324-327`. Fixed: the master and head 0 must be selected too; QEMU's IDE disk leaves exactly this signature on KVM and TCG.
+- [x] Repeated callers can continually restart a legitimate slow reset
+  - P2, reconciliation pass at `934760476`, `src/kernel/drivers/ata.c:356-375`. Fixed: a measured reset is waited for across owners and started over only after the 31 s the standard allows (`test_ata_reset_is_proven_by_the_diagnostic`).
+
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
 > **Spawned-by:** §44 (split)

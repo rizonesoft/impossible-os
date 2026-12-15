@@ -343,41 +343,61 @@ static void test_sleep_poll_counter_order(void)
     TEST_ASSERT_EQ(sleep_poll_counter(MONO_SRC_LAPIC, 0, 0), SLEEP_POLL_SPIN, "nothing: an uncalibrated spin");
 }
 
-/* A clock that moves 1 us a read until it has been read `s_stall_live` times. */
-static uint64_t s_stall_ns;
+/* A counter that moves 1 us a read until it has been read `s_stall_live` times. */
 static uint32_t s_stall_live, s_stall_reads;
-static uint64_t stall_fake_ns(void)
+static uint64_t stall_fake_step(timer_step_t *s)
 {
-    if (s_stall_reads < s_stall_live) {
-        s_stall_reads++;
-        s_stall_ns += 1000u;
+    if (!s->primed) {
+        s->primed = 1;
+        return 0;
     }
-    return s_stall_ns;
+    if (s_stall_reads >= s_stall_live)
+        return 0;
+    s_stall_reads++;
+    return 1000u;
 }
 
-/* A measured wait lasts its time, and one whose clock stops ends and says so,
- * whether it stopped before the wait or part of the way through it. */
+/* A measured wait lasts its time, and one whose counter stops ends and says
+ * so, whether it stopped before the wait or part of the way through it. */
 static void test_timer_stall_is_measured_or_fails(void)
 {
     uint64_t start = mono_ns();
     int rc = timer_stall_us(200u);
-    uint32_t src = mono_clock_source_id();
+    uint64_t took = mono_ns() - start;
 
-    if (src == MONO_SRC_TSC || src == MONO_SRC_HPET || src == MONO_SRC_PMTMR) {
-        TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a wait on a hardware clock is measured");
-        TEST_ASSERT(mono_ns() - start >= 200000u, "and lasts at least its time");
+    if (mono_clock_source_id() == MONO_SRC_LAPIC && acpi_get_pmtimer_port() == 0) {
+        TEST_SKIP("no hardware counter to measure a wait on");
+    } else {
+        TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a wait on a hardware counter is measured");
+        TEST_ASSERT(took >= 200000u, "and lasts at least its time");
     }
-    s_stall_ns = ~0ull - 2500u;                     /* wraps during the wait */
     s_stall_reads = 0;
     s_stall_live = 100u;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_ns, 50u), 0ull, "a running clock ends the wait");
-    TEST_ASSERT_EQ(s_stall_reads, 51u, "after 50 us of it, across its wrap");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u), 0ull, "a running counter ends the wait");
+    TEST_ASSERT_EQ(s_stall_reads, 51u, "after its 50 us and the one its reads may be late by");
     s_stall_reads = 0;
     s_stall_live = 10u;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_ns, 50u), (uint64_t)(int64_t)-1,
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u), (uint64_t)(int64_t)-1,
                    "one that stops part way fails it");
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_ns, 50u), (uint64_t)(int64_t)-1,
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u), (uint64_t)(int64_t)-1,
                    "as does one that never moves");
+}
+
+/* Two CPUs' TSCs need not agree: only a step between two reads on one CPU is
+ * time that passed. */
+static void test_timer_stall_ignores_another_cpus_tsc(void)
+{
+    timer_step_t s = { 0, 0, 0 };
+    const uint64_t hz = 2000000000ull;
+
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1000000ull, hz), 0ull, "the first read proves nothing");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1002000ull, hz), 1000ull, "2000 cycles at 2 GHz are 1 us");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 1u, 9000000000ull, hz), 0ull, "a leading CPU's counter adds nothing");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 1u, 9000000200ull, hz), 100ull, "its next step does");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1004000ull, hz), 0ull, "nor does coming back");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1003000ull, hz), 0ull, "nor a counter that went back");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1003000ull + 3ull * hz, hz), 3000000000ull, "seconds do not overflow");
+    TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, ~0ull, 0ull), 0ull, "a rate no longer believed proves nothing");
 }
 
 static void test_uptime_ns_monotonic(void)
@@ -599,6 +619,8 @@ void test_register_irq_timer(void)
         test_sleep_poll_counter_order, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a device stall is measured or fails",
         test_timer_stall_is_measured_or_fails, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: a device stall counts one CPU's TSC at a time",
+        test_timer_stall_ignores_another_cpus_tsc, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a PIT sleep waits at least one tick",
         test_pit_sleep_rounds_up, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: uptime_ns monotonic",

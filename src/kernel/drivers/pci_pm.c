@@ -433,7 +433,7 @@ int pci_pm_plan_transition(uint16_t pmc, uint16_t pmcsr, uint8_t target,
  * HAL is up, and its backends can depend on timer interrupts, which a device
  * transition may run with disabled.
  *
- * timer_stall_on() spins on mono_ns() with NO second counter. What makes that
+ * timer_stall_us() times the interval on ONE hardware counter. What makes that
  * safe is pci_pm_timebase_ready() below, which admits only the sources read
  * directly from hardware; the tick-derived source, which stops advancing when
  * interrupts are off, is refused before the write rather than compensated for
@@ -442,7 +442,7 @@ int pci_pm_plan_transition(uint16_t pmc, uint16_t pmcsr, uint8_t target,
  * ------------------------------------------------------------------------- */
 static int pci_pm_delay_us(uint32_t us)
 {
-    return timer_stall_on(mono_ns, us) == 0 ? PCI_DX_OK : PCI_DX_CLOCK_STALLED;
+    return timer_stall_us(us) == 0 ? PCI_DX_OK : PCI_DX_CLOCK_STALLED;
 }
 
 /* Non-zero when a recovery interval can actually be MEASURED here.
