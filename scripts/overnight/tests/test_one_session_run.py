@@ -1914,12 +1914,19 @@ def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
         assert float(fields["end"]) <= int(fields["deadline"]) + 0.15, r.stdout   # by the deadline, plus exit slack
         started = [int(x) for x in pids.read_text().split()] if pids.exists() else []
         assert started, "the query never launched the client: the test proved nothing"   # .6 to .8: 20 cs or more left
-        for pid in started:                                                 # and the TERM-ignoring client was ended
-            try:
-                state = pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[0]
-            except (OSError, IndexError):
-                continue
-            assert state == b"Z", "the client %d outlived its query" % pid
+        # And the TERM-ignoring client was ended. timeout KILLs the client and its own group together, so it can be
+        # reaped a moment before the client is: that moment is waited for. A client never KILLed sleeps 30 s or more.
+        ended_by = time.monotonic() + 3
+        for pid in started:
+            while True:
+                try:
+                    state = pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[0]
+                except (OSError, IndexError):
+                    break
+                if state == b"Z":
+                    break
+                assert time.monotonic() < ended_by, "the client %d outlived its query" % pid
+                time.sleep(0.01)
 
 
 # --- section 82: crash-safe start, stop and boot recovery ---------------------------------------------
