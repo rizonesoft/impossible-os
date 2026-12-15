@@ -268,6 +268,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
   - P3, completion pass at `6e4561a0e`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:149-151`
   - Resolution: the resolution now describes the reserved capacity and the assertions that exist.
 
+> **Commits:** rebased before the push, so on main the reviewed commits are `90d173e98` = `b9d307334`, `41ffc9ed9` = `8920d8938`, `d9ec18d36` = `e791f783d`, `c097992e2` = `e1311165e`, `78048eca1` = `935c06d8c`, `6e4561a0e` = `aa1b0bbd9`, `2feb60aaf` = `62b28e3e8` and `55fa88817` = `b4b89038b`.
 > **Test runner:** `bash scripts/test.sh SUITE=desktop` runs the UI Access suites of `src/kernel/test/test_ui_access.c`.
 > **Verified:** 2026-12-15 | code at `55fa88817`, record at HEAD | 8/8 items | build OK | tests 81238 kernel + 17 user PASS | boot matrix 50/50 legs PASS (QEMU TCG and KVM) | static analysis clean | not run on WHPX or bare metal
 > **Quality reviewed:** 2026-12-15 | Astra, 58 passes (48 on lane-14, 10 on main; pass_cap 55 + closing 3 spent) | closed at the cap: performance clean at `6e4561a0e`; the last completion pass at `55fa88817` found two P2 in mouse routing, open in section 7 with the round and performance passes still owed | scope: desktop-code-quality, kernel-code-quality
