@@ -1172,18 +1172,30 @@ def _pending_success(receipt) -> bool:
         return True
 
 
-def spent_passes_in(rows, todo, section, *, root=None, cap=None, pending=False):
+CARRIED_SPEND = "carried-spend"
+
+
+def spent_passes_in(rows, todo, section, *, root=None, cap=None, pending=False, jobs=None):
     """Count checked, complete passes (every kind) for one section over an already-decoded iterable of
     manifest rows (newest first), locating each matching row against `root`. Shared by spent_passes()
-    and handoff validation so spend is computed from one immutable manifest snapshot."""
+    and handoff validation so spend is computed from one immutable manifest snapshot. A CARRIED_SPEND row names
+    the complete passes a worker ran on a section whose chain main could not import: they are no evidence here,
+    but they were spent. `jobs`, a list, receives the job ids counted."""
     spent = 0
     counted: set = set()
     sec_key = section_key(section)
     for raw in rows:
         if not isinstance(raw, dict):
             continue
-        if (raw.get("todo") == todo and section_key(raw.get("section", "")) == sec_key
-                and raw.get("kind") in PASS_KINDS):
+        ours = raw.get("todo") == todo and section_key(raw.get("section", "")) == sec_key
+        if ours and raw.get("kind") == CARRIED_SPEND and isinstance(raw.get("jobs"), list):
+            for job in raw["jobs"]:
+                if isinstance(job, str) and job and job not in counted:
+                    counted.add(job)
+                    spent += 1
+            if cap is not None and spent >= cap:
+                return cap
+        elif ours and raw.get("kind") in PASS_KINDS:
             e = _located(dict(raw), root)
             if (pending and _pending_success(e)) or receipt_complete(e):
                 # Pending first: a broker status only ever goes from unpublished to published, so a status
@@ -1197,10 +1209,12 @@ def spent_passes_in(rows, todo, section, *, root=None, cap=None, pending=False):
                 spent += 1
                 if cap is not None and spent >= cap:
                     break
+    if jobs is not None:
+        jobs.extend(sorted(counted))
     return spent
 
 
-def spent_passes(manifest, todo, section, cap=None, pending=False):
+def spent_passes(manifest, todo, section, cap=None, pending=False, jobs=None):
     """How many checked, complete passes (every kind) one section has had: its spend against pass_cap. The ONE
     count the commit gate's at-cap waiver and the round guard's ceiling both read, so the loop a session runs
     and the stamp it may take never disagree (2026-11-29: the guard kept its own hand-bumped counter, read 42
@@ -1218,7 +1232,7 @@ def spent_passes(manifest, todo, section, cap=None, pending=False):
             except ValueError:
                 continue
 
-    return spent_passes_in(_decoded(), todo, section, root=foreign, cap=cap, pending=pending)
+    return spent_passes_in(_decoded(), todo, section, root=foreign, cap=cap, pending=pending, jobs=jobs)
 
 
 DEEP_TIER = "deep"

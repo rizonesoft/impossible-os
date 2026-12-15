@@ -9026,16 +9026,47 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
             return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin, tree=wt)
         except BusChainRefused:
             # Main finishes the chain, whatever refused it, and a stop is never dropped: without it main runs
-            # the rounds the worker's chain had ended, and never asks for the findings the stop left open.
+            # the rounds the worker's chain had ended, and never asks for the findings the stop left open. Its
+            # spend counts too: without it the section starts a second full allowance of passes on main.
+            main_manifest = repo_root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+            main_manifest.parent.mkdir(parents=True, exist_ok=True)
             if handoff.get("stop_lines"):
-                main_manifest = repo_root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
-                main_manifest.parent.mkdir(parents=True, exist_ok=True)
                 _import_stops(review_pin, main_manifest, handoff.get("stop_lines"))
+            _carry_spend(review_pin, main_manifest, args.handoff_id, handoff, lane_map, repo_root)
             raise
     except lanes.BusContention as exc:
         raise BusRetry(str(exc)) from None
     finally:
         lock.close()
+
+
+def _carry_spend(review_pin, manifest: Path, hid: str, handoff: dict, lane_map: dict, repo_root: Path) -> None:
+    """Record on main which complete passes the worker spent on this section, once: a count, never evidence.
+    Called under the section's review lock. A worker manifest that cannot be read carries nothing, so main then
+    allows more passes, never fewer."""
+    lane = str(handoff.get("lane") or "")
+    todo, section = str(handoff.get("todo_file") or ""), str(handoff.get("section") or "")
+    if lane not in lane_map.get("lanes", {}):
+        return
+    theirs = _worktree_path(repo_root, lane_map, lane) / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    jobs: list[str] = []
+    try:
+        review_pin.spent_passes(theirs, todo, section, jobs=jobs)
+        known: list[str] = []
+        review_pin.spent_passes(manifest, todo, section, jobs=known)
+    except (review_pin.Refused, OSError):
+        return                       # fail-direction: no carried spend asks for more review, not less
+    jobs = [j for j in jobs if j in set(handoff.get("worker_jobs") or ()) and j not in set(known)]
+    if not jobs:
+        return
+    row = {"kind": review_pin.CARRIED_SPEND, "todo": todo, "section": section, "jobs": jobs, "imported_from": hid}
+    with open(manifest, "a+b") as fh:
+        fh.seek(0, os.SEEK_END)
+        torn = False
+        if fh.tell():
+            fh.seek(-1, os.SEEK_END)
+            torn = fh.read(1) != b"\n"
+        fh.write((b"\n" if torn else b"") + json.dumps(row).encode("utf-8") + b"\n")
 
 
 def _chain_refusal(handoff: dict, hid: str) -> str:

@@ -22,6 +22,7 @@ four_repo = fl.four_repo                                # the shared fixture, co
 sys.path.insert(0, str(REPO / "scripts"))
 bus = importlib.import_module("lane_bus")
 lanes = importlib.import_module("lanes")
+review_pin = importlib.import_module("review_pin")
 
 TODO = "todo/02-kernel-core/TODO-01-sched.md"
 
@@ -1779,6 +1780,16 @@ def test_a_chain_the_spiral_detector_stopped_hands_off_and_main_reads_the_stop(f
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 66 and "main already reviewed" in r.stderr, r.stdout + r.stderr
     assert [json.loads(x) for x in ledger.read_text().splitlines() if x.strip()] == [stop]
+    # So does what the worker spent, as a count and not as evidence, and once however often it is tried.
+    theirs, ours = wt1 / ".claude/overnight/reviews/manifest.jsonl", ledger.parent / "manifest.jsonl"
+    ours.write_text("".join(x + "\n" for x in ours.read_text().splitlines() if '"main-r"' in x))
+    spent, own = review_pin.spent_passes(theirs, TODO, 1), review_pin.spent_passes(ours, TODO, 1)
+    assert spent >= 3 and own < spent
+    for _ in range(2):
+        assert bus_cmd(primary, "integrate-import", hid, check=False).returncode == 66
+        assert review_pin.spent_passes(ours, TODO, 1) == own + spent
+    assert ours.read_text().count("carried-spend") == 1
+    assert not review_pin.newest_receipts(ours, TODO, 1, ("performance", "completion"))[0]
 
 
 @pytest.mark.parametrize("carried", [True, False])
