@@ -131,11 +131,13 @@ static uint32_t slen(const char *s)
 void desktop_init(void)
 {
     theme_init();
+    /* Load wallpaper from Registry path (JPEG/PNG, runtime decoded). First, because decoding
+     * borrows one run of about 15 MB: a small machine may have only one that long, and the
+     * tree's pool below is kept for good. */
+    load_wallpaper();
     ui_access_init();
     if (ui_access_ready())
         ui_access_rebuild_tree();
-    /* Load wallpaper from Registry path (JPEG/PNG, runtime decoded) */
-    load_wallpaper();
 }
 
 /* ---- Simple string comparison ---- */
