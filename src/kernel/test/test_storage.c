@@ -1318,6 +1318,45 @@ static void test_ata_deadline_covers_the_command(void)
     TEST_ASSERT(ms < 600u, "and not a second budget after the wait for the channel");
 }
 
+/* A device that answers ready, to a caller held up past its deadline while it
+ * asked. */
+static int s_ata_fake_commands;
+static uint8_t ata_late_port_in(uint16_t port)
+{
+    uint64_t until = uptime_ns() + 80ull * 1000000ull;
+
+    (void)port;
+    while (s_ata_fake_commands == 0 && uptime_ns() < until)
+        ;
+    return 0x40u;
+}
+
+static void ata_late_port_out(uint16_t port, uint8_t val)
+{
+    (void)val;
+    if (port == 0x1F7u)
+        s_ata_fake_commands++;
+}
+
+/* A caller preempted past its deadline after it took the channel starts no
+ * command, though the device is ready for one. */
+static void test_ata_no_command_after_the_deadline(void)
+{
+    static const struct ata_test_io io = { ata_late_port_in, ata_late_port_out };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    int rc;
+
+    s_ata_fake_commands = 0;
+    (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 40u);
+    ata_test_set_io(&io);
+    rc = ata_flush();
+    ata_test_set_io((const struct ata_test_io *)0);
+    (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+    TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)-1, "a flush past its deadline fails");
+    TEST_ASSERT_EQ((uint64_t)s_ata_fake_commands, 0ull, "without starting a command");
+}
+
 void test_register_storage(void)
 {
     test_suite_register_cat("Storage: ATA channel serializes transactions",
@@ -1340,6 +1379,8 @@ void test_register_storage(void)
                             test_ata_slow_flush_completes, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: one deadline covers an ATA command",
                             test_ata_deadline_covers_the_command, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: no ATA command starts past the deadline",
+                            test_ata_no_command_after_the_deadline, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

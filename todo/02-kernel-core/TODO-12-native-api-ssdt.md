@@ -2437,7 +2437,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] An ATA waiter with interrupts off (a syscall) blocks; one that cannot sleep tries once (`ata_channel_can_block`; `test_ata_channel_irqs_off_waiter_blocks`; performance P1)
 - [x] An ATA channel reset is logged after the channel is given back, not under it (`ata_report_reset`; `test_ata_reset_logged_after_channel_given`; performance P2)
 - [x] A replace's ownership walk stops at the 2 MiB a FAT directory holds, so a damaged chain is never scanned whole under the volume lock (`fat32_dir.c`; `test_fat32_replace_walk_stops_at_directory_limit`; performance P2)
-- [x] One elapsed-time deadline covers an ATA transaction from the wait for the channel to its completion (`ata_poll_again`; `test_ata_slow_flush_completes`, `test_ata_deadline_covers_the_command`; performance P2)
+- [x] One elapsed-time deadline covers an ATA transaction from the wait for the channel to its completion (`ata_poll_again`; `test_ata_slow_flush_completes`, `test_ata_no_command_after_the_deadline`; performance P2)
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

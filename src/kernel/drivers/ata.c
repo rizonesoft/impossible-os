@@ -146,8 +146,8 @@ static int ata_channel_can_block(uint64_t start)
 /* One transaction: when it must be over (uptime_ns; 0 for a caller that
  * cannot sleep, whose polls are counted instead), and the status a channel
  * reset found. The deadline is set once, as the caller starts to wait for the
- * channel, and covers the idle check, every data phase and the completion, so
- * no caller waits and no transaction holds the channel past it. */
+ * channel, and covers the idle check, every data phase and the completion: no
+ * command starts past it, and none waits past it for a device not ready. */
 struct ata_txn {
     uint64_t deadline;
     int      reset;
@@ -156,6 +156,7 @@ struct ata_txn {
 
 #define ATA_POLL_LIMIT 100000u   /* status reads allowed with no deadline */
 #define ATA_POLL_SPIN  1000u     /* status reads (about 1 ms) before sleeping between them */
+#define ATA_POLL_NAP_NS 1000000ull /* that sleep */
 
 /* Whether to read the status again, asked after a read that decided nothing,
  * so a device that is ready passes however late it is asked. Past a short
@@ -163,16 +164,20 @@ struct ata_txn {
  * flush, and spinning at the caller's priority would keep others off the CPU. */
 static int ata_poll_again(uint64_t deadline, uint32_t *polls)
 {
+    uint64_t now;
+
     ++*polls;
     if (deadline == 0)
         return *polls < ATA_POLL_LIMIT;
-    if (uptime_ns() >= deadline)
+    now = uptime_ns();
+    if (now >= deadline)
         return 0;
     if (*polls >= ATA_POLL_SPIN) {
         event_t nap;
+        uint64_t wake = deadline - now < ATA_POLL_NAP_NS ? deadline : now + ATA_POLL_NAP_NS;
 
         event_init(&nap, "ata_poll", EVENT_MANUAL_RESET, 0);
-        (void)event_wait_timeout(&nap, 1u);
+        (void)event_wait_deadline(&nap, wake);
     }
     return 1;
 }
@@ -287,6 +292,15 @@ int ata_channel_idle(uint8_t (*read_status)(void), uint64_t deadline)
     return -1;
 }
 
+/* No command starts past the deadline, however ready the device: the caller
+ * may have been preempted since it took the channel. One that has started
+ * runs on while the device answers at once, since stopping it would tear a
+ * write the device is taking. */
+static int ata_may_start(const struct ata_txn *txn)
+{
+    return (txn->deadline == 0 || uptime_ns() < txn->deadline) ? 0 : -1;
+}
+
 /* Wait until the channel can take a command. A channel left mid-transfer by
  * a timed-out transaction is reset once (SRST), which abandons that transfer
  * cleanly; if it is still not idle the command is refused, never issued. The
@@ -303,13 +317,15 @@ static int ata_ready_for_command(struct ata_txn *txn)
     if (idle_by > now)
         idle_by = now + (idle_by - now) / 2u;
     if (ata_channel_idle(ata_read_status, idle_by) == 0)
-        return 0;
+        return ata_may_start(txn);
     txn->reset = inb(ATA_STATUS);
     outb(ATA_DEV_CTRL, 0x04);
     ata_delay();
     outb(ATA_DEV_CTRL, 0x00);
     ata_delay();
-    return ata_channel_idle(ata_read_status, txn->deadline);
+    if (ata_channel_idle(ata_read_status, txn->deadline) != 0)
+        return -1;
+    return ata_may_start(txn);
 }
 
 /* Called with the channel given back. */
