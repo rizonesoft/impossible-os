@@ -1069,6 +1069,40 @@ void ctrl_draw_all(int window_handle)
 
 /* Previous button state for edge detection */
 static uint8_t ctrl_prev_buttons = 0;
+static int     ctrl_pointer_window = -1;      /* window the mouse last reached, under s_ctrl_lock */
+
+/* The mouse now reports to WINDOW_HANDLE, so the window it reported to before gets no event
+ * that would end its hover: end it here, or that control looks, and reads, as under the pointer
+ * for as long as its window stays in the background. */
+static void ctrl_pointer_enters_window(int window_handle)
+{
+    uint64_t flags;
+    uint32_t i;
+    int j, left = 0;
+
+    spin_lock_irqsave(&s_ctrl_lock, &flags);
+    if (ctrl_pointer_window != window_handle) {
+        for (i = 0; ctrl_windows && i < CTRL_MAX_WINDOWS; i++) {
+            struct ctrl_window *cw = &ctrl_windows[i];
+
+            if (!cw->active || cw->window_handle != ctrl_pointer_window)
+                continue;
+            for (j = 0; j < cw->count; j++) {
+                if (cw->controls[j].state & (CTRL_STATE_HOVERED | CTRL_STATE_PRESSED)) {
+                    cw->controls[j].state &= ~(CTRL_STATE_HOVERED | CTRL_STATE_PRESSED);
+                    left = 1;
+                }
+            }
+            if (left)
+                ctrl_bump_win_rev_locked(cw->window_handle, cw->window_gen);
+            break;
+        }
+        ctrl_pointer_window = window_handle;
+    }
+    spin_unlock_irqrestore(&s_ctrl_lock, flags);
+    if (left)
+        wm_mark_dirty();
+}
 
 int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
                       uint8_t buttons)
@@ -1094,6 +1128,8 @@ int ctrl_handle_mouse(int window_handle, int32_t cx, int32_t cy,
     uint32_t hit_tb_len = 0u;
     uint32_t hit_tb_cursor = 0u;
     char hit_tb_text[CTRL_TEXT_MAX];
+
+    ctrl_pointer_enters_window(window_handle);
 
     spin_lock_irqsave(&s_ctrl_lock, &flags);
     left_pressed = left_now && !(ctrl_prev_buttons & 0x01);

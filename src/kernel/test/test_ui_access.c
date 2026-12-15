@@ -2126,6 +2126,8 @@ static void test_uia_production_terminal_and_dirty_sync(void)
     TEST_ASSERT_EQ(ts_node.x, 50 + (int32_t)WM_BORDER_WIDTH, "terminal surface screen x");
     TEST_ASSERT_EQ(ts_node.y, 30 + (int32_t)WM_TITLEBAR_HEIGHT, "terminal surface screen y");
     TEST_ASSERT_EQ(strcmp(ts_node.name, "Command Prompt Terminal"), 0, "terminal surface name");
+    TEST_ASSERT((ts_node.states & UI_STATE_READONLY) != 0u, "terminal output is read-only");
+    TEST_ASSERT((ts_node.actions & UI_ACTION_SET_VALUE) == 0u, "terminal offers no value to set");
 
     /* 2. Terminal output + move mark UIA dirty; flush_dirty_quiet updates without explicit rebuild. */
     terminal_putchar('H');
@@ -3219,6 +3221,36 @@ static void test_uia_late_input_and_publication_lose(void)
     uia_test_teardown();
 }
 
+static void test_uia_hover_ends_when_the_mouse_goes_to_another_window(void)
+{
+    int a, b, btn;
+    uint32_t i;
+    ui_node_id_t id;
+    ui_node_t n;
+
+    uia_test_setup();
+    a = wm_test_create_window_ex("Hovered", 10, 10, 200, 120, WM_DEFAULT_FLAGS);
+    b = wm_test_create_window_ex("Pressed", 300, 10, 200, 120, WM_DEFAULT_FLAGS);
+    btn = ctrl_create_button(a, 10, 10, 80, 24, "Go", (ctrl_click_fn)0);
+    for (i = 0u; i < 2u; i++) {
+        (void)ctrl_handle_mouse(a, 20, 20, 0u);
+        ui_access_rebuild_window(a);
+        id = uia_ctrl_node(a, btn);
+        TEST_ASSERT_EQ(ui_access_get_node(id, &n), UI_ACCESS_OK, "get hovered button");
+        TEST_ASSERT((n.states & UI_STATE_HOVERED) != 0u, "button is under the pointer");
+        /* Window B holds no controls, and the mouse reaches it with a press. */
+        (void)ctrl_handle_mouse(b, 5, 5, 1u);
+        (void)ctrl_handle_mouse(b, 5, 5, 0u);
+        if (i == 0u)
+            ui_access_rebuild_window(a);
+        else
+            ui_access_rebuild_tree();
+        TEST_ASSERT_EQ(ui_access_get_node(id, &n), UI_ACCESS_OK, "get button again");
+        TEST_ASSERT((n.states & UI_STATE_HOVERED) == 0u, "hover ended with the pointer elsewhere");
+    }
+    uia_test_teardown();
+}
+
 void test_register_ui_access(void)
 {
     test_suite_register_cat("UI Access: tree rebuild and stable IDs",
@@ -3247,6 +3279,8 @@ void test_register_ui_access(void)
                             test_uia_waiting_replacement_yields_to_window_close, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: late input and late publication lose",
                             test_uia_late_input_and_publication_lose, TEST_CAT_DESKTOP);
+    test_suite_register_cat("UI Access: hover ends when the mouse goes to another window",
+                            test_uia_hover_ends_when_the_mouse_goes_to_another_window, TEST_CAT_DESKTOP);
     test_suite_register_cat("UI Access: inventory ids are kept whole",
                             test_uia_inventory_ids_are_kept_whole, TEST_CAT_DESKTOP);
 }

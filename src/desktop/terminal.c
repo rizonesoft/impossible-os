@@ -433,7 +433,7 @@ static int term_ui_text_provider(int32_t window_handle, uint32_t window_gen,
     if (cols > TERM_MAX_COLS) cols = TERM_MAX_COLS;
     out->rows = (uint32_t)rows;
     out->cols = (uint32_t)cols;
-    out->readonly = 0u;
+    out->readonly = 1u;             /* a screen of output: keys go to the shell, no value is set */
 
     term_sync_view_col_off_locked(cols);
     col_off = term_view_col_off;
