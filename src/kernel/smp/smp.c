@@ -531,9 +531,15 @@ static void smp_delay_us(uint32_t us)
         __asm__ volatile("pause");
 }
 
-static void delay_ms(uint32_t ms)
+/* The pause between two looks at what another CPU has to do: no minimum, so the
+ * raw TSC times it and no counter is tried first. */
+static void smp_poll_pause(void)
 {
-    smp_delay_us(ms * 1000u);
+    smp_wait_t w;
+
+    smp_wait_begin(&w, 1000u);
+    while (!smp_wait_over(&w))
+        __asm__ volatile("pause");
 }
 
 /* Record the BSP's task register (loaded by gdt_init) and report a mismatch.
@@ -939,7 +945,7 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count, int init
         smp_wait_begin(&ipi, AP_IPI_PASS_US);
         ms = lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12, &ipi) == 0 ? 0u : 200u;
         for (; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
-            delay_ms(1);
+            smp_poll_pause();
         st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
         if (st == AP_REC_REVOKED && ms < 200)
             klog(LOG_INFO, "smp",
@@ -960,7 +966,7 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count, int init
                          __ATOMIC_RELEASE);
         for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
                                      != POST16_AP_PARKED; ms++)
-            delay_ms(1);
+            smp_poll_pause();
     }
 }
 #endif
@@ -1333,7 +1339,7 @@ void smp_init(void)
                 }
                 if (!pending || ms == window_ms[w])
                     break;
-                delay_ms(1);
+                smp_poll_pause();
                 polls++;
             }
         }
