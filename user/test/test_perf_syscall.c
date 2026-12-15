@@ -2,10 +2,10 @@
  * test_perf_syscall.c -- perf binary: syscall latency baseline
  *
  * Measures round-trip ring 3 -> kernel -> ring 3 for the cheapest wired
- * syscall (SYS_YIELD, handler returns 0). Reports the median of N
- * samples via UTEST_PERF as `[PERF] sys_yield_ns=<n>` (trend keys keep
- * median semantics; scraped by the launcher's XML/JSON emit path and
- * log parsers) and GATES on the min of N (load-tolerant -- see
+ * syscall (SYS_YIELD, handler returns 0). Takes rounds of N samples for
+ * SPAN_CYCLES, reports the median of the best round via UTEST_PERF as
+ * `[PERF] sys_yield_ns=<n>` (scraped by the launcher's XML/JSON emit path
+ * and log parsers) and GATES on its min (load-tolerant -- see
  * CYCLE_CEILING).
  *
  * Baseline policy (today, pre tests/perf-baseline.json consumer):
@@ -66,14 +66,18 @@ static inline uint64_t read_tsc(void)
  * sample escaped host preemption, while a real syscall-path
  * regression inflates every sample INCLUDING the min.
  *
- * Ceiling derivation (measured on the WSL2 TCG runner): idle median
- * ~160k cycles, idle min ~150k; under sustained host multi-tenancy
- * even the min-of-two-rounds reaches ~212k (host bursts outlast any
- * in-test retry, so the bound itself must carry the load headroom).
- * 400k = ~2.5x the idle floor: a syscall-path regression that doubles
- * the idle cost still trips it, host multi-tenancy does not. Raise
- * only for a real, understood regression -- never to mask one. */
+ * 400k is about 3.5 times the settled TCG cost (115k cycles, measured
+ * 2026-12-15). The room is for a loaded host. Raise it only for a real,
+ * understood regression -- never to mask one. */
 #define CYCLE_CEILING  400000ULL
+
+/* How long rounds are taken for, about a third of a second at 3 GHz. Under
+ * TCG the same kernel's yield costs two to four times its settled value for
+ * the first 150 to 200 ms of this program, and then falls by itself
+ * (2026-12-15: 296k to 456k cycles, then 115k, in five runs of five). How
+ * high it starts changed with kernel code that no yield runs, so one round at
+ * the start says little. A slower yield path is slower in every round. */
+#define SPAN_CYCLES    1000000000ULL
 
 #define N_SAMPLES 32
 
@@ -113,13 +117,8 @@ int main(void)
     uint64_t min_cycles, median_cycles;
     measure_round(&min_cycles, &median_cycles);
 
-    /* Load-tolerance retry (bounded, one extra round): if even the MIN
-     * blew the ceiling, the host was likely saturated for the entire
-     * first round (TCG time-shares the host with whatever else runs).
-     * Re-measure once and take the better round. A real regression
-     * fails both rounds identically; the retry costs ~32 extra
-     * syscalls (microseconds) instead of a whole-suite rerun. */
-    if (min_cycles >= CYCLE_CEILING) {
+    uint64_t begun = read_tsc();
+    while (read_tsc() - begun < SPAN_CYCLES) {
         uint64_t min2, median2;
         measure_round(&min2, &median2);
         if (min2 < min_cycles) {
@@ -134,8 +133,8 @@ int main(void)
      * comfortably. Approximate (TSC_HZ_ASSUMED is a fixed 2 GHz). */
     uint64_t median_ns = (median_cycles * 1000000000ULL) / TSC_HZ_ASSUMED;
 
-    /* Existing keys keep their MEDIAN semantics (trend scrapers depend
-     * on them); the min the gate uses is reported alongside. */
+    /* The median is that of the best round; the min the gate uses is
+     * reported alongside. */
     UTEST_PERF("sys_yield_ns", median_ns);
     UTEST_PERF("sys_yield_cycles", median_cycles);
     UTEST_PERF("sys_yield_min_cycles", min_cycles);
