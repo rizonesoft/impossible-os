@@ -235,12 +235,16 @@ void adaptive_check_window(void)
 }
 
 /* Brief rdtsc-based spin checking used->idx.
- * Returns 1 if completion arrived within spin window, 0 otherwise. */
+ * Returns 1 if completion arrived within spin window, 0 otherwise. The looks
+ * are limited too, so a TSC that has stopped cannot keep it here; a look takes
+ * 10 ns or more, so the limit never cuts a window short. */
 int hybrid_spin_poll(struct virtqueue *vq, uint32_t spin_us)
 {
     uint64_t deadline = rdtsc_read() + (uint64_t)spin_us * tsc_per_us;
 
-    while (rdtsc_read() < deadline) {
+    uint64_t looks = (uint64_t)spin_us * SMP_WAIT_STILL_PER_US;
+
+    while (rdtsc_read() < deadline && looks-- != 0) {
         mb();
         if (vq->used->idx != vq->last_used)
             return 1;  /* Completed during spin */
