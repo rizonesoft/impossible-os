@@ -2555,13 +2555,20 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P3, reconciliation pass at `7fab355a4`, `todo/answers.md:1159`. Fixed: both now say which waits the clock layer ends, which have a limit of their own and which are still open.
 
 - [x] Intermittent TSC stalls still shorten AP startup delays
-  - P2, reconciliation pass at `6b293a43c`, `src/kernel/smp/smp.c:425-442`. Fixed: an AP startup delay is shown to have passed by a counter (`timer_stall_us()`), or runs at the fastest TSC rate when none can show it. The rate measured against the tick only times waits that give up on another CPU (`test_tick_rate`).
+  - P2, reconciliation pass at `6b293a43c`, `src/kernel/smp/smp.c:425-442`. Fixed: an AP startup delay is shown to have passed by a counter (`timer_stall_us()`), or, when none can show it, runs at the loader's TSC rate, and at the fastest possible with no such rate. The rate measured against the tick only times waits that give up on another CPU (`test_tick_rate`).
   - P2, performance pass at `317adc5ec`, `src/kernel/smp/smp.c:526-536`. Fixed: the pause between two looks for an answer is no minimum and reads the raw TSC as before, so a dead PM timer is not tried once a millisecond. No test of its own; the abandoned-AP and late-AP boots of the matrix run it.
   - P2, performance pass at `8d1840799`, `src/kernel/smp/smp.c:536-543`. Declined, with the numbers in Q157: a stopped TSC and a CPU that never answers, together, add about a second to one boot.
 - [x] Fixture teardown erases genuine fallback failures discovered during injection
   - P2, reconciliation pass at `6b293a43c`, `src/kernel/time/mono_clock.c:1025-1029`. Fixed: the fixture undoes only the sources it froze, so a failure the kernel finds meanwhile is kept (`test_mono_stopped_clock_is_replaced`).
 - [x] Calibration regression still fails when the TSC stops after its initial probe
   - P2, reconciliation pass at `6b293a43c`, `src/kernel/test/test_ap_bringup.c:212-228`. Fixed: a failed measurement is told apart from a rate, and the comparison is skipped when one failed. A counter that stops on the way has its own case.
+
+- [x] AP startup still trusts an intermittently stalled loader calibration
+  - P2, reconciliation pass at `7f50fb47f`, `src/kernel/smp/smp.c:526-530`. Declined: a loader rate taken from a TSC that stalls and resumes within a millisecond is outside the failures Q158 covers. The comment and the record that claimed more are corrected.
+- [x] Freeze ownership can race genuine clock replacement
+  - P2, reconciliation pass at `7f50fb47f`, `src/kernel/time/mono_clock.c:1002-1028`. Declined: it needs the clock to fail by itself in the instant a test stops it (Q158).
+- [x] Intermittent counter stalls still fail the live calibration regression
+  - P2, reconciliation pass at `7f50fb47f`, `src/kernel/test/test_ap_bringup.c:229-244`. Declined: a live comparison that fails on a TSC that loses time is right to fail (Q158).
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 

@@ -517,8 +517,9 @@ uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz)
 
 /* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
  * are minimums from the MP startup protocol, so a counter has to show that the
- * time passed. Where none can, the TSC waits at a rate it cannot exceed, never
- * at the one measured against the tick. Interrupts may be masked. */
+ * time passed. Where none can, the raw TSC waits at the clock's or the loader's
+ * rate, or with neither at one it cannot exceed; never at the rate measured
+ * against the tick. Interrupts may be masked. */
 static void smp_delay_us(uint32_t us)
 {
     smp_wait_t w;
