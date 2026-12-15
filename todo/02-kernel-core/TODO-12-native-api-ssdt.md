@@ -2345,8 +2345,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] A retried growth could publish its size before a failed link reached disk, and every growth walked the whole chain
   - Fixed: the reuse path flushes; the proof keeps the chain length and tail, checked by one FAT read (round 51).
 - [x] Section 44 holds every finding this section's last passes left open
-  - Done: `review_spawn.py --cap` filed the three performance findings and the completion pass's stale first-cluster cache in section 44 (moved there, not fixed here: watcher steer, 2026-12-12).
-- [x] The closing passes' findings (cluster 1 accepted as a successor on reads, first cluster written twice on create, zero-then-rewrite past the end, two read-modify-writes per sector) are filed once each in section 44
+  - Done: `review_spawn.py --cap` filed the three performance findings and the completion pass's stale first-cluster cache in section 44 (moved there, not fixed here: watcher steer, 2026-12-12); since split, the performance findings are in section 46 and the cache in section 45.
+- [x] The closing passes' findings (cluster 1 accepted as a successor on reads, first cluster written twice on create, zero-then-rewrite past the end, two read-modify-writes per sector) are filed once each in section 44 (now in sections 45 and 46)
   - Done: `review_spawn.py --cap` at 58 of 58 passes; duplicates of one finding across passes merged, two items section 43 already fixed (rounds 5) dropped.
 
 > **Test runner:** `bash scripts/test.sh SUITE=fs` runs the `FAT32:` and `NT file:` suites in `src/kernel/test/test_fat32.c` and `src/kernel/test/test_nt_file_native.c`; `scripts\debug\kernel\run-fs-tests.bat` on Windows.
@@ -2456,6 +2456,7 @@ The chain-correctness half of section 44: fsck stops repairing case by case, and
   - Recommendation: Invalidate the affected directory listing when first-cluster publication succeeds or has an uncertain outcome. Add a regression starting with a zero-cluster file, failing the subsequent size update, closing and reopening, then verifying retry reuses the allocation and fsck finds no lost chain.
 - [ ] Recover lost chains to `FOUND.NNN\FILENNNN.CHK` as chkdsk /f does, once the volume map proves each chain whole
   - Done when: the directory's allocation is durable before its entry is published; an unreadable FAT stops the recovery with chain order kept; an append cursor avoids rescans; a remount test reads a recovered file back.
+  - Until then a volume with lost chains is never marked clean, so every mount runs the full repair pass (Q155); done when a recovered volume mounts clean.
 - [ ] Releasing a chain reports what it could not free (`fat32_free_chain` returns its result), so a replace or truncate that left clusters allocated records it for fsck instead of losing them silently (section 44 round)
 
 ## 46. FAT32 write-path performance: growth, gaps and first clusters

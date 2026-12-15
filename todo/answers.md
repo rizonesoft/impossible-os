@@ -1149,3 +1149,7 @@ A: (operator, 2026-12-14 23:30) Simplify. Main builds section after section and 
 ## Q154 (00-infrastructure/TODO-11 section 61): which open sections of the removed lane test plan are closed Deferred?
 
 A: (decided by the section 61 session, 2026-12-15) Only the ones whose work is the integrator: TODO-11 sections 31, 32, 34, 35 and 36, TODO-14 sections 8 and 10, and TODO-12 section 4, each with a Deferred stamp naming section 61's integrator-removal item. Sections that serve the kept system stay open in the implementation plan: TODO-11 section 37 (main's handoff import still carries a review chain), 44 (imported sources update themselves), 55 (the blocking bus wait the design keeps) and 56 (plan-track patch identity in the lane bus). The weekend plan keeps its file name and becomes the worker-hosts plan, TODO-14 sections 2 to 7, gated on the three-lane system proving itself. Reversal: reopen a stamped section by removing its Deferred line, minutes each.
+
+## Q155 (02-kernel-core/TODO-12 section 44): is a volume whose repair kept lost chains marked clean?
+
+A: (run decision, 2026-12-15) No. The volume mounts writable, but it is not marked clean at shutdown and `fat32_is_dirty` reports it, the rule the driver already applies to every other lost cluster. Marking it clean told the user the disk was repaired and stopped anything from looking again. The cost: each mount of such a volume runs the full repair pass until section 45 recovers the chains to files. Reversal: remove the `needs_repair` line in the lost-cluster branch of `fat32_fsck()`.
