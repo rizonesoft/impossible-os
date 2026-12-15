@@ -443,7 +443,8 @@ uint64_t smp_measure_tick_rate(uint64_t (*now)(void), uint64_t budget)
 }
 
 /* Measured by smp_init() against the running tick, only when nothing else
- * knows the rate; written before any AP runs. It times waits, not clocks. */
+ * knows the rate; written before any AP runs. It times the waits that give up
+ * on another CPU, not clocks and not the delays the startup protocol demands. */
 static uint64_t s_tick_tsc_hz;
 
 static uint64_t smp_tsc_hz(void)
@@ -509,14 +510,23 @@ int smp_wait_over(smp_wait_t *w)
     return ++w->still >= w->still_max;
 }
 
+uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz)
+{
+    return smp_us_to_tsc(us, known_hz ? known_hz : MONO_TSC_HZ_MAX);
+}
+
 /* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
- * are minimums from the MP startup protocol, so the TSC times them, not a port
- * 0x80 loop. Interrupts may be masked. */
+ * are minimums from the MP startup protocol, so a counter has to show that the
+ * time passed. Where none can, the TSC waits at a rate it cannot exceed, never
+ * at the one measured against the tick. Interrupts may be masked. */
 static void smp_delay_us(uint32_t us)
 {
     smp_wait_t w;
 
+    if (timer_stall_us(us) == 0)
+        return;
     smp_wait_begin(&w, us);
+    w.budget = smp_min_ticks(us, smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq()));
     while (!smp_wait_over(&w))
         __asm__ volatile("pause");
 }

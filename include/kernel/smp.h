@@ -153,7 +153,8 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
  * to one period late, so the span is counted as SMP_TICK_SPAN - 1 periods, and a
  * thousandth covers a PIT that ticks a little faster than the rate it reports
  * (divisor 11931): the rate reads about a quarter high at most and never low,
- * and no wait is cut short. A paused host reads higher still.
+ * unless the TSC itself stalls now and then. Only waits that give up on another
+ * CPU use it, never a delay that must last. A paused host reads higher still.
  * A counter too slow to be a TSC stood still for a while and is no rate:
  * MONO_TSC_HZ_MAX then, the longest waits. smp_tick_rate() is pure.
  * smp_measure_tick_rate() needs interrupts on, and gives the same when `budget`
@@ -170,6 +171,10 @@ uint64_t smp_measure_tick_rate(uint64_t (*now)(void), uint64_t budget);
  * guessed rate: smp_init() measures it against the tick when the loader could not,
  * and only a machine with one processor and no loader rate reads 0 here. */
 uint64_t smp_ticks(uint32_t us);
+
+/* TSC ticks that are at least `us` microseconds whatever the TSC's rate, when
+ * known_hz (the clock's or the loader's) is 0. Pure. */
+uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz);
 
 /* A wait for another CPU or its interrupt controller, usable with interrupts
  * off. It is over after `us` microseconds of the TSC, or once that has not moved

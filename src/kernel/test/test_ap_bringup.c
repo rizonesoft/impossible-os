@@ -140,6 +140,13 @@ static uint64_t wait_fake_tsc(void)
     return s_wait_tsc;
 }
 
+/* Runs for a while, then stops for good. */
+static uint64_t wait_stopping_tsc(void)
+{
+    s_wait_tsc += s_wait_tsc < 1000u;
+    return s_wait_tsc;
+}
+
 static uint32_t wait_looks(smp_wait_t *w)
 {
     uint32_t n = 1;
@@ -192,8 +199,8 @@ static void test_pick_tsc_hz(void)
 static void test_tick_rate(void)
 {
     const uint64_t p = 20000000ull;                 /* one 10 ms tick at 2 GHz */
-    uint64_t loader = boot_timing_tsc_freq(), measured, start;
-    uint32_t i;
+    uint64_t loader = boot_timing_tsc_freq(), measured;
+    uint32_t i, stopped = 0;
 
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2502500100ull, "on time: a quarter high");
     /* Four periods of a PIT at 1193182 / 11931 Hz, which reports 100. */
@@ -205,25 +212,34 @@ static void test_tick_rate(void)
     TEST_ASSERT_EQ(smp_measure_tick_rate(mono_tsc_raw, 0), MONO_TSC_HZ_MAX, "a stopped tick ends the measurement");
     s_wait_tsc = 0;
     s_wait_step = 0;
-    measured = smp_measure_tick_rate(wait_fake_tsc, SMP_TICK_BUDGET);
-    TEST_ASSERT(smp_us_to_tsc(10000u, measured) >= smp_us_to_tsc(10000u, MONO_TSC_HZ_MAX),
-                "a counter that stood still then cuts no wait short when it runs again");
+    TEST_ASSERT_EQ(smp_measure_tick_rate(wait_fake_tsc, SMP_TICK_BUDGET), MONO_TSC_HZ_MAX,
+                   "a stopped counter gives no rate");
+    TEST_ASSERT_EQ(smp_measure_tick_rate(wait_stopping_tsc, SMP_TICK_BUDGET), MONO_TSC_HZ_MAX,
+                   "nor does one that stops on the way");
+    TEST_ASSERT_EQ(smp_min_ticks(10000u, 2000000000ull), 20000000ull, "a startup delay at a known rate");
+    TEST_ASSERT_EQ(smp_min_ticks(10000u, 0), smp_us_to_tsc(10000u, MONO_TSC_HZ_MAX),
+                   "and at the fastest with none, whatever was measured");
 
-    start = mono_tsc_raw();
-    for (i = 0; i < 1000u && mono_tsc_raw() == start; i++)
-        __asm__ volatile("pause");
-    if (loader == 0 || i == 1000u) {
-        TEST_SKIP("no loader rate, or no running TSC, to compare with");
+    if (loader == 0) {
+        TEST_SKIP("no loader rate to compare with");
         return;
     }
     /* Never low. A late tick or a paused host moves it: ten readings to come
      * within 5% of the loader's rate and its quarter. */
     for (i = 0; i < 10u; i++) {
         measured = smp_measure_tick_rate(mono_tsc_raw, SMP_TICK_BUDGET);
+        if (measured == MONO_TSC_HZ_MAX) {
+            stopped++;
+            continue;
+        }
         TEST_ASSERT(measured >= loader - loader / 20u, "the measured rate never cuts a wait short");
         measured = measured / SMP_TICK_SPAN * (SMP_TICK_SPAN - 1u);
         if (measured >= loader - loader / 20u && measured <= loader + loader / 20u)
             break;
+    }
+    if (i == 10u && stopped != 0) {
+        TEST_SKIP("the tick or the TSC stopped while it was measured");
+        return;
     }
     TEST_ASSERT(i < 10u, "measured against the tick within 5% of the loader's rate");
 }

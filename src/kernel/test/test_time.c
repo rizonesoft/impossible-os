@@ -519,11 +519,11 @@ static void test_mono_stopped_clock_is_replaced(void)
         return;
     }
     TEST_KLOG_SUPPRESS("time");
-    /* A source the kernel gave up before the test is still given up after one. */
+    /* A source the kernel itself gives up meanwhile is still given up after. */
     other = first == MONO_SRC_PMTMR ? MONO_SRC_HPET : MONO_SRC_PMTMR;
     had = mono_clock_source_stopped(other);
-    mono_clock_test_mark_stopped(other, 1);
     (void)mono_clock_test_freeze();
+    mono_clock_test_mark_stopped(other, 1);
     mono_clock_test_thaw(first);
     kept = mono_clock_source_stopped(other);
     mono_clock_test_mark_stopped(other, had);
@@ -552,8 +552,10 @@ static void test_mono_stopped_clock_is_replaced(void)
     ticks = system_get_ticks();
     stall = timer_stall_us(500000u);
     ticks = system_get_ticks() - ticks;
+    had = mono_clock_source_stopped(MONO_SRC_TSC);
     mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);     /* it may never have been the clock */
     poll_last = sleep_poll_counter_now();
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
     mono_clock_test_thaw(first);
     TEST_ASSERT(kept, "the test gives no rejected source back");
     TEST_ASSERT_EQ(late, 0u, "every wait begun on a stopped clock times out");

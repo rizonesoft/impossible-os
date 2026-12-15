@@ -2550,9 +2550,16 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] The AP calibration regression still fails on a stopped TSC
   - P2, reconciliation pass at `7fab355a4`, `src/kernel/test/test_ap_bringup.c:205-220`. Fixed: a zero budget ends the measurement whatever the counter does, and the comparison with the loader is skipped when the TSC does not run.
 - [x] Clock recovery fixture clears genuine stopped-source state
-  - P2, reconciliation pass at `7fab355a4`, `src/kernel/time/mono_clock.c:1014-1025`. Fixed: the fixture puts back what the kernel had found before the test (`test_mono_stopped_clock_is_replaced` begins with a rejected source).
+  - P2, reconciliation pass at `7fab355a4`, `src/kernel/time/mono_clock.c:1014-1025`. Fixed: the fixture no longer clears what the kernel had found for itself.
 - [x] Q156 and section 44 still promise more than the implementation
   - P3, reconciliation pass at `7fab355a4`, `todo/answers.md:1159`. Fixed: both now say which waits the clock layer ends, which have a limit of their own and which are still open.
+
+- [x] Intermittent TSC stalls still shorten AP startup delays
+  - P2, reconciliation pass at `6b293a43c`, `src/kernel/smp/smp.c:425-442`. Fixed: an AP startup delay is shown to have passed by a counter (`timer_stall_us()`), or runs at the fastest TSC rate when none can show it. The rate measured against the tick only times waits that give up on another CPU (`test_tick_rate`).
+- [x] Fixture teardown erases genuine fallback failures discovered during injection
+  - P2, reconciliation pass at `6b293a43c`, `src/kernel/time/mono_clock.c:1025-1029`. Fixed: the fixture undoes only the sources it froze, so a failure the kernel finds meanwhile is kept (`test_mono_stopped_clock_is_replaced`).
+- [x] Calibration regression still fails when the TSC stops after its initial probe
+  - P2, reconciliation pass at `6b293a43c`, `src/kernel/test/test_ap_bringup.c:212-228`. Fixed: a failed measurement is told apart from a rate, and the comparison is skipped when one failed. A counter that stops on the way has its own case.
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
