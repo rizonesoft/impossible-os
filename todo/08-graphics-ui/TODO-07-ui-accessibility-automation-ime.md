@@ -73,7 +73,7 @@ Create the canonical semantic tree that turns windows and controls into accessib
 > - Added canonical semantic tree (`include/ui_access.h`, `src/desktop/ui_access_tree.c`) with generation-bound stable `ui_node_id_t` (`uint32_t`, matching `wcag.h`), roles, states, values, actions, screen bounds, and `inventory_id`.
 > - Extended `controls.h`/`controls.c` with per-control generations, `window_gen` stale-slot auto-retirement, `ctrl_set_accessible_name`/`description`/`inventory_id`, and provider-backed `ctrl_get_accessible_name`/`role`.
 > - Added `ui_access_register_text_provider()` for lock-order-safe text-surface snapshots and reconciled semantic focus against `wm_snapshot_focused_target()` so background/minimized controls are never focused.
-> - Registered 8 `TEST_CAT_DESKTOP` suites in `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
+> - Registered the `TEST_CAT_DESKTOP` suites of `src/kernel/test/test_ui_access.c` via `test_register_ui_access()` in `src/kernel/test/test_runner.c`.
 
 - [/] [plan] Window focus changes can leave a background control semantically focused
   - P2, plan pass at `7af602d64`, `src/desktop/controls.c:835-850`
@@ -248,15 +248,15 @@ Create the canonical semantic tree that turns windows and controls into accessib
 - [x] Recovery assertion reads an uninitialized buffer on failure
   - P3, reconciliation pass at `6e259720b` on lane-14. Resolution: the test compares the text only after a successful read.
 
-- [ ] [plan-delivery] Terminal advertises an unsupported value-setting action
+- [x] [plan-delivery] Terminal advertises an unsupported value-setting action
   - P2, completion pass at `c097992e2`, `src/desktop/terminal.c:434-436`
-  - Recommendation: Publish the terminal output grid as read-only and omit SET_VALUE unless a genuine value replacement operation exists. Add assertions for ordinary operation and failed shell launch.
-- [ ] [plan-delivery] Hover state survives a window focus transfer
+  - Resolution: the terminal publishes its output as read-only and offers no value to set; asserted in the production terminal suite, red without the fix.
+- [x] [plan-delivery] Hover state survives a window focus transfer
   - P2, completion pass at `c097992e2`, `src/desktop/ui_access_tree.c:1262-1263`
-  - Recommendation: Clear the previous window's control hover state when pointer ownership changes, advance its control revision and mark it dirty. Exercise a Gallery hover followed by a direct press in another window and verify both partial and full tree refreshes.
-- [ ] [record] Section 1 understates registered accessibility test suites
+  - Resolution: the window the mouse left loses its hover as soon as the mouse reaches another; covered by a new suite, red without the fix.
+- [x] [record] Section 1 understates registered accessibility test suites
   - P3, completion pass at `c097992e2`, `todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md:76`
-  - Recommendation: Update the recorded count to fourteen or reference the registration function without maintaining a duplicate count.
+  - Resolution: the note names the registration function and keeps no count.
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
