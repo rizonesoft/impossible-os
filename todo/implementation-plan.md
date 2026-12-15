@@ -587,7 +587,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression        | none       |     3 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                                         | none       |    10 |
 | [ ]  | `D03 T03 §18` | Per-Processor Free-Page Caches                                                                       | none       |     5 |
-| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                              | none       |     7 |
+| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                              | none       |     8 |
 | [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                                   | none       |     7 |
 | [ ]  | `D03 T05 §12` | Physical Memory Compaction                                                                           | none       |     5 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                       | none       |    11 |

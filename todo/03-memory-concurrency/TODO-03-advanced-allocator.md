@@ -434,6 +434,9 @@ Allocate virtually contiguous memory from scattered physical frames. For large k
       - **That cap is BELOW the format bound `EXEC_MAX_IMAGE_SIZE`** (16 MiB), so a raw image between the two is loadable only via a path that stages with `pmm_alloc_contiguous`.
       - **Shape**: switch the three stagers to `vmalloc`, raise them to the format bound, and add a heap-pressure / concurrent-exec regression.
       -> XREF: `02-kernel-core/TODO-21-process-model-extensions.md` §19 (item: "Caller staging-buffer release no longer races publication")
+- [ ] Image decoding (`src/kernel/image.c`) and the accessibility tree's pool (`src/desktop/ui_access_tree.c`) take their large buffers from vmalloc, not from one run of frames
+  - Both fail today on fragmented memory although enough frames are free; the pool asks for about 6 MB in one run
+  - Test: with free memory split so that no run of 1 MiB is left, a large wallpaper decodes and the accessibility tree starts, and both give every frame back
 - [ ] Commit: `"mm: vmalloc -- virtual contiguous allocator, scattered PMM frames"`
 
 **Test checkpoint:** `vmalloc(8 MiB)` succeeds; write pattern; read back; `vfree` -> PMM frames returned.

@@ -260,10 +260,10 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |     3 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                                  | none  |    10 |
 | [ ]  | `D03 T03 §18` | Per-Processor Free-Page Caches                                                                | none  |     5 |
-| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                       | none  |     7 |
+| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                       | none  |     8 |
 | [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                            | none  |     7 |
 | [ ]  | `D03 T05 §12` | Physical Memory Compaction                                                                    | none  |     5 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=945d80c61003efd9b77b517231125ee533d6c7957d13476520017e62035ff036 -->
+<!-- track: end sha256=79c780c71fce978d5e5a4a5eed92eee398c729abc1b6c5a20f5fcdbc6fdc7e38 -->
