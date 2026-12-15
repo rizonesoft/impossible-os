@@ -2537,6 +2537,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] TLB shootdown can hang after the clock layer rejects a stopped TSC
   - P1, reconciliation pass at `a279c82c4`, `src/kernel/mm/tlb.c:186-244`. Fixed for the class: one wait type in `src/kernel/smp/smp.c` ends by time, or after a bounded number of looks at a counter that does not move.
   - The shootdown, the rendezvous, the AP startup IPIs and the AP startup delays all use it. With the bound taken out, `test_cross_cpu_wait_always_ends` failed and the suite with `test_tlb_shootdown_ends_on_a_stopped_tsc` never finished.
+  - P2, performance pass at `9ca183169`, `src/kernel/smp/smp.c:490-502`. Fixed: a wait that has ended stays ended when its counter runs again (`test_cross_cpu_wait_always_ends`).
   - The virtio block poll and the panic countdown are limited the same way, in place and without a test of their own. The TPM and the boot prompt are filed in [the clocksource section](TODO-08-time-filetime-management.md#18-clocksource-quality-watchdog).
 - [x] Timer regression rejects the supported stopped-PMTMR fallback
   - P2, reconciliation pass at `a279c82c4`, `src/kernel/test/test_irq_timer.c:385-390`. Fixed: the test expects no counter when the PM timer was found stopped. `test_mono_stopped_clock_is_replaced` asks for a measured wait with the port present and the timer rejected.

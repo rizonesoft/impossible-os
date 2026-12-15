@@ -489,11 +489,16 @@ void smp_wait_begin(smp_wait_t *w, uint32_t us)
 
 int smp_wait_over(smp_wait_t *w)
 {
-    uint64_t now = w->now();
+    uint64_t now;
 
-    /* An elapsed difference, so that a counter wrap ends nothing early. */
-    if (now - w->start >= w->budget)
+    if (w->still >= w->still_max)       /* given up already: a counter that runs again reopens nothing */
         return 1;
+    now = w->now();
+    /* An elapsed difference, so that a counter wrap ends nothing early. */
+    if (now - w->start >= w->budget) {
+        w->still = w->still_max;
+        return 1;
+    }
     if (now != w->last) {
         w->last = now;
         w->still = 0;

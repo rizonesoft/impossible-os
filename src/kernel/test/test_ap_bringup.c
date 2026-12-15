@@ -163,6 +163,8 @@ static void test_cross_cpu_wait_always_ends(void)
     s_wait_step = 0;
     TEST_ASSERT_EQ(wait_looks(&w), 50u, "one that has stopped ends it after the limit");
     TEST_ASSERT(smp_wait_over(&w), "and it stays over");
+    s_wait_step = 1u;
+    TEST_ASSERT_EQ(wait_looks(&w), 1u, "also when the counter runs again");
     smp_wait_begin(&w, 2000u);
     TEST_ASSERT_EQ(w.budget, smp_ticks(2000u), "a wait lasts the time asked");
     TEST_ASSERT_EQ(w.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");
