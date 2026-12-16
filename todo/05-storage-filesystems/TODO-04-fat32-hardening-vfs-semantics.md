@@ -984,6 +984,19 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 
 **Test checkpoint:** a tree of long Chinese names copied from a Linux mount is listed, opened, renamed and deleted whole, and the IXFS cases fail with today's cut put back.
 
+- [x] Partial truncation leaves shared data writable and prevents repair
+  - P1, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_write.c:605-630`
+  - Settled in section 25 at `9c694ed5a`: the per-directory owner scan that kept half a cut is removed. A chain two files share is decided over the whole volume in `02-kernel-core/TODO-12` section 45.
+- [x] The ownership scan can free the directory containing the file
+  - P1, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_dir.c:844-865`
+  - Settled in section 25 at `9c694ed5a`: the scan is removed, and an entry naming the root or its own directory is refused; test "an entry naming its directory is refused".
+- [x] A non-root directory can still redirect cleanup to the root
+  - P1, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_ops.c:138-145`
+  - Settled in section 25 at `9c694ed5a` by the same refusal and test.
+- [x] Cleanup accepts an unrelated directory through its short alias
+  - P1, round pass at `3bfc55a53`, `src/kernel/main/boot_storage.c:409-428`
+  - Settled in section 25 at `9c694ed5a`: clean-ups open their directory with `vfs_open_listed`; test "clean-up wants the directory by name".
+
 ---
 
 ## Unit Tests

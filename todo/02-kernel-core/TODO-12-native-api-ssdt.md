@@ -2598,6 +2598,9 @@ The chain-correctness half of section 44: fsck stops repairing case by case, and
   - Done when: a power cut at each byte of a link, in either FAT copy, leaves a volume that mounts with every file.
 - [ ] A cluster allocated for growth and not yet linked when the power fails is given back by the repair, so a full volume does not lose its last one
   - From the same review: growth now allocates on the device before it links. Done when: a crash sweep on the last free cluster ends with the free count whole and the volume clean.
+- [ ] Two files on one chain on a volume marked clean: a truncate, delete or replace of one does not free or overwrite the other's data
+  - From `05-storage-filesystems/TODO-04` section 25 (round 3, 2026-12-16): a scan of one directory was tried there and removed. It missed other directories, left a cut file writable and read the directory again for each delete.
+  - Done when: the volume's owner map answers it without a directory read per delete, and a regression with the two files in different directories keeps both.
 - [ ] Releasing a chain reports what it could not free (`fat32_free_chain` returns its result), so a replace or truncate that left clusters allocated records it for fsck instead of losing them silently (section 44 round)
 
 ## 46. FAT32 write-path performance: growth, gaps and first clusters
