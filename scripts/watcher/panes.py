@@ -341,6 +341,11 @@ def _status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
 HELD, EMPTY, OTHER, UNREADABLE = "held", "empty", "other", "unreadable"
 
 
+# Claude Code draws this in an empty box while a message typed mid-turn waits (2026-12-16: a delivered steer read as
+# unverified, and a second one would have been refused as if a draft were there).
+QUEUED_HINT = "Press up to edit queued messages"
+
+
 def box_state(screen, message):
     """What Claude Code's input box holds. The box lies between the last two rule lines (all U+2500) and its first line
     opens with the prompt mark. HELD: its whole text is MESSAGE (a wrapped steer matches; spaces inside a line count); EMPTY: it holds nothing; OTHER: it holds anything else (an operator's draft, a partly typed or older
@@ -365,7 +370,7 @@ def box_state(screen, message):
     gap = len(raw[0]) - len(raw[0].lstrip())
     raw[0] = " " * gap + raw[0][gap:]
     pairs = [(line.rstrip(), line.strip()) for line in raw if line.strip()]
-    if not pairs:
+    if not pairs or [row for _, row in pairs] == [QUEUED_HINT]:
         return EMPTY
     width = _cols(lines[rules[-1]].rstrip())         # the rule lines span the box
     return HELD if _wrapped_equal(pairs, message.strip(), width) else OTHER

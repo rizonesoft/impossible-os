@@ -64,8 +64,10 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 VERIFIED_RE = re.compile(r"^>\s*\*\*Verified:\*\*")
@@ -201,12 +203,22 @@ def repo_root(override=None):
 # The file the oracle's nodes were loaded from, so readiness can tell whether
 # those nodes are fresh enough to plan from (see plan_ready).
 _LOADED_FROM = None
+_LOADED_KEY = None
+
+
+def _cache_key(path):
+    """The identity of the cache file at PATH, or None: a replaced file has another one."""
+    try:
+        return _file_key(path, os.stat(path))
+    except (OSError, TypeError):  # fail-direction: None equals no key read from a file, so it counts as replaced
+        return None
 
 
 def load_cache(cache_path, root):
-    global _LOADED_FROM
+    global _LOADED_FROM, _LOADED_KEY
     path = cache_path if os.path.isabs(cache_path) else os.path.join(root, cache_path)
     _LOADED_FROM = path
+    _LOADED_KEY = _cache_key(path)                     # before the read: a file replaced during it reads as changed
     if not os.path.exists(path):
         raise FileNotFoundError(
             f"todo-graph cache not found: {path} "
@@ -472,7 +484,7 @@ def plan_ready(root, cache=None):
     it builds its own graph in a private temporary directory (about a second)
     instead."""
     tool = os.path.join(root, PLAN_TOOL)
-    if not os.path.isfile(tool):
+    if _STALE or not os.path.isfile(tool):             # the build just failed: the planner would only run it again
         return None
     try:
         import importlib.util
@@ -512,6 +524,53 @@ def _fresh_nodes(root):
         return nodes
     except Exception:  # fail-direction: None -> the planner rebuilds, slower but correct
         return None
+
+
+REBUILD_SECS = 20.0                                    # about one is usual; under the 60 the phase guard gives this oracle, so a
+                                                       # stuck build is stopped here, with its children, and not from outside
+_STALE = False                                         # the nodes in use predate the roadmap files and no rebuild was to be had
+
+
+def _build_cache(root, path):
+    """One graph build into PATH. A build that runs over is stopped with everything it started (it runs git)."""
+    proc = subprocess.Popen([sys.executable, os.path.join(root, "scripts", "todo-graph", "build.py"), "--quiet",
+                             "--root", os.path.join(root, "todo"), "--repo-root", root, "--output", path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)  # LIFECYCLE-WAIVER: a group to stop, not a detached job
+    try:
+        rc = proc.wait(timeout=REBUILD_SECS)
+    except BaseException:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+    if rc != 0:
+        raise RuntimeError(f"the graph build exited {rc}")
+
+
+def current_nodes(cache, root, tmp):
+    """The nodes `--next` picks from: CACHE while it matches the roadmap files, else a private rebuild in TMP.
+
+    A pull brings new sections and leaves the cache as it was. The planner already planned from the files, but the
+    pick only opens a file whose sections it can see, so a new first row was passed over without a word (2026-12-16:
+    D02 T07 section 20 was pinned first and the run opened the section after it). The planner then reads the rebuilt
+    cache too, so a stale cache is still rebuilt once and not twice. Without a rebuild the old nodes serve with no
+    plan (_STALE), and cmd_next never calls the queue done from them."""
+    global _LOADED_FROM, _STALE
+    if not os.path.isfile(os.path.join(root, "scripts", "todo-graph", "build.py")):
+        return cache
+    before, key = _LOADED_FROM, _LOADED_KEY
+    # Fresh is said of the file as it is now. One replaced since CACHE was read may be replaced again before it could
+    # be read, so it counts as stale: the private rebuild is the one file nothing else writes.
+    if _fresh_nodes(root) is not None and _cache_key(before) == key:
+        return cache
+    path = os.path.join(tmp, "todo-cache.json")
+    try:
+        _build_cache(root, path)
+        return load_cache(path, root)
+    except Exception as exc:  # fail-direction: the old nodes, said aloud, and never a "done"
+        _LOADED_FROM, _STALE = before, True
+        sys.stderr.write(f"[sequencer_triage] the todo-graph cache is stale and could not be rebuilt "
+                         f"({type(exc).__name__}); a section added since may be missing from this pick\n")
+        return cache
 
 
 OUTAGE_TOOL = os.path.join("scripts", "overnight", "codex-outage-check.py")
@@ -776,6 +835,10 @@ def cmd_blockers(cache, root):
 def cmd_next(cache, root):
     blockers = []
     entry, cls, waiting, ready, per = pick_next(cache, root, want_ready=True, blockers=blockers)
+    if entry is None and _STALE:
+        sys.stderr.write("[sequencer_triage] REFUSING to call the queue done or blocked from a stale cache.\n"
+                         "  Rebuild: bash scripts/todo-graph/build-and-validate.sh --keep-cache\n")
+        return 2
     if entry is None:
         if cls == BLOCKED:
             print(json.dumps({"status": BLOCKED, "file": None,
@@ -924,7 +987,8 @@ def main(argv=None):
             f"  Rebuild: bash scripts/todo-graph/build-and-validate.sh --keep-cache\n")
         return 2
     if args.next:
-        return cmd_next(cache, root)
+        with tempfile.TemporaryDirectory(prefix="triage-") as tmp:
+            return cmd_next(current_nodes(cache, root, tmp), root)
     if args.blockers:
         return cmd_blockers(cache, root)
     if args.classify:

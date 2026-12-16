@@ -11,11 +11,14 @@ list. The plan answer is injected (`ready=`) so the order logic is tested
 without building a graph; `plan_ready` itself is tested for its refusal
 direction, where a missing tool means "no answer", never "nothing is ready".
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / ".claude/hooks"))
@@ -253,7 +256,6 @@ def test_a_finished_queue_never_consults_the_plan():
             st.plan_ready = real
         assert e is None and cls is None and not calls, (e, cls, calls)
         # The CLI path too, for a finished and for a blocked queue.
-        import contextlib
         import io
         st.plan_ready = lambda *a: calls.append(a) or real(*a)
         try:
@@ -282,9 +284,7 @@ def test_the_packet_skips_waiting_and_blocked_sections_end_to_end():
     """cmd_classify on a fixture feeds advance-work's main: section 1 waits on
     a dependency, section 2 is parked (BLOCKED), section 3 is buildable. The
     packet must name 3. Only the subprocess seam is replaced."""
-    import contextlib
     import importlib.util
-    import io
     spec = importlib.util.spec_from_file_location("advance_work", HERE.parent / "advance-work.py")
     aw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(aw)
@@ -326,6 +326,93 @@ def test_the_packet_skips_waiting_and_blocked_sections_end_to_end():
         packet2 = json.loads(out.getvalue())
         assert packet2["action"] == "work" and packet2["next_section"] == {"n": 1, "class": "NEEDS_WORK", "waiting": True}, packet2
         assert packet["sections_summary"]["waiting"] == 1 and packet["sections_summary"]["deferred"] == 1, packet
+
+
+
+def stale_cache(root, builder, nodes, fresh=None):
+    """Run current_nodes on a root whose cache (NODES) no longer matches its files, with BUILDER as build.py."""
+    write(root, "scripts/todo-graph/build.py", builder)
+    write(root, "build/todo-cache.json", json.dumps(nodes))
+    saved = {k: getattr(st, k) for k in ("_fresh_nodes", "load_cache", "_LOADED_FROM", "_LOADED_KEY", "_STALE")}
+
+    def load(path, _root):
+        st._LOADED_FROM, st._LOADED_KEY = path, st._cache_key(path)
+        return json.loads(pathlib.Path(path).read_text())
+    st.load_cache, st._fresh_nodes, st._STALE = load, fresh or (lambda _root: None), False
+    return saved, load(os.path.join(root, "build/todo-cache.json"), root)
+
+
+def restore(saved):
+    for k, v in saved.items():
+        setattr(st, k, v)
+
+
+def writes(nodes):
+    return "import sys\nopen(sys.argv[sys.argv.index('--output') + 1], 'w').write(" + repr(json.dumps(nodes)) + ")\n"
+
+
+def test_a_section_added_after_the_cache_was_built_is_picked():
+    """2026-12-16: a pull pinned a new section first; the cache predated it and the run opened the next file."""
+    with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
+        old = corpus(root)
+        new = [*old[:2], entry(C, "01-beta", [(1, "x"), (2, " ")])]
+        saved, cache = stale_cache(root, writes(new), old)
+        try:
+            assert st.current_nodes(cache, root, tmp) == new
+            assert st._LOADED_FROM.startswith(tmp) and not st._STALE      # the planner reads the rebuilt one too
+        finally:
+            restore(saved)
+
+
+def test_a_fresh_cache_is_not_rebuilt_but_one_replaced_since_is():
+    with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
+        old = corpus(root)
+        new = [entry(C, "01-beta", [(1, "x"), (2, " ")])]
+        saved, cache = stale_cache(root, writes(new), old, fresh=lambda _root: old)
+        try:
+            assert st.current_nodes(cache, root, tmp) is cache
+            write(root, "build/new.json", "[]")                          # what replaced it is not trusted either
+            os.replace(os.path.join(root, "build/new.json"), os.path.join(root, "build/todo-cache.json"))
+            assert st.current_nodes(cache, root, tmp) == new
+        finally:
+            restore(saved)
+
+
+def test_without_a_rebuild_the_queue_is_never_called_done():
+    """The stale nodes are all complete, and a section they do not know is open."""
+    with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
+        corpus(root)
+        saved, cache = stale_cache(root, "raise SystemExit(1)\n", [])
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                nodes = st.current_nodes(cache, root, tmp)
+                assert nodes is cache and st.plan_ready(root, nodes) is None    # and no second build
+                assert st.cmd_next(nodes, root) == 2
+            assert "DONE" not in out.getvalue() and "REFUSING" in err.getvalue()
+        finally:
+            restore(saved)
+
+
+def test_a_build_that_runs_over_leaves_no_child():
+    with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
+        pidfile = os.path.join(root, "child")
+        saved, cache = stale_cache(root, "import subprocess\np = subprocess.Popen(['sleep', '30'])\n"
+                                   f"open({pidfile!r}, 'w').write(str(p.pid))\np.wait()\n", [])
+        limit, st.REBUILD_SECS = st.REBUILD_SECS, 1.0
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                assert st.current_nodes(cache, root, tmp) is cache and st._STALE
+            stat = pathlib.Path(f"/proc/{pathlib.Path(pidfile).read_text()}/stat")
+            for _ in range(40):
+                if not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("the build's child outlived it")
+        finally:
+            st.REBUILD_SECS = limit
+            restore(saved)
 
 
 if __name__ == "__main__":
