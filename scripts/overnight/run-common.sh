@@ -52,6 +52,11 @@ run_load_identity() {
     return 2
   fi
   snap="${snap%x}"
+  # Bash drops NUL bytes as it reads, which would turn a damaged name into another one: every byte must have arrived.
+  if [ "$(printf '%s' "$snap" | wc -c)" -ne "$(stat -c %s "$RUN_IDENTITY_FILE" 2>/dev/null || echo -1)" ]; then
+    RUN_IDENTITY_MALFORMED="REFUSED: the run identity $RUN_IDENTITY_FILE is not one run.sh writes; fix or remove it, then retry"
+    return 2
+  fi
   local lines="${snap//[!$nl]/}"
   sock="${snap%%$nl*}"; snap="${snap#*$nl}"
   run="${snap%%$nl*}"; snap="${snap#*$nl}"
@@ -70,6 +75,12 @@ if ! run_identity_name_ok "$RUN_SESSION" || ! run_identity_name_ok "$RUN_HEARTBE
   echo "REFUSED: RUN_SESSION '$RUN_SESSION' or RUN_HEARTBEAT_SESSION '$RUN_HEARTBEAT_SESSION' must be 1 to 64 characters from [A-Za-z0-9_-] and not a hands-on terminal's or the watcher's name" >&2
   exit 2
 fi
+# What a verb that only reads says of session TARGET: alive, not running, or cannot tell (status 2) when tmux did not answer.
+run_session_word() {
+  local st=0
+  run_session_state "$1" || st=$?
+  case "$st" in 0) echo alive ;; 1) echo "not running" ;; *) echo "cannot tell (tmux did not answer)"; return 2 ;; esac
+}
 # For a verb that only reads: a damaged record is said to be one, never read as the default names.
 run_refuse_malformed() { [ -z "$RUN_IDENTITY_MALFORMED" ] || { echo "$RUN_IDENTITY_MALFORMED" >&2; return 1; }; }
 tmux() {
@@ -144,8 +155,8 @@ run_session_state() {
 }
 run_verify_session_owner() {
   local target="$1" st=0
-  if run_name_is_reserved "$target"; then      # by name alone: no query to fail, whatever a record says
-    echo "REFUSED: tmux session '${target#=}' is a hands-on terminal or the watcher, not the run's" >&2
+  if ! run_identity_name_ok "${target#=}"; then      # by name alone: no query to fail, whatever a record says
+    echo "REFUSED: tmux session '${target#=}' is a hands-on terminal or the watcher, or no session name at all: not the run's" >&2
     return 1
   fi
   type -P tmux >/dev/null 2>&1 || return 0

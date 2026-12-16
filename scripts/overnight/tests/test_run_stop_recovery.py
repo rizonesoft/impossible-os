@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The run's start and stop under a deadline, a dead tmux and a damaged identity: nothing is killed on a guess."""
 import contextlib
+import itertools
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -176,11 +178,27 @@ def test_a_damaged_identity_is_reported_never_read_as_not_running(tmp_path):
     subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30)
     ident = repo / ".claude/state/run-identity"
     ident.parent.mkdir(parents=True)
-    ident.write_text("/tmp/s\nmy-run\n")                                        # one line short
     env = _shell_tmux(tmp_path, "no server running on /tmp/s")
-    for argv in (["run.sh", "status"], ["run.sh", "attach"], ["run.sh", "watch"], ["run-desktop.sh", "watch"]):
+    damaged = (b"/tmp/s\nmy-run\n", b"/tmp/s\nmy\0run\nbeat\n", b"/tmp/\0s\nrun\nbeat\n", b"/tmp/s\nrun\nbe\0at\n")
+    for raw, argv in itertools.product(damaged, (["run.sh", "status"], ["run.sh", "attach"], ["run.sh", "watch"], ["run-desktop.sh", "watch"])):
+        ident.write_bytes(raw)
         r = subprocess.run(["bash", f"scripts/{argv[0]}", argv[1]], cwd=repo, env=env, capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL)
         assert r.returncode == 2 and "not one run.sh writes" in r.stderr, (argv, r.returncode, r.stderr)
         assert "not running" not in r.stdout + r.stderr, (argv, r.stdout)
     assert not (tmp_path / "tmux-calls").exists()
+    # A valid record and a tmux that will not answer: not "not running" either, and no offer to start.
+    ident.write_text("/tmp/s\nmy-run\nmy-beat\n")
+    env = _shell_tmux(tmp_path, "error connecting to /tmp/s (Connection refused)")
+    for argv in (["run.sh", "status"], ["run-desktop.sh", "watch"], ["run-desktop.sh", "stop"]):
+        r = subprocess.run(["bash", f"scripts/{argv[0]}", argv[1]], cwd=repo, env=env, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        assert r.returncode == 2 and "annot tell" in r.stdout + r.stderr, (argv, r.returncode, r.stdout, r.stderr)
+        assert "not running" not in r.stdout, (argv, r.stdout)
+
+
+def test_the_watchers_verbs_name_its_session_exactly():
+    """tmux takes a bare target as a prefix: with the watcher down, `stop` could end a session whose name it begins."""
+    text = (REPO / "scripts/watcher/watcher.sh").read_text()
+    targets = re.findall(r'-t "?([^" ]*\$SESSION)', text)
+    assert targets and all(t == "=$SESSION" for t in targets), targets

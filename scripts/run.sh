@@ -391,14 +391,18 @@ case "${1:-status}" in
       printf 'session: cannot tell (the run identity is damaged)\nheartbeat: cannot tell (the run identity is damaged)\n'
       exit 2
     fi
-    tmux has-session -t "$RUN_T" 2>/dev/null && echo "session: alive" || echo "session: not running"
-    tmux has-session -t "$HEART_T" 2>/dev/null && echo "heartbeat: alive" || echo "heartbeat: not running"
+    rc=0
+    word="$(run_session_word "$RUN_T")" || rc=2
+    echo "session: $word"
+    word="$(run_session_word "$HEART_T")" || rc=2
+    echo "heartbeat: $word"
     if systemctl --user is-enabled "$RUN_UNIT" >/dev/null 2>&1; then
       echo "autostart: on (a live run resumes when WSL boots)"
     else
       echo "autostart: off (the next start turns it on)"
     fi
     [ -f .claude/overnight/run-health.json ] && cat .claude/overnight/run-health.json
+    exit "$rc"
     ;;
   stop)
     # Stopping is the operator's. The run's own session must not be able to end itself.

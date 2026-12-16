@@ -65,10 +65,10 @@ case "${1:-}" in
       [ "$(Tb show-environment -t "=$SESSION" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" = "IMPOSSIBLE_OS_WRITER_PANE=$P" ] \
         || { echo "$SESSION started but its writer pane is not recorded: stop it (stop) and start it again" >&2; exit 1; }
     fi
-    T attach -t "$SESSION" ;;
-  attach) T attach -t "$SESSION" ;;
+    T attach -t "=$SESSION" ;;
+  attach) T attach -t "=$SESSION" ;;
   stop)
-    T kill-session -t "$SESSION" 2>/dev/null; echo "watcher stopped (the recorder keeps running)" ;;
+    T kill-session -t "=$SESSION" 2>/dev/null; echo "watcher stopped (the recorder keeps running)" ;;
   status)
     Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     echo "recorder: $(systemctl --user is-active "$UNIT")"

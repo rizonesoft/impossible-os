@@ -21,10 +21,14 @@ cd "$ROOT" || exit 1
 . "$ROOT/scripts/overnight/run-common.sh"
 RUN="bash $ROOT/scripts/run.sh"
 
-# A damaged identity is neither "running" nor "not running": say so and stop, never offer to start a second run.
+# Neither a damaged identity nor a tmux that does not answer is "not running": say so and stop, never offer to start a
+# second run.
 running() {
+  local st=0
   run_refuse_malformed || { pause; exit 2; }
-  tmux has-session -t "$(run_target "$RUN_SESSION")" 2>/dev/null
+  run_session_state "$(run_target "$RUN_SESSION")" || st=$?
+  [ "$st" -le 1 ] || { echo "Cannot tell whether the run is up: tmux did not answer. Try again." >&2; pause; exit 2; }
+  return "$st"
 }
 pause() { read -r -p "Press Enter to close." _ || true; }
 yes_to() { local a; read -r -p "$1 [y/N] " a || return 1; [ "$a" = y ] || [ "$a" = Y ]; }

@@ -2959,6 +2959,8 @@ def test_the_run_never_takes_stops_or_reads_a_terminal_or_the_watcher(tmp_path):
     def sh(body, **extra):
         return subprocess.run(["bash", "-c", f'. "{common}"; {body}'], cwd=tmp_path, env={**env, **extra},
                               capture_output=True, text=True, timeout=30)
+    r = sh('run_verify_session_owner "=impossible-os-watcher:"')              # as a damaged run-op record would name it
+    assert r.returncode == 1 and "not the run's" in r.stderr, r.stderr
     for name in ("impossible-os-terminal-claude", "impossible-os-terminal-agy", "impossible-os-watcher"):
         for target in ("impossible-os-watcher:", "impossible-os-run:0", "=impossible-os-run"):    # tmux target syntax
             r = sh("echo reached", RUN_SESSION=target)
@@ -2989,7 +2991,10 @@ def test_the_heartbeats_own_ownership_check_carries_every_function_it_calls(tmp_
     beat = (REPO / "scripts/overnight/heartbeat.sh").read_text()
     given = re.search(r"declare -f (run_verify_session_owner[^)]*)\)", beat).group(1).split()
     common = (REPO / "scripts/overnight/run-common.sh").read_text()
-    body = re.search(r"^run_verify_session_owner\(\) \{\n(.*?)^\}", common, re.S | re.M).group(1)
-    defined = set(re.findall(r"^(run_\w+)\(\)", common, re.M))
-    called = {w for w in re.findall(r"\brun_\w+", body)} & defined
+    defined = {n: b for n, b in re.findall(r"^(run_\w+)\(\) \{(.*?)(?:^\}|\}$)", common, re.S | re.M)}
+    called, todo = set(), ["run_verify_session_owner"]
+    while todo:                                            # what it calls, and what those call
+        for name in set(re.findall(r"\brun_\w+", defined[todo.pop()])) & set(defined) - called:
+            called.add(name)
+            todo.append(name)
     assert called and called <= set(given), (called, given)
