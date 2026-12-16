@@ -548,7 +548,7 @@ def test_nothing_the_wait_starts_outlives_it_but_a_recovery_that_still_publishes
                         f"    open({str(marks)!r}, 'a').write(f'{{os.getpid()}}\\n')\n"
                         "    time.sleep(60)\n"
                         "o.probe_meta = probe_meta\n",
-                recover="sleep 2")
+                recover="sleep 4.5")
         log = pathlib.Path(d) / "r.out"
         log.write_text("partial\n")
         pathlib.Path(str(log) + ".owner").write_text("")
@@ -557,8 +557,9 @@ def test_nothing_the_wait_starts_outlives_it_but_a_recovery_that_still_publishes
         other = pathlib.Path(d) / "q.out"
         other.write_text("partial\n")
         began = time.monotonic()
-        r = _wait(d, bindir, "--max", "1", "--no-stale", log, other)
-        assert r.returncode == 3 and time.monotonic() - began < 1.5, (r, time.monotonic() - began)
+        # 3 s, so that the probe is up inside the wait on a loaded host (1 s was too short in a pre-push, 2026-12-16).
+        r = _wait(d, bindir, "--max", "3", "--no-stale", log, other)
+        assert r.returncode == 3 and time.monotonic() - began < 3.5, (r, time.monotonic() - began)
         pids = [int(p) for p in marks.read_text().split()]
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline and any(os.path.exists(f"/proc/{p}") for p in pids):
