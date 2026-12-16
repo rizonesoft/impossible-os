@@ -993,7 +993,11 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 - [x] A refusal before shutdown gets only one attempt to persist the repair mark
   - P2, plan pass at `c1395fe5b`, `src/kernel/fs/fat32/fat32_ops.c:2079-2085`
-  - Fixed by marking the device when the repair is asked for, not at shutdown, so a power loss before any shutdown keeps the request too; the shutdown writes a mark that met an error again. Test "a refusal reaches the next mount", six orders.
+  - Fixed by marking the device when the repair is asked for, not at shutdown; the shutdown writes a mark that met an error again. Test "a refusal reaches the next mount", six orders.
+
+- [x] A power loss after refusal can still discard the repair request
+  - P2, plan pass at `25a5f789f`, `src/kernel/fs/fat32/fat32_core.c:136-144`
+  - Settled: the claim is corrected. No in-use mark is synced when it is written, for a repair or for a session's first write, so a drive's own cache can lose it in a power cut; the next session refuses the entry and asks again. Section 26 has the item.
 
 ---
 
@@ -1011,6 +1015,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [ ] One test covers the class: create, rename, replace, unlink, rmdir and repair, each with every directory write failing, torn or landing unconfirmed, and with the read-back working or failing
   - After each case the file has one whole name, an unrelated file opens, writes, renames and closes, and the next repair leaves nothing to fix.
 - [ ] Later findings of section 24's reviews that need two or more disk faults at once are settled here
+- [ ] The first in-use mark of a session, for a write or for a repair asked for, is synced to the device before anything relies on it, outside the volume lock
+  - Today a drive's own write cache can lose it in a power cut, so the next mount skips the repair (section 25's last plan pass). Test: put back only what was synced, mount, and see the repair run.
 - [ ] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass unchanged.
@@ -1046,6 +1052,9 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 - [x] Cleanup accepts an unrelated directory through its short alias
   - P1, round pass at `3bfc55a53`, `src/kernel/main/boot_storage.c:409-428`
   - Settled in section 25 at `9c694ed5a`: clean-ups open their directory with `vfs_open_listed`; test "clean-up wants the directory by name".
+- [x] Every deletion adds a full directory reread during boot cleanup
+  - P2, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_dir.c:853-869`
+  - Settled in section 25 at `9c694ed5a`: the scan that reread the directory is removed.
 
 ---
 
