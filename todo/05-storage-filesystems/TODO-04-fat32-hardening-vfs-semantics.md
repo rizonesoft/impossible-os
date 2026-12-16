@@ -810,7 +810,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
   - The rollback deletes the new short entry first and alone, then its long-name slots. Unconfirmed, the device is read: with no entry there the volume goes on, otherwise it is sealed until repair.
   - Everything written before the rename is flushed first, so a device that takes no writes refuses it with nothing changed.
 - [x] A rename of an empty file that power cuts off leaves two empty files, and the log names both by their 8.3 names
-  - Such a file has no chain to show that two entries are one file. The rename is noted in the reserved bytes of the FSInfo sector while it runs (`struct fat32_rename_record`, Q160), so the next repair can say what may have happened.
+  - Such a file has no chain to show that two entries are one file. The rename is noted in the reserved bytes of the FSInfo sector while it runs (`struct fat32_rename_record`, Q161), so the next repair can say what may have happened.
   - The repair deletes nothing on the word of that note: another system can put a file equal in every byte where either entry stood. Both stay, and the note is wiped.
   - No rename or mount fails for want of the note or of the FSInfo sector. One that cannot be read or written keeps its bytes, fails no close, is reported by a flush, and withholds the clean marker (`src/kernel/fs/fat32/fat32_core.c`).
   - A boot sector whose FSInfo field points into the backup boot sector has no FSInfo, so nothing is written there (`src/kernel/fs/fat32/fat32_parse.c`).
@@ -833,7 +833,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 > - How it integrates: the in-use marker is on the device before the first write, so the next mount repairs a sealed volume; only an empty file's rename writes a record, two FSInfo writes.
 > - Downstream effects: both findings the section 17 reconciliation filed are closed; a rename is refused when earlier writes cannot reach the device, and creating a short-named file costs one more flush.
 > - Canonical doc: [`docs/storage/fat32-vfs.md`](../../docs/storage/fat32-vfs.md), Renames.
-> - Scope boundary: replace over an existing name stays with section 16; a disk that reorders its own cache stays with its ordering item; a cut rename of an empty file leaves both names, by decision (Q160).
+> - Scope boundary: replace over an existing name stays with section 16; a disk that reorders its own cache stays with its ordering item; a cut rename of an empty file leaves both names, by decision (Q161).
 
 - [x] Plan finding: the long-name slots are flushed before the short entry goes live, in one sector too, so no tear leaves a file under its 8.3 alias alone
 - [x] Plan findings: the FSInfo field is checked against the backup boot sector, and the mount reads the sector through the shared reader
@@ -863,12 +863,13 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] A failed record read seals a volume before any record write was attempted
   - Round finding open when the review chain stopped; fixed since the note is optional and never seals.
 - [x] Repair and settling under two or more disk faults at once -> XREF: section 26
-- [x] Performance finding: a close leaves alone an FSInfo sector known to fail, from the count or the rename note; a flush or the unmount tries it again (`FAT32: an FSInfo sector that fails stops no other file`)
+- [x] Performance finding: a close leaves alone an FSInfo sector known to fail, from the count or the rename note; an explicit flush or the clean shutdown tries it again (`FAT32: an FSInfo sector that fails stops no other file`)
 - [x] Performance finding: repair reaches the first of two names from its table, without walking the directory again (`FAT32: repair reads a directory once for all its names`)
 - [x] Performance finding: a name that cannot be stored, one past 255 characters included, is refused before anything is looked up or allocated (`FAT32: names past ASCII are refused`)
 - [x] Performance finding: a rename clears its FSInfo note only when it wrote one, and removing a short name scans the sector cache once
 - [x] Performance finding: create and rename walk the directory several times -> XREF: 02-kernel-core/TODO-12 section 46 (item: "Create and rename read the whole directory several times")
 - [x] Performance finding: a failed removal is read back up to three times -> XREF: section 26 (item: "An entry change (publish, remove, put back) reports landed")
+- [x] Reconciliation finding: the record and the docs page say a flush or the clean shutdown retries FSInfo; an ordinary unmount flushes nothing yet -> XREF: section 18 (item: "vfs_unmount filesystem hook")
 
 ---
 
