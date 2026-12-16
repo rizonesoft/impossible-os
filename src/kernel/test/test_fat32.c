@@ -4346,6 +4346,62 @@ static char fx_mount(struct fat32_file *root)
     return 0;
 }
 
+/* A replace whose directory read fails, at whichever read, loses neither long name, with
+ * the source open and the cache nearly full of unwritten sectors: no walk of the directory
+ * comes between the last read of the destination's sector and the source's removal. */
+static void test_fat32_replace_reads_before_it_removes(void)
+{
+    static const uint16_t from[] = { 'N', 'e', 'w', ' ', 'n', 'a', 'm', 'e' };
+    static const uint16_t to[] = { 'O', 'l', 'd', ' ', 'n', 'a', 'm', 'e' };
+    const uint32_t links = 8u, last = FX_ROOT_CLUSTER + 7u * FAT32_ENTRIES_PER_SECTOR;
+    uint32_t skip, i, c, refused = 0, done = 0;
+
+    for (skip = 0; skip < 12u && !done; skip++) {
+        struct fx_volume fx;
+        struct fat32_file root;
+        struct vfs_node *src;
+        uint32_t *fat;
+        uint8_t fill[512];
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_root_dir(&fx, &root);
+        fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+        for (i = 0; i < links; i++) {               /* each link in a FAT sector of its own */
+            c = FX_ROOT_CLUSTER + i * FAT32_ENTRIES_PER_SECTOR;
+            fx_build_long_dir(&fx, c, 1u);
+            fat[c] = i + 1u < links ? c + FAT32_ENTRIES_PER_SECTOR : 0x0FFFFFFFu;
+            fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + c] = fat[c];
+        }
+        fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, from, 8u, "NEWNAM~1   ");
+        fx_plant_long(&fx, last, 0u, to, 8u, "OLDNAM~1   ");
+        fx_cold(&fx);
+        src = fat32_dir_ops.finddir(&root.node, "New name");
+        TEST_ASSERT(src != NULL, "the source opens");
+        if (!src) { fx_close(&fx); return; }
+        src->ref_count = 1u;
+        fx_cold(&fx);
+        fat32_dir_index_release(fx.vol);
+        memset(fill, 0, sizeof(fill));
+        for (i = 0; i < SCACHE_SLOTS - 4u; i++)     /* free sectors, kept in the cache */
+            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + i), fill), 0, "cached");
+
+        fx.fail_read_lba = cluster_to_sector(fx.vol, last);
+        fx.fail_read_skip = skip;
+        done = fat32_file_ops.rename_open(src, "Old name", VFS_RENAME_REPLACE_EXISTING) == 0;
+        refused += !done;
+        fx.fail_read_lba = FX_NO_FAULT;
+        fx.fail_read_skip = 0u;
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_listed(&root.node, "New name"), !done, "the source is there unless it replaced");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "Old name"), 1u, "and the destination is");
+        src->ref_count = 0;
+        fx_close(&fx);
+    }
+    TEST_ASSERT(refused != 0, "a failed read refuses the replace");
+    TEST_ASSERT(done, "and past the last one it completes");
+}
+
 /* A clean-up of "Boot" never works in a directory that only has that as its 8.3 name. */
 static void test_fat32_clean_up_wants_the_directory_by_name(void)
 {
@@ -4411,17 +4467,19 @@ static void test_fat32_clusterless_directory_is_not_the_root(void)
     struct fx_volume fx;
     struct fat32_file root;
     struct vfs_dirent de;
+    static const uint32_t none[] = { 0u, 1u, FX_SECTORS, 0x0FFFFFF7u, 0x0FFFFFF8u, 0x0FFFFFFFu };
     struct vfs_node *dir;
     char path[] = "Z:\\Boot";
-    uint16_t fc;
+    uint32_t i;
 
-    for (fc = 0; fc < 2u; fc++) {
+    for (i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
         TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
         if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
         fx_root_dir(&fx, &root);
         memcpy(fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->name, "BOOT       ", 11);
         fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->attr = FAT32_ATTR_DIRECTORY;
-        fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->first_cluster_lo = fc;
+        fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->first_cluster_lo = (uint16_t)none[i];
+        fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->first_cluster_hi = (uint16_t)(none[i] >> 16);
         fx_cold(&fx);
         TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "precious.txt"), 0, "a file in the root");
         dir = fat32_dir_ops.finddir(&root.node, "Boot");
@@ -11346,6 +11404,8 @@ void test_register_fat32(void)
                             test_fat32_replacing_file_takes_the_kept_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: the serial log cap deletes the log it chose",
                             test_fat32_serial_cap_deletes_the_log_it_chose, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a replace reads before it removes",
+                            test_fat32_replace_reads_before_it_removes, TEST_CAT_FS);
     test_suite_register_cat("FAT32: clean-up wants the directory by name",
                             test_fat32_clean_up_wants_the_directory_by_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a clusterless directory is not the root",

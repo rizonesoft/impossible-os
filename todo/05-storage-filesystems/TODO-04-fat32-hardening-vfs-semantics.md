@@ -962,6 +962,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `5cd871f92`, `src/kernel/fs/vfs.c:1105-1116`
   - Fixed: `vfs_mkdir_listed` wants a directory that lists; test "a clusterless directory is not the root".
 
+- [x] BlackBox admission accepts an end-of-chain marker as a directory
+  - P2, plan pass at `98333c487`, `src/kernel/fs/fat32/fat32_ops.c:141-146`
+  - Fixed for every directory operation: a directory whose first cluster is outside the volume is refused (`dir_cluster_from_node`); test "a clusterless directory is not the root" covers six such values.
+- [x] Rename-replace can lose the source long name after a failed destination read
+  - P2, plan pass at `98333c487`, `src/kernel/fs/fat32/fat32_write.c:311-346`
+  - Fixed: the kept name is looked up before the destination sector is read for the switch; test "a replace reads before it removes" fails each read in turn.
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

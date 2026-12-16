@@ -135,14 +135,17 @@ static struct fat32_volume *vol_from_node(struct vfs_node *node)
     return f ? f->volume : (struct fat32_volume *)0;
 }
 
-/* The directory `node` holds: its first cluster, or 0 when its entry names none. Only the
- * volume's root starts at the root cluster: a damaged directory that names no cluster is
- * refused, never taken for the root, whose files a clean-up of it would delete. */
+/* The directory `node` holds: its first cluster, or 0 when its entry names none the volume
+ * has: an end-of-chain mark, say, would list as an empty directory that takes no file.
+ * Only the volume's root starts at the root cluster: a damaged directory that names no
+ * cluster is refused, never taken for the root, whose files a clean-up of it would delete. */
 static uint32_t dir_cluster_from_node(struct vfs_node *node)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
 
-    return (f && f->first_cluster >= 2) ? f->first_cluster : 0;
+    if (!f || !f->volume || f->first_cluster < 2 || f->first_cluster > fat32_last_cluster(f->volume))
+        return 0;
+    return f->first_cluster;
 }
 
 /* ---- VFS ops tables ---- */

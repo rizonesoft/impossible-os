@@ -308,13 +308,6 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     if (fat32_entry_in_use(vol, dir_cluster, dst, (const struct fat32_file *)0))
         return -1;              /* in use: its handles would go on with a freed chain */
 
-    /* Whatever can fail without losing anything fails here. Reading dst's sector now
-     * makes the switch below a write into the cache: removing src touches far fewer
-     * sectors than the cache holds, so the sector cannot be evicted in between. */
-    if (fat32_read_sector(vol, cluster_to_sector(vol, dst->cluster) +
-                               dst->byte_offset / 512u, sector_buf) != 0)
-        return -1;
-
     /* The file goes by the name dst's entry keeps, which new_name may only be the 8.3
      * alias or another case of. */
     if (fat32_open_slot(vol, dir_cluster, src)) {
@@ -325,6 +318,14 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
             return -1;
         fat32_strcpy(kept, held->node.name, VFS_MAX_NAME);
     }
+
+    /* Whatever can fail without losing anything fails here. Reading dst's sector now,
+     * after the last walk of the directory, makes the switch below a write into the
+     * cache: removing src touches far fewer sectors than the cache holds, so the sector
+     * cannot be evicted in between. */
+    if (fat32_read_sector(vol, cluster_to_sector(vol, dst->cluster) +
+                               dst->byte_offset / 512u, sector_buf) != 0)
+        goto out;
 
     /* src's data and chain must be on the device before anything can publish it. */
     if (scache_flush(vol) != 0)
