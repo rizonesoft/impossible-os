@@ -184,6 +184,27 @@ class ReviewPasses(unittest.TestCase):
                 record.ROOT, record.SESSIONS = orig_root, orig_list
 
 
+    def test_an_operator_terminals_passes_are_reported_and_never_judged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for name, n in (("x", 1), ("terminal", 25)):
+                rev = Path(d) / name / ".claude/overnight/reviews"
+                rev.mkdir(parents=True)
+                rev.joinpath("manifest.jsonl").write_text("".join(
+                    json.dumps({"todo": "t.md", "section": "1", "kind": "round", "ts": 10, "jobId": f"{name}-{i}"}) + "\n"
+                    for i in range(n)))
+            orig_root, orig_list = record.ROOT, record.SESSIONS
+            try:
+                record.ROOT = Path(d) / "x"
+                record.SESSIONS = [{"name": "terminal-claude", "kind": "manual", "repository": "../terminal"}]
+                self.assertEqual(record.review_passes(0), {"t.md#1": 26})
+                run_only = record.review_passes(0, manual=False)
+                self.assertEqual(run_only, {"t.md#1": 1})
+                self.assertEqual(record.spiral_alerts(run_only, run_only), [])
+            finally:
+                record.ROOT, record.SESSIONS = orig_root, orig_list
+
+
 class Budgets(unittest.TestCase):
     def test_a_fifo_manifest_is_skipped_at_once(self):
         import os

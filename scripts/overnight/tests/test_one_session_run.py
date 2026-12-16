@@ -2938,6 +2938,15 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
         assert marker.strip() == f"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}", marker
         r = verify("legacy-there")
         assert r.returncode == 1 and "ownership marker" in r.stderr, r.stderr
+        # The operator's own terminal in this repository is never the run's, marker or not.
+        for name in ("hands-on", "legacy-here"):
+            if name == "hands-on":
+                subprocess.run([real_tmux, "-L", sock, "new-session", "-d", "-s", name, "-c", str(repo), loop],
+                               check=True, timeout=30)
+            subprocess.run([real_tmux, "-L", sock, "set-environment", "-t", f"={name}", "IMPOSSIBLE_OS_HANDS_ON", "1"],
+                           check=True, timeout=30)
+            r = verify(name)
+            assert r.returncode == 1 and "operator's own terminal" in r.stderr, (name, r.stderr)
     finally:
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
 

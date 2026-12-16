@@ -1461,7 +1461,7 @@ class Imports(unittest.TestCase):
                 "  echo 'REFUSED: dirty tree' >&2\n"
                 "  exit 1\n"
                 "fi\n"
-                "exit 0\n",
+                f"exec '{sys.executable}' '{Path(__file__).resolve().parents[1] / 'push_lock.py'}' --held\n",
                 encoding="utf-8",
             )
             pre_push.chmod(0o755)

@@ -228,3 +228,15 @@ def test_a_worktree_beside_the_run_pushes_only_under_the_lock(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPT), "--", "git", "-C", str(side), "push", "--dry-run", "origin", "HEAD:refs/heads/main"],
                        capture_output=True, text=True, timeout=120)
     assert blocked not in r.stderr
+
+
+def test_held_sees_the_lock_its_supervisor_keeps_and_nothing_else(lock):
+    """The scheduled imports job pushes from a child that did not inherit the locked descriptor, only its supervisor
+    has it: the pre-push hook refused that push (Astra, 2026-12-16). Without a holder above it the answer is no."""
+    ask = f"import subprocess,sys; sys.exit(subprocess.run([sys.executable,{str(SCRIPT)!r},'--held'],close_fds=True).returncode)"
+    under = subprocess.run([sys.executable, str(SCRIPT), "--", sys.executable, "-c", ask], timeout=60)
+    assert under.returncode == 0
+    with open(lock, "a+") as elsewhere:                        # another session holds it: this one only claims to
+        fcntl.flock(elsewhere.fileno(), fcntl.LOCK_EX)
+        env = dict(os.environ, IMPOSSIBLE_OS_PUSH_LOCK_HELD="1", IMPOSSIBLE_OS_PUSH_LOCK_FD="200")
+        assert subprocess.run([sys.executable, "-c", ask], env=env, timeout=60).returncode == 1

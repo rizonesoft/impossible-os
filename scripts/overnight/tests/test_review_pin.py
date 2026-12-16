@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """The reviewer pin loads strictly, and the repository's own pin holds."""
 import json
+import os
 import pathlib
 import sys
+import time
 
 import pytest
 
@@ -3788,6 +3790,50 @@ def test_the_repository_pins_no_effort_below_medium():
     effort = _pin()["effort"]
     used = {effort["passes"]} | {v for t in effort["tiers"] for v in t[2:]}
     assert used <= {"medium", "high", "xhigh"}, used
+
+
+def test_passes_a_lane_spent_count_once_and_are_never_evidence(tmp_path):
+    """Manifests from the lane days hold carried-spend rows: passes a worker ran on a chain main could not import.
+    They count toward the cap once each, beside the section's own, and no reader takes one for a review."""
+    todo = "todo/00-infrastructure/TODO-01-developer-tooling-stack.md"
+    manifest = tmp_path / "manifest.jsonl"
+    row = json.loads(_receipt("round", "aaaaaaaa"))
+    row["jobId"] = "main-1"
+    carried = {"kind": rp.CARRIED_SPEND, "todo": todo, "section": 99, "jobs": ["w-1", "w-2", "w-2", "main-1"]}
+    lines = [json.dumps(row), json.dumps(carried), json.dumps(carried), json.dumps({**carried, "section": 98})]
+    manifest.write_text("\n".join(lines) + "\n")
+    assert rp.spent_passes(manifest, todo, 99) == 3                # main-1, w-1, w-2
+    assert rp.spent_passes(manifest, todo, 99, cap=2) == 2
+    manifest.write_text(json.dumps(carried) + "\n")
+    assert not rp.newest_receipts(manifest, todo, 99, ("round", "performance", "completion"))[0]
+
+
+def test_an_odd_stop_ledger_or_manifest_is_refused_at_once_and_an_open_line_is_kept(tmp_path):
+    """A FIFO in place of the stop ledger or the manifest never holds a reader; a linked manifest is refused; and a
+    stop appended after an unterminated line keeps both records."""
+    todo, manifest = "todo/a.md", tmp_path / "manifest.jsonl"
+    manifest.write_text("")
+    stops = rp.stops_path(manifest)
+    os.mkfifo(stops)
+    began = time.monotonic()
+    with pytest.raises(rp.Refused, match="not a regular file"):
+        rp.stop_records(manifest, todo, 1)
+    with pytest.raises(rp.Refused, match="not a regular file"):
+        rp.append_stop_record(manifest, {"todo": todo, "section": 1, "trigger": "plateau"})
+    fifo = tmp_path / "fifo.jsonl"
+    os.mkfifo(fifo)
+    assert rp.cleared_redesigns(fifo, todo, 1, rp.load_pin()) == {}
+    assert time.monotonic() - began < 3.0
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(manifest)
+    with pytest.raises(rp.Refused):
+        rp.spent_passes(link, todo, 1)
+    with pytest.raises(rp.Refused):
+        rp.newest_receipts(link, todo, 1, ("round",))
+    stops.unlink()
+    stops.write_text(json.dumps({"todo": todo, "section": 1, "trigger": "first"}))       # no final newline
+    rp.append_stop_record(manifest, {"todo": todo, "section": 1, "trigger": "second"})
+    assert [r["trigger"] for r in rp.stop_records(manifest, todo, 1)] == ["first", "second"]
 
 
 def test_spent_passes_counts_every_checked_kind_of_one_section(tmp_path):

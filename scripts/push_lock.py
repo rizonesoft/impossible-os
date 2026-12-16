@@ -216,22 +216,38 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
         signal.signal(signal.SIGTERM, old)
 
 
+def _parent(pid: int) -> int:
+    """PID's parent from /proc, 0 when it cannot be read."""
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(") ", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
 def held() -> bool:
-    """True only when this process inherited an open file description holding an exclusive flock on the lock file.
-    Reads /proc/self/fdinfo (read-only: it never acquires or upgrades a lock)."""
-    if os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_HELD") != "1":
-        return False
+    """True only when this process, or a process above it, has an open file description holding an exclusive flock on
+    the lock file, at the descriptor push_locked handed down. A supervisor may keep that descriptor to itself so that
+    what it starts cannot outlive the lock (imports_needs_job.py does): its child runs under the lock all the same.
+    Reads /proc only: it never acquires or upgrades a lock."""
     raw_fd = os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_FD", "").strip()
-    if not raw_fd.isdigit() or int(raw_fd) <= 2:
+    if os.environ.get("IMPOSSIBLE_OS_PUSH_LOCK_HELD") != "1" or not raw_fd.isdigit() or int(raw_fd) <= 2:
         return False
     try:
-        lock_st, fd_st = os.stat(session_state.push_lock_path()), os.fstat(int(raw_fd))
-        if (fd_st.st_dev, fd_st.st_ino) != (lock_st.st_dev, lock_st.st_ino):
-            return False
-        info = Path(f"/proc/self/fdinfo/{int(raw_fd)}").read_text(encoding="utf-8", errors="replace")
+        lock = os.stat(session_state.push_lock_path())
     except OSError:
         return False
-    return any(line.startswith("lock:") and {"FLOCK", "WRITE"} <= set(line.split()) for line in info.splitlines())
+    pid = os.getpid()
+    while pid > 1:
+        try:
+            st = os.stat(f"/proc/{pid}/fd/{int(raw_fd)}")
+            info = Path(f"/proc/{pid}/fdinfo/{int(raw_fd)}").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            st, info = None, ""
+        if st is not None and (st.st_dev, st.st_ino) == (lock.st_dev, lock.st_ino) \
+                and any(ln.startswith("lock:") and {"FLOCK", "WRITE"} <= set(ln.split()) for ln in info.splitlines()):
+            return True
+        pid = _parent(pid)
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:

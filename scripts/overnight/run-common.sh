@@ -141,6 +141,11 @@ run_verify_session_owner() {
     return 1
   fi
   local env_line="" sess_root="" cur_common="" sess_common=""
+  # A hands-on terminal (run-desktop.sh terminal) shares this repository and is never the run's, whatever its name.
+  if [ "$(tmux show-environment -t "$target" IMPOSSIBLE_OS_HANDS_ON 2>/dev/null || true)" = "IMPOSSIBLE_OS_HANDS_ON=1" ]; then
+    echo "REFUSED: tmux session '${target#=}' is the operator's own terminal, not the run's" >&2
+    return 1
+  fi
   if env_line="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_PRIMARY_ROOT 2>/dev/null || true)" \
      && [[ "$env_line" == IMPOSSIBLE_OS_PRIMARY_ROOT=* ]]; then
     sess_root="${env_line#IMPOSSIBLE_OS_PRIMARY_ROOT=}"

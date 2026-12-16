@@ -137,14 +137,15 @@ def _manifest_lines(path: Path) -> list[str]:
             return []
 
 
-def review_passes(since: int) -> dict:
-    """Review passes per section since SINCE, across the run's manifest and each operator terminal's.
+def review_passes(since: int, manual: bool = True) -> dict:
+    """Review passes per section since SINCE: the run's, and with MANUAL each operator terminal's too. Those are only
+    reported: an alert judges the run alone.
 
     A broker launch and its completion receipt are one pass: they share the prompt digest and kind."""
     c: collections.Counter = collections.Counter()
     manifests = [ROOT / ".claude/overnight/reviews/manifest.jsonl"]
     manifests += [(ROOT / e["repository"]).resolve() / ".claude/overnight/reviews/manifest.jsonl"
-                  for e in SESSIONS if e["kind"] == "manual"]
+                  for e in SESSIONS if manual and e["kind"] == "manual"]
     seen = set()
     for m in manifests:
         lines = _manifest_lines(m)
@@ -362,9 +363,10 @@ def main() -> int:
 
     if SESSIONS_ERROR:
         print(f"ALERT session list unreadable: {SESSIONS_ERROR[:160]}")
-    for a in spiral_alerts(snap["passes_24h"], review_passes(now - SPIRAL_ACTIVE_S)):
+    ours = review_passes(now - 86400, manual=False)
+    for a in spiral_alerts(ours, review_passes(now - SPIRAL_ACTIVE_S, manual=False)):
         print(a)
-    for a in infra_share_alerts(snap["passes_24h"]):
+    for a in infra_share_alerts(ours):
         print(a)
     for a in loop_alerts("main", main_recent):
         print(a)

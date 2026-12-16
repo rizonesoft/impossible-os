@@ -66,6 +66,7 @@ kind = "manual"
 engine = "claude"
 repository = "../impossible-os-terminal-claude"
 session = "impossible-os-terminal-claude"
+server = "-L default"
 
 [[session]]
 name = "terminal-codex"
@@ -73,6 +74,7 @@ kind = "manual"
 engine = "codex"
 repository = "../impossible-os-terminal-codex"
 session = "impossible-os-terminal-codex"
+server = "-L default"
 
 [[session]]
 name = "terminal-agy"
@@ -80,3 +82,4 @@ kind = "manual"
 engine = "agy"
 repository = "../impossible-os-terminal-agy"
 session = "impossible-os-terminal-agy"
+server = "-L default"

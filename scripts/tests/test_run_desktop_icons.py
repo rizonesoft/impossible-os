@@ -76,13 +76,13 @@ class TerminalTest(unittest.TestCase):
         self.git(self.tmp, "clone", "-q", str(bare), str(self.root))
         (self.root / "scripts/overnight").mkdir(parents=True)
         shutil.copy(ROOT / "scripts/run-desktop.sh", self.root / "scripts/run-desktop.sh")
-        (self.root / "scripts/overnight/run-common.sh").write_text("RUN_SESSION=x\nrun_target() { echo x; }\n")
+        (self.root / "scripts/overnight/run-common.sh").write_text("RUN_SESSION=x\nrun_target() { echo x; }\ntmux() { command tmux -S /the-runs-server \"$@\"; }\n")
         self.commit("one")
         bindir = self.tmp / "bin"
         bindir.mkdir()
         for name in ("claude", "codex", "agy"):
             (bindir / name).write_text("#!/bin/sh\nexit 0\n")
-        (bindir / "tmux").write_text(f'#!/bin/sh\necho "$@" >> "{self.calls}"\n[ "$1" != has-session ]\n')
+        (bindir / "tmux").write_text(f'#!/bin/sh\necho "$@" >> "{self.calls}"\n[ "$3" != has-session ]\n')
         for f in bindir.iterdir():
             f.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
@@ -108,9 +108,12 @@ class TerminalTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             wt = self.tmp / f"impossible-os-terminal-{engine}"
             self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
-            made = [c for c in self.calls.read_text().splitlines() if c.startswith("new-session")][-1]
+            made = [c for c in self.calls.read_text().splitlines() if c.startswith("-L default new-session")][-1]
             self.assertIn(f"-c {wt} ", made)
             self.assertIn(f" {launched} ; set-environment -t =impossible-os-terminal-{engine} -F IMPOSSIBLE_OS_WRITER_PANE", made)
+            self.assertIn(f"set-environment -t =impossible-os-terminal-{engine} IMPOSSIBLE_OS_HANDS_ON 1", made)
+        # Every call names the default server, whatever server the run recorded.
+        self.assertTrue(all(c.startswith("-L default ") for c in self.calls.read_text().splitlines()))
         self.assertNotEqual(self.open("lane-1").returncode, 0)
 
     def test_a_clean_worktree_follows_main_and_one_with_work_is_left_alone(self):
