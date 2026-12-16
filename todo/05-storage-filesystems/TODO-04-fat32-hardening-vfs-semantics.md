@@ -70,7 +70,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  21   | FAT32 chain reads that fail, and nodes a handle holds                                 | --                                                 |  [/]   |
 | 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
-| 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [/]   |
+| 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [x]   |
 | 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [ ]   |
 | 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [ ]   |
 
@@ -826,7 +826,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 
 **Test checkpoint:** a failed publication is tested staged, landed or not, taken back or not, through the file system's own lookup too; an empty file's rename with its old entry's sector or the record's sector failing, and with power lost at every write; a record over two files in four states on six kinds of device; a write cut at twelve places over slots that name other files; a directory that grows. Each leaves the file a requested name after repair and deletes no other, and each test fails with its fix removed.
 
-> **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: a failed rename is taken back or stops the volume", "FAT32: an empty file's failed rename loses no name", "FAT32: an empty file's rename survives a crash at every write", "FAT32: a rename record never deletes a file", "FAT32: a rename record that cannot be written", "FAT32: an FSInfo sector that fails stops no other file", "FAT32: a sector that is no FSInfo is left alone", "FAT32: a torn rename takes no other file's data", "FAT32: a rename that grows the directory survives a crash", "FAT32: names past ASCII are refused", "FAT32: a file renamed while it is open", "FAT32: an open file is not deleted by its 8.3 name".
+> **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: a failed rename is taken back or stops the volume", "FAT32: an empty file's failed rename loses no name", "FAT32: an empty file's rename survives a crash at every write", "FAT32: a rename record never deletes a file", "FAT32: a rename record that cannot be written", "FAT32: an FSInfo sector that fails stops no other file", "FAT32: a sector that is no FSInfo is left alone", "FAT32: a torn rename takes no other file's data", "FAT32: a rename that grows the directory survives a crash", "FAT32: names past ASCII are refused", "FAT32: a file renamed while it is open", "FAT32: an open file is not deleted by its 8.3 name", "FAT32: fsck name table grows", "FAT32: fsck keeps a name's place in the largest cluster", "FAT32: an fsck repair reaches the device or fails".
 
 > **Notes:**
 > - What shipped: staged publication for every new entry (`fat32_dir.c`); rollback, device read-back and sealing (`fat32_write.c`); the rename record (`fat32_core.c`) and the repair that reports it (`fat32_fsck.c`).
@@ -876,6 +876,10 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Reconciliation finding: a name's place is tested at the far end of the largest cluster, where every packed bit counts (`FAT32: fsck keeps a name's place in the largest cluster`)
 - [x] Reconciliation finding: the record says a retry is for an owed free count, and that a failed note alone owes no write
 - [x] Reconciliation finding: a repair succeeds only once every sector it staged is on the device, so a FAT that takes no write refuses the writable mount (`FAT32: an fsck repair reaches the device or fails`)
+- [x] Performance findings declined: a dirty mount reads the FSInfo sector twice, since the repair between may rewrite it; a delete searches the 64-slot open table twice, in memory beside its device writes
+
+> **Verified:** 2026-12-16 | commit `b726499ba` | all items | build OK | full suite 91363 kernel + 17 user-mode passed, smoke matrix 50/50
+> **Quality reviewed:** 2026-12-16 | Codex 41x (plan, round, performance, completion, reconciliation) | every P1/P2 fixed and named above, multi-fault settling filed in section 26 | scope: kernel-code-quality
 
 ---
 
