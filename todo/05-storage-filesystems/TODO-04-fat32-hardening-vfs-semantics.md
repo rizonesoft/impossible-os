@@ -780,6 +780,9 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] The last close of a node is elected once, so two closes of a delete-pending file cannot both see another open and skip the delete
   - P2, round 1 of section 17: `vfs_release` (`src/kernel/fs/vfs.c:739-756`) reads `ref_count` before the driver close and decrements after it, unlocked; a close now waits on the volume lock, which widens the window.
   - Test: two opens of a delete-pending file closed together against an occupied volume lock; the file is gone and new opens are not refused as delete-pending.
+- [ ] A rename while a handle asks for the file's name gives the handle the old name or the new one, never a mix or the wrong length
+  - P3, audit of section 24: the driver rewrites an open node's name under the volume lock (`src/kernel/fs/fat32/fat32_write.c:264`), and `NtQueryInformationFile` measures and then copies it unlocked (`src/kernel/nt/nt_file.c:478-490`); both are bounded, so only the answer is wrong.
+  - Done when: the query reads one copy taken under a lock the rename takes too, and a test renames between the two steps.
 - [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.
@@ -817,7 +820,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Review finding: a name past ASCII is refused, since it could not be found again and its short name could read as deleted; names in every script are section 25
 - [x] Review findings: links cut inside their four bytes, and a cluster allocated but not linked, belong to every growing chain -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` section 45 (both filed there)
 - [x] Plan finding: a rollback must not leave the file under neither requested name (short entry first, slots after)
-- [x] Plan findings: allocation failure, the full volume and the last free cluster (no cluster is allocated, so none of the three can happen)
+- [x] Plan findings: allocation failure, the full volume and the last free cluster (they were about a data cluster to tell an empty file by; none is allocated, and a directory that grows for the new name has its own rules and test)
 - [x] Plan finding: the test must fail the publishing write itself (`fault_lba` in the fixture fails chosen writes of one sector, landed or not)
 - [x] Commit: `"fs/fat32: a rename that fails half way loses no file"`
 
@@ -851,7 +854,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Plan finding: a directory sector that takes no more writes fails only what needs it; a write nothing depends on is let go, one that holds an entry the device lacks stays owed (the two failing-directory-sector tests)
 - [x] Plan finding: repair drops either name of one chain: when the second cannot be removed and is intact on the device, the first goes (`FAT32: repair drops the name it can of two`)
 - [x] Plan finding: a file or directory whose own entry cannot be deleted leaves nothing owed when the device still has that entry (`FAT32: a failing directory sector stops no other file`)
-- [x] Plan finding: repair finds the first name by its place, so another file's long name equal to its 8.3 name changes nothing (last shape of the same test)
+- [x] Plan finding: repair finds the first name by its place, so another file's long name equal to its 8.3 name changes nothing (shape 4 of the same test)
 - [x] Plan finding: a directory sector whose check could not be read is checked again by the next flush that cannot write it (the unlink and rmdir cases with a failed read)
 - [x] Plan finding: a commit whose long-name slots cannot be flushed is discarded, never sealed, since its short entry never went live (`FAT32: a failing directory sector stops no other file`)
 - [x] Plan finding: when the first name goes instead and its removal lands unconfirmed, the device decides for it too (last shape of `FAT32: repair drops the name it can of two`)
@@ -860,9 +863,9 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] A failed record read seals a volume before any record write was attempted
   - Round finding open when the review chain stopped; fixed since the note is optional and never seals.
 - [x] Repair and settling under two or more disk faults at once -> XREF: section 26
-- [x] Performance finding: a close leaves an FSInfo sector known to fail alone; a flush or the unmount tries it again (`FAT32: an FSInfo sector that fails stops no other file`)
+- [x] Performance finding: a close leaves alone an FSInfo sector known to fail, from the count or the rename note; a flush or the unmount tries it again (`FAT32: an FSInfo sector that fails stops no other file`)
 - [x] Performance finding: repair reaches the first of two names from its table, without walking the directory again (`FAT32: repair reads a directory once for all its names`)
-- [x] Performance finding: a name that cannot be stored is refused before anything is looked up or allocated (`FAT32: names past ASCII are refused`)
+- [x] Performance finding: a name that cannot be stored, one past 255 characters included, is refused before anything is looked up or allocated (`FAT32: names past ASCII are refused`)
 - [x] Performance finding: a rename clears its FSInfo note only when it wrote one, and removing a short name scans the sector cache once
 - [x] Performance finding: create and rename walk the directory several times -> XREF: 02-kernel-core/TODO-12 section 46 (item: "Create and rename read the whole directory several times")
 - [x] Performance finding: a failed removal is read back up to three times -> XREF: section 26 (item: "An entry change (publish, remove, put back) reports landed")

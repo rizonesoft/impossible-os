@@ -243,8 +243,9 @@ int fat32_name_storable(const char *name)
             return 0;
         }
     }
-    /* "FOO." is "FOO" to its 8.3 form, so it could not be found as given. */
-    return n != 0 && name[n - 1u] != '.';
+    /* "FOO." is "FOO" to its 8.3 form, so it could not be found as given, and no reader
+     * has room for a longer name. */
+    return n != 0 && n < FAT32_MAX_NAME && name[n - 1u] != '.';
 }
 
 int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,

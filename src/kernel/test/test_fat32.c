@@ -3326,9 +3326,8 @@ static void test_fat32_fsinfo_that_fails(void)
                 fx.watch_sectors = fx.watch_writes = 0u;
                 if (n)
                     TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "and closed");
-                if (i != 0u || fault != NO_WRITE)
-                    TEST_ASSERT_EQ(fx.watch_sectors + fx.watch_writes, 0u,
-                                   "a close does not wait on a sector known to fail");
+                TEST_ASSERT_EQ(fx.watch_sectors + fx.watch_writes, 0u,
+                               "a close does not wait on a sector known to fail");
             }
             TEST_ASSERT_EQ(scache_flush(mounted), 0, "no write is left behind to fail");
             TEST_ASSERT(fat32_flush_disk(mounted) != 0, "a flush reports the count it owes");
@@ -3614,6 +3613,7 @@ static void test_fat32_repair_reads_the_directory_once(void)
 static void test_fat32_names_past_ascii_refused(void)
 {
     struct fx_volume fx;
+    char longest[FAT32_MAX_NAME + 1u];
     uint32_t data;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -3627,7 +3627,14 @@ static void test_fat32_names_past_ascii_refused(void)
     TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "\xC3\xA9.txt") != 0, "so is a new file");
     TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "\xC3\xA9") != 0, "and a directory");
     TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "dots.") != 0, "or one that ends in a dot");
+    memset(longest, 'a', FAT32_MAX_NAME);
+    longest[FAT32_MAX_NAME] = 0;
+    TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, longest) != 0, "or one of 256 characters");
+    TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, longest) != 0, "for a directory too");
     TEST_ASSERT_EQ(fx.vol->fsinfo_dirty, 0, "and no cluster is taken for them");
+    longest[FAT32_MAX_NAME - 1u] = 0;
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, longest), 0, "255 characters are a name");
+    TEST_ASSERT(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, longest) != 0u, "which reads back");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
     TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "and nothing is left behind");
     fx_close(&fx);

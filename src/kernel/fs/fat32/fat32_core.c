@@ -783,12 +783,17 @@ static int rename_record_put(struct fat32_volume *vol, const struct fat32_rename
 {
     uint32_t count, next;
     uint8_t buf[512];
+    int rc = fat32_fsinfo_read(vol, buf, &count, &next);
 
-    if (fat32_fsinfo_read(vol, buf, &count, &next) != 1)
+    if (rc != 1) {
+        vol->fsinfo_failed = rc < 0;
         return 0;
+    }
     __builtin_memcpy(buf + FAT32_RENAME_OFFSET, rec, sizeof(*rec));
-    if (fat32_write_sectors_multi(vol, vol->bpb.fs_info_sector, 1, buf) != 0)
+    if (fat32_write_sectors_multi(vol, vol->bpb.fs_info_sector, 1, buf) != 0) {
+        vol->fsinfo_failed = 1;
         klog(LOG_WARN, "fat32", "rename: its record in the FSInfo sector could not be written");
+    }
     return 1;
 }
 
