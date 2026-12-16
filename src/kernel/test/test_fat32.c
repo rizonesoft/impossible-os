@@ -7435,12 +7435,13 @@ static void test_fat32_grow_allocates_zeros(void)
 
 /* A directory with more names than the name table starts with: the table grows and still
  * finds an interrupted rename's second name at the end, and the first one's place when the
- * second cannot go. Its 1024 slots ask for no run longer than three frames, as before they
- * had places, and without a run for the places only that last resort is lost. */
+ * second cannot go. Its 1024 slots take three frames, as before there were places, and
+ * need no more: the places (one frame before the growth) are given up for them, and then,
+ * or without a run for the places, only that last resort is lost. A check takes none. */
 static void test_fat32_fsck_names_table_grows(void)
 {
-    static const struct { uint32_t slots_max, places_max; int stuck; } shape[] = {
-        { 0u, 0u, 0 }, { 3u, 0u, 0 }, { 3u, 1u, 0 }, { 3u, 0u, 1 }, { 3u, 1u, 1 },
+    static const struct { uint32_t names_max, places_max; int stuck, neither; } shape[] = {
+        { 0u, 0u, 0, 0 }, { 4u, 0u, 1, 0 }, { 3u, 0u, 0, 0 }, { 3u, 0u, 1, 1 }, { 4u, 1u, 0, 0 }, { 4u, 1u, 1, 1 },
     };
     TEST_KLOG_EXPECT("fsck", "could not drop the second name");
     TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
@@ -7450,7 +7451,7 @@ static void test_fat32_fsck_names_table_grows(void)
     uint32_t k, c;
 
     for (c = 0; c < sizeof(shape) / sizeof(shape[0]); c++) {
-        int neither = shape[c].stuck && shape[c].places_max != 0u, rc;
+        int neither = shape[c].neither, rc;
         uint32_t d;
 
         TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -7480,10 +7481,13 @@ static void test_fat32_fsck_names_table_grows(void)
             fx.fault_from = 0u;
             fx.fault_to = ~0u;
         }
-        g_fsck_test_slots_max = shape[c].slots_max;
+        g_fsck_test_places_runs = 0u;
+        TEST_ASSERT(fat32_fsck(fx.vol, 0) != 0, "a check finds the two names");
+        TEST_ASSERT_EQ(g_fsck_test_places_runs, 0u, "and keeps no places, having no use for them");
+        g_fsck_test_names_max = shape[c].names_max;
         g_fsck_test_places_max = shape[c].places_max;
         rc = fat32_fsck(fx.vol, 1);
-        g_fsck_test_slots_max = 0u;
+        g_fsck_test_names_max = 0u;
         g_fsck_test_places_max = 0u;
         TEST_ASSERT_EQ(rc != 0, neither, "the repair fails only where neither name can go");
         TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), shape[c].stuck,
@@ -7492,6 +7496,30 @@ static void test_fat32_fsck_names_table_grows(void)
                        "the first is kept unless it goes instead");
         fx_close(&fx);
     }
+}
+
+/* The stack of directories cannot grow beside the places: they are given up for it, and
+ * the walk goes on. A check has none to give up, and a second refusal ends the walk. */
+static void test_fat32_fsck_queue_grows_before_places(void)
+{
+    TEST_KLOG_EXPECT("fsck", "cannot grow the directory stack");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "a file before it");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D"), 0, "D created");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    g_fsck_test_queue_refuses = 1u;
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "a repair frees the places and goes on");
+    TEST_ASSERT_EQ(g_fsck_test_queue_refuses, 0u, "after one refusal");
+    g_fsck_test_queue_refuses = 1u;
+    TEST_ASSERT(fat32_fsck(fx.vol, 0) != 0, "a check had nothing to free");
+    g_fsck_test_queue_refuses = 2u;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "and a repair frees them once");
+    g_fsck_test_queue_refuses = 0u;
+    fx_close(&fx);
 }
 
 /* A repair that could not clear a rename record leaves the sector marked: the first close
@@ -10066,6 +10094,8 @@ void test_register_fat32(void)
                             test_fat32_grow_allocates_zeros, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck name table grows",
                             test_fat32_fsck_names_table_grows, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck gives its places up for the directory stack",
+                            test_fat32_fsck_queue_grows_before_places, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a mount remembers that FSInfo takes no write",
                             test_fat32_mount_remembers_a_failed_fsinfo_write, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an invalid first cluster is refused",

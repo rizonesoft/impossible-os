@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                                              | none       |    45 |
+| [/]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                                              | none       |    46 |
 | [ ]  | `D05 T04 §25` | FAT32 long names in every script                                                                     | none       |     8 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     6 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none       |    10 |
