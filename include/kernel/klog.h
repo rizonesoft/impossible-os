@@ -509,6 +509,8 @@ void klog_load_levels_from_registry(void);
 void klog_early_init(void);            /* Phase 0: ring buffer ready */
 int  klog_disk_enable(void);           /* Phase 2: VFS-backed disk logging; 1 iff live */
 int  klog_name_is_rotated(const char *name); /* a rotated log: <name>.log.N or <name>.jsonl.N, N 1 to 9 */
+struct vfs_node;
+uint8_t klog_serial_scan(struct vfs_node *dir, uint8_t day_yy, uint8_t day_mm, uint8_t day_dd, uint32_t cap);
 int  klog_disk_active(void);           /* 1 iff disk log buffer + mounted target */
 
 /* Get rate-limited dropped count for a subsystem (0 if no drops). */

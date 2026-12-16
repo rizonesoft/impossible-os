@@ -21,6 +21,7 @@
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/pledge.h"
 #include "kernel/wer.h"
+#include "kernel/klog.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/ob/ob.h"
@@ -4298,16 +4299,62 @@ static void test_fat32_replacing_file_takes_the_kept_name(void)
     }
 }
 
+/* The serial log cap deletes the log it chose, or nothing: never another file that the
+ * name opens, which a disk written elsewhere can list beside it. */
+static void test_fat32_serial_cap_deletes_the_log_it_chose(void)
+{
+    static const char *const names[] = { "serial_25010101.log", "Serial_25010101.log", "Serial_25010207.log" };
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint16_t units[19];
+    char short83[] = "SERIAL~1LOG";
+    uint32_t i, k;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    for (i = 0; i < 3u; i++) {
+        for (k = 0; k < 19u; k++)
+            units[k] = (uint16_t)names[i][k];
+        short83[7] = (char)('1' + i);
+        fx_plant_long(&fx, FX_ROOT_CLUSTER, i * 3u, units, 19u, short83);
+    }
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 2u, 3u), 7u, "under the cap, the day's last number");
+    for (i = 0; i < 3u; i++)
+        TEST_ASSERT_EQ(fx_listed(&root.node, names[i]), 1u, names[i]);
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 2u, 2u), 7u, "at the cap");
+    TEST_ASSERT_EQ(fx_listed(&root.node, names[0]), 1u, "the file that is no log of ours stays");
+    TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, names[0]), 0, "with it gone");
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 3u, 2u), 0u, "a day with no log");
+    TEST_ASSERT_EQ(fx_listed(&root.node, names[1]), 0u, "the oldest is deleted");
+    TEST_ASSERT_EQ(fx_listed(&root.node, names[2]), 1u, "the newer one is kept");
+    fx_close(&fx);
+}
+
+/* Mount the fixture's `root` under a free letter for the path tests: the letter, or 0. */
+static char fx_mount(struct fat32_file *root)
+{
+    static struct vfs_fs_driver drv;
+    char d;
+
+    drv.name = "test-fat32";
+    drv.ops = &fat32_dir_ops;
+    for (d = 'Z'; d > 'C'; d--)
+        if (vfs_mount(d, &drv, &root->node) == 0)
+            return d;
+    return 0;
+}
+
 /* A clean-up of "Boot" never works in a directory that only has that as its 8.3 name. */
 static void test_fat32_clean_up_wants_the_directory_by_name(void)
 {
     static const uint16_t photos[] = { 'P', 'h', 'o', 't', 'o', 's' };
-    static struct vfs_fs_driver drv;
     const uint32_t dir = 20u;
     struct fx_volume fx;
     struct fat32_file root, inside;
     struct vfs_node *n;
-    char letter = 0, d, path[] = "Z:\\Boot", shown[] = "Z:\\pHOTOS\\";
+    char letter, path[] = "Z:\\Boot", shown[] = "Z:\\pHOTOS\\";
     char logs[] = "Z:\\Logs", serial[] = "Z:\\Logs\\Serial";
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -4321,11 +4368,7 @@ static void test_fat32_clean_up_wants_the_directory_by_name(void)
     fx_raw(&fx, FX_ROOT_CLUSTER, 1u)->first_cluster_lo = (uint16_t)dir;
     fx_cold(&fx);
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, dir, "p_20260101000000.json"), 0, "a file in it");
-    drv.name = "test-fat32-listed";
-    drv.ops = &fat32_dir_ops;
-    for (d = 'Z'; d > 'C' && !letter; d--)
-        if (vfs_mount(d, &drv, &root.node) == 0)
-            letter = d;
+    letter = fx_mount(&root);
     if (!letter) {
         TEST_SKIP("no free drive letter");
         fx_close(&fx);
@@ -4369,6 +4412,7 @@ static void test_fat32_clusterless_directory_is_not_the_root(void)
     struct fat32_file root;
     struct vfs_dirent de;
     struct vfs_node *dir;
+    char path[] = "Z:\\Boot";
     uint16_t fc;
 
     for (fc = 0; fc < 2u; fc++) {
@@ -4392,6 +4436,13 @@ static void test_fat32_clusterless_directory_is_not_the_root(void)
         TEST_ASSERT(fat32_dir_ops.mkdir(dir, "MADE") != 0, "no directory");
         TEST_ASSERT(fat32_dir_ops.rmdir(dir, "Boot") != 0, "and none removed");
         TEST_ASSERT_EQ(fx_listed(&root.node, "precious.txt"), 1u, "the root is as it was");
+        path[0] = fx_mount(&root);
+        if (path[0]) {
+            TEST_ASSERT_EQ(vfs_mkdir_listed(path), -1, "and it is no directory to keep logs in");
+            (void)vfs_unmount(path[0]);
+        } else {
+            TEST_SKIP("no free drive letter");
+        }
         fx_close(&fx);
     }
 }
@@ -11293,6 +11344,8 @@ void test_register_fat32(void)
                             test_fat32_entry_naming_its_directory_is_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replacing file takes the kept name",
                             test_fat32_replacing_file_takes_the_kept_name, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the serial log cap deletes the log it chose",
+                            test_fat32_serial_cap_deletes_the_log_it_chose, TEST_CAT_FS);
     test_suite_register_cat("FAT32: clean-up wants the directory by name",
                             test_fat32_clean_up_wants_the_directory_by_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a clusterless directory is not the root",

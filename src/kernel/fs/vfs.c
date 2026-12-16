@@ -1105,13 +1105,15 @@ struct vfs_node *vfs_open_listed(const char *path)
 int vfs_mkdir_listed(const char *path)
 {
     struct vfs_node *n = vfs_open_listed(path);
+    struct vfs_dirent first;
     int rc;
 
     if (!n && path && vfs_create(path, VFS_DIRECTORY) == 0)
         n = vfs_open_listed(path);
     if (!n)
         return -1;
-    rc = (n->type & VFS_DIRECTORY) ? 0 : -1;
+    /* A damaged entry can open and hold nothing: it has to list, if only as empty. */
+    rc = (n->type & VFS_DIRECTORY) && vfs_readdir_entry(n, 0u, &first) != VFS_DIR_ERROR ? 0 : -1;
     vfs_close(n);
     return rc;
 }

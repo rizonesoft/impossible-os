@@ -955,6 +955,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `095de2516`, `src/kernel/fs/fat32/fat32_write.c:325-338`
   - Fixed for all three kinds of rename: an open node takes the name its entry is listed by; tests "a replacing file takes the kept name" and "a file renamed while it is open".
 
+- [x] Serial-log retention can delete a different file from the one selected
+  - P1, plan pass at `5cd871f92`, `src/kernel/klog_disk.c:1057-1059`
+  - Fixed: the serial cap deletes only the entry it chose (`klog_serial_scan`); no other clean-up in the kernel deletes by a listed name without the check; test "the serial log cap deletes the log it chose".
+- [x] BlackBox admission accepts an unusable clusterless managed directory
+  - P2, plan pass at `5cd871f92`, `src/kernel/fs/vfs.c:1105-1116`
+  - Fixed: `vfs_mkdir_listed` wants a directory that lists; test "a clusterless directory is not the root".
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

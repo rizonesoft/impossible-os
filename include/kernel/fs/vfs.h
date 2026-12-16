@@ -349,7 +349,7 @@ int vfs_unlink_listed(struct vfs_node *dir, const char *name);
  * directory on the way cannot be read. */
 struct vfs_node *vfs_open_listed(const char *path);
 /* Make the directory `path` unless it is there: 0 when it then opens by its own name (as
- * vfs_open_listed), -1 otherwise. Its parent has to be one this has answered 0 for. */
+ * vfs_open_listed) and can be listed, -1 otherwise. Its parent has to be one this has answered 0 for. */
 int vfs_mkdir_listed(const char *path);
 
 /* Rename a file or directory (both paths must be on the same drive) */

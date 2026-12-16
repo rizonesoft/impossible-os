@@ -979,21 +979,45 @@ static int log_date_cmp(uint8_t ya, uint8_t ma, uint8_t da, uint8_t sa,
 
 #define KLOG_MAX_LOG_FILES 100
 
+/* The highest sequence number a serial log of the day given has in `dir`. With `cap` logs or
+ * more there, the oldest is deleted: the entry listed, never another its name opens. */
+uint8_t klog_serial_scan(struct vfs_node *dir, uint8_t day_yy, uint8_t day_mm, uint8_t day_dd, uint32_t cap)
+{
+    struct vfs_dirent ent;
+    uint32_t i, count = 0;
+    uint8_t max_seq = 0, old_yy = 99, old_mm = 12, old_dd = 31, old_seq = 99;
+    char oldest[20];   /* "Serial_YYMMDDNN.log" and its NUL */
+
+    oldest[0] = '\0';
+    for (i = 0; vfs_readdir_entry(dir, i, &ent) == VFS_DIR_ENTRY; i++) {
+        uint8_t yy, mm, dd, seq;
+
+        if (!parse_log_filename(ent.name, &yy, &mm, &dd, &seq))
+            continue;
+        count++;
+        if (yy == day_yy && mm == day_mm && dd == day_dd && seq > max_seq)
+            max_seq = seq;
+        if (log_date_cmp(yy, mm, dd, seq, old_yy, old_mm, old_dd, old_seq) < 0) {
+            old_yy = yy; old_mm = mm; old_dd = dd; old_seq = seq;
+            memcpy(oldest, ent.name, sizeof(oldest) - 1u);   /* the parser checked the length */
+            oldest[sizeof(oldest) - 1u] = '\0';
+        }
+    }
+    if (count >= cap && oldest[0]) {
+        if (vfs_unlink_listed(dir, oldest) == 0)
+            klog(LOG_DEBUG, "klog", "deleted oldest log: %s%s (%u files)", klog_dir, oldest, (uint64_t)count);
+        else
+            klog(LOG_WARN, "klog", "log cap: %s%s not deleted (%u files)", klog_dir, oldest, (uint64_t)count);
+    }
+    return max_seq;
+}
+
 /* Scan C:\Impossible\System\Logs\ for log files, pick today's next sequence, enforce 100-file cap. */
 static void pick_log_number(void)
 {
-    struct vfs_node *x_root;  /* legacy name -- actually the Logs directory */
+    struct vfs_node *dir;
     uint8_t today_yy, today_mm, today_dd;
     uint8_t max_seq_today = 0;
-    uint32_t count = 0;
-
-    /* Oldest log tracking (for cap enforcement). Serial filenames are
-     * "Serial_YYMMDDNN.log" = 19 chars + NUL; a short buffer would truncate
-     * off ".log" and the unlink would silently miss, defeating the 100-file
-     * cap on every platform. */
-    uint8_t old_yy = 99, old_mm = 12, old_dd = 31, old_seq = 99;
-    char    oldest_name[20];
-    oldest_name[0] = '\0';
 
     /* Get current date from the RTC. rtc_try_read() honors the CMOS-absence
      * gate and validates the tuple, so it returns 0 on a no-CMOS platform
@@ -1019,53 +1043,12 @@ static void pick_log_number(void)
         }
     }
 
-    x_root = vfs_open(KLOG_SERIAL_DIR, VFS_O_READ);
-    if (!x_root || !x_root->ops || !x_root->ops->finddir)
-        goto fallback;
-
-    /* Enumerate Serial directory to find all log files */
-    {
-        uint32_t dir_idx = 0;
-        struct vfs_dirent ent, *de = &ent;
-        while (vfs_readdir_entry(x_root, dir_idx, de) == VFS_DIR_ENTRY) {
-            uint8_t yy, mm, dd, seq;
-            if (parse_log_filename(de->name, &yy, &mm, &dd, &seq)) {
-                count++;
-
-                /* Track highest sequence number for today */
-                if (yy == today_yy && mm == today_mm && dd == today_dd) {
-                    if (seq > max_seq_today)
-                        max_seq_today = seq;
-                }
-
-                /* Track oldest file for deletion when capped */
-                if (log_date_cmp(yy, mm, dd, seq,
-                                 old_yy, old_mm, old_dd, old_seq) < 0) {
-                    old_yy = yy; old_mm = mm; old_dd = dd; old_seq = seq;
-                    {
-                        int k;
-                        for (k = 0; de->name[k] && k < 19; k++)
-                            oldest_name[k] = de->name[k];
-                        oldest_name[k] = '\0';
-                    }
-                }
-            }
-            dir_idx++;
-        }
+    dir = vfs_open_listed(KLOG_SERIAL_DIR);
+    if (dir) {
+        max_seq_today = klog_serial_scan(dir, today_yy, today_mm, today_dd, KLOG_MAX_LOG_FILES);
+        vfs_close(dir);
     }
 
-    /* Cap at 100 files: delete oldest when full */
-    if (count >= KLOG_MAX_LOG_FILES && x_root->ops->unlink && oldest_name[0]) {
-        int urc = x_root->ops->unlink(x_root, oldest_name);
-        if (urc == 0)
-            klog(LOG_DEBUG, "klog", "deleted oldest log: %s%s (%u files)",
-                 klog_dir, oldest_name, count);
-        else
-            klog(LOG_WARN, "klog", "log cap: unlink %s%s failed (rc=%d, %u)",
-                 klog_dir, oldest_name, (uint64_t)urc, count);
-    }
-
-fallback:
     /* Build today's filename with next sequence number */
     {
         uint8_t next_seq = max_seq_today + 1;
