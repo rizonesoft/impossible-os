@@ -795,19 +795,19 @@ int fat32_delete_open(struct fat32_volume *vol, const struct fat32_file *f)
 
 int fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t new_attr)
 {
-    struct fat32_dirent_loc loc;
+    struct fat32_dir_entry *de;
+    uint8_t buf[512];
+    uint32_t sector;
     int rc;
 
-    if (fat32_dir_own_entry(vol, f, &loc) != 0)
+    de = fat32_dir_own_entry(vol, f, buf, &sector);
+    if (!de)
         return -1;
 
-    loc.de.attr = (uint8_t)((loc.de.attr & (FAT32_ATTR_DIRECTORY |
-                                            FAT32_ATTR_VOLUME_ID)) |
-                            (new_attr & (FAT32_ATTR_READ_ONLY |
-                                         FAT32_ATTR_HIDDEN |
-                                         FAT32_ATTR_SYSTEM |
-                                         FAT32_ATTR_ARCHIVE)));
-    rc = fat32_dir_rewrite_entry(vol, &loc);
+    de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
+                         (new_attr & (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN |
+                                      FAT32_ATTR_SYSTEM | FAT32_ATTR_ARCHIVE)));
+    rc = fat32_write_sector(vol, sector, buf);
     scache_flush(vol);
     /* Attributes only: the names and their windows stand. */
     if (vol->dir_cached_cluster == f->dir_cluster)
@@ -818,25 +818,32 @@ int fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t
 int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
                      const filetime_t *mtime_p, const filetime_t *atime_p)
 {
-    struct fat32_dirent_loc loc;
+    struct fat32_dir_entry *de;
+    uint8_t buf[512];
+    uint32_t sector;
+    uint16_t date, time;
     int tz_bias = (int)timezone_total_bias();
     int rc;
 
-    if (fat32_dir_own_entry(vol, f, &loc) != 0)
+    de = fat32_dir_own_entry(vol, f, buf, &sector);
+    if (!de)
         return -1;
 
-    if (ctime_p)
-        filetime_to_dos_datetime(filetime_from_unix_seconds(ctime_p->seconds), tz_bias,
-                                 &loc.de.create_date, &loc.de.create_time);
-    if (mtime_p)
-        filetime_to_dos_datetime(filetime_from_unix_seconds(mtime_p->seconds), tz_bias,
-                                 &loc.de.modify_date, &loc.de.modify_time);
-    if (atime_p) {
-        uint16_t unused_time;
-        filetime_to_dos_datetime(filetime_from_unix_seconds(atime_p->seconds), tz_bias,
-                                 &loc.de.access_date, &unused_time);
+    if (ctime_p) {
+        filetime_to_dos_datetime(filetime_from_unix_seconds(ctime_p->seconds), tz_bias, &date, &time);
+        de->create_date = date;
+        de->create_time = time;
     }
-    rc = fat32_dir_rewrite_entry(vol, &loc);
+    if (mtime_p) {
+        filetime_to_dos_datetime(filetime_from_unix_seconds(mtime_p->seconds), tz_bias, &date, &time);
+        de->modify_date = date;
+        de->modify_time = time;
+    }
+    if (atime_p) {
+        filetime_to_dos_datetime(filetime_from_unix_seconds(atime_p->seconds), tz_bias, &date, &time);
+        de->access_date = date;
+    }
+    rc = fat32_write_sector(vol, sector, buf);
     scache_flush(vol);
     return rc;
 }

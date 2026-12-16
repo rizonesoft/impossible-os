@@ -1777,21 +1777,41 @@ static int dir_index_search(struct fat32_volume *vol, struct fat32_dir_index *ix
     return 0;
 }
 
-/* The directory read in order, for one with no index: the first entry that goes by
- * `name`, else the first whose 8.3 name it is. */
-static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir_cluster, const char *name)
+/* The directory read in order, for one with no index or past what its index `ix` holds: the
+ * first entry that goes by `name`, else the first whose 8.3 name it is. The caller has found
+ * no entry that goes by `name` in the index, so its windows are not read again for one. */
+static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                                          struct fat32_dir_index *ix)
 {
     struct fat32_chain_walk first = FAT32_CHAIN_WALK_INIT;
     struct fat32_dir_at at, alias_at = { 0 };   /* where the listed window starts, and the alias's */
-    uint32_t alias_window = 0, alias_base = 0;
-    int alias_seen = 0;
+    uint32_t alias_window = 0, alias_base = 0, window = 0, base = 0;
+    int alias_seen = 0, same_dir;
     struct fat32_file *slot;
 
     at.cluster = dir_cluster;
     at.offset = 0;
     at.walk = first;
+    if (ix) {
+        alias_seen = dir_index_search(vol, ix, name, dir_name_hash(vol, name), 1, &slot);
+        if (alias_seen < 0)
+            return (struct fat32_file *)0;
+        if (alias_seen) {
+            alias_window = vol->dir_window;
+            alias_base = vol->dir_base;
+            alias_at = *dir_ix_at(ix, alias_window);
+        }
+        window = ix->windows;
+        base = dir_index_base(ix, window);
+        at = *dir_ix_at(ix, window);
+    }
 
-    if (fat32_read_dir(vol, dir_cluster) != 0)
+    same_dir = (vol->dir_cached_cluster == dir_cluster);
+    vol->dir_file_count = 0;
+    vol->dir_base = base;
+    vol->dir_base_known = 1;
+    vol->dir_more = 0;
+    if (dir_fill(vol, dir_cluster, at.cluster, at.offset, at.walk, window, same_dir) != 0)
         return (struct fat32_file *)0;
     for (;;) {
         slot = dir_listing_search(vol, name, 0);
@@ -1861,7 +1881,7 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
         ix->used = ++vol->dir_index_tick;
     }
     if (!ix)
-        return dir_walk_search(vol, dir_cluster, name);
+        return dir_walk_search(vol, dir_cluster, name, ix);
 
     h = dir_name_hash(vol, name);
     found = dir_index_search(vol, ix, name, h, 0, &slot);
@@ -1870,10 +1890,9 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
     while (!ix->complete && ix->windows < FAT32_DIR_INDEX_WINDOWS) {
         uint32_t w = ix->windows;
 
-        if (!dir_index_room(ix)) {
-            dir_index_drop(vol, ix);
-            return dir_walk_search(vol, dir_cluster, name);
-        }
+        /* Short of memory the index keeps what it holds, and the rest is read in order. */
+        if (!dir_index_room(ix))
+            break;
         if (dir_window_fill(vol, ix, w) != 0 || ix->windows == w)
             return (struct fat32_file *)0;
         slot = dir_listing_search(vol, name, 0);
@@ -1883,7 +1902,7 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
     /* A directory longer than FAT allows (made elsewhere; this driver stops one at the
      * limit) goes on past what an index holds. */
     if (!ix->complete)
-        return dir_walk_search(vol, dir_cluster, name);
+        return dir_walk_search(vol, dir_cluster, name, ix);
     return dir_index_search(vol, ix, name, h, 1, &slot) > 0 ? slot : (struct fat32_file *)0;
 }
 
@@ -2298,21 +2317,15 @@ static int own_place(struct fat32_volume *vol, const struct fat32_file *f,
     return 1;
 }
 
-int fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
-                        struct fat32_dirent_loc *loc)
+struct fat32_dir_entry *fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
+                                            uint8_t buf[512], uint32_t *sector)
 {
-    uint8_t buf[512];
-    uint32_t sector, off;
+    uint32_t off;
 
-    if (!own_place(vol, f, &sector, &off) || fat32_read_sector(vol, sector, buf) != 0 ||
+    if (!own_place(vol, f, sector, &off) || fat32_read_sector(vol, *sector, buf) != 0 ||
         !dirent_is_file(buf, off, f) || fat32_entry_misplaced(vol, f->dir_cluster, f->first_cluster))
-        return -1;
-    __builtin_memset(loc, 0, sizeof(*loc));
-    loc->dir = FAT32_DIR_CACHE_NONE;
-    loc->cluster = f->dirent_cluster;
-    loc->byte_offset = f->dirent_offset;
-    __builtin_memcpy(&loc->de, &buf[off], sizeof(loc->de));
-    return 0;
+        return (struct fat32_dir_entry *)0;
+    return (struct fat32_dir_entry *)&buf[off];
 }
 
 /* An entry is known by its place: a damaged disk can hold two entries of one short name,

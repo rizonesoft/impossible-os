@@ -5697,7 +5697,7 @@ static void test_fat32_ordered_opens_read_each_part_once(void)
  * of it, reads no more of the directory than it needs. */
 static void test_fat32_long_directory_costs(void)
 {
-    static const uint16_t late[] = { 'L', 'a', 't', 'e' };
+    static const uint16_t late[] = { 'L', 'a', 't', 'e' }, early[] = { 'E', 'a', 'r', 'l' };
     const uint32_t dir = 3u, windows = 12u, per = 128u, one = 8u;   /* sectors a window */
     struct fx_volume fx;
     struct vfs_dirent de;
@@ -5767,6 +5767,45 @@ static void test_fat32_long_directory_costs(void)
     TEST_ASSERT_EQ(fat32_dir_ops.readdir_entry(&parent.node, fx.vol->dir_base + 10u, &de), VFS_DIR_ENTRY,
                    "and the listing goes on from there");
     TEST_ASSERT(strcmp(de.name, "Late") == 0, "in the right place");
+
+    /* The index is refused its third page of hashes, at the ninth of the twelve windows. */
+    fx_plant_long(&fx, dir + 1u, 10u, early, 4u, "EARL~1     ");
+    for (i = 0; i < 3u; i++) {
+        static const char *const names[] = { "NOWHERE.TXT", "LATE~1", "EARL~1" };
+
+        fx_cold(&fx);
+        fat32_dir_index_release(fx.vol);
+        fx.watch_sectors = 0;
+        refused = pmm_alloc_fail_injections_triggered();
+        pmm_alloc_fail_countdown_set(FAT32_DIR_AT_PAGES + 3u);
+        f = fat32_dir_listing_find(fx.vol, dir, names[i]);
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT(pmm_alloc_fail_injections_triggered() > refused, "an index is refused a later page");
+        TEST_ASSERT(fx.watch_sectors <= (windows + 2u) * one, "and the windows it held are not walked again");
+        TEST_ASSERT_EQ(f != NULL, i != 0, "only a name that is there is found");
+        TEST_ASSERT(!f || f == &fx.vol->dir_files[10], "in its own window");
+    }
+
+    /* With every cached sector waiting to be written, a change still reads its sector once. */
+    f = (struct fat32_file *)fat32_dir_ops.finddir(&parent.node, "E0000700.DAT");
+    TEST_ASSERT(f != NULL, "a file in the middle");
+    if (!f) { fx_close(&fx); return; }
+    for (listed = 0; listed < 2u; listed++) {
+        uint8_t sector[512];
+
+        fx_cold(&fx);
+        for (i = 0; i < SCACHE_SLOTS; i++) {
+            uint32_t s = cluster_to_sector(fx.vol, 400u) + i;
+
+            (void)fat32_read_sector(fx.vol, s, sector);
+            (void)fat32_write_sector(fx.vol, s, sector);
+        }
+        fx.watch_sectors = 0;
+        TEST_ASSERT_EQ(listed ? fat32_set_attr(fx.vol, f, FAT32_ATTR_ARCHIVE)
+                              : fat32_set_times(fx.vol, f, (const filetime_t *)0, &when, (const filetime_t *)0),
+                       0, "a change among unwritten sectors");
+        TEST_ASSERT_EQ(fx.watch_sectors, 1u, "reads the entry's sector once");
+    }
     fx_close(&fx);
 }
 
