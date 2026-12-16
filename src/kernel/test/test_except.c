@@ -933,6 +933,20 @@ static void test_veh_handler_abi(void)
     TEST_ASSERT_EQ((int)EXCEPTION_EXECUTE_HANDLER, 1, "EXECUTE_HANDLER == 1");
 }
 
+/* A report's path is whole or refused: the prune deletes what it names, and a cut path
+ * names another file. */
+static void test_wer_report_path_is_whole(void)
+{
+    char path[32];
+
+    TEST_ASSERT_EQ(wer_report_path("X:\\WER", "PID_1.json", path, sizeof(path)), 1, "a path that fits");
+    TEST_ASSERT(strcmp(path, "X:\\WER\\PID_1.json") == 0, "is the directory and the name");
+    TEST_ASSERT_EQ(wer_report_path("X:\\WER", "PID_1.json", path, 17u + 1u), 1, "to the last byte");
+    TEST_ASSERT_EQ(wer_report_path("X:\\WER", "PID_1.json", path, 17u), 0, "one byte short is refused");
+    TEST_ASSERT_EQ(wer_report_path("X:\\a directory path past the buffer", "a", path, sizeof(path)), 0,
+                   "as is a directory that does not fit");
+}
+
 /* TODO-23 s12: WerpReportFault emits the COMPLETE logical line produced by the
  * pure wer_format_fault_line helper via a single serial_write. Assert the exact
  * logical bytes -- "wer: " prefix, body, and trailing LF -- so a prefix, newline,
@@ -1709,6 +1723,8 @@ void test_register_except(void)
                             test_veh_handler_abi, TEST_CAT_EXCEPT);
     test_suite_register_cat("Except: WER fault line format (s12)",
                             test_wer_format_fault_line, TEST_CAT_EXCEPT);
+    test_suite_register_cat("WER: a report path is whole or refused",
+                            test_wer_report_path_is_whole, TEST_CAT_EXCEPT);
     test_suite_register_cat("Except: ki_seh_setjmp initial return 0 (s14)",
                             test_ki_seh_setjmp_initial_return, TEST_CAT_EXCEPT);
     test_suite_register_cat("Except: KI_TRY chain LIFO push/pop (s14)",

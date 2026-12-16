@@ -215,9 +215,7 @@ void nls_cp_register_defaults(void)
 
 /* ---- UTF-8 <-> UTF-16LE -------------------------------------------------- */
 
-/* Decode one scalar starting at src[i]. On success returns bytes consumed (1..4)
- * and sets *scalar. On an invalid sequence returns 0 (caller consumes 1 byte). */
-static int utf8_decode_scalar(const uint8_t *src, uint32_t len, uint32_t i, uint32_t *scalar)
+int nls_cp_utf8_next(const uint8_t *src, uint32_t len, uint32_t i, uint32_t *scalar)
 {
     uint8_t b0 = src[i];
     uint32_t s;
@@ -318,7 +316,7 @@ int nls_cp_utf8_to_utf16(const uint8_t *src, uint32_t src_len,
     if (!src || !nls_cp_mode_ok(mode)) return NLS_CP_ERR_PARAM;
     while (i < src_len) {
         uint32_t scalar;
-        int used = utf8_decode_scalar(src, src_len, i, &scalar);
+        int used = nls_cp_utf8_next(src, src_len, i, &scalar);
         if (used == 0) {
             if (mode == NLS_CP_STRICT) return NLS_CP_ERR_INVALID;
             if (u16_put(dst, dst_cap, &n, NLS_CP_REPL_U16)) return NLS_CP_ERR_TOO_SMALL;

@@ -8,48 +8,60 @@
 
 #include "fat32_internal.h"
 #include "kernel/csprng.h"
+#include "kernel/nt/nls_cp.h"
 
 /* ---- 8.3 short name generation (stateless) ---- */
 
+/* Characters a long name may hold and an 8.3 name may not. */
+static int sfn_replaces(char c)
+{
+    return c == '+' || c == ',' || c == ';' || c == '=' || c == '[' || c == ']';
+}
+
+/* The 8.3 byte for the next character of *p, which moves past it: 0 for one an 8.3 name
+ * leaves out, '_' for one it has no byte for. */
+static uint8_t sfn_next_byte(const char **p)
+{
+    char c = **p;
+    uint32_t scalar;
+    int used;
+
+    if ((uint8_t)c >= 0x80) {
+        used = nls_cp_utf8_next((const uint8_t *)*p, NLS_CP_UTF8_MAX_CHAR, 0, &scalar);
+        *p += used ? used : 1;
+        return '_';
+    }
+    (*p)++;
+    if (c == ' ' || c == '.')
+        return 0;
+    if (sfn_replaces(c))
+        return '_';
+    return (uint8_t)((c >= 'a' && c <= 'z') ? c - 32 : c);
+}
+
+/* The 8.3 form of `name` before any numeric tail. */
 static void fat32_make_short_name(const char *name, uint8_t *short_name)
 {
-    int i, j;
-    int name_len = 0;
-    const char *dot = (const char *)0;
+    const char *p, *dot = (const char *)0;
+    int i, j = 0;
 
     for (i = 0; i < 11; i++)
         short_name[i] = ' ';
+    for (p = name; *p; p++)
+        if (*p == '.')
+            dot = p;
 
-    for (i = 0; name[i]; i++) {
-        if (name[i] == '.')
-            dot = &name[i];
-        name_len++;
+    for (p = name; *p && p != dot && j < 8; ) {
+        uint8_t b = sfn_next_byte(&p);
+
+        if (b)
+            short_name[j++] = b;
     }
+    for (p = dot ? dot + 1 : "", j = 8; *p && j < 11; ) {
+        uint8_t b = sfn_next_byte(&p);
 
-    j = 0;
-    for (i = 0; name[i] && j < 8; i++) {
-        if (&name[i] == dot) break;
-        if (name[i] == ' ' || name[i] == '.') continue;
-        char c = name[i];
-        if (c >= 'a' && c <= 'z') c -= 32;
-        short_name[j++] = (uint8_t)c;
-    }
-
-    if (dot && (dot - name) > 8) {
-        short_name[6] = '~';
-        short_name[7] = '1';
-    } else if (!dot && name_len > 8) {
-        short_name[6] = '~';
-        short_name[7] = '1';
-    }
-
-    if (dot) {
-        dot++;
-        for (i = 0; dot[i] && i < 3; i++) {
-            char c = dot[i];
-            if (c >= 'a' && c <= 'z') c -= 32;
-            short_name[8 + i] = (uint8_t)c;
-        }
+        if (b)
+            short_name[j++] = b;
     }
 }
 
@@ -57,9 +69,9 @@ static void fat32_make_short_name(const char *name, uint8_t *short_name)
 
 int fat32_lfn_slot_count(const char *name)
 {
-    int len = 0;
-    while (name[len]) len++;
-    return (len + 12) / 13;
+    int units = fat32_name_to_units(name, (uint16_t *)0);
+
+    return units < 0 ? -1 : (units + FAT32_LFN_CHARS - 1) / FAT32_LFN_CHARS;
 }
 
 int fat32_needs_lfn(const char *name)
@@ -73,8 +85,8 @@ int fat32_needs_lfn(const char *name)
         if ((uint8_t)name[i] > 127) return 1;
         /* Lowercase requires LFN (8.3 is uppercase only) */
         if (name[i] >= 'a' && name[i] <= 'z') return 1;
-        /* Spaces in name require LFN */
-        if (name[i] == ' ') return 1;
+        /* Spaces in name require LFN, as do the characters 8.3 has no byte for */
+        if (name[i] == ' ' || sfn_replaces(name[i])) return 1;
     }
 
     /* More than one dot requires LFN, and so does a dot with nothing before it */
@@ -89,63 +101,6 @@ int fat32_needs_lfn(const char *name)
     }
 
     return 0;
-}
-
-/* Check if an SFN already exists in the directory.
- * Returns 1 if found OR if absence could not be proven (allocation, read or
- * FAT failure), 0 only after a complete scan. Reporting "free" on a degraded
- * read is what would let a duplicate short name onto the disk. */
-static int sfn_exists_in_dir(struct fat32_volume *vol, uint32_t dir_cluster,
-                              const uint8_t *sfn)
-{
-    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    uint8_t *cluster_buf;
-    uint32_t cur_cluster = dir_cluster;
-    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-    int result = 1;
-
-    cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
-    if (!cluster_buf)
-        return 1;
-
-    while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
-        uint32_t sector;
-        uint32_t i;
-
-        if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
-            goto out;     /* a cyclic or out-of-range chain: unknown, so taken */
-        sector = cluster_to_sector(vol, cur_cluster);
-
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cluster_buf) != 0)
-            goto out;
-
-        for (i = 0; i < bytes_per_cluster; i += 32) {
-            struct fat32_dir_entry *de =
-                (struct fat32_dir_entry *)&cluster_buf[i];
-            int j, match;
-
-            if (de->name[0] == 0x00) { result = 0; goto out; }
-            if (de->name[0] == 0xE5) continue;
-            if (de->attr == FAT32_ATTR_LFN) continue;
-            if (de->attr & FAT32_ATTR_VOLUME_ID) continue;
-
-            match = 1;
-            for (j = 0; j < 11; j++) {
-                if (de->name[j] != sfn[j]) { match = 0; break; }
-            }
-            if (match)
-                goto out;
-        }
-
-        if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0)
-            goto out;
-    }
-    result = 0;
-
-out:
-    kfree(cluster_buf);
-    return result;
 }
 
 /* Lay a numeric tail over the base: it follows a short base directly and cuts
@@ -167,11 +122,83 @@ static void sfn_apply_tail(uint8_t *sfn, int base_len, int tail)
     sfn[pos] = (uint8_t)('0' + (tail % 10));
 }
 
-/* Which numeric tails of `base` the directory already holds, in one walk:
- * used[t] is set for every live short name equal to `base` with tail t. 0 after
- * a complete walk, -1 when the directory could not be read to its end. */
-static int sfn_scan_tails(struct fat32_volume *vol, uint32_t dir_cluster, const uint8_t *base,
-                          int base_len, uint8_t used[FAT32_SFN_MAX_TAIL + 1])
+/* Names of the shape BASE~N.EXT that one new file could take, and which N are taken. */
+struct sfn_family {
+    uint8_t base[11];
+    int     base_len;
+    int     max_tail;
+    uint8_t used[FAT32_SFN_MAX_TAIL + 1];
+};
+
+/* What a walk of a directory finds about the 8.3 names a new file could take. Too large
+ * for a kernel stack. */
+struct sfn_claims {
+    uint8_t exact[11];            /* the name's own 8.3 form, for a name that needs no tail */
+    int     exact_taken;
+    struct sfn_family family[2];  /* tails over the name's start, then over a hash of it */
+    fat32_lfn_run_t run;
+    char    name[FAT32_MAX_NAME];
+};
+
+/* `raw` is the name of a live file: no new file may take it. */
+static void sfn_claim(struct sfn_claims *c, const uint8_t raw[11])
+{
+    uint8_t cand[11];
+    int end = 8, p, t = 0, f, k;
+
+    if (__builtin_memcmp(raw, c->exact, 11) == 0)
+        c->exact_taken = 1;
+    /* The tail is the LAST '~' and the digits after it, read from the right: a base
+     * may hold a literal '~' of its own ("A~BCDE~1"). */
+    while (end > 0 && raw[end - 1] == ' ')
+        end--;
+    p = end;
+    while (p > 0 && raw[p - 1] >= '0' && raw[p - 1] <= '9')
+        p--;
+    if (p == end || end - p > 2 || p == 0 || raw[p - 1] != '~')
+        return;
+    for (k = p; k < end; k++)
+        t = t * 10 + (raw[k] - '0');
+    for (f = 0; f < 2; f++) {
+        struct sfn_family *fam = &c->family[f];
+
+        if (t < 1 || t > fam->max_tail)
+            continue;
+        __builtin_memcpy(cand, fam->base, 11);
+        sfn_apply_tail(cand, fam->base_len, t);
+        if (__builtin_memcmp(cand, raw, 11) == 0)
+            fam->used[t] = 1;
+    }
+}
+
+/* 1, with `raw` filled, when a long name is also the shape of an 8.3 name ("foo~1.txt"):
+ * a new file given that 8.3 name could not be opened by it. */
+static int sfn_shaped(const char *name, uint8_t raw[11])
+{
+    int i, dot = -1, len = 0;
+
+    for (i = 0; name[i]; i++, len++) {
+        if ((uint8_t)name[i] >= 0x80 || name[i] == ' ' || len >= 12)
+            return 0;
+        if (name[i] == '.') {
+            if (dot >= 0)
+                return 0;
+            dot = i;
+        }
+    }
+    if (dot < 0 ? len > 8 : (dot == 0 || dot > 8 || len - dot - 1 > 3))
+        return 0;
+    fat32_make_short_name(name, raw);
+    return 1;
+}
+
+/* Claim every name the directory holds, in one walk: each file's 8.3 name, and its long
+ * name where that has the 8.3 shape, but for the long name of `renamed`, which that file
+ * is about to give up (NULL for none). 0 after a complete walk, -1 when the directory could
+ * not be read to its end, when no name is known free: a wrong "free" puts a duplicate
+ * short name on the disk. */
+static int sfn_scan_claims(struct fat32_volume *vol, uint32_t dir_cluster,
+                           const struct fat32_dirent_loc *renamed, struct sfn_claims *c)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint32_t cur_cluster = dir_cluster;
@@ -182,6 +209,7 @@ static int sfn_scan_tails(struct fat32_volume *vol, uint32_t dir_cluster, const 
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
     if (!cluster_buf)
         return -1;
+    fat32_lfn_run_reset(&c->run);
 
     while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
         uint32_t i;
@@ -193,32 +221,22 @@ static int sfn_scan_tails(struct fat32_volume *vol, uint32_t dir_cluster, const 
 
         for (i = 0; i < bytes_per_cluster; i += 32) {
             const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&cluster_buf[i];
-            uint8_t cand[11];
-            int end = 8, p, t = 0, k;
+            uint8_t raw[11];
 
             if (de->name[0] == 0x00) { result = 0; goto out; }
-            if (de->name[0] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
+            if (de->name[0] != 0xE5 && de->attr == FAT32_ATTR_LFN) {
+                fat32_lfn_run_feed(&c->run, (const struct fat32_lfn_entry *)de);
                 continue;
-            /* The tail is the LAST '~' and the digits after it, read from the
-             * right: a base may hold a literal '~' of its own ("A~BCDE~1"). */
-            while (end > 0 && de->name[end - 1] == ' ')
-                end--;
-            p = end;
-            while (p > 0 && de->name[p - 1] >= '0' && de->name[p - 1] <= '9')
-                p--;
-            if (p == end || end - p > 2 || p == 0 || de->name[p - 1] != '~')
+            }
+            if (de->name[0] == 0xE5 || (de->attr & FAT32_ATTR_VOLUME_ID)) {
+                c->run.slots.active = 0;
                 continue;
-            for (k = p; k < end; k++)
-                t = t * 10 + (de->name[k] - '0');
-            if (t < 1 || t > FAT32_SFN_MAX_TAIL)
-                continue;
-            for (k = 0; k < 11; k++)
-                cand[k] = base[k];
-            sfn_apply_tail(cand, base_len, t);
-            for (k = 0; k < 11 && cand[k] == de->name[k]; k++)
-                ;
-            if (k == 11)
-                used[t] = 1;
+            }
+            sfn_claim(c, de->name);
+            if (fat32_dirent_name(&c->run, de, c->name) &&
+                !(renamed && renamed->cluster == cur_cluster && renamed->byte_offset == i) &&
+                sfn_shaped(c->name, raw))
+                sfn_claim(c, raw);
         }
 
         if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0)
@@ -231,61 +249,94 @@ out:
     return result;
 }
 
+/* Whether a new file can be given `name` and be found by it again: valid UTF-8 that fits a
+ * long name and a directory listing, with no character Windows and Linux refuse in one. A
+ * trailing dot or space is refused because both drop it: "FOO." would be "FOO". */
 int fat32_name_storable(const char *name)
 {
+    static const char refused[] = "\"*/:<>?\\|";
     uint32_t n;
+    int k;
 
-    /* The long-name code carries bytes, not characters, and reads anything past
-     * ASCII back as '_': a file given such a name could not be found by it. */
+    if (fat32_name_to_units(name, (uint16_t *)0) < 0)
+        return 0;
     for (n = 0; name[n]; n++) {
-        if ((uint8_t)name[n] > 127) {
-            klog(LOG_WARN, "fat32", "'%s' has characters beyond ASCII; name refused", name);
+        if ((uint8_t)name[n] < 0x20)
             return 0;
-        }
+        for (k = 0; refused[k]; k++)
+            if (name[n] == refused[k])
+                return 0;
     }
-    /* "FOO." is "FOO" to its 8.3 form, so it could not be found as given, and no reader
-     * has room for a longer name. */
-    return n != 0 && n < FAT32_MAX_NAME && name[n - 1u] != '.';
+    return name[n - 1u] != '.' && name[n - 1u] != ' ';
 }
 
-int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
-                        const char *name, uint8_t *sfn)
+/* The base of the second family: the first two characters and four hex digits of a hash of
+ * the whole name, as Windows does. Names in a script 8.3 has no bytes for all start with
+ * the same underscores, so a directory of them would soon use up the first family. */
+static void sfn_hash_base(const char *name, struct sfn_family *fam)
 {
-    uint8_t used[FAT32_SFN_MAX_TAIL + 1];
-    uint8_t base[11];
-    int tail;
-    int base_len = 0;
+    uint32_t h = 2166136261u;
+    int i;
+
+    for (; *name; name++)
+        h = (h ^ (uint8_t)*name) * 16777619u;
+    h ^= h >> 16;
+    if (fam->base_len > 2)
+        fam->base_len = 2;
+    for (i = 12; i >= 0; i -= 4)
+        fam->base[fam->base_len++] = (uint8_t)"0123456789ABCDEF"[(h >> i) & 0xFu];
+    for (i = fam->base_len; i < 8; i++)
+        fam->base[i] = ' ';
+}
+
+int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                       const struct fat32_dirent_loc *renamed, uint8_t *sfn)
+{
+    struct sfn_claims *c;
+    int f, tail, result = -1;
 
     if (!fat32_name_storable(name))
         return -1;
+    c = (struct sfn_claims *)kmalloc(sizeof(*c));
+    if (!c)
+        return -1;
+    __builtin_memset(c, 0, sizeof(*c));
 
-    /* Start with the basic 8.3 conversion */
+    /* A name that needs no long name is its own 8.3 name, with no tail to vary: taken
+     * means refused. */
     fat32_make_short_name(name, sfn);
+    if (!fat32_needs_lfn(name)) {
+        __builtin_memcpy(c->exact, sfn, 11);
+        if (sfn_scan_claims(vol, dir_cluster, renamed, c) == 0 && !c->exact_taken)
+            result = 0;
+        goto out;
+    }
 
-    /* If the name doesn't need LFN, the SFN is the direct conversion, with no tail to
-     * vary: taken means refused. */
-    if (!fat32_needs_lfn(name))
-        return sfn_exists_in_dir(vol, dir_cluster, sfn) ? -1 : 0;
+    for (f = 0; f < 2; f++) {
+        struct sfn_family *fam = &c->family[f];
 
-    while (base_len < 8 && sfn[base_len] != ' ')
-        base_len++;
-
-    /* One walk finds every tail in use, rather than one walk per tail tried. */
-    for (tail = 0; tail < 11; tail++)
-        base[tail] = sfn[tail];
-    for (tail = 0; tail <= FAT32_SFN_MAX_TAIL; tail++)
-        used[tail] = 0;
-    if (sfn_scan_tails(vol, dir_cluster, base, base_len, used) != 0)
-        return -1;    /* the directory could not be read: no tail is known free */
-    for (tail = 1; tail <= FAT32_SFN_MAX_TAIL; tail++) {
-        if (!used[tail]) {
-            sfn_apply_tail(sfn, base_len, tail);
-            return 0;
+        __builtin_memcpy(fam->base, sfn, 11);
+        while (fam->base_len < 8 && sfn[fam->base_len] != ' ')
+            fam->base_len++;
+        fam->max_tail = f == 0 ? FAT32_SFN_MAX_TAIL : 9;
+    }
+    sfn_hash_base(name, &c->family[1]);
+    if (sfn_scan_claims(vol, dir_cluster, renamed, c) != 0)
+        goto out;
+    for (f = 0; f < 2 && result != 0; f++) {
+        for (tail = 1; tail <= c->family[f].max_tail; tail++) {
+            if (!c->family[f].used[tail]) {
+                __builtin_memcpy(sfn, c->family[f].base, 11);
+                sfn_apply_tail(sfn, c->family[f].base_len, tail);
+                result = 0;
+                break;
+            }
         }
     }
 
-    /* Every tail is taken. */
-    return -1;
+out:
+    kfree(c);
+    return result;
 }
 
 /* Clear `cluster` from byte `from` to its end, on the disk rather than in the
@@ -573,23 +624,27 @@ int fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
                     const char *name, const struct fat32_dir_entry *de,
                     struct fat32_dirent_loc *loc)
 {
+    int units_len = fat32_name_to_units(name, (uint16_t *)0);
     int slots = fat32_needs_lfn(name) ? fat32_lfn_slot_count(name) : 0;
+    uint16_t *units;
+    int result = -1;
     uint8_t checksum = fat32_lfn_checksum(de->name);
     struct fat32_dir_entry dead = *de;
     uint32_t sector, offset, cluster, byte;
-    int name_len = 0;
     int s;
 
-    while (name[name_len]) name_len++;
-
-    /* A longer name would be written and then not read back by any reader. */
-    if (name_len > FAT32_MAX_NAME - 1)
+    /* A name that cannot be encoded would be written and then not read back by any reader. */
+    if (units_len < 0)
         return -1;
+    units = (uint16_t *)kmalloc(FAT32_LFN_MAX_UNITS * sizeof(*units));
+    if (!units)
+        return -1;
+    (void)fat32_name_to_units(name, units);
     /* Everything before goes out first, so what is unwritten after a failure is this run. */
     if (scache_flush(vol) != 0 ||
         fat32_find_free_dir_slots(vol, dir_cluster, (uint32_t)slots + 1u,
                                   &sector, &offset, &cluster) != 0)
-        return -1;
+        goto out;
     byte = (sector - cluster_to_sector(vol, cluster)) * 512u + offset;
 
     /* Where the entry sits in the directory's chain is not counted here: a
@@ -614,8 +669,8 @@ int fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
         lfn.checksum = checksum;
         for (ci = 0; ci < FAT32_LFN_CHARS; ci++) {
             int idx = (s - 1) * FAT32_LFN_CHARS + ci;
-            uint16_t ch = idx < name_len ? (uint16_t)(uint8_t)name[idx]
-                        : idx == name_len ? 0x0000 : 0xFFFF;
+            uint16_t ch = idx < units_len ? units[idx]
+                        : idx == units_len ? 0x0000 : 0xFFFF;
 
             if (ci < 5)
                 lfn.name1[ci] = ch;
@@ -631,11 +686,15 @@ int fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
     loc->cluster = cluster;
     loc->byte_offset = byte;
     dead.name[0] = 0xE5;
-    if (dir_cursor_write(vol, cluster, byte, &dead) == 0 && scache_flush(vol) == 0)
-        return 0;
+    if (dir_cursor_write(vol, cluster, byte, &dead) == 0 && scache_flush(vol) == 0) {
+        result = 0;
+        goto out;
+    }
 failed:
     dir_settle_run(vol, loc->run_cluster, loc->run_offset, loc->run_entries);
-    return -1;
+out:
+    kfree(units);
+    return result;
 }
 
 /* Give a run's slots their sequence numbers back: every other byte of them is as it was
@@ -675,7 +734,7 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint8_t *cluster_buf;
     fat32_lfn_run_t lfn_run;
-    char short_str[FAT32_MAX_NAME];
+    char shown[FAT32_MAX_NAME];
     struct fat32_dirent_loc run;
     uint32_t cur_cluster = dir_cluster;
     uint32_t ordinal = 0;
@@ -713,7 +772,7 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
                 goto out;
             }
             if (de->name[0] == 0xE5) {
-                lfn_run.active = 0;
+                lfn_run.slots.active = 0;
                 continue;
             }
             if (de->attr == FAT32_ATTR_LFN) {
@@ -729,13 +788,14 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
                 continue;
             }
             if (de->attr & FAT32_ATTR_VOLUME_ID) {
-                lfn_run.active = 0;
+                lfn_run.slots.active = 0;
                 continue;
             }
 
-            /* A run names this entry only if it ran down to slot 1 and its
-             * checksum is the one this short name produces. */
-            bound = fat32_lfn_run_bind(&lfn_run, de->name);
+            /* The slots before this entry are its own only if they ran down to slot 1
+             * and carry the checksum this short name produces. They go with it when it
+             * is deleted or renamed, whether or not they spell a usable name. */
+            bound = fat32_lfn_slots_bind(&lfn_run.slots, de->name);
             if (!bound) {
                 run.run_cluster = cur_cluster;
                 run.run_offset = i;
@@ -747,14 +807,16 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
             run.ordinal = ordinal;
             run.de = *de;
 
-            if (bound && fat32_strcasecmp(lfn_run.name, name)) {
+            /* From here `bound` means: the entry goes by its long name. */
+            bound = bound && fat32_lfn_run_name(&lfn_run, shown);
+            if (bound && fat32_strcasecmp(shown, name)) {
                 *loc = run;
                 result = 1;
                 goto out;
             }
 
-            fat32_short_name_to_str(de->name, short_str);
-            if (fat32_strcasecmp(short_str, name)) {
+            fat32_short_name_to_str(de->name, shown);
+            if (fat32_strcasecmp(shown, name)) {
                 if (!bound) {
                     *loc = run;
                     result = 1;
@@ -993,14 +1055,15 @@ static void sip_round(uint64_t v[4])
     v[2] += v[1]; v[1] = SIP_ROTL(v[1], 17); v[1] ^= v[2]; v[2] = SIP_ROTL(v[2], 32);
 }
 
-/* The index's hash of a name, folded as fat32_strcasecmp folds it (ASCII
- * letters): SipHash-1-3 under the volume's secret key, its four quarters
- * folded together. A name chosen to collide with another (a hostile disk,
- * an untrusted creator) cannot be found without the key, so a lookup reads
- * the one window its name is in, not every window. */
-static uint16_t dir_name_hash(struct fat32_volume *vol, const char *name)
+/* The index's hash of a name, over the characters fat32_strcasecmp compares (a
+ * character past ASCII as the four bytes of its number): SipHash-1-3 under the
+ * volume's secret key, its halves folded together. A name chosen to collide
+ * with another (a hostile disk, an untrusted creator) cannot be found without
+ * the key, so a lookup reads the one window its name is in, not every window. */
+static uint32_t dir_name_hash(struct fat32_volume *vol, const char *name)
 {
     uint64_t v[4], m = 0, len = 0, h;
+    uint32_t c;
 
     if (!vol->dir_hash_keyed) {
         vol->dir_hash_key[0] = csprng_u64();
@@ -1011,15 +1074,17 @@ static uint16_t dir_name_hash(struct fat32_volume *vol, const char *name)
     v[1] = vol->dir_hash_key[1] ^ 0x646f72616e646f6dull;
     v[2] = vol->dir_hash_key[0] ^ 0x6c7967656e657261ull;
     v[3] = vol->dir_hash_key[1] ^ 0x7465646279746573ull;
-    for (; *name; name++, len++) {
-        uint8_t c = (uint8_t)((*name >= 'A' && *name <= 'Z') ? *name + 32 : *name);
+    while (fat32_name_next(&name, &c) > 0) {
+        int bytes = c < 0x80u ? 1 : 4;
 
-        m |= (uint64_t)c << (8u * (len & 7u));
-        if ((len & 7u) == 7u) {
-            v[3] ^= m;
-            sip_round(v);
-            v[0] ^= m;
-            m = 0;
+        for (; bytes > 0; bytes--, c >>= 8, len++) {
+            m |= (uint64_t)(c & 0xffu) << (8u * (len & 7u));
+            if ((len & 7u) == 7u) {
+                v[3] ^= m;
+                sip_round(v);
+                v[0] ^= m;
+                m = 0;
+            }
         }
     }
     m |= len << 56;
@@ -1031,7 +1096,7 @@ static uint16_t dir_name_hash(struct fat32_volume *vol, const char *name)
     sip_round(v);
     sip_round(v);
     h = v[0] ^ v[1] ^ v[2] ^ v[3];
-    return (uint16_t)(h ^ (h >> 16) ^ (h >> 32) ^ (h >> 48));
+    return (uint32_t)(h ^ (h >> 32));
 }
 
 /* Where window `w`'s fill starts (w up to FAT32_DIR_INDEX_WINDOWS). */
@@ -1040,10 +1105,32 @@ static struct fat32_dir_at *dir_ix_at(struct fat32_dir_index *ix, uint32_t w)
     return &ix->at_page[w / FAT32_DIR_AT_PER_PAGE][w % FAT32_DIR_AT_PER_PAGE];
 }
 
-/* Window `w`'s name hashes, FAT32_MAX_DIR_ENTRIES of them. */
-static uint16_t *dir_ix_hash(struct fat32_dir_index *ix, uint32_t w)
+/* Window `w`'s name hashes. Its page exists once the window is indexed
+ * (dir_index_room). */
+static struct fat32_dir_hashes *dir_ix_hash(struct fat32_dir_index *ix, uint32_t w)
 {
-    return &ix->hash_page[w / FAT32_DIR_HASH_WINDOWS][(w % FAT32_DIR_HASH_WINDOWS) * FAT32_MAX_DIR_ENTRIES];
+    return &ix->hash_page[w / FAT32_DIR_HASH_WINDOWS][w % FAT32_DIR_HASH_WINDOWS];
+}
+
+/* Make room for the hashes of the first window not indexed yet: 1, or 0 when no
+ * memory was free. */
+static int dir_index_room(struct fat32_dir_index *ix)
+{
+    struct fat32_dir_hashes **page = &ix->hash_page[ix->windows / FAT32_DIR_HASH_WINDOWS];
+
+    if (!*page)
+        *page = (struct fat32_dir_hashes *)pmm_alloc_run(1u);
+    return *page != 0;
+}
+
+/* The hashes of the listing's slot `n`: its name, and its 8.3 name. */
+static void dir_ix_hash_slot(struct fat32_volume *vol, struct fat32_dir_index *ix, uint32_t w, uint32_t n)
+{
+    char alias[FAT32_SFN_STR];
+
+    fat32_short_name_to_str(vol->dir_files[n].sfn, alias);
+    dir_ix_hash(ix, w)->name[n] = dir_name_hash(vol, vol->dir_files[n].node.name);
+    dir_ix_hash(ix, w)->alias[n] = dir_name_hash(vol, alias);
 }
 
 static void dir_index_free(struct fat32_dir_index *ix)
@@ -1059,7 +1146,8 @@ static void dir_index_free(struct fat32_dir_index *ix)
     kfree(ix);
 }
 
-/* A new index, every page its own: NULL when memory ran out. */
+/* A new index, every page its own: NULL when memory ran out. The pages of hashes
+ * after the first come as windows are indexed. */
 static struct fat32_dir_index *dir_index_alloc(void)
 {
     struct fat32_dir_index *ix = (struct fat32_dir_index *)kmalloc(sizeof(*ix));
@@ -1074,11 +1162,8 @@ static struct fat32_dir_index *dir_index_alloc(void)
         if (!ix->at_page[i])
             goto fail;
     }
-    for (i = 0; i < FAT32_DIR_HASH_PAGES; i++) {
-        ix->hash_page[i] = (uint16_t *)pmm_alloc_run(1u);
-        if (!ix->hash_page[i])
-            goto fail;
-    }
+    if (!dir_index_room(ix))
+        goto fail;
     return ix;
 fail:
     dir_index_free(ix);
@@ -1192,7 +1277,8 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
 
     vol->dir_cache_valid = 0;
     vol->dir_window = window;
-    indexing = ix && !ix->complete && ix->windows == window && window < FAT32_DIR_INDEX_WINDOWS;
+    indexing = ix && !ix->complete && ix->windows == window &&
+               window < FAT32_DIR_INDEX_WINDOWS && dir_index_room(ix);
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
     if (!cluster_buf) {
         rc = -1;
@@ -1259,7 +1345,7 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
                 goto end;
 
             if (de->name[0] == 0xE5) {
-                run.active = 0;
+                run.slots.active = 0;
                 cand_ok = 0;
                 continue;
             }
@@ -1282,13 +1368,13 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             }
 
             if (de->attr & FAT32_ATTR_VOLUME_ID) {
-                run.active = 0;
+                run.slots.active = 0;
                 cand_ok = 0;
                 continue;
             }
 
             if (de->name[0] == '.') {
-                run.active = 0;
+                run.slots.active = 0;
                 cand_ok = 0;
                 continue;
             }
@@ -1358,7 +1444,7 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             }
 
             if (indexing)
-                dir_ix_hash(ix, window)[vol->dir_file_count] = dir_name_hash(vol, name);
+                dir_ix_hash_slot(vol, ix, window, vol->dir_file_count);
             vol->dir_file_count++;
         }
         offset = 0;
@@ -1463,6 +1549,17 @@ static int dir_window_fill(struct fat32_volume *vol, struct fat32_dir_index *ix,
 
 static struct fat32_dir_index *dir_index_get(struct fat32_volume *vol, uint32_t dir);
 
+/* Give an index up: no memory was free to carry it further. */
+static void dir_index_drop(struct fat32_volume *vol, struct fat32_dir_index *ix)
+{
+    uint32_t i;
+
+    for (i = 0; i < FAT32_DIR_INDEXES; i++)
+        if (vol->dir_index[i] == ix)
+            vol->dir_index[i] = (struct fat32_dir_index *)0;
+    dir_index_free(ix);
+}
+
 /* A new index of the listed directory takes the listing of its first window
  * as that window, instead of reading it again: its names are indexed and its
  * continuation is where the second window is read from. */
@@ -1474,7 +1571,7 @@ static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix
         !vol->dir_base_known || vol->dir_window != 0)
         return;
     for (i = 0; i < vol->dir_file_count; i++)
-        dir_ix_hash(ix, 0)[i] = dir_name_hash(vol, vol->dir_files[i].node.name);
+        dir_ix_hash_slot(vol, ix, 0, i);
     ix->live[0] = (uint8_t)vol->dir_file_count;
     ix->hashed[0] = (uint8_t)vol->dir_file_count;
     ix->windows = 1;
@@ -1541,6 +1638,10 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
         /* Past what the index counts: read on from its first window not
          * counted, counting each. */
         while (ix->windows < FAT32_DIR_INDEX_WINDOWS) {
+            if (!dir_index_room(ix)) {
+                dir_index_drop(vol, ix);
+                break;
+            }
             w = ix->windows;
             if (dir_window_fill(vol, ix, w) != 0 || ix->windows == w)
                 return -1;
@@ -1568,15 +1669,20 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
     return 0;
 }
 
-
-/* The slot of `name` in the listed entries, or NULL. */
-static struct fat32_file *dir_listing_search(struct fat32_volume *vol, const char *name)
+/* The first listed entry that goes by `name`, or (`alias`) whose 8.3 name it is:
+ * NULL when none does. */
+static struct fat32_file *dir_listing_search(struct fat32_volume *vol, const char *name, int alias)
 {
+    char shown[FAT32_SFN_STR];
     uint32_t i;
 
     for (i = 0; i < vol->dir_file_count; i++) {
-        if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
-            return &vol->dir_files[i];
+        struct fat32_file *f = &vol->dir_files[i];
+
+        if (alias)
+            fat32_short_name_to_str(f->sfn, shown);
+        if (fat32_strcasecmp(alias ? shown : f->node.name, name))
+            return f;
     }
     return (struct fat32_file *)0;
 }
@@ -1619,31 +1725,96 @@ void fat32_dir_index_release(struct fat32_volume *vol)
     }
 }
 
-/* The listing slot of `name` in `dir_cluster`: the listed entries first when
- * they are this directory's; in a directory longer than one listing, then
- * the windows whose names hash as this one does, and then the windows past
- * what the directory's index holds, indexing each. A lookup in order, back
- * and forth, between directories, or of a missing name reads only the
- * windows that can hold it. NULL when the directory has no such name or
- * could not be read. */
+/* The window of the index that holds `name` (or the 8.3 name `name`), brought into the
+ * listing: 1 with *slot set, 0 when no indexed window does, -1 when one could not be
+ * read. Windows are taken in the directory's order and read only where a hash matches. */
+static int dir_index_search(struct fat32_volume *vol, struct fat32_dir_index *ix, const char *name,
+                            uint32_t h, int alias, struct fat32_file **slot)
+{
+    uint32_t n, w;
+
+    for (w = 0; w < ix->windows; w++) {
+        const uint32_t *hw = alias ? dir_ix_hash(ix, w)->alias : dir_ix_hash(ix, w)->name;
+
+        if (ix->live[w] == 0)
+            continue;
+        for (n = 0; n < ix->hashed[w] && hw[n] != h; n++)
+            ;
+        if (n == ix->hashed[w])
+            continue;
+        if (!(vol->dir_cache_valid && vol->dir_cached_cluster == ix->dir && vol->dir_window == w) &&
+            dir_window_fill(vol, ix, w) != 0)
+            return -1;
+        *slot = dir_listing_search(vol, name, alias);
+        if (*slot)
+            return 1;
+    }
+    return 0;
+}
+
+/* The directory read in order, for one with no index: the first entry that goes by
+ * `name`, else the first whose 8.3 name it is. */
+static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir_cluster, const char *name)
+{
+    uint32_t alias_window = 0;
+    int alias_seen = 0;
+    struct fat32_file *slot;
+
+    if (fat32_read_dir(vol, dir_cluster) != 0)
+        return (struct fat32_file *)0;
+    for (;;) {
+        slot = dir_listing_search(vol, name, 0);
+        if (slot)
+            return slot;
+        if (!alias_seen && dir_listing_search(vol, name, 1)) {
+            alias_seen = 1;
+            alias_window = vol->dir_window;
+        }
+        if (!vol->dir_more)
+            break;
+        if (dir_slide(vol) != 0)
+            return (struct fat32_file *)0;
+    }
+    if (!alias_seen)
+        return (struct fat32_file *)0;
+    if (vol->dir_window != alias_window) {
+        if (fat32_read_dir(vol, dir_cluster) != 0)
+            return (struct fat32_file *)0;
+        while (vol->dir_window < alias_window)
+            if (!vol->dir_more || dir_slide(vol) != 0)
+                return (struct fat32_file *)0;
+    }
+    return dir_listing_search(vol, name, 1);
+}
+
+/* The listing slot of `name` in `dir_cluster`, by the rule fat32_dir_lookup applies:
+ * the first entry in the directory that goes by it, and only when none does the first
+ * whose 8.3 name it is. Which windows happen to be listed or indexed never decides
+ * between two entries. A directory longer than one window is searched through its
+ * index: a lookup in order, back and forth, between directories, or of a missing name
+ * reads only the windows that can hold it. NULL when the directory has no such name
+ * or could not be read. */
 struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir_cluster,
                                           const char *name)
 {
     struct fat32_dir_index *ix = dir_index_of(vol, dir_cluster);
-    struct fat32_file *slot;
-    uint32_t n, w;
-    uint16_t h;
+    int first_listed = vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster &&
+                       vol->dir_window == 0;
+    struct fat32_file *slot = (struct fat32_file *)0;
+    uint32_t h;
+    int found;
 
-    if (vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster) {
-        slot = dir_listing_search(vol, name);
-        if (slot || (!vol->dir_more && vol->dir_window == 0))
-            return slot;          /* found, or the listing is the whole directory */
-    } else if (!ix) {
+    if (!first_listed && !ix) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
-            return (struct fat32_file *)0;
-        slot = dir_listing_search(vol, name);
-        if (slot || !vol->dir_more)
             return slot;
+        first_listed = 1;
+    }
+    if (first_listed) {
+        slot = dir_listing_search(vol, name, 0);
+        if (slot)
+            return slot;
+        if (!vol->dir_more)       /* the listing is the whole directory */
+            return dir_listing_search(vol, name, 1);
     }
 
     if (!ix) {
@@ -1653,57 +1824,31 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
     } else {
         ix->used = ++vol->dir_index_tick;
     }
-    if (!ix) {
-        /* No memory for an index: read the directory in order. */
-        if (fat32_read_dir(vol, dir_cluster) != 0)
-            return (struct fat32_file *)0;
-        for (;;) {
-            slot = dir_listing_search(vol, name);
-            if (slot || !vol->dir_more || dir_slide(vol) != 0)
-                return slot;
-        }
-    }
-    h = dir_name_hash(vol, name);
-    for (w = 0; w < ix->windows; w++) {
-        const uint16_t *hw = dir_ix_hash(ix, w);
+    if (!ix)
+        return dir_walk_search(vol, dir_cluster, name);
 
-        if (ix->live[w] == 0)
-            continue;
-        for (n = 0; n < ix->hashed[w] && hw[n] != h; n++)
-            ;
-        if (n == ix->hashed[w])
-            continue;
-        if (!(vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster && vol->dir_window == w) &&
-            dir_window_fill(vol, ix, w) != 0)
-            return (struct fat32_file *)0;
-        slot = dir_listing_search(vol, name);
-        if (slot)
-            return slot;
-    }
+    h = dir_name_hash(vol, name);
+    found = dir_index_search(vol, ix, name, h, 0, &slot);
+    if (found != 0)
+        return found > 0 ? slot : (struct fat32_file *)0;
     while (!ix->complete && ix->windows < FAT32_DIR_INDEX_WINDOWS) {
-        w = ix->windows;
+        uint32_t w = ix->windows;
+
+        if (!dir_index_room(ix)) {
+            dir_index_drop(vol, ix);
+            return dir_walk_search(vol, dir_cluster, name);
+        }
         if (dir_window_fill(vol, ix, w) != 0 || ix->windows == w)
             return (struct fat32_file *)0;
-        slot = dir_listing_search(vol, name);
+        slot = dir_listing_search(vol, name, 0);
         if (slot)
             return slot;
     }
-    if (ix->complete)
-        return (struct fat32_file *)0;
-    /* A directory longer than FAT allows (made elsewhere; this driver stops
-     * one at the limit): past the windows an index holds, read on in order. */
-    w = FAT32_DIR_INDEX_WINDOWS - 1u;
-    if (!(vol->dir_cache_valid && vol->dir_cached_cluster == dir_cluster && vol->dir_window == w) &&
-        dir_window_fill(vol, ix, w) != 0)
-        return (struct fat32_file *)0;
-    while (vol->dir_more) {
-        if (dir_slide(vol) != 0)
-            return (struct fat32_file *)0;
-        slot = dir_listing_search(vol, name);
-        if (slot)
-            return slot;
-    }
-    return (struct fat32_file *)0;
+    /* A directory longer than FAT allows (made elsewhere; this driver stops one at the
+     * limit) goes on past what an index holds. */
+    if (!ix->complete)
+        return dir_walk_search(vol, dir_cluster, name);
+    return dir_index_search(vol, ix, name, h, 1, &slot) > 0 ? slot : (struct fat32_file *)0;
 }
 
 /* ---- Helper: update file_size in the on-disk directory entry ---- */

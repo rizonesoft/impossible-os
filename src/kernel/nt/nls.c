@@ -3,8 +3,8 @@
  *
  * Section 4 of the atom/NLS/locale subsystem. See nls.h for the format contract
  * and the two-fold-authority design (rtl_upcase_char is the always-compiled
- * ASCII/Latin-1 authority; nls_upcase_char is the full-BMP superset that adds
- * U+0100.. from a loaded table but NEVER lets disk data override < U+0100).
+ * authority; nls_upcase_char lets a loaded table replace U+0100.. but NEVER lets
+ * disk data override < U+0100).
  *
  * SMP: nls_init() runs once at Phase 2; APs are already online, so the active
  * descriptor is published with a release store and read with an acquire load.
@@ -191,7 +191,7 @@ uint16_t nls_upcase_char(uint16_t c)
     d = __atomic_load_n(&s_active, __ATOMIC_ACQUIRE);
     if (d && d->upcase && c < d->upcase_count)
         return d->upcase[c];
-    return c;   /* matches rtl_upcase_char's >= U+0100 pass-through */
+    return rtl_upcase_char(c);
 }
 
 uint16_t nls_char_type(uint16_t c, int which)

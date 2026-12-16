@@ -58,11 +58,11 @@ void wer_write_crash_report(struct interrupt_frame *frame, uint32_t exception,
 #define WER_MAX_REPORTS 64u
 
 /* Prune the WER report directory toward at most `max` JSON reports, deleting
- * oldest-first by 14-digit timestamp (malformed names sort oldest). Best-effort,
- * not exact: vfs_readdir_entry exposes only the first FAT32_MAX_DIR_ENTRIES live
- * entries with no truncation signal, so a directory padded with that many
- * foreign (non-report) files ahead of real reports can converge above `max`.
- * In practice X:\Crash\WER holds only PID_*.json reports, so the loop drives
- * the count to the cap. Call ONLY at X: mount and in the BlackBox low-space
+ * oldest-first by 14-digit timestamp (malformed names sort oldest). A report whose
+ * path does not fit, or that cannot be deleted, is left. Call ONLY at X: mount and in the BlackBox low-space
  * disk cleanup -- never the exception path. Returns the number pruned. */
 uint32_t wer_prune_reports(const char *dir, uint32_t max);
+
+/* `dir` and `name` joined with a backslash in `path` (`size` bytes): 1, or 0 when they do
+ * not fit, when `path` names nothing. */
+int wer_report_path(const char *dir, const char *name, char *path, uint32_t size);

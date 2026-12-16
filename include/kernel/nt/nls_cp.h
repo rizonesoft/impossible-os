@@ -84,6 +84,12 @@ typedef struct nls_cpinfo {
 } nls_cpinfo_t;
 
 /* ---- UTF-8 <-> UTF-16LE (algorithmic) ------------------------------------ */
+/* Decode the one scalar that starts at src[i] (i < len). Returns the bytes it takes
+ * (1..4) and sets *scalar, or 0 for a sequence that is not valid UTF-8. The bytes of
+ * a sequence are read in order and only while each is valid, so a NUL-terminated
+ * string may be given len = i + NLS_CP_UTF8_MAX_CHAR. */
+int nls_cp_utf8_next(const uint8_t *src, uint32_t len, uint32_t i, uint32_t *scalar);
+
 /* src_len / return counts are in ELEMENTS (u8 bytes for UTF-8, u16 units for
  * UTF-16). dst == NULL runs a sizing pass. */
 int nls_cp_utf8_to_utf16(const uint8_t *src, uint32_t src_len,

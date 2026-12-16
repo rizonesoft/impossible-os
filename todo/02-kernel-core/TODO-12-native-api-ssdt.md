@@ -110,6 +110,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                          | §44                                     |  [ ]   |
 | 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                      | §45                                     |  [ ]   |
 | 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped | §44                                     |  [ ]   |
+| 💎  |  48   | File names in every script through the native calls                                                | 05-storage-filesystems/TODO-04 §25      |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -2689,6 +2690,28 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [ ] Intermittent counter stalls still fail the live calibration regression
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/test/test_ap_bringup.c:229-244`
   - Recommendation: Separate calibration arithmetic assertions from live counter qualification. Detect interrupted progress and exclude invalid samples before asserting against the loader. Add a deterministic intermittent-stop-and-recovery case.
+
+---
+
+## 48. File names in every script through the native calls
+
+> **Spawned-by:** root
+
+> **User impact:** a program that lists a folder gets Cyrillic, Chinese or accented names as wrong characters, and cannot open, create, rename or delete such a file by its real name, though the disk holds it correctly.
+
+The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-storage-filesystems/TODO-04 section 25. The native file calls still copy one byte to one UTF-16 unit, or refuse a unit above 0x7F (`src/kernel/nt/nt_file.c`, the directory query in `src/kernel/nt/nt_syscall.c`).
+
+- [ ] Names in: create, open, delete, attribute queries, rename and the directory query's pattern take real UTF-16 and refuse an unpaired surrogate
+- [ ] Names out: directory records, the file name query, the volume label and the current directory return real UTF-16; a record is sized in units, and one that does not fit leaves the entry for the next call
+- [ ] A directory record's short name is the one on the disk, not one made up from the long name
+- [ ] The pattern match folds case as the file system does, and `?` is one UTF-16 unit, as on Windows
+- [ ] The one conversion is `src/kernel/nt/nls_cp.c`; the per-file copies in `src/kernel/nt/nt_file.c` go
+- [ ] A ring-3 test creates, lists, opens in another case, renames and deletes Cyrillic, Chinese and emoji names on X: and C:
+- [ ] Commit: `"nt: file names in every script through the native calls"`
+
+→ XREF: 05-storage-filesystems/TODO-04 §25 (the names on the disk), §27 (names and paths as long as Windows allows); 02-kernel-core/TODO-14 §5 (item: "UTF-16 decode for `UNICODE_STRING` inputs (kernel-wide)", the registry and object names)
+
+**Test checkpoint:** the ring-3 test passes on both volumes, and fails with the byte-per-unit copy put back.
 
 ---
 

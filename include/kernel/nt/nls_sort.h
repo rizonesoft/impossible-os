@@ -2,7 +2,7 @@
  * nls_sort.h -- Invariant sort keys, normalization policy, FoldStringW
  *
  * The collation / normalization layer of the atom/NLS/locale subsystem. Sort
- * keys fold through nls_upcase_char (the section-2 compiled ASCII/Latin-1 fold
+ * keys fold through nls_upcase_char (the compiled fold of nt_rtlstr.c
  * PLUS the section-4 full-BMP NLS table when loaded), so U+0100+ key bytes are
  * table-version-dependent -- an ephemeral key is compare-then-discard, not
  * persisted across a table reload (as with Windows LCMAP_SORTKEY vs the NLS

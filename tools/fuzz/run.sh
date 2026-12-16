@@ -66,7 +66,8 @@ build_target() {
             # shellcheck disable=SC2086
             "$CLANG" $BASE $SAN $KINC -I "$REPO_ROOT/src/kernel/fs/fat32" \
                 -o "$OUT/$1" "$HERE/fuzz_fat32.c" "$STUBS" \
-                "$REPO_ROOT/src/kernel/fs/fat32/fat32_parse.c" ;;
+                "$REPO_ROOT/src/kernel/fs/fat32/fat32_parse.c" \
+                "$REPO_ROOT/src/kernel/nt/nls_cp.c" "$REPO_ROOT/src/kernel/nt/nt_rtlstr.c" ;;
         registry_hive)
             # shellcheck disable=SC2086
             "$CLANG" $BASE $SAN $KINC -o "$OUT/$1" "$HERE/fuzz_registry_hive.c" \

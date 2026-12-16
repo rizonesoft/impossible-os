@@ -69,19 +69,19 @@ int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     if (fat32_dir_lookup(vol, dir_cluster, name, &existing) != 0)
         return -1;
 
+    for (i = 0; i < 32; i++)
+        ((uint8_t *)&de)[i] = 0;
+
+    /* No 8.3 name left for it refuses the file before anything is written. */
+    if (fat32_generate_sfn(vol, dir_cluster, name, NULL, de.name) != 0)
+        return -1;
+
     first_cluster = fat32_alloc_cluster(vol);
     if (first_cluster == 0)
         return -1;
 
     fat32_zero_cluster(vol, first_cluster);
 
-    for (i = 0; i < 32; i++)
-        ((uint8_t *)&de)[i] = 0;
-
-    if (fat32_generate_sfn(vol, dir_cluster, name, de.name) != 0) {
-        fat32_free_chain(vol, first_cluster);
-        return -1;
-    }
     de.attr = FAT32_ATTR_ARCHIVE;
     de.first_cluster_hi = (uint16_t)(first_cluster >> 16);
     de.first_cluster_lo = (uint16_t)(first_cluster & 0xFFFF);
@@ -102,9 +102,9 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
 {
     struct fat32_dir_entry de;
     struct fat32_dirent_loc existing;
-    uint32_t new_cluster;
-    uint8_t dot_buf[512];
-    int i;
+    uint32_t new_cluster, up, i;
+    uint8_t dot_buf[512] __attribute__((aligned(4)));
+    struct fat32_dir_entry *dot;
 
     if (!name || !fat32_name_storable(name))
         return -1;
@@ -122,28 +122,32 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
     if (fat32_dir_lookup(vol, parent_cluster, name, &existing) != 0)
         return -1;
 
+    for (i = 0; i < sizeof(de); i++)
+        ((uint8_t *)&de)[i] = 0;
+    if (fat32_generate_sfn(vol, parent_cluster, name, NULL, de.name) != 0)
+        return -1;
+
     new_cluster = fat32_alloc_cluster(vol);
     if (new_cluster == 0)
         return -1;
 
     fat32_zero_cluster(vol, new_cluster);
 
-    /* Write . and .. entries in the new directory's first sector */
-    for (i = 0; i < 512; i++)
-        dot_buf[i] = 0;
+    /* The new directory's own "." and "..". A ".." that leads to the root holds 0, whatever
+     * the root's cluster (Microsoft FAT specification, "Directory Creation"). */
+    __builtin_memset(dot_buf, 0, 512);
+    dot = (struct fat32_dir_entry *)dot_buf;
+    up = parent_cluster == vol->bpb.root_cluster ? 0u : parent_cluster;
+    for (i = 0; i < 2u; i++) {
+        uint32_t to = i ? up : new_cluster;
 
-    dot_buf[0] = '.';
-    for (i = 1; i < 11; i++) dot_buf[i] = ' ';
-    dot_buf[11] = FAT32_ATTR_DIRECTORY;
-    *(uint16_t *)&dot_buf[20] = (uint16_t)(new_cluster >> 16);
-    *(uint16_t *)&dot_buf[26] = (uint16_t)(new_cluster & 0xFFFF);
-
-    dot_buf[32] = '.';
-    dot_buf[33] = '.';
-    for (i = 34; i < 43; i++) dot_buf[i] = ' ';
-    dot_buf[43] = FAT32_ATTR_DIRECTORY;
-    *(uint16_t *)&dot_buf[52] = (uint16_t)(parent_cluster >> 16);
-    *(uint16_t *)&dot_buf[58] = (uint16_t)(parent_cluster & 0xFFFF);
+        __builtin_memset(dot[i].name, ' ', sizeof(dot[i].name));
+        __builtin_memset(dot[i].name, '.', i + 1u);
+        dot[i].attr = FAT32_ATTR_DIRECTORY;
+        dot[i].first_cluster_hi = (uint16_t)(to >> 16);
+        dot[i].first_cluster_lo = (uint16_t)to;
+        fat32_stamp_create(&dot[i]);
+    }
 
     if (fat32_write_sector(vol, cluster_to_sector(vol, new_cluster),
                             dot_buf) != 0) {
@@ -151,14 +155,7 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
         return -1;
     }
 
-    /* Build the SFN directory entry for the parent */
-    for (i = 0; i < 32; i++)
-        ((uint8_t *)&de)[i] = 0;
-
-    if (fat32_generate_sfn(vol, parent_cluster, name, de.name) != 0) {
-        fat32_free_chain(vol, new_cluster);
-        return -1;
-    }
+    /* The rest of the entry for the parent */
     de.attr = FAT32_ATTR_DIRECTORY;
     de.first_cluster_hi = (uint16_t)(new_cluster >> 16);
     de.first_cluster_lo = (uint16_t)(new_cluster & 0xFFFF);
@@ -422,7 +419,7 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     }
     /* Staging flushes everything written before along with the new entries, which
      * are still deleted: a write that cannot land refuses the rename here. */
-    if (fat32_generate_sfn(vol, dir_cluster, new_name, de.name) != 0 ||
+    if (fat32_generate_sfn(vol, dir_cluster, new_name, src, de.name) != 0 ||
         fat32_dir_stage(vol, dir_cluster, new_name, &de, &pub) != 0) {
         klog(LOG_WARN, "fat32", "rename: could not prepare entries for '%s'; nothing changed", new_name);
         return -1;
@@ -484,7 +481,7 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     if (dst_rc == 1 && dst.cluster == src.cluster &&
         dst.byte_offset == src.byte_offset) {
         const char *a = old_name, *b = new_name;
-        char alias[FAT32_MAX_NAME];
+        char alias[FAT32_SFN_STR];
 
         while (*a && *a == *b) { a++; b++; }
         if (*a == *b)

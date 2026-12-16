@@ -1614,136 +1614,52 @@ int fat32_stat(struct fat32_volume *vol, const char *path,
 static int fat32_stat_held(struct fat32_volume *vol, const char *path,
                            struct fat32_stat_info *info)
 {
-    uint32_t cluster;
-    uint32_t bytes_per_cluster;
-    uint8_t *cluster_buf;
-    uint32_t i;
-    const char *component;
-    const char *next;
-    int found;
+    uint32_t cluster = vol->bpb.root_cluster;
+    struct fat32_dirent_loc loc;
 
-    if (!vol || !info || !path)
+    if (!info || !path)
         return -1;
-
-    cluster = vol->bpb.root_cluster;
-    bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-
+    __builtin_memset(info, 0, sizeof(*info));
     while (*path == '/' || *path == '\\')
         path++;
-
     if (*path == '\0') {
-        info->size = 0;
         info->attributes = FAT32_ATTR_DIRECTORY;
         info->type = VFS_DIRECTORY;
-        info->create_date = 0;
-        info->create_time = 0;
-        info->modify_date = 0;
-        info->modify_time = 0;
         info->first_cluster = cluster;
         return 0;
     }
 
-    cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
-    if (!cluster_buf)
-        return -1;
-
-    component = path;
-
-    while (component && *component) {
+    /* Each component by the one lookup rule every other operation uses. */
+    for (;;) {
         char target[FAT32_MAX_NAME];
-        int ti = 0;
+        int n = 0;
 
-        next = component;
-        while (*next && *next != '/' && *next != '\\')
-            next++;
-        while (component < next && ti < FAT32_MAX_NAME - 1)
-            target[ti++] = *component++;
-        target[ti] = '\0';
-
-        while (*component == '/' || *component == '\\')
-            component++;
-
-        found = 0;
-        {
-            uint32_t cur_cluster = cluster;
-            struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-            fat32_lfn_run_t run;
-
-            fat32_lfn_run_reset(&run);
-
-            while (cur_cluster < FAT32_EOC && cur_cluster != FAT32_FREE) {
-                uint32_t sector;
-
-                if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
-                    goto stat_not_found;
-                sector = cluster_to_sector(vol, cur_cluster);
-
-                if (fat32_read_sectors_multi(vol, sector,
-                        vol->bpb.sectors_per_cluster, cluster_buf) != 0)
-                    break;
-
-                for (i = 0; i < bytes_per_cluster; i += 32) {
-                    struct fat32_dir_entry *de =
-                        (struct fat32_dir_entry *)&cluster_buf[i];
-                    char ename[FAT32_MAX_NAME];
-
-                    if (de->name[0] == 0x00) goto stat_not_found;
-                    if (de->name[0] == 0xE5) { run.active = 0; continue; }
-
-                    if (de->attr == FAT32_ATTR_LFN) {
-                        fat32_lfn_run_feed(&run,
-                            (const struct fat32_lfn_entry *)&cluster_buf[i]);
-                        continue;
-                    }
-
-                    if (de->attr & FAT32_ATTR_VOLUME_ID) {
-                        run.active = 0; continue;
-                    }
-
-                    (void)fat32_dirent_name(&run, de, ename);
-
-                    if (fat32_strcasecmp(ename, target)) {
-                        uint32_t fc = ((uint32_t)de->first_cluster_hi << 16)
-                                    | (uint32_t)de->first_cluster_lo;
-
-                        if (*component == '\0') {
-                            info->size = de->file_size;
-                            info->attributes = de->attr;
-                            info->type = (de->attr & FAT32_ATTR_DIRECTORY)
-                                       ? VFS_DIRECTORY : VFS_FILE;
-                            info->create_date = de->create_date;
-                            info->create_time = de->create_time;
-                            info->modify_date = de->modify_date;
-                            info->modify_time = de->modify_time;
-                            info->first_cluster = fc;
-                            kfree(cluster_buf);
-                            return 0;
-                        }
-
-                        if (!(de->attr & FAT32_ATTR_DIRECTORY))
-                            goto stat_not_found;
-
-                        cluster = fc;
-                        found = 1;
-                        goto next_component;
-                    }
-                }
-
-                /* stat has one failure value: an unreadable FAT fails the
-                 * lookup rather than ending it early. */
-                if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0)
-                    goto stat_not_found;
-            }
+        while (*path && *path != '/' && *path != '\\') {
+            if (n >= FAT32_MAX_NAME - 1)
+                return -1;
+            target[n++] = *path++;
         }
+        target[n] = '\0';
+        while (*path == '/' || *path == '\\')
+            path++;
 
-next_component:
-        if (!found && *component != '\0')
-            goto stat_not_found;
+        if (fat32_dir_lookup(vol, cluster, target, &loc) != 1)
+            return -1;
+        cluster = ((uint32_t)loc.de.first_cluster_hi << 16) | (uint32_t)loc.de.first_cluster_lo;
+        if (*path == '\0')
+            break;
+        if (!(loc.de.attr & FAT32_ATTR_DIRECTORY))
+            return -1;
     }
-
-stat_not_found:
-    kfree(cluster_buf);
-    return -1;
+    info->size = loc.de.file_size;
+    info->attributes = loc.de.attr;
+    info->type = (loc.de.attr & FAT32_ATTR_DIRECTORY) ? VFS_DIRECTORY : VFS_FILE;
+    info->create_date = loc.de.create_date;
+    info->create_time = loc.de.create_time;
+    info->modify_date = loc.de.modify_date;
+    info->modify_time = loc.de.modify_time;
+    info->first_cluster = cluster;
+    return 0;
 }
 
 /* ---- Public API ---- */

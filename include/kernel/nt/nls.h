@@ -8,15 +8,15 @@
  *
  * Two case-fold authorities coexist by DESIGN, not by accident:
  *   - rtl_upcase_char (nt_rtlstr.h) is the INVARIANT, always-compiled authority
- *     for ASCII + Latin-1 (< U+0100). The Object Manager, Registry, and atom
- *     table compare object names through it. A corrupt or hostile on-disk NLS
- *     table can NEVER alter this range: nls_upcase_char() delegates every code
+ *     for every code unit. The Object Manager, Registry, atom table and the
+ *     FAT32 file names compare through it. A corrupt or hostile on-disk NLS
+ *     table can NEVER alter it, nor change ASCII + Latin-1 here: nls_upcase_char() delegates every code
  *     unit < U+0100 straight to rtl_upcase_char and only consults the loaded
  *     UPCASE chunk for U+0100 and above. Security-critical namespace comparison
  *     therefore never depends on disk-sourced data (CRC32 detects accidental
  *     corruption only; it is not an authenticity guarantee).
- *   - nls_upcase_char() is the FULL-BMP superset that adds U+0100..U+FFFF from
- *     the loaded table. It is for NON-SECURITY paths only (display, sort keys,
+ *   - nls_upcase_char() lets a loaded table replace U+0100..U+FFFF, and is
+ *     the same fold as rtl_upcase_char when none is loaded. It is for NON-SECURITY paths only (display, sort keys,
  *     FoldStringW); it must NEVER back a security name comparison.
  *     TRUST BOUNDARY (DECIDED): the U+0100+ fold is disk-sourced, and the loader
  *     authenticates a table only by CRC32 + the system-volume ACL (the Windows
@@ -153,8 +153,7 @@ NTSTATUS nls_table_parse(const uint8_t *blob, uint32_t len, nls_published_t *out
  * nls_upcase_char -- full-BMP invariant uppercase fold. Code units below U+0100
  * always route through rtl_upcase_char (compiled authority; never disk-sourced).
  * U+0100 and above use the published UPCASE chunk when it covers the code unit,
- * else fall back to returning the code unit unchanged (matches rtl_upcase_char's
- * >= U+0100 behavior).
+ * else fall back to rtl_upcase_char's compiled table.
  */
 uint16_t nls_upcase_char(uint16_t c);
 

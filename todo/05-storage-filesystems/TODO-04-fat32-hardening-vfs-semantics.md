@@ -71,8 +71,9 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
 | 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [x]   |
-| 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [ ]   |
+| 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [/]   |
 | 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [ ]   |
+| 💎  |  27   | Names and paths as long as Windows allows                                             | §25                                                |  [ ]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -891,39 +892,42 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 
 Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT32 code copies bytes both ways. Section 24 refuses such names, because what was written could not be read back. This section converts them.
 
-- [ ] Reading: a long-name run is decoded from UTF-16 to UTF-8, surrogate pairs included, in listing, stat, lookup and repair; a run that is not valid UTF-16 falls back to the short name
-- [ ] Writing: a name is encoded from UTF-8 to UTF-16, its slots counted in UTF-16 units up to 255; invalid UTF-8 is refused
-- [ ] The conversions in `src/kernel/nt/nls_cp.c` are used, not a second copy; the fuzz target over `fat32_parse.c` still builds on the host
-- [ ] Short names: a character past ASCII becomes `_` with a numeric tail, and a first byte of 0xE5 read from another system's volume is handled as 0x05 on the disk
-- [ ] Lookup ignores case past ASCII with the kernel's Unicode fold, as Windows does
-- [ ] Every buffer that holds a name fits 255 UTF-16 units as UTF-8 (`FAT32_MAX_NAME`, the VFS entry name), or the longer name is refused before anything is written
-- [ ] A file or directory opens by its 8.3 name too, as on Windows and Linux: today only delete, rename and attribute changes find it by that name
-  - Test: `EXAMPL~1.TXT` opens the same node as `example.txt`, and a missing 8.3 name still costs no second walk of a long directory.
-- [ ] Commit: `"fs/fat32: long names in every script"`
+- [x] Reading: a long name is decoded from UTF-16 to UTF-8, surrogate pairs included, in listing, stat, lookup and repair; one that is not valid UTF-16, or holds a character no path can carry, goes by its 8.3 name
+- [x] Writing: a name is encoded from UTF-8 to UTF-16 and its slots counted in units; invalid UTF-8 and the characters Windows refuses in a name are refused before any write (test "unstorable names refused")
+- [x] `nls_cp_utf8_next` in `src/kernel/nt/nls_cp.c` is the one decoder; the fuzz target builds with it and checks that every name read from a disk is valid UTF-8 and encodes back to the same units
+- [x] Short names: a character past ASCII becomes `_`, and a file gets `~1` to `~99`, then a tail over a hash of its name; a first byte of 0xE5 from another system is stored as 0x05
+- [x] Lookup ignores case past ASCII: the kernel's own fold now covers every script, from a table generated from the Unicode data (`tools/gen_upcase_table.py`), so object and registry names fold the same way
+- [x] A name is at most 255 bytes of UTF-8 (`FAT32_MAX_NAME`, the VFS entry name) and a longer one is refused before any write; one another system wrote is listed and opened by its 8.3 name (Q162)
+  - Windows allows 255 UTF-16 units, up to 765 bytes; names and paths of that length are section 27.
+- [x] A file or directory opens by its 8.3 name too, from the same index, with no second walk of a long directory (test "open by short name")
+- [x] Found on the way: `..` in a folder made in the root stored the root's cluster, which `fsck.fat` reports as an error; it stores 0 (test "a new directory's dot entries")
+- [x] Commit: `"fs/fat32: long names in every script"`
 
-**Test checkpoint:** files named in Cyrillic, Chinese and with an emoji are created, listed, found in another case, renamed and deleted, and `fsck.fat -n` and a Linux mount of the image agree on the names; a name of 255 units works and one of 256 is refused.
+**Test checkpoint:** files named in Cyrillic, Chinese and with an emoji are created, listed, found in another case, renamed and deleted, and `fsck.fat -n` and a Linux mount of the image agree on the names; a name of 255 bytes works and one of 256 is refused.
 
-- [ ] WER pruning can delete a different file after UTF-8 expansion
-  - P1, plan pass at `a449888e5`, `src/kernel/wer.c:185-192`
-  - Recommendation: Delete through the directory and complete component, or reject an unrepresentable path before constructing it. Test an overlong victim alongside an existing file whose name equals its truncated prefix.
-- [ ] Fold-equivalent long names can select different files depending on the cached window
-  - P1, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_dir.c:1637-1645`
-  - Recommendation: Define one deterministic collision policy for indexed, uncached and mutation lookups. Preserve directory ordering across folded matches or reject ambiguous destructive operations. Test both cache orders and concurrent enumeration.
-- [ ] Generated short names can collide with another file's long name
-  - P2, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_dir.c:193-221`
-  - Recommendation: Reserve candidate tails against both decoded, folded real names and short names in the same directory walk. Cover ordinary and hashed candidates with an existing conflicting LFN.
-- [ ] Alias exhaustion still writes before refusing a name
-  - P2, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_write.c:72-84`
-  - Recommendation: Generate and reserve the final alias under the volume lock before allocating or zeroing clusters in create and mkdir. Test complete candidate exhaustion and scan failure with a zero-write assertion.
-- [ ] Repair has a separate LFN parser that the proposed conversion does not cover
-  - P2, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_fsck.c:383-424`
-  - Recommendation: Use the same bounded structural binding and Unicode validation rules in repair, retaining physical slot ownership separately from display-name validity. Exercise oversized runs and invalid surrogates during duplicate-chain recovery.
-- [ ] Native enumeration silently loses valid names beyond 255 UTF-8 bytes
-  - P2, plan pass at `a449888e5`, `src/kernel/nt/nt_syscall.c:1183-1188`
-  - Recommendation: Include UTF-16 conversion, unit-aware matching and record sizing in this delivery, or explicitly fail unsupported results without consuming the directory entry. Test filtered enumeration and buffer retries with multibyte names.
-- [ ] The verification plan does not establish the required stack and interoperability evidence
-  - P3, plan pass at `a449888e5`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899-904`
-  - Recommendation: Retain the Linux mount checkpoint and compare names and aliases after remount. Measure the deepest affected call chains against 8 KiB stacks, including test builds, and exercise indexed lookup with allocation failure and SMP enumeration.
+- [x] WER pruning can delete a different file after UTF-8 expansion (P1, plan pass at `a449888e5`)
+  - `src/kernel/wer.c` builds the path whole or leaves the report alone; test "a report path is whole or refused".
+- [x] Fold-equivalent long names can select different files depending on the cached window (P1, plan pass at `a449888e5`)
+  - The first name in the directory's order wins, then the first 8.3 name, whatever part is cached; test "open by short name".
+- [x] Generated short names can collide with another file's long name (P2, plan pass at `a449888e5`)
+  - One walk claims every 8.3 name and every long name of that shape; test "short name avoids long names".
+- [x] Alias exhaustion still writes before refusing a name (P2, plan pass at `a449888e5`)
+  - The 8.3 name is chosen before a cluster is taken; test "short names run out" counts the writes.
+- [x] Repair has a separate LFN parser that the proposed conversion does not cover (P2, plan pass at `a449888e5`)
+  - Repair, listing and lookup share one slot rule in `src/kernel/fs/fat32/fat32_parse.c`; a run that spells no usable name is still removed with its entry.
+- [x] Native enumeration silently loses valid names beyond 255 UTF-8 bytes (P2, plan pass at `a449888e5`)
+  - No name that long leaves the driver, so none is cut; UTF-16 in the native records is 02-kernel-core/TODO-12 section 48.
+- [x] The verification plan does not establish the required stack and interoperability evidence (P3, plan pass at `a449888e5`)
+  - A Linux 7.0 guest mounted a volume this OS wrote and read every name and file, and this OS read back what Linux wrote. The deepest measured chain in the file system is about 5.2 KiB of the 8 KiB stack.
+
+> **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: names in every script", "FAT32: unstorable names refused", "FAT32: unusable long name falls back", "FAT32: short names run out", "FAT32: open by short name" -- 0 failures
+
+> **Notes:**
+> - What shipped: UTF-16 long names both ways, a full Unicode case fold, 8.3 names that never clash, and opening by 8.3 name.
+> - How it integrates: `src/kernel/fs/fat32/fat32_parse.c` holds the one slot and name rule that listing, lookup, repair and the fuzzer use.
+> - Downstream effects: object, registry and atom names past Latin-1 now compare without case.
+> - Canonical doc: `docs/storage/fat32-vfs.md`.
+> - Scope boundary: 255 bytes a name (section 27); native calls still carry one byte per character (02-kernel-core/TODO-12 section 48).
 
 ---
 
@@ -944,6 +948,25 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [ ] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass unchanged.
+
+---
+
+## 27. Names and paths as long as Windows allows
+
+> **Spawned-by:** §25 (review)
+
+> **User impact:** a Chinese, Japanese or Korean file name of 86 to 255 characters, which Windows and Linux store, is shown by its 8.3 name and cannot be given; a folder tree copied from Windows fails where its path passes 511 bytes; and on drive C: a name of 252 characters or more is cut short without an error.
+
+The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 units a name (765 bytes of UTF-8) and 32,767 units a path. Section 25 settled on refusing what does not fit (Q162); this section makes it fit.
+
+- [ ] A VFS name holds 255 UTF-16 units of any script: the directory entry, node and FAT32 listing take it from storage sized for the name, not from a longer fixed array in each, and no kernel stack grows
+- [ ] A path holds 32,767 units: open, create, rename, delete, the current directory and module paths; a longer one is refused by name, never cut
+- [ ] IXFS stores the same names: today `src/kernel/fs/ixfs/ixfs_ops.c` cuts a name at 251 bytes on create, mkdir and rename; until its on-disk entry holds more, it refuses the name
+- [ ] FAT32 lists, opens and creates names up to 255 units, and the 8.3 fallback for long ones goes
+- [ ] Tests: 255 Chinese characters and 255 emoji units on FAT32, 252 to 255 letters on IXFS, a 40-level path past 512 bytes; one character more is refused in each, with nothing written
+- [ ] Commit: `"fs/vfs: names and paths as long as Windows allows"`
+
+**Test checkpoint:** a tree of long Chinese names copied from a Linux mount is listed, opened, renamed and deleted whole, and the IXFS cases fail with today's cut put back.
 
 ---
 
@@ -992,6 +1015,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
 | 💎  | Share-mode enforcement  | ✅ per-FCB share check    | ✅ POSIX locks                 | ✅ §8 -- per-handle check                                  |
 | 💎  | Delete-on-close         | ✅ DELETE_ON_CLOSE flag   | ✅ unlink-then-keep-open       | ✅ §9 -- last-close unlink                                 |
 | 💎  | Half-done rename repair | ✅ chkdsk                 | ✅ fsck.fat, when run          | ✅ §24 -- at mount; an empty file keeps both names, logged |
+| 💎  | Names in every script   | ✅ UTF-16, 255 units      | ✅ with `utf8` mount           | 🔄 §25 -- every script, 255 bytes; longer names §27        |
 | 💎  | Byte-range locks        | ✅ LockFile/UnlockFile    | ✅ fcntl F_SETLK               | ✅ §10 -- vfs_lock_file                                    |
 | 💎  | Win32 feature stubs     | ✅ full ADS/ACL/vol       | ❌ POSIX only                  | ✅ §11 -- ADS/vol/reparse                                  |
 | 💎  | SFN tail collision      | ✅ ~1-~9, 5-char ~10+     | ✅ fat_gen_ks_short hash       | ✅ §12 -- ~1-~99 loop                                      |

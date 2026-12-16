@@ -20,6 +20,7 @@ Reviewed and approved as load-bearing on 2026-07-16 (CLAUDE.md dependency gate).
 | Codex plugin for Claude Code (companion) | 1.0.4 (`.claude-plugin/plugin.json` `version`), commit `807e03ac9d5aa23bc395fdec8c3767500a86b3cf` | https://github.com/openai/codex-plugin-cc (`plugins/codex/`) | Apache-2.0 | 2026-11-23, vendored at `tools/vendor/codex-companion/` (host tool, not in the image), with `--effort` on `adversarial-review` (`PATCHES.md`) |
 | Python (Windows embeddable, amd64) | 3.14.10 (`sys.version`) | https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip | PSF-2.0 | not vendored: pinned by SHA-256 in `scripts/inventory/runtime.json` (2026-11-14) and installed only into the Windows 11 reference VM by `ref-vm.ps1`; never in the repository or an image |
 | comtypes | 1.5.0 (`comtypes.__version__`) | https://github.com/enthought/comtypes (PyPI wheel) | MIT | not vendored: pinned by SHA-256 in `scripts/inventory/runtime.json` (2026-11-14) and installed only into the Windows 11 reference VM by `ref-vm.ps1`; never in the repository or an image |
+| Unicode Character Database (`UnicodeData.txt`) | 17.0.0, SHA-256 `2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c` | https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt | Unicode-3.0 | not vendored: `tools/gen_upcase_table.py` refuses any other file and writes `src/kernel/nt/nt_upcase_table.h` (2026-12-16) |
 
 ## License notes
 

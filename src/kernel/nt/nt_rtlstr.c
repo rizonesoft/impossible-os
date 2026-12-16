@@ -12,6 +12,7 @@
 
 #include "kernel/nt/nt_rtlstr.h"
 #include "kernel/types.h"
+#include "nt_upcase_table.h"
 
 uint16_t rtl_upcase_char(uint16_t c)
 {
@@ -23,7 +24,9 @@ uint16_t rtl_upcase_char(uint16_t c)
         return (uint16_t)(c - 0x20u);
     if (c == 0xFFu)                                 /* small y with diaeresis -> U+0178 */
         return 0x178u;
-    return c;                                       /* unchanged (U+00DF and >= U+0100 pending table) */
+    if (c < 0x100u)                                 /* U+00DF, U+00B5 and the other Latin-1 units */
+        return c;
+    return (uint16_t)(c + nt_upcase_delta[nt_upcase_block[c >> NT_UPCASE_SHIFT]][c % NT_UPCASE_UNITS]);
 }
 
 /* Canonical UNICODE_STRING validity: even byte Length, Length within the

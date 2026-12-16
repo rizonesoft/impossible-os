@@ -252,12 +252,32 @@ static void test_nls_upcase_char_latin1(void)
     TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x00DFu), (uint64_t)0x00DFu, "sharp s unchanged (no SS)");
 }
 
-static void test_nls_upcase_char_above_latin1_unchanged(void)
+/* From U+0100 up the fold is the Unicode Character Database's simple uppercase. */
+static void test_nls_upcase_char_above_latin1(void)
 {
-    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0100u), (uint64_t)0x0100u,
-                   "U+0100 unchanged (pending NLS table)");
-    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0430u), (uint64_t)0x0430u,
-                   "Cyrillic unchanged (pending NLS table)");
+    uint32_t c, folded = 0, to_ascii = 0, twice = 0;
+
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0100u), (uint64_t)0x0100u, "U+0100 is uppercase already");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0101u), (uint64_t)0x0100u, "a with macron");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x03C9u), (uint64_t)0x03A9u, "Greek omega");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0430u), (uint64_t)0x0410u, "Cyrillic a");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0451u), (uint64_t)0x0401u, "Cyrillic io");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0xFF5Au), (uint64_t)0xFF3Au, "fullwidth z");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x4E2Du), (uint64_t)0x4E2Du, "a Chinese character has no case");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x0131u), (uint64_t)0x0131u, "dotless i never equals I");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0x017Fu), (uint64_t)0x017Fu, "long s never equals S");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0xD83Du), (uint64_t)0xD83Du, "a surrogate never folds");
+    TEST_ASSERT_EQ((uint64_t)rtl_upcase_char(0xFFFFu), (uint64_t)0xFFFFu, "the last code unit");
+    for (c = 0x80u; c <= 0xFFFFu; c++) {
+        uint16_t u = rtl_upcase_char((uint16_t)c);
+
+        folded += c >= 0x100u && u != c;
+        to_ascii += u < 0x80u;
+        twice += rtl_upcase_char(u) != u;
+    }
+    TEST_ASSERT_EQ((uint64_t)folded, (uint64_t)1138u, "every mapping of the corpus is in the table");
+    TEST_ASSERT_EQ((uint64_t)to_ascii, (uint64_t)0u, "nothing past ASCII folds to ASCII");
+    TEST_ASSERT_EQ((uint64_t)twice, (uint64_t)0u, "folding twice changes nothing");
 }
 
 static void test_nls_upcase_string_success(void)
@@ -581,9 +601,9 @@ static void test_nls_upcase_table_path_and_guard(void)
     /* U+0100 is in range -> table value 0x8000 + 0x100. */
     TEST_ASSERT_EQ((uint64_t)nls_upcase_char(0x0100), 0x8100u,
                    "in-range code point reads UPCASE chunk");
-    /* U+0102 is past upcase_count (0x102) -> guarded, returns unchanged. */
-    TEST_ASSERT_EQ((uint64_t)nls_upcase_char(0x0102), 0x0102u,
-                   "out-of-range code point falls back to unchanged");
+    /* U+0103 is past upcase_count (0x102) -> guarded, the compiled fold answers. */
+    TEST_ASSERT_EQ((uint64_t)nls_upcase_char(0x0103), 0x0102u,
+                   "out-of-range code point falls back to the compiled fold");
     nls_test_set_active(0);   /* restore compiled fallback */
 }
 
@@ -605,12 +625,12 @@ static void test_nls_ctype1_compiled_fallback(void)
 static void test_nls_missing_dir_fallback(void)
 {
     /* Pure fallback-selection check: with no active table published, upcase of a
-     * BMP code point >= U+0100 passes through unchanged and the version reports
-     * the compiled default. This is the state nls_init() leaves on a missing
+     * code point >= U+0100 is the compiled fold and the version reports the
+     * compiled default. This is the state nls_init() leaves on a missing
      * C:\Impossible\System\NLS directory. */
     nls_test_set_active(0);
-    TEST_ASSERT_EQ((uint64_t)nls_upcase_char(0x0100), 0x0100u,
-                   "no table: >= U+0100 upcase unchanged");
+    TEST_ASSERT_EQ((uint64_t)nls_upcase_char(0x0101), 0x0100u,
+                   "no table: >= U+0100 folds by the compiled table");
     TEST_ASSERT_EQ((uint64_t)nls_get_version(), (uint64_t)NLS_TABLE_V1_VERSION,
                    "no table: compiled version default");
 }
@@ -1805,7 +1825,7 @@ void test_register_nls(void)
     test_suite_register_cat("nls: upcase char Latin-1",
                             test_nls_upcase_char_latin1, TEST_CAT_NLS);
     test_suite_register_cat("nls: upcase char above Latin-1 unchanged",
-                            test_nls_upcase_char_above_latin1_unchanged, TEST_CAT_NLS);
+                            test_nls_upcase_char_above_latin1, TEST_CAT_NLS);
     test_suite_register_cat("nls: upcase string success",
                             test_nls_upcase_string_success, TEST_CAT_NLS);
     test_suite_register_cat("nls: upcase string buffer too small",

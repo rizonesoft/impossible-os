@@ -104,6 +104,24 @@ static void wer_victim_insert(char vict[][VFS_MAX_NAME], uint64_t *vkey,
     if (*nvict < cap) (*nvict)++;
 }
 
+/* `dir` and `name` joined in `path`: 1, or 0 when they do not fit. A cut path names
+ * another file, and the caller deletes what it names. */
+int wer_report_path(const char *dir, const char *name, char *path, uint32_t size)
+{
+    uint32_t n = 0;
+
+    while (*dir && n < size)
+        path[n++] = *dir++;
+    if (n < size)
+        path[n++] = '\\';
+    while (*name && n < size)
+        path[n++] = *name++;
+    if (*dir || *name || n >= size)
+        return 0;
+    path[n] = '\0';
+    return 1;
+}
+
 /* WER retention: prune the WER report directory toward at most `max` JSON
  * reports, deleting oldest-first (oldest = smallest 14-digit timestamp; a name
  * lacking a valid 14-digit timestamp sorts as key 0, so the writer's
@@ -112,14 +130,8 @@ static void wer_victim_insert(char vict[][VFS_MAX_NAME], uint64_t *vkey,
  * reports, unlinks them, then re-enumerates until a full pass sees <= max
  * reports. Batching bounds the FAT32 dir-cache rebuilds an unlink forces.
  *
- * Best-effort, not exact: FAT32 vfs_readdir_entry surfaces only the first
- * FAT32_MAX_DIR_ENTRIES live entries with no truncation signal, so a WER
- * directory padded with that many *foreign* (non-report) files ahead of real
- * reports can hide reports past the window and converge above the cap. In
- * practice X:\Crash\WER holds only PID_*.json reports, so the window always
- * exposes real reports and the loop drives the count to the cap; exact
- * enforcement under arbitrary directory contents needs a VFS readdir
- * truncation signal (owned by the FAT32 hardening TODO).
+ * Best-effort, not exact: a report that cannot be deleted stays, and a directory
+ * of more than WER_PRUNE_SCAN_GUARD entries is scanned that far.
  *
  * NOT called from wer_write_crash_report (the ISR exception path) -- only at X:
  * mount and in the BlackBox low-space disk cleanup, both non-exception
@@ -139,6 +151,8 @@ uint32_t wer_prune_reports(const char *dir, uint32_t max)
      * klog_resolve_dir(), so wer_dir()'s klog_using_blackbox is not yet set).
      * Strip any trailing separator -- vfs_open of the directory wants none. */
     while (dir[n] && n < (int)sizeof(dirpath) - 1) { dirpath[n] = dir[n]; n++; }
+    if (dir[n])
+        return 0;         /* a cut directory path names another directory */
     if (n > 0 && (dirpath[n-1] == '\\' || dirpath[n-1] == '/')) n--;
     dirpath[n] = '\0';
 
@@ -184,12 +198,8 @@ uint32_t wer_prune_reports(const char *dir, uint32_t max)
         batch = (surplus < (uint32_t)nvict) ? (int)surplus : nvict;
         for (v = 0; v < batch; v++) {
             char path[VFS_MAX_PATH];
-            int p = 0, j;
-            for (j = 0; dirpath[j] && p < (int)sizeof(path) - 2; j++) path[p++] = dirpath[j];
-            path[p++] = '\\';
-            for (j = 0; vict[v][j] && p < (int)sizeof(path) - 1; j++) path[p++] = vict[v][j];
-            path[p] = '\0';
-            if (vfs_unlink(path) != 0) {
+
+            if (!wer_report_path(dirpath, vict[v], path, sizeof(path)) || vfs_unlink(path) != 0) {
                 /* Record so this report cannot stall pruning of newer deletable
                  * reports. When the failed set is full, stop rather than burn
                  * the pass guard making no progress on a corrupt directory. */

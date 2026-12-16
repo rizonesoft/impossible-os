@@ -197,8 +197,7 @@ struct fsck_run {
     uint32_t cluster;
     uint32_t offset;
     uint32_t entries;
-    uint8_t  checksum;
-    int      next_seq;
+    struct fat32_lfn_slots slots;
 };
 
 /* The rename on record, and which of its two entries the walk met: each only at its
@@ -225,7 +224,7 @@ static void fsck_rename_note(struct fsck_rename *rn, const struct fat32_dir_entr
 static void fsck_rename_report(struct fat32_volume *vol, const struct fsck_rename *rn, int fix)
 {
     if (rn->has_from && rn->has_to) {
-        char from[FAT32_MAX_NAME], to[FAT32_MAX_NAME];
+        char from[FAT32_SFN_STR], to[FAT32_SFN_STR];
 
         fat32_short_name_to_str(rn->rec.from.name, from);
         fat32_short_name_to_str(rn->rec.to.name, to);
@@ -383,23 +382,19 @@ static void names_next_dir(struct fsck_names *n)
 /* The long-name slot at `offset` of `cluster`, as the walk passes it: the run so far. */
 static void run_slot(struct fsck_run *run, const struct fat32_lfn_entry *lfn, uint32_t cluster, uint32_t offset)
 {
-    int seq = lfn->seq & LFN_SEQ_MASK;
-
     if (lfn->seq & LFN_LAST_ENTRY) {
         run->cluster = cluster;
         run->offset = offset;
-        run->entries = (uint32_t)seq + 1u;
-        run->checksum = lfn->checksum;
-        run->next_seq = seq;
+        run->entries = (uint32_t)(lfn->seq & LFN_SEQ_MASK) + 1u;
     }
-    run->next_seq = (seq == run->next_seq && lfn->checksum == run->checksum) ? seq - 1 : -1;
+    (void)fat32_lfn_slots_feed(&run->slots, lfn);
 }
 
 /* Where the short entry `de` is, with the run before it when that is its own. */
-static void run_entry(const struct fsck_run *run, const struct fat32_dir_entry *de, uint32_t cluster,
+static void run_entry(struct fsck_run *run, const struct fat32_dir_entry *de, uint32_t cluster,
                       uint32_t offset, struct fat32_dirent_loc *loc)
 {
-    int bound = run->next_seq == 0 && fat32_lfn_checksum(de->name) == run->checksum;
+    int bound = fat32_lfn_slots_bind(&run->slots, de->name);
 
     loc->de = *de;
     loc->dir = FAT32_DIR_CACHE_NONE;
@@ -414,7 +409,7 @@ static void run_entry(const struct fsck_run *run, const struct fat32_dir_entry *
 /* The entry of `name`, read from where its run, or its own slot, starts. */
 static int name_entry(struct fat32_volume *vol, const struct fsck_name *name, struct fat32_dirent_loc *loc)
 {
-    struct fsck_run run = { 0, 0, 0, 0, -1 };
+    struct fsck_run run = { 0, 0, 0, { 0, 0, 0 } };
     uint32_t cluster = name->cluster, n;
     uint32_t i = (name->index_lo | (uint32_t)name->index_mid << 4 | (uint32_t)name->index_hi << 8) * 32u;
     uint8_t buf[512];
@@ -494,7 +489,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
     uint32_t cur_cluster = dir_cluster;
     uint32_t cross_links = 0;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-    struct fsck_run run = { 0, 0, 0, 0, -1 };
+    struct fsck_run run = { 0, 0, 0, { 0, 0, 0 } };
 
     while (cur_cluster >= 2 && cur_cluster < max_cluster) {
         uint32_t sector = cluster_to_sector(vol, cur_cluster);
@@ -528,12 +523,12 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * unreadable FAT sector). */
             if (*traversal_failed) return cross_links;
             if (de->name[0] == 0x00) return cross_links;
-            if (de->name[0] == 0xE5) { run.next_seq = -1; continue; }
+            if (de->name[0] == 0xE5) { run.slots.active = 0; continue; }
             if (de->attr == FAT32_ATTR_LFN) {
                 run_slot(&run, (const struct fat32_lfn_entry *)de, cur_cluster, i);
                 continue;
             }
-            if (de->attr & FAT32_ATTR_VOLUME_ID) { run.next_seq = -1; continue; }
+            if (de->attr & FAT32_ATTR_VOLUME_ID) { run.slots.active = 0; continue; }
 
             /* Skip . and .. */
             if (de->name[0] == '.' &&
@@ -545,7 +540,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                | (uint32_t)de->first_cluster_lo;
 
             if (fc == 0 || fc >= FAT32_EOC) {
-                run.next_seq = -1;
+                run.slots.active = 0;
                 if (fat32_entry_chainless(de)) {
                     fsck_rename_note(rn, de, cur_cluster, i);
                     continue;   /* no chain: an empty file */
@@ -645,7 +640,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                         return cross_links;
                     }
                 }
-                run.next_seq = -1;
+                run.slots.active = 0;
                 continue;
             }
             if (!again) {
@@ -658,7 +653,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     return cross_links;
                 }
             }
-            run.next_seq = -1;
+            run.slots.active = 0;
             /* Mark the chain now (directory or file); a directory's entries
              * are scanned when it comes off the stack. */
             {

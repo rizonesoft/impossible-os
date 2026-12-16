@@ -293,7 +293,7 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
   - Reopened 2026-11-07: the decode needs nothing outside: `oa_extract_path` is `nt_syscall.c:75` and `nt_wname_to_ascii` is `nt_file.c:81` (static today). The stamp named this item, and the wider UTF-16 `OBJECT_ATTRIBUTES` ABI is a separate question.
 - [ ] Thread `OBJ_CASE_INSENSITIVE` through `dir_find`/`dir_name_eq` so a caller can request case-SENSITIVE OB lookup (NT default for named objects). (parity §9)
   - Reopened 2026-11-07: OB is unconditionally case-insensitive (`ob_ns.c:29`). The flag plumbing has no outside blocker and no other TODO claims it.
-- [/] OB/registry full-BMP (U+0100+) case-insensitivity needs a COMPILE-TIME BMP fold table; ASCII+Latin-1 only today. (parity §9)
+- [x] OB/registry full-BMP (U+0100+) case-insensitivity: the compiled fold covers it since 05-storage-filesystems/TODO-04 §25 (`src/kernel/nt/nt_upcase_table.h`, generated). (parity §9)
   - Blocked in-file on [§10](#10-tests-and-compatibility-corpus) (item: "Compatibility corpus (full-BMP)"), which generates the table. The disk-backed `nls_upcase_char` is barred from security compares by the §4 trust decision, so the corpus must produce a COMPILED table, not a loadable one.
 - [x] Commit: landed as `ab27e7c2d` "kernel: nls -- retrofit OB/registry/env consumers onto canonical fold (S9 partial)"; the PE/file half is the parked remainder above.
 
@@ -305,7 +305,7 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
 
 > **Notes:**
 > - **What shipped:** `rtl_upcase_char_inline` (`nt_rtlstr.h` inline ASCII fast path) + retrofitted consumers OB `dir_name_eq`, registry `reg_stricmp`/`reg_fnv1a`, atom `atom_name_*`, plus file-name fail-closed on non-ASCII (`nt_file.c`).
-> - **How it integrates:** every security name compare/hash folds through the COMPILED authority (ASCII inline, Latin-1 out-of-line; U+0100+ unchanged today -- full-BMP needs a compile-time table); the disk-backed `nls_upcase_char` is never on a security path (trust boundary recorded in `nls.h`).
+> - **How it integrates:** every security name compare/hash folds through the COMPILED authority (ASCII inline, U+0080 and up out-of-line, from a generated table since 05-storage-filesystems/TODO-04 §25); the disk-backed `nls_upcase_char` is never on a security path (trust boundary recorded in `nls.h`).
 > - **Downstream effects:** closes the §4 accepted disk-fold-trust [H] + inline-fast-path [M]; OB/registry are now Latin-1 case-insensitive, not just ASCII.
 > - **Canonical doc:** [`include/kernel/nt/nt_rtlstr.h`](../../include/kernel/nt/nt_rtlstr.h).
 > - **Scope boundary:** §9 folds the existing byte-name consumers; the systemic UTF-16 `OBJECT_ATTRIBUTES` ABI (real wide file names, `LoadLibraryW` wide paths) is deferred to its future owner.

@@ -4,11 +4,14 @@
  * Every decision the driver makes from bytes on the disk before it trusts
  * them: the boot sector and BPB, the FSInfo sector, 8.3 names and long-name
  * runs. It holds no volume state and does no I/O, so tools/fuzz builds it for
- * the host and drives it under AddressSanitizer with nothing but klog.
+ * the host and drives it under AddressSanitizer with nothing but klog and the
+ * kernel's own Unicode conversion and fold (nls_cp.c, nt_rtlstr.c).
  * ============================================================================ */
 
 #include "fat32_internal.h"
 #include "kernel/le_bytes.h"
+#include "kernel/nt/nls_cp.h"
+#include "kernel/nt/nt_rtlstr.h"
 
 /* ---- Names ---- */
 
@@ -20,17 +23,61 @@ void fat32_strcpy(char *dst, const char *src, uint32_t max)
     dst[i] = '\0';
 }
 
+/* Names are UTF-8. The next character of *p, folded for comparison: 1 with *out set
+ * and *p moved past it, 0 at the end of the name, -1 for bytes that are not UTF-8.
+ * A character past the BMP has no case here, as on Windows. */
+int fat32_name_next(const char **p, uint32_t *out)
+{
+    uint8_t  c = (uint8_t)**p;
+    uint32_t scalar;
+    int      used;
+
+    if (c == '\0')
+        return 0;
+    if (c < 0x80) {
+        *out = rtl_upcase_char_inline(c);
+        (*p)++;
+        return 1;
+    }
+    used = nls_cp_utf8_next((const uint8_t *)*p, NLS_CP_UTF8_MAX_CHAR, 0, &scalar);
+    if (used == 0)
+        return -1;
+    *out = (scalar < 0x10000u) ? rtl_upcase_char((uint16_t)scalar) : scalar;
+    *p += used;
+    return 1;
+}
+
+/* 1 when two names are the same without regard to case, 0 when they differ. A name
+ * that is not UTF-8 equals nothing. */
 int fat32_strcasecmp(const char *a, const char *b)
 {
-    while (*a && *b) {
-        char ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
-        char cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
-        if (ca != cb)
+    for (;;) {
+        uint32_t ca = 0, cb = 0;
+        int ra = fat32_name_next(&a, &ca);
+        int rb = fat32_name_next(&b, &cb);
+
+        if (ra < 0 || rb < 0 || ra != rb || ca != cb)
             return 0;
-        a++;
-        b++;
+        if (ra == 0)
+            return 1;
     }
-    return *a == *b;
+}
+
+/* The UTF-16 units `name` takes on the disk, in `units` (NULL only counts them).
+ * Returns their number, or -1 for a name that is empty, is not valid UTF-8 or is longer
+ * than a long name holds. */
+int fat32_name_to_units(const char *name, uint16_t *units)
+{
+    uint32_t len = 0;
+    int n;
+
+    while (name[len] && len < FAT32_MAX_NAME)
+        len++;
+    if (len == 0 || len >= FAT32_MAX_NAME)
+        return -1;
+    n = nls_cp_utf8_to_utf16((const uint8_t *)name, len, units,
+                             FAT32_LFN_MAX_UNITS, NLS_CP_STRICT);
+    return (n > 0 && n <= FAT32_LFN_MAX_UNITS) ? n : -1;
 }
 
 uint8_t fat32_lfn_checksum(const uint8_t sfn[11])
@@ -42,49 +89,42 @@ uint8_t fat32_lfn_checksum(const uint8_t sfn[11])
     return sum;
 }
 
-void fat32_short_name_to_str(const uint8_t *raw, char *out)
+/* One byte of an 8.3 name as it is shown, at out[j]. Bytes past ASCII are in the
+ * system's OEM code page. A byte no path can carry shows as '_'. Returns the new j. */
+static int sfn_byte_to_str(uint8_t b, char *out, int j)
 {
-    int i, j = 0;
+    uint16_t unit;
+    int n;
 
-    for (i = 0; i < 8; i++) {
-        if (raw[i] != ' ')
-            out[j++] = (char)(raw[i] >= 'A' && raw[i] <= 'Z'
-                        ? raw[i] + 32 : raw[i]);
+    if (b < 0x80) {
+        if (b >= 'A' && b <= 'Z')
+            b = (uint8_t)(b + 32);
+        out[j] = (b < 0x20 || b == '/' || b == '\\') ? '_' : (char)b;
+        return j + 1;
     }
-
-    if (raw[8] != ' ') {
-        out[j++] = '.';
-        for (i = 8; i < 11; i++) {
-            if (raw[i] != ' ')
-                out[j++] = (char)(raw[i] >= 'A' && raw[i] <= 'Z'
-                            ? raw[i] + 32 : raw[i]);
-        }
-    }
-
-    out[j] = '\0';
+    if (nls_cp_to_utf16(NLS_CP_OEMCP, &b, 1, &unit, 1, NLS_CP_REPLACE) != 1)
+        unit = NLS_CP_REPL_U16;
+    n = nls_cp_utf16_to_utf8(&unit, 1, (uint8_t *)out + j, NLS_CP_UTF8_MAX_CHAR, NLS_CP_REPLACE);
+    return n > 0 ? j + n : j;
 }
 
-/* Copy one LFN slot's characters into a FAT32_MAX_NAME buffer at the position its
- * sequence number gives. That number comes from the disk, so a slot reaching past the
- * last character position stops there: the final byte stays free for the terminator. */
-void lfn_extract_chars(const struct fat32_lfn_entry *lfn,
-                       char *name_buf, int seq_index)
+/* The 8.3 name as a listing shows it, in FAT32_SFN_STR bytes. A first byte of 0x05
+ * stands for 0xE5, which on the disk marks a deleted entry. */
+void fat32_short_name_to_str(const uint8_t *raw, char *out)
 {
-    int pos = seq_index * FAT32_LFN_CHARS;
-    int i;
+    int base = 8, ext = 3, i, j = 0;
 
-    if (seq_index < 0)
-        return;
-
-    for (i = 0; i < FAT32_LFN_CHARS; i++, pos++) {
-        uint16_t ch = (i < 5) ? lfn->name1[i]
-                    : (i < 11) ? lfn->name2[i - 5]
-                    : lfn->name3[i - 11];
-
-        if (ch == 0 || ch == 0xFFFF || pos >= FAT32_MAX_NAME - 1)
-            return;
-        name_buf[pos] = (ch < 128) ? (char)ch : '_';
-    }
+    while (base > 0 && raw[base - 1] == ' ')
+        base--;
+    while (ext > 0 && raw[8 + ext - 1] == ' ')
+        ext--;
+    for (i = 0; i < base; i++)
+        j = sfn_byte_to_str((i == 0 && raw[0] == 0x05) ? 0xE5 : raw[i], out, j);
+    if (ext > 0)
+        out[j++] = '.';
+    for (i = 0; i < ext; i++)
+        j = sfn_byte_to_str(raw[8 + i], out, j);
+    out[j] = '\0';
 }
 
 /* ---- BPB strict validation (Microsoft FAT spec S3) ---- */
@@ -228,60 +268,103 @@ int fat32_bpb_check(const struct fat32_bpb *bpb, const uint8_t *boot)
 
 /* ---- Long-name runs ---- */
 
-void fat32_lfn_run_reset(fat32_lfn_run_t *r)
-{
-    int k;
-    for (k = 0; k < FAT32_MAX_NAME; k++)
-        r->name[k] = '\0';
-    r->active = 0;
-    r->checksum = 0;
-    r->next_seq = 0;
-}
-
-/* One LFN slot. A run starts at a slot carrying LFN_LAST_ENTRY and must then
- * count down 1 at a time under one checksum; any break drops it, so a run left
- * behind by a deletion or an interrupted rename never names the next file. */
-void fat32_lfn_run_feed(fat32_lfn_run_t *r, const struct fat32_lfn_entry *lfn)
+/* One slot met while a directory is walked in order. A run starts at a slot carrying
+ * LFN_LAST_ENTRY and must then count down 1 at a time under one checksum; any break
+ * drops it, so a run left behind by a deletion or an interrupted rename never names
+ * the next file. Returns the slot's place in the name (0 for the first 13
+ * characters), or -1 when it is no part of a run. */
+int fat32_lfn_slots_feed(struct fat32_lfn_slots *s, const struct fat32_lfn_entry *lfn)
 {
     int seq = lfn->seq & LFN_SEQ_MASK;
 
     if (lfn->seq & LFN_LAST_ENTRY) {
-        fat32_lfn_run_reset(r);
-        r->active = 1;
-        r->checksum = lfn->checksum;
-        r->next_seq = seq;
+        s->active = 1;
+        s->checksum = lfn->checksum;
+        s->next_seq = seq;
     }
-    if (!r->active)
-        return;
-    if (seq != r->next_seq || lfn->checksum != r->checksum ||
+    if (!s->active)
+        return -1;
+    if (seq != s->next_seq || lfn->checksum != s->checksum ||
         seq < 1 || seq > FAT32_LFN_MAX_ENTRIES) {
-        r->active = 0;
-        return;
+        s->active = 0;
+        return -1;
     }
-    lfn_extract_chars(lfn, r->name, seq - 1);
-    r->next_seq = seq - 1;
+    s->next_seq = seq - 1;
+    return seq - 1;
 }
 
-/* The short entry that ends a run. 1 when the run names it: the run counted
- * down to slot 1, holds a name, and carries the checksum this short name
- * produces (the rule Windows and Linux apply). The run is consumed either way. */
-int fat32_lfn_run_bind(fat32_lfn_run_t *r, const uint8_t sfn[11])
+/* The short entry that ends a run. 1 when the slots before it are its own: they
+ * counted down to the first and carry the checksum this short name produces (the rule
+ * Windows and Linux apply). Whether they spell a name is another question
+ * (fat32_lfn_run_name). The run is consumed either way. */
+int fat32_lfn_slots_bind(struct fat32_lfn_slots *s, const uint8_t sfn[11])
 {
-    int bound = r->active && r->next_seq == 0 && r->name[0] != '\0' &&
-                fat32_lfn_checksum(sfn) == r->checksum;
-    r->active = 0;
+    int bound = s->active && s->next_seq == 0 && fat32_lfn_checksum(sfn) == s->checksum;
+
+    s->active = 0;
     return bound;
 }
 
-/* The name a listing shows for a short entry: its bound long name, else the
- * 8.3 name. Returns 1 when the long name was used. */
+void fat32_lfn_run_reset(fat32_lfn_run_t *r)
+{
+    int k;
+
+    for (k = 0; k < FAT32_LFN_RUN_UNITS; k++)
+        r->units[k] = 0;
+    r->slots.active = 0;
+    r->slots.checksum = 0;
+    r->slots.next_seq = 0;
+}
+
+void fat32_lfn_run_feed(fat32_lfn_run_t *r, const struct fat32_lfn_entry *lfn)
+{
+    int slot, i;
+
+    if (lfn->seq & LFN_LAST_ENTRY)
+        fat32_lfn_run_reset(r);
+    slot = fat32_lfn_slots_feed(&r->slots, lfn);
+    if (slot < 0)
+        return;
+    for (i = 0; i < FAT32_LFN_CHARS; i++)
+        r->units[slot * FAT32_LFN_CHARS + i] = (i < 5) ? lfn->name1[i]
+                                             : (i < 11) ? lfn->name2[i - 5]
+                                             : lfn->name3[i - 11];
+}
+
+/* The name a run spells, as UTF-8. Returns 0, with `out` untouched or cut short, for
+ * one no path can carry: empty, longer than a name may be (255 units, or 255 bytes of
+ * UTF-8), not valid UTF-16, "." or "..", or holding a control character or a path
+ * separator. Such a file goes by its 8.3 name. */
+int fat32_lfn_run_name(const fat32_lfn_run_t *r, char out[FAT32_MAX_NAME])
+{
+    uint32_t n = 0;
+    int len;
+
+    while (n < FAT32_LFN_RUN_UNITS && r->units[n] != 0) {
+        uint16_t u = r->units[n++];
+
+        if (u < 0x20 || u == '/' || u == '\\' || u == 0xFFFF)
+            return 0;
+    }
+    if (n == 0 || n > FAT32_LFN_MAX_UNITS)
+        return 0;
+    if (r->units[0] == '.' && (n == 1 || (n == 2 && r->units[1] == '.')))
+        return 0;
+    len = nls_cp_utf16_to_utf8(r->units, n, (uint8_t *)out, FAT32_MAX_NAME - 1, NLS_CP_STRICT);
+    if (len <= 0)
+        return 0;
+    out[len] = '\0';
+    return 1;
+}
+
+/* The name a listing shows for a short entry: the long name of the run before it when
+ * that run is the entry's own and spells a usable name, else the 8.3 name. Returns 1
+ * when the long name was used. */
 int fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
                       char out[FAT32_MAX_NAME])
 {
-    if (fat32_lfn_run_bind(r, de->name)) {
-        fat32_strcpy(out, r->name, FAT32_MAX_NAME);
+    if (fat32_lfn_slots_bind(&r->slots, de->name) && fat32_lfn_run_name(r, out))
         return 1;
-    }
     fat32_short_name_to_str(de->name, out);
     return 0;
 }

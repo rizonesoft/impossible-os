@@ -44,9 +44,12 @@
 /* Maximum directory entries we'll track per volume */
 #define FAT32_MAX_DIR_ENTRIES 128
 #define FAT32_MAX_OPEN_FILES  64   /* nodes handed out by finddir, apart from the listing */
-#define FAT32_MAX_NAME        256   /* Support long filenames */
+#define FAT32_MAX_NAME        256   /* a name as UTF-8 with its NUL: VFS_MAX_NAME */
 #define FAT32_LFN_CHARS       13    /* Characters per LFN entry */
 #define FAT32_LFN_MAX_ENTRIES 20    /* Max LFN entries (260 chars / 13) */
+#define FAT32_LFN_RUN_UNITS   (FAT32_LFN_CHARS * FAT32_LFN_MAX_ENTRIES)
+#define FAT32_LFN_MAX_UNITS   255   /* UTF-16 units in the longest long name */
+#define FAT32_SFN_STR         38    /* an 8.3 name shown: 11 characters of 3 bytes, dot, NUL */
 #define FAT32_SFN_MAX_TAIL    99    /* Highest numeric tail, written ~99 */
 
 /* Sector cache configuration */
@@ -224,8 +227,8 @@ struct fat32_file {
  * one listing and a place in the chain names its window. The index of a
  * directory longer than one window records, for each window read so far in
  * order, where a fill of it starts (the window's start, or the start of a
- * long-name run crossing into it), how many live names it holds and a 16-bit
- * hash of each name it held when read (from hash[w * FAT32_MAX_DIR_ENTRIES]).
+ * long-name run crossing into it), how many live names it holds and a 32-bit
+ * hash of each name it held when read and of each 8.3 name (dir_ix_hash).
  * A lookup reads only the windows whose hashes match, a complete index
  * answers a name the directory does not hold without reading it, and a
  * reader by position passes windows of deleted entries by their count. A
@@ -242,13 +245,19 @@ struct fat32_dir_at {
     uint32_t offset;
     struct fat32_chain_walk walk;
 };
+/* The hashes of one window's names: what each entry goes by, and its 8.3 name. */
+struct fat32_dir_hashes {
+    uint32_t name[FAT32_MAX_DIR_ENTRIES];
+    uint32_t alias[FAT32_MAX_DIR_ENTRIES];
+};
 /* An index is a small header and single pages, so it never needs a run of
  * contiguous memory a fragmented machine may not have: the window starts in
- * FAT32_DIR_AT_PAGES pages, the name hashes in FAT32_DIR_HASH_PAGES pages of
- * FAT32_DIR_HASH_WINDOWS windows each (dir_ix_at, dir_ix_hash). */
+ * FAT32_DIR_AT_PAGES pages, the name hashes in up to FAT32_DIR_HASH_PAGES pages
+ * of FAT32_DIR_HASH_WINDOWS windows each, taken as windows are indexed
+ * (dir_ix_at, dir_ix_hash). */
 #define FAT32_DIR_AT_PER_PAGE   (4096u / (uint32_t)sizeof(struct fat32_dir_at))
 #define FAT32_DIR_AT_PAGES      ((FAT32_DIR_INDEX_WINDOWS + 1u + FAT32_DIR_AT_PER_PAGE - 1u) / FAT32_DIR_AT_PER_PAGE)
-#define FAT32_DIR_HASH_WINDOWS  (4096u / (FAT32_MAX_DIR_ENTRIES * 2u))
+#define FAT32_DIR_HASH_WINDOWS  (4096u / (uint32_t)sizeof(struct fat32_dir_hashes))
 #define FAT32_DIR_HASH_PAGES    (FAT32_DIR_INDEX_WINDOWS / FAT32_DIR_HASH_WINDOWS)
 _Static_assert(FAT32_DIR_HASH_WINDOWS * FAT32_DIR_HASH_PAGES == FAT32_DIR_INDEX_WINDOWS, "whole pages");
 struct fat32_dir_index {
@@ -259,7 +268,7 @@ struct fat32_dir_index {
     uint8_t  live[FAT32_DIR_INDEX_WINDOWS];    /* live names; a delete counts down */
     uint8_t  hashed[FAT32_DIR_INDEX_WINDOWS];  /* names hashed when it was read */
     struct fat32_dir_at *at_page[FAT32_DIR_AT_PAGES];
-    uint16_t *hash_page[FAT32_DIR_HASH_PAGES];
+    struct fat32_dir_hashes *hash_page[FAT32_DIR_HASH_PAGES];
 };
 _Static_assert(sizeof(struct fat32_dir_index) <= 4096u, "the header is one kmalloc");
 
@@ -359,10 +368,10 @@ struct fat32_volume {
 
 /* String helpers (stateless -- no vol needed) */
 void     fat32_strcpy(char *dst, const char *src, uint32_t max);
+int      fat32_name_next(const char **p, uint32_t *out);
 int      fat32_strcasecmp(const char *a, const char *b);
+int      fat32_name_to_units(const char *name, uint16_t *units);
 void     fat32_short_name_to_str(const uint8_t *raw, char *out);
-void     lfn_extract_chars(const struct fat32_lfn_entry *lfn,
-                           char *name_buf, int seq_index);
 
 /* Sector cache. scache_flush returns 0 when every dirty sector reached
  * blkdev_write, -1 when any write failed (failed slots stay dirty for
@@ -406,17 +415,25 @@ int      fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
 int      fat32_parse_fsinfo(const uint8_t *fsi, const struct fat32_bpb *bpb,
                             uint32_t *free_count, uint32_t *next_free);
 
-/* A long-name run being collected while a directory is walked in order. */
-typedef struct fat32_lfn_run {
-    char    name[FAT32_MAX_NAME];
+/* Which slots make a long-name run, met while a directory is walked in order. The one
+ * rule for lookup, listing and repair. */
+struct fat32_lfn_slots {
     uint8_t checksum;
     int     active;
     int     next_seq;
+};
+int      fat32_lfn_slots_feed(struct fat32_lfn_slots *s, const struct fat32_lfn_entry *lfn);
+int      fat32_lfn_slots_bind(struct fat32_lfn_slots *s, const uint8_t sfn[11]);
+
+/* The same with the name the slots spell, as it is on the disk. */
+typedef struct fat32_lfn_run {
+    struct fat32_lfn_slots slots;
+    uint16_t units[FAT32_LFN_RUN_UNITS];
 } fat32_lfn_run_t;
 
 void     fat32_lfn_run_reset(fat32_lfn_run_t *r);
 void     fat32_lfn_run_feed(fat32_lfn_run_t *r, const struct fat32_lfn_entry *lfn);
-int      fat32_lfn_run_bind(fat32_lfn_run_t *r, const uint8_t sfn[11]);
+int      fat32_lfn_run_name(const fat32_lfn_run_t *r, char out[FAT32_MAX_NAME]);
 int      fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
                            char out[FAT32_MAX_NAME]);
 /* Highest cluster number that has data, a FAT entry, and a non-reserved value. */
@@ -596,8 +613,8 @@ int      fat32_needs_lfn(const char *name);
 /* Whether a new file can be given `name` and be found by it again: checked before
  * anything is looked up or allocated for it. */
 int      fat32_name_storable(const char *name);
-int      fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
-                            const char *name, uint8_t *sfn);
+int      fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                            const struct fat32_dirent_loc *renamed, uint8_t *sfn);
 int      fat32_find_free_dir_slots(struct fat32_volume *vol,
                                     uint32_t dir_cluster, uint32_t count,
                                     uint32_t *out_sector, uint32_t *out_offset,

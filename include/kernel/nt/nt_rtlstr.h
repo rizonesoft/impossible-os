@@ -11,9 +11,10 @@
  * nt_unicode.h), so nothing here probes user memory. Every function is stateless
  * and re-entrant (no shared mutable state), safe on all CPUs.
  *
- * Casing scope: the fold is INVARIANT (locale-independent) and covers ASCII a-z
- * plus the Latin-1 Supplement. The full-BMP algorithmic fold table and the
- * public GetStringTypeW/GetStringTypeEx classification API are owned by the NLS
+ * Casing scope: the fold is INVARIANT (locale-independent) and covers every code
+ * unit: ASCII and the Latin-1 Supplement by rule, U+0100 and above from a table
+ * compiled in from the Unicode Character Database (tools/gen_upcase_table.py). The
+ * public GetStringTypeW/GetStringTypeEx classification API is owned by the NLS
  * table loader, not this layer. Locale special-casing (Turkish dotless-i, German
  * sharp-s expansion, supplementary-plane) is deliberately OUT of the kernel Rtl
  * layer -- it mirrors NT, where user-mode LCMapStringEx owns it.
@@ -36,12 +37,12 @@
  *
  * Maps ASCII a-z (0x61-0x7A) and the Latin-1 Supplement lowercase letters
  * (0xE0-0xFE except the 0xF7 division sign) to their uppercase form, plus the
- * special case 0xFF (small y with diaeresis) -> U+0178. Every other code unit is
- * returned UNCHANGED -- including U+00DF (sharp s), whose uppercase "SS" is an
- * expansion NT's 1:1 Rtl upcase does not perform, and everything at or above
- * U+0100 (deferred to the NLS table loader's full-BMP table). Never miscases: a
- * code unit is only folded when its invariant uppercase is a single known code
- * unit.
+ * special case 0xFF (small y with diaeresis) -> U+0178. From U+0100 up a code unit
+ * maps to its simple uppercase in the Unicode Character Database. Every other code
+ * unit is returned UNCHANGED -- including U+00DF (sharp s), whose uppercase "SS" is
+ * an expansion NT's 1:1 Rtl upcase does not perform, surrogates, and the two letters
+ * whose uppercase is ASCII (U+0131, U+017F), so no name past ASCII ever equals an
+ * ASCII one.
  */
 uint16_t rtl_upcase_char(uint16_t c);
 
