@@ -291,6 +291,7 @@ int fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
 int fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
                             struct fat32_bpb *bpb, char label[12])
 {
+    uint32_t backup;
     int i, end;
 
     if (boot[510] != 0x55 || boot[511] != 0xAA) {
@@ -307,6 +308,12 @@ int fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
     bpb->fat_size_sectors    = le32_at(boot + 36);
     bpb->root_cluster        = le32_at(boot + 44);
     bpb->fs_info_sector      = le16_at(boot + 48);
+
+    /* The driver writes the FSInfo sector, so a field that points into the backup
+     * boot sector and its two followers is taken for no FSInfo at all. */
+    backup = le16_at(boot + 50);
+    if (backup != 0 && bpb->fs_info_sector >= backup && bpb->fs_info_sector - backup < 3u)
+        bpb->fs_info_sector = 0;
 
     bpb->total_sectors = le16_at(boot + 19);
     if (bpb->total_sectors == 0)

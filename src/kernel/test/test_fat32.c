@@ -52,6 +52,11 @@ struct fx_volume {
     uint64_t             landed_fail_lba;   /* written, then reported failed; FX_NO_FAULT when disarmed */
     uint64_t             torn_fail_lba;     /* its first torn_bytes written, then reported failed */
     uint32_t             torn_bytes;
+    uint64_t             fault_lba;         /* its writes [fault_from, fault_to) fail; FX_NO_FAULT when disarmed */
+    uint32_t             fault_from, fault_to;
+    uint32_t             fault_landed;      /* bit n: write n lands although it fails */
+    uint32_t             fault_seen;        /* writes of that LBA so far */
+    int                  fault_reads;       /* from its first failed write on, its reads fail too */
     uint32_t             writes;            /* device writes that landed */
     uint32_t             reads;             /* device reads served */
     uint32_t             data_reads;        /* of them, reads of the data area */
@@ -60,6 +65,8 @@ struct fx_volume {
     uint32_t             watch_writes;      /* sectors written in [lo, hi), failed ones too */
     uint32_t             watch_calls;       /* read calls reaching [lo, hi) */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
+    uint32_t             crash_tear;        /* bytes of the write the crash cut that still land */
+    int                  crash_tail;        /* they are its last bytes, not its first */
     uint32_t             syncs;             /* device-cache syncs asked for */
     int                  fail_sync;         /* a sync reports failure */
     uint32_t             synced_fat1[2];    /* FAT[1] of each copy as the last good sync left it */
@@ -137,9 +144,25 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
         memcpy(fx->disk + lba * 512u, buf, (size_t)count * 512u);
         return -1;
     }
+    if (fx->fault_lba >= lba && fx->fault_lba < lba + count) {
+        uint32_t n = fx->fault_seen++;
+
+        if (n >= fx->fault_from && n < fx->fault_to) {
+            if (fx->fault_reads)
+                fx->fail_read_lba = fx->fault_lba;
+            if (n < 32u && (fx->fault_landed & (1u << n)))
+                memcpy(fx->disk + lba * 512u, buf, (size_t)count * 512u);
+            return -1;
+        }
+    }
     /* A crash loses this write and every later one, with no error to react to. */
-    if (fx->crash_after != FX_NO_CRASH && fx->writes >= fx->crash_after)
+    if (fx->crash_after != FX_NO_CRASH && fx->writes >= fx->crash_after) {
+        uint32_t at = fx->crash_tail ? count * 512u - fx->crash_tear : 0u;
+
+        memcpy(fx->disk + lba * 512u + at, (const uint8_t *)buf + at, fx->crash_tear);
+        fx->crash_tear = 0;
         return 0;
+    }
     fx->writes++;
     memcpy(fx->disk + lba * 512u, buf, (size_t)count * 512u);
     return 0;
@@ -183,6 +206,7 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
     fx->fail_write_lba = FX_NO_FAULT;
     fx->torn_fail_lba = FX_NO_FAULT;
     fx->landed_fail_lba = FX_NO_FAULT;
+    fx->fault_lba = FX_NO_FAULT;
     fx->crash_after = FX_NO_CRASH;
     fx->dev.sector_size = 512u;
     fx->dev.sector_count = sectors;
@@ -196,6 +220,7 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
     fx->vol->bpb.bytes_per_sector = 512u;
     fx->vol->bpb.sectors_per_cluster = spc;
     fx->vol->bpb.reserved_sectors = FX_RESERVED;
+    fx->vol->bpb.fs_info_sector = 1u;
     fx->vol->bpb.num_fats = 2u;
     fx->vol->bpb.total_sectors = sectors;
     fx->vol->bpb.fat_size_sectors = FX_FAT_SECTORS;
@@ -211,6 +236,9 @@ static int fx_open_sized(struct fx_volume *fx, uint32_t sectors, uint32_t spc)
     fat[FX_ROOT_CLUSTER] = 0x0FFFFFFFu;
     memcpy(fat + FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR, fat, 3u * sizeof(uint32_t));
     fx->disk[0] = 0xEB;     /* the one boot-sector byte fsck's BPB check reads */
+    ((uint32_t *)(fx->disk + 512u))[0] = FSINFO_LEAD_SIG;
+    ((uint32_t *)(fx->disk + 512u))[121] = FSINFO_STRUCT_SIG;
+    ((uint32_t *)(fx->disk + 512u))[127] = FSINFO_TRAIL_SIG;
     return 0;
 }
 
@@ -400,6 +428,10 @@ static void test_fat32_short_tail_follows_base(void)
 
 static void fx_root_dir(struct fx_volume *fx, struct fat32_file *dir);
 static void fx_cold(struct fx_volume *fx);
+static void fx_write_boot_sector(struct fx_volume *fx);
+static struct vfs_node *fx_populated(struct fx_volume *fx, struct fat32_file *root, const char *name,
+                                     uint8_t attr);
+static void fx_fsinfo_sector(struct fx_volume *fx, uint32_t count);
 
 /* A long name whose first 98 aliases are taken gets ~99 from one walk of the
  * directory, not one walk per tail tried; a directory that cannot be read
@@ -1170,6 +1202,18 @@ static uint32_t fx_cluster_of(struct fat32_volume *vol, uint32_t dir, const char
     struct fat32_dirent_loc loc;
 
     return (fat32_dir_lookup(vol, dir, name, &loc) == 1) ? fx_first_cluster(&loc) : 0u;
+}
+
+static uint32_t fx_free_clusters(struct fx_volume *fx)
+{
+    uint32_t max = (fx->vol->bpb.total_sectors - fx->vol->bpb.first_data_sector)
+                   / fx->vol->bpb.sectors_per_cluster + 2u;
+    uint32_t n = 0;
+
+    for (uint32_t c = 2; c < max; c++)
+        if (fat32_get_fat_entry(fx->vol, c) == FAT32_FREE)
+            n++;
+    return n;
 }
 
 /* The field proof: both names reduce to BOOT-T~1JSO, so create gave the second
@@ -2005,7 +2049,7 @@ static void fx_rename_crash_sweep(int replace)
 
         fx.writes = 0;
         if (total != FX_NO_CRASH)
-            fx.crash_after = crash_at;
+            fx.crash_after = crash_at - 1u;     /* the cut falls on each write in turn */
         (void)fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp",
                                "boot-trend.json",
                                replace ? VFS_RENAME_REPLACE_EXISTING : 0u);
@@ -2101,12 +2145,14 @@ static void test_fat32_failed_rename_rolls_back(void)
 
 /* Rollback must remove the entry it wrote, whatever else its names resolve to. In
  * the first case the published alias is another file's long name; in the second the
- * new name is a respelling that also resolves to the source. */
+ * new name is a respelling that also resolves to the source. The write of the directory's
+ * sector numbered `publishes` makes the new short entry live: it lands and is reported
+ * failed, so the entries to take back are there. */
 static void fx_rollback_case(const char *neighbour, const char *source,
-                             const char *target)
+                             const char *target, uint32_t publishes)
 {
     struct fx_volume fx;
-    uint32_t data, i;
+    uint32_t data, i, beside = 0;
     uint32_t live = 0;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -2117,13 +2163,23 @@ static void fx_rollback_case(const char *neighbour, const char *source,
                        "neighbour created");
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, source), 0, "source created");
     data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, source);
+    if (neighbour)
+        beside = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, neighbour);
     scache_flush(fx.vol);
-    fx.fail_write_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.fault_seen = 0u;
+    fx.fault_from = publishes;
+    fx.fault_to = publishes + 1u;
+    fx.fault_landed = 1u << publishes;
+    fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
 
     TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, source, target, 0u) != 0,
                 "rename reports the failed write");
+    TEST_ASSERT(fx.fault_seen > publishes + 1u, "the entry was published and taken back");
+    TEST_ASSERT_EQ(fx.vol->read_only, 0, "with nothing left to repair");
+    fx.fault_lba = FX_NO_FAULT;
+    fx_cold(&fx);
 
-    /* Count live short entries holding the chain, in the view every lookup uses. */
+    /* Count live short entries holding the chain, on the device. */
     {
         uint8_t sector_buf[512];
 
@@ -2142,18 +2198,20 @@ static void fx_rollback_case(const char *neighbour, const char *source,
     TEST_ASSERT_EQ(live, 1u, "exactly one entry owns the chain after the failed rename");
     TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, source), data,
                    "and it is the source");
-    fx.fail_write_lba = FX_NO_FAULT;
+    if (neighbour)
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, neighbour), beside,
+                       "the neighbour keeps its file");
     fx_close(&fx);
 }
 
 static void test_fat32_rollback_alias_is_a_long_name(void)
 {
-    fx_rollback_case("report~2.jso", "report.json.tmp", "report.json");
+    fx_rollback_case("report~2.jso", "report.json.tmp", "report.json", 2u);   /* staged, long name, short */
 }
 
 static void test_fat32_rollback_respelling(void)
 {
-    fx_rollback_case((const char *)0, "report.txt", "REPORT.TXT");
+    fx_rollback_case((const char *)0, "report.txt", "REPORT.TXT", 1u);   /* staged, short */
 }
 
 /* Dot entries belong to the directory's structure and are nothing to act on by
@@ -2560,7 +2618,7 @@ static void test_fat32_rename_into_hole_crash_sweep(void)
 
         fx.writes = 0;
         if (total != FX_NO_CRASH)
-            fx.crash_after = crash_at;
+            fx.crash_after = crash_at - 1u;     /* the cut falls on each write in turn */
         (void)fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp",
                                "boot-trend.json", 0u);
         if (total == FX_NO_CRASH)
@@ -2577,6 +2635,1002 @@ static void test_fat32_rename_into_hole_crash_sweep(void)
         fx_close(&after);
         crash_at++;
     }
+}
+
+static int fx_has_name(struct fat32_volume *vol, const char *name)
+{
+    struct fat32_dirent_loc loc;
+
+    return fat32_dir_lookup(vol, FX_ROOT_CLUSTER, name, &loc) == 1;
+}
+
+/* Ten clusters of empty files under the root: more than one listing holds. */
+static void fx_fill_root(struct fx_volume *fx)
+{
+    uint32_t *fat = (uint32_t *)(fx->disk + FX_RESERVED * 512u);
+    uint32_t c, e;
+
+    for (c = FX_ROOT_CLUSTER; c < FX_ROOT_CLUSTER + 10u; c++) {
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)
+            (fx->disk + (uint64_t)cluster_to_sector(fx->vol, c) * 512u);
+
+        for (e = 0; e < FX_DIR_ENTRIES; e++) {
+            memcpy(de[e].name, "FILL00  TXT", 11);
+            de[e].name[4] = (uint8_t)('A' + c);
+            de[e].name[5] = (uint8_t)('A' + e);
+            de[e].attr = FAT32_ATTR_ARCHIVE;
+        }
+        fat[c] = fat[c + FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR] =
+            (c + 1u < FX_ROOT_CLUSTER + 10u) ? c + 1u : 0x0FFFFFFFu;
+    }
+}
+
+/* How often a directory's enumeration gives a name. */
+static uint32_t fx_listed(struct vfs_node *dir, const char *name)
+{
+    struct vfs_dirent de;
+    uint32_t i = 0, n = 0;
+
+    while (vfs_readdir_entry(dir, i++, &de) == VFS_DIR_ENTRY)
+        n += strcmp(de.name, name) == 0;
+    return n;
+}
+
+/* A volume a failed rename sealed, its device well again: the file `other` closes, nothing
+ * is written, the name `gone` stays gone however much else is read, and the volume is not
+ * marked clean. */
+static void fx_check_sealed_goes_on(struct fx_volume *fx, struct vfs_node *root, const char *other,
+                                    const char *gone)
+{
+    struct vfs_node *n = fat32_dir_ops.finddir(root, other);
+    uint8_t buf[512];
+    uint32_t i;
+
+    TEST_ASSERT(n != NULL, "another file is found");
+    if (n)
+        TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "and closes");
+    TEST_ASSERT(fat32_dir_ops.create(root, "late.txt", VFS_FILE) != 0, "no file is made");
+    for (i = 0; i < 2u * SCACHE_SLOTS; i++)
+        TEST_ASSERT_EQ(fat32_read_sector(fx->vol, FX_SECTORS - 1u - i, buf), 0, "other sectors are read");
+    TEST_ASSERT(!fx_has_name(fx->vol, gone), "the name stays gone");
+    (void)fat32_mark_clean(fx->vol);
+    TEST_ASSERT_EQ(((const uint32_t *)(fx->disk + FX_RESERVED * 512u))[1] & 0x08000000u, 0u,
+                   "and the volume is not marked clean");
+}
+
+/* A publication that fails is taken back, whether it landed or not, and the volume
+ * goes on; when it landed and cannot be taken back, both names own one chain and the
+ * volume stops taking writes. The new run lies in a hole before the source, across
+ * two sectors: a rollback that took its slots first would leave fsck a bare alias. */
+static void test_fat32_rename_failed_publication(void)
+{
+    /* The short entry's sector: write 0 stages it, 1 publishes it, 2 takes it back. */
+    static const struct {
+        uint32_t from, to, landed;
+        int sealed;
+    } cases[] = {
+        { 1u, ~0u, 2u, 1 },     /* landed, and no rollback write lands */
+        { 1u, 2u,  2u, 0 },     /* landed, taken back */
+        { 1u, 2u,  0u, 0 },     /* did not land */
+        { 1u, ~0u, 0u, 0 },     /* nothing of it ever lands */
+        { 1u, 3u,  6u, 0 },     /* both landed though both reported failure */
+        { 0u, ~0u, 1u, 0 },     /* staged only */
+    };
+    uint32_t c;
+
+    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        struct fx_volume fx, after;
+        struct fat32_file root;
+        uint32_t data, second;
+        int seen_new, seen_old;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        TEST_ASSERT_EQ(fx_open(&after), 0, "second view allocated");
+        if (!fx.vol || !fx.disk || !after.vol || !after.disk) {
+            fx_close(&fx);
+            fx_close(&after);
+            return;
+        }
+        fx_fill_root(&fx);              /* longer than one listing, so lookups use the index */
+        fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 2u);
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "hole-maker.json");
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp");
+        fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "hole-maker.json");
+        data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp");
+        TEST_ASSERT(data >= 2u, "the source owns a chain");
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "everything before the rename is on the device");
+        fx_disk_clean(&fx);             /* the rename is the mount's first write */
+        fx.vol->in_use_marked = 0;
+
+        second = FX_ROOT_CLUSTER;       /* the directory's last cluster */
+        while (fat32_get_fat_entry(fx.vol, second) < FAT32_EOC)
+            second = fat32_get_fat_entry(fx.vol, second);
+        fx_root_dir(&fx, &root);            /* the listing is warm, as a program leaves it */
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "boot-trend.json") == NULL, "the new name is free");
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "boot-trend.json.tmp") != NULL, "the source is listed");
+        TEST_ASSERT(fx.vol->dir_index[0] && fx.vol->dir_index[0]->dir == FX_ROOT_CLUSTER,
+                    "through the directory's index");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "boot-trend.json.tmp"), 1u, "and enumerated");
+        fx.fault_from = cases[c].from;
+        fx.fault_to = cases[c].to;
+        fx.fault_landed = cases[c].landed;
+        fx.fault_lba = cluster_to_sector(fx.vol, second);
+        if (cases[c].sealed)
+            TEST_KLOG_EXPECT("fat32", "not confirmed taken back, volume read-only until repair");
+        TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp",
+                                     "boot-trend.json", 0u) != 0, "the rename reports the failed write");
+        TEST_ASSERT(fx.fault_seen > cases[c].from, "the write meant to fail did");
+        fx.fault_lba = FX_NO_FAULT;
+
+        TEST_ASSERT_EQ(fx.vol->read_only, cases[c].sealed, "read-only only when both names may remain");
+        TEST_ASSERT(!fx_has_name(fx.vol, "boot-trend.json"), "the new name is gone");
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "boot-trend.json") == NULL, "for a program too");
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "boot-trend.json.tmp") != NULL, "which still finds the source");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "boot-trend.json"), 0u, "the listing has no new name");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "boot-trend.json.tmp"), 1u, "and has the source once");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp"), data,
+                       "the source keeps its data");
+        if (cases[c].sealed) {
+            TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "and the volume waits for repair");
+            fx_check_sealed_goes_on(&fx, &root.node, "PAD00", "boot-trend.json");
+            TEST_ASSERT(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp", 0u) != 0,
+                        "a truncate through the source is refused");
+            TEST_ASSERT(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp") != 0,
+                        "and so is its deletion");
+            TEST_ASSERT_EQ(((const uint32_t *)(fx.disk + FX_RESERVED * 512u))[1] & 0x08000000u, 0u,
+                           "the device says the volume was in use, so the next mount repairs it");
+        } else {
+            TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "the device takes writes again");
+        }
+
+        memcpy(after.disk, fx.disk, FX_SECTORS * 512u);
+        TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "a fresh mount repairs the volume");
+        seen_new = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "boot-trend.json") == data;
+        seen_old = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp") == data;
+        TEST_ASSERT_EQ(seen_new + seen_old, 1, "exactly one requested name owns the file");
+        if (!cases[c].sealed) {
+            TEST_ASSERT_EQ(seen_old, 1, "the old one");
+            TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "boot-trend.json.tmp"), 0,
+                           "the source deletes cleanly");
+            TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device too");
+            TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing left to repair");
+        }
+        fx_close(&fx);
+        fx_close(&after);
+    }
+}
+
+/* A directory sector that takes no more writes: what fails in it fails alone. While it goes
+ * on failing, another file closes, one in another directory is renamed, and nothing is owed. */
+static void test_fat32_bad_directory_sector_stops_no_other_file(void)
+{
+    enum { RENAME_TO_IT, CREATE_IN_IT, RENAME_OUT_OF_IT, DELETE_IN_IT, UNLINK_ENTRY, RMDIR_ENTRY };
+    static const struct {
+        int op;
+        uint32_t from;
+        int done;
+        int read_fails;                 /* so do its reads, until the operation returns */
+    } cases[] = {
+        { RENAME_TO_IT, 0u, 0, 0 },        /* staging */
+        { RENAME_TO_IT, 1u, 0, 0 },        /* the long-name slots go live */
+        { RENAME_TO_IT, 2u, 0, 0 },        /* the short entry goes live */
+        { CREATE_IN_IT, 0u, 0, 0 },
+        { CREATE_IN_IT, 1u, 0, 0 },
+        { RENAME_TO_IT, 0u, 0, 1 },
+        { RENAME_TO_IT, 1u, 0, 1 },     /* never published, so nothing is in doubt */
+        { CREATE_IN_IT, 1u, 0, 1 },
+        { RENAME_OUT_OF_IT, 0u, 1, 0 },    /* only the old long-name slots are in it */
+        { DELETE_IN_IT, 0u, 1, 0 },
+        { UNLINK_ENTRY, 0u, 0, 0 },        /* the short entry itself */
+        { RMDIR_ENTRY, 0u, 0, 0 },
+        { UNLINK_ENTRY, 0u, 0, 1 },
+        { RMDIR_ENTRY, 0u, 0, 1 },
+    };
+    static const char *const long_name = "a longer file name.txt";
+    uint32_t c, i;
+
+    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        int op = cases[c].op, has_long = op == RENAME_OUT_OF_IT || op == DELETE_IN_IT, rc;
+        struct fx_volume fx;
+        struct fat32_file root;
+        struct vfs_node *other;
+        uint32_t sub, bad;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "SUB"), 0, "another directory");
+        sub = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, sub, "IN.TXT"), 0, "with a file");
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT");
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "HOLE.TXT");
+        /* The first sector full; then three entries, or all but the long name's two slots. */
+        fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 3u + (has_long ? FX_DIR_ENTRIES - 2u : 3u));
+        if (has_long) {
+            TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, long_name), 0, "a long name");
+            fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "HOLE.TXT");
+        } else {
+            TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "KEPT"), 0, "a directory in it");
+        }
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "all of it on the device");
+        bad = fat32_get_fat_entry(fx.vol, FX_ROOT_CLUSTER);
+        TEST_ASSERT(bad >= 2u && bad < FAT32_EOC, "a second sector");
+        fx_root_dir(&fx, &root);
+
+        fx.fault_from = cases[c].from;
+        fx.fault_to = ~0u;
+        fx.fault_landed = 0u;
+        fx.fault_seen = 0u;
+        fx.fault_lba = cluster_to_sector(fx.vol, bad);
+        fx.fault_reads = cases[c].read_fails;
+        if (op == RENAME_TO_IT)
+            rc = fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT", long_name, 0u);
+        else if (op == CREATE_IN_IT)
+            rc = fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, long_name);
+        else if (op == RENAME_OUT_OF_IT)
+            rc = fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, long_name, "NEW.TXT", 0u);
+        else if (op == UNLINK_ENTRY)
+            rc = fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "PAD15");
+        else if (op == RMDIR_ENTRY)
+            rc = fat32_rmdir(fx.vol, FX_ROOT_CLUSTER, "KEPT");
+        else
+            rc = fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, long_name);
+        TEST_ASSERT_EQ(rc == 0, cases[c].done, "only what needs the sector fails");
+        TEST_ASSERT(fx.fault_seen > cases[c].from, "the write meant to fail did");
+        fx.fault_reads = 0;
+        fx.fail_read_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fx.vol->read_only, 0, "the volume goes on");
+
+        other = fat32_dir_ops.finddir(&root.node, "PAD00");
+        TEST_ASSERT(other != NULL, "another file is found");
+        if (other)
+            TEST_ASSERT_EQ(fat32_file_ops.close(other), 0, "and closes");
+        TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, sub, "IN.TXT", "OUT.TXT", 0u), 0,
+                       "a file elsewhere is renamed");
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "and nothing is owed");
+        for (i = 0; i < 2u; i++) {              /* here, then as the device has it */
+            TEST_ASSERT(!fx_has_name(fx.vol, long_name), "the long name is not there");
+            TEST_ASSERT_EQ(fx_has_name(fx.vol, "SRC.TXT"), 1, "the source is");
+            TEST_ASSERT_EQ(fx_has_name(fx.vol, "NEW.TXT"), op == RENAME_OUT_OF_IT, "and the new name");
+            TEST_ASSERT_EQ(fx_has_name(fx.vol, "PAD15"), 1, "the sector's other entries stay");
+            TEST_ASSERT_EQ(fx_has_name(fx.vol, "KEPT"), !has_long, "the directory too");
+            scache_invalidate(fx.vol);
+            fat32_dir_cache_invalidate(fx.vol);
+        }
+        fx_close(&fx);
+    }
+}
+
+/* A rename whose old entry cannot be removed leaves two names of one chain, and the sector
+ * of the old one goes on refusing writes into the next mount. The repair keeps one whole
+ * name, whichever of the two comes first, and the removal may have landed all the same. In
+ * shape 4 another file's long name is the 8.3 name of the entry to drop; in shape 5 the
+ * removal of the other name lands and reports failure. */
+static void test_fat32_repair_drops_the_name_it_can(void)
+{
+    static const char *const old_name = "an older file name.txt";
+    static const char *const new_name = "another new name.txt";
+    static const char *const other_name = "anothe~2.txt";
+    uint32_t shape, i;
+
+    for (shape = 0; shape < 6u; shape++) {
+        int other = shape == 4u, new_first = other || (shape & 1u), landed = shape & 2u;
+        struct fx_volume fx, after;
+        struct fat32_dirent_loc old, loc;
+        uint32_t data;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        TEST_ASSERT_EQ(fx_open(&after), 0, "second view allocated");
+        if (!fx.vol || !fx.disk || !after.vol || !after.disk) {
+            fx_close(&fx);
+            fx_close(&after);
+            return;
+        }
+        /* A long name takes three entries. The first sector ends full but for the hole. */
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, new_first ? "the hole to come.txt" : old_name);
+        if (other)
+            fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, other_name);
+        fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - (other ? 4u : 2u));
+        if (new_first) {
+            fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, old_name);
+            fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "the hole to come.txt");
+        }
+        data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, old_name);
+        TEST_ASSERT(data >= 2u, "the file owns a chain");
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "all of it on the device");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, old_name, &old), 1, "found");
+        fx.fault_lba = cluster_to_sector(fx.vol, old.cluster) + old.byte_offset / 512u;
+        fx.fault_from = 0u;
+        fx.fault_to = ~0u;
+        fx.fault_landed = landed ? 1u : 0u;
+        if (shape == 0u)                        /* the log counts the same line again */
+            TEST_KLOG_EXPECT("fat32", "not confirmed removed, volume read-only until repair");
+        TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, old_name, new_name, 0u), 0,
+                       "the new name is on the device, so the rename stands");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, new_name, &loc), 1, "found");
+        if (other)
+            TEST_ASSERT_EQ(memcmp(loc.de.name, "ANOTHE~2TXT", 11), 0, "under the 8.3 name meant");
+        TEST_ASSERT_EQ(loc.cluster < old.cluster || (loc.cluster == old.cluster && loc.byte_offset < old.byte_offset),
+                       new_first, "in the order meant");
+
+        memcpy(after.disk, fx.disk, FX_SECTORS * 512u);
+        after.fault_lba = fx.fault_lba;
+        after.fault_from = 0u;
+        after.fault_to = ~0u;
+        after.fault_landed = landed ? ~0u : 0u;
+        if (shape == 5u)
+            after.landed_fail_lba = cluster_to_sector(fx.vol, loc.cluster) + loc.byte_offset / 512u;
+        TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "the next mount repairs the volume");
+        TEST_ASSERT_EQ(scache_flush(after.vol), 0, "and owes nothing");
+        if (new_first && !landed)
+            TEST_ASSERT_EQ(after.disk[cluster_to_sector(after.vol, loc.run_cluster) * 512u + loc.run_offset],
+                           0xE5u, "the dropped name's long-name slots go too");
+        for (i = 0; i < 2u; i++) {              /* here, then as the device has it */
+            TEST_ASSERT_EQ((fx_cluster_of(after.vol, FX_ROOT_CLUSTER, old_name) == data) +
+                           (fx_cluster_of(after.vol, FX_ROOT_CLUSTER, new_name) == data), 1,
+                           "one whole name owns the file");
+            TEST_ASSERT(!fx_has_name(after.vol, "ANOLDE~1.TXT") || fx_has_name(after.vol, old_name),
+                        "no bare alias of the old name");
+            TEST_ASSERT_EQ(fx_has_name(after.vol, other_name), other, "another file of that name stays");
+            TEST_ASSERT(other || !fx_has_name(after.vol, "ANOTHE~1.TXT") || fx_has_name(after.vol, new_name),
+                        "nor of the new one");
+            scache_invalidate(after.vol);
+            fat32_dir_cache_invalidate(after.vol);
+        }
+        TEST_ASSERT_EQ(fat32_fsck(after.vol, 0), 0, "with nothing left to repair");
+        fx_close(&fx);
+        fx_close(&after);
+    }
+}
+
+/* The failing sector lost another file's entry on the device: the cache has the only good
+ * copy, so it stays owed, fails the flush, and goes out once the sector takes writes. */
+static void test_fat32_bad_directory_sector_keeps_what_it_owes(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc;
+    uint8_t *on_disk;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT");
+    fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES + 2u);
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "all of it on the device");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "PAD16", &loc), 1, "found");
+    fx.fault_lba = cluster_to_sector(fx.vol, loc.cluster) + loc.byte_offset / 512u;
+    fx.fault_from = 0u;
+    fx.fault_to = ~0u;
+    on_disk = fx.disk + fx.fault_lba * 512u + loc.byte_offset % 512u;
+    on_disk[0] = 'X';
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT", "a longer file name.txt", 0u) != 0,
+                "the rename fails");
+    TEST_ASSERT(scache_flush(fx.vol) != 0, "the lost entry is still owed");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "until the sector takes it");
+    TEST_ASSERT_EQ(on_disk[0], 'P', "and it is back on the device");
+    TEST_ASSERT_EQ(fx_has_name(fx.vol, "SRC.TXT"), 1, "the source stays");
+    fx_close(&fx);
+}
+
+/* Two empty files with no chain and one timestamp; "draft.txt" is the one renamed.
+ * `hole` puts its new name before it, else the new name opens the next cluster.
+ * `first` is the first cluster both name: 0, or an end marker, which is none too. */
+static void fx_two_empty_files(struct fx_volume *fx, int hole, uint32_t first)
+{
+    struct fat32_dirent_loc loc, twin;
+
+    if (hole)
+        fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, "holes.txt");
+    fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, "other.txt");
+    fx_pad_short(fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 4u);
+    fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, "draft.txt");
+    if (hole)
+        fat32_delete_file_vol(fx->vol, FX_ROOT_CLUSTER, "holes.txt");
+    TEST_ASSERT_EQ(fat32_truncate(fx->vol, FX_ROOT_CLUSTER, "other.txt", 0u), 0, "a file emptied");
+    TEST_ASSERT_EQ(fat32_truncate(fx->vol, FX_ROOT_CLUSTER, "draft.txt", 0u), 0, "and another");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, "draft.txt", &loc), 1, "found");
+    TEST_ASSERT_EQ(fx_first_cluster(&loc), 0u, "with no chain");
+    loc.de.first_cluster_hi = (uint16_t)(first >> 16);
+    loc.de.first_cluster_lo = (uint16_t)first;
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx->vol, &loc), 0, "its first cluster set");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, "other.txt", &twin), 1, "its neighbour found");
+    memcpy((uint8_t *)&twin.de + 11, (const uint8_t *)&loc.de + 11, 21u);   /* all but the name */
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx->vol, &twin), 0, "made its twin");
+    TEST_ASSERT_EQ(scache_flush(fx->vol), 0, "everything before the rename is on the device");
+}
+
+#define FX_CUT_OFF  "two empty files may be one whose rename was cut off; both stay (8.3 names "
+
+/* How many log lines from `seq` on start with `text`. */
+static uint32_t fx_log_lines(uint64_t seq, const char *text)
+{
+    const klog_entry_t *ring;
+    uint32_t head, i, n = 0;
+    uint64_t now;
+
+    ring = klog_get_ring_snapshot(NULL, &head, &now);
+    TEST_ASSERT(now - seq < KLOG_RING_SIZE, "the log still holds the repair's lines");
+    for (i = 1; i <= now - seq && i <= KLOG_RING_SIZE; i++)
+        n += memcmp(ring[(head + KLOG_RING_SIZE - i) % KLOG_RING_SIZE].message, text,
+                    strlen(text)) == 0;
+    return n;
+}
+
+/* The disk as the next mount repairs it: the renamed file under `want` names (0 = one
+ * or two), its twin untouched, and no record left for a later repair to report. */
+static void fx_check_empty_names(struct fx_volume *fx, int want)
+{
+    struct fx_volume after;
+    struct fat32_rename_record rec;
+    struct fat32_dirent_loc loc;
+    uint32_t cluster = FX_ROOT_CLUSTER, i, aliases = 0;
+    int names;
+
+    TEST_ASSERT_EQ(fx_open(&after), 0, "second view allocated");
+    if (!after.vol || !after.disk) { fx_close(&after); return; }
+    memcpy(after.disk, fx->disk, FX_SECTORS * 512u);
+    fat32_read_dirty_marker(after.vol);
+    TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "fsck repairs the volume");
+    names = fx_has_name(after.vol, "draft.txt") + fx_has_name(after.vol, "final.txt");
+    if (want)
+        TEST_ASSERT_EQ(names, want, "the file has the names the cut left it");
+    else
+        TEST_ASSERT(names >= 1, "the file has a requested name");
+    TEST_ASSERT(fx_has_name(after.vol, "other.txt"), "an unrelated empty file stays");
+    TEST_ASSERT_EQ(fat32_rename_record_read(after.vol, &rec), 0, "no record is left");
+    for (; cluster < FAT32_EOC; cluster = fat32_get_fat_entry(after.vol, cluster)) {
+        for (i = 0; i < 512u; i += 32u) {
+            const uint8_t *de = after.disk + cluster_to_sector(after.vol, cluster) * 512u + i;
+
+            aliases += memcmp(de, "FINAL", 5u) == 0 && de[11] != FAT32_ATTR_LFN;
+        }
+    }
+    TEST_ASSERT_EQ(aliases, (uint32_t)(fat32_dir_lookup(after.vol, FX_ROOT_CLUSTER, "final.txt", &loc) == 1 &&
+                                       loc.run_entries > 1u),
+                   "no file is left under its 8.3 alias alone");
+    fx_close(&after);
+}
+
+/* An empty file with no chain renamed while its old entry's sector fails, from each
+ * write of it in turn, the failing writes landing or not. Both names stay only when
+ * the removal itself did not land. */
+static void test_fat32_rename_empty_file_failed_removal(void)
+{
+    uint32_t from, landed, fired = 1u;
+
+    for (from = 0; fired; from++) {
+        fired = 0;
+        for (landed = 0; landed < 2u; landed++) {
+            struct fx_volume fx;
+            struct fat32_dirent_loc old;
+            struct fat32_file root;
+            uint64_t seq;
+
+            TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+            if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+            fx_two_empty_files(&fx, 0, 0u);
+            TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "draft.txt", &old), 1, "found");
+            fx.fault_from = from;
+            fx.fault_to = ~0u;
+            fx.fault_landed = landed ? ~0u : 0u;
+            fx.fault_lba = cluster_to_sector(fx.vol, old.cluster) + old.byte_offset / 512u;
+            if (from == 0u && !landed)    /* write 0 is the removal; one line, said twice */
+                TEST_KLOG_EXPECT("fat32", "not confirmed removed, volume read-only until repair");
+            TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u), 0,
+                           "the new name is on the device, so the rename stands");
+            TEST_ASSERT_EQ(fx.vol->read_only, from == 0u, "only a removal in doubt stops the volume");
+            fired |= fx.fault_seen > from;
+            if (from == 0u) {
+                fx.fault_lba = FX_NO_FAULT;
+                fx_root_dir(&fx, &root);
+                fx_check_sealed_goes_on(&fx, &root.node, "other.txt", "draft.txt");
+            }
+            TEST_ASSERT(fx_has_name(fx.vol, "final.txt"), "the new name is there");
+            TEST_ASSERT(!fx_has_name(fx.vol, "draft.txt"), "and the old one is not");
+            seq = klog_get_seq();
+            fx_check_empty_names(&fx, from == 0u && !landed ? 2 : 1);
+            TEST_ASSERT_EQ(fx_log_lines(seq, FX_CUT_OFF "'draft~1.txt' and 'final~1.txt')"),
+                           from == 0u && !landed, "two names are reported, one is not");
+            fx_close(&fx);
+        }
+    }
+    TEST_ASSERT(from >= 2u, "the removal was made to fail");
+}
+
+/* The same file, the power lost at every device write, with its new name after the
+ * old one and before it, and with an end marker for a first cluster. It needs no
+ * free cluster. */
+static void test_fat32_rename_empty_file_crash_sweep(void)
+{
+    int shape;
+
+    for (shape = 0; shape < 3; shape++) {
+        uint32_t crash_at = 0;
+        uint32_t total = FX_NO_CRASH;
+
+        while (total == FX_NO_CRASH || crash_at <= total) {
+            struct fx_volume fx;
+            uint32_t free_before;
+
+            TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+            if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+            fx_two_empty_files(&fx, shape == 1, shape == 2 ? 0x0FFFFFFFu : 0u);
+            free_before = fx_free_clusters(&fx);
+            fx.writes = 0;
+            if (total != FX_NO_CRASH)
+                fx.crash_after = crash_at - 1u;     /* the cut falls on each write in turn */
+            TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u), 0,
+                           "the rename sees no error");
+            if (total == FX_NO_CRASH) {
+                total = fx.writes;
+                TEST_ASSERT(total >= 4u, "staging, record, new name and removal each reached the device");
+                if (shape == 1)
+                    TEST_ASSERT_EQ(fx_free_clusters(&fx), free_before, "no cluster was taken");
+                fx_check_empty_names(&fx, 1);
+            } else {
+                fx_check_empty_names(&fx, crash_at > total ? 1 : 0);
+            }
+            fx_close(&fx);
+            crash_at++;
+        }
+    }
+}
+
+/* No empty file is ever deleted on the word of a rename record: not where both entries
+ * stand as recorded, since another system can delete the first file and make one equal
+ * in every byte in its place, nor where either has changed. And whatever state the
+ * record and its sector are in, the volume mounts with both files there. */
+static void test_fat32_rename_record_deletes_nothing(void)
+{
+    enum { AS_RECORDED, FIRST_WRITTEN, FIRST_RENAMED, SECOND_RENAMED, CHANGES };
+    enum { PLAIN, MARKED_CLEAN, MARKER_UNREAD, UNREADABLE, UNWRITABLE, NO_WRITE_PATH, DEVICES };
+    uint32_t c;
+
+    for (c = 0; c < (uint32_t)CHANGES * DEVICES; c++) {
+        uint32_t change = c % CHANGES, device = c / CHANGES;
+        struct fx_volume fx;
+        struct fat32_volume *mounted;
+        struct fat32_rename_record rec;
+        struct fat32_dirent_loc a, b;
+        uint32_t writes;
+        uint64_t seq;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_write_boot_sector(&fx);
+        *(uint16_t *)(fx.disk + 48) = 1u;       /* the FSInfo sector */
+        fx_two_empty_files(&fx, 0, 0u);
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "draft.txt", &a), 1, "found");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "other.txt", &b), 1, "found");
+        fat32_rename_record_write(fx.vol, &a, &b);
+        TEST_ASSERT_EQ(fat32_rename_record_read(fx.vol, &rec), 1, "a rename on record");
+        if (device == MARKED_CLEAN || device == MARKER_UNREAD) {
+            fx.vol->volume_dirty = 0;
+            fat32_set_clean_marker(fx.vol);
+        }
+        fx_cold(&fx);
+        if (change == FIRST_WRITTEN)    /* its time */
+            fx.disk[cluster_to_sector(fx.vol, a.cluster) * 512u + a.byte_offset + 22u] ^= 0x20u;
+        if (change == FIRST_RENAMED)    /* the first letter of the long name, the alias as it was */
+            fx.disk[cluster_to_sector(fx.vol, a.run_cluster) * 512u + a.run_offset + 1u] = 'x';
+        if (change == SECOND_RENAMED)
+            fx.disk[cluster_to_sector(fx.vol, b.run_cluster) * 512u + b.run_offset + 1u] = 'x';
+        if (device == UNREADABLE || device == UNWRITABLE)
+            fx.fail_read_lba = 1u;
+        if (device == MARKER_UNREAD) {  /* one passing error, so the repair runs on a clean volume */
+            fx.fail_read_lba = FX_RESERVED;
+            fx.fail_read_once = 1;
+        }
+        if (device == UNWRITABLE)
+            fx.fail_write_lba = 1u;
+        if (device == NO_WRITE_PATH)
+            fx.dev.write = NULL;
+
+        writes = fx.writes;
+        seq = klog_get_seq();
+        mounted = fat32_init(&fx.dev);
+        TEST_ASSERT(mounted != NULL, "it mounts");
+        if (mounted) {
+            TEST_ASSERT_EQ(mounted->read_only, device == NO_WRITE_PATH, "writable where the device is");
+            TEST_ASSERT(fx_has_name(mounted, change == FIRST_RENAMED ? "xraft.txt" : "draft.txt"),
+                        "with the first file");
+            TEST_ASSERT(fx_has_name(mounted, change == SECOND_RENAMED ? "xther.txt" : "other.txt"),
+                        "and the second");
+            if (device == PLAIN) {
+                TEST_ASSERT_EQ(fx_log_lines(seq, FX_CUT_OFF "'draft~1.txt' and 'other~1.txt')"),
+                               change != FIRST_WRITTEN, "the log names two entries that stand as recorded");
+                TEST_ASSERT_EQ(fat32_rename_record_read(mounted, &rec), 0, "once: the record is gone");
+            }
+            if (device == MARKER_UNREAD)
+                TEST_ASSERT_EQ(fx_log_lines(seq, "Dirty marker unreadable"), 1u, "the repair ran");
+            if (device == MARKED_CLEAN || device == MARKER_UNREAD)
+                TEST_ASSERT_EQ(fx.writes, writes, "a clean volume stays clean");
+            if (device == NO_WRITE_PATH) {
+                TEST_ASSERT_EQ(fx.writes, writes, "nothing was written");
+                TEST_ASSERT_EQ(fx_log_lines(seq, "rename: its record"), 0u, "nor tried");
+            }
+            fat32_dir_index_release(mounted);
+            pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+        }
+        fx_close(&fx);
+    }
+}
+
+/* "FOO." would read back as "FOO", so it is refused whether or not FOO exists, and the
+ * file keeps its name; ".FOO" has no 8.3 form and is kept as a long name. */
+static void test_fat32_rename_to_dotted_name(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc = { 0 };
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "BAR");
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "BAR", "FOO.", 0u) != 0, "a dot at the end is refused");
+    TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "long name.") != 0, "for a new file too");
+    TEST_ASSERT(fx_has_name(fx.vol, "BAR") && !fx_has_name(fx.vol, "FOO"), "and nothing changed");
+    TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "BAR", ".FOO", 0u), 0, "a dot at the start is not");
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, ".FOO", &loc), 1, "found by the name it was given");
+    TEST_ASSERT(loc.de.name[0] != ' ', "and its short name does not start with a space, which FAT forbids");
+    TEST_ASSERT(!fx_has_name(fx.vol, "BAR") && !fx_has_name(fx.vol, "FOO"), "and by no other");
+    fx_close(&fx);
+}
+
+/* A sector the boot sector calls FSInfo and that fails: the volume mounts writable, files
+ * are renamed and closed, and the sector keeps every byte. One that never reads keeps them
+ * also when it would take a write, since nothing says what it holds (a boot sector can name
+ * its own backup).
+ * A flush reports the count it owes, and no clean marker is set. */
+static void test_fat32_fsinfo_that_fails(void)
+{
+    enum { NO_READ, NO_READ_NO_WRITE, NO_WRITE, FAULTS };
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    struct fat32_file root;
+    struct vfs_node *n;
+    uint8_t before[512];
+    uint32_t i, fault;
+
+    for (fault = NO_READ; fault < FAULTS; fault++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_write_boot_sector(&fx);
+        *(uint16_t *)(fx.disk + 48) = 1u;       /* the FSInfo sector */
+        fx_two_empty_files(&fx, 0, 0u);
+        fx_cold(&fx);
+        if (fault == NO_WRITE)
+            fx_fsinfo_sector(&fx, 100u);
+        else
+            memset(fx.disk + 512u, 0xA5, 512u);
+        memcpy(before, fx.disk + 512u, sizeof(before));
+        if (fault != NO_WRITE)
+            fx.fail_read_lba = 1u;
+        if (fault != NO_READ)
+            fx.fail_write_lba = 1u;
+        mounted = fat32_init(&fx.dev);
+        TEST_ASSERT(mounted != NULL, "it mounts");
+        if (mounted) {
+            struct fat32_volume *fixture = fx.vol;
+
+            fx.vol = mounted;
+            fx_root_dir(&fx, &root);
+            fx.watch_lo = 1u;                   /* the FSInfo sector */
+            fx.watch_hi = 2u;
+            TEST_ASSERT_EQ(fat32_rename_vol(mounted, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u), 0,
+                           "an empty file is renamed");
+            if (fault != NO_WRITE)
+                TEST_ASSERT_EQ(fx.watch_sectors, 2u, "a record that was never written is not cleared");
+            for (i = 0; i < 2u; i++) {
+                n = fx_populated(&fx, &root, i ? "second.txt" : "first.txt", 0);
+                TEST_ASSERT(n != NULL, "a file is made");
+                fx.watch_sectors = fx.watch_writes = 0u;
+                if (n)
+                    TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "and closed");
+                if (i != 0u || fault != NO_WRITE)
+                    TEST_ASSERT_EQ(fx.watch_sectors + fx.watch_writes, 0u,
+                                   "a close does not wait on a sector known to fail");
+            }
+            TEST_ASSERT_EQ(scache_flush(mounted), 0, "no write is left behind to fail");
+            TEST_ASSERT(fat32_flush_disk(mounted) != 0, "a flush reports the count it owes");
+            TEST_ASSERT(fat32_mark_clean(mounted) != 0, "and the volume is not marked clean");
+            TEST_ASSERT_EQ(mounted->read_only, 0, "still writable");
+            TEST_ASSERT(memcmp(before, fx.disk + 512u, sizeof(before)) == 0, "the sector is untouched");
+            if (fault == NO_WRITE) {
+                fx.fail_write_lba = FX_NO_FAULT;
+                TEST_ASSERT_EQ(fat32_flush_disk(mounted), 0, "a flush tries again, and the count lands");
+                fat32_mark_dirty(mounted);      /* the seal of the try above */
+                n = fx_populated(&fx, &root, "third.txt", 0);
+                mounted->fsinfo_dirty = 1;      /* a count is owed */
+                fx.watch_writes = 0u;
+                if (n)
+                    TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "closed");
+                TEST_ASSERT_EQ(fx.watch_writes, 1u, "and a close writes it again from then on");
+            }
+            fx.vol = fixture;
+            fat32_dir_index_release(mounted);
+            pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+        }
+        fx_close(&fx);
+    }
+}
+
+/* A sector the boot sector calls FSInfo and that is not keeps every byte from the moment
+ * any read of it succeeds, whoever made that read and whatever fails afterwards: the
+ * mount, a rename, or a close. */
+static void test_fat32_fsinfo_not_one_is_left_alone(void)
+{
+    enum { BY_MOUNT, BY_RENAME, BY_CLOSE, READERS };
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    uint32_t i, reader, kept;
+
+    for (reader = BY_MOUNT; reader < READERS; reader++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_write_boot_sector(&fx);
+        *(uint16_t *)(fx.disk + 48) = 1u;       /* called the FSInfo sector */
+        fx_two_empty_files(&fx, 0, 0u);
+        fx_cold(&fx);
+        memset(fx.disk + 512u, 0xA5, 512u);
+        if (reader != BY_MOUNT)
+            fx.fail_read_lba = 1u;
+        mounted = fat32_init(&fx.dev);
+        TEST_ASSERT(mounted != NULL, "it mounts");
+        if (mounted) {
+            fx.fail_read_lba = reader == BY_RENAME ? FX_NO_FAULT : 1u;
+            scache_invalidate(mounted);
+            TEST_ASSERT_EQ(fat32_rename_vol(mounted, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u), 0,
+                           "an empty file is renamed");
+            fx.fail_read_lba = reader == BY_CLOSE ? FX_NO_FAULT : 1u;
+            scache_invalidate(mounted);
+            TEST_ASSERT_EQ(fat32_flush_disk(mounted), 0, "a close writes everything");
+            fx.fail_read_lba = 1u;
+            scache_invalidate(mounted);
+            fat32_create_file_vol(mounted, FX_ROOT_CLUSTER, "NEXT.TXT");
+            TEST_ASSERT_EQ(fat32_flush_disk(mounted), 0, "and so does the next");
+            for (i = 0, kept = 0; i < 512u; i++)
+                kept += fx.disk[512u + i] == 0xA5;
+            TEST_ASSERT_EQ(kept, 512u, "the sector is untouched");
+            fat32_dir_index_release(mounted);
+            pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+        }
+        fx_close(&fx);
+    }
+}
+
+/* The record's own sector failing, at either of its two writes, landed or not: the
+ * record is a note, so the rename is done all the same. So it is with no FSInfo. */
+static void test_fat32_rename_record_write_fails(void)
+{
+    uint32_t c;
+
+    for (c = 0; c < 5u; c++) {
+        struct fx_volume fx;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_two_empty_files(&fx, 0, 0u);
+        if (c == 4u) {
+            fx.vol->bpb.fs_info_sector = 0;
+        } else {
+            fx.fault_from = c / 2u;
+            fx.fault_to = ~0u;
+            fx.fault_landed = c % 2u ? ~0u : 0u;
+            fx.fault_lba = 1u;
+        }
+        TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u), 0,
+                       "the rename is done");
+        TEST_ASSERT_EQ(fx.vol->read_only, 0, "and the volume goes on");
+        TEST_ASSERT(c == 4u || fx.fault_seen > fx.fault_from, "the write meant to fail did");
+        TEST_ASSERT(fx_has_name(fx.vol, "final.txt"), "the new name is there");
+        TEST_ASSERT(!fx_has_name(fx.vol, "draft.txt"), "and the old one is not");
+        fx_check_empty_names(&fx, 1);
+        fx_close(&fx);
+    }
+}
+
+/* A new entry goes over a slot a renamed file left, which still names that file's
+ * chain. The power fails at each write of a second rename and lets part of it land:
+ * neither file may take the other's data. The slots are a long name's and a short
+ * entry's, in a hole before both files. */
+static void test_fat32_rename_torn_publication(void)
+{
+    static const uint32_t tears[] = { 1u, 12u, 22u, 28u, 33u, 44u, 54u, 60u, 65u, 76u, 86u, 92u };
+    uint32_t t;
+
+    for (t = 0; t < sizeof(tears) / sizeof(tears[0]); t++) {
+        uint32_t crash_at = 0;
+        uint32_t total = FX_NO_CRASH;
+
+        while (total == FX_NO_CRASH || crash_at <= total) {
+            static const char *const was[3] = { "A.BIN", "B.BIN", "C.BIN" };
+            static const char *const now[3] = { "KEEPA.BIN", "KEEPB.BIN", "KEEPC.BIN" };
+            struct fx_volume fx, after;
+            uint8_t sector[512];
+            uint32_t data[3], moved, i;
+            int seen_new, seen_old;
+
+            TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+            TEST_ASSERT_EQ(fx_open(&after), 0, "second view allocated");
+            if (!fx.vol || !fx.disk || !after.vol || !after.disk) {
+                fx_close(&fx);
+                fx_close(&after);
+                return;
+            }
+            for (i = 0; i < 3u; i++)
+                fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, was[i]);
+            fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "MOVED.BIN");
+            for (i = 0; i < 3u; i++)
+                fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, now[i]);
+            for (i = 0; i < 3u; i++)
+                fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, was[i]);
+            /* The first three slots are free; each names the chain of a live file, as
+             * a rename of that file leaves its old slot. */
+            TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "the setup is on the device");
+            memcpy(sector, fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u, 512u);
+            for (i = 0; i < 3u; i++) {
+                struct fat32_dir_entry *de = (struct fat32_dir_entry *)sector + i;
+
+                data[i] = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, now[i]);
+                TEST_ASSERT_EQ(de->name[0], 0xE5, "a freed slot");
+                de->first_cluster_hi = (uint16_t)(data[i] >> 16);
+                de->first_cluster_lo = (uint16_t)data[i];
+            }
+            TEST_ASSERT_EQ(fat32_write_sectors_multi(fx.vol, cluster_to_sector(fx.vol, FX_ROOT_CLUSTER), 1,
+                                                     sector), 0, "the slots as a rename left them");
+            moved = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "MOVED.BIN");
+            fx.writes = 0;
+            if (total != FX_NO_CRASH) {
+                fx.crash_after = crash_at - 1u;     /* the cut falls on each write in turn */
+                fx.crash_tear = tears[t];
+            }
+            (void)fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "MOVED.BIN", "moved-elsewhere.bin", 0u);
+            if (total == FX_NO_CRASH) {
+                total = fx.writes;
+                TEST_ASSERT(fx_entry(&fx, FX_ROOT_CLUSTER, 0)->attr == FAT32_ATTR_LFN, "the freed slots were used");
+            }
+
+            memcpy(after.disk, fx.disk, FX_SECTORS * 512u);
+            TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "fsck repairs the volume");
+            for (i = 0; i < 3u; i++)
+                TEST_ASSERT_EQ(fx_cluster_of(after.vol, FX_ROOT_CLUSTER, now[i]), data[i],
+                               "the earlier file keeps its name and data");
+            seen_new = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "moved-elsewhere.bin") == moved;
+            seen_old = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "MOVED.BIN") == moved;
+            TEST_ASSERT_EQ(seen_new + seen_old, 1, "and the moved one has one name");
+            fx_close(&fx);
+            fx_close(&after);
+            crash_at++;
+        }
+    }
+}
+
+/* A rename that grows the directory into a cluster whose FAT entry lies in another
+ * sector than the link to it, that link's sector first in the cache: the power lost
+ * at any write leaves a directory the next mount can walk. */
+static void test_fat32_rename_grows_directory_crash_sweep(void)
+{
+    uint32_t crash_at = 0;
+    uint32_t total = FX_NO_CRASH;
+
+    while (total == FX_NO_CRASH || crash_at <= total) {
+        struct fx_volume fx, after;
+        uint32_t data;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        TEST_ASSERT_EQ(fx_open(&after), 0, "second view allocated");
+        if (!fx.vol || !fx.disk || !after.vol || !after.disk) {
+            fx_close(&fx);
+            fx_close(&after);
+            return;
+        }
+        fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 1u);
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.BIN");
+        data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "OLD.BIN");
+        fx_cold(&fx);
+        (void)fat32_get_fat_entry(fx.vol, FX_ROOT_CLUSTER);     /* cached first, so flushed first */
+        fx.vol->fsinfo_next_free = FX_FAR_CLUSTER;
+        fx.writes = 0;
+        if (total != FX_NO_CRASH)
+            fx.crash_after = crash_at - 1u;     /* the cut falls on each write in turn */
+        (void)fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.BIN", "NEW.BIN", 0u);
+        if (total == FX_NO_CRASH) {
+            total = fx.writes;
+            TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, FX_ROOT_CLUSTER), FX_FAR_CLUSTER, "the directory grew");
+        }
+
+        memcpy(after.disk, fx.disk, FX_SECTORS * 512u);
+        TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "fsck can walk the directory");
+        TEST_ASSERT_EQ((fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "NEW.BIN") == data) +
+                       (fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "OLD.BIN") == data), 1,
+                       "exactly one name owns the file");
+        fx_close(&fx);
+        fx_close(&after);
+        crash_at++;
+    }
+}
+
+/* Repair of a long directory whose last sector takes no writes: `names` files have their
+ * second name there and their first one sector before. Returns how often the
+ * directory's other sectors were read. */
+static uint32_t fx_repair_reads(uint32_t names)
+{
+    enum { FIRST = 100u, LAST = 179u, DATA = 1000u };   /* the directory goes on past the cache's size */
+    struct fx_volume fx;
+    uint32_t *fat;
+    uint32_t c, i, reads;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return 0u; }
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    fat[FX_ROOT_CLUSTER] = FIRST;
+    for (c = FIRST; c <= LAST; c++)
+        fat[c] = c == LAST ? 0x0FFFFFFFu : c + 1u;
+    for (i = 0; i < names; i++)
+        fat[DATA + i] = 0x0FFFFFFFu;
+    memcpy(fx.disk + (FX_RESERVED + FX_FAT_SECTORS) * 512u, fat, FX_FAT_SECTORS * 512u);
+    for (c = FIRST - 1u; c <= LAST; c++) {
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)(fx.disk +
+            cluster_to_sector(fx.vol, c < FIRST ? FX_ROOT_CLUSTER : c) * 512u);
+
+        for (i = 0; i < FX_DIR_ENTRIES; i++) {
+            memcpy(de[i].name, "E000000 TXT", 11);
+            de[i].name[1] = (uint8_t)('0' + c / 100u);
+            de[i].name[2] = (uint8_t)('0' + c / 10u % 10u);
+            de[i].name[3] = (uint8_t)('0' + c % 10u);
+            de[i].name[4] = (uint8_t)('A' + i);
+            de[i].attr = FAT32_ATTR_ARCHIVE;
+            if (c >= LAST - 1u && i < names) {
+                de[i].first_cluster_lo = (uint16_t)(DATA + i);
+                de[i].file_size = 512u;
+            }
+        }
+    }
+    fx_cold(&fx);
+    fx.fail_write_lba = cluster_to_sector(fx.vol, LAST);
+    fx.watch_lo = cluster_to_sector(fx.vol, FIRST);
+    fx.watch_hi = cluster_to_sector(fx.vol, LAST - 1u);
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the volume is repaired");
+    reads = fx.watch_sectors;
+    for (i = 0; i < names; i++)
+        TEST_ASSERT_EQ(fx.disk[cluster_to_sector(fx.vol, LAST - 1u) * 512u + i * FX_ENTRY_SIZE], 0xE5u,
+                       "each first name went, since the second could not");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing left to repair");
+    fx_close(&fx);
+    return reads;
+}
+
+/* Each name dropped in place of one that cannot be costs no walk of the directory. */
+static void test_fat32_repair_reads_the_directory_once(void)
+{
+    uint32_t one = fx_repair_reads(1u);
+
+    TEST_ASSERT(one != 0u, "the repair reads the directory");
+    TEST_ASSERT_EQ(fx_repair_reads(8u), one, "as often for eight names as for one");
+}
+
+/* Names past ASCII cannot be read back yet, and one starting with byte 0xE5 would
+ * read as deleted: they are refused, and the file keeps the name it has. */
+static void test_fat32_names_past_ascii_refused(void)
+{
+    struct fx_volume fx;
+    uint32_t data;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "plain.txt");
+    data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "plain.txt");
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "plain.txt", "\xE5\xAD\x97.txt", 0u) != 0,
+                "a rename to such a name is refused");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "plain.txt"), data, "the file keeps its name");
+    fx.vol->fsinfo_dirty = 0;                   /* set by every allocation and release */
+    TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "\xC3\xA9.txt") != 0, "so is a new file");
+    TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "\xC3\xA9") != 0, "and a directory");
+    TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "dots.") != 0, "or one that ends in a dot");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_dirty, 0, "and no cluster is taken for them");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "and nothing is left behind");
+    fx_close(&fx);
 }
 
 /* A slot cleanup that failed leaves a whole run in front of the freed short entry. A
@@ -2740,7 +3794,8 @@ static void test_fat32_rename_to_own_alias(void)
 static void test_fat32_rename_to_own_alias_reports_failure(void)
 {
     struct fx_volume fx;
-    uint32_t data;
+    uint8_t before[512];
+    uint32_t data, dir;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
@@ -2765,7 +3820,27 @@ static void test_fat32_rename_to_own_alias_reports_failure(void)
     fx.fail_write_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
     TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "example.txt", "EXAMPL~1.TXT", 0u) != 0,
                 "the rename reports the failed write");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "example.txt"), data, "and the long name stays");
     fx.fail_write_lba = FX_NO_FAULT;
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "example.txt"), data, "on the device too");
+
+    /* So it does when the write landed and was reported failed all the same. */
+    dir = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    memcpy(before, fx.disk + dir * 512u, sizeof(before));
+    fx.torn_fail_lba = dir;
+    fx.torn_bytes = 512u;
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "example.txt", "EXAMPL~1.TXT", 0u) != 0,
+                "the rename reports a write it cannot confirm");
+    fx.torn_fail_lba = FX_NO_FAULT;
+    TEST_ASSERT(memcmp(before, fx.disk + dir * 512u, sizeof(before)) == 0,
+                "the long name is back on the device when it returns");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "example.txt"), data, "and is found");
+    TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "example.txt", "EXAMPL~1.TXT", 0u), 0,
+                   "with the device well the rename is done");
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "example.txt"), 0u, "and the long name is gone");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "EXAMPL~1.TXT"), data, "the short one stays");
     fx_close(&fx);
 }
 
@@ -2917,18 +3992,6 @@ static void fx_file_from_entry(struct fx_volume *fx, const char *name, struct fa
 }
 
 /* Free clusters counted from the FAT itself, the oracle the allocator reads. */
-static uint32_t fx_free_clusters(struct fx_volume *fx)
-{
-    uint32_t max = (fx->vol->bpb.total_sectors - fx->vol->bpb.first_data_sector)
-                   / fx->vol->bpb.sectors_per_cluster + 2u;
-    uint32_t n = 0;
-
-    for (uint32_t c = 2; c < max; c++)
-        if (fat32_get_fat_entry(fx->vol, c) == FAT32_FREE)
-            n++;
-    return n;
-}
-
 static uint32_t fx_size_on_disk(struct fx_volume *fx, const char *name)
 {
     struct fat32_dirent_loc loc;
@@ -5418,7 +6481,7 @@ static void test_fat32_clean_marker_waits_for_fsinfo(void)
     fx.fail_write_lba = 1u;
     fat32_mark_clean(fx.vol);
     fx.fail_write_lba = FX_NO_FAULT;
-    (void)scache_flush(fx.vol);
+    TEST_ASSERT_EQ(fat32_flush_disk(fx.vol), 0, "the next sync writes everything");
     TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the volume is not marked clean");
     TEST_ASSERT_EQ(*(uint32_t *)(fsi + 488), (uint32_t)FSINFO_UNKNOWN, "and the count lands later");
     fx_close(&fx);
@@ -5509,6 +6572,108 @@ static void fx_fsinfo_sector(struct fx_volume *fx, uint32_t count)
     *(uint32_t *)(fsi + 488) = count;
     *(uint32_t *)(fsi + 492) = 3u;
     *(uint32_t *)(fsi + 508) = FSINFO_TRAIL_SIG;
+}
+
+/* A long name goes live before its short entry, whichever bytes of a sector a power
+ * cut lets land: an empty file has one of the two names it was given at every cut. */
+static void test_fat32_rename_tail_torn_publication(void)
+{
+    uint32_t keep;
+
+    for (keep = 32u; keep < 512u; keep += 32u) {
+        uint32_t cut, total = 0;
+
+        for (cut = 0; cut <= total; cut++) {        /* the first pass counts the writes */
+            struct fx_volume fx;
+
+            TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+            if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+            fx_two_empty_files(&fx, 0, 0u);
+            fx.writes = 0;
+            if (cut != 0) {
+                fx.crash_after = cut - 1u;
+                fx.crash_tear = keep;
+                fx.crash_tail = 1;
+            }
+            (void)fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u);
+            if (cut == 0)
+                total = fx.writes;
+            fx_check_empty_names(&fx, cut == 0 ? 1 : 0);
+            fx_close(&fx);
+        }
+    }
+}
+
+/* A free count goes to the one FSInfo sector the boot sector names. The sector six after
+ * it, where a usual format keeps the backup, may be anything: it is never written. */
+static void test_fat32_fsinfo_writes_one_sector(void)
+{
+    struct fx_volume fx;
+    uint8_t *other;
+    uint32_t i, kept = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_fsinfo_sector(&fx, 100u);
+    other = fx.disk + 7u * 512u;
+    memset(other, 0xA5, 512u);
+    *(uint32_t *)other = FSINFO_LEAD_SIG;
+    scache_invalidate(fx.vol);
+    fat32_load_fsinfo(fx.vol, 1, FSINFO_UNKNOWN);
+    fat32_free_count_lost(fx.vol);
+    TEST_ASSERT_EQ(fat32_flush_disk(fx.vol), 0, "the flush succeeds");
+    TEST_ASSERT_EQ(*(uint32_t *)(fx.disk + 512u + 488u), (uint32_t)FSINFO_UNKNOWN, "the count is written");
+    for (i = 4; i < 512u; i++)
+        kept += other[i] == 0xA5;
+    TEST_ASSERT_EQ(kept, 508u, "and no other sector");
+    fx_close(&fx);
+}
+
+/* A boot sector that points FSInfo at the backup boot sector gets no FSInfo, so
+ * nothing this driver writes there can replace the backup, readable or not. */
+static void test_fat32_fsinfo_spares_backup_boot_sector(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    const uint32_t backup = FX_RESERVED - 1u;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_two_empty_files(&fx, 0, 0u);
+    fx_write_boot_sector(&fx);
+    *(uint16_t *)(fx.disk + 48) = (uint16_t)backup;
+    *(uint16_t *)(fx.disk + 50) = (uint16_t)backup;
+    memcpy(fx.disk + backup * 512u, fx.disk, 512u);
+    fx_cold(&fx);
+    fx.fail_read_lba = backup;
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != NULL, "the volume mounts");
+    if (mounted) {
+        TEST_ASSERT_EQ(fat32_rename_vol(mounted, FX_ROOT_CLUSTER, "draft.txt", "final.txt", 0u), 0, "renames");
+        TEST_ASSERT_EQ(fat32_flush_disk(mounted), 0, "and flushes");
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    }
+    TEST_ASSERT(memcmp(fx.disk + backup * 512u, fx.disk, 512u) == 0, "the backup is as it was");
+    fx_close(&fx);
+}
+
+/* One passing read error at a clean mount loses neither hint and writes nothing. */
+static void test_fat32_fsinfo_mount_reads_twice(void)
+{
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_fsinfo_sector(&fx, 100u);
+    scache_invalidate(fx.vol);
+    fx.fail_read_lba = 1u;
+    fx.fail_read_once = 1;
+    fat32_load_fsinfo(fx.vol, 1, FSINFO_UNKNOWN);
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 100u, "the free count");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_next_free, 3u, "and the search hint are kept");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_dirty || fx.vol->fsinfo_unread, 0, "with no write owed");
+    fx_close(&fx);
 }
 
 /* An FSInfo sector the mount could not read is written at the first flush
@@ -6875,7 +8040,7 @@ static void test_fat32_shutdown_flushes_cache_past_fsinfo_failure(void)
     TEST_ASSERT_EQ(fat32_write_sector(fx.vol, fat1, sector), 0, "and changed in cache");
     fx.vol->fsinfo_valid = 0;          /* the mount could not read FSInfo */
     fx.vol->fsinfo_unread = 1;
-    fx.vol->fsinfo_sector = 1;
+    fx.vol->bpb.fs_info_sector = 1u;
     fx.fail_read_lba = 1;              /* and it still cannot */
     TEST_ASSERT(fat32_mark_clean(fx.vol) != 0, "the volume is left dirty");
     fx.fail_read_lba = FX_NO_FAULT;
@@ -7192,6 +8357,120 @@ static int fx_holds_hello(struct vfs_node *n)
     uint8_t buf[8] = { 0 };
 
     return fat32_file_ops.read(n, 0, 5, buf) == 5 && memcmp(buf, "hello", 5) == 0;
+}
+
+/* A file is renamed while a handle holds it, and a new file takes the old name: each
+ * handle reads, writes and truncates its own file, and the new name opens the held node.
+ * To a free name, over a file, over a file with the last write reported failed, and to
+ * the file's own 8.3 name. A file in use is not replaced. */
+static void test_fat32_rename_of_an_open_file(void)
+{
+    enum { FREE, OVER, OVER_UNSURE, OWN_ALIAS, KINDS };
+    uint32_t kind;
+
+    for (kind = FREE; kind < KINDS; kind++) {
+        const char *from = kind == OWN_ALIAS ? "example.txt" : "A.TXT";
+        const char *to = kind == OWN_ALIAS ? "EXAMPL~1.TXT" : "B.TXT";
+        struct fx_volume fx;
+        struct fat32_file root;
+        struct vfs_node *held, *fresh, *over;
+        uint8_t got[5];
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_root_dir(&fx, &root);
+        held = fx_populated(&fx, &root, from, 0);
+        TEST_ASSERT(held != NULL, "the file is made");
+        if (!held) { fx_close(&fx); return; }
+        held->ref_count = 1;
+        if (kind == OVER || kind == OVER_UNSURE) {
+            over = fx_populated(&fx, &root, to, 0);
+            TEST_ASSERT(over != NULL && over != held, "and the file in the way");
+            if (!over) { fx_close(&fx); return; }
+            over->ref_count = 1;
+            TEST_ASSERT(fat32_dir_ops.rename(&root.node, from, to, VFS_RENAME_REPLACE_EXISTING) != 0,
+                        "a file in use is not replaced");
+            over->ref_count = 0;
+        }
+        scache_flush(fx.vol);
+        if (kind == OVER_UNSURE) {
+            fx.fault_seen = 0u;
+            fx.fault_from = 1u;                     /* the source's removal, then the switch */
+            fx.fault_to = 2u;
+            fx.fault_landed = 0u;
+            fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+        }
+        TEST_ASSERT_EQ(fat32_dir_ops.rename(&root.node, from, to, VFS_RENAME_REPLACE_EXISTING) != 0,
+                       kind == OVER_UNSURE, "renamed while open");
+        fx.fault_lba = FX_NO_FAULT;
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, to) == held, "the new name is the open file");
+        TEST_ASSERT_EQ(strcmp(held->name, to), 0, "which knows its name");
+
+        fresh = fx_populated(&fx, &root, from, 0);
+        TEST_ASSERT(fresh != NULL && fresh != held, "the old name is another file");
+        if (fresh && fresh != held) {
+            fresh->ref_count = 1;
+            TEST_ASSERT_EQ(fat32_file_ops.write(fresh, 0, 5, (const uint8_t *)"fresh"), 5, "written");
+            TEST_ASSERT_EQ(fat32_file_ops.write(held, 0, 5, (const uint8_t *)"held!"), 5, "and the first");
+            TEST_ASSERT_EQ(fat32_file_ops.truncate(held, 4u), 0, "which is cut short");
+            fresh->ref_count = 0;
+        }
+        held->ref_count = 0;
+        fx_cold(&fx);
+        memset(fx.vol->open_files, 0, sizeof(fx.vol->open_files));
+        held = fat32_dir_ops.finddir(&root.node, to);
+        TEST_ASSERT(held && fat32_file_ops.read(held, 0, 5, got) == 4 && memcmp(got, "held", 4) == 0,
+                    "the renamed file holds its own data on the device");
+        fresh = fat32_dir_ops.finddir(&root.node, from);
+        TEST_ASSERT(fresh && fat32_file_ops.read(fresh, 0, 5, got) == 5 && memcmp(got, "fresh", 5) == 0,
+                    "and the new file its own");
+        fx_close(&fx);
+    }
+}
+
+/* An open file or directory is not deleted through its 8.3 name, which no listing shows,
+ * so the VFS does not see that it is open, not even when its last close is about to delete
+ * it. That close deletes its own file once, and never a new one that took the name. */
+static void test_fat32_delete_of_an_open_file(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *held, *dir, *fresh;
+    uint8_t got[5];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    held = fx_populated(&fx, &root, "example.txt", 0);
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "directory one"), 0, "a directory is made");
+    dir = fat32_dir_ops.finddir(&root.node, "directory one");
+    TEST_ASSERT(held && dir, "both are found");
+    if (!held || !dir) { fx_close(&fx); return; }
+    held->ref_count = 1;
+    dir->ref_count = 1;
+
+    TEST_ASSERT(fat32_dir_ops.unlink(&root.node, "EXAMPL~1.TXT") != 0, "an open file is not deleted");
+    TEST_ASSERT(fat32_dir_ops.rmdir(&root.node, "DIRECT~1") != 0, "nor an open directory");
+    TEST_ASSERT(fat32_file_ops.read(held, 0, 5, got) == 5 && memcmp(got, "hello", 5) == 0, "it keeps its data");
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "example.txt") == held, "and its name");
+    dir->ref_count = 0;
+    TEST_ASSERT_EQ(fat32_dir_ops.rmdir(&root.node, "DIRECT~1"), 0, "a closed directory goes");
+
+    held->delete_on_close = 1;
+    TEST_ASSERT(fat32_dir_ops.unlink(&root.node, "EXAMPL~1.TXT") != 0, "nor a file about to go");
+    TEST_ASSERT_EQ(fat32_file_ops.delete_open(held), 0, "the last close deletes it");
+    fresh = fx_populated(&fx, &root, "example.txt", 0);
+    TEST_ASSERT(fresh && fresh != held, "a new file of the name is not the closing one");
+    if (fresh && fresh != held) {
+        TEST_ASSERT(fat32_file_ops.delete_open(held) != 0, "and that one cannot delete it");
+        TEST_ASSERT(fx_holds_hello(fresh), "so it keeps its data");
+        fresh->ref_count = 1;
+        fresh->delete_on_close = 1;
+        TEST_ASSERT_EQ(vfs_close(fresh), 0, "a close with the delete pending");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "example.txt"), 0u, "deletes the file");
+    }
+    held->ref_count = 0;
+    fx_close(&fx);
 }
 
 /* A native overwrite or supersede (VFS_O_NTATTRS) of a hidden or system file
@@ -8377,8 +9656,7 @@ static void test_fat32_round2_writeback_and_repair(void)
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (fx.vol && fx.disk) {
-        *(uint32_t *)(fx.disk + 512u) = FSINFO_LEAD_SIG;
-        fx.vol->fsinfo_sector = 1u;
+        fx_fsinfo_sector(&fx, 0u);
         fx.vol->fsinfo_valid = 1;
         fx_root_dir(&fx, &root);
         n = fx_populated(&fx, &root, "a.txt", 0);
@@ -8845,6 +10123,48 @@ void test_register_fat32(void)
                             test_fat32_shrink_near_largest_size_keeps_chain, TEST_CAT_FS);
     test_suite_register_cat("FAT32: rename into a hole survives a crash at every write",
                             test_fat32_rename_into_hole_crash_sweep, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failing directory sector stops no other file",
+                            test_fat32_bad_directory_sector_stops_no_other_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: repair drops the name it can of two",
+                            test_fat32_repair_drops_the_name_it_can, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failing directory sector keeps what it owes",
+                            test_fat32_bad_directory_sector_keeps_what_it_owes, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failed rename is taken back or stops the volume",
+                            test_fat32_rename_failed_publication, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an empty file's failed rename loses no name",
+                            test_fat32_rename_empty_file_failed_removal, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an empty file's rename survives a crash at every write",
+                            test_fat32_rename_empty_file_crash_sweep, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a file renamed while it is open",
+                            test_fat32_rename_of_an_open_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an open file is not deleted by its 8.3 name",
+                            test_fat32_delete_of_an_open_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename record never deletes a file",
+                            test_fat32_rename_record_deletes_nothing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a sector that is no FSInfo is left alone",
+                            test_fat32_fsinfo_not_one_is_left_alone, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an FSInfo sector that fails stops no other file",
+                            test_fat32_fsinfo_that_fails, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename to a name that starts or ends in a dot",
+                            test_fat32_rename_to_dotted_name, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename torn at the end of a sector keeps one name",
+                            test_fat32_rename_tail_torn_publication, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a free count writes one sector",
+                            test_fat32_fsinfo_writes_one_sector, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: FSInfo never lands on the backup boot sector",
+                            test_fat32_fsinfo_spares_backup_boot_sector, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the mount reads FSInfo twice",
+                            test_fat32_fsinfo_mount_reads_twice, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename record that cannot be written",
+                            test_fat32_rename_record_write_fails, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a torn rename takes no other file's data",
+                            test_fat32_rename_torn_publication, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename that grows the directory survives a crash",
+                            test_fat32_rename_grows_directory_crash_sweep, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: repair reads a directory once for all its names",
+                            test_fat32_repair_reads_the_directory_once, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: names past ASCII are refused",
+                            test_fat32_names_past_ascii_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: orphan run after a cleanup failure stays dead",
                             test_fat32_orphan_run_after_cleanup_failure_stays_dead, TEST_CAT_FS);
     test_suite_register_cat("FAT32: orphan run after a failed publish stays dead",

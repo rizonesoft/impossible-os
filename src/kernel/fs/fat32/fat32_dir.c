@@ -77,8 +77,8 @@ int fat32_needs_lfn(const char *name)
         if (name[i] == ' ') return 1;
     }
 
-    /* More than one dot requires LFN */
-    if (dot_count > 1) return 1;
+    /* More than one dot requires LFN, and so does a dot with nothing before it */
+    if (dot_count > 1 || dot_pos == 0) return 1;
 
     /* Name part > 8 chars or extension > 3 chars */
     if (dot_pos < 0) {
@@ -231,6 +231,22 @@ out:
     return result;
 }
 
+int fat32_name_storable(const char *name)
+{
+    uint32_t n;
+
+    /* The long-name code carries bytes, not characters, and reads anything past
+     * ASCII back as '_': a file given such a name could not be found by it. */
+    for (n = 0; name[n]; n++) {
+        if ((uint8_t)name[n] > 127) {
+            klog(LOG_WARN, "fat32", "'%s' has characters beyond ASCII; name refused", name);
+            return 0;
+        }
+    }
+    /* "FOO." is "FOO" to its 8.3 form, so it could not be found as given. */
+    return n != 0 && name[n - 1u] != '.';
+}
+
 int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                         const char *name, uint8_t *sfn)
 {
@@ -239,11 +255,14 @@ int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
     int tail;
     int base_len = 0;
 
+    if (!fat32_name_storable(name))
+        return -1;
+
     /* Start with the basic 8.3 conversion */
     fat32_make_short_name(name, sfn);
 
     /* If the name doesn't need LFN, the SFN is the direct conversion, with no tail to
-     * vary: taken means refused. Two spellings can reduce to it ("FOO" and "FOO."). */
+     * vary: taken means refused. */
     if (!fat32_needs_lfn(name))
         return sfn_exists_in_dir(vol, dir_cluster, sfn) ? -1 : 0;
 
@@ -289,16 +308,22 @@ static int dir_scrub_cluster(struct fat32_volume *vol, uint32_t cluster,
                                      vol->bpb.sectors_per_cluster, cluster_buf);
 }
 
-static int dir_mark_deleted(struct fat32_volume *vol, uint32_t cluster,
-                            uint32_t byte_offset)
+static int dir_set_first_byte(struct fat32_volume *vol, uint32_t cluster,
+                              uint32_t byte_offset, uint8_t first)
 {
     uint32_t sector = cluster_to_sector(vol, cluster) + byte_offset / 512u;
     uint8_t buf[512];
 
     if (fat32_read_sector(vol, sector, buf) != 0)
         return -1;
-    buf[byte_offset % 512u] = 0xE5;
+    buf[byte_offset % 512u] = first;
     return fat32_write_sector(vol, sector, buf);
+}
+
+static int dir_mark_deleted(struct fat32_volume *vol, uint32_t cluster,
+                            uint32_t byte_offset)
+{
+    return dir_set_first_byte(vol, cluster, byte_offset, 0xE5);
 }
 
 /* Read-only walk of a directory chain: 0 when it reaches a clean end through
@@ -316,6 +341,39 @@ static int dir_chain_valid(struct fat32_volume *vol, uint32_t cluster)
             return -1;
     }
     return 0;
+}
+
+/* Advance a directory cursor one entry, following the cluster chain at a
+ * boundary. Directory clusters are not contiguous on disk, so an entry position
+ * can never be computed by adding to a sector number. */
+static int dir_cursor_next(struct fat32_volume *vol, uint32_t *cluster,
+                           uint32_t *byte_offset)
+{
+    uint32_t next;
+
+    *byte_offset += 32;
+    if (*byte_offset < vol->bpb.sectors_per_cluster * 512u)
+        return 0;
+    if (fat32_next_cluster_checked(vol, *cluster, &next) != 0 ||
+        next < 2 || next >= FAT32_EOC)
+        return -1;
+    *cluster = next;
+    *byte_offset = 0;
+    return 0;
+}
+
+/* `entries` directory entries from a place were written and may not all have landed: try
+ * them once more, then let go of each sector whose write nothing depends on. */
+static void dir_settle_run(struct fat32_volume *vol, uint32_t cluster, uint32_t byte_offset,
+                           uint32_t entries)
+{
+    if (scache_flush(vol) == 0)
+        return;
+    while (entries-- != 0) {
+        scache_settle_dir(vol, cluster_to_sector(vol, cluster) + byte_offset / 512u);
+        if (entries != 0 && dir_cursor_next(vol, &cluster, &byte_offset) != 0)
+            return;
+    }
 }
 
 /* Find N contiguous free directory entries. Returns the sector/offset of the
@@ -448,6 +506,14 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
             kfree(cluster_buf);
             return -1;
         }
+        /* The cluster is allocated on the device before anything links to it:
+         * its FAT sector can be another than the link's, and a directory that
+         * runs into a free cluster is one no mount can repair. */
+        if (scache_flush(vol) != 0) {
+            fat32_free_chain(vol, new_cluster);
+            kfree(cluster_buf);
+            return -1;
+        }
         /* A failed link may still have reached the first FAT copy, so the
          * cluster stays allocated: a lost cluster is what fsck reclaims, while
          * freeing a cluster the chain may reference is a cross-link. The volume
@@ -478,6 +544,7 @@ found:
     if (orphan_cluster != 0 &&
         (dir_mark_deleted(vol, orphan_cluster, orphan_offset) != 0 ||
          scache_flush(vol) != 0)) {
+        dir_settle_run(vol, orphan_cluster, orphan_offset, 1u);
         kfree(cluster_buf);
         return -1;
     }
@@ -485,25 +552,6 @@ found:
     *out_offset = run_start_offset;
     *out_cluster = run_start_cluster;
     kfree(cluster_buf);
-    return 0;
-}
-
-/* Advance a directory cursor one entry, following the cluster chain at a
- * boundary. Directory clusters are not contiguous on disk, so an entry position
- * can never be computed by adding to a sector number. */
-static int dir_cursor_next(struct fat32_volume *vol, uint32_t *cluster,
-                           uint32_t *byte_offset)
-{
-    uint32_t next;
-
-    *byte_offset += 32;
-    if (*byte_offset < vol->bpb.sectors_per_cluster * 512u)
-        return 0;
-    if (fat32_next_cluster_checked(vol, *cluster, &next) != 0 ||
-        next < 2 || next >= FAT32_EOC)
-        return -1;
-    *cluster = next;
-    *byte_offset = 0;
     return 0;
 }
 
@@ -516,101 +564,106 @@ static int dir_cursor_write(struct fat32_volume *vol, uint32_t cluster,
                                  byte_offset % 512u, entry);
 }
 
-/* Write LFN slot chain + SFN entry into the directory. */
-int fat32_lfn_write_slots(struct fat32_volume *vol,
-                           uint32_t dir_cluster,
-                           const uint8_t sfn[11],
-                           const char *utf8_name,
-                           const struct fat32_dir_entry *sfn_entry,
-                           struct fat32_dirent_loc *out_loc)
+/* A slot a deleted file left still holds that file's cluster and size, and a write
+ * the power cuts short can land its beginning only. So a new entry is first written
+ * whole with its first byte saying deleted, and only that byte changes afterwards:
+ * the slot is live with the new contents or it is not live. */
+int fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
+                    const char *name, const struct fat32_dir_entry *de,
+                    struct fat32_dirent_loc *loc)
 {
-    int slots = fat32_lfn_slot_count(utf8_name);
-    int total_entries = slots + 1;  /* LFN slots + 1 SFN entry */
-    uint8_t checksum = fat32_lfn_checksum(sfn);
-    uint32_t start_sector, start_offset, cur_cluster, cur_byte;
+    int slots = fat32_needs_lfn(name) ? fat32_lfn_slot_count(name) : 0;
+    uint8_t checksum = fat32_lfn_checksum(de->name);
+    struct fat32_dir_entry dead = *de;
+    uint32_t sector, offset, cluster, byte;
     int name_len = 0;
     int s;
 
-    while (utf8_name[name_len]) name_len++;
+    while (name[name_len]) name_len++;
 
     /* A longer name would be written and then not read back by any reader. */
     if (name_len > FAT32_MAX_NAME - 1)
         return -1;
-
-    /* Find contiguous free entries */
-    if (fat32_find_free_dir_slots(vol, dir_cluster, (uint32_t)total_entries,
-                                   &start_sector, &start_offset,
-                                   &cur_cluster) != 0)
+    /* Everything before goes out first, so what is unwritten after a failure is this run. */
+    if (scache_flush(vol) != 0 ||
+        fat32_find_free_dir_slots(vol, dir_cluster, (uint32_t)slots + 1u,
+                                  &sector, &offset, &cluster) != 0)
         return -1;
-    cur_byte = (start_sector - cluster_to_sector(vol, cur_cluster)) * 512u +
-               start_offset;
-    out_loc->run_cluster = cur_cluster;
-    out_loc->run_offset = cur_byte;
-    out_loc->run_entries = (uint32_t)total_entries;
+    byte = (sector - cluster_to_sector(vol, cluster)) * 512u + offset;
 
-    /* Write LFN slots (reverse order: last slot first) */
+    /* Where the entry sits in the directory's chain is not counted here: a
+     * delete of it drops its directory's listing and index, and only those
+     * (dir_listing_forget). */
+    loc->dir = dir_cluster;
+    loc->ordinal = FAT32_DIR_ORDINAL_UNKNOWN;
+    loc->run_cluster = cluster;
+    loc->run_offset = byte;
+    loc->run_entries = (uint32_t)slots + 1u;
+    loc->de = *de;
+
+    /* Long-name slots, last part of the name first. */
     for (s = slots; s >= 1; s--) {
         struct fat32_lfn_entry lfn;
         uint8_t *p = (uint8_t *)&lfn;
-        int base = (s - 1) * 13;  /* character offset for this slot */
         int ci;
 
-        /* Zero the entry */
         for (ci = 0; ci < 32; ci++) p[ci] = 0;
-
-        /* Sequence number */
-        lfn.seq = (uint8_t)s;
-        if (s == slots) lfn.seq |= LFN_LAST_ENTRY;
-
+        lfn.seq = 0xE5;
         lfn.attr = FAT32_ATTR_LFN;
-        lfn.type = 0;
         lfn.checksum = checksum;
-        lfn.first_cluster = 0;
+        for (ci = 0; ci < FAT32_LFN_CHARS; ci++) {
+            int idx = (s - 1) * FAT32_LFN_CHARS + ci;
+            uint16_t ch = idx < name_len ? (uint16_t)(uint8_t)name[idx]
+                        : idx == name_len ? 0x0000 : 0xFFFF;
 
-        /* Pack UTF-16LE chars into Name1 (5), Name2 (6), Name3 (2) */
-        for (ci = 0; ci < 5; ci++) {
-            int idx = base + ci;
-            if (idx < name_len)
-                lfn.name1[ci] = (uint16_t)(uint8_t)utf8_name[idx];
-            else if (idx == name_len)
-                lfn.name1[ci] = 0x0000;
+            if (ci < 5)
+                lfn.name1[ci] = ch;
+            else if (ci < 11)
+                lfn.name2[ci - 5] = ch;
             else
-                lfn.name1[ci] = 0xFFFF;
+                lfn.name3[ci - 11] = ch;
         }
-        for (ci = 0; ci < 6; ci++) {
-            int idx = base + 5 + ci;
-            if (idx < name_len)
-                lfn.name2[ci] = (uint16_t)(uint8_t)utf8_name[idx];
-            else if (idx == name_len)
-                lfn.name2[ci] = 0x0000;
-            else
-                lfn.name2[ci] = 0xFFFF;
-        }
-        for (ci = 0; ci < 2; ci++) {
-            int idx = base + 11 + ci;
-            if (idx < name_len)
-                lfn.name3[ci] = (uint16_t)(uint8_t)utf8_name[idx];
-            else if (idx == name_len)
-                lfn.name3[ci] = 0x0000;
-            else
-                lfn.name3[ci] = 0xFFFF;
-        }
+        if (dir_cursor_write(vol, cluster, byte, (const struct fat32_dir_entry *)&lfn) != 0 ||
+            dir_cursor_next(vol, &cluster, &byte) != 0)
+            goto failed;
+    }
+    loc->cluster = cluster;
+    loc->byte_offset = byte;
+    dead.name[0] = 0xE5;
+    if (dir_cursor_write(vol, cluster, byte, &dead) == 0 && scache_flush(vol) == 0)
+        return 0;
+failed:
+    dir_settle_run(vol, loc->run_cluster, loc->run_offset, loc->run_entries);
+    return -1;
+}
 
-        if (dir_cursor_write(vol, cur_cluster, cur_byte,
-                             (const struct fat32_dir_entry *)&lfn) != 0 ||
-            dir_cursor_next(vol, &cur_cluster, &cur_byte) != 0)
+/* Give a run's slots their sequence numbers back: every other byte of them is as it was
+ * written. */
+static int dir_mark_run_live(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+{
+    uint32_t cluster = loc->run_cluster;
+    uint32_t byte = loc->run_offset;
+    uint32_t s;
+
+    for (s = loc->run_entries - 1u; s >= 1u; s--) {
+        uint8_t seq = (uint8_t)(s | (s == loc->run_entries - 1u ? LFN_LAST_ENTRY : 0u));
+
+        if (dir_set_first_byte(vol, cluster, byte, seq) != 0 ||
+            dir_cursor_next(vol, &cluster, &byte) != 0)
             return -1;
     }
+    return 0;
+}
 
-    /* The SFN entry follows the last slot and publishes the whole run, so the slots
-     * reach the device first. In one flush it could land ahead of them (flushes go in
-     * cache-slot order) and a crash would leave the file under a bare 8.3 alias. */
-    if (scache_flush(vol) != 0)
+int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+{
+    if (dir_mark_run_live(vol, loc) != 0)
         return -1;
-    out_loc->cluster = cur_cluster;
-    out_loc->byte_offset = cur_byte;
-    out_loc->de = *sfn_entry;
-    return dir_cursor_write(vol, cur_cluster, cur_byte, sfn_entry);
+    /* The short entry publishes the whole run, so it goes last and alone: landing
+     * before a long-name slot, it would leave the file under a bare 8.3 alias. */
+    if (loc->run_entries > 1u && scache_flush(vol) != 0)
+        return -1;
+    return dir_set_first_byte(vol, loc->cluster, loc->byte_offset, loc->de.name[0]);
 }
 
 /* ---- Lookup and removal by name ---- */
@@ -813,9 +866,14 @@ int fat32_dir_remove_entries(struct fat32_volume *vol,
         return -1;
     if (scache_flush(vol) != 0) {
         (void)fat32_dir_rewrite_entry(vol, loc);
+        /* Not written again here, where a landing would decide it behind the caller. */
+        scache_settle_dir(vol, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u);
         return -1;
     }
-    (void)dir_mark_run_deleted(vol, loc);
+    if (loc->run_entries > 1u) {
+        (void)dir_mark_run_deleted(vol, loc);
+        dir_settle_run(vol, loc->run_cluster, loc->run_offset, loc->run_entries);
+    }
     dir_listing_forget(vol, loc);
     return 0;
 }
@@ -823,8 +881,19 @@ int fat32_dir_remove_entries(struct fat32_volume *vol,
 int fat32_dir_drop_long_name(struct fat32_volume *vol,
                              const struct fat32_dirent_loc *loc)
 {
-    int rc = dir_mark_run_deleted(vol, loc);
+    int rc = 0;
 
+    if (dir_mark_run_deleted(vol, loc) != 0 || scache_flush(vol) != 0) {
+        /* Some of that may have landed: the slots go back on the device now. A flush that
+         * fails again leaves them in the cache for the next one; until it, a power loss
+         * could leave the file whole under its 8.3 name alone. */
+        int back = dir_mark_run_live(vol, loc);
+
+        dir_settle_run(vol, loc->run_cluster, loc->run_offset, loc->run_entries);
+        if (back != 0 || scache_flush(vol) != 0)
+            klog(LOG_WARN, "fat32", "rename: long name not confirmed put back; the next flush retries");
+        rc = -1;
+    }
     /* The entry is listed under its short name now: its directory's listing
      * and index go, and only its directory's. */
     if (loc->dir != FAT32_DIR_CACHE_NONE)
@@ -835,19 +904,51 @@ int fat32_dir_drop_long_name(struct fat32_volume *vol,
 }
 
 /* Undo a publish that never reached the device: the entries go from the cache with
- * no flush to fail on, so every later lookup sees them gone while a failing device
- * retries the writes. */
+ * no flush deciding it, so every later lookup sees them gone. The device has no entry
+ * there either, so a sector that goes on failing is let go. */
 int fat32_dir_discard_entries(struct fat32_volume *vol,
                               const struct fat32_dirent_loc *loc)
 {
-    if (dir_mark_deleted(vol, loc->cluster, loc->byte_offset) != 0)
+    if (fat32_dir_hide_entry(vol, loc) != 0)
         return -1;
     (void)dir_mark_run_deleted(vol, loc);
+    dir_settle_run(vol, loc->run_cluster, loc->run_offset, loc->run_entries);
+    return 0;
+}
+
+int fat32_dir_hide_entry(struct fat32_volume *vol,
+                         const struct fat32_dirent_loc *loc)
+{
+    if (dir_mark_deleted(vol, loc->cluster, loc->byte_offset) != 0)
+        return -1;
     if (loc->dir != FAT32_DIR_CACHE_NONE)
         fat32_dir_names_changed(vol, loc->dir);
     else
         fat32_dir_cache_invalidate(vol);
     return 0;
+}
+
+int fat32_dir_entry_intact(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+{
+    uint8_t buf[512];
+
+    return blkdev_read(vol->dev, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u,
+                       1, buf) == 0 &&
+           __builtin_memcmp(buf + loc->byte_offset % 512u, &loc->de, sizeof(loc->de)) == 0;
+}
+
+int fat32_dir_entry_on_device(struct fat32_volume *vol,
+                              const struct fat32_dirent_loc *loc)
+{
+    uint8_t buf[512];
+    uint8_t first;
+
+    /* Around the cache, which holds what was meant to be written. */
+    if (blkdev_read(vol->dev, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u,
+                    1, buf) != 0)
+        return 1;
+    first = buf[loc->byte_offset % 512u];
+    return first != 0x00 && first != 0xE5;
 }
 
 /* ---- Directory entry manipulation ---- */

@@ -2592,6 +2592,11 @@ The chain-correctness half of section 44: fsck stops repairing case by case, and
 - [ ] Recover lost chains to `FOUND.NNN\FILENNNN.CHK` as chkdsk /f does, once the volume map proves each chain whole
   - Done when: the directory's allocation is durable before its entry is published; an unreadable FAT stops the recovery with chain order kept; an append cursor avoids rescans; a remount test reads a recovered file back.
   - Until then a volume with lost chains is never marked clean, so every mount runs the full repair pass (Q155); done when a recovered volume mounts clean.
+- [ ] A FAT link cut short inside its four bytes is told from a good one: the mirror compare takes the copy that keeps the chain valid instead of always the first
+  - From `05-storage-filesystems/TODO-04` section 24 (review, 2026-12-16): a directory growing from cluster 2 to 300 can leave `0x0FFFFF2C` in the first FAT, which the repair copies over the good second one, and the volume is then refused.
+  - Done when: a power cut at each byte of a link, in either FAT copy, leaves a volume that mounts with every file.
+- [ ] A cluster allocated for growth and not yet linked when the power fails is given back by the repair, so a full volume does not lose its last one
+  - From the same review: growth now allocates on the device before it links. Done when: a crash sweep on the last free cluster ends with the free count whole and the volume clean.
 - [ ] Releasing a chain reports what it could not free (`fat32_free_chain` returns its result), so a replace or truncate that left clusters allocated records it for fsck instead of losing them silently (section 44 round)
 
 ## 46. FAT32 write-path performance: growth, gaps and first clusters
@@ -2630,6 +2635,9 @@ The performance half of section 44: each item names the redundant FAT lookup or 
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
 - [ ] Small gapped writes perform two read-modify-write cycles per sector
   - Close with: same finding as "Small gapped writes perform two read-modify-write cycles on the same sector" in this section.
+- [ ] Create and rename read the whole directory several times under the volume lock
+  - P2, performance pass of 05-storage-filesystems/TODO-04 section 24: separate walks look for the name, the 8.3 tail and the free slots (`src/kernel/fs/fat32/fat32_write.c`, `src/kernel/fs/fat32/fat32_dir.c`); a nearly full directory costs thousands of reads per new file.
+  - Done when: one checked walk finds all three, with the end-of-directory scrub and orphan handling kept, and a test counts one read of each directory sector per create.
 - [ ] A replace frees a large old chain in bounded batches
   - P2, performance pass at `d90986de9`, `src/kernel/fs/fat32/fat32_ops.c:1458-1467`: `fat32_free_chain` and `scache_flush` run under one volume-lock hold, so replacing a large fragmented file stalls every other user of the volume.
   - Release the lock between batches; keep successor checks, pending-reclaim accounting and repair marking; test that a competing metadata operation runs during the reclaim.

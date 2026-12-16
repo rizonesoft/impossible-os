@@ -10,6 +10,7 @@
 
 #include "fat32_internal.h"
 #include "libc/string.h"
+#include "kernel/kchecksum.h"
 #include "kernel/mm/pmm.h"
 
 /* The string helpers, name decoders and BPB checks live in fat32_parse.c: every decision
@@ -364,14 +365,53 @@ static int scache_write_blocked(const struct fat32_volume *vol)
     return vol->read_only || (!vol->in_use_marked && !vol->clean_staged);
 }
 
+void scache_keep_in_memory(struct fat32_volume *vol)
+{
+    int i;
+
+    for (i = 0; i < SCACHE_SLOTS; i++)
+        if (vol->cache[i].valid && vol->cache[i].dirty)
+            vol->cache[i].dirty = SCACHE_MEMORY_ONLY;
+}
+
+/* A directory sector that would not go out, and need not: every entry is on the device as
+ * it is here, or is dead here and there a dead one or a long-name slot with no file. The
+ * device's copy is taken, so no later flush fails over it. Anything else stays owed. */
+void scache_settle_dir(struct fat32_volume *vol, uint32_t sector)
+{
+    scache_entry_t *e = scache_lookup(vol, sector);
+    uint8_t disk[512];
+    uint32_t i;
+
+    if (!e || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY)
+        return;
+    e->dirty = SCACHE_UNSETTLED;
+    if (blkdev_read(vol->dev, sector, 1, disk) != 0)
+        return;
+    e->dirty = 1;
+    for (i = 0; i < 512u; i += 32u) {
+        int dead = e->data[i] == 0x00 || e->data[i] == 0xE5;
+        int no_file = disk[i] == 0x00 || disk[i] == 0xE5 || disk[i + 11u] == FAT32_ATTR_LFN;
+
+        if (__builtin_memcmp(&e->data[i], &disk[i], 32) != 0 && !(dead && no_file))
+            return;
+    }
+    memcpy(e->data, disk, 512);
+    e->dirty = 0;
+}
+
 int scache_flush(struct fat32_volume *vol)
 {
     int i;
     int rc = 0;
     for (i = 0; i < SCACHE_SLOTS; i++) {
-        if (vol->cache[i].valid && vol->cache[i].dirty) {
+        if (vol->cache[i].valid && vol->cache[i].dirty && vol->cache[i].dirty != SCACHE_MEMORY_ONLY) {
             if (fat32_dev_write(vol, vol->cache[i].sector, 1,
                                                vol->cache[i].data) != 0) {
+                if (vol->cache[i].dirty == SCACHE_UNSETTLED)
+                    scache_settle_dir(vol, vol->cache[i].sector);
+                if (!vol->cache[i].dirty)
+                    continue;
                 /* Keep the slot dirty so a later flush can retry; the
                  * caller's durability decision needs the failure. */
                 rc = -1;
@@ -632,10 +672,33 @@ uint32_t cluster_to_sector(struct fat32_volume *vol, uint32_t cluster)
 
 /* ---- FSInfo sector I/O ---- */
 
+int fat32_fsinfo_read(struct fat32_volume *vol, uint8_t *buf, uint32_t *count, uint32_t *next)
+{
+    uint32_t sector = vol->bpb.fs_info_sector;
+
+    if (sector < 1u || sector >= vol->bpb.reserved_sectors)
+        return 0;
+    /* twice, so one passing error loses nothing */
+    if (fat32_read_sector(vol, sector, buf) != 0 && fat32_read_sector(vol, sector, buf) != 0)
+        return -1;
+    if (fat32_parse_fsinfo(buf, &vol->bpb, count, next))
+        return 1;
+    /* Its bytes are something else's: the volume has no FSInfo from here on, and no
+     * write of one is owed. */
+    klog(LOG_WARN, "fat32", "FSInfo: invalid signatures, full FAT scan mode");
+    vol->bpb.fs_info_sector = 0;
+    vol->fsinfo_valid = 0;
+    vol->fsinfo_unread = 0;
+    vol->fsinfo_dirty = 0;
+    vol->fsinfo_failed = 0;
+    return 0;
+}
+
 int fat32_fsinfo_flush(struct fat32_volume *vol)
 {
     uint8_t buf[512];
-    int have = 0;   /* buf holds the primary sector already */
+    uint32_t ignored_count, ignored_next;
+    int rc;
 
     /* FSInfo is a hint. A volume mounted without a write path keeps a
      * recounted hint in memory rather than fail every flush and close over
@@ -643,52 +706,34 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
      * its pending count was meant for the disk, so the flush still fails. */
     if (vol->mounted_read_only)
         return 0;
-    if (!vol->fsinfo_valid) {
-        uint32_t ignored_count, ignored_next;
-
-        /* No FSInfo structure: nothing to keep. A configured sector the mount
-         * could not read is not that: its old count may still be on disk, so
-         * it is read again and the kept count (or "unknown") written over it,
-         * or the flush fails and the clean marker is withheld. */
-        if (!vol->fsinfo_unread)
-            return 0;
-        if (fat32_read_sector(vol, vol->fsinfo_sector, buf) != 0)
-            return -1;
-        vol->fsinfo_unread = 0;
-        if (!fat32_parse_fsinfo(buf, &vol->bpb, &ignored_count, &ignored_next))
-            return 0;
-        vol->fsinfo_valid = 1;
-        vol->fsinfo_dirty = 1;
-        have = 1;
-    }
-    if (!vol->fsinfo_dirty)
+    /* A sector the mount could not read is owed a write: its old count may still be on
+     * the disk. The kept count (or "unknown") goes over it, and the clean marker is
+     * withheld until that lands. */
+    if (!vol->fsinfo_unread && !(vol->fsinfo_valid && vol->fsinfo_dirty))
         return 0;
 
-    /* A failure keeps the count dirty: it is written at the next flush, and
-     * fat32_mark_clean withholds the clean marker until it is. */
-    if (!have && fat32_read_sector(vol, vol->fsinfo_sector, buf) != 0)
-        return -1;
-
-    if (*(uint32_t *)&buf[0] != FSINFO_LEAD_SIG)
-        return -1;
-
+    /* One that cannot be read is never made new: nothing says what its bytes are. */
+    rc = fat32_fsinfo_read(vol, buf, &ignored_count, &ignored_next);
+    if (rc != 1) {
+        vol->fsinfo_failed = rc < 0;
+        return rc;
+    }
     *(uint32_t *)&buf[488] = vol->fsinfo_free_count;
     *(uint32_t *)&buf[492] = vol->fsinfo_next_free;
 
-    if (fat32_write_sector(vol, vol->fsinfo_sector, buf) != 0)
+    /* Past the cache: a hint that cannot be written must not stay there as a write
+     * every later operation's flush retries, and fails on. A failure leaves the write
+     * owed: the next flush makes it, and fat32_mark_clean withholds the clean marker
+     * until it does. The copy in the backup boot area is left as it was formatted: the
+     * FAT specification keeps only this one up to date. */
+    if (fat32_write_sectors_multi(vol, vol->bpb.fs_info_sector, 1, buf) != 0) {
+        vol->fsinfo_failed = 1;
         return -1;
-
-    if (vol->fsinfo_sector + 6 < vol->bpb.reserved_sectors) {
-        if (fat32_read_sector(vol, vol->fsinfo_sector + 6, buf) == 0) {
-            if (*(uint32_t *)&buf[0] == FSINFO_LEAD_SIG) {
-                *(uint32_t *)&buf[488] = vol->fsinfo_free_count;
-                *(uint32_t *)&buf[492] = vol->fsinfo_next_free;
-                (void)fat32_write_sector(vol, vol->fsinfo_sector + 6, buf);   /* the backup */
-            }
-        }
     }
-
+    vol->fsinfo_valid = 1;
+    vol->fsinfo_unread = 0;
     vol->fsinfo_dirty = 0;
+    vol->fsinfo_failed = 0;
     return 0;
 }
 
@@ -713,6 +758,61 @@ int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *sn
     }
     *out = *(const uint32_t *)&snap[(cluster * 4u) % 512u] & 0x0FFFFFFF;
     return 0;
+}
+
+/* ---- The rename record (struct fat32_rename_record) ---- */
+
+static uint32_t rename_record_sum(const struct fat32_rename_record *rec)
+{
+    return kcrc32(rec, __builtin_offsetof(struct fat32_rename_record, sum));
+}
+
+int fat32_rename_record_read(struct fat32_volume *vol, struct fat32_rename_record *rec)
+{
+    uint32_t count, next;
+    uint8_t buf[512];
+
+    if (fat32_fsinfo_read(vol, buf, &count, &next) != 1)
+        return 0;
+    __builtin_memcpy(rec, buf + FAT32_RENAME_OFFSET, sizeof(*rec));
+    return rec->magic == FAT32_RENAME_MAGIC && rec->sum == rename_record_sum(rec);
+}
+
+/* 1 when the device was asked to write it, whatever came of that. */
+static int rename_record_put(struct fat32_volume *vol, const struct fat32_rename_record *rec)
+{
+    uint32_t count, next;
+    uint8_t buf[512];
+
+    if (fat32_fsinfo_read(vol, buf, &count, &next) != 1)
+        return 0;
+    __builtin_memcpy(buf + FAT32_RENAME_OFFSET, rec, sizeof(*rec));
+    if (fat32_write_sectors_multi(vol, vol->bpb.fs_info_sector, 1, buf) != 0)
+        klog(LOG_WARN, "fat32", "rename: its record in the FSInfo sector could not be written");
+    return 1;
+}
+
+int fat32_rename_record_write(struct fat32_volume *vol, const struct fat32_dirent_loc *from,
+                               const struct fat32_dirent_loc *to)
+{
+    struct fat32_rename_record rec;
+
+    rec.magic = FAT32_RENAME_MAGIC;
+    rec.from_cluster = from->cluster;
+    rec.from_offset = from->byte_offset;
+    rec.to_cluster = to->cluster;
+    rec.to_offset = to->byte_offset;
+    rec.from = from->de;
+    rec.to = to->de;
+    rec.sum = rename_record_sum(&rec);
+    return rename_record_put(vol, &rec);
+}
+
+void fat32_rename_record_clear(struct fat32_volume *vol)
+{
+    static const struct fat32_rename_record none;
+
+    (void)rename_record_put(vol, &none);
 }
 
 /* The number of free clusters, or FSINFO_UNKNOWN when a FAT sector cannot be

@@ -74,6 +74,35 @@ struct fat32_dir_entry {
     uint32_t file_size;
 } __attribute__((packed));
 
+/* An empty file that owns no cluster: nothing but its own entry says what it is. */
+static inline int fat32_entry_chainless(const struct fat32_dir_entry *de)
+{
+    uint32_t fc = ((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo;
+
+    return !(de->attr & FAT32_ATTR_DIRECTORY) && de->file_size == 0 &&
+           (fc == 0 || fc >= FAT32_EOC);
+}
+
+/* The rename of a chainless file while both its names may be on the device, kept
+ * in the reserved bytes of the FSInfo sector: nothing else says two such entries
+ * were one file. It goes to the device before the new name does and is wiped when
+ * the rename ends. It is only ever a message for the log: another system can put a
+ * file of its own, equal in every byte, where either entry stood, so nothing is
+ * changed or deleted on its word, and no operation fails for want of it. */
+struct fat32_rename_record {
+    uint32_t magic;
+    uint32_t from_cluster, from_offset;
+    uint32_t to_cluster, to_offset;
+    struct fat32_dir_entry from, to;
+    uint32_t sum;                   /* over everything before it */
+} __attribute__((packed));
+
+#define FAT32_RENAME_MAGIC  0x4E525049u     /* "IPRN" */
+#define FAT32_RENAME_OFFSET 64u             /* in FSInfo; bytes 4 to 483 are reserved */
+_Static_assert(sizeof(struct fat32_rename_record) == 88u, "on-disk rename record layout");
+_Static_assert(FAT32_RENAME_OFFSET + sizeof(struct fat32_rename_record) <= 484u,
+               "the rename record stays in FSInfo's reserved bytes");
+
 /* On-disk LFN entry (32 bytes, overlaid on dir entry) */
 struct fat32_lfn_entry {
     uint8_t  seq;               /* Sequence number (ORed with 0x40 for last) */
@@ -92,8 +121,15 @@ typedef struct {
     uint8_t  data[512];    /* sector payload */
     uint32_t last_access;  /* monotonic counter for LRU eviction */
     uint8_t  valid;        /* 1 = slot contains valid data */
-    uint8_t  dirty;        /* 1 = modified, needs write-back */
+    uint8_t  dirty;        /* 1 = modified, needs write-back; or SCACHE_MEMORY_ONLY */
 } scache_entry_t;
+
+/* Modified and never to be written: what a sealed rename left in the cache. The slot stays,
+ * so lookups go on seeing it, and no flush writes it or fails on it. */
+#define SCACHE_MEMORY_ONLY 2u
+/* Modified, and maybe as the device has it: the read that would have told failed. A flush
+ * that cannot write it asks again (scache_settle_dir). */
+#define SCACHE_UNSETTLED   3u
 
 /* Forward declaration */
 struct fat32_volume;
@@ -278,7 +314,6 @@ struct fat32_volume {
     scache_entry_t      cache[SCACHE_SLOTS];
     uint32_t            cache_access;
     /* FSInfo state */
-    uint32_t            fsinfo_sector;
     uint32_t            fsinfo_free_count;
     /* 1 while fsinfo_free_count was counted from the FAT (a scan or fsck) and
      * kept by allocation and release since; 0 for a count read from FSInfo,
@@ -288,6 +323,7 @@ struct fat32_volume {
     int                 fsinfo_valid;
     int                 fsinfo_unread;   /* FSInfo sector configured, mount could not read it */
     int                 fsinfo_dirty;
+    int                 fsinfo_failed;  /* its last read or write failed: a close leaves it alone */
     /* 1 when any sector reached blkdev_write since the last successful
      * blkdev_sync -- lets fat32_vfs_flush skip the (millisecond-class)
      * device cache flush when nothing changed. Writers set it with
@@ -333,6 +369,8 @@ void     lfn_extract_chars(const struct fat32_lfn_entry *lfn,
  * retry) -- mid-sequence callers may ignore it, durability boundaries
  * (fat32_flush_disk -> vfs_flush) must not. */
 int      scache_flush(struct fat32_volume *vol);
+void     scache_keep_in_memory(struct fat32_volume *vol);
+void     scache_settle_dir(struct fat32_volume *vol, uint32_t sector);
 void     scache_invalidate(struct fat32_volume *vol);
 
 /* Sector I/O */
@@ -438,6 +476,10 @@ void     fat32_set_clean_marker(struct fat32_volume *vol);
 /* 0 when the FSInfo sector holds the kept count (or there is none to keep);
  * -1 when it could not be written, and it stays dirty for the next flush. */
 int      fat32_fsinfo_flush(struct fat32_volume *vol);
+/* The one reader of the FSInfo sector: 1 with the sector in `buf`; 0 when the volume has
+ * none, which a sector that reads and is no FSInfo settles for good; -1 when it cannot
+ * be read. */
+int      fat32_fsinfo_read(struct fat32_volume *vol, uint8_t *buf, uint32_t *count, uint32_t *next);
 /* The FAT1 entry of `cluster` from a one-sector snapshot (`snap`, 512 bytes)
  * read once per FAT sector; 0, or -1 when that sector cannot be read. */
 int      fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
@@ -528,10 +570,22 @@ int      fat32_dir_rewrite_entry(struct fat32_volume *vol,
  * there. loc->de must hold the entry, so a failed removal can restore it. */
 int      fat32_dir_remove_entries(struct fat32_volume *vol,
                                   const struct fat32_dirent_loc *loc);
-/* Delete only the LFN run, leaving the file under its 8.3 name. */
+/* Delete only the LFN run, on the device, leaving the file under its 8.3 name.
+ * -1 = it failed and the long name is put back, on the device unless the log says not. */
 int      fat32_dir_drop_long_name(struct fat32_volume *vol,
                                   const struct fat32_dirent_loc *loc);
-/* Take back a just-published entry from the cache, without touching the device. */
+/* Hide an entry from every lookup, in the cache only. Its LFN slots stay, so
+ * whatever the device still holds keeps its long name. */
+int      fat32_dir_hide_entry(struct fat32_volume *vol,
+                              const struct fat32_dirent_loc *loc);
+/* Whether the device has exactly the short entry `loc` gives. */
+int      fat32_dir_entry_intact(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
+/* 0 = the device was read and holds no live entry at `loc`; 1 = it holds one,
+ * or could not be read. */
+int      fat32_dir_entry_on_device(struct fat32_volume *vol,
+                                   const struct fat32_dirent_loc *loc);
+/* Take back a just-published entry that never reached the device, from the
+ * cache, without touching the device. */
 int      fat32_dir_discard_entries(struct fat32_volume *vol,
                                    const struct fat32_dirent_loc *loc);
 
@@ -539,18 +593,33 @@ int      fat32_dir_discard_entries(struct fat32_volume *vol,
 uint8_t  fat32_lfn_checksum(const uint8_t sfn[11]);
 int      fat32_lfn_slot_count(const char *name);
 int      fat32_needs_lfn(const char *name);
+/* Whether a new file can be given `name` and be found by it again: checked before
+ * anything is looked up or allocated for it. */
+int      fat32_name_storable(const char *name);
 int      fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                             const char *name, uint8_t *sfn);
 int      fat32_find_free_dir_slots(struct fat32_volume *vol,
                                     uint32_t dir_cluster, uint32_t count,
                                     uint32_t *out_sector, uint32_t *out_offset,
                                     uint32_t *out_cluster);
-int      fat32_lfn_write_slots(struct fat32_volume *vol,
-                                uint32_t dir_cluster,
-                                const uint8_t sfn[11],
-                                const char *utf8_name,
-                                const struct fat32_dir_entry *sfn_entry,
-                                struct fat32_dirent_loc *out_loc);
+/* Write a new entry and its long-name run whole, but deleted, and flush: no reader
+ * sees it, and what the slots held before is gone. `loc` says where it is. */
+int      fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
+                         const char *name, const struct fat32_dir_entry *de,
+                         struct fat32_dirent_loc *loc);
+/* Make a staged entry live, its run first. The caller flushes. */
+int      fat32_dir_commit(struct fat32_volume *vol,
+                          const struct fat32_dirent_loc *loc);
+/* The rename record. write: `from` is renamed to `to`. Both writers do what they can
+ * and report no failure: a volume may have no FSInfo sector, or one that takes no writes.
+ * write: 1 when the device was asked to write it, so it may be there to clear.
+ * read: 1 when there is one. */
+int      fat32_rename_record_write(struct fat32_volume *vol,
+                                   const struct fat32_dirent_loc *from,
+                                   const struct fat32_dirent_loc *to);
+void     fat32_rename_record_clear(struct fat32_volume *vol);
+int      fat32_rename_record_read(struct fat32_volume *vol,
+                                  struct fat32_rename_record *rec);
 int      fat32_find_free_dir_slot(struct fat32_volume *vol,
                                    uint32_t dir_cluster,
                                    uint32_t *out_sector,
@@ -617,6 +686,8 @@ int      fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
                                 const char *name);
 int      fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
                                const char *name);
+/* The last close of `f`, an open-file slot, deletes its file or empty directory. */
+int      fat32_delete_open(struct fat32_volume *vol, const struct fat32_file *f);
 int      fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
                                 const char *name);
 int      fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,

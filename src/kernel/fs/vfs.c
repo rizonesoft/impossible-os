@@ -738,12 +738,16 @@ static int vfs_release(struct vfs_node *node)
      * open is gone, so nothing is pending any more, and the close fails. */
     if ((node->delete_on_close || node->delete_disposition) && node->ref_count <= 1) {
         /* A directory goes through its parent's rmdir (empty only), a file
-         * through unlink: FAT32's unlink refuses a directory. */
+         * through unlink: FAT32's unlink refuses a directory. A driver that can
+         * deletes by node, so it knows this close from any other delete. */
         const struct vfs_ops *pops = node->parent ? node->parent->ops : (const struct vfs_ops *)0;
         int (*del)(struct vfs_node *, const char *) =
             !pops ? 0 : (node->type & VFS_DIRECTORY) ? pops->rmdir : pops->unlink;
 
-        if (!del || del(node->parent, node->name) != 0) {
+        int deleted = (node->ops && node->ops->delete_open) ? node->ops->delete_open(node)
+                      : del ? del(node->parent, node->name) : -1;
+
+        if (deleted != 0) {
             urc = -1;
             klog(LOG_WARN, "vfs", "delete on close of '%s' failed; the file stays", node->name);
         }

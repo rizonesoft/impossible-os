@@ -44,24 +44,12 @@ static int fat32_dir_publish(struct fat32_volume *vol, uint32_t dir_cluster,
                              const char *name, const struct fat32_dir_entry *de,
                              struct fat32_dirent_loc *loc)
 {
-    uint32_t sector, offset, cluster;
-
-    /* Where the entry sits in the directory's chain is not counted here: a
-     * delete of it drops its directory's listing and index, and only those
-     * (dir_listing_forget). */
-    loc->dir = dir_cluster;
-    loc->ordinal = FAT32_DIR_ORDINAL_UNKNOWN;
-    if (fat32_needs_lfn(name))
-        return fat32_lfn_write_slots(vol, dir_cluster, de->name, name, de, loc);
-    if (fat32_find_free_dir_slot(vol, dir_cluster, &sector, &offset, &cluster) != 0)
+    if (fat32_dir_stage(vol, dir_cluster, name, de, loc) != 0)
         return -1;
-    loc->cluster = cluster;
-    loc->byte_offset = (sector - cluster_to_sector(vol, cluster)) * 512u + offset;
-    loc->run_cluster = loc->cluster;
-    loc->run_offset = loc->byte_offset;
-    loc->run_entries = 1u;
-    loc->de = *de;
-    return fat32_write_dir_entry(vol, sector, offset, de);
+    if (fat32_dir_commit(vol, loc) == 0)
+        return 0;
+    (void)fat32_dir_discard_entries(vol, loc);      /* its short entry never went live */
+    return -1;
 }
 
 int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
@@ -72,7 +60,7 @@ int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     uint32_t first_cluster;
     int i;
 
-    if (!name || !name[0])
+    if (!name || !fat32_name_storable(name))
         return -1;
 
     /* A second entry for a name already taken would shadow nothing and leak on
@@ -118,7 +106,7 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
     uint8_t dot_buf[512];
     int i;
 
-    if (!name || !name[0])
+    if (!name || !fat32_name_storable(name))
         return -1;
 
     /* Idempotent guard: refuse to create a duplicate directory. Without
@@ -189,8 +177,46 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
     return 0;
 }
 
-int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
-                           const char *name)
+/* The open-file slot of the short name `sfn` in directory `dir`, or NULL. */
+static struct fat32_file *fat32_open_slot(struct fat32_volume *vol, uint32_t dir, const uint8_t sfn[11])
+{
+    uint32_t i;
+
+    for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
+        struct fat32_file *o = &vol->open_files[i];
+
+        if (o->in_use && o->dir_cluster == dir && __builtin_memcmp(o->sfn, sfn, 11) == 0)
+            return o;
+    }
+    return (struct fat32_file *)0;
+}
+
+/* Whether the file of `loc` in directory `dir` is open. The VFS asks the same of the name it
+ * was given, which may be another name of the file: an 8.3 name finds it here and not in a
+ * listing. `closing` is the node whose last close deletes it, or NULL: the entry must be
+ * that node's still, not one that took its name. Volume lock held. */
+static int fat32_entry_in_use(struct fat32_volume *vol, uint32_t dir, const struct fat32_dirent_loc *loc,
+                              const struct fat32_file *closing)
+{
+    const struct fat32_file *slot = fat32_open_slot(vol, dir, loc->de.name);
+
+    if (closing)
+        return slot != closing;
+    return slot && slot->node.ref_count != 0;
+}
+
+/* The slot of a file that is gone names none from here on, so it is never handed out for
+ * the next file of that name. The byte is the one that marks a deleted entry. */
+static void fat32_open_slot_gone(struct fat32_volume *vol, uint32_t dir, const uint8_t sfn[11])
+{
+    struct fat32_file *slot = fat32_open_slot(vol, dir, sfn);
+
+    if (slot)
+        slot->sfn[0] = 0xE5;
+}
+
+static int fat32_delete_file_entry(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                             const struct fat32_file *closing)
 {
     struct fat32_dirent_loc loc;
     uint32_t first;
@@ -199,16 +225,43 @@ int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     if (loc.de.attr & FAT32_ATTR_DIRECTORY)
         return -1;           /* would orphan its tree; rmdir owns directories */
+    if (fat32_entry_in_use(vol, dir_cluster, &loc, closing))
+        return -1;
 
     /* The entry leaves the disk before its clusters return to the free pool,
      * so no live entry ever points at freed clusters. */
     if (fat32_dir_remove_entries(vol, &loc) != 0)
         return -1;
+    fat32_open_slot_gone(vol, dir_cluster, loc.de.name);
 
     first = ((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo;
     if (first >= 2)
         fat32_free_chain(vol, first);
     return 0;
+}
+
+int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster, const char *name)
+{
+    return fat32_delete_file_entry(vol, dir_cluster, name, (const struct fat32_file *)0);
+}
+
+/* A renamed file's open node goes with it: a slot is found by directory and short name,
+ * so one left under the old name would be handed out for the next file made there, whose
+ * writes would land in this one; and a delete on close goes by the node's name. Volume
+ * lock held, at the point the file's entry changes. */
+static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir, const uint8_t old_sfn[11],
+                                    const struct fat32_dirent_loc *now, const char *new_name)
+{
+    struct fat32_file *slot = fat32_open_slot(vol, dir, old_sfn);
+
+    if (__builtin_memcmp(old_sfn, now->de.name, 11) != 0)
+        fat32_open_slot_gone(vol, dir, now->de.name);   /* the file replaced */
+    if (!slot)
+        return;
+    __builtin_memcpy(slot->sfn, now->de.name, sizeof(slot->sfn));
+    slot->dirent_cluster = now->cluster;
+    slot->dirent_offset = now->byte_offset;
+    fat32_strcpy(slot->node.name, new_name, VFS_MAX_NAME);
 }
 
 /* Replace an existing file with `src`, keeping every failure and every crash
@@ -232,9 +285,9 @@ int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
  *
  * A case-only difference between the requested name and dst's stored long name
  * keeps the stored spelling. */
-static int fat32_rename_replace(struct fat32_volume *vol,
+static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
                                 const struct fat32_dirent_loc *src,
-                                const struct fat32_dirent_loc *dst)
+                                const struct fat32_dirent_loc *dst, const char *new_name)
 {
     struct fat32_dirent_loc switched = *dst;
     uint32_t src_first = ((uint32_t)src->de.first_cluster_hi << 16) |
@@ -248,6 +301,9 @@ static int fat32_rename_replace(struct fat32_volume *vol,
         klog(LOG_WARN, "fat32", "rename replace-existing: directory; refused");
         return -1;
     }
+
+    if (fat32_entry_in_use(vol, dir_cluster, dst, (const struct fat32_file *)0))
+        return -1;              /* in use: its handles would go on with a freed chain */
 
     /* Whatever can fail without losing anything fails here. Reading dst's sector now
      * makes the switch below a write into the cache: removing src touches far fewer
@@ -278,6 +334,7 @@ static int fat32_rename_replace(struct fat32_volume *vol,
     /* dst names src's chain from here on, on the device or not yet: a listing
      * still holding dst's old entry would open the old chain. */
     fat32_dir_names_changed(vol, dst->dir);
+    fat32_open_slot_renamed(vol, dir_cluster, src->de.name, &switched, new_name);
     if (scache_flush(vol) != 0) {
         /* The switch stays dirty in the cache, which retries it on the next flush;
          * once it lands nothing owns the old chain, which stays allocated. */
@@ -298,10 +355,52 @@ static int fat32_rename_replace(struct fat32_volume *vol,
  * old ones go, so a crash leaves the file under both names rather than none, since
  * a file losing its only name is unrecoverable. Two entries in different sectors
  * cannot change together, so that window cannot be ordered away; fat32_fsck closes
- * it on the dirty mount that follows, keeping one name. New entries that did not reach
- * the device are discarded from the cache and the rename fails; once they are on the
- * device they are never discarded. A new short name and a new run are written
- * together: a run is bound to its short name by checksum. */
+ * it on the dirty mount that follows, keeping one name: two entries of one chain are
+ * one file. An empty file with no chain keeps both, as two empty files, and the log
+ * says so (struct fat32_rename_record). A publication that fails is taken back, and the
+ * rename fails; one that can be neither taken back nor shown absent seals the volume.
+ * A new short name and a new run are written together: a run is bound to its short
+ * name by checksum. */
+
+/* Both names of one file may be on the device: a change made through either (a
+ * truncate, a delete) would leave the next mount a pair it cannot reconcile, or
+ * free the other's data. So the volume takes no more writes this session. The
+ * in-use marker went to the device before any of the rename's writes, so the next
+ * mount repairs it, keeping one name. `gone` is the name lookups lose meanwhile:
+ * only in the cache, and only its short entry, so a name the repair keeps is whole. What
+ * the cache holds unwritten is this rename's alone, since staging flushed all before it: it
+ * stays there for lookups and is owed to nobody, so the other files close as usual. */
+static void fat32_rename_seal(struct fat32_volume *vol, const struct fat32_dirent_loc *gone)
+{
+    vol->needs_repair = 1;
+    (void)fat32_dir_hide_entry(vol, gone);
+    scache_keep_in_memory(vol);
+    vol->read_only = 1;   /* after the hiding, which writes only the cache */
+}
+
+/* Take back new entries whose publication failed: they may have landed all the same. The
+ * short entry goes first and alone, confirmed, then its slots. Unconfirmed, the
+ * device is read: with no entry there the old name is the file's only one, and the
+ * cache keeps it so whatever a later flush writes. */
+static int fat32_rename_unpublish(struct fat32_volume *vol, const struct fat32_dirent_loc *pub,
+                                  const char *new_name)
+{
+    if (fat32_dir_remove_entries(vol, pub) == 0) {
+        klog(LOG_WARN, "fat32", "rename: entries for '%s' did not reach the device; "
+             "rolled back", new_name);
+        return 0;
+    }
+    if (!fat32_dir_entry_on_device(vol, pub) && fat32_dir_discard_entries(vol, pub) == 0) {
+        klog(LOG_WARN, "fat32", "rename: entries for '%s' did not reach the device; "
+             "nothing changed", new_name);
+        return 0;
+    }
+    fat32_rename_seal(vol, pub);
+    klog(LOG_ERROR, "fat32", "rename: entries for '%s' not confirmed taken back, "
+         "volume read-only until repair", new_name);
+    return -1;
+}
+
 static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_cluster,
                                      const struct fat32_dirent_loc *src,
                                      const char *new_name)
@@ -309,6 +408,7 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     struct fat32_dir_entry de = src->de;
     struct fat32_dirent_loc pub;
     uint8_t probe[512];
+    int recorded = fat32_entry_chainless(&de);
 
     /* The old entries' sectors come into the cache first: one that cannot be
      * read refuses the rename before anything is written, rather than after
@@ -320,35 +420,39 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
         klog(LOG_WARN, "fat32", "rename: old entries of '%s' cannot be read; nothing changed", new_name);
         return -1;
     }
+    /* Staging flushes everything written before along with the new entries, which
+     * are still deleted: a write that cannot land refuses the rename here. */
     if (fat32_generate_sfn(vol, dir_cluster, new_name, de.name) != 0 ||
-        fat32_dir_publish(vol, dir_cluster, new_name, &de, &pub) != 0) {
-        klog(LOG_WARN, "fat32", "rename: could not write entries for '%s'", new_name);
+        fat32_dir_stage(vol, dir_cluster, new_name, &de, &pub) != 0) {
+        klog(LOG_WARN, "fat32", "rename: could not prepare entries for '%s'; nothing changed", new_name);
+        return -1;
+    }
+    if (recorded)
+        recorded = fat32_rename_record_write(vol, src, &pub);
+    if (fat32_dir_commit(vol, &pub) != 0) {     /* its short entry never went live */
+        (void)fat32_dir_discard_entries(vol, &pub);
+        klog(LOG_WARN, "fat32", "rename: could not write the long name '%s'; nothing changed", new_name);
+        if (recorded)
+            fat32_rename_record_clear(vol);
         return -1;
     }
     if (scache_flush(vol) != 0) {
-        klog(LOG_WARN, "fat32", "rename: entries for '%s' did not reach the device; "
-             "rolled back", new_name);
-        (void)fat32_dir_discard_entries(vol, &pub);
+        if (fat32_rename_unpublish(vol, &pub, new_name) == 0 && recorded)
+            fat32_rename_record_clear(vol);
         return -1;
     }
+    fat32_open_slot_renamed(vol, dir_cluster, src->de.name, &pub, new_name);
     if (fat32_dir_remove_entries(vol, src) != 0) {
         /* The removal may have reached the device although it reported failure, and
-         * the new entries already have. Discarding them could land before src's
-         * restoration and leave the file with no name, so they stay. Until the old
-         * entries are gone from the device both names own one chain: a change made
-         * through either (a truncate, a delete) would leave the next mount a pair it
-         * cannot reconcile, or free the other's data. So the volume takes no more
-         * writes this session; the in-use marker is already on the device (it went
-         * before the new entries), so the next mount repairs it, keeping one name. */
-        vol->needs_repair = 1;
-        (void)fat32_dir_discard_entries(vol, src);   /* lookups see one name meanwhile */
-        vol->read_only = 1;   /* after the discard, which writes only the cache */
+         * the new entries already have. Taking them back could land before the old
+         * entry's restoration and leave the file with no name, so they stay. */
+        fat32_rename_seal(vol, src);
         klog(LOG_ERROR, "fat32", "rename: old entries for '%s' not confirmed removed, "
              "volume read-only until repair", new_name);
         return 0;   /* the new name is on the device: the rename stands */
     }
-    /* Only src's orphaned slots can still be in the cache; the rename itself is done. */
-    (void)scache_flush(vol);
+    if (recorded)
+        fat32_rename_record_clear(vol);
     return 0;
 }
 
@@ -359,7 +463,7 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     struct fat32_dirent_loc src, dst;
     int rc, dst_rc;
 
-    if (!new_name || !new_name[0])
+    if (!new_name || !fat32_name_storable(new_name))
         return -1;
 
     rc = fat32_dir_lookup(vol, dir_cluster, old_name, &src);
@@ -390,9 +494,10 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
          * entries could not take it anyway: the file already holds that short name. */
         fat32_short_name_to_str(src.de.name, alias);
         if (!fat32_needs_lfn(new_name) && fat32_strcasecmp(alias, new_name)) {
-            if (fat32_dir_drop_long_name(vol, &src) != 0 || scache_flush(vol) != 0)
-                return -1;
-            return 0;
+            rc = fat32_dir_drop_long_name(vol, &src);
+            if (rc == 0)
+                fat32_open_slot_renamed(vol, dir_cluster, src.de.name, &src, new_name);
+            return rc;
         }
         dst_rc = 0;
     }
@@ -400,7 +505,7 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     if (dst_rc == 1) {
         if (!(flags & VFS_RENAME_REPLACE_EXISTING))
             return -1;
-        return fat32_rename_replace(vol, &src, &dst);
+        return fat32_rename_replace(vol, dir_cluster, &src, &dst, new_name);
     }
     return fat32_rename_to_free_name(vol, dir_cluster, &src, new_name);
 }
@@ -622,15 +727,16 @@ out:
     return result;
 }
 
-int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster,
-                 const char *name)
+static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_cluster, const char *name,
+                            const struct fat32_file *closing)
 {
     struct fat32_dirent_loc loc;
     uint32_t first;
 
     if (fat32_dir_lookup(vol, parent_cluster, name, &loc) != 1)
         return -1;
-    if (!(loc.de.attr & FAT32_ATTR_DIRECTORY))
+    if (!(loc.de.attr & FAT32_ATTR_DIRECTORY) ||
+        fat32_entry_in_use(vol, parent_cluster, &loc, closing))
         return -1;
 
     first = ((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo;
@@ -639,6 +745,7 @@ int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster,
 
     if (fat32_dir_remove_entries(vol, &loc) != 0)
         return -1;
+    fat32_open_slot_gone(vol, parent_cluster, loc.de.name);
     /* A listing of the directory just removed names a cluster that is free now
      * and may become another directory's: it must not be taken as that one's. */
     if (vol->dir_cached_cluster == first) {
@@ -650,6 +757,17 @@ int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster,
         fat32_free_chain(vol, first);
     scache_flush(vol);
     return 0;
+}
+
+int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster, const char *name)
+{
+    return fat32_delete_dir_entry(vol, parent_cluster, name, (const struct fat32_file *)0);
+}
+
+int fat32_delete_open(struct fat32_volume *vol, const struct fat32_file *f)
+{
+    return (f->node.type & VFS_DIRECTORY) ? fat32_delete_dir_entry(vol, f->dir_cluster, f->node.name, f)
+                                          : fat32_delete_file_entry(vol, f->dir_cluster, f->node.name, f);
 }
 
 int fat32_set_attr(struct fat32_volume *vol, uint32_t dir_cluster,

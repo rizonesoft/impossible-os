@@ -125,6 +125,7 @@ static int fat32_vfs_set_times(struct vfs_node *node,
                                const filetime_t *mtime_p,
                                const filetime_t *atime_p);
 static int fat32_vfs_flush(struct vfs_node *node);
+static int fat32_vfs_delete_open(struct vfs_node *node);
 
 /* Helper: extract volume from a VFS node */
 static struct fat32_volume *vol_from_node(struct vfs_node *node)
@@ -170,6 +171,7 @@ struct vfs_ops fat32_file_ops = {
     .replace  = fat32_vfs_replace,
     .set_times = fat32_vfs_set_times,
     .flush   = fat32_vfs_flush,
+    .delete_open = fat32_vfs_delete_open,
 };
 
 struct vfs_ops fat32_dir_ops = {
@@ -189,6 +191,7 @@ struct vfs_ops fat32_dir_ops = {
     .set_attr = fat32_vfs_set_attr,
     .set_times = fat32_vfs_set_times,
     .flush   = fat32_vfs_flush,
+    .delete_open = fat32_vfs_delete_open,
 };
 
 static struct vfs_fs_driver fat32_driver = {
@@ -230,10 +233,11 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
     return 0;
 }
 
-/* Close writes FSInfo and then the volume's cached sectors back
- * (fat32_flush_disk: FSInfo is staged in the cache, so the cache goes last).
+/* Close writes the free count and then the volume's cached sectors back.
  * A close refused the lock, or whose write-back failed, reports it: the data
- * may still be only in the cache. */
+ * may still be only in the cache. The free count is the volume's, not the file's: one
+ * that cannot be written stays owed, and a flush or the unmount tries it again and
+ * reports it. The closes between do not, each waiting on the failing sector. */
 static int fat32_file_close(struct vfs_node *node)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -243,7 +247,9 @@ static int fat32_file_close(struct vfs_node *node)
         return 0;
     if (fat32_lock(vol) != 0)
         return -1;
-    rc = fat32_flush_disk(vol);
+    if (!vol->fsinfo_failed)
+        (void)fat32_fsinfo_flush(vol);
+    rc = scache_flush(vol);
     fat32_unlock(vol);
     return rc;
 }
@@ -1498,6 +1504,22 @@ static int fat32_vfs_rmdir(struct vfs_node *parent, const char *name)
     return rc;
 }
 
+static int fat32_vfs_delete_open(struct vfs_node *node)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    int rc;
+
+    if (!vol || vol->read_only)
+        return -1;
+    if (fat32_lock_mutate(vol) != 0)
+        return -1;
+    rc = fat32_delete_open(vol, (const struct fat32_file *)node->fs_data);
+    if (rc == 0)
+        scache_flush(vol);
+    fat32_unlock(vol);
+    return rc;
+}
+
 static int fat32_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -1739,27 +1761,19 @@ void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t count
     vol->fsinfo_dirty = 0;
     vol->fsinfo_free_count = FSINFO_UNKNOWN;
     vol->fsinfo_next_free = 2;
-    vol->fsinfo_sector = vol->bpb.fs_info_sector;
 
-    if (vol->fsinfo_sector >= 1 &&
-        vol->fsinfo_sector < vol->bpb.reserved_sectors) {
+    {
         uint8_t fsi[512];
-        if (fat32_read_sector(vol, vol->fsinfo_sector, fsi) == 0) {
-            if (fat32_parse_fsinfo(fsi, &vol->bpb, &vol->fsinfo_free_count,
-                                   &vol->fsinfo_next_free)) {
-                vol->fsinfo_valid = 1;
+        int rc = fat32_fsinfo_read(vol, fsi, &vol->fsinfo_free_count, &vol->fsinfo_next_free);
 
-                klog(LOG_DEBUG, "fat32",
-                     "FSInfo: %u free clusters, hint cluster %u",
-                     (uint64_t)vol->fsinfo_free_count,
-                     (uint64_t)vol->fsinfo_next_free);
-            } else {
-                klog(LOG_WARN, "fat32",
-                     "FSInfo: invalid signatures, full FAT scan mode");
-            }
-        } else {
-            vol->fsinfo_unread = 1;   /* written at the next flush, or no clean marker */
-        }
+        vol->fsinfo_valid = rc == 1;
+        vol->fsinfo_failed = rc < 0;
+        vol->fsinfo_unread = rc < 0;   /* written at the next flush, or no clean marker */
+        if (rc == 1)
+            klog(LOG_DEBUG, "fat32",
+                 "FSInfo: %u free clusters, hint cluster %u",
+                 (uint64_t)vol->fsinfo_free_count,
+                 (uint64_t)vol->fsinfo_next_free);
     }
     vol->fsinfo_count_exact = 0;   /* a count read from FSInfo is a hint */
     if (!trust_count) {

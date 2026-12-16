@@ -44,12 +44,14 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                        | none  |    51 |
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                      | none  |   107 |
 | [x]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    50 |
-| [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |     3 |
+| [/]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |    42 |
+| [ ]  | `D05 T04 §25` | FAT32 long names in every script                                                | none  |     8 |
+| [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                       | none  |     6 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |   103 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                      | none  |    10 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     6 |
-| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     5 |
-| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    13 |
+| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     7 |
+| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    14 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race               | none  |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                | none  |     3 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation              | none  |     3 |
@@ -266,4 +268,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=5a719f9d1c83ea2662230586f9efce06df2923822b8b3f8b73d187d12a4b91a1 -->
+<!-- track: end sha256=0d1191278b1f57c4bf0213e944478a7347b95a46be756c2776de8830390cb45a -->

@@ -161,6 +161,10 @@ struct vfs_ops {
      * and give it the attributes asked for with VFS_ATTR_ARCHIVE. Optional: a
      * filesystem without it is truncated. */
     int      (*replace)(struct vfs_node *node, uint32_t attributes);
+    /* The last close deletes the file or empty directory this node has open, and
+     * no other that has taken its name since. Optional: without it the close goes
+     * through the parent's unlink or rmdir, by name. */
+    int      (*delete_open)(struct vfs_node *node);
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */

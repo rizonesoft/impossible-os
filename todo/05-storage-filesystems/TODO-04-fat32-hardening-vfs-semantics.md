@@ -70,7 +70,9 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  21   | FAT32 chain reads that fail, and nodes a handle holds                                 | --                                                 |  [/]   |
 | 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
-| 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [ ]   |
+| 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [/]   |
+| 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [ ]   |
+| 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [ ]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -774,6 +776,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] Unlink and a replacing rename refuse a target that an open claimed after the VFS checked `ref_count`, rechecked under the volume lock before any cluster is freed
   - P1, round 1 of section 17 at `1517216ea`: `vfs_unlink` (`src/kernel/fs/vfs.c:969-973`) and `vfs_rename_ex` check the reference, then call the driver; a thread preempted between the two lets an open complete, and its handle then reads freed clusters. Predates the volume lock: kernel threads are preempted at any tick.
   - Test: an open completed between the VFS check and the driver call; the unlink fails and the handle still reads its own bytes.
+  - Section 24 put the recheck in the driver (`fat32_entry_in_use`, `src/kernel/fs/fat32/fat32_write.c`), for an open that has its reference; the window before the reference is what is left (plan pass of section 24, P1).
 - [ ] The last close of a node is elected once, so two closes of a delete-pending file cannot both see another open and skip the delete
   - P2, round 1 of section 17: `vfs_release` (`src/kernel/fs/vfs.c:739-756`) reads `ref_count` before the driver close and decrements after it, unlocked; a close now waits on the volume lock, which widens the window.
   - Test: two opens of a delete-pending file closed together against an occupied volume lock; the file is gone and new opens are not refused as delete-pending.
@@ -800,15 +803,111 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 
 Section 17 made the old-entry side safe: a removal it cannot confirm turns the volume read-only, and the in-use marker is always on the device before, so the next mount's repair keeps one name. The reconciliation pass at `d00e74503` found two cases that still escape it.
 
-- [ ] A failed publication whose rollback cannot be confirmed turns the volume read-only, keeping the chain, so no change through the source can follow
-  - P2, reconciliation pass of section 17 at `d00e74503`, `src/kernel/fs/fat32/fat32_write.c:328-332`: the destination may land though its flush reports failure, and the rollback discards it only in the cache.
-  - Test: a landed publication error, rollback writes failing, a truncate of the source refused; a fresh mount keeps one name.
-- [ ] The repair keeps one name of a pair of clusterless entries a rename left, as it does for a pair sharing a chain
-  - P2, reconciliation pass of section 17 at `d00e74503`, `fat32_fsck.c:417-421` skips zero-size entries without a chain, so an empty file renamed when the old entry's removal did not land keeps both names.
-  - Test: a truncated-to-zero file renamed with the old entry's write failing, then a fresh mount: one name.
-- [ ] Commit: `"fs/fat32: a rename that fails half way leaves one name"`
+- [x] A failed publication is taken back on the device; one that landed and cannot be taken back turns the volume read-only and keeps the chain
+  - The rollback deletes the new short entry first and alone, then its long-name slots. Unconfirmed, the device is read: with no entry there the volume goes on, otherwise it is sealed until repair.
+  - Everything written before the rename is flushed first, so a device that takes no writes refuses it with nothing changed.
+- [x] A rename of an empty file that power cuts off leaves two empty files, and the log names both by their 8.3 names
+  - Such a file has no chain to show that two entries are one file. The rename is noted in the reserved bytes of the FSInfo sector while it runs (`struct fat32_rename_record`, Q160), so the next repair can say what may have happened.
+  - The repair deletes nothing on the word of that note: another system can put a file equal in every byte where either entry stood. Both stay, and the note is wiped.
+  - No rename or mount fails for want of the note or of the FSInfo sector. One that cannot be read or written keeps its bytes, fails no close, is reported by a flush, and withholds the clean marker (`src/kernel/fs/fat32/fat32_core.c`).
+  - A boot sector whose FSInfo field points into the backup boot sector has no FSInfo, so nothing is written there (`src/kernel/fs/fat32/fat32_parse.c`).
+  - A name that ends in a dot is refused, since its 8.3 form reads back without it; one that starts with a dot gets a long name.
+- [x] Review finding: a new entry is written whole but deleted, flushed, and made live by one byte, so a write cut short cannot show the slot's previous file under the new name
+- [x] Review finding: a directory that grows has its new cluster allocated on the device before anything links to it
+- [x] Review finding: a name past ASCII is refused, since it could not be found again and its short name could read as deleted; names in every script are section 25
+- [x] Review findings: links cut inside their four bytes, and a cluster allocated but not linked, belong to every growing chain -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` section 45 (both filed there)
+- [x] Plan finding: a rollback must not leave the file under neither requested name (short entry first, slots after)
+- [x] Plan findings: allocation failure, the full volume and the last free cluster (no cluster is allocated, so none of the three can happen)
+- [x] Plan finding: the test must fail the publishing write itself (`fault_lba` in the fixture fails chosen writes of one sector, landed or not)
+- [x] Commit: `"fs/fat32: a rename that fails half way loses no file"`
 
-**Test checkpoint:** both tests pass, and each fails with its fix removed.
+**Test checkpoint:** a failed publication is tested staged, landed or not, taken back or not, through the file system's own lookup too; an empty file's rename with its old entry's sector or the record's sector failing, and with power lost at every write; a record over two files in four states on six kinds of device; a write cut at twelve places over slots that name other files; a directory that grows. Each leaves the file a requested name after repair and deletes no other, and each test fails with its fix removed.
+
+> **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: a failed rename is taken back or stops the volume", "FAT32: an empty file's failed rename loses no name", "FAT32: an empty file's rename survives a crash at every write", "FAT32: a rename record never deletes a file", "FAT32: a rename record that cannot be written", "FAT32: an FSInfo sector that fails stops no other file", "FAT32: a sector that is no FSInfo is left alone", "FAT32: a torn rename takes no other file's data", "FAT32: a rename that grows the directory survives a crash", "FAT32: names past ASCII are refused", "FAT32: a file renamed while it is open", "FAT32: an open file is not deleted by its 8.3 name".
+
+> **Notes:**
+> - What shipped: staged publication for every new entry (`fat32_dir.c`); rollback, device read-back and sealing (`fat32_write.c`); the rename record (`fat32_core.c`) and the repair that reports it (`fat32_fsck.c`).
+> - How it integrates: the in-use marker is on the device before the first write, so the next mount repairs a sealed volume; only an empty file's rename writes a record, two FSInfo writes.
+> - Downstream effects: both findings the section 17 reconciliation filed are closed; a rename is refused when earlier writes cannot reach the device, and creating a short-named file costs one more flush.
+> - Canonical doc: [`docs/storage/fat32-vfs.md`](../../docs/storage/fat32-vfs.md), Renames.
+> - Scope boundary: replace over an existing name stays with section 16; a disk that reorders its own cache stays with its ordering item; a cut rename of an empty file leaves both names, by decision (Q160).
+
+- [x] Plan finding: the long-name slots are flushed before the short entry goes live, in one sector too, so no tear leaves a file under its 8.3 alias alone
+- [x] Plan findings: the FSInfo field is checked against the backup boot sector, and the mount reads the sector through the shared reader
+- [x] Plan finding: a new name that ends in a dot is refused
+- [x] Nine plan findings on a stale or unreadable rename record (a file deleted, damage called clean, a mount refused). The repair no longer acts on the record, which closes all of them ("FAT32: a rename record never deletes a file")
+- [x] Plan findings: an FSInfo write that fails leaves nothing in the sector cache for a later rename to fail on, and the note is not wiped on a volume marked clean
+- [x] Plan findings: the note never makes its sector new, so a sector that is no FSInfo keeps its bytes, and the log says two empty files may be one, not that they are
+- [x] Plan findings: one reader of the FSInfo sector decides for every user. One that reads and is no FSInfo is settled for good
+- [x] Plan findings: a free count writes only the FSInfo sector the boot sector names ("FAT32: a free count writes one sector")
+- [x] Plan findings: a failed rename to a file's own 8.3 name puts the long name back on the device before it returns, or logs that it could not ("FAT32: rename to own alias reports failure")
+- [x] Plan findings: an FSInfo sector that cannot be read is never made new, and a close does not fail for a free count that cannot be written
+- [x] Plan finding: a file renamed while it is open keeps its handles, so a new file under the old name is never written through them ("FAT32: a file renamed while it is open")
+- [x] Plan finding: the two rollback tests fail the write that publishes the short entry, not the staging before it
+- [x] Plan finding: an open file or directory is not deleted by its 8.3 name, and a deleted file's node is never handed out for a new file of that name ("FAT32: an open file is not deleted by its 8.3 name")
+- [x] Plan finding: an open that lands between the lookup and the reference -> XREF: section 23 (item: "Unlink and a replacing rename refuse a target that an open claimed after the VFS checked")
+- [x] Plan finding: the last close deletes its own node's file (`delete_open`, `include/kernel/fs/vfs.h`), never one that took the name, and opens no way for any other delete (same test)
+- [x] Plan finding: on a volume a failed rename sealed, the other files close without an error; what that rename left in the cache stays for lookups and is never written (both failed-rename tests)
+- [x] Plan finding: a directory sector that takes no more writes fails only what needs it; a write nothing depends on is let go, one that holds an entry the device lacks stays owed (the two failing-directory-sector tests)
+- [x] Plan finding: repair drops either name of one chain: when the second cannot be removed and is intact on the device, the first goes (`FAT32: repair drops the name it can of two`)
+- [x] Plan finding: a file or directory whose own entry cannot be deleted leaves nothing owed when the device still has that entry (`FAT32: a failing directory sector stops no other file`)
+- [x] Plan finding: repair finds the first name by its place, so another file's long name equal to its 8.3 name changes nothing (last shape of the same test)
+- [x] Plan finding: a directory sector whose check could not be read is checked again by the next flush that cannot write it (the unlink and rmdir cases with a failed read)
+- [x] Plan finding: a commit whose long-name slots cannot be flushed is discarded, never sealed, since its short entry never went live (`FAT32: a failing directory sector stops no other file`)
+- [x] Plan finding: when the first name goes instead and its removal lands unconfirmed, the device decides for it too (last shape of `FAT32: repair drops the name it can of two`)
+- [x] A successful FSInfo reset still leaves every close failing
+  - Round finding open when the review chain stopped; fixed by the single FSInfo reader and the write past the cache.
+- [x] A failed record read seals a volume before any record write was attempted
+  - Round finding open when the review chain stopped; fixed since the note is optional and never seals.
+- [x] Repair and settling under two or more disk faults at once -> XREF: section 26
+- [x] Performance finding: a close leaves an FSInfo sector known to fail alone; a flush or the unmount tries it again (`FAT32: an FSInfo sector that fails stops no other file`)
+- [x] Performance finding: repair reaches the first of two names from its table, without walking the directory again (`FAT32: repair reads a directory once for all its names`)
+- [x] Performance finding: a name that cannot be stored is refused before anything is looked up or allocated (`FAT32: names past ASCII are refused`)
+- [x] Performance finding: a rename clears its FSInfo note only when it wrote one, and removing a short name scans the sector cache once
+- [x] Performance finding: create and rename walk the directory several times -> XREF: 02-kernel-core/TODO-12 section 46 (item: "Create and rename read the whole directory several times")
+- [x] Performance finding: a failed removal is read back up to three times -> XREF: section 26 (item: "An entry change (publish, remove, put back) reports landed")
+
+---
+
+## 25. FAT32 long names in every script
+
+> **Spawned-by:** §24 (review)
+
+> **User impact:** a file cannot be given a name with an accented, Cyrillic or Chinese character on a FAT32 volume, and one written by another system is listed with `_` in place of each, so it cannot be opened by its real name.
+
+Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT32 code copies bytes both ways. Section 24 refuses such names, because what was written could not be read back. This section converts them.
+
+- [ ] Reading: a long-name run is decoded from UTF-16 to UTF-8, surrogate pairs included, in listing, stat, lookup and repair; a run that is not valid UTF-16 falls back to the short name
+- [ ] Writing: a name is encoded from UTF-8 to UTF-16, its slots counted in UTF-16 units up to 255; invalid UTF-8 is refused
+- [ ] The conversions in `src/kernel/nt/nls_cp.c` are used, not a second copy; the fuzz target over `fat32_parse.c` still builds on the host
+- [ ] Short names: a character past ASCII becomes `_` with a numeric tail, and a first byte of 0xE5 read from another system's volume is handled as 0x05 on the disk
+- [ ] Lookup ignores case past ASCII with the kernel's Unicode fold, as Windows does
+- [ ] Every buffer that holds a name fits 255 UTF-16 units as UTF-8 (`FAT32_MAX_NAME`, the VFS entry name), or the longer name is refused before anything is written
+- [ ] A file or directory opens by its 8.3 name too, as on Windows and Linux: today only delete, rename and attribute changes find it by that name
+  - Test: `EXAMPL~1.TXT` opens the same node as `example.txt`, and a missing 8.3 name still costs no second walk of a long directory.
+- [ ] Commit: `"fs/fat32: long names in every script"`
+
+**Test checkpoint:** files named in Cyrillic, Chinese and with an emoji are created, listed, found in another case, renamed and deleted, and `fsck.fat -n` and a Linux mount of the image agree on the names; a name of 255 units works and one of 256 is refused.
+
+---
+
+## 26. One rule at the FAT32 sector cache for a write that fails
+
+> **Spawned-by:** §24 (review)
+
+> **User impact:** on a disk with a failing directory sector, a combination of faults no call site thought of can still make saving or closing an unrelated file fail until the volume is mounted again.
+
+Section 24 compares a directory sector with the device after a failed write, so a write nothing depends on is let go. Each caller asks for that comparison itself (seven places in `src/kernel/fs/fat32/fat32_dir.c`), and its last four plan passes each found one more place or fault combination. This section moves the decision into the sector cache, where every failed write passes once.
+
+- [ ] The flush in `src/kernel/fs/fat32/fat32_core.c` settles every failed sector by one rule: equal to the device or differing only in dead entries, let go; anything else, or a read that fails, stays owed and is asked again
+- [ ] The callers in `src/kernel/fs/fat32/fat32_dir.c` no longer settle; the per-call-site helper is removed
+- [ ] An entry change (publish, remove, put back) reports landed, not landed or unknown from one read-back, and the rename, delete and repair code acts on that answer alone
+- [ ] One test covers the class: create, rename, replace, unlink, rmdir and repair, each with every directory write failing, torn or landing unconfirmed, and with the read-back working or failing
+  - After each case the file has one whole name, an unrelated file opens, writes, renames and closes, and the next repair leaves nothing to fix.
+- [ ] Later findings of section 24's reviews that need two or more disk faults at once are settled here
+- [ ] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
+
+**Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass unchanged.
 
 ---
 
@@ -845,24 +944,25 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 ## OS Comparison
 
 
-| ⭐  | Feature                | 🪟 Win11                  | 🐧 Linux                       | 🚀 Impossible OS                                           |
-| --- | ---------------------- | ------------------------- | ------------------------------ | ---------------------------------------------------------- |
-| 💎  | BPB validation + dirty | ✅ fastfat strict check   | ✅ fat_fill_super + DIRTY      | ✅ §1 -- validate_bpb + dirty                              |
-| 💎  | FSInfo FreeCount       | ✅ maintained + scan      | ✅ count_free fallback         | ✅ §2 -- scan + sync                                       |
-| 💎  | Dual-FAT mirror        | ✅ both written + repair  | ✅ both written, no repair     | ✅ §3 -- write + compare                                   |
-| 💎  | LFN write              | ✅ full LFN R/W           | ✅ fat_add_entries             | ✅ §4 -- full LFN R/W                                      |
-| 💎  | FAT32 timestamps       | ✅ FILETIME encode        | ✅ fat_time_unix2fat           | ✅ §5 -- FILETIME + tz bias                                |
-| 💎  | FAT32 fsck             | ✅ chkdsk full check      | ✅ fsck.fat cross-link         | ✅ §6 -- cross-link + lost                                 |
-| 💎  | Case-insensitive paths | ✅ per-driver fold        | ✅ per-mount nocase            | ✅ §7 -- per-driver fold                                   |
-| 💎  | Share-mode enforcement | ✅ per-FCB share check    | ✅ POSIX locks                 | ✅ §8 -- per-handle check                                  |
-| 💎  | Delete-on-close        | ✅ DELETE_ON_CLOSE flag   | ✅ unlink-then-keep-open       | ✅ §9 -- last-close unlink                                 |
-| 💎  | Byte-range locks       | ✅ LockFile/UnlockFile    | ✅ fcntl F_SETLK               | ✅ §10 -- vfs_lock_file                                    |
-| 💎  | Win32 feature stubs    | ✅ full ADS/ACL/vol       | ❌ POSIX only                  | ✅ §11 -- ADS/vol/reparse                                  |
-| 💎  | SFN tail collision     | ✅ ~1-~9, 5-char ~10+     | ✅ fat_gen_ks_short hash       | ✅ §12 -- ~1-~99 loop                                      |
-| 💎  | 4 GiB write guard      | ✅ rejects at limit       | ✅ fat_cont_expand check       | ✅ §13 -- write + truncate                                 |
-| 💎  | Opportunistic locks    | ✅ L1/L2/Batch/R/RW/RH    | ⚠️ POSIX leases only           | ✅ §14 -- Level 1/2                                        |
-| 💎  | VFS_O_TRUNC end-to-end | ✅ TRUNCATE_EXISTING flag | ✅ POSIX O_TRUNC               | ⬜ §15 -- planned (3 prereqs)                              |
-| 💎  | Volume lock            | ✅ Vcb ERESOURCE, IRQs on | ✅ per-volume mutex (`s_lock`) | ✅ §17 -- sleepable mutex, IRQs on, refuses atomic callers |
+| ⭐  | Feature                 | 🪟 Win11                  | 🐧 Linux                       | 🚀 Impossible OS                                           |
+| --- | ----------------------- | ------------------------- | ------------------------------ | ---------------------------------------------------------- |
+| 💎  | BPB validation + dirty  | ✅ fastfat strict check   | ✅ fat_fill_super + DIRTY      | ✅ §1 -- validate_bpb + dirty                              |
+| 💎  | FSInfo FreeCount        | ✅ maintained + scan      | ✅ count_free fallback         | ✅ §2 -- scan + sync                                       |
+| 💎  | Dual-FAT mirror         | ✅ both written + repair  | ✅ both written, no repair     | ✅ §3 -- write + compare                                   |
+| 💎  | LFN write               | ✅ full LFN R/W           | ✅ fat_add_entries             | ✅ §4 -- full LFN R/W                                      |
+| 💎  | FAT32 timestamps        | ✅ FILETIME encode        | ✅ fat_time_unix2fat           | ✅ §5 -- FILETIME + tz bias                                |
+| 💎  | FAT32 fsck              | ✅ chkdsk full check      | ✅ fsck.fat cross-link         | ✅ §6 -- cross-link + lost                                 |
+| 💎  | Case-insensitive paths  | ✅ per-driver fold        | ✅ per-mount nocase            | ✅ §7 -- per-driver fold                                   |
+| 💎  | Share-mode enforcement  | ✅ per-FCB share check    | ✅ POSIX locks                 | ✅ §8 -- per-handle check                                  |
+| 💎  | Delete-on-close         | ✅ DELETE_ON_CLOSE flag   | ✅ unlink-then-keep-open       | ✅ §9 -- last-close unlink                                 |
+| 💎  | Half-done rename repair | ✅ chkdsk                 | ✅ fsck.fat, when run          | ✅ §24 -- at mount; an empty file keeps both names, logged |
+| 💎  | Byte-range locks        | ✅ LockFile/UnlockFile    | ✅ fcntl F_SETLK               | ✅ §10 -- vfs_lock_file                                    |
+| 💎  | Win32 feature stubs     | ✅ full ADS/ACL/vol       | ❌ POSIX only                  | ✅ §11 -- ADS/vol/reparse                                  |
+| 💎  | SFN tail collision      | ✅ ~1-~9, 5-char ~10+     | ✅ fat_gen_ks_short hash       | ✅ §12 -- ~1-~99 loop                                      |
+| 💎  | 4 GiB write guard       | ✅ rejects at limit       | ✅ fat_cont_expand check       | ✅ §13 -- write + truncate                                 |
+| 💎  | Opportunistic locks     | ✅ L1/L2/Batch/R/RW/RH    | ⚠️ POSIX leases only           | ✅ §14 -- Level 1/2                                        |
+| 💎  | VFS_O_TRUNC end-to-end  | ✅ TRUNCATE_EXISTING flag | ✅ POSIX O_TRUNC               | ⬜ §15 -- planned (3 prereqs)                              |
+| 💎  | Volume lock             | ✅ Vcb ERESOURCE, IRQs on | ✅ per-volume mutex (`s_lock`) | ✅ §17 -- sleepable mutex, IRQs on, refuses atomic callers |
 
 > After §1-§14, FAT32 matches fastfat.sys spec correctness and exceeds dosfstools with in-kernel fsck.
 > §7 (unified VFS case-fold) is the architectural win -- one implementation benefits all filesystem drivers.
