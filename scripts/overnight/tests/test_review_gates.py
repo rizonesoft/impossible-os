@@ -832,6 +832,17 @@ def test_a_concurrent_pass_is_refused_even_in_the_endgame(tmp_path):
 
 # ---------------------------------------------------------------------------------------------- section 78 round
 
+def test_a_lens_named_after_the_level_is_no_part_of_the_title():
+    """2026-12-16: a completion pass wrote "[P3][plan-delivery]", none of its findings could be read, and none was
+    filed. The scope tag the spawner strips stays in the title."""
+    found = g.parse_findings("- [low] [P3][plan-delivery] Late (a/b.c:2-4)\n  why\n"
+                                  "- [medium] [P2] Plain (a/b.c:5)\n- [high] P1 [settled] Old (a/b.c:6)\n"
+                                  "- [low] [P3][settled] Older (a/b.c:7)\n")
+    assert [(f["level"], f["title"], f["locs"]) for f in found] == [
+        ("P3", "Late", [("a/b.c", 2, 4)]), ("P2", "Plain", [("a/b.c", 5, 5)]),
+        ("P1", "[settled] Old", [("a/b.c", 6, 6)]), ("P3", "[settled] Older", [("a/b.c", 7, 7)])]
+
+
 def test_a_finding_the_parser_cannot_read_makes_the_receipt_undecided(tmp_path):
     log = tmp_path / "mixed.out"
     log.write_text("%s\n- [medium] a P2 finding tagged at its end P2\n- [low] P3: a small one (a.py:1)\n"

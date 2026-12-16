@@ -54,7 +54,8 @@ import todo_fence  # noqa: E402  (the one rule for what a `## N.` heading is)
 REFUSED = 4
 NON_PLAN = ("round", "performance", "completion", "reconciliation")
 WAVE_KINDS = NON_PLAN
-FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] \[?(?P<level>P[123])\]?:? (?P<title>.+?)"
+FINDING_RE = re.compile(r"^- \[(?P<sev>[a-z]+)\] \[?(?P<level>P[123])\]?"
+                        r"(?:\[(?!fix-range\]|settled\])[a-z-]+\])?:? ?(?P<title>.+?)"
                         r"(?: \((?P<loc>[^()]*?:\d+(?:-\d+)?(?:, *[^()]*?:\d+(?:-\d+)?)*)\))?\s*$")
 LOC_RE = re.compile(r"(?P<path>[^,:\s][^,:]*?):(?P<a>\d+)(?:-(?P<b>\d+))?")
 REJECTED_RE = re.compile(r"^\s*rejected:", re.I | re.M)
