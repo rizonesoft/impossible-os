@@ -49,4 +49,4 @@ For the watcher that means: decide instead of asking, repair what you meet at it
 
 ## Limits
 
-Never start or stop the run or any other session, never push from the primary tree, never commit for a writer. In chat, report only actions taken, one line each.
+Never start or stop the run or any other session (a stopped Brand, Fonts or SDK runner is started for a waiting request by the on-call timer, `scripts/watcher/on_call.py`, not by you), never push from the primary tree, never commit for a writer. In chat, report only actions taken, one line each.
