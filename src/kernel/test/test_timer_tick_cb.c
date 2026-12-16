@@ -168,13 +168,17 @@ static void test_tick_above_dispatch_leaves_dpcs(void)
     uint32_t tpr = 0, spins = 0, early, level, ticks, ran;
     uint64_t flags, start;
     KIRQL old;
+    int queued;
 
     s_tick_dpc_irql = 0;
     KeInitializeDpc(&s_tick_dpc, tick_irql_dpc, (void *)0);
+    /* At the head: one drain runs a bounded batch, and a full queue ahead of it
+     * would leave it there after the lower. */
+    KeSetImportanceDpc(&s_tick_dpc, HighImportance);
 
     flags = local_irq_save();
     KeRaiseIrql(DIRQL_MIN, &old);
-    KeInsertQueueDpc(&s_tick_dpc, (void *)0, (void *)0);
+    queued = KeInsertQueueDpc(&s_tick_dpc, (void *)0, (void *)0);
     if (lapic_available()) {
         tpr = lapic_read(LAPIC_REG_TPR);
         lapic_write(LAPIC_REG_TPR, 0);
@@ -194,6 +198,7 @@ static void test_tick_above_dispatch_leaves_dpcs(void)
     (void)KeRemoveQueueDpc(&s_tick_dpc);
     local_irq_restore(flags);
 
+    TEST_ASSERT(queued, "the DPC is queued");
     TEST_ASSERT(ticks >= 3u, "ticks landed on the raised thread");
     TEST_ASSERT_EQ(early, 0u, "no tick ran the DPC below the interrupted level");
     TEST_ASSERT_EQ(level, (uint32_t)DIRQL_MIN, "the thread is still at its own level");

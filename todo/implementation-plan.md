@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T07 §20` | A Thread Never Starts or Resumes at Another's IRQL                                                   | none       |    15 |
+| [/]  | `D02 T07 §20` | A Thread Never Starts or Resumes at Another's IRQL                                                   | none       |    16 |
 | [ ]  | `D05 T04 §25` | FAT32 long names in every script                                                                     | none       |    15 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     6 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none       |    10 |

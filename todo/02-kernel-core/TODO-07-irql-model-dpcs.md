@@ -433,6 +433,7 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
   - Observed by reading `KeRaiseIrql` (`src/kernel/sched/irql.c`) and `spin_unlock_irqrestore`. Not reproduced: the path is `KeSynchronizeExecution` called under a spinlock, and no driver binds a KINTERRUPT yet.
   - Effect when reached: `spin_lock_irqsave`, raise to a DIRQL, lower to DISPATCH (writes TPR 0x20), unlock to PASSIVE (no write), so vectors 0x20-0x2F stay masked until the next class-changing transition.
   - A likely shape is a per-CPU shadow of the programmed TPR that the skip compares against, written on restore only when it differs.
+  - It must also end the needless write on `INT 0x80` and `INT 0x2E`: the gate raises the level in software only, then the entry lower in `src/kernel/sched/syscall.c` writes 0 over 0 (section 20's performance pass, P3).
 - [x] Feed counters into kernel logging: `irql_telemetry_dump()` sums per-CPU `irql_violations` + `irql_forced_lowers` to klog for boot/runtime health checks.
 - [ ] Raising and lowering IRQL stays on one CPU when threads run on several: `KeRaiseIrql`, `KeLowerIrql` and the checks read the CPU, then its level.
   - Found 2026-12-10. A thread that moves in between changes another CPU's level. Not reachable while threads run on the boot CPU only.
@@ -701,9 +702,11 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 
 - [x] [plan-delivery] Persistent allocation failure can hang the pressure test without timer ticks: rejected, no code changed
   - P1, completion pass at `631142efb`, `src/kernel/test/test_pressure.c:916-930`
-  - That case tests a timed sleep, whose only wake is the timer, as for every sleep in the kernel. It is older than this section (`bb142b4eba`), which promises waits without a timer for the level tests only. If the timer stops there, the test run fails at its own deadline.
+  - That case tests a timed wait in which no frame is freed, so only the timer can end it at its deadline. A freed frame would wake it for a retry. It is older than this section (`bb142b4eba`), which promises waits without a timer for the level tests only. If the timer stops there, the test run fails at its own deadline.
 - [x] [record] The TODO promised a switch on the first lower-level tick unconditionally: the note above now says when
   - P3, completion pass at `631142efb`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:695`
+- [x] [record] Pressure wait has a second wake source: the rejection above now names it
+  - P3, reconciliation pass at `b3c946487`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:704`
 
 ---
 
