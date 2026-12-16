@@ -1242,7 +1242,7 @@ def test_a_start_refuses_an_identity_its_readers_would_refuse():
             r = subprocess.run(["bash", "scripts/run.sh", "start"], cwd=root,
                                env={**env, **extra, "RUN_MAIN_LOCK": str(root.parent / "m.lock")},
                                capture_output=True, text=True, errors="replace", timeout=60)
-            assert r.returncode != 0 and "must be an absolute socket path" in r.stderr, (extra, r.returncode, r.stderr)
+            assert r.returncode != 0 and "REFUSED: " in r.stderr and "[A-Za-z0-9_-]" in r.stderr, (extra, r.returncode, r.stderr)
             assert not (root / ".claude/state/run-identity").exists(), extra
             assert not (root / ".claude/state/sequencer-armed").exists(), extra
             assert "new-session" not in (log.read_text() if log.exists() else ""), extra
@@ -2960,6 +2960,9 @@ def test_the_run_never_takes_stops_or_reads_a_terminal_or_the_watcher(tmp_path):
         return subprocess.run(["bash", "-c", f'. "{common}"; {body}'], cwd=tmp_path, env={**env, **extra},
                               capture_output=True, text=True, timeout=30)
     for name in ("impossible-os-terminal-claude", "impossible-os-terminal-agy", "impossible-os-watcher"):
+        for target in ("impossible-os-watcher:", "impossible-os-run:0", "=impossible-os-run"):    # tmux target syntax
+            r = sh("echo reached", RUN_SESSION=target)
+            assert r.returncode == 2 and "reached" not in r.stdout, (target, r.stderr)
         r = sh(f'run_verify_session_owner "={name}"')
         assert r.returncode == 1 and "hands-on terminal or the watcher" in r.stderr, r.stderr
         for key in ("RUN_SESSION", "RUN_HEARTBEAT_SESSION"):

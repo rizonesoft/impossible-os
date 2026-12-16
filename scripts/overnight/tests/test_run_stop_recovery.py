@@ -164,3 +164,23 @@ def test_an_identity_read_that_times_out_is_refused(tmp_path):
     r = subprocess.run(["bash", "-c", script], cwd=tmp_path, env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"},
                        capture_output=True, text=True, timeout=30)
     assert "rc=2" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_a_damaged_identity_is_reported_never_read_as_not_running(tmp_path):
+    """status, attach and watch fell back to the default names on a record they could not read, so a live run with its
+    own names showed as stopped and the desktop offered to start a second one (Astra, 2026-12-16)."""
+    repo = tmp_path / "repo"
+    for rel in ("scripts/run.sh", "scripts/run-desktop.sh", "scripts/overnight/run-common.sh"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, repo / rel)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30)
+    ident = repo / ".claude/state/run-identity"
+    ident.parent.mkdir(parents=True)
+    ident.write_text("/tmp/s\nmy-run\n")                                        # one line short
+    env = _shell_tmux(tmp_path, "no server running on /tmp/s")
+    for argv in (["run.sh", "status"], ["run.sh", "attach"], ["run.sh", "watch"], ["run-desktop.sh", "watch"]):
+        r = subprocess.run(["bash", f"scripts/{argv[0]}", argv[1]], cwd=repo, env=env, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        assert r.returncode == 2 and "not one run.sh writes" in r.stderr, (argv, r.returncode, r.stderr)
+        assert "not running" not in r.stdout + r.stderr, (argv, r.stdout)
+    assert not (tmp_path / "tmux-calls").exists()

@@ -375,16 +375,22 @@ case "${1:-status}" in
     exit "$rc"
     ;;
   attach)
+    run_refuse_malformed || exit 2
     run_verify_session_owner "$RUN_T" || exit 1
     run_configure_tmux_io "$RUN_T"
     run_exec_tmux attach -t "$RUN_T"
     ;;
   watch)
+    run_refuse_malformed || exit 2
     run_verify_session_owner "$RUN_T" || exit 1
     run_exec_tmux attach -r -t "$RUN_T"
     ;;
   status)
     echo "engine: $RUN_ENGINE"
+    if ! run_refuse_malformed; then
+      printf 'session: cannot tell (the run identity is damaged)\nheartbeat: cannot tell (the run identity is damaged)\n'
+      exit 2
+    fi
     tmux has-session -t "$RUN_T" 2>/dev/null && echo "session: alive" || echo "session: not running"
     tmux has-session -t "$HEART_T" 2>/dev/null && echo "heartbeat: alive" || echo "heartbeat: not running"
     if systemctl --user is-enabled "$RUN_UNIT" >/dev/null 2>&1; then

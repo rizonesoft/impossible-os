@@ -21,7 +21,11 @@ cd "$ROOT" || exit 1
 . "$ROOT/scripts/overnight/run-common.sh"
 RUN="bash $ROOT/scripts/run.sh"
 
-running() { tmux has-session -t "$(run_target "$RUN_SESSION")" 2>/dev/null; }
+# A damaged identity is neither "running" nor "not running": say so and stop, never offer to start a second run.
+running() {
+  run_refuse_malformed || { pause; exit 2; }
+  tmux has-session -t "$(run_target "$RUN_SESSION")" 2>/dev/null
+}
 pause() { read -r -p "Press Enter to close." _ || true; }
 yes_to() { local a; read -r -p "$1 [y/N] " a || return 1; [ "$a" = y ] || [ "$a" = Y ]; }
 

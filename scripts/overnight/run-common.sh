@@ -64,11 +64,14 @@ run_load_identity() {
   return 0
 }
 run_load_identity || true
-# With no record the names are the caller's: a reserved one is refused here, before any verb (status included) reads it.
-if run_name_is_reserved "$RUN_SESSION" || run_name_is_reserved "$RUN_HEARTBEAT_SESSION"; then
-  echo "REFUSED: RUN_SESSION '$RUN_SESSION' or RUN_HEARTBEAT_SESSION '$RUN_HEARTBEAT_SESSION' is a hands-on terminal's or the watcher's name" >&2
+# With no record the names are the caller's: one the record could not hold (reserved, or with tmux target syntax in it)
+# is refused here, before any verb, status included, reads it.
+if ! run_identity_name_ok "$RUN_SESSION" || ! run_identity_name_ok "$RUN_HEARTBEAT_SESSION"; then
+  echo "REFUSED: RUN_SESSION '$RUN_SESSION' or RUN_HEARTBEAT_SESSION '$RUN_HEARTBEAT_SESSION' must be 1 to 64 characters from [A-Za-z0-9_-] and not a hands-on terminal's or the watcher's name" >&2
   exit 2
 fi
+# For a verb that only reads: a damaged record is said to be one, never read as the default names.
+run_refuse_malformed() { [ -z "$RUN_IDENTITY_MALFORMED" ] || { echo "$RUN_IDENTITY_MALFORMED" >&2; return 1; }; }
 tmux() {
   if [ -n "$RUN_TMUX_SOCKET" ]; then command tmux -S "$RUN_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }
