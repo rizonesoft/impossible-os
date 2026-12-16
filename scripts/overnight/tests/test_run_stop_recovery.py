@@ -202,3 +202,47 @@ def test_the_watchers_verbs_name_its_session_exactly():
     text = (REPO / "scripts/watcher/watcher.sh").read_text()
     targets = re.findall(r'-t "?([^" ]*\$SESSION)', text)
     assert targets and all(t == "=$SESSION" for t in targets), targets
+
+
+def _desk(tmp_path, tmux: str):
+    """A checkout with a recorded run, and an environment whose tmux is the script TMUX."""
+    repo, shim = tmp_path / "repo", tmp_path / "shim"
+    for rel in ("scripts/run.sh", "scripts/run-desktop.sh", "scripts/overnight/run-common.sh"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, repo / rel)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30)
+    (repo / ".claude/state").mkdir(parents=True)
+    (repo / ".claude/state/run-identity").write_text("/tmp/s\nthe-run\nthe-beat\n")
+    shim.mkdir()
+    (shim / "tmux").write_text("#!/bin/sh\n" + tmux)
+    (shim / "tmux").chmod(0o755)
+    return repo, {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+
+
+def test_a_tmux_that_never_answers_does_not_hang_status(tmp_path):
+    """status and the desktop verbs have no deadline of their own; the query brings one."""
+    repo, env = _desk(tmp_path, "exec sleep 120\n")
+    began = time.monotonic()
+    r = subprocess.run(["bash", "scripts/run.sh", "status"], cwd=repo, env=env, capture_output=True, text=True, timeout=90)
+    assert r.returncode == 2 and r.stdout.count("cannot tell") == 2, (r.returncode, r.stdout, r.stderr)
+    assert time.monotonic() - began < 45
+
+
+def test_the_desktop_stop_reaches_a_run_whose_writer_is_being_brought_back(tmp_path):
+    """With the writer dead the heartbeat relaunches it: Stop said "not running" and the run came back."""
+    repo, env = _desk(tmp_path, 'case "$*" in *the-beat*) exit 0 ;; esac\necho "can\'t find session: the-run" >&2\nexit 1\n')
+    (repo / "scripts/run.sh").write_text(f'echo "run.sh $1" >> "{tmp_path}/verbs"\n[ "$1" != stop ]\n')
+    r = subprocess.run(["bash", "scripts/run-desktop.sh", "stop"], cwd=repo, env=env, capture_output=True, text=True,
+                       timeout=60, input="y\n\n")
+    assert "run.sh stop" in (tmp_path / "verbs").read_text(), (r.stdout, r.stderr)
+    assert r.returncode == 1                                                        # and a stop that failed says so
+
+
+def test_a_watcher_stop_that_failed_is_not_reported_as_stopped(tmp_path):
+    for reply, rc in (("can't find session: impossible-os-watcher", 0), ("error connecting to /tmp/x (Permission denied)", 1)):
+        env = _shell_tmux(tmp_path, reply)
+        r = subprocess.run(["bash", str(REPO / "scripts/watcher/watcher.sh"), "stop"], cwd=tmp_path, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == rc and ("watcher stopped" in r.stdout) == (rc == 0), (reply, r.returncode, r.stdout, r.stderr)
+        calls = (tmp_path / "tmux-calls").read_text()
+        assert "kill-session -t =impossible-os-watcher" in calls, calls

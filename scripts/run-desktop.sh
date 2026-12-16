@@ -26,7 +26,7 @@ RUN="bash $ROOT/scripts/run.sh"
 running() {
   local st=0
   run_refuse_malformed || { pause; exit 2; }
-  run_session_state "$(run_target "$RUN_SESSION")" || st=$?
+  run_session_state "$(run_target "${1:-$RUN_SESSION}")" || st=$?
   [ "$st" -le 1 ] || { echo "Cannot tell whether the run is up: tmux did not answer. Try again." >&2; pause; exit 2; }
   return "$st"
 }
@@ -186,9 +186,10 @@ case "${1:-}" in
     ;;
   stop)
     $RUN status
-    if ! running; then echo "The run is not running."; pause; exit 0; fi
+    # The heartbeat counts: it brings a writer that died back, so a stop in between must still reach run.sh.
+    if ! running && ! running "$RUN_HEARTBEAT_SESSION"; then echo "The run is not running."; pause; exit 0; fi
     if yes_to "Stop the run? It resumes from disk with the Start shortcut."; then
-      $RUN stop
+      $RUN stop || { pause; exit 1; }
     else
       echo "Left running."
     fi

@@ -142,6 +142,8 @@ run_configure_tmux_io() {
 # "absent" by itself (section 75 round 2).
 run_session_state() {
   local err="" rc=0
+  # A verb with no deadline of its own still gets an answer: tmux() below bounds this one query by it.
+  local RUN_CMD_DEADLINE="${RUN_CMD_DEADLINE:-$(( $(date +%s) + 10 ))}"
   err="$(tmux has-session -t "$1" 2>&1 >/dev/null)" || rc=$?
   [ "$rc" -eq 0 ] && return 0
   # Only one of tmux's own diagnostics, as the whole reply and with its errno last: a phrase inside a

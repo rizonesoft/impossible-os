@@ -68,7 +68,12 @@ case "${1:-}" in
     T attach -t "=$SESSION" ;;
   attach) T attach -t "=$SESSION" ;;
   stop)
-    T kill-session -t "=$SESSION" 2>/dev/null; echo "watcher stopped (the recorder keeps running)" ;;
+    why=$(Tb kill-session -t "=$SESSION" 2>&1)
+    case "$?:$why" in
+      0:*|1:"can't find session: "*|1:"no server running on "*|1:"error connecting to "*" (No such file or directory)")
+        echo "watcher stopped (the recorder keeps running)" ;;
+      *) echo "the watcher may still be running: ${why:-tmux did not answer}" >&2; exit 1 ;;
+    esac ;;
   status)
     Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     echo "recorder: $(systemctl --user is-active "$UNIT")"
