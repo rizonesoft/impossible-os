@@ -71,6 +71,7 @@ title: "TODO-07 -- IRQL Model & DPCs"
 | 💎  |  17   | Per-CPU threaded DPC worker affinity                   | §8, §15     |  [/]   |
 | ⭐  |  18   | System worker thread pool (long-period periodic)       | §8          |  [/]   |
 | 💎  |  19   | Interference-proof DPC depth-accounting test seam      | §4, §8      |  [x]   |
+| 💎  |  20   | A thread never starts or resumes at another's IRQL     | §8          |  [ ]   |
 
 > 💎 = parity -- core IRQL, DPC, and APC behavior expected from Windows NT and mirrored by Linux's hardirq/softirq/signal split.
 > ⭐ = exclusive -- Impossible OS adds explicit diagnostics and fairness controls as first-class kernel guarantees.
@@ -433,9 +434,6 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
   - Effect when reached: `spin_lock_irqsave`, raise to a DIRQL, lower to DISPATCH (writes TPR 0x20), unlock to PASSIVE (no write), so vectors 0x20-0x2F stay masked until the next class-changing transition.
   - `docs/infrastructure/bare-metal-gotchas.md` states the mirror as fact, so correct it with the fix. A likely shape is a per-CPU shadow of the programmed TPR that the skip compares against, written on restore only when it differs.
 - [x] Feed counters into kernel logging: `irql_telemetry_dump()` sums per-CPU `irql_violations` + `irql_forced_lowers` to klog for boot/runtime health checks.
-- [ ] The threaded DPC worker sometimes resumes at DISPATCH_LEVEL and waits there: `event_wait` from `dpc_thread_fn` at IRQL 2, limit 1
-  - Seen 2026-12-16 in the CI-parity boot (TCG, one CPU, 27.69 s, during `test_ipc.exe`, right after an overrun quota tick); the chain is `event_wait` <- `dpc_thread_fn` <- `task_wrapper`. CI hit the same check on 2026-12-14 before it printed its callers.
-  - Intermittent: it fails a push or a CI run whose commit did not cause it. To check first: whether the timer interrupt can switch threads while the interrupted one is at DISPATCH with interrupts on (`KiDispatchDpc`), so the next thread inherits the CPU's level.
 - [ ] Raising and lowering IRQL stays on one CPU when threads run on several: `KeRaiseIrql`, `KeLowerIrql` and the checks read the CPU, then its level.
   - Found 2026-12-10. A thread that moves in between changes another CPU's level. Not reachable while threads run on the boot CPU only.
 - [x] Commit: `"kernel: sched -- add IRQL contract diagnostics and telemetry"`
@@ -665,6 +663,23 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 > - Scope boundary: no change to insert/remove/drain behaviour; the exact `DPC_SAMPLE_MAX_WALK` boundary is deliberately untested (rationale in the review stamp); and `test_dpc_threaded_remove()` (§15) was repaired in passing -- it asserted the cancel always beat the all-CPU worker, so it now head-inserts, proves the hand-off happened, and asserts each race outcome on its own terms.
 > **Verified:** 2026-09-04 | commit `fddc61c04` + review fixes | 5/5 items | build OK | 33112 kernel + 17 user tests (580 sched), 4 mutation controls fired
 > **Quality reviewed:** 2026-09-04 | Codex 11x (design, adversarial x2, test-coverage, consistency, perf, re-adversarial x5) + kernel-quality-auditor + concurrency-evidence-mapper | 5H+11M+5L fixed, 2 rejected, 1 accepted, 0 open | scope: kernel-code-quality gates, SMP lock/lifetime, test non-vacuity
+
+---
+
+## 20. A Thread Never Starts or Resumes at Another's IRQL
+
+> **Spawned-by:** section 13 (split)
+
+> **User impact:** now and then a boot test fails on a change that did not cause it, and a thread that waits at DISPATCH_LEVEL on a real machine can stall its processor.
+
+- [ ] The threaded DPC worker sometimes resumes at DISPATCH_LEVEL and waits there: `event_wait` from `dpc_thread_fn` at IRQL 2, limit 1
+  - Seen 2026-12-16 in the CI-parity boot (TCG, one CPU, 27.69 s, during `test_ipc.exe`, right after an overrun quota tick); the chain is `event_wait` <- `dpc_thread_fn` <- `task_wrapper`. CI hit the same check on 2026-12-14 before it printed its callers.
+  - Intermittent: it fails a push or a CI run whose commit did not cause it. To check first: whether the timer interrupt can switch threads while the interrupted one is at DISPATCH with interrupts on (`KiDispatchDpc`), so the next thread inherits the CPU's level.
+- [ ] The owning switch path is fixed: a thread runs at the level it was itself at when it was switched out, and the timer never switches away from a thread at DISPATCH_LEVEL or above
+- [ ] A regression forces the interleaving (a tick while `KiDispatchDpc` holds DISPATCH_LEVEL) and checks the next thread's level; it fails before the fix
+- [ ] Commit: `"sched: a thread resumes at its own IRQL, never at the level of the one it replaced"`
+
+**Test checkpoint:** the sched suite passes on KVM and TCG with one and two CPUs, and 20 CI-parity boots in a row log no IRQL violation. The log and symbols of the sighting are in `~/backups/irql-event-wait-20261216-*`.
 
 ---
 

@@ -3296,6 +3296,10 @@ Operator decision 2026-12-16 (`todo/answers.md` Q160), superseding the three int
 - [x] The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs
 - [x] `CLAUDE.md`, the skills and the docs describe one run, and the sections that ended with the lanes are closed
   - Closed Deferred citing this section, here and in TODO-14; sections 41, 42, 44, 52, 56 and 59 stay open for findings in code that stays. The worker-hosts plan keeps only what runs suites.
-- [ ] The last stash (`lane5` timer fixes, in the backup) and `../impossible-os-lane-17` go when the run is next stopped
+- [ ] Main finishes the review: a round over the fixes after `d7ae37c64` (`run-common.sh`, `run.sh`, `heartbeat.sh`, `run-desktop.sh`, `watcher.sh`), then performance and completion
+  - Six rounds ran on 2026-12-16; the sixth one's three findings are fixed and tested, not yet read by Astra. Leave `REVIEW_BASE` unset.
+- [ ] Main drops the last lane stash and removes `../impossible-os-lane-17`
+  - The stash is `lane5 D08 T12 section 6 tested timer fixes` (`97e3f2baa`), kept in `~/backups/impossible-os-lane-branches-20261216.bundle`.
+  - The worktree goes when no session is open in it and it holds nothing that is not on main.
 
 **Test checkpoint:** the runner suites and `scripts/test-ai-system.sh` pass; `git grep` finds no lane code outside git history, specs and closed sections; a run started from a fresh shell builds and ships a section.

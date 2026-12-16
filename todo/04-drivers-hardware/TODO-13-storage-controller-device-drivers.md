@@ -43,6 +43,7 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 | Exclusive |   9   | Unified storage driver diagnostics report           | §7              |  [ ]   |
 | Parity    |  10   | VM and bare-metal storage matrix                    | §1-§9           |  [ ]   |
 | Parity    |  11   | VirtIO-blk offline state is total                   | §10             |  [ ]   |
+| Parity    |  12   | The ATA boot probe times its reset                  | none            |  [ ]   |
 
 ## 1. Storage Driver Capability Matrix
 
@@ -68,9 +69,6 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
   - Measured 2026-12-15: booting from an IDE disk in QEMU takes 73 s on KVM and 5 s on TCG, since each word is a VM exit; VirtualBox guests with an IDE disk hit the same
 - [ ] Boot the image from an IDE disk in the smoke matrix: no leg has one today, so the PIO driver never runs against a controller
   - Include one read left in its data phase, so the channel reset of `02-kernel-core/TODO-12` section 44 runs for real; done by hand on KVM and TCG on 2026-12-15
-- [ ] The boot probe's reset is timed, or no status is read after it: `ata_init` ignores `ata_soft_reset` failing for want of a counter
-  - Found by Astra 2026-12-16 (P2, `src/kernel/drivers/ata.c` `ata_init`). With no ACPI PM timer before `mono_clock_init`, SRST is released without its 5 us hold and status is read inside the 2 ms after it, so a real disk can be missed.
-  - Use the loader's calibrated TSC rate when there is no PM timer, or probe later. Tests cover `ata_init` with no counter and with one that stops.
 
 ## 4. VirtIO-blk Production Integration
 
@@ -144,6 +142,23 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] Commit: `"virtio: an offline device holds no cached data"`
 
 **Test checkpoint:** `make test-storage` passes with the offline-read test.
+
+---
+
+## 12. The ATA Boot Probe Times Its Reset
+
+> **Spawned-by:** section 3 (split)
+
+> **User impact:** on a machine with an IDE disk and no ACPI PM timer, the disk can be missing after a boot.
+
+**Design:** n/a -- driver internals, nothing drawn.
+
+- [ ] The boot probe's reset is timed, or no status is read after it: `ata_init` ignores `ata_soft_reset` failing for want of a counter
+  - Found by Astra 2026-12-16 (P2, `src/kernel/drivers/ata.c` `ata_init`). With no ACPI PM timer before `mono_clock_init`, SRST is released without its 5 us hold and status is read inside the 2 ms after it, so a real disk can be missed.
+  - Use the loader's calibrated TSC rate when there is no PM timer, or probe later. Tests cover `ata_init` with no counter and with one that stops.
+- [ ] Commit: `"ata: the boot probe times its reset before it reads a status"`
+
+**Test checkpoint:** `make test-storage` passes, with `ata_init` run against no counter and a counter that stops.
 
 ---
 
