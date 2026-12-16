@@ -1209,7 +1209,7 @@ def _frozen_trees(root):
     with tempfile.TemporaryDirectory(prefix="narrow-index-") as tmp:
         copy = Path(tmp) / "index"
         try:
-            shutil.copyfile(src, copy)
+            shutil.copy2(src, copy)           # with its time, by which git finds an edit made in that second
         except OSError:
             return None
         env = dict(os.environ, GIT_INDEX_FILE=str(copy))

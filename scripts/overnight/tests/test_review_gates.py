@@ -1724,6 +1724,21 @@ def _evidence_repo(tmp_path):
     return run, commit, commit("base")
 
 
+def test_an_edit_in_the_second_the_index_was_written_is_still_frozen(tmp_path):
+    """git finds an edit that kept a file's size and second only by the index's own time. The private copy of the
+    index keeps that time: stamped a second later it hid the edit, and the reviewer was shown one file too few."""
+    run, commit, base = _evidence_repo(tmp_path)
+    run("config", "core.trustctime", "false")                  # a test can set a file's mtime, never its ctime
+    small, then = tmp_path / "small.c", time.time_ns() // 10**9 * 10**9 - 10 * 10**9
+    os.utime(small, ns=(then, then))
+    run("update-index", "--refresh")
+    os.utime(tmp_path / ".git" / "index", ns=(then, then))
+    small.write_text("uno\ntwo\n")
+    os.utime(small, ns=(then, then))
+    index, work = g._frozen_trees(tmp_path)
+    assert index != work and "+uno" in g._narrow_evidence(tmp_path, base, base)
+
+
 def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
     """Reconciliation passes of the lineage rule: in a real repository, only an in-place edit of a tracked text
     file with its mode unchanged is shown, as +/- records with no context and no function text, whatever the
