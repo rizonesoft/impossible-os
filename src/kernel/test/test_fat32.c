@@ -4459,6 +4459,7 @@ static void test_fat32_clean_up_wants_the_directory_by_name(void)
     struct fat32_file root, inside;
     struct vfs_node *n;
     char letter, path[] = "Z:\\Boot", shown[] = "Z:\\pHOTOS\\";
+    uint64_t built;
     char logs[] = "Z:\\Logs", serial[] = "Z:\\Logs\\Serial";
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -4497,6 +4498,12 @@ static void test_fat32_clean_up_wants_the_directory_by_name(void)
     TEST_ASSERT_EQ(vfs_mkdir_listed(serial), 0, "with one inside it");
     TEST_ASSERT_EQ(vfs_mkdir_listed(logs), 0, "and is there the next time");
     TEST_ASSERT_EQ(fx_listed(&root.node, "Logs"), 1u, "once");
+    built = fx.vol->dir_listings_built;
+    n = vfs_open_listed(serial);
+    TEST_ASSERT(n != NULL, "the inner one opens");
+    if (n)
+        vfs_close(n);
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= 2u, "from one walk of its path");
     TEST_ASSERT_EQ(wer_prune_reports(path, 0u), 0u, "which deletes nothing in it");
     TEST_ASSERT_EQ(fx_listed(&inside.node, "p_20260101000000.json"), 1u, "so the file stays");
     n = vfs_open_listed(shown);
@@ -5682,6 +5689,67 @@ static void test_fat32_ordered_opens_read_each_part_once(void)
     TEST_ASSERT_EQ(found, 600u, "every name opens");
     /* Five windows, the first read twice: once listed, once indexed. */
     TEST_ASSERT(fx.vol->dir_listings_built - built <= 6u, "reading each part of the directory once");
+    fx_close(&fx);
+}
+
+/* Listing a long directory reads each part once also while memory for its index stays
+ * short, and a change of a file's dates or attributes, or a replace of a file near the end
+ * of it, reads no more of the directory than it needs. */
+static void test_fat32_long_directory_costs(void)
+{
+    const uint32_t dir = 3u, windows = 12u, per = 128u, one = 8u;   /* sectors a window */
+    struct fx_volume fx;
+    struct vfs_dirent de;
+    struct fat32_file parent, *f;
+    filetime_t when = { 0 };
+    uint32_t i, listed = 0, built;
+    uint64_t refused;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_build_long_dir(&fx, dir, windows);
+    fx_root_dir(&fx, &parent);
+    parent.first_cluster = dir;
+    refused = pmm_alloc_fail_injections_triggered();
+    built = fx.vol->dir_listings_built;
+    for (i = 0; i < windows * per; i++) {
+        /* The index is made at the second window; its next page of hashes is refused, and
+         * from then on the page after those a new index takes first. */
+        if (i > per)
+            pmm_alloc_fail_countdown_set(i < (FAT32_DIR_HASH_WINDOWS + 1u) * per ? 1u
+                                                                               : FAT32_DIR_AT_PAGES + 2u);
+        listed += fat32_dir_ops.readdir_entry(&parent.node, i, &de) == VFS_DIR_ENTRY;
+    }
+    pmm_alloc_fail_countdown_clear();
+    TEST_ASSERT_EQ(listed, windows * per, "every entry is listed");
+    TEST_ASSERT(pmm_alloc_fail_injections_triggered() > refused, "with index memory refused");
+    TEST_ASSERT(fx.vol->dir_listings_built - built <= windows + 1u, "reading each part once");
+
+    fat32_dir_index_release(fx.vol);
+    f = (struct fat32_file *)fat32_dir_ops.finddir(&parent.node, "E0001500.DAT");
+    TEST_ASSERT(f != NULL, "a file in the last part");
+    if (!f) { fx_close(&fx); return; }
+    fx.watch_lo = cluster_to_sector(fx.vol, dir);
+    fx.watch_hi = cluster_to_sector(fx.vol, dir + windows);
+    fx.watch_sectors = 0;
+    when.seconds = 1700000000;
+    TEST_ASSERT_EQ(fat32_set_times(fx.vol, f, (const filetime_t *)0, &when, (const filetime_t *)0), 0, "dated");
+    TEST_ASSERT_EQ(fat32_set_attr(fx.vol, f, FAT32_ATTR_READ_ONLY), 0, "made read-only");
+    TEST_ASSERT(fx.watch_sectors <= 4u, "each from the entry's own sector");
+    TEST_ASSERT((fx_entry(&fx, dir + 11u, 1500u % per)->attr & FAT32_ATTR_READ_ONLY) != 0, "on the device");
+    TEST_ASSERT_EQ(fat32_set_attr(fx.vol, f, FAT32_ATTR_ARCHIVE), 0, "and writable again");
+
+    fat32_dir_index_release(fx.vol);
+    fx_cold(&fx);
+    f = (struct fat32_file *)fat32_dir_ops.finddir(&parent.node, "E0000001.DAT");
+    TEST_ASSERT(f != NULL, "a file in the first part");
+    if (!f) { fx_close(&fx); return; }
+    f->node.ref_count = 1u;
+    fx.watch_sectors = 0;
+    TEST_ASSERT_EQ(fat32_rename_open(fx.vol, f, "E0001500.DAT", VFS_RENAME_REPLACE_EXISTING), 0, "replaces it");
+    TEST_ASSERT(strcmp(f->node.name, "e0001500.dat") == 0, "and goes by its name, as it is listed");
+    TEST_ASSERT(fx.watch_sectors <= (windows + 2u) * one, "from one walk of the directory");
+    f->node.ref_count = 0;
     fx_close(&fx);
 }
 
@@ -11512,6 +11580,8 @@ void test_register_fat32(void)
                             test_fat32_short_names_run_out, TEST_CAT_FS);
     test_suite_register_cat("FAT32: short name avoids long names",
                             test_fat32_short_name_avoids_long_names, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: long directory costs",
+                            test_fat32_long_directory_costs, TEST_CAT_FS);
     test_suite_register_cat("FAT32: open by short name",
                             test_fat32_open_by_short_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: two files of one 8.3 name",

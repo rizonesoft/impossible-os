@@ -311,12 +311,11 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     /* The file goes by the name dst's entry keeps, which new_name may only be the 8.3
      * alias or another case of. */
     if (fat32_open_slot(vol, dir_cluster, src)) {
-        const struct fat32_file *held = fat32_dir_listing_find(vol, dir_cluster, new_name);
-
-        kept = held ? (char *)kmalloc(VFS_MAX_NAME) : (char *)0;
+        kept = (char *)kmalloc(FAT32_MAX_NAME);
         if (!kept)
             return -1;
-        fat32_strcpy(kept, held->node.name, VFS_MAX_NAME);
+        if (fat32_dir_entry_name(vol, dst, kept) != 0)
+            goto out;
     }
 
     /* src's data and chain must be on the device before anything can publish it. */
@@ -799,7 +798,7 @@ int fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t
     struct fat32_dirent_loc loc;
     int rc;
 
-    if (fat32_dir_own_loc(vol, f, &loc) != 0)
+    if (fat32_dir_own_entry(vol, f, &loc) != 0)
         return -1;
 
     loc.de.attr = (uint8_t)((loc.de.attr & (FAT32_ATTR_DIRECTORY |
@@ -823,7 +822,7 @@ int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const 
     int tz_bias = (int)timezone_total_bias();
     int rc;
 
-    if (fat32_dir_own_loc(vol, f, &loc) != 0)
+    if (fat32_dir_own_entry(vol, f, &loc) != 0)
         return -1;
 
     if (ctime_p)

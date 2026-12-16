@@ -603,7 +603,9 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
 
 #define VFS_OPEN_FAIL(code) do { if (err) *err = (code); return (struct vfs_node *)0; } while (0)
 
-struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err, int *created)
+/* vfs_open_node; `listed`: every part of the path has to be the name its entry goes by. */
+static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, int *slot, int *err,
+                                  int *created)
 {
     const char *rest;
     int idx;
@@ -628,7 +630,7 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
         VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
 
     /* Walk the path to find the node */
-    node = walk_path(mounts[idx].root, rest);
+    node = walk_parts(mounts[idx].root, rest, listed);
     if (node && (flags & VFS_O_CREATE) && (flags & VFS_O_EXCL))
         VFS_OPEN_FAIL(VFS_OPEN_EEXIST);   /* exclusive create: the name exists */
     if (!node) {
@@ -739,6 +741,11 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
     return node;
 }
 
+struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err, int *created)
+{
+    return open_node(path, flags, 0, slot, err, created);
+}
+
 #undef VFS_OPEN_FAIL
 
 static int vfs_write_lock(struct vfs_node *node);
@@ -777,11 +784,11 @@ int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags)
     return 0;
 }
 
-struct vfs_node *vfs_open(const char *path, uint32_t flags)
+static struct vfs_node *open_raw(const char *path, uint32_t flags, int listed)
 {
     int slot;
     int created;
-    struct vfs_node *node = vfs_open_node(path, flags, &slot, (int *)0, &created);
+    struct vfs_node *node = open_node(path, flags, listed, &slot, (int *)0, &created);
 
     if (!node)
         return (struct vfs_node *)0;
@@ -797,6 +804,16 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
         node->open_handles[slot].owned = 0;
     node->flags = flags;
     return node;
+}
+
+struct vfs_node *vfs_open(const char *path, uint32_t flags)
+{
+    return open_raw(path, flags, 0);
+}
+
+struct vfs_node *vfs_open_listed(const char *path)
+{
+    return path ? open_raw(path, VFS_O_READ, 1) : (struct vfs_node *)0;
 }
 
 int vfs_flush(struct vfs_node *node)
@@ -1073,7 +1090,8 @@ int vfs_unlink(const char *path)
     return parent->ops->unlink(parent, name);
 }
 
-int vfs_unlink_in(struct vfs_node *dir, const char *name)
+/* Delete `name` in `dir`; `listed`: only an entry that goes by just that name. */
+static int unlink_one(struct vfs_node *dir, const char *name, int listed)
 {
     const char *p;
 
@@ -1088,18 +1106,15 @@ int vfs_unlink_in(struct vfs_node *dir, const char *name)
 
         if (target && target->ref_count > 0)
             return -1;   /* file is still open */
+        if (listed && (!target || !str_eq(target->name, name)))
+            return -1;
     }
     return dir->ops->unlink(dir, name);
 }
 
-struct vfs_node *vfs_open_listed(const char *path)
+int vfs_unlink_in(struct vfs_node *dir, const char *name)
 {
-    const char *rest;
-    int idx = path ? parse_drive(path, &rest) : -1;
-
-    if (idx < 0 || !mounts[idx].mounted || !walk_parts(mounts[idx].root, rest, 1))
-        return (struct vfs_node *)0;
-    return vfs_open(path, VFS_O_READ);
+    return unlink_one(dir, name, 0);
 }
 
 int vfs_mkdir_listed(const char *path)
@@ -1120,14 +1135,7 @@ int vfs_mkdir_listed(const char *path)
 
 int vfs_unlink_listed(struct vfs_node *dir, const char *name)
 {
-    const struct vfs_node *target;
-
-    if (!dir || !name || !dir->ops || !dir->ops->finddir)
-        return -1;
-    target = dir->ops->finddir(dir, name);
-    if (!target || !str_eq(target->name, name))
-        return -1;
-    return vfs_unlink_in(dir, name);
+    return unlink_one(dir, name, 1);
 }
 
 int vfs_rename(const char *old_path, const char *new_path)

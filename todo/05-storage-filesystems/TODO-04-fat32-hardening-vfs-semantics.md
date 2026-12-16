@@ -998,6 +998,11 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] A power loss after refusal can still discard the repair request
   - P2, plan pass at `25a5f789f`, `src/kernel/fs/fat32/fat32_core.c:136-144`
   - Settled: the claim is corrected. No in-use mark is synced when it is written, for a repair or for a session's first write, so a drive's own cache can lose it in a power cut; the next session refuses the entry and asks again. Section 26 has the item.
+- [x] Listing a long directory stays linear while memory for its index is refused (performance pass at `1731c28ff`)
+- [x] A date or attribute change reads the entry's own sector, not the directory before it (same pass)
+- [x] A replace takes the kept name from the entry it found, with no second walk (same pass)
+- [x] A listed open or delete walks its path once, and boot checks the BlackBox directories twice only when one was missing (same pass)
+  - Rejected from that pass: hash buckets for the name index. The scan costs 11 us an open in a full 65,536-entry directory, measured on the host.
 
 ---
 

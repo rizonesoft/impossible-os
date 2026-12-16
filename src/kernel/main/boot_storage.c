@@ -974,11 +974,12 @@ void boot_phase2(void)
 
     /* --- BlackBox directory skeleton (X:\) ---
      * Every directory, on every boot: a sibling can be missing while Logs is there.
-     * Once more after the clean-up, which can free the space one needed. */
+     * Once more when one could not be made: the clean-up can free the space it needed. */
     if (vfs_is_mounted('X')) {
-        (void)boot_blackbox_dirs();
+        int missing = boot_blackbox_dirs();
+
         boot_blackbox_manage_space();
-        if (boot_blackbox_dirs() != 0)
+        if (missing != 0 && boot_blackbox_dirs() != 0)
             boot_blackbox_drop();
     }
 

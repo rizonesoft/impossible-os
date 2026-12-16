@@ -693,6 +693,13 @@ int      fat32_lock_held(struct fat32_volume *vol);
  * 0, or -1 when that place does not hold it or the directory cannot be read that far. */
 int      fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f,
                            struct fat32_dirent_loc *loc);
+/* The short entry alone of the open file `f`, for a change that leaves its name: `loc` holds
+ * its place and contents and no run. One sector is read. 0 or -1, as fat32_dir_own_loc. */
+int      fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
+                             struct fat32_dirent_loc *loc);
+/* The name the entry `loc`, as a lookup found it, goes by, read from its own run: 0 or -1. */
+int      fat32_dir_entry_name(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
+                              char name[FAT32_MAX_NAME]);
 /* 1 when `first`, as an entry of directory `dir_cluster` names it, is the cluster of the
  * root or of that directory itself: a damaged entry, which no operation may act on, since
  * a write or a delete through it would destroy the directory. The volume is marked for

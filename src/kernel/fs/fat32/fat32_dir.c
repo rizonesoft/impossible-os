@@ -831,6 +831,28 @@ int fat32_dir_name_taken(struct fat32_volume *vol, uint32_t dir_cluster, const c
     return dir_lookup(vol, dir_cluster, name, besides, &other);
 }
 
+int fat32_dir_entry_name(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
+                         char name[FAT32_MAX_NAME])
+{
+    uint32_t cluster = loc->run_cluster, byte = loc->run_offset, s;
+    uint8_t sector[512];
+    fat32_lfn_run_t run;
+
+    fat32_lfn_run_reset(&run);
+    for (s = 1u; s < loc->run_entries; s++) {
+        const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&sector[byte % 512u];
+
+        if (fat32_read_sector(vol, cluster_to_sector(vol, cluster) + byte / 512u, sector) != 0)
+            return -1;
+        if (fat32_dirent_step(&run.slots, de) == FAT32_DE_SLOT)
+            fat32_lfn_run_feed(&run, (const struct fat32_lfn_entry *)de);
+        if (dir_cursor_next(vol, &cluster, &byte) != 0)
+            return -1;
+    }
+    (void)fat32_dirent_name(&run, &loc->de, name);
+    return 0;
+}
+
 static int dirent_is_file(const uint8_t *buf, uint32_t off, const struct fat32_file *f);
 
 int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, struct fat32_dirent_loc *loc)
@@ -1587,7 +1609,9 @@ static void dir_index_adopt(struct fat32_volume *vol, struct fat32_dir_index *ix
  * could not be read. A directory longer than one window gets an index, so a
  * reader that comes back after another directory was listed reads only the
  * window it needs, and windows of deleted entries are passed by their count;
- * with no memory for an index a reader goes through the windows in order. */
+ * with no memory for an index a reader goes through the windows in order. An
+ * index is started at the first window only: started later it would read every
+ * window before the listed one again, at each window while memory stays short. */
 int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t index,
                          struct fat32_file **slot)
 {
@@ -1612,7 +1636,8 @@ int fat32_dir_listing_at(struct fat32_volume *vol, uint32_t dir_cluster, uint32_
         }
         if (!vol->dir_more)
             return 1;
-        ix = dir_index_get(vol, dir_cluster);
+        if (vol->dir_window == 0)
+            ix = dir_index_get(vol, dir_cluster);
         if (ix)
             dir_index_adopt(vol, ix);
     }
@@ -2248,6 +2273,38 @@ out:
     return rc;
 }
 
+/* Read the sector at `f`'s recorded place: 1 when its entry is there, 0 when the place is
+ * not known or holds another entry, -1 when it could not be read. */
+static int own_place_read(struct fat32_volume *vol, const struct fat32_file *f, uint8_t *buf,
+                          uint32_t *sector_out, uint32_t *off_out)
+{
+    if (f->dirent_cluster < 2 || f->dirent_cluster > fat32_last_cluster(vol) ||
+        f->dirent_offset >= vol->bpb.sectors_per_cluster * 512u || (f->dirent_offset & 31u) != 0)
+        return 0;
+    *sector_out = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
+    *off_out = f->dirent_offset % 512u;
+    if (fat32_read_sectors_multi(vol, *sector_out, 1, buf) != 0)
+        return -1;
+    return dirent_is_file(buf, *off_out, f);
+}
+
+int fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
+                        struct fat32_dirent_loc *loc)
+{
+    uint8_t buf[512];
+    uint32_t sector, off;
+
+    if (own_place_read(vol, f, buf, &sector, &off) != 1 ||
+        fat32_entry_misplaced(vol, f->dir_cluster, f->first_cluster))
+        return -1;
+    __builtin_memset(loc, 0, sizeof(*loc));
+    loc->dir = FAT32_DIR_CACHE_NONE;
+    loc->cluster = f->dirent_cluster;
+    loc->byte_offset = f->dirent_offset;
+    __builtin_memcpy(&loc->de, &buf[off], sizeof(loc->de));
+    return 0;
+}
+
 /* An entry is known by its place: a damaged disk can hold two entries of one short name,
  * and each is a file of its own. Only a file whose place is not known, or whose place
  * holds another entry now, is looked for by name, and there doubt is refused. A read that
@@ -2255,15 +2312,10 @@ out:
 int fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
                     uint32_t *sector_out, uint32_t *off_out)
 {
-    if (f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
-        f->dirent_offset < vol->bpb.sectors_per_cluster * 512u && (f->dirent_offset & 31u) == 0) {
-        *sector_out = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
-        *off_out = f->dirent_offset % 512u;
-        if (fat32_read_sectors_multi(vol, *sector_out, 1, buf) != 0)
-            return -1;
-        if (dirent_is_file(buf, *off_out, f))
-            return 0;
-    }
+    int at_place = own_place_read(vol, f, buf, sector_out, off_out);
+
+    if (at_place != 0)
+        return at_place == 1 ? 0 : -1;
     return fat32_find_own_entry(vol, f, buf, sector_out, off_out);
 }
 
