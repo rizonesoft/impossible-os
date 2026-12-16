@@ -160,7 +160,8 @@ void KeRaiseIrql(KIRQL new_irql, KIRQL *old_irql)
 
     /* For HIGH_LEVEL, also disable interrupts via CLI as the ultimate barrier
      * (TPR alone cannot mask NMI/SMI). The CLI is independent of the TPR-skip
-     * below. */
+     * below, and of irql_owns_hardware(): HIGH_LEVEL means interrupts are off.
+     * Inside an interrupt they already are, so it changes nothing there. */
     if (new_irql >= HIGH_LEVEL) {
         __asm__ volatile("cli" ::: "memory");
     }

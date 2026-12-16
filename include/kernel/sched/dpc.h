@@ -2,8 +2,8 @@
  * dpc.h -- Deferred Procedure Call (DPC) objects and per-CPU queue
  *
  * DPCs allow interrupt service routines to defer non-trivial work to
- * DISPATCH_LEVEL, where it runs with interrupts enabled but preemption
- * disabled.  This is the standard NT top-half/bottom-half split:
+ * DISPATCH_LEVEL, with preemption disabled.  This is the standard NT
+ * top-half/bottom-half split:
  *
  *   ISR (DIRQL):  minimal register read, ACK, KeInsertQueueDpc()
  *   DPC (DISPATCH_LEVEL):  packet processing, state machine updates
@@ -45,8 +45,11 @@ _Static_assert(LowImportance == 0 && MediumImportance == 1 &&
 struct _KDPC;
 
 /* DPC routine callback.
- * IRQL: a NORMAL DPC (KeInitializeDpc) runs at DISPATCH_LEVEL with interrupts
- * enabled; a THREADED DPC (KeInitializeThreadedDpc) uses the SAME signature but
+ * IRQL: a NORMAL DPC (KeInitializeDpc) runs at DISPATCH_LEVEL with the interrupt
+ * flag of whoever drains it: off when the timer interrupt does, as found when a
+ * thread (KeLowerIrql, KeFlushQueuedDpcs) or an idle loop does. A routine must
+ * not count on either, nor turn interrupts on.
+ * A THREADED DPC (KeInitializeThreadedDpc) uses the SAME signature but
  * runs at PASSIVE_LEVEL in the DPC worker thread (so it may block/page/take
  * mutexes). Do not assume DISPATCH_LEVEL in a threaded DPC routine.
  * AFFINITY: a NORMAL DPC runs on its target CPU. The BSP drains from its timer

@@ -702,6 +702,7 @@ void ap_entry(uint32_t cpu_index)
      * ID, so the slot written here is this CPU's own (TODO-09-boot S10). */
     pcpu->irq_count  = 0;
     pcpu->preempt_count = 0;
+    pcpu->isr_depth = 0;    /* this CPU starts in no interrupt: its raises write the TPR */
     irql_store(pcpu, PASSIVE_LEVEL);
     pcpu->current_task  = (void *)0;
 
