@@ -74,6 +74,51 @@ engine = "codex"
 repository = "../Calculator"
 session = "impossible-calculator-codex"
 
+[[session]]
+name = "minesweeper"
+kind = "campaign"
+engine = "claude"
+repository = "../Minesweeper"
+session = "impossible-minesweeper-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "minesweeper-codex"
+kind = "session"
+engine = "codex"
+repository = "../Minesweeper"
+session = "impossible-minesweeper-codex"
+
+[[session]]
+name = "screensavers"
+kind = "campaign"
+engine = "claude"
+repository = "../Screensavers"
+session = "impossible-screensavers-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "screensavers-codex"
+kind = "session"
+engine = "codex"
+repository = "../Screensavers"
+session = "impossible-screensavers-codex"
+
+[[session]]
+name = "sudoku"
+kind = "campaign"
+engine = "claude"
+repository = "../Sudoku"
+session = "impossible-sudoku-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "sudoku-codex"
+kind = "session"
+engine = "codex"
+repository = "../Sudoku"
+session = "impossible-sudoku-codex"
+
 # The operator's own terminals (scripts/run-desktop.sh terminal <engine>).
 [[session]]
 name = "terminal-claude"

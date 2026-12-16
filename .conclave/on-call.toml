@@ -26,6 +26,24 @@ lane = "impossible/calculator"
 repository = "../Calculator"
 enabled = true
 
+[[project]]
+name = "Minesweeper"
+lane = "impossible/minesweeper"
+repository = "../Minesweeper"
+enabled = true
+
+[[project]]
+name = "Screensavers"
+lane = "impossible/screensavers"
+repository = "../Screensavers"
+enabled = true
+
+[[project]]
+name = "Sudoku"
+lane = "impossible/sudoku"
+repository = "../Sudoku"
+enabled = true
+
 # Told about requests that wait too long, never started.
 [[project]]
 name = "OS"

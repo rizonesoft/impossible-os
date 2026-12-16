@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Starts a stopped Brand, Fonts or SDK runner for another project's open Heliograph request, and tells the operator.
+"""Starts a stopped runner of a listed project (Brand, Fonts, SDK, a program in development) for another project's open Heliograph request, and tells the operator.
 
 A systemd user timer runs one pass every 3 minutes (`install`). It spends no model: it reads the Heliograph log.
 The operator allowed this start on 2026-12-16, as the one exception to "a run starts only when the owner starts it":
