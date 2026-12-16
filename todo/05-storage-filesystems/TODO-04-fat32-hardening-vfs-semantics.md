@@ -878,7 +878,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Reconciliation finding: a repair succeeds only once every sector it staged is on the device, so a FAT that takes no write refuses the writable mount (`FAT32: an fsck repair reaches the device or fails`)
 - [x] Performance findings declined: a dirty mount reads the FSInfo sector twice, since the repair between may rewrite it; a delete searches the 64-slot open table twice, in memory beside its device writes
 
-> **Verified:** 2026-12-16 | commit `6b90b8a84` | all items | build OK | full suite 91363 kernel + 17 user-mode passed, smoke matrix 50/50
+> **Verified:** 2026-12-16 | commit `893d79ef1` | all items | build OK | full suite 91363 kernel + 17 user-mode passed, smoke matrix 50/50
 > **Quality reviewed:** 2026-12-16 | Codex 41x (plan, round, performance, completion, reconciliation) | every P1/P2 fixed and named above, multi-fault settling filed in section 26 | scope: kernel-code-quality
 
 ---
