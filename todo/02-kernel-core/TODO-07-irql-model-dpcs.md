@@ -71,7 +71,7 @@ title: "TODO-07 -- IRQL Model & DPCs"
 | 💎  |  17   | Per-CPU threaded DPC worker affinity                   | §8, §15     |  [/]   |
 | ⭐  |  18   | System worker thread pool (long-period periodic)       | §8          |  [/]   |
 | 💎  |  19   | Interference-proof DPC depth-accounting test seam      | §4, §8      |  [x]   |
-| 💎  |  20   | A thread never starts or resumes at another's IRQL     | §8          |  [/]   |
+| 💎  |  20   | A thread never starts or resumes at another's IRQL     | §8          |  [x]   |
 
 > 💎 = parity -- core IRQL, DPC, and APC behavior expected from Windows NT and mirrored by Linux's hardirq/softirq/signal split.
 > ⭐ = exclusive -- Impossible OS adds explicit diagnostics and fairness controls as first-class kernel guarantees.
@@ -699,6 +699,8 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 > - Causes: the window in `KeRaiseIrql` between the level store and the TPR write, and a lower from HIGH_LEVEL that turned interrupts on inside the timer interrupt.
 > - The 20 CI-parity boots ran at one and two CPUs in turn: no IRQL violation; one failed on the leak check above, fixed here.
 > - Docs: `docs/kernel/irql-dpc.md`, `docs/infrastructure/bare-metal-gotchas.md`. Not covered: the TPR after a raise and lower under a held spinlock, which is the open TPR item of section 13.
+> **Verified:** 2026-12-16 | commit `4973469f3` | all items | build OK | full suite 91413 kernel + 17 user-mode passed; smoke matrix 50/50 and a WHPX boot at `631142efb`, only tests changed since
+> **Quality reviewed:** 2026-12-16 | Codex 16x (plan, round, performance, completion, reconciliation) | last wave without findings, one P1 rejected with its reason below | scope: kernel-code-quality
 
 - [x] [plan-delivery] Persistent allocation failure can hang the pressure test without timer ticks: rejected, no code changed
   - P1, completion pass at `631142efb`, `src/kernel/test/test_pressure.c:916-930`
