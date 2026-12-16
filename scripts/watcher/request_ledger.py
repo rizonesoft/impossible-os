@@ -27,6 +27,9 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import todo_fence  # noqa: E402
+
 BASE = pathlib.Path(os.environ.get("REQUEST_LEDGER_BASE") or ROOT.parent)
 START = "2026-12-16"                                   # the rule that a large request becomes a row began here
 OPEN_H, TAKEN_H, ADOPT_H = 4, 24, 72
@@ -101,11 +104,9 @@ def mentions(repo):
         text = path.read_text(encoding="utf-8", errors="replace")
         if not ID.search(text):
             continue
-        section = 0
-        for line in text.splitlines():
-            m = re.match(r"## (\d+)\. ", line)
-            section = int(m[1]) if m else 0 if line.startswith("## ") else section
-            for ident in ID.findall(line):
+        # The shared splitter decides what a section is, and leaves out an example in a code fence.
+        for section, _, lines in todo_fence.section_blocks(text, unmasked=True):
+            for ident in ID.findall("\n".join(lines)):
                 out.setdefault(ident, []).append((path.relative_to(repo).as_posix(), section, ticked(text, section)))
     return out
 

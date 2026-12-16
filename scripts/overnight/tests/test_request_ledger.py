@@ -133,3 +133,9 @@ def test_older_requests_and_other_projects_are_left_out(world):
     assert rl.ledger(world.base, "2026-12-17") == []
     world.post("1797448269313113-bbbbbb", "impossible/main", "conclave-sdk/main", "request", "12:00")
     assert len(rl.ledger(world.base, "2026-12-16")) == 1
+
+
+def test_a_message_id_shown_in_an_example_owns_nothing(world):
+    world.step("done", "13:05")
+    (world.base / "SDK/todo/01-x/TODO-01-y.md").write_text(f"## 7. It\n\n```\n> **Requested-by:** x {ID}\n```\n")
+    assert world.stage() == "closed"
