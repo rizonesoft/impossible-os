@@ -906,9 +906,9 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 **Test checkpoint:** files named in Cyrillic, Chinese and with an emoji are created, listed, found in another case, renamed and deleted, and `fsck.fat -n` and a Linux mount of the image agree on the names; a name of 255 bytes works and one of 256 is refused.
 
 - [x] WER pruning can delete a different file after UTF-8 expansion (P1, plan pass at `a449888e5`)
-  - `src/kernel/wer.c` builds the path whole or leaves the report alone; test "a report path is whole or refused".
+  - `src/kernel/wer.c` deletes through the directory it listed, by a name that opens the entry it was read from; test "names in two cases".
 - [x] Fold-equivalent long names can select different files depending on the cached window (P1, plan pass at `a449888e5`)
-  - The first name in the directory's order wins, then the first 8.3 name, whatever part is cached; test "open by short name".
+  - The first entry in the directory's order that goes by the name wins, then the first whose 8.3 name it is, whatever part is cached; test "open by short name".
 - [x] Generated short names can collide with another file's long name (P2, plan pass at `a449888e5`)
   - One walk claims every 8.3 name and every long name of that shape; test "short name avoids long names".
 - [x] Alias exhaustion still writes before refusing a name (P2, plan pass at `a449888e5`)
@@ -919,6 +919,14 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - No name that long leaves the driver, so none is cut; UTF-16 in the native records is 02-kernel-core/TODO-12 section 48.
 - [x] The verification plan does not establish the required stack and interoperability evidence (P3, plan pass at `a449888e5`)
   - A Linux 7.0 guest mounted a volume this OS wrote and read every name and file, and this OS read back what Linux wrote. The deepest measured chain in the file system is about 5.2 KiB of the 8 KiB stack.
+- [x] An open file is found by the place of its entry, not its 8.3 name alone, for open, write, truncate, rename and delete (round 1; test "two files of one 8.3 name")
+- [x] One rule says what a directory entry is, for listing, lookup, delete and repair, and a dot entry ends a run of long-name slots (round 1; tests "odd short entries are files", "dot entries break a run")
+- [x] Clean-up of reports and rotated logs deletes only the entry it listed, and a respelling that another file already answers to is refused (round 1; test "names in two cases")
+- [x] A long name read from a disk is held to the rule for a new one, U+FFFF is refused in both, and a slot with reserved sequence bits names nothing (round 1; test "refused long names")
+- [x] A new 8.3 name avoids what a raw one is shown as, and a long name reserves only the 8.3 name it equals (round 1; test "8.3 name claims")
+- [x] Object and registry names compare as UTF-8 characters, so the full fold reaches them (round 1; tests "OB: namespace folds every script", "Registry: Latin-1 casefold")
+- [x] An unveil rule holds for a file's 8.3 alias and for its name in another case (kernel audit; test "unveil by every spelling")
+- [x] A refused index page is covered for lookup and listing (round 1; test "index page unavailable")
 
 > **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: names in every script", "FAT32: unstorable names refused", "FAT32: unusable long name falls back", "FAT32: short names run out", "FAT32: open by short name" -- 0 failures
 

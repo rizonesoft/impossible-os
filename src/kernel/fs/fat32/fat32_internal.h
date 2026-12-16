@@ -164,13 +164,11 @@ struct fat32_file {
     uint32_t dir_cluster;          /* parent directory cluster */
     uint8_t  sfn[11];              /* cached short-name (8.3 packed) as
                                     * stored on disk; populated by
-                                    * fat32_read_dir. Truncate matches on
-                                    * this directly because a numeric
-                                    * tail cannot be derived from the
+                                    * fat32_read_dir. Never derived from the
                                     * name: lowercase "postcode.log" is
                                     * POSTCO~1LOG on disk, or ~2 if taken. */
-    uint32_t dirent_cluster;       /* where its entry was last seen (0: unknown); a hint, */
-    uint32_t dirent_offset;        /* checked against sfn and first_cluster before use */
+    uint32_t dirent_cluster;       /* where its entry is (0: unknown). With the short name */
+    uint32_t dirent_offset;        /* it says which entry: a damaged disk repeats short names */
     uint8_t  in_use;               /* open-node slot holds a file (open_files[] only) */
     struct fat32_volume *volume;   /* back-pointer to owning volume */
     uint64_t last_use;             /* open-node slot's last lookup (open_files[] only) */
@@ -368,7 +366,6 @@ struct fat32_volume {
 
 /* String helpers (stateless -- no vol needed) */
 void     fat32_strcpy(char *dst, const char *src, uint32_t max);
-int      fat32_name_next(const char **p, uint32_t *out);
 int      fat32_strcasecmp(const char *a, const char *b);
 int      fat32_name_to_units(const char *name, uint16_t *units);
 void     fat32_short_name_to_str(const uint8_t *raw, char *out);
@@ -415,6 +412,17 @@ int      fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
 int      fat32_parse_fsinfo(const uint8_t *fsi, const struct fat32_bpb *bpb,
                             uint32_t *free_count, uint32_t *next_free);
 
+/* What an entry of a directory is (fat32_dirent_kind). */
+enum {
+    FAT32_DE_END,      /* no entry from here on */
+    FAT32_DE_FREE,     /* deleted */
+    FAT32_DE_SLOT,     /* a long-name slot */
+    FAT32_DE_LABEL,    /* the volume label */
+    FAT32_DE_DOT,      /* "." or "..", the directory's own structure */
+    FAT32_DE_FILE,     /* the short entry of a file or a directory */
+};
+int      fat32_dirent_kind(const struct fat32_dir_entry *de);
+
 /* Which slots make a long-name run, met while a directory is walked in order. The one
  * rule for lookup, listing and repair. */
 struct fat32_lfn_slots {
@@ -422,6 +430,7 @@ struct fat32_lfn_slots {
     int     active;
     int     next_seq;
 };
+int      fat32_dirent_step(struct fat32_lfn_slots *s, const struct fat32_dir_entry *de);
 int      fat32_lfn_slots_feed(struct fat32_lfn_slots *s, const struct fat32_lfn_entry *lfn);
 int      fat32_lfn_slots_bind(struct fat32_lfn_slots *s, const uint8_t sfn[11]);
 
@@ -572,6 +581,10 @@ struct fat32_dirent_loc {
 };
 #define FAT32_DIR_ORDINAL_UNKNOWN 0xFFFFFFFFu
 
+/* Whether an entry other than `besides` goes by `name` (an 8.3 alias does not count): 1
+ * or 0, -1 when that could not be told. */
+int      fat32_dir_name_taken(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                              const struct fat32_dirent_loc *besides);
 /* Resolve a name in one directory: the long name of a run validated against its
  * short entry, an entry's own 8.3 name, or as a last resort a long-named file's
  * on-disk alias. Never a short name re-derived from `name`, because the numeric
@@ -610,8 +623,8 @@ int      fat32_dir_discard_entries(struct fat32_volume *vol,
 uint8_t  fat32_lfn_checksum(const uint8_t sfn[11]);
 int      fat32_lfn_slot_count(const char *name);
 int      fat32_needs_lfn(const char *name);
-/* Whether a new file can be given `name` and be found by it again: checked before
- * anything is looked up or allocated for it. */
+/* Whether a file can go by `name`: checked before anything is looked up or allocated for
+ * a new one, and of every long name read from the disk. */
 int      fat32_name_storable(const char *name);
 int      fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
                             const struct fat32_dirent_loc *renamed, uint8_t *sfn);
@@ -673,6 +686,10 @@ int      fat32_lock(struct fat32_volume *vol);
 void     fat32_unlock(struct fat32_volume *vol);
 /* 1 when the running thread holds the volume lock. */
 int      fat32_lock_held(struct fat32_volume *vol);
+/* Read the sector of `f`'s own short entry into `buf` (512 bytes): 0 with its sector and
+ * its offset in it, -1 when it was not found, could not be read or is in doubt. */
+int      fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
+                         uint32_t *sector_out, uint32_t *off_out);
 #define FAT32_LINK_UNSURE (-2)   /* the entry's write failed: it may name the cluster */
 int      fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
                                   uint32_t new_size);
@@ -692,11 +709,8 @@ int      fat32_set_times(struct fat32_volume *vol, uint32_t dir_cluster,
                           const filetime_t *mtime_p, const filetime_t *atime_p);
 int      fat32_flush_disk(struct fat32_volume *vol);
 
-/* SFN-precomputed truncate. Callers with a cached fat32_file pass
- * f->sfn directly; the legacy fat32_truncate(name) entry remains for
- * callers that only have a string. */
-int      fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
-                                const uint8_t sfn[11], uint32_t new_size);
+/* The same for an open file, by its own entry. */
+int      fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size);
 
 /* Volume-aware write functions (used by VFS ops layer) */
 int      fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,

@@ -385,7 +385,7 @@ static void run_slot(struct fsck_run *run, const struct fat32_lfn_entry *lfn, ui
     if (lfn->seq & LFN_LAST_ENTRY) {
         run->cluster = cluster;
         run->offset = offset;
-        run->entries = (uint32_t)(lfn->seq & LFN_SEQ_MASK) + 1u;
+        run->entries = (uint32_t)(lfn->seq & ~LFN_LAST_ENTRY) + 1u;
     }
     (void)fat32_lfn_slots_feed(&run->slots, lfn);
 }
@@ -426,11 +426,14 @@ static int name_entry(struct fat32_volume *vol, const struct fsck_name *name, st
         if ((n == 0 || i % 512u == 0) &&
             fat32_read_sector(vol, cluster_to_sector(vol, cluster) + i / 512u, buf) != 0)
             return -1;
-        if (de->name[0] == 0x00 || de->name[0] == 0xE5)
-            return -1;
-        if (de->attr == FAT32_ATTR_LFN) {
+        switch (fat32_dirent_step(&run.slots, de)) {
+        case FAT32_DE_SLOT:
             run_slot(&run, (const struct fat32_lfn_entry *)de, cluster, i);
             continue;
+        case FAT32_DE_FILE:
+            break;
+        default:
+            return -1;
         }
         if ((((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) != name->fc)
             return -1;
@@ -522,19 +525,17 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * of the tree is not read (each entry could retry the same
              * unreadable FAT sector). */
             if (*traversal_failed) return cross_links;
-            if (de->name[0] == 0x00) return cross_links;
-            if (de->name[0] == 0xE5) { run.slots.active = 0; continue; }
-            if (de->attr == FAT32_ATTR_LFN) {
+            switch (fat32_dirent_step(&run.slots, de)) {
+            case FAT32_DE_END:
+                return cross_links;
+            case FAT32_DE_SLOT:
                 run_slot(&run, (const struct fat32_lfn_entry *)de, cur_cluster, i);
                 continue;
-            }
-            if (de->attr & FAT32_ATTR_VOLUME_ID) { run.slots.active = 0; continue; }
-
-            /* Skip . and .. */
-            if (de->name[0] == '.' &&
-                (de->name[1] == ' ' ||
-                 (de->name[1] == '.' && de->name[2] == ' ')))
+            case FAT32_DE_FILE:
+                break;
+            default:
                 continue;
+            }
 
             fc = ((uint32_t)de->first_cluster_hi << 16)
                | (uint32_t)de->first_cluster_lo;

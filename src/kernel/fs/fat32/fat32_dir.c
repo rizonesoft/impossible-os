@@ -171,32 +171,23 @@ static void sfn_claim(struct sfn_claims *c, const uint8_t raw[11])
     }
 }
 
-/* 1, with `raw` filled, when a long name is also the shape of an 8.3 name ("foo~1.txt"):
+/* 1, with `raw` filled, when a long name is also what some 8.3 name shows as ("foo~1.txt"):
  * a new file given that 8.3 name could not be opened by it. */
 static int sfn_shaped(const char *name, uint8_t raw[11])
 {
-    int i, dot = -1, len = 0;
+    char shown[FAT32_SFN_STR];
 
-    for (i = 0; name[i]; i++, len++) {
-        if ((uint8_t)name[i] >= 0x80 || name[i] == ' ' || len >= 12)
-            return 0;
-        if (name[i] == '.') {
-            if (dot >= 0)
-                return 0;
-            dot = i;
-        }
-    }
-    if (dot < 0 ? len > 8 : (dot == 0 || dot > 8 || len - dot - 1 > 3))
-        return 0;
     fat32_make_short_name(name, raw);
-    return 1;
+    fat32_short_name_to_str(raw, shown);
+    return fat32_strcasecmp(shown, name);
 }
 
-/* Claim every name the directory holds, in one walk: each file's 8.3 name, and its long
- * name where that has the 8.3 shape, but for the long name of `renamed`, which that file
- * is about to give up (NULL for none). 0 after a complete walk, -1 when the directory could
- * not be read to its end, when no name is known free: a wrong "free" puts a duplicate
- * short name on the disk. */
+/* Claim every name the directory holds, in one walk: each file's 8.3 name, what that name
+ * shows as where the disk spells it another way (a byte no writer uses shows as '_', a
+ * lower case letter as itself), and its long name where that has the 8.3 shape, but for the
+ * long name of `renamed`, which that file is about to give up (NULL for none). 0 after a
+ * complete walk, -1 when the directory could not be read to its end, when no name is known
+ * free: a wrong "free" puts a duplicate short name on the disk. */
 static int sfn_scan_claims(struct fat32_volume *vol, uint32_t dir_cluster,
                            const struct fat32_dirent_loc *renamed, struct sfn_claims *c)
 {
@@ -221,18 +212,18 @@ static int sfn_scan_claims(struct fat32_volume *vol, uint32_t dir_cluster,
 
         for (i = 0; i < bytes_per_cluster; i += 32) {
             const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&cluster_buf[i];
+            int kind = fat32_dirent_step(&c->run.slots, de);
             uint8_t raw[11];
 
-            if (de->name[0] == 0x00) { result = 0; goto out; }
-            if (de->name[0] != 0xE5 && de->attr == FAT32_ATTR_LFN) {
+            if (kind == FAT32_DE_END) { result = 0; goto out; }
+            if (kind == FAT32_DE_SLOT)
                 fat32_lfn_run_feed(&c->run, (const struct fat32_lfn_entry *)de);
+            if (kind != FAT32_DE_FILE)
                 continue;
-            }
-            if (de->name[0] == 0xE5 || (de->attr & FAT32_ATTR_VOLUME_ID)) {
-                c->run.slots.active = 0;
-                continue;
-            }
             sfn_claim(c, de->name);
+            fat32_short_name_to_str(de->name, c->name);
+            fat32_make_short_name(c->name, raw);
+            sfn_claim(c, raw);
             if (fat32_dirent_name(&c->run, de, c->name) &&
                 !(renamed && renamed->cluster == cur_cluster && renamed->byte_offset == i) &&
                 sfn_shaped(c->name, raw))
@@ -247,27 +238,6 @@ static int sfn_scan_claims(struct fat32_volume *vol, uint32_t dir_cluster,
 out:
     kfree(cluster_buf);
     return result;
-}
-
-/* Whether a new file can be given `name` and be found by it again: valid UTF-8 that fits a
- * long name and a directory listing, with no character Windows and Linux refuse in one. A
- * trailing dot or space is refused because both drop it: "FOO." would be "FOO". */
-int fat32_name_storable(const char *name)
-{
-    static const char refused[] = "\"*/:<>?\\|";
-    uint32_t n;
-    int k;
-
-    if (fat32_name_to_units(name, (uint16_t *)0) < 0)
-        return 0;
-    for (n = 0; name[n]; n++) {
-        if ((uint8_t)name[n] < 0x20)
-            return 0;
-        for (k = 0; refused[k]; k++)
-            if (name[n] == refused[k])
-                return 0;
-    }
-    return name[n - 1u] != '.' && name[n - 1u] != ' ';
 }
 
 /* The base of the second family: the first two characters and four hex digits of a hash of
@@ -728,8 +698,10 @@ int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *lo
 
 /* ---- Lookup and removal by name ---- */
 
-int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
-                     const char *name, struct fat32_dirent_loc *loc)
+/* fat32_dir_lookup, or with `besides` fat32_dir_name_taken: that entry is passed over and
+ * no alias counts. */
+static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                      const struct fat32_dirent_loc *besides, struct fat32_dirent_loc *loc)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint8_t *cluster_buf;
@@ -765,32 +737,25 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
         for (i = 0; i < bytes_per_cluster; i += 32) {
             const struct fat32_dir_entry *de =
                 (const struct fat32_dir_entry *)&cluster_buf[i];
-            int bound;
+            int bound, kind = fat32_dirent_step(&lfn_run.slots, de);
 
-            if (de->name[0] == 0x00) {
+            if (kind == FAT32_DE_END) {
                 result = alias_hit;
                 goto out;
             }
-            if (de->name[0] == 0xE5) {
-                lfn_run.slots.active = 0;
-                continue;
-            }
-            if (de->attr == FAT32_ATTR_LFN) {
+            if (kind == FAT32_DE_SLOT) {
                 const struct fat32_lfn_entry *lfn =
                     (const struct fat32_lfn_entry *)&cluster_buf[i];
 
                 if (lfn->seq & LFN_LAST_ENTRY) {
                     run.run_cluster = cur_cluster;
                     run.run_offset = i;
-                    run.run_entries = (uint32_t)(lfn->seq & LFN_SEQ_MASK) + 1u;
+                    run.run_entries = (uint32_t)(lfn->seq & ~LFN_LAST_ENTRY) + 1u;
                 }
                 fat32_lfn_run_feed(&lfn_run, lfn);
-                continue;
             }
-            if (de->attr & FAT32_ATTR_VOLUME_ID) {
-                lfn_run.slots.active = 0;
+            if (kind != FAT32_DE_FILE)
                 continue;
-            }
 
             /* The slots before this entry are its own only if they ran down to slot 1
              * and carry the checksum this short name produces. They go with it when it
@@ -806,6 +771,8 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
             run.dir = dir_cluster;
             run.ordinal = ordinal;
             run.de = *de;
+            if (besides && besides->cluster == cur_cluster && besides->byte_offset == i)
+                continue;
 
             /* From here `bound` means: the entry goes by its long name. */
             bound = bound && fat32_lfn_run_name(&lfn_run, shown);
@@ -824,7 +791,7 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
                 }
                 /* The on-disk alias of a long-named file. Keep looking: another
                  * file's real long name takes precedence over an alias. */
-                if (!alias_hit) {
+                if (!alias_hit && !besides) {
                     *loc = run;
                     alias_hit = 1;
                 }
@@ -840,6 +807,20 @@ int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
 out:
     kfree(cluster_buf);
     return result;
+}
+
+int fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
+                     const char *name, struct fat32_dirent_loc *loc)
+{
+    return dir_lookup(vol, dir_cluster, name, (const struct fat32_dirent_loc *)0, loc);
+}
+
+int fat32_dir_name_taken(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
+                         const struct fat32_dirent_loc *besides)
+{
+    struct fat32_dirent_loc other;
+
+    return dir_lookup(vol, dir_cluster, name, besides, &other);
 }
 
 int fat32_dir_rewrite_entry(struct fat32_volume *vol,
@@ -1074,7 +1055,7 @@ static uint32_t dir_name_hash(struct fat32_volume *vol, const char *name)
     v[1] = vol->dir_hash_key[1] ^ 0x646f72616e646f6dull;
     v[2] = vol->dir_hash_key[0] ^ 0x6c7967656e657261ull;
     v[3] = vol->dir_hash_key[1] ^ 0x7465646279746573ull;
-    while (fat32_name_next(&name, &c) > 0) {
+    while (nls_utf8_fold_next(&name, &c) > 0) {
         int bytes = c < 0x80u ? 1 : 4;
 
         for (; bytes > 0; bytes--, c >>= 8, len++) {
@@ -1335,22 +1316,18 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             struct fat32_file *f;
             char name[FAT32_MAX_NAME];
             uint32_t fc;
+            int kind;
 
             pos = (uint64_t)(walk.steps - 1u) * bytes_per_cluster + i;
             if (pos >= ceil)
                 goto window_end;
             de = (struct fat32_dir_entry *)&cluster_buf[i];
 
-            if (de->name[0] == 0x00)
+            kind = fat32_dirent_step(&run.slots, de);
+            if (kind == FAT32_DE_END)
                 goto end;
 
-            if (de->name[0] == 0xE5) {
-                run.slots.active = 0;
-                cand_ok = 0;
-                continue;
-            }
-
-            if (de->attr == FAT32_ATTR_LFN) {
+            if (kind == FAT32_DE_SLOT) {
                 const struct fat32_lfn_entry *lfn = (const struct fat32_lfn_entry *)&cluster_buf[i];
 
                 /* A run's last slot comes first on disk: where its name
@@ -1367,20 +1344,10 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
                 continue;
             }
 
-            if (de->attr & FAT32_ATTR_VOLUME_ID) {
-                run.slots.active = 0;
-                cand_ok = 0;
-                continue;
-            }
-
-            if (de->name[0] == '.') {
-                run.slots.active = 0;
-                cand_ok = 0;
-                continue;
-            }
-
-            (void)fat32_dirent_name(&run, de, name);
             cand_ok = 0;
+            if (kind != FAT32_DE_FILE)
+                continue;
+            (void)fat32_dirent_name(&run, de, name);
             if (pos < floor)
                 continue;     /* the window before holds it: its run crossed in */
             if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES) {
@@ -1861,109 +1828,12 @@ static int dirent_is_file(const uint8_t *buf, uint32_t off, const struct fat32_f
     uint32_t fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
     int k;
 
-    if (de->name[0] == 0x00 || de->name[0] == 0xE5 || de->attr == FAT32_ATTR_LFN ||
-        (de->attr & FAT32_ATTR_VOLUME_ID) || fc != f->first_cluster)
+    if (fat32_dirent_kind(de) != FAT32_DE_FILE || fc != f->first_cluster)
         return 0;
     for (k = 0; k < 11; k++)
         if (de->name[k] != f->sfn[k])
             return 0;
     return 1;
-}
-
-/* Point `f`'s entry at its first data cluster `cluster` (the file had none),
- * and when `new_size` is not 0 record that size in the same sector write, so
- * a first write that fits its cluster publishes both at once: at the recorded
- * place when the entry there is still `f`'s, else by a walk that matches the
- * short name and records the place. 0 when the entry now names `cluster`; -1
- * when nothing was written (the entry is untouched, and a failed read of the
- * recorded place keeps the place); FAT32_LINK_UNSURE when the entry's write
- * failed, so the disk may or may not name `cluster`: the caller keeps the
- * cluster and the volume is marked for repair, so no clean marker is set over
- * the space it may leave lost. */
-int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
-                             uint32_t new_size)
-{
-    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    uint32_t dc = f->dir_cluster;
-    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-    uint8_t *buf;
-    int rc = -1;
-
-    if (f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
-        f->dirent_offset < bytes_per_cluster && (f->dirent_offset & 31u) == 0) {
-        uint32_t sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
-        uint32_t off = f->dirent_offset % 512u;
-
-        buf = (uint8_t *)kmalloc(512);
-        if (!buf)
-            return -1;
-        if (fat32_read_sectors_multi(vol, sector, 1, buf) != 0) {
-            kfree(buf);
-            return -1;
-        }
-        if (dirent_is_file(buf, off, f)) {
-            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
-
-            de->first_cluster_hi = (uint16_t)(cluster >> 16);
-            de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
-            if (new_size != 0) {
-                de->file_size = new_size;
-                fat32_stamp_modify(de);
-            }
-            rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : FAT32_LINK_UNSURE;
-            if (rc == FAT32_LINK_UNSURE)
-                vol->needs_repair = 1;   /* the caller keeps the cluster: fsck reclaims it */
-            kfree(buf);
-            return rc;
-        }
-        kfree(buf);
-        f->dirent_cluster = 0;    /* another file's now: the walk below finds this one */
-    }
-
-    buf = (uint8_t *)kmalloc(bytes_per_cluster);
-    if (!buf)
-        return -1;
-    /* Match the entry by its on-disk short name: a numeric tail cannot be
-     * derived from the long name. */
-    while (dc >= 2 && dc < FAT32_EOC) {
-        uint32_t sec, di;
-
-        if (fat32_chain_visit(vol, dc, &walk) != 0)
-            break;     /* a cyclic or out-of-range chain: not linked */
-        sec = cluster_to_sector(vol, dc);
-        if (fat32_read_sectors_multi(vol, sec, vol->bpb.sectors_per_cluster, buf) != 0)
-            break;
-        for (di = 0; di < bytes_per_cluster; di += 32) {
-            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[di];
-            int j;
-
-            if (de->name[0] == 0x00)
-                goto out;
-            if (de->name[0] == 0xE5 || de->attr == FAT32_ATTR_LFN)
-                continue;
-            for (j = 0; j < 11 && de->name[j] == f->sfn[j]; j++)
-                ;
-            if (j < 11)
-                continue;
-            de->first_cluster_hi = (uint16_t)(cluster >> 16);
-            de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
-            if (new_size != 0) {
-                de->file_size = new_size;
-                fat32_stamp_modify(de);
-            }
-            f->dirent_cluster = dc;
-            f->dirent_offset = di;
-            rc = fat32_write_sectors_multi(vol, sec + di / 512u, 1, buf + (di / 512u) * 512u) == 0
-               ? 0 : FAT32_LINK_UNSURE;
-            if (rc == FAT32_LINK_UNSURE)
-                vol->needs_repair = 1;
-            goto out;
-        }
-        dc = fat32_get_fat_entry(vol, dc);
-    }
-out:
-    kfree(buf);
-    return rc;
 }
 
 /* Find `f`'s own short entry (its short name and first cluster) and read the
@@ -2297,9 +2167,10 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
                     uint32_t fc;
                     int c, same = 1;
 
-                    if (s512[off] == 0x00)
+                    c = fat32_dirent_kind(de);
+                    if (c == FAT32_DE_END)
                         goto walked;
-                    if (s512[off] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
+                    if (c != FAT32_DE_FILE)
                         continue;
                     fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
                     for (c = 0; c < 11; c++)
@@ -2343,6 +2214,57 @@ out:
     fat32_own_fat_free(of);
     kfree(of);
     kfree(run);
+    return rc;
+}
+
+/* An entry is known by its place: a damaged disk can hold two entries of one short name,
+ * and each is a file of its own. Only a file whose place is not known, or whose place
+ * holds another entry now, is looked for by name, and there doubt is refused. A read that
+ * fails says nothing about the place and fails the call. */
+int fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
+                    uint32_t *sector_out, uint32_t *off_out)
+{
+    if (f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
+        f->dirent_offset < vol->bpb.sectors_per_cluster * 512u && (f->dirent_offset & 31u) == 0) {
+        *sector_out = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
+        *off_out = f->dirent_offset % 512u;
+        if (fat32_read_sectors_multi(vol, *sector_out, 1, buf) != 0)
+            return -1;
+        if (dirent_is_file(buf, *off_out, f))
+            return 0;
+    }
+    return fat32_find_own_entry(vol, f, buf, sector_out, off_out);
+}
+
+/* Point `f`'s entry at its first data cluster `cluster` (the file had none), and when
+ * `new_size` is not 0 record that size in the same sector write, so a first write that
+ * fits its cluster publishes both at once. 0 when the entry now names `cluster`; -1 when
+ * nothing was written; FAT32_LINK_UNSURE when the entry's write failed, so the disk may or
+ * may not name `cluster`: the caller keeps the cluster and the volume is marked for
+ * repair, so no clean marker is set over the space it may leave lost. */
+int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
+                             uint32_t new_size)
+{
+    uint8_t *buf = (uint8_t *)kmalloc(512);
+    struct fat32_dir_entry *de;
+    uint32_t sector, off;
+    int rc = -1;
+
+    if (!buf)
+        return -1;
+    if (fat32_own_entry(vol, f, buf, &sector, &off) == 0) {
+        de = (struct fat32_dir_entry *)&buf[off];
+        de->first_cluster_hi = (uint16_t)(cluster >> 16);
+        de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
+        if (new_size != 0) {
+            de->file_size = new_size;
+            fat32_stamp_modify(de);
+        }
+        rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : FAT32_LINK_UNSURE;
+        if (rc == FAT32_LINK_UNSURE)
+            vol->needs_repair = 1;   /* the caller keeps the cluster: fsck reclaims it */
+    }
+    kfree(buf);
     return rc;
 }
 
@@ -2437,92 +2359,25 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     return 0;
 }
 
+/* -1 when the size did not reach the entry: the size is what makes written bytes part of
+ * the file, so a caller told 0 would report data the disk does not hold. */
 int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size)
 {
-    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    uint8_t *cbuf;
-    uint32_t cur_cluster = f->dir_cluster;
-    uint32_t target_fc = f->first_cluster;
-    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint8_t *buf = (uint8_t *)kmalloc(512);
+    struct fat32_dir_entry *de;
+    uint32_t sector, off;
+    int rc = -1;
 
-    /* The recorded place first: the one sector that holds the entry, instead
-     * of a walk of the directory. A read that fails says nothing about the
-     * place, so it fails the update and keeps it; only an entry read back as
-     * another file's sends the update to the walk. */
-    if (f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
-        f->dirent_offset < bytes_per_cluster && (f->dirent_offset & 31u) == 0) {
-        uint32_t sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
-        uint32_t off = f->dirent_offset % 512u;
-
-        cbuf = (uint8_t *)kmalloc(512);
-        if (!cbuf)
-            return -1;
-        if (fat32_read_sectors_multi(vol, sector, 1, cbuf) != 0) {
-            kfree(cbuf);
-            return -1;
-        }
-        if (dirent_is_file(cbuf, off, f)) {
-            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&cbuf[off];
-            int wr;
-
-            de->file_size = new_size;
-            fat32_stamp_modify(de);
-            wr = fat32_write_sectors_multi(vol, sector, 1, cbuf);
-            kfree(cbuf);
-            return (wr == 0) ? 0 : -1;
-        }
-        kfree(cbuf);
-        f->dirent_cluster = 0;    /* another file's now: the walk below finds this one */
-    }
-
-    cbuf = (uint8_t *)kmalloc(bytes_per_cluster);
-    if (!cbuf)
+    if (!buf)
         return -1;
-
-    while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
-        uint32_t sector;
-        uint32_t i;
-
-        if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
-            break;
-        sector = cluster_to_sector(vol, cur_cluster);
-
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cbuf) != 0)
-            break;
-
-        for (i = 0; i < bytes_per_cluster; i += 32) {
-            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&cbuf[i];
-            uint32_t fc;
-
-            if (de->name[0] == 0x00) goto upd_not_found;
-            if (de->name[0] == 0xE5) continue;
-            if (de->attr == FAT32_ATTR_LFN) continue;
-            if (de->attr & FAT32_ATTR_VOLUME_ID) continue;
-
-            fc = ((uint32_t)de->first_cluster_hi << 16)
-               | (uint32_t)de->first_cluster_lo;
-
-            if (fc == target_fc) {
-                f->dirent_cluster = cur_cluster;
-                f->dirent_offset = i;
-                de->file_size = new_size;
-                fat32_stamp_modify(de);
-                /* Only the sector holding the entry changed: write that one. */
-                int wr = fat32_write_sectors_multi(vol, sector + i / 512u, 1, cbuf + (i / 512u) * 512u);
-                kfree(cbuf);
-                /* The size is what makes written bytes part of the file: a
-                 * caller told "0" here would report data the disk does not
-                 * hold once the entry is read back. */
-                return (wr == 0) ? 0 : -1;
-            }
-        }
-        cur_cluster = fat32_get_fat_entry(vol, cur_cluster);
+    if (fat32_own_entry(vol, f, buf, &sector, &off) == 0) {
+        de = (struct fat32_dir_entry *)&buf[off];
+        de->file_size = new_size;
+        fat32_stamp_modify(de);
+        rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : -1;
     }
-
-upd_not_found:
-    kfree(cbuf);
-    return -1;
+    kfree(buf);
+    return rc;
 }
 
 /* ---- Timestamp helpers (FILETIME-based) ---- */

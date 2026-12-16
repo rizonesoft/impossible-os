@@ -571,6 +571,15 @@ static void test_registry_latin1_casefold(void)
     TEST_ASSERT(rc == 0, "open Software\\CAF<E-acute> resolves the same key");
     if (hOpen) RegCloseKey(hOpen);
     if (hKey) RegCloseKey(hKey);
+
+    /* UTF-8, by character: a Cyrillic letter, and one whose two cases differ in length. */
+    hKey = hOpen = 0;
+    rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\\xD0\xB6\xE2\xB1\xA5", 0, NULL, 0, 0, NULL, &hKey, NULL);
+    TEST_ASSERT(rc == 0, "create a key in Cyrillic");
+    rc = RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\\xD0\x96\xC8\xBA", 0, 0, &hOpen);
+    TEST_ASSERT(rc == 0, "its capitals open the same key");
+    if (hOpen) RegCloseKey(hOpen);
+    if (hKey) RegCloseKey(hKey);
 }
 
 /* Registration */

@@ -992,7 +992,7 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
 }
 
 /* The node for the file `src` describes in directory `dir_cluster`: the one
- * already handed out for it (same directory, same on-disk short name), else a
+ * already handed out for it (same directory, place and on-disk short name), else a
  * free slot. A node nobody holds open is refreshed from the listing; an open
  * one keeps what its own writes made of it. Never the slot of `dir`, the
  * directory the caller is reading. NULL when every slot is open. */
@@ -1032,7 +1032,8 @@ static struct vfs_node *fat32_open_node_locked(struct fat32_volume *vol, uint32_
 
     for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
         o = &vol->open_files[i];
-        if (o->in_use && o->dir_cluster == dir_cluster && __builtin_memcmp(o->sfn, src->sfn, 11) == 0) {
+        if (o->in_use && o->dir_cluster == dir_cluster && o->dirent_cluster == src->dirent_cluster &&
+            o->dirent_offset == src->dirent_offset && __builtin_memcmp(o->sfn, src->sfn, 11) == 0) {
             slot = o;
             break;
         }
@@ -1057,6 +1058,8 @@ static struct vfs_node *fat32_open_node_locked(struct fat32_volume *vol, uint32_
         slot->in_use = 1;
         slot->dir_cluster = dir_cluster;
         __builtin_memcpy(slot->sfn, src->sfn, sizeof(slot->sfn));
+        slot->dirent_cluster = src->dirent_cluster;
+        slot->dirent_offset = src->dirent_offset;
     }
     if (slot->node.ref_count == 0) {
         fat32_strcpy(slot->node.name, src->node.name, VFS_MAX_NAME);
@@ -1065,8 +1068,6 @@ static struct vfs_node *fat32_open_node_locked(struct fat32_volume *vol, uint32_
         slot->node.size = src->node.size;
         slot->first_cluster = src->first_cluster;
         slot->file_size = src->file_size;
-        slot->dirent_cluster = src->dirent_cluster;
-        slot->dirent_offset = src->dirent_offset;
         /* The directory it was found in, for delete-on-close; a held node
          * keeps that directory's slot (fat32_is_held_parent). */
         slot->node.parent = (struct vfs_node *)dir;
@@ -1389,20 +1390,13 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
     }
 
     if (node->name[0]) {
-        /* Use the file's actual parent dir cluster + cached on-disk
-         * SFN. Lowercase 8.3 names ("postcode.log") get a ~1 collision
-         * suffix from fat32_generate_sfn at create time; the cached
-         * sfn[] is the only authoritative match key. */
-        uint32_t dir_cluster = (f->dir_cluster >= 2)
-                             ? f->dir_cluster : vol->bpb.root_cluster;
         if (fat32_lock_mutate(vol) != 0)
             return -1;
         /* A larger size is zeros the file holds on disk, as on Windows and
          * Linux: an entry whose size outruns its chain is corrupt. */
         rc = (new_size > f->file_size) ? fat32_grow_zero(vol, f, node, (uint32_t)new_size) : 0;
         if (rc == 0)
-            rc = fat32_truncate_by_sfn(vol, dir_cluster, f->sfn,
-                                       (uint32_t)new_size);
+            rc = fat32_truncate_file(vol, f, (uint32_t)new_size);
         if (rc == 0) {
             /* Refresh cached state: post-truncate writes consult
              * f->file_size + f->first_cluster directly. Without this

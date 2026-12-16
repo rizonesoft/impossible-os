@@ -30,7 +30,7 @@
 #include "kernel/mm/pmm.h"          /* frame-backed key/value pools via the HHDM */
 #include "kernel/nt/nls_cp.h"
 #include "kernel/nt/nls_locale.h"
-#include "kernel/nt/nt_rtlstr.h"   /* rtl_upcase_char_inline -- canonical compiled fold */
+#include "kernel/nt/nls_cp.h"      /* nls_name_fold_next: the compiled fold over UTF-8 */
 #include "kernel/security/default_sds.h" /* SeCreateDefaultSD -- registry-key default DACL */
 #include "kernel/security/privileges.h"  /* SeSinglePrivilegeCheck, SeBackup/SeRestorePrivilege */
 #include "kernel/nt/zw.h"                 /* ssdt_previous_mode */
@@ -120,16 +120,14 @@ static uint32_t reg_fnv1a(const char *name)
     uint32_t hash = 0x811C9DC5;  /* FNV offset basis */
     const uint32_t prime = 0x01000193;  /* FNV prime */
     const char *p = name;
+    uint32_t c;
 
-    while (*p) {
-        /* Case-insensitive via the compiled invariant fold (the same authority
-         * reg_stricmp + the atom/OB namespace use; ASCII + Latin-1, never the
-         * disk NLS table). Insert and lookup both hash through here, so buckets
-         * stay consistent; collisions are resolved by reg_stricmp. */
-        uint16_t c = rtl_upcase_char_inline((uint8_t)*p);
+    /* Case-insensitive over the characters reg_stricmp compares (the compiled
+     * invariant fold, never the disk NLS table). Insert and lookup both hash through
+     * here, so buckets stay consistent; collisions are resolved by reg_stricmp. */
+    while ((c = nls_name_fold_next(&p)) != 0) {
         hash ^= c;
         hash *= prime;
-        p++;
     }
     return hash;
 }
@@ -548,18 +546,16 @@ const char *reg_type_name(uint32_t type)
 /* Case-insensitive compare for variable names */
 static int reg_stricmp(const char *a, const char *b)
 {
-    /* Case-insensitive via the compiled invariant fold (ASCII + Latin-1, never
-     * the disk NLS table). Original casing is preserved in the stored key; only
-     * the compare folds. */
-    while (*a && *b) {
-        uint16_t ca = rtl_upcase_char_inline((uint8_t)*a);
-        uint16_t cb = rtl_upcase_char_inline((uint8_t)*b);
-        if (ca != cb) return (int)ca - (int)cb;
-        a++; b++;
+    /* Case-insensitive by character via the compiled invariant fold, never the disk
+     * NLS table. Original casing is preserved in the stored key; only the compare
+     * folds. */
+    for (;;) {
+        uint32_t ca = nls_name_fold_next(&a);
+        uint32_t cb = nls_name_fold_next(&b);
+
+        if (ca != cb || ca == 0)
+            return (int)ca - (int)cb;
     }
-    uint16_t ca = rtl_upcase_char_inline((uint8_t)*a);
-    uint16_t cb = rtl_upcase_char_inline((uint8_t)*b);
-    return (int)ca - (int)cb;
 }
 
 /* Look up an environment variable in the registry.

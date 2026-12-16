@@ -463,16 +463,35 @@ void pledge_terminate(uint32_t service_number)
 
 /* ---- Unveil live API ---------------------------------------------------- */
 
+/* The form every rule is stored in and every path is checked in: the path its directories
+ * hold, folded. Without the first step a file's 8.3 alias would be checked against the rules
+ * for another name. STATUS_NAME_TOO_LONG when the result does not fit. */
+static NTSTATUS unveil_path(const char *canon_path, char folded[VFS_MAX_PATH])
+{
+    char *spelled = (char *)kmalloc(VFS_MAX_PATH);
+    int fits;
+
+    if (!spelled)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    fits = vfs_path_true(canon_path, spelled, VFS_MAX_PATH) == 0 &&
+           vfs_path_fold(spelled, folded, VFS_MAX_PATH) == 0;
+    kfree(spelled);
+    return fits ? STATUS_SUCCESS : STATUS_NAME_TOO_LONG;
+}
+
 NTSTATUS unveil_add(struct task *t, const char *canon_path, uint8_t perms)
 {
     char folded[VFS_MAX_PATH];
     unveil_entry_t *e, *x;
     uint64_t irq;
+    NTSTATUS st;
 
     if (!t || !canon_path)
         return STATUS_INVALID_PARAMETER;
 
-    vfs_path_fold(canon_path, folded, sizeof(folded));
+    st = unveil_path(canon_path, folded);
+    if (st != STATUS_SUCCESS)
+        return st;
 
     /* Allocate the clone BEFORE taking the leaf lock (no alloc under spinlock);
      * free it on the lose paths (locked, or a duplicate replace). */
@@ -561,7 +580,8 @@ NTSTATUS unveil_check(struct task *t, const char *resolved_path, uint8_t want)
     if (!__atomic_load_n(&t->unveil_active, __ATOMIC_ACQUIRE))
         return STATUS_SUCCESS;
 
-    vfs_path_fold(resolved_path, folded, sizeof(folded));
+    if (unveil_path(resolved_path, folded) != STATUS_SUCCESS)
+        return STATUS_ACCESS_DENIED;
 
     spin_lock_irqsave(&t->unveil_lock, &irq);
     ok = t->unveil_list ? unveil_list_covers(t->unveil_list, folded, want) : 0;

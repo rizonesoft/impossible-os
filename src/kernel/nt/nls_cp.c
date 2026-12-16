@@ -15,6 +15,7 @@
 #include "kernel/types.h"
 #include "libc/string.h"           /* memset */
 #include "kernel/nt/nls_cp.h"
+#include "kernel/nt/nt_rtlstr.h"   /* rtl_upcase_char: the compiled fold */
 #include "kernel/klog.h"
 #include "registry.h"
 
@@ -306,6 +307,36 @@ static int u8_put_scalar(uint8_t *dst, uint32_t cap, uint64_t *n, uint32_t s)
 static int nls_cp_mode_ok(int mode)
 {
     return mode == NLS_CP_STRICT || mode == NLS_CP_REPLACE || mode == NLS_CP_BESTFIT;
+}
+
+int nls_utf8_fold_next(const char **p, uint32_t *out)
+{
+    uint8_t  c = (uint8_t)**p;
+    uint32_t scalar;
+    int      used;
+
+    if (c == '\0')
+        return 0;
+    if (c < 0x80) {
+        *out = rtl_upcase_char_inline(c);
+        (*p)++;
+        return 1;
+    }
+    used = nls_cp_utf8_next((const uint8_t *)*p, NLS_CP_UTF8_MAX_CHAR, 0, &scalar);
+    if (used == 0)
+        return -1;
+    *out = (scalar < 0x10000u) ? rtl_upcase_char((uint16_t)scalar) : scalar;
+    *p += used;
+    return 1;
+}
+
+uint32_t nls_name_fold_next(const char **p)
+{
+    uint32_t c = 0;
+
+    if (nls_utf8_fold_next(p, &c) < 0)
+        c = rtl_upcase_char_inline((uint8_t)*(*p)++);
+    return c;
 }
 
 int nls_cp_utf8_to_utf16(const uint8_t *src, uint32_t src_len,

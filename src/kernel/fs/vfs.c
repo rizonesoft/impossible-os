@@ -20,6 +20,7 @@
 #include "kernel/panic.h"
 #include "kernel/printk.h"
 #include "kernel/nt/ntstatus.h"
+#include "kernel/nt/nls_cp.h"
 #include "kernel/security/default_sds.h"
 
 /* Drive mount table: one entry per drive letter A-Z */
@@ -96,17 +97,38 @@ static void str_copy(char *dst, const char *src, uint32_t max)
     dst[i] = '\0';
 }
 
-/* --- Public: ASCII uppercase fold for case-insensitive path resolution --- */
+/* --- Public: uppercase fold for comparing paths without regard to case --- */
 
-void vfs_path_fold(const char *in, char *out, uint32_t max)
+int vfs_path_fold(const char *in, char *out, uint32_t max)
 {
-    uint32_t i;
-    for (i = 0; i < max - 1 && in[i]; i++) {
-        char c = in[i];
-        if (c >= 'a' && c <= 'z') c -= 32;
-        out[i] = c;
+    uint32_t n = 0;
+
+    while (*in) {
+        const char *was = in;
+        uint8_t ch[NLS_CP_UTF8_MAX_CHAR];
+        uint32_t c = 0;
+        int i, len = 1, ok = nls_utf8_fold_next(&in, &c);
+
+        if (ok < 0) {
+            in++;                        /* not UTF-8: the byte as it is */
+            ch[0] = (uint8_t)*was;
+        } else if (c < 0x10000u) {
+            uint16_t unit = (uint16_t)c;
+
+            len = nls_cp_utf16_to_utf8(&unit, 1, ch, sizeof(ch), NLS_CP_REPLACE);
+        } else {
+            for (len = 0; was + len < in; len++)
+                ch[len] = (uint8_t)was[len];
+        }
+        if (len <= 0 || n + (uint32_t)len >= max) {
+            out[0] = '\0';
+            return -1;
+        }
+        for (i = 0; i < len; i++)
+            out[n++] = (char)ch[i];
     }
-    out[i] = '\0';
+    out[n] = '\0';
+    return 0;
 }
 
 /* --- Public: resolve a relative/absolute path against a working directory ---
@@ -247,6 +269,48 @@ static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
     }
 
     return current;
+}
+
+/* --- Public: a path in the spelling its directories hold --- */
+
+int vfs_path_true(const char *path, char *out, uint32_t max)
+{
+    const char *rest = path, *name;
+    int idx = parse_drive(path, &rest);
+    struct vfs_node *node = (idx >= 0 && mounts[idx].mounted) ? mounts[idx].root
+                                                              : (struct vfs_node *)0;
+    char typed[VFS_MAX_NAME];
+    uint32_t n = 0, len;
+
+    while (path + n < rest && n + 1u < max) {
+        out[n] = path[n];
+        n++;
+    }
+    while (n + 1u < max && *rest) {
+        if (*rest == '\\' || *rest == '/') {
+            out[n++] = *rest++;
+            continue;
+        }
+        for (len = 0; rest[len] && rest[len] != '\\' && rest[len] != '/'; len++)
+            if (len < VFS_MAX_NAME - 1u)
+                typed[len] = rest[len];
+        if (len >= VFS_MAX_NAME)
+            break;                       /* longer than any name: no such path */
+        rest += len;
+        typed[len] = '\0';
+        node = (node && node->ops && node->ops->finddir) ? node->ops->finddir(node, typed)
+                                                         : (struct vfs_node *)0;
+        for (name = (node && node->name[0]) ? node->name : typed; *name && n + 1u < max; )
+            out[n++] = *name++;
+        if (*name)
+            break;
+    }
+    if (*rest || n + 1u >= max) {
+        out[0] = '\0';
+        return -1;
+    }
+    out[n] = '\0';
+    return 0;
 }
 
 /* --- Public API --- */
@@ -1007,6 +1071,18 @@ int vfs_unlink_in(struct vfs_node *dir, const char *name)
             return -1;   /* file is still open */
     }
     return dir->ops->unlink(dir, name);
+}
+
+int vfs_unlink_listed(struct vfs_node *dir, const char *name)
+{
+    const struct vfs_node *target;
+
+    if (!dir || !name || !dir->ops || !dir->ops->finddir)
+        return -1;
+    target = dir->ops->finddir(dir, name);
+    if (!target || !str_eq(target->name, name))
+        return -1;
+    return vfs_unlink_in(dir, name);
 }
 
 int vfs_rename(const char *old_path, const char *new_path)

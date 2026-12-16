@@ -19,6 +19,8 @@
 #include "../fs/fat32/fat32_internal.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 #include "kernel/nt/ssdt.h"
+#include "kernel/nt/pledge.h"
+#include "kernel/wer.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/ob/ob.h"
@@ -691,8 +693,8 @@ static void fx_dir_walk_cycle_case(uint32_t second)
     TEST_ASSERT(fat32_stat(fx.vol, "MISSING.TXT", &info) != 0, "a lookup in it fails");
     TEST_ASSERT(fx.reads <= 16u, "after a few reads");
     fx.reads = 0;
-    TEST_ASSERT(fat32_truncate_by_sfn(fx.vol, FX_ROOT_CLUSTER, (const uint8_t *)"MISSING TXT", 0u) != 0,
-                "and so does a truncate of a name not in it");
+    TEST_ASSERT(fat32_truncate_file(fx.vol, &missing, 0u) != 0,
+                "and so does a truncate of a file not in it");
     TEST_ASSERT(fx.reads <= 16u, "after a few reads");
     fx_close(&fx);
 }
@@ -3733,7 +3735,8 @@ static void test_fat32_unstorable_names_refused(void)
 {
     static const char *const bad[] = {
         "\xC3.txt", "\xE5\xAD.txt", "\xC0\xAF.txt", "\xED\xA0\x80.txt", "\xF5\x80\x80\x80.txt", "\xFF",
-        "dots.", "space ", "a*b", "a?b", "a:b", "a\"b", "a<b", "a>b", "a|b", "a\\b", "a/b", "\x01", "",
+        "a\xEF\xBF\xBF.txt", "dots.", "space ", "a*b", "a?b", "a:b", "a\"b", "a<b", "a>b", "a|b", "a\\b", "a/b",
+        "\x01", "",
     };
     struct fx_volume fx;
     char longest[FAT32_MAX_NAME + 2u];
@@ -3956,6 +3959,337 @@ static void test_fat32_open_by_short_name(void)
     for (i = 0; i < 20u; i++)
         TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "MISSIN~1.TXT") == NULL, "a missing 8.3 name");
     TEST_ASSERT(fx.watch_sectors <= per / 16u, "reads no window of it");
+    fx_close(&fx);
+}
+
+/* An entry on the fixture's disk, to damage. */
+static struct fat32_dir_entry *fx_raw(struct fx_volume *fx, uint32_t cluster, uint32_t i)
+{
+    return (struct fat32_dir_entry *)fx_entry(fx, cluster, i);
+}
+
+/* Two files a damaged disk gives one 8.3 name are still two files: each opens by its long
+ * name as itself, and a truncate, a write or a delete of one leaves the other's entry and
+ * chain as they were. */
+static void test_fat32_twin_short_names_are_two_files(void)
+{
+    static const uint16_t one[] = { 'f', 'i', 'r', 's', 't' }, two[] = { 's', 'e', 'c', 'o', 'n', 'd' };
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct fat32_dir_entry before;
+    struct vfs_node *a, *b;
+    uint8_t byte = 7u;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, one, 5u, "SAME~1     ");
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 2u, two, 6u, "SAME~1     ");
+    for (i = 0; i < 2u; i++) {
+        struct fat32_dir_entry *de = fx_raw(&fx, FX_ROOT_CLUSTER, 1u + 2u * i);
+
+        de->first_cluster_lo = (uint16_t)(20u + 10u * i);
+        de->file_size = 1024u;
+    }
+    fx_cold(&fx);
+    for (i = 20u; i <= 30u; i += 10u) {
+        fat32_set_fat_entry(fx.vol, i, i + 1u);
+        fat32_set_fat_entry(fx.vol, i + 1u, FAT32_EOC);
+    }
+    fx_cold(&fx);
+    memcpy(&before, fx_entry(&fx, FX_ROOT_CLUSTER, 1u), sizeof(before));
+    a = fat32_dir_ops.finddir(&root.node, "first");
+    b = fat32_dir_ops.finddir(&root.node, "second");
+    TEST_ASSERT(a && b && a != b, "each name opens a file");
+    if (!a || !b) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(((struct fat32_file *)a->fs_data)->first_cluster, 20u, "the first its own");
+    TEST_ASSERT_EQ(((struct fat32_file *)b->fs_data)->first_cluster, 30u, "the second its own");
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(b, 100u), 0, "the second is cut");
+    TEST_ASSERT_EQ(fat32_file_ops.write(b, 100u, 1u, &byte), 1, "and written");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    TEST_ASSERT(memcmp(&before, fx_entry(&fx, FX_ROOT_CLUSTER, 1u), sizeof(before)) == 0,
+                "the first file's entry is untouched");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 20u), 21u, "its chain is whole");
+    TEST_ASSERT_EQ(fx_entry(&fx, FX_ROOT_CLUSTER, 3u)->file_size, 101u,
+                   "the second has its new size");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 31u), 0u, "and gave its tail back");
+    TEST_ASSERT_EQ(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "second", 50u), 0, "a truncate by name");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    TEST_ASSERT_EQ(fx_entry(&fx, FX_ROOT_CLUSTER, 3u)->file_size, 50u,
+                   "cuts the file of that name");
+    TEST_ASSERT_EQ(vfs_unlink_in(&root.node, "second"), 0, "the second is deleted");
+    TEST_ASSERT_EQ(((struct fat32_file *)a->fs_data)->sfn[0], (uint8_t)'S', "the first keeps its open file");
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "first") == a, "and opens as before");
+    fx_close(&fx);
+}
+
+/* A short entry no writer makes is a file like any other: it is listed, opens by the name
+ * shown and is deleted by it. Only the two names "." and ".." are not files. */
+static void test_fat32_odd_short_entries_are_files(void)
+{
+    static const struct { const char *raw, *shown; } c[] = {
+        { ".HID    TXT", ".hid.txt" }, { "           ", "_" }, { ". .        ", ". ." }, { "...        ", "..." },
+    };
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    for (i = 0; i < 4u; i++) {
+        memcpy(fx_raw(&fx, FX_ROOT_CLUSTER, i)->name, c[i].raw, 11);
+        fx_raw(&fx, FX_ROOT_CLUSTER, i)->attr = FAT32_ATTR_ARCHIVE;
+    }
+    fx_cold(&fx);
+    for (i = 0; i < 4u; i++) {
+        struct fat32_dirent_loc loc;
+
+        TEST_ASSERT_EQ(fx_listed(&root.node, c[i].shown), 1u, c[i].shown);
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, c[i].shown, &loc), 1, "it is found");
+        TEST_ASSERT_EQ(loc.byte_offset, i * 32u, "as itself");
+    }
+    for (i = 0; i < 4u; i++)
+        TEST_ASSERT_EQ(vfs_unlink_in(&root.node, c[i].shown), 0, "it is deleted");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing left behind");
+    fx_close(&fx);
+}
+
+/* Long-name slots with "." and ".." between them and a short entry name nothing. A repair
+ * that drops that entry takes none of what is in front of it. */
+static void test_fat32_dot_entries_break_a_run(void)
+{
+    static const uint16_t units[] = { 'l', 'o', 'n', 'g' };
+    struct fx_volume fx;
+    struct fat32_file dir;
+    struct fat32_dir_entry *de, dots[2];
+    uint32_t c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "DIR"), 0, "a directory");
+    c = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "DIR");
+    fat32_set_fat_entry(fx.vol, 40u, FAT32_EOC);
+    fx_cold(&fx);
+    de = fx_raw(&fx, c, 0u);
+    memcpy(dots, de, sizeof(dots));
+    memset(de, 0, 2u * sizeof(*de));
+    memcpy(de[0].name, "OWNER   TXT", 11);          /* the cluster's first owner */
+    de[0].attr = FAT32_ATTR_ARCHIVE;
+    de[0].first_cluster_lo = 40u;
+    de[0].file_size = 1u;
+    fx_plant_long(&fx, c, 1u, units, 4u, "CLAIM~1 TXT");
+    de[4] = de[2];
+    de[4].first_cluster_lo = 40u;
+    de[4].file_size = 1u;
+    memcpy(&de[2], dots, sizeof(dots));
+    fx_cold(&fx);
+    fx_root_dir(&fx, &dir);
+    dir.first_cluster = c;
+    TEST_ASSERT_EQ(fx_listed(&dir.node, "claim~1.txt"), 1u, "the entry is listed by its 8.3 name");
+    TEST_ASSERT_EQ(fx_listed(&dir.node, "long"), 0u, "not by the slots before the dots");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, c, "long"), 0u, "nor found by them");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the second owner of the cluster is dropped");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    TEST_ASSERT_EQ(de[4].name[0], (uint8_t)0xE5, "by its short entry");
+    TEST_ASSERT(memcmp(&de[2], dots, sizeof(dots)) == 0, "and the dot entries are as they were");
+    fx_close(&fx);
+}
+
+/* Two files whose names differ only in case, as another system can leave them. A name
+ * taken from a listing deletes the entry it was read from or nothing, and neither file is
+ * respelled into the name the other already goes by. */
+static void test_fat32_names_in_two_cases(void)
+{
+    static const uint16_t upper[] = { 0x0416, 'x' }, lower[] = { 0x0436, 'x' };
+    static const uint16_t other[] = { 'P', '_', '2', '0', '2', '6', '0', '1', '0', '1', '0', '0', '0', '0', '0', '0',
+                                      '.', 'J', 'S', 'O', 'N' };
+    static struct vfs_fs_driver drv;
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint16_t report[21];
+    char letter = 0, d, path[] = "Z:\\";
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, upper, 2u, "FIRST~1    ");
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 2u, lower, 2u, "LATER~1    ");
+    fx_cold(&fx);
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "FIRST~1", "\xD0\xB6x", 0u) != 0,
+                "the first is not given the other's name");
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "FIRST~1", "\xD0\xB6x", 1u) != 0,
+                "nor with leave to replace");
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "LATER~1", "\xD0\x96x", 0u) != 0, "nor the other way");
+    TEST_ASSERT_EQ(fx_listed(&root.node, "\xD0\x96x"), 1u, "both keep their names");
+    TEST_ASSERT_EQ(fx_listed(&root.node, "\xD0\xB6x"), 1u, "as listed");
+    TEST_ASSERT(vfs_unlink_listed(&root.node, "\xD0\xB6x") != 0, "the second's name opens the first: not deleted");
+    TEST_ASSERT_EQ(fx_listed(&root.node, "\xD0\x96x"), 1u, "so the first stays");
+    TEST_ASSERT_EQ(vfs_unlink_listed(&root.node, "\xD0\x96x"), 0, "the first goes by its name");
+    TEST_ASSERT_EQ(fat32_dir_ops.rename(&root.node, "LATER~1", "\xD0\x96X", 0u), 0,
+                   "alone, the second takes any case of it");
+    TEST_ASSERT_EQ(vfs_unlink_listed(&root.node, "\xD0\x96X"), 0, "and is deleted by it");
+
+    /* The report clean-up counts "p_....json" and must not delete "P_....JSON" for it. */
+    for (i = 0; i < 21u; i++)
+        report[i] = (uint16_t)(other[i] >= 'A' && other[i] <= 'Z' ? other[i] + 32u : other[i]);
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, other, 21u, "KEEP~1  JSO");
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 3u, report, 21u, "REPORT~1JSO");
+    fx_cold(&fx);
+    drv.name = "test-fat32-cases";
+    drv.ops = &fat32_dir_ops;
+    for (d = 'Z'; d > 'C' && !letter; d--)
+        if (vfs_mount(d, &drv, &root.node) == 0)
+            letter = d;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    path[0] = letter;
+    TEST_ASSERT_EQ(wer_prune_reports(path, 0u), 0u, "a report another file hides is left");
+    TEST_ASSERT_EQ(fx_listed(&root.node, "P_20260101000000.JSON"), 1u, "and that file is not deleted for it");
+    TEST_ASSERT_EQ(vfs_unlink_in(&root.node, "P_20260101000000.JSON"), 0, "with it gone");
+    TEST_ASSERT_EQ(wer_prune_reports(path, 0u), 1u, "the report goes");
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* What a long-name slot spells but no file may be called, and a slot whose sequence byte
+ * has a reserved bit set, leave the file its 8.3 name. */
+static void test_fat32_refused_long_names_fall_back(void)
+{
+    static const struct { uint16_t units[4]; uint8_t seq; const char *what; } c[] = {
+        { { 'a', ':', 'b', 'c' }, 0, "a colon" }, { { 'a', '*', 'b', 'c' }, 0, "a star" },
+        { { 'a', 'b', 'c', '.' }, 0, "a last dot" }, { { 'a', 'b', 'c', ' ' }, 0, "a last space" },
+        { { 'a', 1, 'b', 'c' }, 0, "a control character" }, { { 'a', 0xFFFF, 'b', 'c' }, 0, "a filler" },
+        { { 'n', 'a', 'm', 'e' }, 0x20, "reserved bit 5" }, { { 'n', 'a', 'm', 'e' }, 0x80, "reserved bit 7" },
+    };
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, c[i].units, 4u, "SHORT~1 TXT");
+        fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->name[0] |= c[i].seq;
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_listed(&root.node, "short~1.txt"), 1u, c[i].what);
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "name"), 0u, "the slot names nothing");
+    }
+    fx_close(&fx);
+}
+
+/* An 8.3 name shown another way than the disk spells it is taken in both spellings, and a
+ * long name that no 8.3 name shows as takes none. */
+static void test_fat32_short_name_claims(void)
+{
+    static const uint16_t plus[] = { 'a', '+', 'b', '~', '1', '.', 't', 'x', 't' };
+    struct fx_volume fx;
+    uint8_t sfn[11];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, plus, 9u, "OTHER~1 TXT");
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_generate_sfn(fx.vol, FX_ROOT_CLUSTER, "a=b.txt", NULL, sfn), 0, "an 8.3 name is made");
+    TEST_ASSERT(memcmp(sfn, "A_B~1   TXT", 11) == 0, "a+b~1.txt does not take A_B~1.TXT");
+    memcpy(fx_raw(&fx, FX_ROOT_CLUSTER, 2u)->name, "A\x01" "B~1   TXT", 11);
+    fx_raw(&fx, FX_ROOT_CLUSTER, 2u)->attr = FAT32_ATTR_ARCHIVE;
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_generate_sfn(fx.vol, FX_ROOT_CLUSTER, "a=b.txt", NULL, sfn), 0, "an 8.3 name is made");
+    TEST_ASSERT(memcmp(sfn, "A_B~2   TXT", 11) == 0, "a file shown as a_b~1.txt does");
+    fx_close(&fx);
+}
+
+/* No memory for a later page of the directory's index: names past it are still found and
+ * listed, by reading the directory. */
+static void test_fat32_index_page_unavailable(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_dirent de;
+    const uint32_t dir = 3u;
+    uint64_t failed;
+    uint32_t i, n;
+
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_build_long_dir(&fx, dir, 6u);
+    fx_root_dir(&fx, &root);
+    root.first_cluster = dir;
+    for (i = 0; i < 2u; i++) {
+        fx_cold(&fx);
+        fat32_dir_index_release(fx.vol);
+        TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0000000.DAT") != NULL, "the index is begun");
+        failed = pmm_alloc_fail_injections_triggered();
+        pmm_alloc_fail_next();
+        if (i == 0) {
+            TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0000767.DAT") != NULL, "the last name is found");
+        } else {
+            for (n = 0; vfs_readdir_entry(&root.node, n, &de) != VFS_DIR_END && n < 1000u; n++)
+                ;
+            TEST_ASSERT_EQ(n, 768u, "every name is listed");
+        }
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ(pmm_alloc_fail_injections_triggered() - failed, 1u, "with one page refused");
+    }
+    fx_close(&fx);
+}
+
+/* A rule on one file holds however the file is named: by its 8.3 alias, or in another case
+ * in any script. A broader rule on its directory must not answer for it instead. */
+static void test_fat32_unveil_rule_holds_for_every_spelling(void)
+{
+    static const char name[] = "\xD1\x81\xD0\xB5\xD0\xBA\xD1\x80\xD0\xB5\xD1\x82.txt";
+    static const char upper[] = "\xD0\xA1\xD0\x95\xD0\x9A\xD0\xA0\xD0\x95\xD0\xA2.TXT";
+    static struct vfs_fs_driver drv;
+    static struct task who;
+    struct fx_volume fx;
+    struct fat32_file root;
+    char letter = 0, d, path[48] = "Z:\\";
+    spinlock_t init = SPINLOCK_INIT;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, name), 0, "a file");
+    drv.name = "test-fat32-unveil";
+    drv.ops = &fat32_dir_ops;
+    for (d = 'Z'; d > 'C' && !letter; d--)
+        if (vfs_mount(d, &drv, &root.node) == 0)
+            letter = d;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    who.unveil_lock = init;
+    who.unveil_list = NULL;
+    who.unveil_locked = who.unveil_active = 0;
+    who.pledge_mask = 0;
+    path[0] = letter;
+    TEST_ASSERT_EQ(unveil_add(&who, path, UNVEIL_R | UNVEIL_W), STATUS_SUCCESS, "the drive may be written");
+    strcpy(path + 3, name);
+    TEST_ASSERT_EQ(unveil_add(&who, path, UNVEIL_R), STATUS_SUCCESS, "this file only read");
+    TEST_ASSERT_EQ(unveil_check(&who, path, UNVEIL_W), STATUS_ACCESS_DENIED, "by its name it is not written");
+    strcpy(path + 3, upper);
+    TEST_ASSERT_EQ(unveil_check(&who, path, UNVEIL_W), STATUS_ACCESS_DENIED, "nor in another case");
+    strcpy(path + 3, "______~1.TXT");
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, FX_ROOT_CLUSTER, path + 3) != NULL, "its 8.3 name opens it");
+    TEST_ASSERT_EQ(unveil_check(&who, path, UNVEIL_W), STATUS_ACCESS_DENIED, "and is not written by it");
+    TEST_ASSERT_EQ(unveil_check(&who, path, UNVEIL_R), STATUS_SUCCESS, "only read");
+    TEST_ASSERT_EQ(vfs_path_fold("\xC9\x90\xC9\x90\xC9\x90", path + 8, 10u), 0, "letters that grow when folded");
+    TEST_ASSERT(strcmp(path + 8, "\xE2\xB1\xAF\xE2\xB1\xAF\xE2\xB1\xAF") == 0, "are folded whole");
+    TEST_ASSERT(vfs_path_fold("\xC9\x90\xC9\x90\xC9\x90", path + 8, 9u) != 0 && path[8] == 0, "or refused, never cut");
+    strcpy(path + 3, "new.txt");
+    TEST_ASSERT_EQ(unveil_check(&who, path, UNVEIL_W), STATUS_SUCCESS, "a new file is the drive's rule");
+    pledge_unveil_teardown(&who);
+    (void)vfs_unmount(letter);
     fx_close(&fx);
 }
 
@@ -10673,6 +11007,22 @@ void test_register_fat32(void)
                             test_fat32_short_name_avoids_long_names, TEST_CAT_FS);
     test_suite_register_cat("FAT32: open by short name",
                             test_fat32_open_by_short_name, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: two files of one 8.3 name",
+                            test_fat32_twin_short_names_are_two_files, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: odd short entries are files",
+                            test_fat32_odd_short_entries_are_files, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: dot entries break a run",
+                            test_fat32_dot_entries_break_a_run, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: names in two cases",
+                            test_fat32_names_in_two_cases, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: refused long names",
+                            test_fat32_refused_long_names_fall_back, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: 8.3 name claims",
+                            test_fat32_short_name_claims, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: index page unavailable",
+                            test_fat32_index_page_unavailable, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: unveil by every spelling",
+                            test_fat32_unveil_rule_holds_for_every_spelling, TEST_CAT_FS);
     test_suite_register_cat("FAT32: orphan run after a cleanup failure stays dead",
                             test_fat32_orphan_run_after_cleanup_failure_stays_dead, TEST_CAT_FS);
     test_suite_register_cat("FAT32: orphan run after a failed publish stays dead",

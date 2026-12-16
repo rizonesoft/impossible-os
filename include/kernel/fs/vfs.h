@@ -216,9 +216,16 @@ int vfs_mount(char drive_letter, struct vfs_fs_driver *driver, struct vfs_node *
 /* Unmount a drive letter */
 int vfs_unmount(char drive_letter);
 
-/* ASCII uppercase fold for case-insensitive path resolution.
- * Copies in -> out, uppercasing a-z. Preserves \, /, :. */
-void vfs_path_fold(const char *in, char *out, uint32_t max);
+/* Copy the UTF-8 path in -> out folded by the compiled invariant fold, so two paths a
+ * file system takes for one compare equal byte for byte. 0, or -1 with `out` empty when the
+ * folded path does not fit. */
+int vfs_path_fold(const char *in, char *out, uint32_t max);
+
+/* Copy an absolute path in -> out with each component that exists spelled as its directory
+ * lists it, so one file has one path whether it was named by its long name, its 8.3 alias
+ * or in another case. A component that does not exist stays as it was typed. 0, or -1 with
+ * `out` empty when the path does not fit. Reads the directories on the way. */
+int vfs_path_true(const char *path, char *out, uint32_t max);
 
 /* Open a file/directory by path (e.g. "C:\\Users\\file.txt"): the two
  * steps below, closed again if the commit fails. */
@@ -329,6 +336,11 @@ int vfs_unlink(const char *path);
  * walk: a cleanup that lists a directory and deletes as it goes. Refuses an
  * open file and a name with a separator. 0 on success. */
 int vfs_unlink_in(struct vfs_node *dir, const char *name);
+
+/* vfs_unlink_in for a name read from a listing of `dir`: refused when the name opens an entry
+ * spelled another way. A disk written elsewhere can list two names that differ only in case,
+ * and the name of the second opens the first. */
+int vfs_unlink_listed(struct vfs_node *dir, const char *name);
 
 /* Rename a file or directory (both paths must be on the same drive) */
 int vfs_rename(const char *old_path, const char *new_path);

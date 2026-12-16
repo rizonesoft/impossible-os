@@ -46,7 +46,7 @@ The subsystem starts unconditionally in Phase 2 of every boot; there is no setti
 bash scripts/test.sh SUITE=nls    # or: make test-nls
 ```
 
-A kernel consumer that needs a case-insensitive name compare calls `RtlEqualUnicodeString()` or folds through `rtl_upcase_char_inline()` in a hot loop; it must never call the disk-backed `nls_upcase_char()` for a security decision. A consumer that needs display-quality full-BMP casing, sorting or code-page conversion uses the `nls_upcase_char()`/`nls_sort_key()`/`nls_cp_*` family instead. The tests live in [`test_nls.c`](../../src/kernel/test/test_nls.c).
+A kernel consumer that needs a case-insensitive name compare calls `RtlEqualUnicodeString()` or folds through `rtl_upcase_char_inline()` in a hot loop, and one whose names are UTF-8 (the object namespace, the registry, FAT32, unveil paths) steps through them with `nls_name_fold_next()` or `nls_utf8_fold_next()`; it must never call the disk-backed `nls_upcase_char()` for a security decision. A consumer that needs display-quality full-BMP casing, sorting or code-page conversion uses the `nls_upcase_char()`/`nls_sort_key()`/`nls_cp_*` family instead. The tests live in [`test_nls.c`](../../src/kernel/test/test_nls.c).
 
 ## What is not implemented yet?
 

@@ -23,38 +23,14 @@ void fat32_strcpy(char *dst, const char *src, uint32_t max)
     dst[i] = '\0';
 }
 
-/* Names are UTF-8. The next character of *p, folded for comparison: 1 with *out set
- * and *p moved past it, 0 at the end of the name, -1 for bytes that are not UTF-8.
- * A character past the BMP has no case here, as on Windows. */
-int fat32_name_next(const char **p, uint32_t *out)
-{
-    uint8_t  c = (uint8_t)**p;
-    uint32_t scalar;
-    int      used;
-
-    if (c == '\0')
-        return 0;
-    if (c < 0x80) {
-        *out = rtl_upcase_char_inline(c);
-        (*p)++;
-        return 1;
-    }
-    used = nls_cp_utf8_next((const uint8_t *)*p, NLS_CP_UTF8_MAX_CHAR, 0, &scalar);
-    if (used == 0)
-        return -1;
-    *out = (scalar < 0x10000u) ? rtl_upcase_char((uint16_t)scalar) : scalar;
-    *p += used;
-    return 1;
-}
-
 /* 1 when two names are the same without regard to case, 0 when they differ. A name
  * that is not UTF-8 equals nothing. */
 int fat32_strcasecmp(const char *a, const char *b)
 {
     for (;;) {
         uint32_t ca = 0, cb = 0;
-        int ra = fat32_name_next(&a, &ca);
-        int rb = fat32_name_next(&b, &cb);
+        int ra = nls_utf8_fold_next(&a, &ca);
+        int rb = nls_utf8_fold_next(&b, &cb);
 
         if (ra < 0 || rb < 0 || ra != rb || ca != cb)
             return 0;
@@ -78,6 +54,31 @@ int fat32_name_to_units(const char *name, uint16_t *units)
     n = nls_cp_utf8_to_utf16((const uint8_t *)name, len, units,
                              FAT32_LFN_MAX_UNITS, NLS_CP_STRICT);
     return (n > 0 && n <= FAT32_LFN_MAX_UNITS) ? n : -1;
+}
+
+/* Whether a file can go by `name`: valid UTF-8 that fits a long name and a directory
+ * listing, with no character Windows and Linux refuse in one, nor U+FFFF, which fills the
+ * unused part of a long-name slot. A trailing dot or space is refused because both drop
+ * it: "FOO." would be "FOO". A name to be written and one read from the disk are held to
+ * this one rule, so every long name a listing shows can be typed back. */
+int fat32_name_storable(const char *name)
+{
+    static const char refused[] = "\"*/:<>?\\|";
+    uint32_t n;
+    int k;
+
+    if (fat32_name_to_units(name, (uint16_t *)0) < 0)
+        return 0;
+    for (n = 0; name[n]; n++) {
+        if ((uint8_t)name[n] < 0x20)
+            return 0;
+        if ((uint8_t)name[n] == 0xEF && (uint8_t)name[n + 1u] == 0xBF && (uint8_t)name[n + 2u] == 0xBF)
+            return 0;
+        for (k = 0; refused[k]; k++)
+            if (name[n] == refused[k])
+                return 0;
+    }
+    return name[n - 1u] != '.' && name[n - 1u] != ' ';
 }
 
 uint8_t fat32_lfn_checksum(const uint8_t sfn[11])
@@ -109,7 +110,8 @@ static int sfn_byte_to_str(uint8_t b, char *out, int j)
 }
 
 /* The 8.3 name as a listing shows it, in FAT32_SFN_STR bytes. A first byte of 0x05
- * stands for 0xE5, which on the disk marks a deleted entry. */
+ * stands for 0xE5, which on the disk marks a deleted entry. A name part of nothing but
+ * spaces, which no writer makes, shows as '_': never empty, "." or "..". */
 void fat32_short_name_to_str(const uint8_t *raw, char *out)
 {
     int base = 8, ext = 3, i, j = 0;
@@ -120,6 +122,8 @@ void fat32_short_name_to_str(const uint8_t *raw, char *out)
         ext--;
     for (i = 0; i < base; i++)
         j = sfn_byte_to_str((i == 0 && raw[0] == 0x05) ? 0xE5 : raw[i], out, j);
+    if (base == 0)
+        out[j++] = '_';
     if (ext > 0)
         out[j++] = '.';
     for (i = 0; i < ext; i++)
@@ -266,7 +270,38 @@ int fat32_bpb_check(const struct fat32_bpb *bpb, const uint8_t *boot)
     return 0;
 }
 
+/* ---- Directory entries ---- */
+
+/* What one 32-byte entry of a directory is. Every walk of a directory asks here, so a
+ * listing, a lookup, a repair and a delete never disagree about which entries are files. */
+int fat32_dirent_kind(const struct fat32_dir_entry *de)
+{
+    if (de->name[0] == 0x00)
+        return FAT32_DE_END;
+    if (de->name[0] == 0xE5)
+        return FAT32_DE_FREE;
+    if (de->attr == FAT32_ATTR_LFN)
+        return FAT32_DE_SLOT;
+    if (de->attr & FAT32_ATTR_VOLUME_ID)
+        return FAT32_DE_LABEL;
+    if (__builtin_memcmp(de->name, ".          ", 11) == 0 ||
+        __builtin_memcmp(de->name, "..         ", 11) == 0)
+        return FAT32_DE_DOT;
+    return FAT32_DE_FILE;
+}
+
 /* ---- Long-name runs ---- */
+
+/* The kind of the next entry of a walk that follows long names: whatever is neither a
+ * slot nor a file breaks the run before it. */
+int fat32_dirent_step(struct fat32_lfn_slots *s, const struct fat32_dir_entry *de)
+{
+    int kind = fat32_dirent_kind(de);
+
+    if (kind != FAT32_DE_SLOT && kind != FAT32_DE_FILE)
+        s->active = 0;
+    return kind;
+}
 
 /* One slot met while a directory is walked in order. A run starts at a slot carrying
  * LFN_LAST_ENTRY and must then count down 1 at a time under one checksum; any break
@@ -275,7 +310,7 @@ int fat32_bpb_check(const struct fat32_bpb *bpb, const uint8_t *boot)
  * characters), or -1 when it is no part of a run. */
 int fat32_lfn_slots_feed(struct fat32_lfn_slots *s, const struct fat32_lfn_entry *lfn)
 {
-    int seq = lfn->seq & LFN_SEQ_MASK;
+    int seq = lfn->seq & ~LFN_LAST_ENTRY;   /* the reserved bits stay: set, no slot of a name */
 
     if (lfn->seq & LFN_LAST_ENTRY) {
         s->active = 1;
@@ -331,30 +366,23 @@ void fat32_lfn_run_feed(fat32_lfn_run_t *r, const struct fat32_lfn_entry *lfn)
                                              : lfn->name3[i - 11];
 }
 
-/* The name a run spells, as UTF-8. Returns 0, with `out` untouched or cut short, for
- * one no path can carry: empty, longer than a name may be (255 units, or 255 bytes of
- * UTF-8), not valid UTF-16, "." or "..", or holding a control character or a path
- * separator. Such a file goes by its 8.3 name. */
+/* The name a run spells, as UTF-8. Returns 0, with `out` not to be used, for one no file
+ * may go by: empty, longer than a name may be (255 units, or 255 bytes of UTF-8), not
+ * valid UTF-16, or not storable. Such a file goes by its 8.3 name. */
 int fat32_lfn_run_name(const fat32_lfn_run_t *r, char out[FAT32_MAX_NAME])
 {
     uint32_t n = 0;
     int len;
 
-    while (n < FAT32_LFN_RUN_UNITS && r->units[n] != 0) {
-        uint16_t u = r->units[n++];
-
-        if (u < 0x20 || u == '/' || u == '\\' || u == 0xFFFF)
-            return 0;
-    }
+    while (n < FAT32_LFN_RUN_UNITS && r->units[n] != 0)
+        n++;
     if (n == 0 || n > FAT32_LFN_MAX_UNITS)
-        return 0;
-    if (r->units[0] == '.' && (n == 1 || (n == 2 && r->units[1] == '.')))
         return 0;
     len = nls_cp_utf16_to_utf8(r->units, n, (uint8_t *)out, FAT32_MAX_NAME - 1, NLS_CP_STRICT);
     if (len <= 0)
         return 0;
     out[len] = '\0';
-    return 1;
+    return fat32_name_storable(out);
 }
 
 /* The name a listing shows for a short entry: the long name of the run before it when

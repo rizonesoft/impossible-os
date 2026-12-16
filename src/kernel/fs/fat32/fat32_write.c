@@ -174,15 +174,17 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
     return 0;
 }
 
-/* The open-file slot of the short name `sfn` in directory `dir`, or NULL. */
-static struct fat32_file *fat32_open_slot(struct fat32_volume *vol, uint32_t dir, const uint8_t sfn[11])
+/* The open-file slot of the file whose entry is at `loc` in directory `dir`, or NULL. */
+static struct fat32_file *fat32_open_slot(struct fat32_volume *vol, uint32_t dir,
+                                          const struct fat32_dirent_loc *loc)
 {
     uint32_t i;
 
     for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
         struct fat32_file *o = &vol->open_files[i];
 
-        if (o->in_use && o->dir_cluster == dir && __builtin_memcmp(o->sfn, sfn, 11) == 0)
+        if (o->in_use && o->dir_cluster == dir && o->dirent_cluster == loc->cluster &&
+            o->dirent_offset == loc->byte_offset && __builtin_memcmp(o->sfn, loc->de.name, 11) == 0)
             return o;
     }
     return (struct fat32_file *)0;
@@ -195,7 +197,7 @@ static struct fat32_file *fat32_open_slot(struct fat32_volume *vol, uint32_t dir
 static int fat32_entry_in_use(struct fat32_volume *vol, uint32_t dir, const struct fat32_dirent_loc *loc,
                               const struct fat32_file *closing)
 {
-    const struct fat32_file *slot = fat32_open_slot(vol, dir, loc->de.name);
+    const struct fat32_file *slot = fat32_open_slot(vol, dir, loc);
 
     if (closing)
         return slot != closing;
@@ -204,9 +206,9 @@ static int fat32_entry_in_use(struct fat32_volume *vol, uint32_t dir, const stru
 
 /* The slot of a file that is gone names none from here on, so it is never handed out for
  * the next file of that name. The byte is the one that marks a deleted entry. */
-static void fat32_open_slot_gone(struct fat32_volume *vol, uint32_t dir, const uint8_t sfn[11])
+static void fat32_open_slot_gone(struct fat32_volume *vol, uint32_t dir, const struct fat32_dirent_loc *loc)
 {
-    struct fat32_file *slot = fat32_open_slot(vol, dir, sfn);
+    struct fat32_file *slot = fat32_open_slot(vol, dir, loc);
 
     if (slot)
         slot->sfn[0] = 0xE5;
@@ -229,7 +231,7 @@ static int fat32_delete_file_entry(struct fat32_volume *vol, uint32_t dir_cluste
      * so no live entry ever points at freed clusters. */
     if (fat32_dir_remove_entries(vol, &loc) != 0)
         return -1;
-    fat32_open_slot_gone(vol, dir_cluster, loc.de.name);
+    fat32_open_slot_gone(vol, dir_cluster, &loc);
 
     first = ((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo;
     if (first >= 2)
@@ -242,17 +244,18 @@ int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster, const 
     return fat32_delete_file_entry(vol, dir_cluster, name, (const struct fat32_file *)0);
 }
 
-/* A renamed file's open node goes with it: a slot is found by directory and short name,
- * so one left under the old name would be handed out for the next file made there, whose
+/* A renamed file's open node goes with it: a slot is found by its entry's place and short
+ * name, so one left there would be handed out for the next file made there, whose
  * writes would land in this one; and a delete on close goes by the node's name. Volume
  * lock held, at the point the file's entry changes. */
-static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir, const uint8_t old_sfn[11],
+static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir,
+                                    const struct fat32_dirent_loc *was,
                                     const struct fat32_dirent_loc *now, const char *new_name)
 {
-    struct fat32_file *slot = fat32_open_slot(vol, dir, old_sfn);
+    struct fat32_file *slot = fat32_open_slot(vol, dir, was);
 
-    if (__builtin_memcmp(old_sfn, now->de.name, 11) != 0)
-        fat32_open_slot_gone(vol, dir, now->de.name);   /* the file replaced */
+    if (was->cluster != now->cluster || was->byte_offset != now->byte_offset)
+        fat32_open_slot_gone(vol, dir, now);   /* the file replaced */
     if (!slot)
         return;
     __builtin_memcpy(slot->sfn, now->de.name, sizeof(slot->sfn));
@@ -331,7 +334,7 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     /* dst names src's chain from here on, on the device or not yet: a listing
      * still holding dst's old entry would open the old chain. */
     fat32_dir_names_changed(vol, dst->dir);
-    fat32_open_slot_renamed(vol, dir_cluster, src->de.name, &switched, new_name);
+    fat32_open_slot_renamed(vol, dir_cluster, src, &switched, new_name);
     if (scache_flush(vol) != 0) {
         /* The switch stays dirty in the cache, which retries it on the next flush;
          * once it lands nothing owns the old chain, which stays allocated. */
@@ -438,7 +441,7 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
             fat32_rename_record_clear(vol);
         return -1;
     }
-    fat32_open_slot_renamed(vol, dir_cluster, src->de.name, &pub, new_name);
+    fat32_open_slot_renamed(vol, dir_cluster, src, &pub, new_name);
     if (fat32_dir_remove_entries(vol, src) != 0) {
         /* The removal may have reached the device although it reported failure, and
          * the new entries already have. Taking them back could land before the old
@@ -487,13 +490,21 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
         if (*a == *b)
             return 0;
 
+        /* A disk written elsewhere can hold another file that goes by this name in
+         * another case. Fresh entries land after it, and the name would then open that
+         * file, so the respelling is refused as the taken name it is. */
+        if (fat32_dir_name_taken(vol, dir_cluster, new_name, &src) != 0) {
+            klog(LOG_WARN, "fat32", "rename: another file goes by '%s' too; refused", new_name);
+            return -1;
+        }
+
         /* Its own short name needs no new entry, only losing the long one. Fresh
          * entries could not take it anyway: the file already holds that short name. */
         fat32_short_name_to_str(src.de.name, alias);
         if (!fat32_needs_lfn(new_name) && fat32_strcasecmp(alias, new_name)) {
             rc = fat32_dir_drop_long_name(vol, &src);
             if (rc == 0)
-                fat32_open_slot_renamed(vol, dir_cluster, src.de.name, &src, new_name);
+                fat32_open_slot_renamed(vol, dir_cluster, &src, &src, new_name);
             return rc;
         }
         dst_rc = 0;
@@ -507,176 +518,150 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     return fat32_rename_to_free_name(vol, dir_cluster, &src, new_name);
 }
 
+/* Set the size of the file whose short entry is at `off` of `buf`, as read from `sector`,
+ * and free what a shrink leaves over. 0, or -1 with nothing changed. */
+static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t off, uint8_t *buf,
+                          uint32_t new_size)
+{
+    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
+    struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
+    uint32_t fc = ((uint32_t)de->first_cluster_hi << 16)
+                | (uint32_t)de->first_cluster_lo;
+    uint32_t keep_last = 0;   /* last kept cluster of a shrink, 0 = none */
+    /* The validated tail as runs of consecutive clusters, so the
+     * release frees it without walking the chain a second time.
+     * It grows with the tail; one that could not grow makes the
+     * release walk the chain instead. */
+    struct fat32_run_list runs = FAT32_RUN_LIST_INIT;
+
+    if (new_size < de->file_size && new_size > 0 && fc >= 2) {
+        uint32_t clusters_needed =
+            (new_size - 1) / bytes_per_cluster + 1;   /* new_size > 0 */
+        uint32_t ci;
+
+        struct fat32_chain_walk cut_walk = FAT32_CHAIN_WALK_INIT;
+        uint32_t c, next = FAT32_EOC;
+        int ended = 0;   /* the kept part already ends the chain */
+
+        /* The checked reader: this walk decides what is freed, and
+         * the unchecked one reads a failed sector as end of chain,
+         * which would cut the file short. A failed read cuts nothing. */
+        keep_last = fc;
+        for (ci = 1; ci < clusters_needed; ci++) {
+            if (fat32_chain_visit(vol, keep_last, &cut_walk) != 0 ||
+                fat32_read_fat_entry(vol, keep_last, &next) != 0) {
+                keep_last = 0;
+                break;
+            }
+            if (next < 2 || next >= FAT32_EOC) {
+                ended = 1;
+                break;
+            }
+            keep_last = next;
+        }
+        /* The rest of the chain must end without coming back: a tail
+         * that links into the kept clusters would free them with it,
+         * and the entry would name a cluster the allocator hands out
+         * again. A chain that does not end cleanly is cut by size
+         * only, and nothing is freed (fsck owns a corrupt chain). */
+        for (c = keep_last; !ended && c >= 2 && c < FAT32_EOC; c = next) {
+            if (fat32_chain_visit(vol, c, &cut_walk) != 0 ||
+                fat32_read_fat_entry(vol, c, &next) != 0 || next == FAT32_FREE) {
+                klog(LOG_WARN, "fat32", "truncate: chain from cluster %u does not end "
+                     "cleanly; nothing freed", (uint64_t)fc);
+                keep_last = 0;
+                break;
+            }
+            if (c != keep_last)
+                fat32_run_list_add(&runs, c);
+        }
+    }
+
+    /* The entry reaches the device BEFORE any cluster returns to the
+     * free pool, as in fat32_delete_file_vol. fat32_write_sectors_multi
+     * writes straight to the device and touches the cache only after
+     * the write succeeded, so a -1 here changed nothing anywhere. Its
+     * success is the ordering point: the frees below only dirty the
+     * cache, which reaches the device after this write. (A volatile
+     * DEVICE cache can still reorder them: that barrier is the FAT32
+     * metadata ordering work, since the device sync is not taken under
+     * vol->lock.) */
+    if (new_size == 0) {
+        de->first_cluster_hi = 0;
+        de->first_cluster_lo = 0;
+    }
+    de->file_size = new_size;
+    if (fat32_write_sectors_multi(vol, sector, 1, buf) != 0) {
+        fat32_run_list_free(&runs);
+        return -1;
+    }
+
+    if (new_size == 0) {
+        if (fc >= 2)
+            fat32_free_chain(vol, fc);
+    } else if (keep_last >= 2) {
+        uint32_t tail;
+        if (fat32_read_fat_entry(vol, keep_last, &tail) != 0)
+            tail = FAT32_EOC;   /* unreadable: cut and free nothing */
+        /* The cut is cached like any FAT write and flushes in
+         * cache-slot order, so it must reach the device before the
+         * tail is freed: otherwise the retained cluster can still
+         * link to clusters another file is given. If the cut does
+         * not land, the tail stays allocated (lost clusters fsck
+         * reclaims) and the new size, already on disk, stands. */
+        if (tail >= 2 && tail < FAT32_EOC) {
+            if (fat32_cut_chain(vol, fc, keep_last) == 0 &&
+                scache_flush(vol) == 0)
+                fat32_release_tail(vol, tail, &runs);
+            else {
+                /* A later flush can still land the cut, which
+                 * detaches the tail for good: only a repair
+                 * finds it, so no clean marker may skip one. */
+                vol->needs_repair = 1;
+                klog(LOG_WARN, "fat32", "truncate: chain cut not durable; "
+                     "tail at cluster %u left allocated", (uint64_t)tail);
+            }
+        }
+    }
+
+    /* A size and a first cluster changed, no name: the indexes stay. */
+    fat32_dir_listing_drop(vol);
+    fat32_run_list_free(&runs);
+    return 0;
+}
+
 int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
                     const char *name, uint32_t new_size)
 {
     struct fat32_dirent_loc loc;
+    uint8_t *buf;
+    uint32_t sector;
+    int rc = -1;
 
     if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
         return -1;
-    return fat32_truncate_by_sfn(vol, dir_cluster, loc.de.name, new_size);
+    buf = (uint8_t *)kmalloc(512);
+    if (!buf)
+        return -1;
+    sector = cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u;
+    if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0)
+        rc = truncate_entry(vol, sector, loc.byte_offset % 512u, buf, new_size);
+    kfree(buf);
+    return rc;
 }
 
-int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
-                           const uint8_t sfn[11], uint32_t new_size)
+int fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size)
 {
-    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    uint8_t *cluster_buf;
-    uint8_t short_name[11];
-    uint32_t cur_cluster = dir_cluster;
-    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-    int sk;
+    uint8_t *buf = (uint8_t *)kmalloc(512);
+    uint32_t sector, off;
+    int rc = -1;
 
-    cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
-    if (!cluster_buf)
+    if (!buf)
         return -1;
-
-    /* Match the on-disk SFN: fat32_truncate resolves it from a name, and the
-     * vfs ops layer passes the one cached in its fat32_file. */
-    for (sk = 0; sk < 11; sk++) short_name[sk] = sfn[sk];
-
-    while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
-        uint32_t sector;
-        uint32_t i;
-
-        if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
-            break;        /* a cyclic or out-of-range chain: not found */
-        sector = cluster_to_sector(vol, cur_cluster);
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cluster_buf) != 0)
-            break;
-
-        for (i = 0; i < bytes_per_cluster; i += 32) {
-            struct fat32_dir_entry *de =
-                (struct fat32_dir_entry *)&cluster_buf[i];
-            int j, match;
-
-            if (de->name[0] == 0x00) goto trunc_not_found;
-            if (de->name[0] == 0xE5) continue;
-            if (de->attr == FAT32_ATTR_LFN) continue;
-            if (de->attr & FAT32_ATTR_VOLUME_ID) continue;
-
-            match = 1;
-            for (j = 0; j < 11; j++) {
-                if (de->name[j] != short_name[j]) { match = 0; break; }
-            }
-
-            if (match) {
-                uint32_t fc = ((uint32_t)de->first_cluster_hi << 16)
-                            | (uint32_t)de->first_cluster_lo;
-                uint32_t keep_last = 0;   /* last kept cluster of a shrink, 0 = none */
-                /* The validated tail as runs of consecutive clusters, so the
-                 * release frees it without walking the chain a second time.
-                 * It grows with the tail; one that could not grow makes the
-                 * release walk the chain instead. */
-                struct fat32_run_list runs = FAT32_RUN_LIST_INIT;
-
-                if (new_size < de->file_size && new_size > 0 && fc >= 2) {
-                    uint32_t clusters_needed =
-                        (new_size - 1) / bytes_per_cluster + 1;   /* new_size > 0 */
-                    uint32_t ci;
-
-                    struct fat32_chain_walk cut_walk = FAT32_CHAIN_WALK_INIT;
-                    uint32_t c, next = FAT32_EOC;
-                    int ended = 0;   /* the kept part already ends the chain */
-
-                    /* The checked reader: this walk decides what is freed, and
-                     * the unchecked one reads a failed sector as end of chain,
-                     * which would cut the file short. A failed read cuts nothing. */
-                    keep_last = fc;
-                    for (ci = 1; ci < clusters_needed; ci++) {
-                        if (fat32_chain_visit(vol, keep_last, &cut_walk) != 0 ||
-                            fat32_read_fat_entry(vol, keep_last, &next) != 0) {
-                            keep_last = 0;
-                            break;
-                        }
-                        if (next < 2 || next >= FAT32_EOC) {
-                            ended = 1;
-                            break;
-                        }
-                        keep_last = next;
-                    }
-                    /* The rest of the chain must end without coming back: a tail
-                     * that links into the kept clusters would free them with it,
-                     * and the entry would name a cluster the allocator hands out
-                     * again. A chain that does not end cleanly is cut by size
-                     * only, and nothing is freed (fsck owns a corrupt chain). */
-                    for (c = keep_last; !ended && c >= 2 && c < FAT32_EOC; c = next) {
-                        if (fat32_chain_visit(vol, c, &cut_walk) != 0 ||
-                            fat32_read_fat_entry(vol, c, &next) != 0 || next == FAT32_FREE) {
-                            klog(LOG_WARN, "fat32", "truncate: chain from cluster %u does not end "
-                                 "cleanly; nothing freed", (uint64_t)fc);
-                            keep_last = 0;
-                            break;
-                        }
-                        if (c != keep_last)
-                            fat32_run_list_add(&runs, c);
-                    }
-                }
-
-                /* The entry reaches the device BEFORE any cluster returns to the
-                 * free pool, as in fat32_delete_file_vol. fat32_write_sectors_multi
-                 * writes straight to the device and touches the cache only after
-                 * the write succeeded, so a -1 here changed nothing anywhere. Its
-                 * success is the ordering point: the frees below only dirty the
-                 * cache, which reaches the device after this write. (A volatile
-                 * DEVICE cache can still reorder them: that barrier is the FAT32
-                 * metadata ordering work, since the device sync is not taken under
-                 * vol->lock.) */
-                if (new_size == 0) {
-                    de->first_cluster_hi = 0;
-                    de->first_cluster_lo = 0;
-                }
-                de->file_size = new_size;
-                if (fat32_write_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                              cluster_buf) != 0) {
-                    fat32_run_list_free(&runs);
-                    kfree(cluster_buf);
-                    return -1;
-                }
-
-                if (new_size == 0) {
-                    if (fc >= 2)
-                        fat32_free_chain(vol, fc);
-                } else if (keep_last >= 2) {
-                    uint32_t tail;
-                    if (fat32_read_fat_entry(vol, keep_last, &tail) != 0)
-                        tail = FAT32_EOC;   /* unreadable: cut and free nothing */
-                    /* The cut is cached like any FAT write and flushes in
-                     * cache-slot order, so it must reach the device before the
-                     * tail is freed: otherwise the retained cluster can still
-                     * link to clusters another file is given. If the cut does
-                     * not land, the tail stays allocated (lost clusters fsck
-                     * reclaims) and the new size, already on disk, stands. */
-                    if (tail >= 2 && tail < FAT32_EOC) {
-                        if (fat32_cut_chain(vol, fc, keep_last) == 0 &&
-                            scache_flush(vol) == 0)
-                            fat32_release_tail(vol, tail, &runs);
-                        else {
-                            /* A later flush can still land the cut, which
-                             * detaches the tail for good: only a repair
-                             * finds it, so no clean marker may skip one. */
-                            vol->needs_repair = 1;
-                            klog(LOG_WARN, "fat32", "truncate: chain cut not durable; "
-                                 "tail at cluster %u left allocated", (uint64_t)tail);
-                        }
-                    }
-                }
-
-                /* A size and a first cluster changed, no name: the indexes stay. */
-                fat32_dir_listing_drop(vol);
-                fat32_run_list_free(&runs);
-                kfree(cluster_buf);
-                return 0;
-            }
-        }
-
-        cur_cluster = fat32_get_fat_entry(vol, cur_cluster);
-    }
-
-trunc_not_found:
-    kfree(cluster_buf);
-    return -1;
+    if (fat32_own_entry(vol, f, buf, &sector, &off) == 0)
+        rc = truncate_entry(vol, sector, off, buf, new_size);
+    kfree(buf);
+    return rc;
 }
 
 /* 1 = holds nothing but its dot entries, 0 = holds something, -1 = could not be
@@ -704,15 +689,10 @@ static int fat32_dir_is_empty(struct fat32_volume *vol, uint32_t cluster)
             const struct fat32_dir_entry *child =
                 (const struct fat32_dir_entry *)&buf[i];
 
-            if (child->name[0] == 0x00) { result = 1; goto out; }
-            if (child->name[0] == 0xE5 || child->attr == FAT32_ATTR_LFN)
-                continue;
-            if (child->name[0] == '.' &&
-                (child->name[1] == ' ' ||
-                 (child->name[1] == '.' && child->name[2] == ' ')))
-                continue;
-            result = 0;
-            goto out;
+            int kind = fat32_dirent_kind(child);
+
+            if (kind == FAT32_DE_END) { result = 1; goto out; }
+            if (kind == FAT32_DE_FILE) { result = 0; goto out; }
         }
         if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
             goto out;
@@ -742,7 +722,7 @@ static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_clus
 
     if (fat32_dir_remove_entries(vol, &loc) != 0)
         return -1;
-    fat32_open_slot_gone(vol, parent_cluster, loc.de.name);
+    fat32_open_slot_gone(vol, parent_cluster, &loc);
     /* A listing of the directory just removed names a cluster that is free now
      * and may become another directory's: it must not be taken as that one's. */
     if (vol->dir_cached_cluster == first) {

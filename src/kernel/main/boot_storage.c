@@ -436,7 +436,7 @@ static void boot_blackbox_manage_space(void)
                             /* Deleted through the open directory: no path
                              * walk, and the listing stays the one read. */
                             if (de->type == VFS_FILE) {
-                                if (vfs_unlink_in(boot_dir, de->name) == 0) {
+                                if (vfs_unlink_listed(boot_dir, de->name) == 0) {
                                     deleted++;
                                     file_count--;
                                     continue;  /* re-read same index */
@@ -468,7 +468,7 @@ static void boot_blackbox_manage_space(void)
                                 && de2->name[len-1] <= '9'
                                 && (bb_name_contains(de2->name, ".log")
                                     || bb_name_contains(de2->name, ".jsonl"))) {
-                                if (vfs_unlink_in(logs_dir, de2->name) == 0) {
+                                if (vfs_unlink_listed(logs_dir, de2->name) == 0) {
                                     deleted++;
                                     continue;
                                 }

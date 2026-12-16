@@ -8,7 +8,7 @@
 #include "kernel/ob/ob_ns.h"
 #include "kernel/mm/heap.h"
 #include "kernel/klog.h"
-#include "kernel/nt/nt_rtlstr.h"   /* rtl_upcase_char_inline -- canonical compiled fold */
+#include "kernel/nt/nls_cp.h"      /* nls_name_fold_next: the compiled fold over UTF-8 */
 
 extern void *memset(void *s, int c, size_t n);
 extern size_t strlen(const char *s);
@@ -23,20 +23,19 @@ void *ObpRootDirectory = NULL;
 /* Case-insensitive object-name compare via the compiled invariant fold (the
  * same authority the atom table + registry use). The NT object namespace is
  * case-insensitive by default, so "\BaseNamedObjects\Foo" and "...\foo" resolve
- * to the same object. Names are byte strings today; each byte is folded as its
- * invariant upcase. Security compares route through the COMPILED fold, never the
- * disk-backed nls_upcase_char. */
+ * to the same object. Names are UTF-8 and compare by character, so a pair whose two
+ * cases take a different number of bytes matches too. Security compares route through
+ * the COMPILED fold, never the disk-backed nls_upcase_char. `name` ends at name_len, at a
+ * separator or its NUL. */
 static int dir_name_eq(const char *stored, const char *name, size_t name_len)
 {
-    size_t i;
-    if (strlen(stored) != name_len)
-        return 0;
-    for (i = 0; i < name_len; i++) {
-        if (rtl_upcase_char_inline((uint8_t)stored[i]) !=
-            rtl_upcase_char_inline((uint8_t)name[i]))
+    const char *end = name + name_len;
+
+    while (name < end) {
+        if (!*stored || nls_name_fold_next(&stored) != nls_name_fold_next(&name))
             return 0;
     }
-    return 1;
+    return *stored == '\0';
 }
 
 static OBJECT_DIRECTORY_ENTRY *dir_find(OBJECT_DIRECTORY *dir, const char *name,

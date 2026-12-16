@@ -2910,6 +2910,45 @@ static void test_ob_namespace_case_insensitive(void)
     if (r3) ObDereferenceObject(r3);
 }
 
+/* The fold is by character: a name in any script is found in another case, also where the
+ * two cases take a different number of bytes, and a longer name is another name. */
+static void test_ob_namespace_folds_every_script(void)
+{
+    static const char *const other_case[] = {
+        "\xD0\xB6\xE2\xB1\xA5-Utest", "\xD0\x96\xC8\xBA-UTEST",     /* two letters, the second 3 bytes or 2 */
+    };
+    void *dir = NULL, *obj, *got = NULL;
+    uint32_t i;
+
+    TEST_ASSERT(ObLookupObjectByName("\\BaseNamedObjects", (void *)0, 0, &dir) == 0 && dir, "the directory");
+    obj = ob_alloc_object(ObpDirectoryType);
+    if (!dir || !obj) {
+        if (dir) ObDereferenceObject(dir);
+        if (obj) ObDereferenceObject(obj);
+        return;
+    }
+    TEST_ASSERT_EQ((uint64_t)ObInsertObjectEx(obj, other_case[0], dir), (uint64_t)STATUS_SUCCESS, "inserted");
+    for (i = 0; i < 2u; i++) {
+        char path[64] = "\\BaseNamedObjects\\";
+        uint32_t n = (uint32_t)sizeof("\\BaseNamedObjects\\") - 1u, k;
+
+        for (k = 0; other_case[i][k]; k++)
+            path[n + k] = other_case[i][k];
+        path[n + k] = '\0';
+        got = NULL;
+        TEST_ASSERT(ObLookupObjectByName(path, (void *)0, 0, &got) == 0 && got == obj, "found in either case");
+        if (got) ObDereferenceObject(got);
+        path[n + k] = 'x';
+        path[n + k + 1u] = '\0';
+        got = NULL;
+        TEST_ASSERT(ObLookupObjectByName(path, (void *)0, 0, &got) != 0, "a longer name is not");
+        if (got) ObDereferenceObject(got);
+    }
+    ObpRemoveFromDirectory(dir, obj);
+    ObDereferenceObject(obj);
+    ObDereferenceObject(dir);
+}
+
 /* ObInsertObjectEx must tell a PERMANENT failure from a TRANSIENT one. A caller
  * deciding whether to retry cannot recover this afterwards: the namespace may
  * change in between, and path resolution follows symlinks, so a name held by a
@@ -3052,6 +3091,7 @@ void test_register_ob(void)
     test_suite_register_cat("OB: ObInsertObjectEx capacity is transient",
                             test_ob_insert_ex_capacity_is_transient, TEST_CAT_OB);
     test_suite_register_cat("OB: namespace case-insensitive", test_ob_namespace_case_insensitive, TEST_CAT_OB);
+    test_suite_register_cat("OB: namespace folds every script", test_ob_namespace_folds_every_script, TEST_CAT_OB);
     test_suite_register_cat("OB: alloc+header roundtrip", test_ob_alloc_header_roundtrip, TEST_CAT_OB);
     test_suite_register_cat("OB: refcount lifecycle", test_ob_refcount_lifecycle, TEST_CAT_OB);
     test_suite_register_cat("OB: handle table", test_ob_handle_table, TEST_CAT_OB);

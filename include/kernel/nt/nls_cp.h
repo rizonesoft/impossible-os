@@ -90,6 +90,15 @@ typedef struct nls_cpinfo {
  * string may be given len = i + NLS_CP_UTF8_MAX_CHAR. */
 int nls_cp_utf8_next(const uint8_t *src, uint32_t len, uint32_t i, uint32_t *scalar);
 
+/* The next character of the UTF-8 name at *p, folded for comparison by the compiled
+ * invariant fold: 1 with *out set and *p moved past it, 0 at the end of the name, -1 for
+ * bytes that are not UTF-8. A character past the BMP has no case here, as on Windows. */
+int nls_utf8_fold_next(const char **p, uint32_t *out);
+
+/* The same for a kernel name that may hold any bytes (an object, a registry key): a byte
+ * that is not UTF-8 stands for its Latin-1 character. 0 at the end of the name. */
+uint32_t nls_name_fold_next(const char **p);
+
 /* src_len / return counts are in ELEMENTS (u8 bytes for UTF-8, u16 units for
  * UTF-16). dst == NULL runs a sizing pass. */
 int nls_cp_utf8_to_utf16(const uint8_t *src, uint32_t src_len,
