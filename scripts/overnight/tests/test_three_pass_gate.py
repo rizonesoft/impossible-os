@@ -654,6 +654,22 @@ def test_the_section_whose_row_the_commit_completes_owns_it(tmp_path):
     assert hold(None) is False
 
 
+def test_the_committing_process_says_whose_commit_it_is(tmp_path, monkeypatch):
+    """2026-12-16: another session's tool call rewrote the shared marker while this one's commit was in its lint,
+    so the committer's own section read as foreign and the commit was judged by another file's receipts."""
+    import time
+    marker = tmp_path / gate._COMMITTING_SESSION_REL
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"session_id": "watcher", "ts": time.time()}))
+    for name in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+        monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+        monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+        assert gate._entry_is_foreign(tmp_path, {"session_id": "mine"}), "with no session of its own, the marker"
+        monkeypatch.setenv(name, "mine")
+        assert not gate._entry_is_foreign(tmp_path, {"session_id": "mine"})
+        assert gate._entry_is_foreign(tmp_path, {"session_id": "watcher"})
+
+
 def test_one_comparison_of_two_commits_is_run_once_and_given_a_short_wait(tmp_path, monkeypatch):
     root, h = _history(tmp_path)
     gate._commit_diffs.clear()

@@ -3134,8 +3134,8 @@ def _record_committing_session(session_id) -> None:
 def _entry_is_foreign(root: Path, entry: dict) -> bool:
     """True only with POSITIVE evidence the entry belongs to another session.
 
-    Requires all of: a marker file, a fresh timestamp, a session id on the
-    entry, and a genuine mismatch. Anything missing or stale returns False, so
+    Requires a session id on the entry and a genuine mismatch, against the
+    session in this process's environment or, without one, a fresh marker. Anything missing or stale returns False, so
     this can only ever RELAX the gate on evidence and never tightens it or
     guesses. A human committing from a bare terminal has no fresh marker and is
     therefore treated exactly as before.
@@ -3144,6 +3144,11 @@ def _entry_is_foreign(root: Path, entry: dict) -> bool:
         owner = entry.get("session_id")
         if not isinstance(owner, str) or not owner:
             return False
+        # The committing process names its own session. The marker below is one file for the whole tree, which
+        # any other session's tool call rewrites while this commit is still in its lint (2026-12-16).
+        own = {v for v in map(os.environ.get, ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")) if v}
+        if own:
+            return owner not in own
         raw = (root / _COMMITTING_SESSION_REL).read_text(encoding="utf-8")
         cur = json.loads(raw)
         sid = cur.get("session_id")
