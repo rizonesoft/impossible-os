@@ -2038,9 +2038,9 @@ def test_nested_substitutions_lex_each_body_once():
         many_src = "echo _a1_ " + " ".join(["_a0_"] * n_ret)
         samples = []
         for _ in range(5):
-            t_mr = time.monotonic()
+            t_mr = time.process_time()            # its own work: a busy host stretched the wall clock (2026-12-16)
             v_mr, _k_mr = bl._expand_syntax_src_variants(many_src, 0, len(many_src), many_alts, bl._ALT_TOKEN_RE)
-            samples.append(time.monotonic() - t_mr)
+            samples.append(time.process_time() - t_mr)
             assert len(v_mr) == 2
         mr_medians.append(statistics.median(samples))
     assert mr_medians[1] < 0.5, f"expected linear variant construction for 4000 retained spans, median {mr_medians[1]:.3f}s"
