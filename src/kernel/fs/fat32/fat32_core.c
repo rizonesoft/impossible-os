@@ -296,6 +296,13 @@ static scache_entry_t *scache_lookup(struct fat32_volume *vol, uint32_t sector)
     return (scache_entry_t *)0;
 }
 
+/* Accesses since slot `i` was last used: right across the counter's wrap, where the newest
+ * slot has the smallest number. */
+static uint32_t scache_age(const struct fat32_volume *vol, int i)
+{
+    return vol->cache_access - vol->cache[i].last_access;
+}
+
 /* A slot for a read: a free one, or the least recently used clean one. A read
  * never writes a dirty sector back, so a read cannot fail on a write-back of
  * a writer's sector, nor order it on the device; with every slot dirty the
@@ -304,13 +311,13 @@ static scache_entry_t *scache_evict_clean(struct fat32_volume *vol)
 {
     int i;
     int lru_idx = -1;
-    uint32_t lru_val = 0xFFFFFFFF;
+    uint32_t oldest = 0;
 
     for (i = 0; i < SCACHE_SLOTS; i++) {
         if (!vol->cache[i].valid)
             return &vol->cache[i];
-        if (!vol->cache[i].dirty && vol->cache[i].last_access < lru_val) {
-            lru_val = vol->cache[i].last_access;
+        if (!vol->cache[i].dirty && (lru_idx < 0 || scache_age(vol, i) > oldest)) {
+            oldest = scache_age(vol, i);
             lru_idx = i;
         }
     }
@@ -324,19 +331,15 @@ static scache_entry_t *scache_evict(struct fat32_volume *vol)
 {
     int i;
     int lru_idx = 0;
-    uint32_t lru_val = 0xFFFFFFFF;
 
     for (i = 0; i < SCACHE_SLOTS; i++) {
         if (!vol->cache[i].valid)
             return &vol->cache[i];
     }
 
-    for (i = 0; i < SCACHE_SLOTS; i++) {
-        if (vol->cache[i].last_access < lru_val) {
-            lru_val = vol->cache[i].last_access;
+    for (i = 1; i < SCACHE_SLOTS; i++)
+        if (scache_age(vol, i) > scache_age(vol, lru_idx))
             lru_idx = i;
-        }
-    }
 
     if (vol->cache[lru_idx].dirty) {
         /* A dirty sector whose write fails stays cached and dirty: dropping

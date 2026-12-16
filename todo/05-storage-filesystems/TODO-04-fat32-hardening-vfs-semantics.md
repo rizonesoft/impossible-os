@@ -969,6 +969,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `98333c487`, `src/kernel/fs/fat32/fat32_write.c:311-346`
   - Fixed: the kept name is looked up before the destination sector is read for the switch; test "a replace reads before it removes" fails each read in turn.
 
+- [x] Directory removal still accepts an end-of-chain marker as an empty directory
+  - P2, plan pass at `d922eaeda`, `src/kernel/fs/fat32/fat32_write.c:722-742`
+  - Fixed: the emptiness check always visits the first cluster, so one outside the volume refuses the removal, by name and at the last close; test "a clusterless directory is not the root".
+- [x] Cache counter rollover defeats the rename-replace read guarantee
+  - P2, plan pass at `d922eaeda`, `src/kernel/fs/fat32/fat32_write.c:322-347`
+  - Fixed: a slot is evicted by its age, right across the wrap, and the replace flushes before that read, so a cache full of unwritten sectors still has a slot for it; tests "cache age survives the counter's wrap" and "a replace reads before it removes".
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

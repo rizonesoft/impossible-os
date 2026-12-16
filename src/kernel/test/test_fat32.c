@@ -4347,9 +4347,9 @@ static char fx_mount(struct fat32_file *root)
 }
 
 /* A replace whose directory read fails, at whichever read, loses neither long name, with
- * the source open and the cache nearly full of unwritten sectors: no walk of the directory
+ * the source open and the cache full, or nearly, of unwritten sectors: no walk of the directory
  * comes between the last read of the destination's sector and the source's removal. */
-static void test_fat32_replace_reads_before_it_removes(void)
+static void fx_replace_reads_before_it_removes(uint32_t spare)
 {
     static const uint16_t from[] = { 'N', 'e', 'w', ' ', 'n', 'a', 'm', 'e' };
     static const uint16_t to[] = { 'O', 'l', 'd', ' ', 'n', 'a', 'm', 'e' };
@@ -4383,7 +4383,7 @@ static void test_fat32_replace_reads_before_it_removes(void)
         fx_cold(&fx);
         fat32_dir_index_release(fx.vol);
         memset(fill, 0, sizeof(fill));
-        for (i = 0; i < SCACHE_SLOTS - 4u; i++)     /* free sectors, kept in the cache */
+        for (i = 0; i < SCACHE_SLOTS - spare; i++)  /* free sectors, kept in the cache */
             TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + i), fill), 0, "cached");
 
         fx.fail_read_lba = cluster_to_sector(fx.vol, last);
@@ -4400,6 +4400,36 @@ static void test_fat32_replace_reads_before_it_removes(void)
     }
     TEST_ASSERT(refused != 0, "a failed read refuses the replace");
     TEST_ASSERT(done, "and past the last one it completes");
+}
+
+static void test_fat32_replace_reads_before_it_removes(void)
+{
+    fx_replace_reads_before_it_removes(4u);
+    fx_replace_reads_before_it_removes(0u);
+}
+
+/* The sector read last outlives the next ones in a full cache, also when the access
+ * counter wraps in between. */
+static void test_fat32_cache_age_survives_the_wrap(void)
+{
+    uint32_t before, i, kept, at;
+    uint8_t buf[512];
+
+    for (before = 0; before < 4u; before++) {
+        struct fx_volume fx;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        at = cluster_to_sector(fx.vol, 100u);
+        fx.vol->cache_access = ~(uint32_t)0 - SCACHE_SLOTS - before;
+        for (i = 0; i < SCACHE_SLOTS + 8u; i++)
+            TEST_ASSERT_EQ(fat32_read_sector(fx.vol, at + i, buf), 0, "read");
+        kept = fx.reads;
+        for (i = 8u; i < SCACHE_SLOTS + 8u; i++)
+            TEST_ASSERT_EQ(fat32_read_sector(fx.vol, at + i, buf), 0, "read again");
+        TEST_ASSERT_EQ(fx.reads, kept, "the sectors read last are the ones kept");
+        fx_close(&fx);
+    }
 }
 
 /* A clean-up of "Boot" never works in a directory that only has that as its 8.3 name. */
@@ -4493,6 +4523,11 @@ static void test_fat32_clusterless_directory_is_not_the_root(void)
         TEST_ASSERT(fat32_dir_ops.create(dir, "made.txt", VFS_FILE) != 0, "no file is made");
         TEST_ASSERT(fat32_dir_ops.mkdir(dir, "MADE") != 0, "no directory");
         TEST_ASSERT(fat32_dir_ops.rmdir(dir, "Boot") != 0, "and none removed");
+        TEST_ASSERT(fat32_dir_ops.rmdir(&root.node, "Boot") != 0, "nor is it removed as an empty one");
+        dir->ref_count = 1u;
+        dir->delete_on_close = 1;
+        TEST_ASSERT(vfs_close(dir) != 0, "at its last close either");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "boot"), 1u, "it stays for the repair");
         TEST_ASSERT_EQ(fx_listed(&root.node, "precious.txt"), 1u, "the root is as it was");
         path[0] = fx_mount(&root);
         if (path[0]) {
@@ -11406,6 +11441,8 @@ void test_register_fat32(void)
                             test_fat32_serial_cap_deletes_the_log_it_chose, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace reads before it removes",
                             test_fat32_replace_reads_before_it_removes, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: cache age survives the counter's wrap",
+                            test_fat32_cache_age_survives_the_wrap, TEST_CAT_FS);
     test_suite_register_cat("FAT32: clean-up wants the directory by name",
                             test_fat32_clean_up_wants_the_directory_by_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a clusterless directory is not the root",

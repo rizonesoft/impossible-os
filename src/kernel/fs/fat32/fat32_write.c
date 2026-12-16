@@ -319,16 +319,16 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
         fat32_strcpy(kept, held->node.name, VFS_MAX_NAME);
     }
 
-    /* Whatever can fail without losing anything fails here. Reading dst's sector now,
-     * after the last walk of the directory, makes the switch below a write into the
-     * cache: removing src touches far fewer sectors than the cache holds, so the sector
-     * cannot be evicted in between. */
-    if (fat32_read_sector(vol, cluster_to_sector(vol, dst->cluster) +
-                               dst->byte_offset / 512u, sector_buf) != 0)
-        goto out;
-
     /* src's data and chain must be on the device before anything can publish it. */
     if (scache_flush(vol) != 0)
+        goto out;
+
+    /* Whatever can fail without losing anything fails here. Reading dst's sector now,
+     * after the last walk of the directory and with no unwritten sector left to take every
+     * slot, makes the switch below a write into the cache: removing src touches far fewer
+     * sectors than the cache holds, so the sector cannot be evicted in between. */
+    if (fat32_read_sector(vol, cluster_to_sector(vol, dst->cluster) +
+                               dst->byte_offset / 512u, sector_buf) != 0)
         goto out;
 
     if (fat32_dir_remove_entries(vol, src) != 0) {
@@ -719,7 +719,7 @@ static int fat32_dir_is_empty(struct fat32_volume *vol, uint32_t cluster)
     if (!buf)
         return -1;
 
-    while (cluster < FAT32_EOC) {
+    do {                          /* a first cluster that is an end mark is visited too, and refused */
         uint32_t i;
 
         if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
@@ -738,7 +738,7 @@ static int fat32_dir_is_empty(struct fat32_volume *vol, uint32_t cluster)
         }
         if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
             goto out;
-    }
+    } while (cluster < FAT32_EOC);
     result = 1;
 
 out:
