@@ -758,10 +758,10 @@ def test_enter_retries_that_run_out_are_submitted_unverified(tmp_path, servers):
 def test_every_digest_row_ends_even_for_a_blank_live_pane(tmp_path, servers):
     sock = servers("blank")
     pane = _session(sock, "blank", ["sleep", "600"])                   # a live pane with nothing on its screen
-    rows = f"mechanics\tsession\tlive\t{sock}\t{pane}\nsdk\tcampaign\tstopped: no session\t\t\n"
+    rows = f"mechanics\tsession\tlive\t{sock}\t{pane}\nsdk\tcampaign\tstopped: no session\t\t\nbrand\tcampaign\tunresolved: two panes\t\t\nfonts\tsession\tstopped: x\t\t\n"
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/digest-rows.sh")], input=rows, capture_output=True,
                        text=True, timeout=60)
-    assert r.stdout.splitlines() == ["mechanics: (no text on screen)", "sdk (campaign): stopped: no session"], r.stdout
+    assert r.stdout.splitlines() == ["mechanics: (no text on screen)", "brand (campaign): unresolved: two panes", "stopped: sdk fonts"], r.stdout
 
 
 def test_a_digest_row_shows_the_lines_above_the_last(tmp_path, servers):

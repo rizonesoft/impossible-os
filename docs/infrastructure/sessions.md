@@ -10,7 +10,8 @@ One run builds Impossible OS. It works on `main`, section after section, first t
 | The run | the primary tree, on `main` | `bash scripts/run.sh start` |
 | The watcher | reads the primary tree, never edits it | `bash scripts/watcher/watcher.sh start` |
 | Claude, Codex and Agy terminals, by hand | `../impossible-os-terminal-<engine>` each | `bash scripts/run-desktop.sh terminal <claude\|codex\|agy>` |
-| The SDK, Brand and Fonts sessions | their own repositories | their own launchers |
+| The SDK, Brand, Fonts and program sessions | their own repositories | their own launchers |
+| The operator's glyph design session, with Claude | `../SDK-glyphs` | the SDK's `scripts/glyph-terminal.sh` |
 
 `bash scripts/run-desktop.sh install` puts a shortcut for the run and for each terminal on the Windows desktop.
 

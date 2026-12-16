@@ -44,6 +44,217 @@ lane = "impossible/sudoku"
 repository = "../Sudoku"
 enabled = true
 
+# Programs the operator has not started yet: told about, never started. Switch one on when its runner is first started.
+[[project]]
+name = "Calendar"
+lane = "impossible/calendar"
+repository = "../Calendar"
+enabled = false
+
+[[project]]
+name = "CharacterMap"
+lane = "impossible/charactermap"
+repository = "../CharacterMap"
+enabled = false
+
+[[project]]
+name = "Chat"
+lane = "impossible/chat"
+repository = "../Chat"
+enabled = false
+
+[[project]]
+name = "Chess"
+lane = "impossible/chess"
+repository = "../Chess"
+enabled = false
+
+[[project]]
+name = "Clock"
+lane = "impossible/clock"
+repository = "../Clock"
+enabled = false
+
+[[project]]
+name = "Colophon"
+lane = "impossible/colophon"
+repository = "../Colophon"
+enabled = false
+
+[[project]]
+name = "ColorPicker"
+lane = "impossible/colorpicker"
+repository = "../ColorPicker"
+enabled = false
+
+[[project]]
+name = "Command"
+lane = "impossible/command"
+repository = "../Command"
+enabled = false
+
+[[project]]
+name = "Compare"
+lane = "impossible/compare"
+repository = "../Compare"
+enabled = false
+
+[[project]]
+name = "DiskMap"
+lane = "impossible/diskmap"
+repository = "../DiskMap"
+enabled = false
+
+[[project]]
+name = "FTP"
+lane = "impossible/ftp"
+repository = "../FTP"
+enabled = false
+
+[[project]]
+name = "Heliograph"
+lane = "impossible/heliograph"
+repository = "../Heliograph"
+enabled = false
+
+[[project]]
+name = "IconEditor"
+lane = "impossible/iconeditor"
+repository = "../IconEditor"
+enabled = false
+
+[[project]]
+name = "Imprint"
+lane = "impossible/imprint"
+repository = "../Imprint"
+enabled = false
+
+[[project]]
+name = "Magnifier"
+lane = "impossible/magnifier"
+repository = "../Magnifier"
+enabled = false
+
+[[project]]
+name = "Mail"
+lane = "impossible/mail"
+repository = "../Mail"
+enabled = false
+
+[[project]]
+name = "MediaPlayer"
+lane = "impossible/mediaplayer"
+repository = "../MediaPlayer"
+enabled = false
+
+[[project]]
+name = "Music"
+lane = "impossible/music"
+repository = "../Music"
+enabled = false
+
+[[project]]
+name = "NewsReader"
+lane = "impossible/newsreader"
+repository = "../NewsReader"
+enabled = false
+
+[[project]]
+name = "Nibble"
+lane = "impossible/nibble"
+repository = "../Nibble"
+enabled = false
+
+[[project]]
+name = "Notepad"
+lane = "impossible/notepad"
+repository = "../Notepad"
+enabled = false
+
+[[project]]
+name = "OnScreenKeyboard"
+lane = "impossible/onscreenkeyboard"
+repository = "../OnScreenKeyboard"
+enabled = false
+
+[[project]]
+name = "Paint"
+lane = "impossible/paint"
+repository = "../Paint"
+enabled = false
+
+[[project]]
+name = "Perihelion"
+lane = "impossible/perihelion"
+repository = "../Perihelion"
+enabled = false
+
+[[project]]
+name = "Photos"
+lane = "impossible/photos"
+repository = "../Photos"
+enabled = false
+
+[[project]]
+name = "RemoteDesktop"
+lane = "impossible/remotedesktop"
+repository = "../RemoteDesktop"
+enabled = false
+
+[[project]]
+name = "Rename"
+lane = "impossible/rename"
+repository = "../Rename"
+enabled = false
+
+[[project]]
+name = "SSH"
+lane = "impossible/ssh"
+repository = "../SSH"
+enabled = false
+
+[[project]]
+name = "Solitaire"
+lane = "impossible/solitaire"
+repository = "../Solitaire"
+enabled = false
+
+[[project]]
+name = "SoundRecorder"
+lane = "impossible/soundrecorder"
+repository = "../SoundRecorder"
+enabled = false
+
+[[project]]
+name = "StickyNotes"
+lane = "impossible/stickynotes"
+repository = "../StickyNotes"
+enabled = false
+
+[[project]]
+name = "Stillframe"
+lane = "impossible/stillframe"
+repository = "../Stillframe"
+enabled = false
+
+[[project]]
+name = "Weather"
+lane = "impossible/weather"
+repository = "../Weather"
+enabled = false
+
+[[project]]
+name = "WordPad"
+lane = "impossible/wordpad"
+repository = "../WordPad"
+enabled = false
+
+[[project]]
+name = "Zip"
+lane = "impossible/zip"
+repository = "../Zip"
+enabled = false
+
 # Told about requests that wait too long, never started.
 [[project]]
 name = "OS"

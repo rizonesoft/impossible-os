@@ -119,6 +119,539 @@ engine = "codex"
 repository = "../Sudoku"
 session = "impossible-sudoku-codex"
 
+[[session]]
+name = "calendar"
+kind = "campaign"
+engine = "claude"
+repository = "../Calendar"
+session = "impossible-calendar-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "calendar-codex"
+kind = "session"
+engine = "codex"
+repository = "../Calendar"
+session = "impossible-calendar-codex"
+
+[[session]]
+name = "charactermap"
+kind = "campaign"
+engine = "claude"
+repository = "../CharacterMap"
+session = "impossible-charactermap-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "charactermap-codex"
+kind = "session"
+engine = "codex"
+repository = "../CharacterMap"
+session = "impossible-charactermap-codex"
+
+[[session]]
+name = "chat"
+kind = "campaign"
+engine = "claude"
+repository = "../Chat"
+session = "impossible-chat-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "chat-codex"
+kind = "session"
+engine = "codex"
+repository = "../Chat"
+session = "impossible-chat-codex"
+
+[[session]]
+name = "chess"
+kind = "campaign"
+engine = "claude"
+repository = "../Chess"
+session = "impossible-chess-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "chess-codex"
+kind = "session"
+engine = "codex"
+repository = "../Chess"
+session = "impossible-chess-codex"
+
+[[session]]
+name = "clock"
+kind = "campaign"
+engine = "claude"
+repository = "../Clock"
+session = "impossible-clock-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "clock-codex"
+kind = "session"
+engine = "codex"
+repository = "../Clock"
+session = "impossible-clock-codex"
+
+[[session]]
+name = "colophon"
+kind = "campaign"
+engine = "claude"
+repository = "../Colophon"
+session = "impossible-colophon-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "colophon-codex"
+kind = "session"
+engine = "codex"
+repository = "../Colophon"
+session = "impossible-colophon-codex"
+
+[[session]]
+name = "colorpicker"
+kind = "campaign"
+engine = "claude"
+repository = "../ColorPicker"
+session = "impossible-colorpicker-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "colorpicker-codex"
+kind = "session"
+engine = "codex"
+repository = "../ColorPicker"
+session = "impossible-colorpicker-codex"
+
+[[session]]
+name = "command"
+kind = "campaign"
+engine = "claude"
+repository = "../Command"
+session = "impossible-command-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "command-codex"
+kind = "session"
+engine = "codex"
+repository = "../Command"
+session = "impossible-command-codex"
+
+[[session]]
+name = "compare"
+kind = "campaign"
+engine = "claude"
+repository = "../Compare"
+session = "impossible-compare-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "compare-codex"
+kind = "session"
+engine = "codex"
+repository = "../Compare"
+session = "impossible-compare-codex"
+
+[[session]]
+name = "diskmap"
+kind = "campaign"
+engine = "claude"
+repository = "../DiskMap"
+session = "impossible-diskmap-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "diskmap-codex"
+kind = "session"
+engine = "codex"
+repository = "../DiskMap"
+session = "impossible-diskmap-codex"
+
+[[session]]
+name = "ftp"
+kind = "campaign"
+engine = "claude"
+repository = "../FTP"
+session = "impossible-ftp-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "ftp-codex"
+kind = "session"
+engine = "codex"
+repository = "../FTP"
+session = "impossible-ftp-codex"
+
+[[session]]
+name = "heliograph"
+kind = "campaign"
+engine = "claude"
+repository = "../Heliograph"
+session = "impossible-heliograph-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "heliograph-codex"
+kind = "session"
+engine = "codex"
+repository = "../Heliograph"
+session = "impossible-heliograph-codex"
+
+[[session]]
+name = "iconeditor"
+kind = "campaign"
+engine = "claude"
+repository = "../IconEditor"
+session = "impossible-iconeditor-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "iconeditor-codex"
+kind = "session"
+engine = "codex"
+repository = "../IconEditor"
+session = "impossible-iconeditor-codex"
+
+[[session]]
+name = "imprint"
+kind = "campaign"
+engine = "claude"
+repository = "../Imprint"
+session = "impossible-imprint-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "imprint-codex"
+kind = "session"
+engine = "codex"
+repository = "../Imprint"
+session = "impossible-imprint-codex"
+
+[[session]]
+name = "magnifier"
+kind = "campaign"
+engine = "claude"
+repository = "../Magnifier"
+session = "impossible-magnifier-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "magnifier-codex"
+kind = "session"
+engine = "codex"
+repository = "../Magnifier"
+session = "impossible-magnifier-codex"
+
+[[session]]
+name = "mail"
+kind = "campaign"
+engine = "claude"
+repository = "../Mail"
+session = "impossible-mail-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "mail-codex"
+kind = "session"
+engine = "codex"
+repository = "../Mail"
+session = "impossible-mail-codex"
+
+[[session]]
+name = "mediaplayer"
+kind = "campaign"
+engine = "claude"
+repository = "../MediaPlayer"
+session = "impossible-mediaplayer-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "mediaplayer-codex"
+kind = "session"
+engine = "codex"
+repository = "../MediaPlayer"
+session = "impossible-mediaplayer-codex"
+
+[[session]]
+name = "music"
+kind = "campaign"
+engine = "claude"
+repository = "../Music"
+session = "impossible-music-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "music-codex"
+kind = "session"
+engine = "codex"
+repository = "../Music"
+session = "impossible-music-codex"
+
+[[session]]
+name = "newsreader"
+kind = "campaign"
+engine = "claude"
+repository = "../NewsReader"
+session = "impossible-newsreader-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "newsreader-codex"
+kind = "session"
+engine = "codex"
+repository = "../NewsReader"
+session = "impossible-newsreader-codex"
+
+[[session]]
+name = "nibble"
+kind = "campaign"
+engine = "claude"
+repository = "../Nibble"
+session = "impossible-nibble-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "nibble-codex"
+kind = "session"
+engine = "codex"
+repository = "../Nibble"
+session = "impossible-nibble-codex"
+
+[[session]]
+name = "notepad"
+kind = "campaign"
+engine = "claude"
+repository = "../Notepad"
+session = "impossible-notepad-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "notepad-codex"
+kind = "session"
+engine = "codex"
+repository = "../Notepad"
+session = "impossible-notepad-codex"
+
+[[session]]
+name = "onscreenkeyboard"
+kind = "campaign"
+engine = "claude"
+repository = "../OnScreenKeyboard"
+session = "impossible-onscreenkeyboard-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "onscreenkeyboard-codex"
+kind = "session"
+engine = "codex"
+repository = "../OnScreenKeyboard"
+session = "impossible-onscreenkeyboard-codex"
+
+[[session]]
+name = "paint"
+kind = "campaign"
+engine = "claude"
+repository = "../Paint"
+session = "impossible-paint-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "paint-codex"
+kind = "session"
+engine = "codex"
+repository = "../Paint"
+session = "impossible-paint-codex"
+
+[[session]]
+name = "perihelion"
+kind = "campaign"
+engine = "claude"
+repository = "../Perihelion"
+session = "impossible-perihelion-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "perihelion-codex"
+kind = "session"
+engine = "codex"
+repository = "../Perihelion"
+session = "impossible-perihelion-codex"
+
+[[session]]
+name = "photos"
+kind = "campaign"
+engine = "claude"
+repository = "../Photos"
+session = "impossible-photos-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "photos-codex"
+kind = "session"
+engine = "codex"
+repository = "../Photos"
+session = "impossible-photos-codex"
+
+[[session]]
+name = "remotedesktop"
+kind = "campaign"
+engine = "claude"
+repository = "../RemoteDesktop"
+session = "impossible-remotedesktop-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "remotedesktop-codex"
+kind = "session"
+engine = "codex"
+repository = "../RemoteDesktop"
+session = "impossible-remotedesktop-codex"
+
+[[session]]
+name = "rename"
+kind = "campaign"
+engine = "claude"
+repository = "../Rename"
+session = "impossible-rename-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "rename-codex"
+kind = "session"
+engine = "codex"
+repository = "../Rename"
+session = "impossible-rename-codex"
+
+[[session]]
+name = "ssh"
+kind = "campaign"
+engine = "claude"
+repository = "../SSH"
+session = "impossible-ssh-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "ssh-codex"
+kind = "session"
+engine = "codex"
+repository = "../SSH"
+session = "impossible-ssh-codex"
+
+[[session]]
+name = "solitaire"
+kind = "campaign"
+engine = "claude"
+repository = "../Solitaire"
+session = "impossible-solitaire-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "solitaire-codex"
+kind = "session"
+engine = "codex"
+repository = "../Solitaire"
+session = "impossible-solitaire-codex"
+
+[[session]]
+name = "soundrecorder"
+kind = "campaign"
+engine = "claude"
+repository = "../SoundRecorder"
+session = "impossible-soundrecorder-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "soundrecorder-codex"
+kind = "session"
+engine = "codex"
+repository = "../SoundRecorder"
+session = "impossible-soundrecorder-codex"
+
+[[session]]
+name = "stickynotes"
+kind = "campaign"
+engine = "claude"
+repository = "../StickyNotes"
+session = "impossible-stickynotes-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "stickynotes-codex"
+kind = "session"
+engine = "codex"
+repository = "../StickyNotes"
+session = "impossible-stickynotes-codex"
+
+[[session]]
+name = "stillframe"
+kind = "campaign"
+engine = "claude"
+repository = "../Stillframe"
+session = "impossible-stillframe-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "stillframe-codex"
+kind = "session"
+engine = "codex"
+repository = "../Stillframe"
+session = "impossible-stillframe-codex"
+
+[[session]]
+name = "weather"
+kind = "campaign"
+engine = "claude"
+repository = "../Weather"
+session = "impossible-weather-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "weather-codex"
+kind = "session"
+engine = "codex"
+repository = "../Weather"
+session = "impossible-weather-codex"
+
+[[session]]
+name = "wordpad"
+kind = "campaign"
+engine = "claude"
+repository = "../WordPad"
+session = "impossible-wordpad-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "wordpad-codex"
+kind = "session"
+engine = "codex"
+repository = "../WordPad"
+session = "impossible-wordpad-codex"
+
+[[session]]
+name = "zip"
+kind = "campaign"
+engine = "claude"
+repository = "../Zip"
+session = "impossible-zip-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "zip-codex"
+kind = "session"
+engine = "codex"
+repository = "../Zip"
+session = "impossible-zip-codex"
+
+# The operator's own Claude session for drawing Impossible Symbols (the SDK's scripts/glyph-terminal.sh).
+[[session]]
+name = "glyphs"
+kind = "manual"
+engine = "claude"
+repository = "../SDK-glyphs"
+session = "impossible-sdk-glyphs"
+
 # The operator's own terminals (scripts/run-desktop.sh terminal <engine>).
 [[session]]
 name = "terminal-claude"

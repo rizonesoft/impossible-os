@@ -292,7 +292,9 @@ def test_a_damaged_state_file_starts_nothing(tmp_path):
 
 def test_the_committed_configuration_is_valid_and_never_starts_the_run_on_main():
     projects = {p["name"]: p for p in on_call.load_config()}
-    assert set(projects) == {"Brand", "Fonts", "SDK", "OS", "Calculator", "Minesweeper", "Screensavers", "Sudoku"} and not projects["OS"]["enabled"]
+    on = {name for name, p in projects.items() if p["enabled"]}
+    # A program the operator has not started is listed and switched off: a request to it starts nothing.
+    assert on == {"Brand", "Fonts", "SDK", "Calculator", "Minesweeper", "Screensavers", "Sudoku"} and {"OS", "Notepad"} <= set(projects)
 
 
 def test_unfinished_reads_a_real_checkout(tmp_path):

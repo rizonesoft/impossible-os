@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# digest-rows.sh: the watcher digest's rows (check.sh pipes `panes.py --status` into it). One line per row, always
-# ended: a session with no live writer prints its state; a live writer prints its pane's last meaningful line, or
+# digest-rows.sh: the watcher digest's rows (check.sh pipes `panes.py --status` into it). Every stopped session is named
+# on one last line (40 programs are listed and most are not started yet); any other row has its own line, always
+# ended: a session whose state cannot be told prints it; a live writer prints its pane's last meaningful line, or
 # "(no text on screen)", read from the socket and pane its row names with a 10 s bound; a server that timed out once
 # is not asked again in the same digest.
 set -u
 stalled=""
+stopped=""
 while IFS=$'\t' read -r name kind state sock pane; do
   [ -n "$name" ] || continue
+  case "$state" in stopped:*) stopped="$stopped $name"; continue ;; esac
   if [ "$state" != live ]; then
     printf '%s (%s): %s\n' "$name" "$kind" "$state"
     continue
@@ -24,3 +27,4 @@ while IFS=$'\t' read -r name kind state sock pane; do
   printf '%s: %s\n' "$name" "${last:-(no text on screen)}"   # every row ends: a blank pane never runs on
   printf '%s\n' "$tail_lines" | sed '$d' | sed '/^$/d; s/^/    | /'     # the lines above it, indented, oldest first
 done
+[ -z "$stopped" ] || printf 'stopped:%s\n' "$stopped"
