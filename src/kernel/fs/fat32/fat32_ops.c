@@ -1767,7 +1767,8 @@ void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t count
         int rc = fat32_fsinfo_read(vol, fsi, &vol->fsinfo_free_count, &vol->fsinfo_next_free);
 
         vol->fsinfo_valid = rc == 1;
-        vol->fsinfo_failed = rc < 0;
+        if (rc < 0)                    /* a read that works does not undo a write that failed */
+            vol->fsinfo_failed = 1;
         vol->fsinfo_unread = rc < 0;   /* written at the next flush, or no clean marker */
         if (rc == 1)
             klog(LOG_DEBUG, "fat32",

@@ -870,6 +870,8 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Performance finding: create and rename walk the directory several times -> XREF: 02-kernel-core/TODO-12 section 46 (item: "Create and rename read the whole directory several times")
 - [x] Performance finding: a failed removal is read back up to three times -> XREF: section 26 (item: "An entry change (publish, remove, put back) reports landed")
 - [x] Reconciliation finding: the record and the docs page say a flush or the clean shutdown retries FSInfo; an ordinary unmount flushes nothing yet -> XREF: section 18 (item: "vfs_unmount filesystem hook")
+- [x] Performance finding: repair of a very large directory asks for no longer run of memory than before, and without one for the places only the last resort is lost (`FAT32: fsck name table grows`)
+- [x] Performance finding: a mount keeps in mind that a write of FSInfo failed, so the first close leaves the sector alone (`FAT32: a mount remembers that FSInfo takes no write`)
 
 ---
 

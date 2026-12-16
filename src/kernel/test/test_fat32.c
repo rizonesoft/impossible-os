@@ -7433,21 +7433,30 @@ static void test_fat32_grow_allocates_zeros(void)
     fx_close(&fx);
 }
 
-/* A directory with more names than the name table starts with: the table
- * grows and still finds an interrupted rename's second name at the end. */
+/* A directory with more names than the name table starts with: the table grows and still
+ * finds an interrupted rename's second name at the end, and the first one's place when the
+ * second cannot go. Its 1024 slots ask for no run longer than three frames, as before they
+ * had places, and without a run for the places only that last resort is lost. */
 static void test_fat32_fsck_names_table_grows(void)
 {
+    static const struct { uint32_t slots_max, places_max; int stuck; } shape[] = {
+        { 0u, 0u, 0 }, { 3u, 0u, 0 }, { 3u, 1u, 0 }, { 3u, 0u, 1 }, { 3u, 1u, 1 },
+    };
+    TEST_KLOG_EXPECT("fsck", "could not drop the second name");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dirent_loc first, last;
     char name[13];
-    uint32_t k;
+    uint32_t k, c;
 
-    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
-    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D"), 0, "D created");
-    {
-        uint32_t d = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D");
+    for (c = 0; c < sizeof(shape) / sizeof(shape[0]); c++) {
+        int neither = shape[c].stuck && shape[c].places_max != 0u, rc;
+        uint32_t d;
 
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D"), 0, "D created");
+        d = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D");
         for (k = 0; k < 300u; k++) {
             name[0] = 'F';
             name[1] = (char)('0' + k / 100u);
@@ -7466,9 +7475,70 @@ static void test_fat32_fsck_names_table_grows(void)
         TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &last), 0, "the last names the first's chain");
         TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
         scache_invalidate(fx.vol);
-        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair succeeds");
-        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), 0, "the second name is dropped");
-        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F000.BIN", &first), 1, "the first is kept");
+        if (shape[c].stuck) {
+            fx.fault_lba = cluster_to_sector(fx.vol, last.cluster) + last.byte_offset / 512u;
+            fx.fault_from = 0u;
+            fx.fault_to = ~0u;
+        }
+        g_fsck_test_slots_max = shape[c].slots_max;
+        g_fsck_test_places_max = shape[c].places_max;
+        rc = fat32_fsck(fx.vol, 1);
+        g_fsck_test_slots_max = 0u;
+        g_fsck_test_places_max = 0u;
+        TEST_ASSERT_EQ(rc != 0, neither, "the repair fails only where neither name can go");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), shape[c].stuck,
+                       "the second name is dropped unless its sector takes no write");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F000.BIN", &first), !shape[c].stuck || neither,
+                       "the first is kept unless it goes instead");
+        fx_close(&fx);
+    }
+}
+
+/* A repair that could not clear a rename record leaves the sector marked: the first close
+ * after the mount, with the repair's count owed, does not try it again. */
+static void test_fat32_mount_remembers_a_failed_fsinfo_write(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    struct fat32_dirent_loc a, b;
+    struct fat32_rename_record rec;
+    struct fat32_file root;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    *(uint16_t *)(fx.disk + 48) = 1u;       /* the FSInfo sector */
+    fx_two_empty_files(&fx, 0, 0u);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "draft.txt", &a), 1, "found");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "other.txt", &b), 1, "found");
+    fx_fsinfo_sector(&fx, 100u);
+    fat32_rename_record_write(fx.vol, &a, &b);
+    TEST_ASSERT_EQ(fat32_rename_record_read(fx.vol, &rec), 1, "a rename on record");
+    fx_cold(&fx);
+    fx.fail_write_lba = 1u;
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != NULL, "it mounts");
+    if (mounted) {
+        struct fat32_volume *fixture = fx.vol;
+        struct vfs_node *n;
+
+        fx.vol = mounted;
+        TEST_ASSERT_EQ(mounted->fsinfo_dirty, 1, "the repair's count is owed");
+        fx_root_dir(&fx, &root);
+        n = fx_populated(&fx, &root, "first.txt", 0);
+        TEST_ASSERT(n != NULL, "a file is made");
+        fx.watch_lo = 1u;
+        fx.watch_hi = 2u;
+        fx.watch_sectors = fx.watch_writes = 0u;
+        if (n)
+            TEST_ASSERT_EQ(fat32_file_ops.close(n), 0, "and closed");
+        TEST_ASSERT_EQ(fx.watch_sectors + fx.watch_writes, 0u, "without the sector known to fail");
+        fx.fail_write_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fat32_flush_disk(mounted), 0, "a flush tries it, and the count lands");
+        TEST_ASSERT_EQ(mounted->fsinfo_dirty, 0, "so none is owed");
+        fx.vol = fixture;
+        fat32_dir_index_release(mounted);
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
     }
     fx_close(&fx);
 }
@@ -9996,6 +10066,8 @@ void test_register_fat32(void)
                             test_fat32_grow_allocates_zeros, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck name table grows",
                             test_fat32_fsck_names_table_grows, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a mount remembers that FSInfo takes no write",
+                            test_fat32_mount_remembers_a_failed_fsinfo_write, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an invalid first cluster is refused",
                             test_fat32_invalid_first_cluster_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck keeps lost chains allocated",
