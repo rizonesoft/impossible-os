@@ -59,6 +59,21 @@ engine = "codex"
 repository = "../Fonts"
 session = "impossible-fonts-codex"
 
+[[session]]
+name = "calculator"
+kind = "campaign"
+engine = "claude"
+repository = "../Calculator"
+session = "impossible-calculator-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "calculator-codex"
+kind = "session"
+engine = "codex"
+repository = "../Calculator"
+session = "impossible-calculator-codex"
+
 # The operator's own terminals (scripts/run-desktop.sh terminal <engine>).
 [[session]]
 name = "terminal-claude"

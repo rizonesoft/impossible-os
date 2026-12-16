@@ -20,6 +20,12 @@ lane = "impossible/apps"
 repository = "../SDK"
 enabled = true
 
+[[project]]
+name = "Calculator"
+lane = "impossible/calculator"
+repository = "../Calculator"
+enabled = true
+
 # Told about requests that wait too long, never started.
 [[project]]
 name = "OS"

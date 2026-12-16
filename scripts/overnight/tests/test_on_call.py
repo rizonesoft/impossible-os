@@ -279,7 +279,7 @@ def test_a_damaged_state_file_starts_nothing(tmp_path):
 
 def test_the_committed_configuration_is_valid_and_never_starts_the_run_on_main():
     projects = {p["name"]: p for p in on_call.load_config()}
-    assert set(projects) == {"Brand", "Fonts", "SDK", "OS"} and not projects["OS"]["enabled"]
+    assert set(projects) == {"Brand", "Fonts", "SDK", "Calculator", "OS"} and not projects["OS"]["enabled"]
 
 
 def test_unfinished_reads_a_real_checkout(tmp_path):
