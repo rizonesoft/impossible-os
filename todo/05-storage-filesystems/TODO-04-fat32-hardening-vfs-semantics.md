@@ -1011,6 +1011,7 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] [plan-delivery] An overlong component can truncate an existing file
   - P1, completion pass at `795fb3792`, `src/kernel/fs/vfs.c:277-280`
   - Fixed: a part longer than 255 bytes resolves to nothing, and create, delete and rename walk the parent in the path itself instead of a copy cut at 511 bytes, which also wrote past its buffer; test "long paths are never cut".
+- [x] A spelling too long to open a file by no longer deletes or renames it: a capital can take more bytes than its small letter (found while the reconciliation ran; same test)
 - [x] [record] The completed case-fold item claims coverage beyond the implemented table
   - P3, completion pass at `795fb3792`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899`
   - Fixed: the item and `docs/storage/fat32-vfs.md` state the limit (U+FFFF, the same as Windows), and the same test holds it.

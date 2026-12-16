@@ -4508,6 +4508,23 @@ static void test_fat32_long_paths_are_never_cut(void)
     reads = fx.reads;
     TEST_ASSERT(vfs_open(path, VFS_O_WRITE | VFS_O_CREATE) == NULL, "too long a name is not made in it");
     TEST_ASSERT_EQ(fx.reads, reads, "and no directory is read to find that out");
+    /* U+0250 is two bytes and its capital, U+2C6F, three: a spelling too long to open a file
+     * by does not delete or rename it either. */
+    for (i = 0; i < 100u; i++) {
+        memcpy(path + 3 + 2u * i, "\xC9\x90", 2);
+        memcpy(other + 3 + 3u * i, "\xE2\xB1\xAF", 3);
+    }
+    memcpy(other, path, 3);
+    path[3 + 200] = 0;
+    other[3 + 300] = 0;
+    TEST_ASSERT_EQ(vfs_create(path, VFS_FILE), 0, "a file of 200 bytes");
+    TEST_ASSERT(vfs_stat(other, &st) != 0, "is not there by 300 bytes of capitals");
+    TEST_ASSERT(vfs_create(other, VFS_FILE) != 0, "nor made by them");
+    TEST_ASSERT(vfs_rename(other, path) != 0, "nor renamed");
+    TEST_ASSERT(vfs_rename(path, other) != 0, "nor takes them as its name");
+    TEST_ASSERT(vfs_unlink(other) != 0, "nor deleted");
+    TEST_ASSERT_EQ(vfs_stat(path, &st), 0, "and is still there");
+
     /* A path whose directory part ends past the 511th byte, by separators alone. */
     for (seps = 505u; seps < 600u; seps += 47u) {
         memset(path + 2, '\\', seps);

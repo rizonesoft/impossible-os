@@ -313,10 +313,11 @@ static const char *last_part(const char *path)
     return name;
 }
 
-/* The directory that holds the last part, `name`, of `path`. */
+/* The directory that holds the last part, `name`, of `path`; none when a part of the path,
+ * `name` too, is too long to open anything by. */
 static struct vfs_node *walk_parent(struct vfs_node *root, const char *path, const char *name)
 {
-    return walk_parts(root, path, name, 0);
+    return parts_fit(path) ? walk_parts(root, path, name, 0) : (struct vfs_node *)0;
 }
 
 /* --- Public: a path in the spelling its directories hold --- */
