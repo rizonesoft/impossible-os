@@ -50,9 +50,11 @@ terminal_worktree() {
   fi
 }
 
-# The terminals live on the default tmux server, where the watcher looks for them, never on the run's recorded one
-# (run-common.sh's tmux follows that).
-term_tmux() { command tmux -L default "$@"; }
+# The terminals live on one tmux server whatever the caller's environment says: the per-user default socket by its path,
+# where the watcher looks for them (scripts/watcher/sessions.py socket_of), never the run's recorded one, which
+# run-common.sh's tmux follows. Their names are theirs alone: the run refuses to take one.
+TERM_SOCKET="/tmp/tmux-$(id -u)/default"
+term_tmux() { command tmux -S "$TERM_SOCKET" "$@"; }
 
 open_terminal() {
   local engine="$1" session wt cmd
@@ -63,13 +65,13 @@ open_terminal() {
   if ! term_tmux has-session -t "=$session" 2>/dev/null; then
     command -v "$engine" >/dev/null || { echo "$engine is not installed" >&2; return 1; }
     terminal_worktree "$wt" || return 1
+    mkdir -p -m 700 "${TERM_SOCKET%/*}" || return 1        # tmux makes it for -L, not for -S
     # The run's own variables may sit in the tmux server's environment; a hands-on session is never the run.
     term_tmux new-session -d -s "$session" -c "$wt" -- env -u OVERNIGHT_SEQUENCER_RUN -u RUN_ENGINE -u RUN_MODEL \
       -u RUN_MAIN_LOCK -u CLAUDE_PROJECT_DIR "${cmd[@]}" \
-      \; set-environment -t "=$session" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}' \
-      \; set-environment -t "=$session" IMPOSSIBLE_OS_HANDS_ON 1 || return 1   # the watcher reads the first, the run the second
+      \; set-environment -t "=$session" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}' || return 1   # the watcher reads it
   fi
-  exec tmux -L default attach -t "=$session"
+  exec tmux -S "$TERM_SOCKET" attach -t "=$session"
 }
 
 # The badge each shortcut carries on the logo (scripts/campaign-icon.py): Start runs Claude, so it carries

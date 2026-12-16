@@ -2938,15 +2938,42 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
         assert marker.strip() == f"IMPOSSIBLE_OS_PRIMARY_ROOT={repo}", marker
         r = verify("legacy-there")
         assert r.returncode == 1 and "ownership marker" in r.stderr, r.stderr
-        # The operator's own terminal in this repository is never the run's, marker or not.
-        for name in ("hands-on", "legacy-here"):
-            if name == "hands-on":
-                subprocess.run([real_tmux, "-L", sock, "new-session", "-d", "-s", name, "-c", str(repo), loop],
-                               check=True, timeout=30)
-            subprocess.run([real_tmux, "-L", sock, "set-environment", "-t", f"={name}", "IMPOSSIBLE_OS_HANDS_ON", "1"],
-                           check=True, timeout=30)
-            r = verify(name)
-            assert r.returncode == 1 and "operator's own terminal" in r.stderr, (name, r.stderr)
     finally:
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
 
+
+def test_the_run_never_takes_stops_or_reads_a_hands_on_terminal(tmp_path):
+    """The terminals' names are theirs alone. The run and they are found by tmux name, and a name they could share let
+    a stop kill the operator's terminal and a steer reach it (Astra, 2026-12-16). Refused before tmux is asked, so a
+    query that fails, a record from anywhere and a terminal opened a moment later change nothing."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    import session_state
+    common = REPO / "scripts" / "overnight" / "run-common.sh"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "tmux").write_text(f"#!/bin/sh\necho \"$@\" >> '{tmp_path}/asked'\nexit 124\n")
+    (bindir / "tmux").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+
+    def sh(body, **extra):
+        return subprocess.run(["bash", "-c", f'. "{common}"; {body}'], cwd=tmp_path, env={**env, **extra},
+                              capture_output=True, text=True, timeout=30)
+    for name in ("impossible-os-terminal-claude", "impossible-os-terminal-agy"):
+        r = sh(f'run_verify_session_owner "={name}"')
+        assert r.returncode == 1 and "operator's own terminal" in r.stderr, r.stderr
+        for key in ("RUN_SESSION", "RUN_HEARTBEAT_SESSION"):
+            r = sh("run_resolve_identity", **{key: name})
+            assert r.returncode == 2 and "REFUSED" in r.stderr, r.stderr
+        try:
+            session_state.parse_run_identity(f"/tmp/s\n{name}\nbeat\n".encode())
+        except ValueError:
+            continue
+        raise AssertionError(f"the watcher reads {name} as the run")
+    assert not (tmp_path / "asked").exists()
+    # A stop replaying a damaged record that names a terminal kills nothing.
+    (tmp_path / ".claude/state").mkdir(parents=True)
+    (tmp_path / ".claude/state/run-op").write_text(
+        "op=stop\nsock=/tmp/s\nsession=impossible-os-terminal-claude\nheartbeat=beat\n")
+    r = sh("run_stop_locked")
+    assert r.returncode != 0
+    assert not (tmp_path / "asked").exists() or "kill-session" not in (tmp_path / "asked").read_text()

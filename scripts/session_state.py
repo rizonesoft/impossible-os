@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 RECORD_MAX = 64 * 1024
-_RUN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_RUN_NAME = re.compile(r"(?!impossible-os-terminal-)[A-Za-z0-9_-]{1,64}")   # those are the operator's terminals
 
 
 def state_home() -> Path:
@@ -41,7 +41,7 @@ def read_record(path: Path, max_bytes: int = RECORD_MAX) -> bytes:
 def parse_run_identity(raw: bytes) -> tuple[str, str, str]:
     """(socket, run session, heartbeat session) from a run-identity record, in the one format run-common.sh
     run_load_identity checks: exactly three terminated lines, an absolute socket path, two different session names
-    from [A-Za-z0-9_-]. Anything else is ValueError."""
+    from [A-Za-z0-9_-], neither of them a hands-on terminal's. Anything else is ValueError."""
     try:
         lines = raw.decode("utf-8").split("\n")
     except UnicodeDecodeError:

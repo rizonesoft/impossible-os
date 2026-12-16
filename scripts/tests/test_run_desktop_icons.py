@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -103,17 +104,22 @@ class TerminalTest(unittest.TestCase):
                               cwd=self.root, env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def test_each_engine_opens_in_its_own_worktree_at_main(self):
+        sys.path.insert(0, str(ROOT / "scripts/watcher"))
+        import sessions
+        sock = sessions.socket_of("")
+        self.env["TMUX_TMPDIR"] = str(self.tmp)
+        listed = {e["session"]: sessions.socket_of(e.get("server", "")) for e in sessions.load(ROOT) if e["kind"] == "manual"}
+        self.assertEqual(listed, {f"impossible-os-terminal-{e}": sock for e in ("claude", "codex", "agy")})
         for engine, launched in (("claude", "claude"), ("codex", "codex --no-daemon"), ("agy", "agy")):
             done = self.open(engine)
             self.assertEqual(done.returncode, 0, done.stderr)
             wt = self.tmp / f"impossible-os-terminal-{engine}"
             self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.git(self.root, "rev-parse", "origin/main"))
-            made = [c for c in self.calls.read_text().splitlines() if c.startswith("-L default new-session")][-1]
+            made = [c for c in self.calls.read_text().splitlines() if c.startswith(f"-S {sock} new-session")][-1]
             self.assertIn(f"-c {wt} ", made)
             self.assertIn(f" {launched} ; set-environment -t =impossible-os-terminal-{engine} -F IMPOSSIBLE_OS_WRITER_PANE", made)
-            self.assertIn(f"set-environment -t =impossible-os-terminal-{engine} IMPOSSIBLE_OS_HANDS_ON 1", made)
-        # Every call names the default server, whatever server the run recorded.
-        self.assertTrue(all(c.startswith("-L default ") for c in self.calls.read_text().splitlines()))
+        # Every call names the one socket the watcher reads, whatever the run recorded and TMUX_TMPDIR says.
+        self.assertTrue(all(c.startswith(f"-S {sock} ") for c in self.calls.read_text().splitlines()))
         self.assertNotEqual(self.open("lane-1").returncode, 0)
 
     def test_a_clean_worktree_follows_main_and_one_with_work_is_left_alone(self):

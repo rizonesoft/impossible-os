@@ -1846,7 +1846,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T12 §9`  | Touchpad Control Panel (`mouse.cpl` Touchpad Tab)              | none  |     6 |
 | [ ]  | `D04 T13 §1`  | Storage Driver Capability Matrix                               | none  |     3 |
 | [ ]  | `D04 T13 §2`  | AHCI/SATA Parity Completion                                    | none  |     3 |
-| [ ]  | `D04 T13 §3`  | ATA/ATAPI and Optical Media                                    | none  |     7 |
+| [ ]  | `D04 T13 §3`  | ATA/ATAPI and Optical Media                                    | none  |     8 |
 | [ ]  | `D04 T14 §1`  | License Tracking                                               | none  |     8 |
 | [ ]  | `D04 T14 §2`  | Intel e1000 Module                                             | none  |    12 |
 | [ ]  | `D04 T14 §3`  | VirtIO-net Module                                              | none  |     9 |

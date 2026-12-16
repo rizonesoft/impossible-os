@@ -20,10 +20,13 @@ RUN_HEARTBEAT_SESSION_REQUESTED="$RUN_HEARTBEAT_SESSION"
 # resolves, before anything is recorded or armed, and on every record read; scripts/session_state.py
 # (parse_run_identity, the watcher's reader) checks the same rules: exactly three lines, an absolute socket path, and two
 # different session names of 1 to 64 characters from [A-Za-z0-9_-], all of it UTF-8 (tmux rewrites "." and ":" in a
-# session name, so a name holding one would not be the name tmux created). run_load_identity answers
+# session name, so a name holding one would not be the name tmux created), neither of them a hands-on terminal's. run_load_identity answers
 # 0 (loaded), 1 (no record) or 2 (a record that breaks the format: an error to fix, never "no record").
 RUN_IDENTITY_MALFORMED=""
-run_identity_name_ok() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; }
+# The operator's hands-on terminals (run-desktop.sh terminal) own the names impossible-os-terminal-*: the run never
+# takes one, so nothing that finds a session by name can mistake one for the other.
+run_name_is_terminal() { [[ "${1#=}" == impossible-os-terminal-* ]]; }
+run_identity_name_ok() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]] && ! run_name_is_terminal "$1"; }
 run_identity_valid() {   # socket, writer session, heartbeat session
   [[ "$1" == /* ]] && [[ "$1" != *$'\r'* ]] && [[ "$1" != *$'\n'* ]] \
     && printf '%s' "$1" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
@@ -87,7 +90,7 @@ run_resolve_identity() {
   # What is resolved must be what a reader accepts: checked by the same validator before anything is
   # recorded or armed.
   if ! run_identity_valid "$sock" "$RUN_SESSION_REQUESTED" "$RUN_HEARTBEAT_SESSION_REQUESTED"; then
-    echo "REFUSED: the run's identity (tmux socket '$sock', sessions '$RUN_SESSION_REQUESTED' and '$RUN_HEARTBEAT_SESSION_REQUESTED') must be an absolute socket path and two different names of 1 to 64 characters from [A-Za-z0-9_-]" >&2
+    echo "REFUSED: the run's identity (tmux socket '$sock', sessions '$RUN_SESSION_REQUESTED' and '$RUN_HEARTBEAT_SESSION_REQUESTED') must be an absolute socket path and two different names of 1 to 64 characters from [A-Za-z0-9_-], neither of them impossible-os-terminal-*" >&2
     return 2
   fi
   RUN_TMUX_SOCKET="$sock"; RUN_SESSION="$RUN_SESSION_REQUESTED"; RUN_HEARTBEAT_SESSION="$RUN_HEARTBEAT_SESSION_REQUESTED"
@@ -133,6 +136,10 @@ run_session_state() {
 }
 run_verify_session_owner() {
   local target="$1" st=0
+  if run_name_is_terminal "$target"; then      # by name alone: no query to fail, whatever a record says
+    echo "REFUSED: tmux session '${target#=}' is the operator's own terminal, not the run's" >&2
+    return 1
+  fi
   type -P tmux >/dev/null 2>&1 || return 0
   run_session_state "$target" || st=$?
   [ "$st" -eq 1 ] && return 0
@@ -141,11 +148,6 @@ run_verify_session_owner() {
     return 1
   fi
   local env_line="" sess_root="" cur_common="" sess_common=""
-  # A hands-on terminal (run-desktop.sh terminal) shares this repository and is never the run's, whatever its name.
-  if [ "$(tmux show-environment -t "$target" IMPOSSIBLE_OS_HANDS_ON 2>/dev/null || true)" = "IMPOSSIBLE_OS_HANDS_ON=1" ]; then
-    echo "REFUSED: tmux session '${target#=}' is the operator's own terminal, not the run's" >&2
-    return 1
-  fi
   if env_line="$(tmux show-environment -t "$target" IMPOSSIBLE_OS_PRIMARY_ROOT 2>/dev/null || true)" \
      && [[ "$env_line" == IMPOSSIBLE_OS_PRIMARY_ROOT=* ]]; then
     sess_root="${env_line#IMPOSSIBLE_OS_PRIMARY_ROOT=}"
