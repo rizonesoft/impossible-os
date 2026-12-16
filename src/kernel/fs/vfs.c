@@ -281,11 +281,13 @@ int vfs_path_true(const char *path, char *out, uint32_t max)
                                                               : (struct vfs_node *)0;
     char typed[VFS_MAX_NAME];
     uint32_t n = 0, len;
+    int cut;                     /* a part did not fit: no part of a path is the path */
 
     while (path + n < rest && n + 1u < max) {
         out[n] = path[n];
         n++;
     }
+    cut = path + n < rest;
     while (n + 1u < max && *rest) {
         if (*rest == '\\' || *rest == '/') {
             out[n++] = *rest++;
@@ -302,10 +304,9 @@ int vfs_path_true(const char *path, char *out, uint32_t max)
                                                          : (struct vfs_node *)0;
         for (name = (node && node->name[0]) ? node->name : typed; *name && n + 1u < max; )
             out[n++] = *name++;
-        if (*name)
-            break;
+        cut = *name != '\0';
     }
-    if (*rest || n + 1u >= max) {
+    if (*rest || cut) {
         out[0] = '\0';
         return -1;
     }

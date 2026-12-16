@@ -764,6 +764,27 @@ static int klog_archive_stage(const char *dir, const char *filename,
     return -1;     /* nothing committed -- stage_path is the only copy, keep it */
 }
 
+int klog_name_is_rotated(const char *name)
+{
+    static const char *const ext[] = { ".log", ".jsonl" };
+    uint32_t len = 0, e, i, n;
+
+    while (name[len])
+        len++;
+    if (len < 2u || name[len - 2u] != '.' || name[len - 1u] < '1' || name[len - 1u] > '9')
+        return 0;
+    len -= 2u;
+    for (e = 0; e < 2u; e++) {
+        for (n = 0; ext[e][n]; n++)
+            ;
+        for (i = 0; len > n && i < n && name[len - n + i] == ext[e][i]; i++)
+            ;
+        if (len > n && i == n)
+            return 1;
+    }
+    return 0;
+}
+
 static uint32_t rotate_log_file(const char *dir, const char *filename,
                                 uint32_t current_size)
 {

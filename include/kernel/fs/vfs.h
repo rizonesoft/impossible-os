@@ -165,6 +165,9 @@ struct vfs_ops {
      * no other that has taken its name since. Optional: without it the close goes
      * through the parent's unlink or rmdir, by name. */
     int      (*delete_open)(struct vfs_node *node);
+    /* Rename the file or directory this node has open, whatever else goes by its name.
+     * Flags as `rename`. Optional: without it the rename goes through the parent, by name. */
+    int      (*rename_open)(struct vfs_node *node, const char *new_name, uint32_t flags);
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */

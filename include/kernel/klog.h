@@ -508,6 +508,7 @@ void klog_load_levels_from_registry(void);
  * klog_disk_enable(): Phase 2 safe -- opens log files, starts disk flushing. */
 void klog_early_init(void);            /* Phase 0: ring buffer ready */
 int  klog_disk_enable(void);           /* Phase 2: VFS-backed disk logging; 1 iff live */
+int  klog_name_is_rotated(const char *name); /* a rotated log: <name>.log.N or <name>.jsonl.N, N 1 to 9 */
 int  klog_disk_active(void);           /* 1 iff disk log buffer + mounted target */
 
 /* Get rate-limited dropped count for a subsystem (0 if no drops). */

@@ -905,6 +905,22 @@ static int s43_unlink(struct vfs_node *dir, const char *name)
     return s43_unlink_fails ? -1 : 0;
 }
 
+static uint32_t s43_renames, s43_renames_open;
+
+static int s43_rename(struct vfs_node *dir, const char *old_name, const char *new_name, uint32_t flags)
+{
+    (void)dir; (void)old_name; (void)new_name; (void)flags;
+    s43_renames++;
+    return 0;
+}
+
+static int s43_rename_open(struct vfs_node *node, const char *new_name, uint32_t flags)
+{
+    if (node == &s43_file && new_name[0] == 'G' && !new_name[1] && flags == 0)
+        s43_renames_open++;
+    return 0;
+}
+
 static int s43_rmdir(struct vfs_node *dir, const char *name)
 {
     (void)dir;
@@ -931,6 +947,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     ops.unlink = s43_unlink;
     ops.rmdir = s43_rmdir;
     ops.create = s43_create_op;
+    ops.rename = s43_rename;
     file_ops.truncate = s43_truncate;
     file_ops.replace = s43_replace;
     file_ops.open = s43_open;
@@ -1046,6 +1063,27 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     TEST_ASSERT_NULL(raw, "a writer is refused while the native reader shares only reading");
     if (raw)
         vfs_close(raw);
+    if (holder != INVALID_HANDLE_VALUE)
+        NtClose(&task_current()->handle_table, holder);
+
+    /* A rename through a handle goes to the driver as the open file, whose name may open
+     * another; only a driver without that operation is asked by name. */
+    holder = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE | VFS_O_DELETE);
+    for (i = 0; i < 2u; i++) {
+        static FILE_RENAME_INFORMATION ri;
+        IO_STATUS_BLOCK iosb;
+
+        memset(&ri, 0, sizeof(ri));
+        ri.FileNameLength = 2;
+        ri.FileName[0] = 'G';
+        s43_renames = s43_renames_open = 0;
+        file_ops.rename_open = i == 0 ? s43_rename_open : (void *)0;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)holder, (uint64_t)&iosb,
+                                               (uint64_t)&ri, sizeof(ri), FileRenameInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "a rename through a handle");
+        TEST_ASSERT_EQ(s43_renames_open, i == 0 ? 1u : 0u, "asks for the open file where it can");
+        TEST_ASSERT_EQ(s43_renames, i == 0 ? 0u : 1u, "and by name only where it cannot");
+    }
     if (holder != INVALID_HANDLE_VALUE)
         NtClose(&task_current()->handle_table, holder);
 

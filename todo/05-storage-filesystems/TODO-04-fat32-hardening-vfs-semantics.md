@@ -927,6 +927,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] Object and registry names compare as UTF-8 characters, so the full fold reaches them (round 1; tests "OB: namespace folds every script", "Registry: Latin-1 casefold")
 - [x] An unveil rule holds for a file's 8.3 alias and for its name in another case (kernel audit; test "unveil by every spelling")
 - [x] A refused index page is covered for lookup and listing (round 1; test "index page unavailable")
+- [x] A rename, a delete on close and a change of times or attributes through a handle reach the open file, not another of its name (round 2; test "an open file is its own entry")
+- [x] A truncate, delete or replace keeps a chain that another entry of the directory names too, and asks for a repair (round 2; test "a shared chain is never freed")
+  - A chain shared across directories, or joined past its first cluster, is found by the repair, which reads the whole volume.
+- [x] A directory whose entry names no cluster is refused, never read as the root (round 2; test "a clusterless directory is not the root")
+- [x] The low-space clean-up deletes only `.log.N` and `.jsonl.N` files, not any name holding `.log` (round 2; test "rotated log names")
+- [x] An entry is claimed by what it is shown as only when that is an 8.3 name, and a path of 511 bytes is resolved whole (round 2; tests "8.3 name claims", "unveil by every spelling")
+- [x] The index-page test refuses a later page, not the index itself (round 2; test "index page unavailable")
 
 > **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: names in every script", "FAT32: unstorable names refused", "FAT32: unusable long name falls back", "FAT32: short names run out", "FAT32: open by short name" -- 0 failures
 

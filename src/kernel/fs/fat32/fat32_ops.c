@@ -126,6 +126,7 @@ static int fat32_vfs_set_times(struct vfs_node *node,
                                const filetime_t *atime_p);
 static int fat32_vfs_flush(struct vfs_node *node);
 static int fat32_vfs_delete_open(struct vfs_node *node);
+static int fat32_vfs_rename_open(struct vfs_node *node, const char *new_name, uint32_t flags);
 
 /* Helper: extract volume from a VFS node */
 static struct fat32_volume *vol_from_node(struct vfs_node *node)
@@ -134,22 +135,14 @@ static struct fat32_volume *vol_from_node(struct vfs_node *node)
     return f ? f->volume : (struct fat32_volume *)0;
 }
 
-/* Helper: extract dir_cluster from a parent VFS node */
+/* The directory `node` holds: its first cluster, or 0 when its entry names none. Only the
+ * volume's root starts at the root cluster: a damaged directory that names no cluster is
+ * refused, never taken for the root, whose files a clean-up of it would delete. */
 static uint32_t dir_cluster_from_node(struct vfs_node *node)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
-    struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
-    if (f && f->first_cluster >= 2)
-        return f->first_cluster;
-    return vol ? vol->bpb.root_cluster : 2;
-}
 
-/* Helper: the directory holding `node`'s entry */
-static uint32_t parent_cluster_of_node(struct vfs_node *node)
-{
-    struct fat32_file *f = (struct fat32_file *)node->fs_data;
-
-    return (f->dir_cluster >= 2) ? f->dir_cluster : f->volume->bpb.root_cluster;
+    return (f && f->first_cluster >= 2) ? f->first_cluster : 0;
 }
 
 /* ---- VFS ops tables ---- */
@@ -172,6 +165,7 @@ struct vfs_ops fat32_file_ops = {
     .set_times = fat32_vfs_set_times,
     .flush   = fat32_vfs_flush,
     .delete_open = fat32_vfs_delete_open,
+    .rename_open = fat32_vfs_rename_open,
 };
 
 struct vfs_ops fat32_dir_ops = {
@@ -192,6 +186,7 @@ struct vfs_ops fat32_dir_ops = {
     .set_times = fat32_vfs_set_times,
     .flush   = fat32_vfs_flush,
     .delete_open = fat32_vfs_delete_open,
+    .rename_open = fat32_vfs_rename_open,
 };
 
 static struct vfs_fs_driver fat32_driver = {
@@ -967,8 +962,9 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     if (!vol)
         return VFS_DIR_ERROR;
 
-    dir_cluster = (f && f->first_cluster >= 2)
-                ? f->first_cluster : vol->bpb.root_cluster;
+    dir_cluster = dir_cluster_from_node(node);
+    if (!dir_cluster)
+        return VFS_DIR_ERROR;
 
     if (fat32_lock(vol) != 0)
         return VFS_DIR_ERROR;
@@ -1090,8 +1086,9 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
     if (!vol)
         return (struct vfs_node *)0;
 
-    dir_cluster = (f && f->first_cluster >= 2)
-                ? f->first_cluster : vol->bpb.root_cluster;
+    dir_cluster = dir_cluster_from_node(node);
+    if (!dir_cluster)
+        return (struct vfs_node *)0;
 
     /* The listing is read, searched and the node opened in one hold of the
      * volume lock: nothing changes the directory between the match and the
@@ -1114,7 +1111,7 @@ static int fat32_vfs_create(struct vfs_node *parent, const char *name,
     uint32_t dir_cluster = dir_cluster_from_node(parent);
     int rc;
 
-    if (!vol) return -1;
+    if (!vol || !dir_cluster) return -1;
     if (vol->read_only) return -VFS_OPEN_EROFS;
 
     if (fat32_lock_mutate(vol) != 0)
@@ -1146,7 +1143,7 @@ static int fat32_vfs_unlink(struct vfs_node *parent, const char *name)
     uint32_t dir_cluster = dir_cluster_from_node(parent);
     int rc;
 
-    if (!vol) return -1;
+    if (!vol || !dir_cluster) return -1;
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
@@ -1166,7 +1163,7 @@ static int fat32_vfs_rename(struct vfs_node *parent,
     uint32_t dir_cluster = dir_cluster_from_node(parent);
     int rc;
 
-    if (!vol) return -1;
+    if (!vol || !dir_cluster) return -1;
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
@@ -1474,7 +1471,7 @@ static int fat32_vfs_mkdir(struct vfs_node *parent, const char *name)
     uint32_t dir_cluster = dir_cluster_from_node(parent);
     int rc;
 
-    if (!vol) return -1;
+    if (!vol || !dir_cluster) return -1;
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
@@ -1489,7 +1486,7 @@ static int fat32_vfs_rmdir(struct vfs_node *parent, const char *name)
     uint32_t dir_cluster = dir_cluster_from_node(parent);
     int rc;
 
-    if (!vol) return -1;
+    if (!vol || !dir_cluster) return -1;
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
@@ -1514,6 +1511,23 @@ static int fat32_vfs_delete_open(struct vfs_node *node)
     return rc;
 }
 
+static int fat32_vfs_rename_open(struct vfs_node *node, const char *new_name, uint32_t flags)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    const struct fat32_file *f = (const struct fat32_file *)node->fs_data;
+    int rc;
+
+    if (!vol || vol->read_only)
+        return -1;
+    if (fat32_lock_mutate(vol) != 0)
+        return -1;
+    rc = fat32_rename_open(vol, f, new_name, flags);
+    if (rc == 0)
+        fat32_dir_names_changed(vol, f->dir_cluster);
+    fat32_unlock(vol);
+    return rc;
+}
+
 static int fat32_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -1523,8 +1537,7 @@ static int fat32_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
-    rc = fat32_set_attr(vol, parent_cluster_of_node(node), node->name,
-                        (uint8_t)attributes);
+    rc = fat32_set_attr(vol, (const struct fat32_file *)node->fs_data, (uint8_t)attributes);
     fat32_unlock(vol);
     return rc;
 }
@@ -1541,8 +1554,7 @@ static int fat32_vfs_set_times(struct vfs_node *node,
     if (vol->read_only) return -1;
     if (fat32_lock_mutate(vol) != 0)
         return -1;
-    rc = fat32_set_times(vol, parent_cluster_of_node(node), node->name,
-                         ctime_p, mtime_p, atime_p);
+    rc = fat32_set_times(vol, (const struct fat32_file *)node->fs_data, ctime_p, mtime_p, atime_p);
     fat32_unlock(vol);
     return rc;
 }

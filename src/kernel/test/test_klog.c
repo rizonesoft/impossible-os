@@ -1849,8 +1849,23 @@ static void test_klog_recovered_at_capacity_guard(void)
                 "control: count == KLOG_RECOVERED_MAX accepted");
 }
 
+/* Only a whole rotation suffix makes a rotated log: the low-space clean-up deletes by this. */
+static void test_klog_rotated_names(void)
+{
+    static const struct { const char *name; int rotated; } c[] = {
+        { "kernel.log.1", 1 }, { "events.jsonl.9", 1 }, { "boot.old.log.3", 1 },
+        { "notes.logbook.1", 0 }, { "a.log.b.1", 0 }, { "kernel.log", 0 }, { "kernel.log.0", 0 },
+        { "kernel.log.12", 0 }, { "kernellog.1", 0 }, { ".log.1", 0 }, { ".1", 0 }, { "", 0 },
+    };
+    uint32_t i;
+
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+        TEST_ASSERT_EQ(klog_name_is_rotated(c[i].name), c[i].rotated, c[i].name);
+}
+
 void test_register_klog(void)
 {
+    test_suite_register_cat("klog: rotated log names", test_klog_rotated_names, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: single-pass subsystem slot dispatch",
                             test_klog_dispatch_slot, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: disk sink leaves unaliased tags unchanged",

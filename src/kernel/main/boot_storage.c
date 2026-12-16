@@ -334,17 +334,6 @@ static boot_result_t async_virtio_blk_init(void)
 
 /* ---- Phase 2 ------------------------------------------------------------ */
 
-/* Substring test for the BlackBox cleanup's rotated-log matcher. */
-static int bb_name_contains(const char *s, const char *sub)
-{
-    for (; *s; s++) {
-        const char *a = s, *b = sub;
-        while (*a && *b && *a == *b) { a++; b++; }
-        if (!*b) return 1;
-    }
-    return 0;
-}
-
 /* Sequential storage probe: original order, through the SAME wrappers the
  * async branch dispatches, so both branches publish identically-shaped
  * per-driver outcomes (calling the raw initializers would leave the load log
@@ -455,19 +444,7 @@ static void boot_blackbox_manage_space(void)
                         uint32_t idx2 = 0;
                         struct vfs_dirent ent2, *de2 = &ent2;
                         while (vfs_readdir_entry(logs_dir, idx2, de2) == VFS_DIR_ENTRY) {
-                            /* Match only actual rotated logs: a regular file
-                             * named *.log.N or *.jsonl.N (the rotate_log_file
-                             * naming). Requiring VFS_FILE + the .log/.jsonl
-                             * infix avoids deleting unrelated artifacts (or a
-                             * directory) that merely end in ".<digit>". */
-                            int len = 0;
-                            while (de2->name[len]) len++;
-                            if (de2->type == VFS_FILE
-                                && len >= 2 && de2->name[len-2] == '.'
-                                && de2->name[len-1] >= '1'
-                                && de2->name[len-1] <= '9'
-                                && (bb_name_contains(de2->name, ".log")
-                                    || bb_name_contains(de2->name, ".jsonl"))) {
+                            if (de2->type == VFS_FILE && klog_name_is_rotated(de2->name)) {
                                 if (vfs_unlink_listed(logs_dir, de2->name) == 0) {
                                     deleted++;
                                     continue;

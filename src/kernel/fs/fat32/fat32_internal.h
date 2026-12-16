@@ -686,6 +686,16 @@ int      fat32_lock(struct fat32_volume *vol);
 void     fat32_unlock(struct fat32_volume *vol);
 /* 1 when the running thread holds the volume lock. */
 int      fat32_lock_held(struct fat32_volume *vol);
+/* The whole entry of the open file `f`, long-name slots included, at its recorded place:
+ * 0, or -1 when that place does not hold it or the directory cannot be read that far. */
+int      fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f,
+                           struct fat32_dirent_loc *loc);
+/* 1 when no entry of the directory but the one at `own_cluster`, `own_offset` names the
+ * chain at `first`, so freeing it takes no other file's data. 0 when one does, as on a
+ * damaged disk, or that could not be told: the caller keeps the chain, and the volume is
+ * marked for the repair, which is what sorts shared chains out. */
+int      fat32_chain_is_sole(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first,
+                             uint32_t own_cluster, uint32_t own_offset);
 /* Read the sector of `f`'s own short entry into `buf` (512 bytes): 0 with its sector and
  * its offset in it, -1 when it was not found, could not be read or is in doubt. */
 int      fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
@@ -702,14 +712,15 @@ int      fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
                          const char *name, uint32_t new_size);
 int      fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster,
                       const char *name);
-int      fat32_set_attr(struct fat32_volume *vol, uint32_t dir_cluster,
-                         const char *name, uint8_t new_attr);
-int      fat32_set_times(struct fat32_volume *vol, uint32_t dir_cluster,
-                          const char *name, const filetime_t *ctime_p,
-                          const filetime_t *mtime_p, const filetime_t *atime_p);
 int      fat32_flush_disk(struct fat32_volume *vol);
 
-/* The same for an open file, by its own entry. */
+/* By the open file's own entry, whatever else goes by its name. */
+int      fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t new_attr);
+int      fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f,
+                          const filetime_t *ctime_p, const filetime_t *mtime_p,
+                          const filetime_t *atime_p);
+int      fat32_rename_open(struct fat32_volume *vol, const struct fat32_file *f,
+                            const char *new_name, uint32_t flags);
 int      fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size);
 
 /* Volume-aware write functions (used by VFS ops layer) */

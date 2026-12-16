@@ -222,8 +222,8 @@ static int sfn_scan_claims(struct fat32_volume *vol, uint32_t dir_cluster,
                 continue;
             sfn_claim(c, de->name);
             fat32_short_name_to_str(de->name, c->name);
-            fat32_make_short_name(c->name, raw);
-            sfn_claim(c, raw);
+            if (sfn_shaped(c->name, raw))
+                sfn_claim(c, raw);
             if (fat32_dirent_name(&c->run, de, c->name) &&
                 !(renamed && renamed->cluster == cur_cluster && renamed->byte_offset == i) &&
                 sfn_shaped(c->name, raw))
@@ -698,8 +698,8 @@ int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *lo
 
 /* ---- Lookup and removal by name ---- */
 
-/* fat32_dir_lookup, or with `besides` fat32_dir_name_taken: that entry is passed over and
- * no alias counts. */
+/* fat32_dir_lookup; with `besides` fat32_dir_name_taken: that entry is passed over and no
+ * alias counts; with no `name` fat32_dir_own_loc: the entry at the place of `besides`. */
 static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
                       const struct fat32_dirent_loc *besides, struct fat32_dirent_loc *loc)
 {
@@ -715,7 +715,7 @@ static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char
 
     /* Dot entries are the directory's structure, never a file to act on by name.
      * Every by-name operation comes through here, so each of them refuses these. */
-    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+    if (name && name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
         return -1;
 
     if (dir_chain_valid(vol, dir_cluster) != 0)
@@ -771,7 +771,12 @@ static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char
             run.dir = dir_cluster;
             run.ordinal = ordinal;
             run.de = *de;
-            if (besides && besides->cluster == cur_cluster && besides->byte_offset == i)
+            if (besides && besides->cluster == cur_cluster && besides->byte_offset == i && !name) {
+                *loc = run;
+                result = 1;
+                goto out;
+            }
+            if (!name || (besides && besides->cluster == cur_cluster && besides->byte_offset == i))
                 continue;
 
             /* From here `bound` means: the entry goes by its long name. */
@@ -821,6 +826,56 @@ int fat32_dir_name_taken(struct fat32_volume *vol, uint32_t dir_cluster, const c
     struct fat32_dirent_loc other;
 
     return dir_lookup(vol, dir_cluster, name, besides, &other);
+}
+
+static int dirent_is_file(const uint8_t *buf, uint32_t off, const struct fat32_file *f);
+
+int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, struct fat32_dirent_loc *loc)
+{
+    struct fat32_dirent_loc at = { 0 };
+
+    at.cluster = f->dirent_cluster;
+    at.byte_offset = f->dirent_offset;
+    if (dir_lookup(vol, f->dir_cluster, (const char *)0, &at, loc) != 1)
+        return -1;
+    return dirent_is_file((const uint8_t *)&loc->de, 0, f) ? 0 : -1;
+}
+
+int fat32_chain_is_sole(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first,
+                        uint32_t own_cluster, uint32_t own_offset)
+{
+    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint32_t cur = dir_cluster, i;
+    uint8_t *buf = (uint8_t *)kmalloc(bytes_per_cluster);
+    int sole = 0;
+
+    while (buf && cur >= 2 && cur < FAT32_EOC) {
+        if (fat32_chain_visit(vol, cur, &walk) != 0 ||
+            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cur),
+                                     vol->bpb.sectors_per_cluster, buf) != 0)
+            goto out;
+        for (i = 0; i < bytes_per_cluster; i += 32) {
+            const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&buf[i];
+            int kind = fat32_dirent_kind(de);
+
+            if (kind == FAT32_DE_END) { sole = 1; goto out; }
+            if (kind == FAT32_DE_FILE && !(cur == own_cluster && i == own_offset) &&
+                (((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) == first)
+                goto out;
+        }
+        if (fat32_next_cluster_checked(vol, cur, &cur) != 0)
+            goto out;
+        sole = cur >= FAT32_EOC;
+    }
+out:
+    kfree(buf);
+    if (!sole) {
+        vol->needs_repair = 1;
+        klog(LOG_WARN, "fat32", "the chain at cluster %u may be another file's too; kept for repair",
+             (uint64_t)first);
+    }
+    return sole;
 }
 
 int fat32_dir_rewrite_entry(struct fat32_volume *vol,

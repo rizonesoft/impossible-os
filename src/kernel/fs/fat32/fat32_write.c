@@ -214,39 +214,40 @@ static void fat32_open_slot_gone(struct fat32_volume *vol, uint32_t dir, const s
         slot->sfn[0] = 0xE5;
 }
 
-static int fat32_delete_file_entry(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
-                             const struct fat32_file *closing)
+static int fat32_delete_file_entry(struct fat32_volume *vol, uint32_t dir_cluster,
+                                   const struct fat32_dirent_loc *loc, const struct fat32_file *closing)
 {
-    struct fat32_dirent_loc loc;
     uint32_t first;
 
-    if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
-        return -1;
-    if (loc.de.attr & FAT32_ATTR_DIRECTORY)
+    if (loc->de.attr & FAT32_ATTR_DIRECTORY)
         return -1;           /* would orphan its tree; rmdir owns directories */
-    if (fat32_entry_in_use(vol, dir_cluster, &loc, closing))
+    if (fat32_entry_in_use(vol, dir_cluster, loc, closing))
         return -1;
 
     /* The entry leaves the disk before its clusters return to the free pool,
      * so no live entry ever points at freed clusters. */
-    if (fat32_dir_remove_entries(vol, &loc) != 0)
+    if (fat32_dir_remove_entries(vol, loc) != 0)
         return -1;
-    fat32_open_slot_gone(vol, dir_cluster, &loc);
+    fat32_open_slot_gone(vol, dir_cluster, loc);
 
-    first = ((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo;
-    if (first >= 2)
+    first = ((uint32_t)loc->de.first_cluster_hi << 16) | loc->de.first_cluster_lo;
+    if (first >= 2 && fat32_chain_is_sole(vol, dir_cluster, first, loc->cluster, loc->byte_offset))
         fat32_free_chain(vol, first);
     return 0;
 }
 
 int fat32_delete_file_vol(struct fat32_volume *vol, uint32_t dir_cluster, const char *name)
 {
-    return fat32_delete_file_entry(vol, dir_cluster, name, (const struct fat32_file *)0);
+    struct fat32_dirent_loc loc;
+
+    if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
+        return -1;
+    return fat32_delete_file_entry(vol, dir_cluster, &loc, (const struct fat32_file *)0);
 }
 
 /* A renamed file's open node goes with it: a slot is found by its entry's place and short
  * name, so one left there would be handed out for the next file made there, whose
- * writes would land in this one; and a delete on close goes by the node's name. Volume
+ * writes would land in this one; and a delete on close goes by the same place. Volume
  * lock held, at the point the file's entry changes. */
 static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir,
                                     const struct fat32_dirent_loc *was,
@@ -343,7 +344,8 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     }
 
-    if (old_first >= 2 && old_first != src_first) {
+    if (old_first >= 2 && old_first != src_first &&
+        fat32_chain_is_sole(vol, dir_cluster, old_first, dst->cluster, dst->byte_offset)) {
         fat32_free_chain(vol, old_first);
         scache_flush(vol);
     }
@@ -456,22 +458,17 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     return 0;
 }
 
-int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
-                      const char *old_name, const char *new_name,
-                      uint32_t flags)
+/* Rename the file of the entry `src`, which goes by `old_name`: read only before the
+ * rename is made, which rewrites the name of an open node. */
+static int fat32_rename_entry(struct fat32_volume *vol, uint32_t dir_cluster,
+                              const struct fat32_dirent_loc *src, const char *old_name,
+                              const char *new_name, uint32_t flags)
 {
-    struct fat32_dirent_loc src, dst;
+    struct fat32_dirent_loc dst;
     int rc, dst_rc;
 
     if (!new_name || !fat32_name_storable(new_name))
         return -1;
-
-    rc = fat32_dir_lookup(vol, dir_cluster, old_name, &src);
-    if (rc != 1) {
-        klog(LOG_WARN, "fat32", "rename: source '%s' not found (lookup rc=%d)",
-             old_name, (uint64_t)rc);
-        return -1;
-    }
 
     dst_rc = fat32_dir_lookup(vol, dir_cluster, new_name, &dst);
     if (dst_rc < 0) {
@@ -481,8 +478,8 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
 
     /* The new name already resolves to this file: nothing to do if it is spelled
      * the same, otherwise this is a respelling and needs fresh entries. */
-    if (dst_rc == 1 && dst.cluster == src.cluster &&
-        dst.byte_offset == src.byte_offset) {
+    if (dst_rc == 1 && dst.cluster == src->cluster &&
+        dst.byte_offset == src->byte_offset) {
         const char *a = old_name, *b = new_name;
         char alias[FAT32_SFN_STR];
 
@@ -493,18 +490,18 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
         /* A disk written elsewhere can hold another file that goes by this name in
          * another case. Fresh entries land after it, and the name would then open that
          * file, so the respelling is refused as the taken name it is. */
-        if (fat32_dir_name_taken(vol, dir_cluster, new_name, &src) != 0) {
+        if (fat32_dir_name_taken(vol, dir_cluster, new_name, src) != 0) {
             klog(LOG_WARN, "fat32", "rename: another file goes by '%s' too; refused", new_name);
             return -1;
         }
 
         /* Its own short name needs no new entry, only losing the long one. Fresh
          * entries could not take it anyway: the file already holds that short name. */
-        fat32_short_name_to_str(src.de.name, alias);
+        fat32_short_name_to_str(src->de.name, alias);
         if (!fat32_needs_lfn(new_name) && fat32_strcasecmp(alias, new_name)) {
-            rc = fat32_dir_drop_long_name(vol, &src);
+            rc = fat32_dir_drop_long_name(vol, src);
             if (rc == 0)
-                fat32_open_slot_renamed(vol, dir_cluster, &src, &src, new_name);
+                fat32_open_slot_renamed(vol, dir_cluster, src, src, new_name);
             return rc;
         }
         dst_rc = 0;
@@ -513,16 +510,43 @@ int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     if (dst_rc == 1) {
         if (!(flags & VFS_RENAME_REPLACE_EXISTING))
             return -1;
-        return fat32_rename_replace(vol, dir_cluster, &src, &dst, new_name);
+        return fat32_rename_replace(vol, dir_cluster, src, &dst, new_name);
     }
-    return fat32_rename_to_free_name(vol, dir_cluster, &src, new_name);
+    return fat32_rename_to_free_name(vol, dir_cluster, src, new_name);
 }
 
-/* Set the size of the file whose short entry is at `off` of `buf`, as read from `sector`,
- * and free what a shrink leaves over. 0, or -1 with nothing changed. */
-static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t off, uint8_t *buf,
-                          uint32_t new_size)
+int fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
+                      const char *old_name, const char *new_name,
+                      uint32_t flags)
 {
+    struct fat32_dirent_loc src;
+    int rc = fat32_dir_lookup(vol, dir_cluster, old_name, &src);
+
+    if (rc != 1) {
+        klog(LOG_WARN, "fat32", "rename: source '%s' not found (lookup rc=%d)",
+             old_name, (uint64_t)rc);
+        return -1;
+    }
+    return fat32_rename_entry(vol, dir_cluster, &src, old_name, new_name, flags);
+}
+
+int fat32_rename_open(struct fat32_volume *vol, const struct fat32_file *f, const char *new_name,
+                      uint32_t flags)
+{
+    struct fat32_dirent_loc src;
+
+    if (fat32_dir_own_loc(vol, f, &src) != 0)
+        return -1;
+    return fat32_rename_entry(vol, f->dir_cluster, &src, f->node.name, new_name, flags);
+}
+
+/* Set the size of the file whose short entry is at `at` in directory `dir`, its sector read
+ * into `buf`, and free what a shrink leaves over. Clusters another entry of the directory
+ * names too are kept, and the volume is marked for repair. 0, or -1 with nothing changed. */
+static int truncate_entry(struct fat32_volume *vol, uint32_t dir, uint32_t at_cluster, uint32_t at_offset,
+                          uint8_t *buf, uint32_t new_size)
+{
+    uint32_t sector = cluster_to_sector(vol, at_cluster) + at_offset / 512u, off = at_offset % 512u;
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
     uint32_t fc = ((uint32_t)de->first_cluster_hi << 16)
@@ -542,6 +566,7 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
         struct fat32_chain_walk cut_walk = FAT32_CHAIN_WALK_INIT;
         uint32_t c, next = FAT32_EOC;
         int ended = 0;   /* the kept part already ends the chain */
+        int tail_found = 0;
 
         /* The checked reader: this walk decides what is freed, and
          * the unchecked one reads a failed sector as end of chain,
@@ -572,9 +597,13 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
                 keep_last = 0;
                 break;
             }
-            if (c != keep_last)
+            if (c != keep_last) {
                 fat32_run_list_add(&runs, c);
+                tail_found = 1;
+            }
         }
+        if (keep_last && tail_found && !fat32_chain_is_sole(vol, dir, fc, at_cluster, at_offset))
+            keep_last = 0;
     }
 
     /* The entry reaches the device BEFORE any cluster returns to the
@@ -597,7 +626,7 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
     }
 
     if (new_size == 0) {
-        if (fc >= 2)
+        if (fc >= 2 && fat32_chain_is_sole(vol, dir, fc, at_cluster, at_offset))
             fat32_free_chain(vol, fc);
     } else if (keep_last >= 2) {
         uint32_t tail;
@@ -635,7 +664,6 @@ int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
 {
     struct fat32_dirent_loc loc;
     uint8_t *buf;
-    uint32_t sector;
     int rc = -1;
 
     if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
@@ -643,9 +671,8 @@ int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
     buf = (uint8_t *)kmalloc(512);
     if (!buf)
         return -1;
-    sector = cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u;
-    if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0)
-        rc = truncate_entry(vol, sector, loc.byte_offset % 512u, buf, new_size);
+    if (fat32_read_sectors_multi(vol, cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u, 1, buf) == 0)
+        rc = truncate_entry(vol, dir_cluster, loc.cluster, loc.byte_offset, buf, new_size);
     kfree(buf);
     return rc;
 }
@@ -659,7 +686,7 @@ int fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     if (!buf)
         return -1;
     if (fat32_own_entry(vol, f, buf, &sector, &off) == 0)
-        rc = truncate_entry(vol, sector, off, buf, new_size);
+        rc = truncate_entry(vol, f->dir_cluster, f->dirent_cluster, f->dirent_offset, buf, new_size);
     kfree(buf);
     return rc;
 }
@@ -704,25 +731,22 @@ out:
     return result;
 }
 
-static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_cluster, const char *name,
-                            const struct fat32_file *closing)
+static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_cluster,
+                                  const struct fat32_dirent_loc *loc, const struct fat32_file *closing)
 {
-    struct fat32_dirent_loc loc;
     uint32_t first;
 
-    if (fat32_dir_lookup(vol, parent_cluster, name, &loc) != 1)
-        return -1;
-    if (!(loc.de.attr & FAT32_ATTR_DIRECTORY) ||
-        fat32_entry_in_use(vol, parent_cluster, &loc, closing))
+    if (!(loc->de.attr & FAT32_ATTR_DIRECTORY) ||
+        fat32_entry_in_use(vol, parent_cluster, loc, closing))
         return -1;
 
-    first = ((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo;
+    first = ((uint32_t)loc->de.first_cluster_hi << 16) | loc->de.first_cluster_lo;
     if (fat32_dir_is_empty(vol, first) != 1)
         return -1;
 
-    if (fat32_dir_remove_entries(vol, &loc) != 0)
+    if (fat32_dir_remove_entries(vol, loc) != 0)
         return -1;
-    fat32_open_slot_gone(vol, parent_cluster, &loc);
+    fat32_open_slot_gone(vol, parent_cluster, loc);
     /* A listing of the directory just removed names a cluster that is free now
      * and may become another directory's: it must not be taken as that one's. */
     if (vol->dir_cached_cluster == first) {
@@ -730,7 +754,7 @@ static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_clus
         vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
     }
     fat32_dir_names_changed(vol, first);
-    if (first >= 2)
+    if (first >= 2 && fat32_chain_is_sole(vol, parent_cluster, first, loc->cluster, loc->byte_offset))
         fat32_free_chain(vol, first);
     scache_flush(vol);
     return 0;
@@ -738,22 +762,29 @@ static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_clus
 
 int fat32_rmdir(struct fat32_volume *vol, uint32_t parent_cluster, const char *name)
 {
-    return fat32_delete_dir_entry(vol, parent_cluster, name, (const struct fat32_file *)0);
+    struct fat32_dirent_loc loc;
+
+    if (fat32_dir_lookup(vol, parent_cluster, name, &loc) != 1)
+        return -1;
+    return fat32_delete_dir_entry(vol, parent_cluster, &loc, (const struct fat32_file *)0);
 }
 
 int fat32_delete_open(struct fat32_volume *vol, const struct fat32_file *f)
 {
-    return (f->node.type & VFS_DIRECTORY) ? fat32_delete_dir_entry(vol, f->dir_cluster, f->node.name, f)
-                                          : fat32_delete_file_entry(vol, f->dir_cluster, f->node.name, f);
+    struct fat32_dirent_loc loc;
+
+    if (fat32_dir_own_loc(vol, f, &loc) != 0)
+        return -1;
+    return (f->node.type & VFS_DIRECTORY) ? fat32_delete_dir_entry(vol, f->dir_cluster, &loc, f)
+                                          : fat32_delete_file_entry(vol, f->dir_cluster, &loc, f);
 }
 
-int fat32_set_attr(struct fat32_volume *vol, uint32_t dir_cluster,
-                    const char *name, uint8_t new_attr)
+int fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t new_attr)
 {
     struct fat32_dirent_loc loc;
     int rc;
 
-    if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
+    if (fat32_dir_own_loc(vol, f, &loc) != 0)
         return -1;
 
     loc.de.attr = (uint8_t)((loc.de.attr & (FAT32_ATTR_DIRECTORY |
@@ -765,20 +796,19 @@ int fat32_set_attr(struct fat32_volume *vol, uint32_t dir_cluster,
     rc = fat32_dir_rewrite_entry(vol, &loc);
     scache_flush(vol);
     /* Attributes only: the names and their windows stand. */
-    if (vol->dir_cached_cluster == dir_cluster)
+    if (vol->dir_cached_cluster == f->dir_cluster)
         fat32_dir_listing_drop(vol);
     return rc;
 }
 
-int fat32_set_times(struct fat32_volume *vol, uint32_t dir_cluster,
-                     const char *name, const filetime_t *ctime_p,
+int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
                      const filetime_t *mtime_p, const filetime_t *atime_p)
 {
     struct fat32_dirent_loc loc;
     int tz_bias = (int)timezone_total_bias();
     int rc;
 
-    if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
+    if (fat32_dir_own_loc(vol, f, &loc) != 0)
         return -1;
 
     if (ctime_p)
