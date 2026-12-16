@@ -145,17 +145,16 @@ def test_box_state_reads_the_whole_input_box():
     assert panes.box_state("no box drawn here", msg) == panes.UNREADABLE
     lanes12 = "[Watcher] inspect lane-1 2"
     assert panes.box_state("\n".join([RULE, "\u276f [Watcher] inspect lane-12", RULE]), lanes12) == panes.OTHER
-    # A row reaching the box's edge (RULE is 40 wide) may be cut inside a word or wrapped at a space: never a match.
+    # A word too long for a row (RULE is 40 wide) may be cut at the box's edge: never a match.
     long = "[Watcher] check aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa done"
     cut = "\u276f " + long[:38]
     assert len(cut) == 40
     assert panes.box_state("\n".join([RULE, cut, "  " + long[38:], RULE]), long) == panes.OTHER
-    full = "\u276f [Watcher] please check progress lane-1"
-    full = full + " " * 0
-    edge = "\n".join([RULE, full[:40], "  " + full[40:] + "2" if len(full) > 40 else "  2", RULE])
-    for steer in ("[Watcher] please check progress lane-12", "[Watcher] please check progress lane-1 2"):
-        if len(full) >= 37:
-            assert panes.box_state(edge, steer) == panes.OTHER, steer
+    # Words that would fit a row joined were wrapped at the space, however close to the edge the row ends.
+    edge = "\n".join([RULE, "\u276f [Watcher] please check progress lane-1", "  2", RULE])
+    assert len(edge.splitlines()[1]) >= 37
+    assert panes.box_state(edge, "[Watcher] please check progress lane-1 2") == panes.HELD
+    assert panes.box_state(edge, "[Watcher] please check progress lane-12") == panes.OTHER
     # The same screen never acknowledges two different steers: "inspect lane-1" over "2" is "lane-1 2" only.
     screen = "\n".join([RULE, "\u276f [Watcher] inspect lane-1", "  2", RULE])
     assert panes.box_state(screen, lanes12) == panes.HELD

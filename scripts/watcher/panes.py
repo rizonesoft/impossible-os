@@ -379,9 +379,11 @@ def _cols(text):
 def _wrapped_equal(pairs, want, width):
     """Whether the box rows (each as drawn, and stripped) are WANT wrapped. Spaces inside a row count, repeated ones
     included. A row that ends short of the box's right edge was word-wrapped, so the break took exactly one space of
-    WANT ("inspect lane-1" over "2" is "inspect lane-1 2", never "lane-12"). A row that reaches the edge may have been
-    cut inside a word or wrapped at a space, and the screen cannot say which: never a match, so the steer is left
-    unsubmitted rather than risk sending different text. A wrapped row with any non-ASCII character is never a match
+    WANT ("inspect lane-1" over "2" is "inspect lane-1 2", never "lane-12"). Claude Code wraps between words and cuts
+    inside one only when it is too long for a row of its own, so a row that reaches the edge was wrapped at a space when
+    the words on both sides of the break, joined, would fit a row. When they would not, the screen cannot say which:
+    never a match, so the steer is left unsubmitted rather than risk sending different text (2026-12-16: a steer whose
+    row ended 3 columns short of the edge stayed unsubmitted; any long steer could). A wrapped row with any non-ASCII character is never a match
     either: terminals disagree on how wide some characters are, so where its edge lies cannot be told."""
     pos = 0
     for i, (drawn, row) in enumerate(pairs):
@@ -391,8 +393,9 @@ def _wrapped_equal(pairs, want, width):
         if i < len(pairs) - 1:
             if not drawn.isascii():
                 return False                         # a wrapped row's width cannot be told for every character: unknown
-            if _cols(drawn) >= width - 3:
-                return False                         # a row that reaches the edge may have been cut or wrapped: unknown
+            joined = row.split(" ")[-1] + pairs[i + 1][1].split(" ")[0]
+            if _cols(drawn) >= width - 3 and _cols(joined) >= width - 6:
+                return False                         # a word too long for a row may have been cut here: unknown
             if pos >= len(want) or want[pos] != " ":
                 return False                         # a shorter row is a word wrap, which takes exactly one space
             pos += 1
