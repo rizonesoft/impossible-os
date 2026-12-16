@@ -2052,6 +2052,13 @@ int fat32_mark_clean(struct fat32_volume *vol)
         fat32_set_clean_marker(vol);
         staged = vol->clean_staged;
     }
+    /* A session that only read can ask for a repair too. The mark the last session left,
+     * or one staged before the damage was met, would have the next mount skip it. */
+    if (vol->needs_repair && !vol->in_use_marked && !vol->read_only) {
+        vol->clean_staged = 0;
+        if (fat32_set_dirty_marker(vol) != 0)
+            klog(LOG_WARN, "fat32", "in-use marker not written: the next mount may skip the repair");
+    }
     fat32_unlock(vol);
     return staged ? 0 : -1;
 }
@@ -2073,9 +2080,13 @@ int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
         if (!vol)
             continue;
         /* A volume left dirty has had its one flush: another would only
-         * ask a failing device again, and the next mount repairs it. */
+         * ask a failing device again, and the next mount repairs it. Only a
+         * repair asked for has its in-use marker made durable here: the
+         * marker can be the session's one write. */
         if (fat32_mark_clean(vol) != 0) {
             failed++;
+            if (vol->needs_repair && fat32_device_sync(vol) != 0)
+                klog(LOG_WARN, "fat32", "%c: the repair mark may not be durable", (uint64_t)letter);
             continue;
         }
         if (vol->mounted_read_only)   /* fixed at mount: nothing to flush */

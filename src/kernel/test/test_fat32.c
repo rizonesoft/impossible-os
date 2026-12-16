@@ -9180,6 +9180,59 @@ static struct vfs_node *fx_seal_root_of(char letter)
     return (struct vfs_node *)0;
 }
 
+/* A session that writes nothing meets an entry naming the root: the shutdown takes the old
+ * clean mark off the device, durably, also when it was staged once more before the damage
+ * was met, and the next mount repairs the entry. */
+static void test_fat32_refusal_reaches_the_next_mount(void)
+{
+    uint32_t staged;
+
+    for (staged = 0; staged < 2u; staged++) {
+        struct fx_volume fx;
+        struct fat32_volume *vol;
+        struct fat32_dir_entry *de;
+        struct vfs_node *root;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_write_boot_sector(&fx);
+        de = fx_raw(&fx, FX_ROOT_CLUSTER, 0u);
+        memcpy(de->name, "ROOTDIR    ", 11);
+        de->attr = FAT32_ATTR_DIRECTORY;
+        de->first_cluster_lo = FX_ROOT_CLUSTER;
+        fx_disk_clean(&fx);
+        vol = fat32_init(&fx.dev);
+        TEST_ASSERT(vol != (struct fat32_volume *)0, "a clean volume mounts");
+        if (!vol) { fx_close(&fx); return; }
+        root = fat32_get_root(vol);
+        s_seal_fat_root = root;
+        s_seal_other_root = (struct vfs_node *)0;
+        if (staged)
+            TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 0, "it is sealed once, clean");
+        fx.writes = 0;
+        TEST_ASSERT(fat32_dir_ops.finddir(root, "ROOTDIR") == NULL, "the entry is refused");
+        TEST_ASSERT_EQ(fx.writes, 0u, "by a session that writes nothing");
+        fx.synced_fat1[0] = fx.synced_fat1[1] = 0x0FFFFFFFu;
+        TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 1, "the shutdown leaves it for repair");
+        TEST_ASSERT_EQ((fx.synced_fat1[0] | fx.synced_fat1[1]) & 0x08000000u, 0u, "durably, in both copies");
+        fat32_dir_index_release(vol);
+        pmm_free_run(vol, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+
+        vol = fat32_init(&fx.dev);
+        TEST_ASSERT(vol != (struct fat32_volume *)0, "the next mount repairs it");
+        if (vol) {
+            root = fat32_get_root(vol);
+            vol->needs_repair = 0;
+            (void)fat32_dir_ops.finddir(root, "ROOTDIR");
+            TEST_ASSERT_EQ(vol->needs_repair, 0, "and the entry names the root no more");
+            fat32_dir_index_release(vol);
+            pmm_free_run(vol, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+        }
+        s_seal_fat_root = (struct vfs_node *)0;
+        fx_close(&fx);
+    }
+}
+
 static void test_fat32_shutdown_seals_every_mounted_volume(void)
 {
     static struct vfs_ops other_ops;
@@ -11443,6 +11496,8 @@ void test_register_fat32(void)
                             test_fat32_replace_reads_before_it_removes, TEST_CAT_FS);
     test_suite_register_cat("FAT32: cache age survives the counter's wrap",
                             test_fat32_cache_age_survives_the_wrap, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a refusal reaches the next mount",
+                            test_fat32_refusal_reaches_the_next_mount, TEST_CAT_FS);
     test_suite_register_cat("FAT32: clean-up wants the directory by name",
                             test_fat32_clean_up_wants_the_directory_by_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a clusterless directory is not the root",

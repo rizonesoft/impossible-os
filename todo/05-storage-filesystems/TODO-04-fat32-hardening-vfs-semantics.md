@@ -976,6 +976,10 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `d922eaeda`, `src/kernel/fs/fat32/fat32_write.c:322-347`
   - Fixed: a slot is evicted by its age, right across the wrap, and the replace flushes before that read, so a cache full of unwritten sectors still has a slot for it; tests "cache age survives the counter's wrap" and "a replace reads before it removes".
 
+- [x] A refused entry can leave the volume marked clean on disk
+  - P2, plan pass at `365c9af4e`, `src/kernel/fs/fat32/fat32_dir.c:847-854`
+  - Fixed for every repair a session asks for: the shutdown takes the old clean mark off the device and syncs it (`fat32_mark_clean`, `fat32_seal_mounted`); test "a refusal reaches the next mount".
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails
