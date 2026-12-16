@@ -812,7 +812,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] A rename of an empty file that power cuts off leaves two empty files, and the log names both by their 8.3 names
   - Such a file has no chain to show that two entries are one file. The rename is noted in the reserved bytes of the FSInfo sector while it runs (`struct fat32_rename_record`, Q161), so the next repair can say what may have happened.
   - The repair deletes nothing on the word of that note: another system can put a file equal in every byte where either entry stood. Both stay, and the note is wiped.
-  - No rename or mount fails for want of the note or of the FSInfo sector. One that cannot be read or written keeps its bytes, fails no close, is reported by a flush, and withholds the clean marker (`src/kernel/fs/fat32/fat32_core.c`).
+  - No rename or mount fails for want of the note or of the FSInfo sector. One that cannot be read or written keeps its bytes, fails no close, and, while a free count is owed to it or the mount could not read it, is reported by a flush and withholds the clean marker; a note that fails alone owes no write (`src/kernel/fs/fat32/fat32_core.c`).
   - A boot sector whose FSInfo field points into the backup boot sector has no FSInfo, so nothing is written there (`src/kernel/fs/fat32/fat32_parse.c`).
   - A name that ends in a dot is refused, since its 8.3 form reads back without it; one that starts with a dot gets a long name.
 - [x] Review finding: a new entry is written whole but deleted, flushed, and made live by one byte, so a write cut short cannot show the slot's previous file under the new name
@@ -863,7 +863,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] A failed record read seals a volume before any record write was attempted
   - Round finding open when the review chain stopped; fixed since the note is optional and never seals.
 - [x] Repair and settling under two or more disk faults at once -> XREF: section 26
-- [x] Performance finding: a close leaves alone an FSInfo sector known to fail, from the count or the rename note; an explicit flush or the clean shutdown tries it again (`FAT32: an FSInfo sector that fails stops no other file`)
+- [x] Performance finding: a close leaves alone an FSInfo sector known to fail, from the count or the rename note; an explicit flush or the clean shutdown tries an owed count again (`FAT32: an FSInfo sector that fails stops no other file`)
 - [x] Performance finding: repair reaches the first of two names from its table, without walking the directory again (`FAT32: repair reads a directory once for all its names`)
 - [x] Performance finding: a name that cannot be stored, one past 255 characters included, is refused before anything is looked up or allocated (`FAT32: names past ASCII are refused`)
 - [x] Performance finding: a rename clears its FSInfo note only when it wrote one, and removing a short name scans the sector cache once
@@ -872,6 +872,9 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Reconciliation finding: the record and the docs page say a flush or the clean shutdown retries FSInfo; an ordinary unmount flushes nothing yet -> XREF: section 18 (item: "vfs_unmount filesystem hook")
 - [x] Performance finding: repair of a very large directory needs no more memory than before: where a name starts is packed into the table's three words, and the first name's size is read when a second turns up (`FAT32: fsck name table grows`)
 - [x] Performance finding: a mount keeps in mind that a write of FSInfo failed, so the first close leaves the sector alone (`FAT32: a mount remembers that FSInfo takes no write`)
+- [x] Performance finding: a repair whose walk has already failed reads no rename record (`FAT32: fsck reads no rename record after a failed walk`)
+- [x] Reconciliation finding: a name's place is tested at the far end of the largest cluster, where every packed bit counts (`FAT32: fsck keeps a name's place in the largest cluster`)
+- [x] Reconciliation finding: the record says a retry is for an owed free count, and that a failed note alone owes no write
 
 ---
 

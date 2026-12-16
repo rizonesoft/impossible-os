@@ -754,7 +754,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     if (dirq_push(&q, root) != 0)
         *traversal_failed = 1;
     rn.has_from = rn.has_to = 0;
-    rn.on_record = fat32_rename_record_read(vol, &rn.rec);
+    rn.on_record = !*traversal_failed && fat32_rename_record_read(vol, &rn.rec);
     while (q.count > 0 && !*traversal_failed) {
         uint32_t dir = q.items[--q.count];
 
