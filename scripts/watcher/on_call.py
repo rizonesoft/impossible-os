@@ -203,7 +203,11 @@ def follow(world, p, state, reqs):
         once(world, seen, f"stop {act['since']}", f"{name} on call", f"Finished, but could not be closed: {out[:120]}")
         return
     del state["active"][name]
-    world.tell(f"{name} on call", f"Finished and closed: {len(act['ids'])} request(s) done.", stay=False)
+    refused = [r for r in reqs if r["id"] in act["ids"] and r["state"] == "refused"]
+    if refused:                                        # its answer says why; often it wants the operator's own word
+        world.tell(f"{name} refused a request", f"{line(refused)}. Its window is closed; the reason is in Heliograph.")
+    else:
+        world.tell(f"{name} on call", f"Finished and closed: {len(act['ids'])} request(s) done.", stay=False)
 
 
 def consider(world, p, state, reqs):

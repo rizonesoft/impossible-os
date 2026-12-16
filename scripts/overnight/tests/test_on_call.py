@@ -212,6 +212,15 @@ def test_one_unread_marker_does_not_give_the_session_up(desk):
     assert "Brand" in state["active"]
 
 
+def test_a_refused_request_is_not_called_done(desk):
+    world, _state, _projects, passes = desk
+    world.ask("r1")
+    passes()
+    world.reqs[0]["state"] = "refused"
+    passes(2)
+    assert world.calls[-1] == "stop" and world.told[-1].startswith("Brand refused a request: main asks: do r1")
+
+
 def test_only_passes_in_a_row_close_it(desk):
     world, _state, _projects, passes = desk
     world.ask("r1")
