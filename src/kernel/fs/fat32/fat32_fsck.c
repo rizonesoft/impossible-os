@@ -260,19 +260,9 @@ static void dirq_release(struct fsck_dirq *q)
     q->count = q->cap = q->pages = 0;
 }
 
-#ifdef KERNEL_TESTS
-uint32_t g_fsck_test_queue_refuses;  /* the next pushes of a directory under the root that fail */
-#endif
-
 /* 0, or -1 when the stack cannot grow (the caller marks the walk failed). */
 static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
 {
-#ifdef KERNEL_TESTS
-    if (q->cap != 0 && g_fsck_test_queue_refuses != 0u) {
-        g_fsck_test_queue_refuses--;
-        return -1;
-    }
-#endif
     if (q->count == q->cap) {
         uint32_t pages = q->pages ? q->pages * 2u : 1u;
         uint32_t *grown = (uint32_t *)pmm_alloc_run(pages);
@@ -293,65 +283,35 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
 }
 
 /* The first clusters the directory being scanned has named so far: an open-addressed
- * table. A slot holds the cluster, the size the name recorded and the generation. It is
- * live only in the current generation, so moving on to the next directory is one
- * increment, and lookups and inserts are O(1) however many names a directory holds.
- * `places` says, slot by slot, where the name's run (or its own slot) starts, so the first
- * of two names is reached without walking the directory. Only a repair has it, and it costs
- * the walk nothing: it is a run of its own, given up when `slots` or the stack of
- * directories cannot grow beside it, and without it only that last resort is lost. */
-enum { NAME_FC, NAME_SIZE, NAME_GEN, NAME_WORDS };
-enum { PLACE_CLUSTER, PLACE_OFFSET, PLACE_WORDS };
+ * table. A slot holds the cluster, the generation, and where the name's run (or its own
+ * slot) starts, so the first of two names is reached without walking the directory; the
+ * rest of that entry is read from there. A slot is live only in the current generation, so
+ * moving on to the next directory is one increment, and lookups and inserts are O(1)
+ * however many names a directory holds. A cluster number has 28 bits, an entry's index in
+ * its cluster 11 (128 sectors of 16 entries), and a volume has fewer than 2^28 directories. */
+struct fsck_name {
+    uint32_t fc : 28, index_lo : 4;
+    uint32_t cluster : 28, index_mid : 4;
+    uint32_t gen : 29, index_hi : 3;
+};
+_Static_assert(sizeof(struct fsck_name) == 12, "a large directory's table needs one unbroken run");
 
 struct fsck_names {
-    uint32_t *slots;
-    uint32_t *places;   /* or NULL */
+    struct fsck_name *slots;
     uint32_t  cap;      /* slots, a power of two; 0 = none allocated */
+    uint32_t  pages;
     uint32_t  used;     /* live slots in this generation */
     uint32_t  gen;      /* never 0: a zeroed slot is not live */
 };
 
-#ifdef KERNEL_TESTS
-uint32_t g_fsck_test_names_max;     /* frames `slots` can grow to beside the places held; 0 = any */
-uint32_t g_fsck_test_places_max;    /* frames `places` can have */
-uint32_t g_fsck_test_places_runs;   /* how often it was given a run */
-#define NAMES_RUN_REFUSED(pages, max)  ((max) != 0u && (pages) > (max))
-#define NAMES_PLACES_TAKEN()           (g_fsck_test_places_runs++)
-#else
-#define NAMES_RUN_REFUSED(pages, max)  0
-#define NAMES_PLACES_TAKEN()           ((void)0)
-#endif
-
-static uint32_t names_pages(uint32_t cap, uint32_t words)
+static void name_set_place(struct fsck_name *name, const struct fat32_dirent_loc *loc)
 {
-    return (cap * words * 4u + 4095u) / 4096u;
-}
+    uint32_t index = loc->run_offset / 32u;
 
-/* Zero-filled slots for `cap` names while `n` still holds its own, or NULL. */
-static uint32_t *names_slots(const struct fsck_names *n, uint32_t cap)
-{
-    uint32_t pages = names_pages(cap, NAME_WORDS), k;
-    uint32_t *slots = (uint32_t *)0;
-
-    if (!NAMES_RUN_REFUSED(pages + (n->places ? names_pages(n->cap, PLACE_WORDS) : 0u), g_fsck_test_names_max))
-        slots = (uint32_t *)pmm_alloc_run(pages);
-    for (k = 0; slots && k < cap * NAME_WORDS; k++)
-        slots[k] = 0;
-    return slots;
-}
-
-static void names_drop_places(struct fsck_names *n)
-{
-    if (n->places)
-        pmm_free_run(n->places, names_pages(n->cap, PLACE_WORDS));
-    n->places = (uint32_t *)0;
-}
-
-static void names_release(struct fsck_names *n)
-{
-    if (n->slots)
-        pmm_free_run(n->slots, names_pages(n->cap, NAME_WORDS));
-    names_drop_places(n);
+    name->cluster = loc->run_cluster & 0x0FFFFFFFu;
+    name->index_lo = index & 0xFu;
+    name->index_mid = (index >> 4) & 0xFu;
+    name->index_hi = (index >> 8) & 0x7u;
 }
 
 static uint32_t names_hash(uint32_t fc, uint32_t cap)
@@ -361,73 +321,63 @@ static uint32_t names_hash(uint32_t fc, uint32_t cap)
     return (h ^ (h >> 15)) & (cap - 1u);
 }
 
-/* The slot holding `fc` in this generation, or -1. */
-static int32_t names_find(const struct fsck_names *n, uint32_t fc)
+/* The slot holding `fc` in this generation, or NULL. */
+static struct fsck_name *names_find(const struct fsck_names *n, uint32_t fc)
 {
     uint32_t k;
 
     if (n->cap == 0)
-        return -1;
-    for (k = names_hash(fc, n->cap); n->slots[NAME_WORDS * k + NAME_GEN] == n->gen; k = (k + 1u) & (n->cap - 1u))
-        if (n->slots[NAME_WORDS * k + NAME_FC] == fc)
-            return (int32_t)k;
-    return -1;
+        return (struct fsck_name *)0;
+    for (k = names_hash(fc, n->cap); n->slots[k].gen == n->gen; k = (k + 1u) & (n->cap - 1u))
+        if (n->slots[k].fc == fc)
+            return &n->slots[k];
+    return (struct fsck_name *)0;
 }
 
-static void names_put(struct fsck_names *n, const uint32_t *name, const uint32_t *place)
+static void names_put(struct fsck_names *n, const struct fsck_name *name)
 {
-    uint32_t k = names_hash(name[NAME_FC], n->cap), w;
+    uint32_t k = names_hash(name->fc, n->cap);
 
-    while (n->slots[NAME_WORDS * k + NAME_GEN] == n->gen)
+    while (n->slots[k].gen == n->gen)
         k = (k + 1u) & (n->cap - 1u);
-    for (w = 0; w < NAME_WORDS; w++)
-        n->slots[NAME_WORDS * k + w] = name[w];
-    n->slots[NAME_WORDS * k + NAME_GEN] = n->gen;
-    for (w = 0; n->places && w < PLACE_WORDS; w++)
-        n->places[PLACE_WORDS * k + w] = place[w];
+    n->slots[k] = *name;
     n->used++;
 }
 
-/* Record a name (its cluster not yet in the table), and `place` unless NULL. -1 when the table could
- * not grow. Kept at most half full, so every probe ends at a free slot. */
-static int names_add(struct fsck_names *n, const uint32_t *name, const uint32_t *place)
+/* Record the name at `loc` of the chain at `fc` (not yet in the table). -1 when the table
+ * could not grow. Kept at most half full, so every probe ends at a free slot. */
+static int names_add(struct fsck_names *n, uint32_t fc, const struct fat32_dirent_loc *loc)
 {
-    if ((n->used + 1u) * 2u > n->cap) {
-        struct fsck_names grown = { (uint32_t *)0, (uint32_t *)0, n->cap ? n->cap * 2u : 256u, 0, n->gen };
-        uint32_t k, pages = names_pages(grown.cap, PLACE_WORDS);
+    struct fsck_name name;
 
-        grown.slots = names_slots(n, grown.cap);
-        if (!grown.slots && n->places) {
-            names_drop_places(n);
-            grown.slots = names_slots(n, grown.cap);
-        }
+    if ((n->used + 1u) * 2u > n->cap) {
+        struct fsck_names grown = { (struct fsck_name *)0, n->cap ? n->cap * 2u : 256u, 0, 0, n->gen };
+        uint32_t k;
+
+        grown.pages = (grown.cap * (uint32_t)sizeof(struct fsck_name) + 4095u) / 4096u;
+        grown.slots = (struct fsck_name *)pmm_alloc_run(grown.pages);
         if (!grown.slots)
             return -1;
-        if (place && (n->cap == 0 || n->places) && !NAMES_RUN_REFUSED(pages, g_fsck_test_places_max))
-            grown.places = (uint32_t *)pmm_alloc_run(pages);
-        if (grown.places)
-            NAMES_PLACES_TAKEN();
+        __builtin_memset(grown.slots, 0, (uint64_t)grown.pages * 4096u);
         for (k = 0; k < n->cap; k++)
-            if (n->slots[NAME_WORDS * k + NAME_GEN] == n->gen)
-                names_put(&grown, &n->slots[NAME_WORDS * k], n->places ? &n->places[PLACE_WORDS * k] : place);
-        names_release(n);
+            if (n->slots[k].gen == n->gen)
+                names_put(&grown, &n->slots[k]);
+        if (n->slots)
+            pmm_free_run(n->slots, n->pages);
         *n = grown;
     }
-    names_put(n, name, place);
+    name.fc = fc & 0x0FFFFFFFu;
+    name.gen = n->gen & 0x1FFFFFFFu;
+    name_set_place(&name, loc);
+    names_put(n, &name);
     return 0;
 }
 
 /* Forget every name: the next directory starts empty. */
 static void names_next_dir(struct fsck_names *n)
 {
-    uint32_t k;
-
     n->used = 0;
-    if (++n->gen == 0) {        /* wrapped: no stale slot may read as live */
-        for (k = 0; k < n->cap * NAME_WORDS; k++)
-            n->slots[k] = 0;
-        n->gen = 1;
-    }
+    n->gen++;
 }
 
 /* The long-name slot at `offset` of `cluster`, as the walk passes it: the run so far. */
@@ -461,11 +411,12 @@ static void run_entry(const struct fsck_run *run, const struct fat32_dir_entry *
     loc->run_entries = bound ? run->entries : 1u;
 }
 
-/* The entry that names cluster `fc` and whose run, or own slot, starts at `place`. */
-static int name_entry(struct fat32_volume *vol, uint32_t fc, const uint32_t *place, struct fat32_dirent_loc *loc)
+/* The entry of `name`, read from where its run, or its own slot, starts. */
+static int name_entry(struct fat32_volume *vol, const struct fsck_name *name, struct fat32_dirent_loc *loc)
 {
     struct fsck_run run = { 0, 0, 0, 0, -1 };
-    uint32_t cluster = place[PLACE_CLUSTER], i = place[PLACE_OFFSET], n;
+    uint32_t cluster = name->cluster, n;
+    uint32_t i = (name->index_lo | (uint32_t)name->index_mid << 4 | (uint32_t)name->index_hi << 8) * 32u;
     uint8_t buf[512];
 
     for (n = 0; n <= FAT32_LFN_MAX_ENTRIES; n++, i += 32u) {
@@ -486,7 +437,7 @@ static int name_entry(struct fat32_volume *vol, uint32_t fc, const uint32_t *pla
             run_slot(&run, (const struct fat32_lfn_entry *)de, cluster, i);
             continue;
         }
-        if ((((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) != fc)
+        if ((((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) != name->fc)
             return -1;
         run_entry(&run, de, cluster, i, loc);
         return 0;
@@ -503,21 +454,20 @@ static int remove_or_gone(struct fat32_volume *vol, const struct fat32_dirent_lo
 }
 
 /* Leave the chain that two entries name with one of them. The second goes; when it cannot,
- * and the device still has that very entry, the first goes instead: at `place`, in the
- * directory's table, or NULL when that is not known. -1: both may remain. */
-static int drop_one_name(struct fat32_volume *vol, uint32_t *place, const struct fat32_dirent_loc *second)
+ * and the device still has that very entry, the first goes instead: `name`, its slot in the
+ * directory's table, or NULL when the directory has none. -1: both may remain. */
+static int drop_one_name(struct fat32_volume *vol, struct fsck_name *name, const struct fat32_dirent_loc *second)
 {
     struct fat32_dirent_loc first;
-    uint32_t fc = ((uint32_t)second->de.first_cluster_hi << 16) | second->de.first_cluster_lo;
 
     if (remove_or_gone(vol, second) == 0)
         return 0;
-    if (!place || !fat32_dir_entry_intact(vol, second) || name_entry(vol, fc, place, &first) != 0 ||
+    if (!name || !fat32_dir_entry_intact(vol, second) || name_entry(vol, name, &first) != 0 ||
         remove_or_gone(vol, &first) != 0)
         return -1;
-    klog(LOG_WARN, "fsck", "the second name of cluster %u cannot be dropped; the first is", (uint64_t)fc);
-    place[PLACE_CLUSTER] = second->run_cluster;
-    place[PLACE_OFFSET] = second->run_offset;
+    klog(LOG_WARN, "fsck", "the second name of cluster %u cannot be dropped; the first is",
+         (uint64_t)name->fc);
+    name_set_place(name, second);
     return 0;
 }
 
@@ -571,7 +521,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             uint32_t fc;
             int owner;
             int again;
-            int32_t slot;
+            struct fsck_name *named;
 
             /* A failed walk frees nothing and is already reported: the rest
              * of the tree is not read (each entry could retry the same
@@ -637,8 +587,8 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * without reading the directory again. An earlier entry of the
              * other kind (a directory's first cluster under a file's name, or
              * the reverse) cannot be told apart from live data: refused. */
-            slot = again ? names_find(names, fc) : -1;
-            if (slot >= 0) {
+            named = again ? names_find(names, fc) : (struct fsck_name *)0;
+            if (named) {
                 int earlier_dir = bitset_test(dir_seen, fc);
 
                 owner = (earlier_dir == ((de->attr & FAT32_ATTR_DIRECTORY) != 0)) ? 1 : -1;
@@ -649,13 +599,20 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             /* An interrupted rename leaves two names of one size. A second
              * file name of another size cannot be told from the first (which
              * length is the file's?), and dropping either could hide data:
-             * refused. The kept name's walk already proved the chain holds
-             * that size, so nothing is read again. */
-            if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY) &&
-                names->slots[NAME_WORDS * (uint32_t)slot + NAME_SIZE] != de->file_size) {
-                klog(LOG_WARN, "fsck", "two names of cluster %u record different sizes; "
-                     "nothing is dropped", (uint64_t)fc);
-                owner = -1;
+             * refused, as is a first name that cannot be read. The kept name's
+             * walk already proved the chain holds that size. */
+            if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY)) {
+                struct fat32_dirent_loc first;
+
+                if (name_entry(vol, named, &first) != 0) {
+                    klog(LOG_WARN, "fsck", "the first name of cluster %u cannot be read; "
+                         "nothing is dropped", (uint64_t)fc);
+                    owner = -1;
+                } else if (first.de.file_size != de->file_size) {
+                    klog(LOG_WARN, "fsck", "two names of cluster %u record different sizes; "
+                         "nothing is dropped", (uint64_t)fc);
+                    owner = -1;
+                }
             }
             if (owner < 0) {
                 *traversal_failed = 1;
@@ -679,9 +636,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     struct fat32_dirent_loc loc;
 
                     run_entry(&run, de, cur_cluster, i, &loc);
-                    if (drop_one_name(vol, owner > 0 && names->places
-                                           ? &names->places[PLACE_WORDS * (uint32_t)slot]
-                                           : (uint32_t *)0, &loc) != 0) {
+                    if (drop_one_name(vol, named, &loc) != 0) {
                         /* The mount fails either way: stop repairing (each
                          * further drop would wait on the same device). */
                         klog(LOG_ERROR, "fsck", "could not drop the second name");
@@ -695,15 +650,9 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             }
             if (!again) {
                 struct fat32_dirent_loc at;
-                uint32_t name[NAME_WORDS], place[PLACE_WORDS];
 
                 run_entry(&run, de, cur_cluster, i, &at);
-                name[NAME_FC] = fc;
-                name[NAME_SIZE] = de->file_size;
-                name[NAME_GEN] = 0;
-                place[PLACE_CLUSTER] = at.run_cluster;
-                place[PLACE_OFFSET] = at.run_offset;
-                if (names_add(names, name, fix ? place : (uint32_t *)0) != 0) {
+                if (names_add(names, fc, &at) != 0) {
                     klog(LOG_ERROR, "fsck", "cannot grow the directory's name list");
                     *traversal_failed = 1;
                     return cross_links;
@@ -726,8 +675,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * on every pass would never end. */
             if ((de->attr & FAT32_ATTR_DIRECTORY) && !again && bitset_test(visited, fc)) {
                 bitset_set(dir_seen, fc);
-                if (dirq_push(q, fc) != 0 &&
-                    (!names->places || (names_drop_places(names), dirq_push(q, fc) != 0))) {
+                if (dirq_push(q, fc) != 0) {
                     klog(LOG_ERROR, "fsck", "cannot grow the directory stack");
                     *traversal_failed = 1;
                 }
@@ -768,7 +716,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     uint8_t *cluster_buf;
     uint8_t *dir_seen;   /* first clusters of the directories walked */
     uint8_t *dir_chain;  /* every cluster of the directory chains walked */
-    struct fsck_names names = { (uint32_t *)0, (uint32_t *)0, 0, 0, 1u };
+    struct fsck_names names = { (struct fsck_name *)0, 0, 0, 0, 1u };
     uint32_t seen_pages = ((max_cluster + 7u) / 8u + 4095u) / 4096u;
     uint32_t pmm_pages = 0;
     uint32_t cross_links = 0;
@@ -817,7 +765,8 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     }
     if (!*traversal_failed)
         fsck_rename_report(vol, &rn, fix);
-    names_release(&names);
+    if (names.slots)
+        pmm_free_run(names.slots, names.pages);
     dirq_release(&q);
     pmm_free_run(dir_seen, seen_pages * 2u);
 

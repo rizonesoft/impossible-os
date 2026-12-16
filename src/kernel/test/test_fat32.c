@@ -2244,8 +2244,8 @@ static void test_fat32_dot_names_are_refused(void)
 
 /* If fsck cannot drop the second name of a shared chain, it must not report the
  * volume clean: it would then mount writable with two owners of one chain. The
- * duplicate is known without reading the directory again; the drop's own read
- * of the directory is the one that fails. */
+ * duplicate is known without reading the directory again, and its size from the first
+ * name's sector; the drop's own read, of the second name's sector, is the one that fails. */
 static void test_fat32_fsck_owner_scan_failure_is_not_clean(void)
 {
     TEST_KLOG_EXPECT("fsck", "could not drop the second name");
@@ -2258,6 +2258,7 @@ static void test_fat32_fsck_owner_scan_failure_is_not_clean(void)
 
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "first-long-name.dat"), 0,
                    "first name created");
+    fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES);
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "second-long-name.dat"), 0,
                    "second name created");
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "first-long-name.dat", &first), 1,
@@ -2272,7 +2273,8 @@ static void test_fat32_fsck_owner_scan_failure_is_not_clean(void)
     scache_invalidate(fx.vol);
 
     /* The walk's own read of the directory succeeds; the drop's does not. */
-    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    TEST_ASSERT(second.run_cluster != first.cluster, "the names are in two sectors");
+    fx.fail_read_lba = cluster_to_sector(fx.vol, second.cluster);
     fx.fail_read_skip = 1u;
     TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck does not report the volume clean");
     fx.fail_read_lba = FX_NO_FAULT;
@@ -7435,23 +7437,17 @@ static void test_fat32_grow_allocates_zeros(void)
 
 /* A directory with more names than the name table starts with: the table grows and still
  * finds an interrupted rename's second name at the end, and the first one's place when the
- * second cannot go. Its 1024 slots take three frames, as before there were places, and
- * need no more: the places (one frame before the growth) are given up for them, and then,
- * or without a run for the places, only that last resort is lost. A check takes none. */
+ * second cannot go. A first name that cannot be read again is not judged: both stay. */
 static void test_fat32_fsck_names_table_grows(void)
 {
-    static const struct { uint32_t names_max, places_max; int stuck, neither; } shape[] = {
-        { 0u, 0u, 0, 0 }, { 4u, 0u, 1, 0 }, { 3u, 0u, 0, 0 }, { 3u, 0u, 1, 1 }, { 4u, 1u, 0, 0 }, { 4u, 1u, 1, 1 },
-    };
-    TEST_KLOG_EXPECT("fsck", "could not drop the second name");
+    enum { SECOND_GOES, SECOND_STUCK, FIRST_UNREAD, SHAPES };
     TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
     struct fx_volume fx;
     struct fat32_dirent_loc first, last;
     char name[13];
     uint32_t k, c;
 
-    for (c = 0; c < sizeof(shape) / sizeof(shape[0]); c++) {
-        int neither = shape[c].neither, rc;
+    for (c = SECOND_GOES; c < SHAPES; c++) {
         uint32_t d;
 
         TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -7476,50 +7472,24 @@ static void test_fat32_fsck_names_table_grows(void)
         TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &last), 0, "the last names the first's chain");
         TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
         scache_invalidate(fx.vol);
-        if (shape[c].stuck) {
+        if (c == SECOND_STUCK) {
             fx.fault_lba = cluster_to_sector(fx.vol, last.cluster) + last.byte_offset / 512u;
             fx.fault_from = 0u;
             fx.fault_to = ~0u;
         }
-        g_fsck_test_places_runs = 0u;
-        TEST_ASSERT(fat32_fsck(fx.vol, 0) != 0, "a check finds the two names");
-        TEST_ASSERT_EQ(g_fsck_test_places_runs, 0u, "and keeps no places, having no use for them");
-        g_fsck_test_names_max = shape[c].names_max;
-        g_fsck_test_places_max = shape[c].places_max;
-        rc = fat32_fsck(fx.vol, 1);
-        g_fsck_test_names_max = 0u;
-        g_fsck_test_places_max = 0u;
-        TEST_ASSERT_EQ(rc != 0, neither, "the repair fails only where neither name can go");
-        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), shape[c].stuck,
-                       "the second name is dropped unless its sector takes no write");
-        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F000.BIN", &first), !shape[c].stuck || neither,
+        if (c == FIRST_UNREAD) {        /* after the walk has passed it */
+            fx.fail_read_lba = cluster_to_sector(fx.vol, first.cluster) + first.byte_offset / 512u;
+            fx.fail_read_skip = 1u;
+        }
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1) != 0, c == FIRST_UNREAD, "the repair judges what it can read");
+        fx.fail_read_lba = FX_NO_FAULT;
+        fx.fail_read_skip = 0u;
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), c != SECOND_GOES,
+                       "the second name is dropped where it can be");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F000.BIN", &first), c != SECOND_STUCK,
                        "the first is kept unless it goes instead");
         fx_close(&fx);
     }
-}
-
-/* The stack of directories cannot grow beside the places: they are given up for it, and
- * the walk goes on. A check has none to give up, and a second refusal ends the walk. */
-static void test_fat32_fsck_queue_grows_before_places(void)
-{
-    TEST_KLOG_EXPECT("fsck", "cannot grow the directory stack");
-    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster pass");
-    struct fx_volume fx;
-
-    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
-    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "a file before it");
-    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D"), 0, "D created");
-    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
-    g_fsck_test_queue_refuses = 1u;
-    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "a repair frees the places and goes on");
-    TEST_ASSERT_EQ(g_fsck_test_queue_refuses, 0u, "after one refusal");
-    g_fsck_test_queue_refuses = 1u;
-    TEST_ASSERT(fat32_fsck(fx.vol, 0) != 0, "a check had nothing to free");
-    g_fsck_test_queue_refuses = 2u;
-    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "and a repair frees them once");
-    g_fsck_test_queue_refuses = 0u;
-    fx_close(&fx);
 }
 
 /* A repair that could not clear a rename record leaves the sector marked: the first close
@@ -10094,8 +10064,6 @@ void test_register_fat32(void)
                             test_fat32_grow_allocates_zeros, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck name table grows",
                             test_fat32_fsck_names_table_grows, TEST_CAT_FS);
-    test_suite_register_cat("FAT32: fsck gives its places up for the directory stack",
-                            test_fat32_fsck_queue_grows_before_places, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a mount remembers that FSInfo takes no write",
                             test_fat32_mount_remembers_a_failed_fsinfo_write, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an invalid first cluster is refused",
