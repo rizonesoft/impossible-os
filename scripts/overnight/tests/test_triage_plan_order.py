@@ -394,6 +394,14 @@ def test_without_a_rebuild_the_queue_is_never_called_done():
             restore(saved)
 
 
+def gone(pid):
+    """Whether process PID has ended (or is a zombie nobody reaped). It may vanish between any two looks at it."""
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
 def test_a_build_that_runs_over_leaves_no_child():
     with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
         pidfile = os.path.join(root, "child")
@@ -403,9 +411,9 @@ def test_a_build_that_runs_over_leaves_no_child():
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 assert st.current_nodes(cache, root, tmp) is cache and st._STALE
-            stat = pathlib.Path(f"/proc/{pathlib.Path(pidfile).read_text()}/stat")
+            pid = pathlib.Path(pidfile).read_text()
             for _ in range(40):
-                if not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                if gone(pid):
                     break
                 time.sleep(0.05)
             else:

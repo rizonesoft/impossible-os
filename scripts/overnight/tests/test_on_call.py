@@ -5,6 +5,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -253,11 +254,23 @@ def test_every_request_is_reported_whatever_was_said_of_another(desk):
     assert len([t for t in world.told if t.startswith("Brand has a request waiting") and "do d" in t]) == 1
 
 
+def gone(pid):
+    """Whether process PID has ended (or is a zombie nobody reaped). It may vanish between any two looks at it."""
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
 def test_a_command_that_runs_over_leaves_no_child(tmp_path):
     rc, out = on_call.run(["bash", "-c", f"sleep 30 & echo $! > {tmp_path}/pid; wait"], timeout=1)
     assert rc == 124 and "did not finish" in out
-    stat = pathlib.Path(f"/proc/{(tmp_path / 'pid').read_text().strip()}/stat")
-    assert not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    pid = (tmp_path / "pid").read_text().strip()
+    for _ in range(40):
+        if gone(pid):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the command's child outlived it")
 
 
 def test_a_notification_windows_refused_is_tried_again(desk):
