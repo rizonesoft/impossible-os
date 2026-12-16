@@ -2172,6 +2172,15 @@ uint64_t schedule(struct interrupt_frame *frame)
 
     sched_ticks++;
 
+    /* A thread at DISPATCH_LEVEL or above keeps the CPU until it lowers. The TPR
+     * usually holds the tick off it, but not in the window where KeRaiseIrql has
+     * stored the level and not yet written the TPR. The tick stays counted, so the
+     * first one that finds it lower can switch. This comes before the run queue is
+     * looked at: no answer could switch it, and the look takes a lock. The frame
+     * says which level was interrupted; current_irql is this tick's own by now. */
+    if (frame->irql >= DISPATCH_LEVEL)
+        return (uint64_t)frame;
+
     /* When running the idle thread OR when a strictly higher-priority thread
      * is ready in the run queue, preempt immediately instead of waiting for
      * the full SCHED_QUANTUM. */
@@ -2183,14 +2192,6 @@ uint64_t schedule(struct interrupt_frame *frame)
         if ((bm & higher_mask) == 0ULL)
             return (uint64_t)frame;
     }
-
-    /* A thread at DISPATCH_LEVEL or above keeps the CPU until it lowers. The TPR
-     * usually holds the tick off it, but not in the window where KeRaiseIrql has
-     * stored the level and not yet written the TPR. sched_ticks stays expired, so
-     * the first tick that finds it lower switches. The frame says which level was
-     * interrupted; current_irql is this tick's own by now. */
-    if (frame->irql >= DISPATCH_LEVEL)
-        return (uint64_t)frame;
 
     /* Time quantum expired -- switch */
     sched_ticks = 0;

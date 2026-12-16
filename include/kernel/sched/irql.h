@@ -180,11 +180,11 @@ void _irql_check_min(KIRQL min_irql, const char *caller);
 #define IRQL_REQUIRE_AT_LEAST(level)  _irql_check_min((level), __func__)
 
 /* End the CLOCK_LEVEL part of a timer interrupt: lower to DISPATCH_LEVEL, or to
- * the interrupted IRQL when that is higher, and never raise. Software IRQL only
+ * the interrupted IRQL (the frame's `irql`) when that is higher, and never raise. Software IRQL only
  * (no LAPIC TPR write in the ISR path). Returns 1 when the CPU is now at exactly
  * DISPATCH_LEVEL and may drain DPCs, 0 when the tick interrupted something above
  * it, in which case the DPCs wait for a later tick or a lower. */
-int irql_tick_lower_to_dispatch(void);
+int irql_tick_lower_to_dispatch(KIRQL interrupted);
 
 /* Forced IRQL lower to a known level when no matching saved raise exists (e.g.
  * task_exit / task_wrapper abandon their IDT context, so the normal restore is
@@ -245,5 +245,12 @@ void KeLowerIrql(KIRQL old_irql);
 void irql_lower_deliver(KIRQL old_irql);
 
 /* The yield gate only: bring the LAPIC TPR down to the PASSIVE class when the
- * thread being switched out had raised it (`outgoing` is its level). */
-void irql_switch_release_tpr(KIRQL outgoing);
+ * thread being switched out had raised it (`outgoing` is its level). Below
+ * DISPATCH_LEVEL the class is PASSIVE already, so an ordinary switch makes no
+ * call. */
+void irql_release_tpr(void);
+static inline void irql_switch_release_tpr(KIRQL outgoing)
+{
+    if (outgoing >= DISPATCH_LEVEL)
+        irql_release_tpr();
+}

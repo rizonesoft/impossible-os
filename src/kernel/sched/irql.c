@@ -106,16 +106,15 @@ static inline int irql_owns_hardware(const struct per_cpu_data *pcpu)
     return pcpu->isr_depth == 0;
 }
 
-/* The yield gate is switching away from a thread at `outgoing`: the TPR that
- * thread raised is not the next thread's. It comes down to the PASSIVE class, so
+/* The yield gate is switching away from a thread at DISPATCH_LEVEL or above: the
+ * TPR that thread raised is not the next thread's. It comes down to the PASSIVE class, so
  * the next thread keeps its timer. A software gate has no in-service interrupt,
  * so this is not the TPR write the interrupt path forbids. A thread resumed at
  * DISPATCH_LEVEL runs with nothing masked, which is safe: the tick does not
  * switch it, and its own lower writes the same value again. */
-void irql_switch_release_tpr(KIRQL outgoing)
+void irql_release_tpr(void)
 {
-    if (irql_to_tpr(outgoing) != irql_to_tpr(PASSIVE_LEVEL))
-        irql_write_tpr_value(irql_to_tpr(PASSIVE_LEVEL));
+    irql_write_tpr_value(irql_to_tpr(PASSIVE_LEVEL));
 }
 
 /* ---- Per-CPU IRQL access ------------------------------------------------- */
@@ -288,10 +287,10 @@ void irql_lower_deliver(KIRQL old_irql)
 
 /* ---- Timer interrupt: CLOCK_LEVEL to DISPATCH_LEVEL ----------------------- */
 
-int irql_tick_lower_to_dispatch(void)
+int irql_tick_lower_to_dispatch(KIRQL interrupted)
 {
     struct per_cpu_data *pcpu = smp_this_cpu();
-    KIRQL target = pcpu->clock_interrupted_irql;
+    KIRQL target = interrupted;
 
     if (target < DISPATCH_LEVEL)
         target = DISPATCH_LEVEL;

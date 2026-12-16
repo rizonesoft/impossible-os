@@ -111,7 +111,6 @@ static void test_tick_cb_divisor_zero_guard(void)
 static KDPC              s_tick_dpc;
 static volatile uint32_t s_tick_cb_irql;
 static volatile uint32_t s_tick_dpc_irql;
-static volatile uint32_t s_tick_dpc_interrupted;
 static volatile int      s_tick_dpc_queued;
 
 static void tick_irql_dpc(struct _KDPC *dpc, void *ctx, void *a1, void *a2)
@@ -126,7 +125,6 @@ static void tick_irql_cb(void)
     if (__atomic_exchange_n(&s_tick_dpc_queued, 1, __ATOMIC_ACQ_REL))
         return;
     s_tick_cb_irql = (uint32_t)KeGetCurrentIrql();
-    s_tick_dpc_interrupted = (uint32_t)smp_this_cpu()->clock_interrupted_irql;
     KeInsertQueueDpc(&s_tick_dpc, (void *)0, (void *)0);
 }
 
@@ -139,7 +137,6 @@ static void test_tick_irql_clock_then_dispatch(void)
 
     s_tick_cb_irql = 0;
     s_tick_dpc_irql = 0;
-    s_tick_dpc_interrupted = 0xFFu;
     s_tick_dpc_queued = 0;
     KeInitializeDpc(&s_tick_dpc, tick_irql_dpc, (void *)0);
 
@@ -151,8 +148,6 @@ static void test_tick_irql_clock_then_dispatch(void)
     timer_unregister_tick_callback();
 
     TEST_ASSERT_EQ(s_tick_cb_irql, (uint32_t)CLOCK_LEVEL, "tick work runs at CLOCK_LEVEL");
-    TEST_ASSERT_EQ(s_tick_dpc_interrupted, (uint32_t)PASSIVE_LEVEL,
-                   "this test's tick interrupted PASSIVE_LEVEL");
     TEST_ASSERT_EQ(s_tick_dpc_irql, (uint32_t)DISPATCH_LEVEL,
                    "DPC queued by the tick runs at DISPATCH_LEVEL");
 
@@ -180,19 +175,16 @@ static void test_tick_irql_lower_targets(void)
     int   drain[CASE_COUNT];
     uint64_t irq_flags;
     struct per_cpu_data *pcpu;
-    KIRQL saved_irql, saved_interrupted;
+    KIRQL saved_irql;
 
     spin_lock_irqsave(&s_tick_test_lock, &irq_flags);
     pcpu = smp_this_cpu();
     saved_irql = pcpu->current_irql;
-    saved_interrupted = pcpu->clock_interrupted_irql;
     for (int i = 0; i < CASE_COUNT; i++) {
         irql_store(pcpu, cases[i].current);
-        pcpu->clock_interrupted_irql = cases[i].interrupted;
-        drain[i] = irql_tick_lower_to_dispatch();
+        drain[i] = irql_tick_lower_to_dispatch(cases[i].interrupted);
         got[i] = pcpu->current_irql;
     }
-    pcpu->clock_interrupted_irql = saved_interrupted;
     irql_store(pcpu, saved_irql);
     spin_unlock_irqrestore(&s_tick_test_lock, irq_flags);
 

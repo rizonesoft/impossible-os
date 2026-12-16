@@ -760,6 +760,7 @@ struct freer_ctx {
     volatile int go;
     volatile int done;
     volatile int saw_waiting;   /* it ran while the allocator was blocked */
+    volatile int clock_stopped; /* its stall ended on the turn count */
     uint32_t     target_pid;
     uint32_t     target_tid;
 };
@@ -770,18 +771,23 @@ static struct freer_ctx s_fctx;
 static void test_freer_thread(void *arg)
 {
     struct freer_ctx *ctx = (struct freer_ctx *)arg;
-    uint64_t stop;
+    uint64_t t0;
+    uint32_t turns = 0;
 
     __atomic_store_n(&ctx->ready, 1, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&ctx->go, __ATOMIC_ACQUIRE))
         yield();
 
-    stop = uptime_ns() + 15000000ULL; /* 15 ms controlled stall */
+    t0 = test_independent_ns((int *)0); /* 15 ms controlled stall */
     do {
+        if (++turns >= 10000000u) {
+            __atomic_store_n(&ctx->clock_stopped, 1, __ATOMIC_RELEASE);
+            break;
+        }
         if (mm_pressure_test_is_thread_waiting(ctx->target_pid, ctx->target_tid))
             __atomic_store_n(&ctx->saw_waiting, 1, __ATOMIC_RELEASE);
         yield();
-    } while (uptime_ns() < stop);
+    } while (test_independent_ns((int *)0) - t0 < 15000000ULL);
 
     if (ctx->reserved_frame) {
         (void)pmm_free_frame(ctx->reserved_frame);
@@ -1007,6 +1013,7 @@ static void test_pressure_blocking_alloc_and_psi(void)
                 __atomic_store_n(&s_fctx.go, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&s_fctx.done, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&s_fctx.saw_waiting, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_fctx.clock_stopped, 0, __ATOMIC_RELEASE);
                 s_fctx.target_pid = cur ? cur->pid : 0u;
                 s_fctx.target_tid = thr ? thr->id : 0u;
                 TEST_ASSERT(s_fctx.reserved_frame != 0, "reserved frame for freer thread");
@@ -1056,6 +1063,8 @@ static void test_pressure_blocking_alloc_and_psi(void)
 
                 TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.done, __ATOMIC_ACQUIRE), 1,
                                "the lower-priority freeing thread ran and completed");
+                TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.clock_stopped, __ATOMIC_ACQUIRE), 0,
+                               "its stall ended by the clock, not by the turn count");
                 TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.saw_waiting, __ATOMIC_ACQUIRE), 1,
                                "and it ran while the allocator was blocked");
                 TEST_ASSERT(mm_pressure_test_get_wait_entries() > waits_before,

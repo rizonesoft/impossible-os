@@ -110,7 +110,7 @@ static uint64_t pit_irq_handler(struct interrupt_frame *frame)
         extern void dpc_watchdog_tick(void);
         dpc_watchdog_tick();   /* per-tick DPC budget refill + sustained-depth check */
     }
-    if (irql_tick_lower_to_dispatch())
+    if (irql_tick_lower_to_dispatch(frame->irql))
         dpc_drain_current_cpu();
     return schedule(frame);
 }

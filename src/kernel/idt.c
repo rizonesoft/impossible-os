@@ -563,8 +563,6 @@ uint64_t isr_handler(struct interrupt_frame *frame)
         pcpu->isr_depth++;
     if (vec >= 32 && vec != VECTOR_FASTFAIL) {
         KIRQL isr_irql = vector_to_irql(vec);
-        if (isr_irql == CLOCK_LEVEL)
-            pcpu->clock_interrupted_irql = prev_irql;
         if (isr_irql > prev_irql)
             irql_store(pcpu, isr_irql);
     }
