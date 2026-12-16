@@ -875,6 +875,7 @@ Section 17 made the old-entry side safe: a removal it cannot confirm turns the v
 - [x] Performance finding: a repair whose walk has already failed reads no rename record (`FAT32: fsck reads no rename record after a failed walk`)
 - [x] Reconciliation finding: a name's place is tested at the far end of the largest cluster, where every packed bit counts (`FAT32: fsck keeps a name's place in the largest cluster`)
 - [x] Reconciliation finding: the record says a retry is for an owed free count, and that a failed note alone owes no write
+- [x] Reconciliation finding: a repair succeeds only once every sector it staged is on the device, so a FAT that takes no write refuses the writable mount (`FAT32: an fsck repair reaches the device or fails`)
 
 ---
 

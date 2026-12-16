@@ -7556,6 +7556,44 @@ static void test_fat32_fsck_failed_walk_reads_no_record(void)
     fx_close(&fx);
 }
 
+/* A live file's last cluster reads free: the repair marks its end. It succeeds only once
+ * that is on the device, whether or not a second name of another file went meanwhile. */
+static void test_fat32_fsck_repair_reaches_the_device(void)
+{
+    enum { FREED = FX_ROOT_CLUSTER + 1u, SHARED = FX_ROOT_CLUSTER + 2u };
+    TEST_KLOG_EXPECT("fsck", "the repair did not reach the device");
+    struct fx_volume fx;
+    uint32_t c, k;
+
+    for (c = 0; c < 4u; c++) {
+        uint32_t names = (c & 1u) ? 3u : 2u, stuck = c >> 1;
+        struct fat32_dir_entry *de;
+        uint32_t *fat;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+        fat[SHARED] = 0x0FFFFFFFu;
+        fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + SHARED] = 0x0FFFFFFFu;
+        de = (struct fat32_dir_entry *)(fx.disk + cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u);
+        for (k = 0; k < names; k++) {
+            memcpy(de[k].name, "A          ", 11);
+            de[k].name[0] = (uint8_t)('A' + k);
+            de[k].attr = 0x20;
+            de[k].first_cluster_lo = (uint16_t)(k == 0 ? FREED : SHARED);
+            de[k].file_size = 100u;
+        }
+        if (stuck) {
+            fx.fault_lba = FX_RESERVED;
+            fx.fault_from = 0u;
+            fx.fault_to = ~0u;
+        }
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1) != 0, stuck, "the repair fails when the FAT takes no write");
+        TEST_ASSERT_EQ(fat[FREED], stuck ? 0u : 0x0FFFFFFFu, "and has marked the end on the device when it succeeds");
+        fx_close(&fx);
+    }
+}
+
 /* A repair that could not clear a rename record leaves the sector marked: the first close
  * after the mount, with the repair's count owed, does not try it again. */
 static void test_fat32_mount_remembers_a_failed_fsinfo_write(void)
@@ -10132,6 +10170,8 @@ void test_register_fat32(void)
                             test_fat32_fsck_place_in_the_largest_cluster, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck reads no rename record after a failed walk",
                             test_fat32_fsck_failed_walk_reads_no_record, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an fsck repair reaches the device or fails",
+                            test_fat32_fsck_repair_reaches_the_device, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a mount remembers that FSInfo takes no write",
                             test_fat32_mount_remembers_a_failed_fsinfo_write, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an invalid first cluster is refused",

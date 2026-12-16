@@ -935,6 +935,13 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
             pmm_free_frame(base + pg * 4096);
     }
 
+    /* What the repair staged is a repair once the device has it: until then a live
+     * file's cluster may still read free there. */
+    if (fix && !traversal_failed && scache_flush(vol) != 0) {
+        klog(LOG_ERROR, "fsck", "the repair did not reach the device");
+        repair_failed = 1;
+    }
+
     errors = cross_links + lost_clusters;
     if (fat_mirror > 0) {
         errors += (uint32_t)fat_mirror;
