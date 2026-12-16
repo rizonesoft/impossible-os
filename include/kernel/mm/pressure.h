@@ -191,6 +191,8 @@ void     mm_pressure_test_force_miss_set(int count);
 uint64_t mm_pressure_test_get_free_gen(void);
 uint64_t mm_pressure_test_get_wakeups(void);
 uint64_t mm_pressure_test_get_async_flushes(void);
+uint64_t mm_pressure_test_get_flushes_done(void);
+int      mm_pressure_test_flush_idle(void);
 uint64_t mm_pressure_test_get_wait_entries(void);
 uint64_t mm_pressure_test_get_blocked_entries(void);
 int      mm_pressure_test_is_thread_waiting(uint32_t pid, uint32_t tid);

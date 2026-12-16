@@ -514,17 +514,21 @@ void     kstr_read_guarded_calls_reset(void);
 /* Exception-table label symbols emitted by the __uaccess_* primitives.
  * page_fault_handler compares the faulting RIP to the *_fault labels and, when
  * the fault direction matches the user operand, redirects to the *_fixup label:
- * copy_from recovers a READ fault, copy_to / touch recover a WRITE fault. */
+ * copy_from recovers a READ fault, copy_to a WRITE fault. The touch is a locked
+ * instruction with one memory operand, so it recovers either direction: some
+ * CPU models report its read half first. */
 extern char __uaccess_copy_from_fault[], __uaccess_copy_from_fixup[];
 extern char __uaccess_copy_to_fault[], __uaccess_copy_to_fixup[];
 extern char __uaccess_touch_fault[], __uaccess_touch_fixup[];
 
 /* Fault-recoverable 64-bit aligned store and atomic compare-exchange behind
- * exact-RIP write-fault fixups (wired in page_fault_handler after the pager
+ * exact-RIP fault fixups (wired in page_fault_handler after the pager
  * and BEFORE vmm_guard_page_label so a registered guard page cannot panic the
  * kernel even under guard-table lock contention). Rejects NULL, misaligned,
  * address-wrap, and non-canonical addresses up front; brackets addresses below
  * MM_USER_PROBE_ADDRESS with SMAP STAC/CLAC.
+ * The store recovers a write fault only; the locked compare-exchange has one
+ * memory operand and recovers either direction.
  *   __kwrite_u64:   returns 0 on success, -1 on fault or invalid address.
  *   __kcmpxchg_u64: returns 1 if swapped, 0 if *addr != *expected (*expected
  *                   updated to observed value), -1 on fault or invalid address. */

@@ -159,6 +159,8 @@ static mm_pressure_test_hook_t   s_test_initial_hook     = (mm_pressure_test_hoo
 static void                     *s_test_initial_ctx      = (void *)0;
 static volatile uint64_t         s_test_wakeups          = 0;
 static volatile uint64_t         s_test_async_flushes    = 0;
+static volatile uint64_t         s_test_flushes_done     = 0;
+static volatile uint32_t         s_test_dispatching      = 0;
 static volatile uint64_t         s_test_wait_entries     = 0;
 static volatile uint64_t         s_test_blocked_entries  = 0;
 #endif
@@ -270,6 +272,9 @@ static void mm_pressure_flush_all_disks(void)
         if (root)
             (void)vfs_flush(root);
     }
+#ifdef KERNEL_TESTS
+    __atomic_fetch_add(&s_test_flushes_done, 1ULL, __ATOMIC_RELEASE);
+#endif
 }
 
 static void mm_pressure_builtin_disk_flush(mm_pressure_level_t level)
@@ -892,6 +897,9 @@ void mm_pressure_dispatch_pending(void)
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
+#ifdef KERNEL_TESTS
+    __atomic_fetch_add(&s_test_dispatching, 1u, __ATOMIC_SEQ_CST);
+#endif
 
     for (;;) {
         mm_pressure_cb_t snapshot[MM_PRESSURE_MAX_CALLBACKS];
@@ -950,6 +958,9 @@ void mm_pressure_dispatch_pending(void)
         klog(log_lvl, "MM", "PRESSURE %s -- %u MiB free",
              mm_pressure_level_name(logs[k].level), (uint64_t)free_mib);
     }
+#ifdef KERNEL_TESTS
+    __atomic_fetch_sub(&s_test_dispatching, 1u, __ATOMIC_SEQ_CST);
+#endif
 }
 
 void mm_pressure_notify_frames_freed(uint64_t freed_count)
@@ -1407,6 +1418,21 @@ uint64_t mm_pressure_test_get_wakeups(void)
 uint64_t mm_pressure_test_get_async_flushes(void)
 {
     return __atomic_load_n(&s_test_async_flushes, __ATOMIC_RELAXED);
+}
+
+uint64_t mm_pressure_test_get_flushes_done(void)
+{
+    return __atomic_load_n(&s_test_flushes_done, __ATOMIC_ACQUIRE);
+}
+
+/* No asynchronous disk flush is queued or running, on either worker. A dispatch
+ * counts itself before it takes the queued flag, so reading the flag first never
+ * misses a flush in between. */
+int mm_pressure_test_flush_idle(void)
+{
+    if (__atomic_load_n(&s_disk_flush_queued, __ATOMIC_SEQ_CST))
+        return 0;
+    return __atomic_load_n(&s_test_dispatching, __ATOMIC_SEQ_CST) == 0u;
 }
 
 uint64_t mm_pressure_test_get_wait_entries(void)

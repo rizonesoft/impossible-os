@@ -821,6 +821,14 @@ static void test_uaccess_copy_from_recovers_live_fault(void)
     vmm_unmap_page(va, 1);               /* now unmapped -- the next read #PFs */
     TEST_ASSERT_EQ((uint32_t)(__uaccess_copy_from(kbuf, (const void *)va, 8) != 0),
                    1u, "copy_from unmapped user page faults and recovers");
+    /* Locked one-operand accesses: on TCG with one CPU these fault reading. */
+    TEST_ASSERT_EQ(__uaccess_touch_w((void *)va), -1,
+                   "a write probe of an unmapped user page recovers");
+    {
+        uint64_t expected = 0u;
+        TEST_ASSERT_EQ(__kcmpxchg_u64((void *)va, &expected, 1u), -1,
+                       "a compare-exchange on an unmapped user page recovers");
+    }
     /* Reaching here means the live #PF was redirected to the fixup, not fatal. */
 }
 

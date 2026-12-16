@@ -287,9 +287,9 @@ uint32_t copy_user_fail_fired_counter(void)
  * whether a fault hit the user or the kernel operand. So the from/to copies use
  * DISTINCT fault labels and the handler recovers only when the fault DIRECTION
  * matches the user operand: a copy_FROM_user recovers only a READ fault (the
- * user SOURCE), a copy_TO_user / write-touch recovers only a WRITE fault (the
- * user DEST). A wrong-direction fault is the KERNEL operand and stays terminal,
- * so a kernel-buffer overflow into a guard page still bugchecks.
+ * user SOURCE), a copy_TO_user recovers only a WRITE fault (the user DEST). A
+ * wrong-direction fault is the KERNEL operand and stays terminal, so a
+ * kernel-buffer overflow into a guard page still bugchecks.
  *
  * NOT an isolation boundary: an in-range user pointer that aliases mapped
  * kernel data still resolves without faulting. True per-process isolation is
@@ -328,7 +328,8 @@ UACCESS_COPY_FN(__uaccess_copy_to)     /* user DEST    -> write fault recovers *
 /* Write-probe a single address WITHOUT changing its contents: `lock orb $0` is
  * a read-modify-write that sets no bits but faults on a read-only or unmapped
  * page. Returns 0 if writable, -1 if it faulted (redirected to the fixup). The
- * touch is a write, so the handler recovers it only on a WRITE fault. */
+ * user address is its only operand, so the handler recovers either direction: a
+ * locked instruction may fault on its read half. */
 __attribute__((noinline))
 int __uaccess_touch_w(void *addr)
 {
@@ -756,12 +757,14 @@ int __kcmpxchg_u64(void *addr, uint64_t *expected, uint64_t desired)
     return eq ? 1 : 0;
 }
 
-/* Pure routing decision for __kwrite_u64 and __kcmpxchg_u64 write faults. */
+/* Pure routing decision for __kwrite_u64 and __kcmpxchg_u64 faults. The store
+ * can only fault writing. The compare-exchange reads its one memory operand
+ * first, and QEMU TCG with one CPU reports that read. */
 int kwrite_u64_fixup_lookup(uint64_t rip, int is_write, uint64_t *fixup_out)
 {
-    if (!is_write || !fixup_out)
+    if (!fixup_out)
         return 0;
-    if (rip == (uint64_t)(uintptr_t)__kwrite_u64_fault) {
+    if (is_write && rip == (uint64_t)(uintptr_t)__kwrite_u64_fault) {
         *fixup_out = (uint64_t)(uintptr_t)__kwrite_u64_fixup;
         return 1;
     }

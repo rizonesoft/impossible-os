@@ -67,6 +67,23 @@ static uint64_t test_independent_ns(int *out_independent)
     return mono_ns();
 }
 
+/* A blocked allocation starts a disk flush on sys_wq, or on the dedicated worker
+ * when there is no sys_wq, and the flush holds a block buffer while it runs.
+ * Without this wait the leak check could count that buffer (one boot in twenty,
+ * 2026-12-16). */
+static void test_pressure_wait_for_flush(void)
+{
+    uint64_t t0 = test_independent_ns((int *)0);
+    uint32_t turns = 0;
+
+    /* Counted too: without a TSC the clock stops when the ticks do. */
+    while (!mm_pressure_test_flush_idle() && ++turns < 10000000u &&
+           (test_independent_ns((int *)0) - t0) < 5000000000ULL)
+        yield();
+    TEST_ASSERT_EQ(mm_pressure_test_flush_idle(), 1,
+                   "the disk flush the waits started has finished");
+}
+
 static void test_cb_norm(mm_pressure_level_t level)
 {
     uint32_t seq = __atomic_add_fetch(&s_order_seq, 1u, __ATOMIC_RELAXED);
@@ -664,6 +681,24 @@ static void test_pressure_timer_resolution_resilience(void)
         TEST_ASSERT(__atomic_load_n(&s_cb_norm_calls, __ATOMIC_ACQUIRE) >= 2u,
                     "fallback kthread delivered DPC-triggered NORMAL recovery without sys_wq");
 
+        /* A flush sent to the dedicated worker is waited for too. */
+        if (mm_pressure_is_ready()) {
+            uint64_t queued = mm_pressure_test_get_async_flushes();
+            uint64_t done = mm_pressure_test_get_flushes_done();
+            uintptr_t frame;
+
+            mm_pressure_test_force_miss_set(1);
+            frame = pmm_alloc_frame_wait(100u);
+            mm_pressure_test_force_miss_set(0);
+            if (frame)
+                (void)pmm_free_frame(frame);
+            TEST_ASSERT_EQ(mm_pressure_test_get_async_flushes(), queued + 1ULL,
+                           "a missed allocation queued a flush without sys_wq");
+            test_pressure_wait_for_flush();
+            TEST_ASSERT(mm_pressure_test_get_flushes_done() > done,
+                        "and the dedicated worker had finished it after the wait");
+        }
+
         if (reg >= 0)
             (void)mm_pressure_unregister(reg);
         mm_pressure_test_stop_fallback_worker();
@@ -935,8 +970,8 @@ static void test_pressure_blocking_alloc_and_psi(void)
         }
     }
 
-    /* 5. Real user_vm_commit production-path stall with NORMAL-priority freeing
-     *    thread while allocator runs at HIGH priority: proves THREAD_BLOCKED
+    /* 5. Real user_vm_commit production-path stall with a kernel-priority freeing
+     *    thread while the allocator runs at REALTIME: proves THREAD_BLOCKED
      *    never starves lower-priority recovery work AND produces a strictly
      *    positive QUOTA_STALL_MEM delta after aggregation. */
     {
@@ -970,16 +1005,17 @@ static void test_pressure_blocking_alloc_and_psi(void)
                 (void)quota_stall_get(QUOTA_STALL_MEM, &before);
                 waits_before = mm_pressure_test_get_wait_entries();
 
-                /* Helper stays at THREAD_PRIO_NORMAL (equal to sys_wq so it
-                 * cannot starve behind sys_wq, yet strictly below HIGH). */
+                /* The helper keeps the kernel-thread level sys_wq has, so neither
+                 * starves the other. Only REALTIME is above it: HIGH maps below
+                 * that level (sched_prio_from_nt). */
                 tid = kthread_create(test_freer_thread, &s_fctx, 16384u);
-                TEST_ASSERT(tid >= 0, "spawned NORMAL-priority freeing kthread");
+                TEST_ASSERT(tid >= 0, "spawned the freeing kthread");
                 if (tid >= 0) {
                     while (!__atomic_load_n(&s_fctx.ready, __ATOMIC_ACQUIRE))
                         yield();
 
                     if (cur && thr)
-                        thread_set_priority(cur->pid, thr->id, THREAD_PRIO_HIGH);
+                        thread_set_priority(cur->pid, thr->id, THREAD_PRIO_REALTIME);
 
                     /* Fail initial attempt + pre-block recheck (2 fires); 3rd
                      * attempt after freer wakes us succeeds cleanly on any CPU. */
@@ -1010,7 +1046,7 @@ static void test_pressure_blocking_alloc_and_psi(void)
                 (void)quota_stall_get(QUOTA_STALL_MEM, &after);
 
                 TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.done, __ATOMIC_ACQUIRE), 1,
-                               "NORMAL-priority freeing thread ran and completed");
+                               "the lower-priority freeing thread ran and completed");
                 TEST_ASSERT(mm_pressure_test_get_wait_entries() > waits_before,
                             "user_vm_commit actually entered pmm_alloc_frame_wait blocking path");
                 TEST_ASSERT_EQ(crc, USER_VM_OK,
@@ -1022,6 +1058,7 @@ static void test_pressure_blocking_alloc_and_psi(void)
             vmm_destroy_user_pml4(uroot);
         }
     }
+    test_pressure_wait_for_flush();
 }
 
 void test_register_pressure(void)

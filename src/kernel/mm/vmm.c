@@ -1732,13 +1732,16 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
      * state, so inherently SMP/preempt-safe) AND the fault DIRECTION: the kernel
      * heap lives at low identity-mapped VAs, so an operand address alone cannot
      * say which operand faulted. A copy_from recovers only a READ fault (its
-     * user SOURCE); a copy_to / write-touch recovers only a WRITE fault (its
-     * user DEST). A wrong-direction fault is the KERNEL operand and falls
-     * through to the guard/terminal path, so a kernel-buffer overflow into a
-     * guard page still bugchecks. Runs BEFORE vmm_guard_page_label so a user
+     * user SOURCE); a copy_to recovers only a WRITE fault (its user DEST). A
+     * wrong-direction fault is the KERNEL operand and falls through to the
+     * guard/terminal path, so a kernel-buffer overflow into a guard page still
+     * bugchecks. Runs BEFORE vmm_guard_page_label so a user
      * pointer that happens to hit a registered guard page
      * fails the copy gracefully instead of panicking the kernel. */
     if (fault_addr < MM_USER_END) {
+        /* The write-touch has one operand, the user's, so either direction is
+         * its fault: the locked instruction may be reported by its read half
+         * (QEMU TCG with one CPU runs it as a load, then a store). */
         int is_write = (err_code & PF_EC_WRITE) != 0;
         uint64_t rip = frame->rip;
         extern char __uaccess_copy_from_fault[], __uaccess_copy_from_fixup[];
@@ -1752,7 +1755,7 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
             frame->rip = (uint64_t)(uintptr_t)__uaccess_copy_to_fixup;
             return (uint64_t)frame;  /* user dest unwritable: RCX = bytes left */
         }
-        if (is_write && rip == (uint64_t)(uintptr_t)__uaccess_touch_fault) {
+        if (rip == (uint64_t)(uintptr_t)__uaccess_touch_fault) {
             frame->rip = (uint64_t)(uintptr_t)__uaccess_touch_fixup;
             return (uint64_t)frame;  /* write-probe reports not-writable */
         }
@@ -1763,7 +1766,7 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
      * normally) and BEFORE vmm_guard_page_label (so a registered guard page
      * passed as an output or setter cell returns a fault instead of panicking
      * the kernel, even under guard-table lock contention). Matched by exact RIP
-     * and write direction across both user and kernel VAs. */
+     * (and, for the plain store, write direction) across user and kernel VAs. */
     {
         uint64_t kwrite_fixup;
         if (kwrite_u64_fixup_lookup(frame->rip, (err_code & PF_EC_WRITE) != 0,

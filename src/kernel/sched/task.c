@@ -89,6 +89,13 @@ static spinlock_t tls_lock;
 static volatile uint32_t sched_enabled = 0;
 static volatile uint32_t sched_ticks = 0;    /* ticks since last switch */
 
+#ifdef KERNEL_TESTS
+uint32_t sched_test_slice_ticks(void)
+{
+    return sched_ticks;
+}
+#endif
+
 /* Dedicated always-runnable idle thread (priority 39). Dispatched whenever
  * no real thread is runnable, so the scheduler never returns to a blocked or
  * dead caller when the run queue empties. Never enqueued in run_queue_t.
@@ -319,9 +326,8 @@ static void task_wrapper(void)
     task_wake_waiting_parent(current_task);
 
     /* Same IRQL-cleanup as task_exit: see the long comment in task_exit
-     * below. Forces PASSIVE so the next task scheduled on this CPU
-     * starts at the right level even though we never return from this
-     * forever-yield (so the IDT's irql_restore block is bypassed).
+     * below. Forces PASSIVE because this thread only yields from here
+     * on, and never returns through the IDT's irql_restore block.
      * Forced (unbalanced) lower -- counted + classified, see task_exit. */
     KeLowerIrqlForced(PASSIVE_LEVEL, "task_wrapper");
 
@@ -1821,6 +1827,9 @@ int task_create_captured(task_entry_t entry, const char *name,
  * then yield_irq_handler forces a context switch via schedule_now(). */
 void yield(void)
 {
+    /* Giving the CPU away at DISPATCH_LEVEL breaks the level's promise that no
+     * other thread runs: reported here, where the caller is known. */
+    ASSERT_IRQL_PASSIVE_OR_APC();
     __asm__ volatile("int $0x81");
 }
 
@@ -1879,6 +1888,8 @@ uint64_t schedule_now(struct interrupt_frame *frame)
             prev_thr->state = THREAD_RUNNING;
         return (uint64_t)frame;
     }
+
+    irql_switch_release_tpr(frame->irql);
 
     /* Voluntary switch (process accounting): prev_task reached schedule_now() via
      * an explicit yield()/block, not a tick preempt -- so this is a voluntary
@@ -2172,6 +2183,14 @@ uint64_t schedule(struct interrupt_frame *frame)
         if ((bm & higher_mask) == 0ULL)
             return (uint64_t)frame;
     }
+
+    /* A thread at DISPATCH_LEVEL or above keeps the CPU until it lowers. The TPR
+     * usually holds the tick off it, but not in the window where KeRaiseIrql has
+     * stored the level and not yet written the TPR. sched_ticks stays expired, so
+     * the first tick that finds it lower switches. The frame says which level was
+     * interrupted; current_irql is this tick's own by now. */
+    if (frame->irql >= DISPATCH_LEVEL)
+        return (uint64_t)frame;
 
     /* Time quantum expired -- switch */
     sched_ticks = 0;
@@ -3261,6 +3280,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
 
     /* Child gets return value 0 */
     sp[14] = 0;  /* rax = 0 for child */
+    ((struct interrupt_frame *)sp)->irql = PASSIVE_LEVEL;   /* it returns to ring 3 */
 
     /* Initialize child TCB */
     tasks[child_pid].pid = child_pid;
@@ -4704,12 +4724,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * entered ring 3 with no TEB and kernel_gs_base == 0, and the remainder of
      * task_exec never ran at all.
      *
-     * local_irq_save() rather than KeRaiseIrql(DISPATCH_LEVEL): raising IRQL
-     * would NOT close this. irql_to_tpr(DISPATCH_LEVEL) is 0x20 (irql.c:73),
-     * which masks only priority groups 0-1, and KeRaiseIrql issues CLI only at
-     * >= HIGH_LEVEL (irql.c:134) -- the LAPIC timer still delivers and still
-     * calls schedule(). IRQL is also per-CPU bookkeeping and serializes
-     * nothing across CPUs. What actually has to be atomic here is same-CPU
+     * local_irq_save() rather than KeRaiseIrql(DISPATCH_LEVEL): the tick does not
+     * switch a thread at DISPATCH_LEVEL, but lowering again runs DPCs and kernel
+     * APCs, and an APC routine may yield. What has to be atomic here is same-CPU
      * interrupt reentry between the rsp write and the exec_pending store: a
      * tick landing between them sees exec_pending == 0 and the save-gate
      * (task.c:1185 / 1419) overwrites tasks[pid].rsp with the old syscall
@@ -5149,13 +5166,11 @@ static void task_exit_impl(int32_t status, int log_exit)
     /* Force IRQL back to PASSIVE_LEVEL before abandoning context.
      *
      * Why: when sys_exit reaches us via INT 0x80, the IDT raises IRQL
-     * to vector_to_irql(0x80) = 8 and is supposed to lower it back
-     * in idt.c:318 (irql_restore block). The forever-yield below
-     * means the IDT handler NEVER returns -- the irql_restore block
-     * is bypassed and the next task scheduled on this CPU inherits
-     * IRQL=8, which then trips mutex_lock's APC_LEVEL guard. Same
-     * problem for any future caller invoking task_exit from inside
-     * a raised-IRQL context.
+     * to vector_to_irql(0x80) = 8 and lowers it back in its
+     * irql_restore block. The forever-yield below means that handler
+     * never returns, so this thread would go on yielding at a raised
+     * level, which yield() reports. The next thread does not inherit
+     * the level: it runs at the one saved in its own frame.
      *
      * Lowering here is safe because: (a) per-CPU current_irql is
      * the only state that needs cleanup; (b) task_exit() is an

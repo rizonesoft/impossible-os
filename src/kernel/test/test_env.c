@@ -6404,6 +6404,11 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                            "s24: __kcmpxchg_u64 fixup target matches");
             TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(w_fault, 0, &fix), 0,
                            "s24: read fault at __kwrite_u64_fault is not routed");
+            fix = 0u;
+            TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(c_fault, 0, &fix), 1,
+                           "s24: the read half of __kcmpxchg_u64 routes to its fixup");
+            TEST_ASSERT_EQ(fix, (uint64_t)(uintptr_t)__kcmpxchg_u64_fixup,
+                           "s24: and to the same one");
             TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(c_fault + 1u, 1, &fix), 0,
                            "s24: non-matching RIP is not routed");
             TEST_ASSERT_EQ(kwrite_u64_fixup_lookup(w_fault, 1, NULL), 0,

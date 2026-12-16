@@ -103,6 +103,11 @@ struct ki_exception_registration;
 #define USER_STACK_SIZE  16384       /* 16 KiB per user task stack */
 #define SCHED_QUANTUM    5           /* ticks per time slice (50ms at 100Hz) */
 
+#ifdef KERNEL_TESTS
+/* Ticks charged to the running slice; SCHED_QUANTUM or more means expired. */
+uint32_t sched_test_slice_ticks(void);
+#endif
+
 /* ---- Ring-3 test harness self-report (SYS_TEST_REPORT, syscall 48) ----
  *
  * A test binary's exit code carries exactly two outcomes (0 = no failures,

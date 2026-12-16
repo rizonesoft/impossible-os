@@ -540,6 +540,11 @@ uint64_t isr_handler(struct interrupt_frame *frame)
     struct per_cpu_data *pcpu = smp_this_cpu();
     KIRQL prev_irql = pcpu->current_irql;
 
+    /* The level belongs to the interrupted code, so it is saved with it: the
+     * handler may return another thread's frame. */
+    _Static_assert(sizeof(frame->irql) == sizeof(KIRQL), "the frame holds one KIRQL");
+    frame->irql = prev_irql;
+
     /* VECTOR_FASTFAIL (INT 0x29) is a synchronous SOFTWARE exception, not a
      * hardware IRQ -- it just happens to land in the 0x20-0x2F numeric window.
      * Raising IRQL to a device DIRQL for it would run the fast-fail terminal
@@ -716,9 +721,19 @@ uint64_t isr_handler(struct interrupt_frame *frame)
     result = (uint64_t)frame;
 
 irql_restore:
-    /* ---- IRQL restore on interrupt exit ---- */
-    if (vec >= 32 && pcpu->current_irql != prev_irql)
-        irql_store(pcpu, prev_irql);
+    /* ---- IRQL restore on interrupt exit ----
+     * The level of what runs next: this frame's own, or, after a thread switch,
+     * the one saved in the frame being resumed. Software only: the tick leaves a
+     * thread at DISPATCH_LEVEL or above alone, and the yield gate brings the TPR
+     * down itself, so a resumed thread never finds the timer masked. */
+    {
+        int switched = result != (uint64_t)frame;
+        KIRQL next_irql = switched
+            ? ((struct interrupt_frame *)(uintptr_t)result)->irql : prev_irql;
+
+        if ((vec >= 32 || switched) && pcpu->current_irql != next_irql)
+            irql_store(pcpu, next_irql);
+    }
     if (counted_isr)
         pcpu->isr_depth--;
 

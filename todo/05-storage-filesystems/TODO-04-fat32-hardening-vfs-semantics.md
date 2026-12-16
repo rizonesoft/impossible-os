@@ -903,6 +903,28 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 **Test checkpoint:** files named in Cyrillic, Chinese and with an emoji are created, listed, found in another case, renamed and deleted, and `fsck.fat -n` and a Linux mount of the image agree on the names; a name of 255 units works and one of 256 is refused.
 
+- [ ] WER pruning can delete a different file after UTF-8 expansion
+  - P1, plan pass at `a449888e5`, `src/kernel/wer.c:185-192`
+  - Recommendation: Delete through the directory and complete component, or reject an unrepresentable path before constructing it. Test an overlong victim alongside an existing file whose name equals its truncated prefix.
+- [ ] Fold-equivalent long names can select different files depending on the cached window
+  - P1, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_dir.c:1637-1645`
+  - Recommendation: Define one deterministic collision policy for indexed, uncached and mutation lookups. Preserve directory ordering across folded matches or reject ambiguous destructive operations. Test both cache orders and concurrent enumeration.
+- [ ] Generated short names can collide with another file's long name
+  - P2, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_dir.c:193-221`
+  - Recommendation: Reserve candidate tails against both decoded, folded real names and short names in the same directory walk. Cover ordinary and hashed candidates with an existing conflicting LFN.
+- [ ] Alias exhaustion still writes before refusing a name
+  - P2, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_write.c:72-84`
+  - Recommendation: Generate and reserve the final alias under the volume lock before allocating or zeroing clusters in create and mkdir. Test complete candidate exhaustion and scan failure with a zero-write assertion.
+- [ ] Repair has a separate LFN parser that the proposed conversion does not cover
+  - P2, plan pass at `a449888e5`, `src/kernel/fs/fat32/fat32_fsck.c:383-424`
+  - Recommendation: Use the same bounded structural binding and Unicode validation rules in repair, retaining physical slot ownership separately from display-name validity. Exercise oversized runs and invalid surrogates during duplicate-chain recovery.
+- [ ] Native enumeration silently loses valid names beyond 255 UTF-8 bytes
+  - P2, plan pass at `a449888e5`, `src/kernel/nt/nt_syscall.c:1183-1188`
+  - Recommendation: Include UTF-16 conversion, unit-aware matching and record sizing in this delivery, or explicitly fail unsupported results without consuming the directory entry. Test filtered enumeration and buffer retries with multibyte names.
+- [ ] The verification plan does not establish the required stack and interoperability evidence
+  - P3, plan pass at `a449888e5`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899-904`
+  - Recommendation: Retain the Linux mount checkpoint and compare names and aliases after remount. Measure the deepest affected call chains against 8 KiB stacks, including test builds, and exercise indexed lookup with allocation failure and SMP enumeration.
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

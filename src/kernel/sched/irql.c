@@ -95,6 +95,29 @@ static void irql_write_tpr_value(uint32_t tpr)
         lapic_write(LAPIC_REG_TPR, tpr);
 }
 
+/* Whether a level change may touch the hardware (the TPR and the interrupt
+ * flag). Inside an interrupt it may not: interrupts stay off until the interrupt
+ * returns, so the TPR would mask nothing, and nothing on the way out would put
+ * it back. A DPC drained by the tick that raised and lowered its level used to
+ * leave the TPR at the DISPATCH class, which masks the timer for good, and to
+ * turn interrupts on inside the interrupt. */
+static inline int irql_owns_hardware(const struct per_cpu_data *pcpu)
+{
+    return pcpu->isr_depth == 0;
+}
+
+/* The yield gate is switching away from a thread at `outgoing`: the TPR that
+ * thread raised is not the next thread's. It comes down to the PASSIVE class, so
+ * the next thread keeps its timer. A software gate has no in-service interrupt,
+ * so this is not the TPR write the interrupt path forbids. A thread resumed at
+ * DISPATCH_LEVEL runs with nothing masked, which is safe: the tick does not
+ * switch it, and its own lower writes the same value again. */
+void irql_switch_release_tpr(KIRQL outgoing)
+{
+    if (irql_to_tpr(outgoing) != irql_to_tpr(PASSIVE_LEVEL))
+        irql_write_tpr_value(irql_to_tpr(PASSIVE_LEVEL));
+}
+
 /* ---- Per-CPU IRQL access ------------------------------------------------- */
 
 KIRQL KeGetCurrentIrql(void)
@@ -144,11 +167,12 @@ void KeRaiseIrql(KIRQL new_irql, KIRQL *old_irql)
 
     /* Program the LAPIC TPR only when the priority class actually changes
      * (e.g. PASSIVE<->APC both map to 0x00, CLOCK/IPI/POWER/HIGH all map to
-     * 0xFF, nested same-level raises map equal). The hardware TPR mirrors
-     * irql_to_tpr(current_irql): the only TPR writers are this transition path
-     * and the two PASSIVE-equivalent (TPR=0) LAPIC init writes, so a same-value
-     * store would be a pure UC-MMIO tax on the spinlock hot path. */
-    if (new_tpr != prev_tpr)
+     * 0xFF, nested same-level raises map equal). The hardware TPR never masks
+     * more than irql_to_tpr(current_irql) outside an interrupt: its writers are
+     * this transition path, the yield gate's release and the two
+     * PASSIVE-equivalent (TPR=0) LAPIC init writes, so a same-value store would
+     * be a pure UC-MMIO tax on the spinlock hot path. */
+    if (new_tpr != prev_tpr && irql_owns_hardware(pcpu))
         irql_write_tpr_value(new_tpr);
 }
 
@@ -191,9 +215,9 @@ void KeLowerIrql(KIRQL old_irql)
         uint32_t disp_tpr = irql_to_tpr(DISPATCH_LEVEL);
         pcpu->dpc_draining = 1;
         irql_store(pcpu, DISPATCH_LEVEL);
-        if (irql_to_tpr(cur) != disp_tpr)
+        if (irql_to_tpr(cur) != disp_tpr && irql_owns_hardware(pcpu))
             irql_write_tpr_value(disp_tpr);
-        if (cur >= HIGH_LEVEL)
+        if (cur >= HIGH_LEVEL && irql_owns_hardware(pcpu))
             __asm__ volatile("sti" ::: "memory");
         dpc_drain_current_cpu();
         pcpu->dpc_draining = 0;
@@ -233,12 +257,12 @@ void irql_lower_deliver(KIRQL old_irql)
     /* Reprogram the LAPIC TPR only when the priority class actually changes
      * (e.g. APC->PASSIVE both TPR 0x00). See KeRaiseIrql for the invariant
      * that makes the skip safe. */
-    if (old_tpr != cur_tpr)
+    if (old_tpr != cur_tpr && irql_owns_hardware(pcpu))
         irql_write_tpr_value(old_tpr);
 
     /* If we were at HIGH_LEVEL (cli), re-enable interrupts now that we have
      * lowered below it. Independent of the TPR-skip above. */
-    if (cur >= HIGH_LEVEL && old_irql < HIGH_LEVEL)
+    if (cur >= HIGH_LEVEL && old_irql < HIGH_LEVEL && irql_owns_hardware(pcpu))
         __asm__ volatile("sti" ::: "memory");
 
     /* Kernel APC delivery-on-lower: crossing from >= APC_LEVEL to below it,

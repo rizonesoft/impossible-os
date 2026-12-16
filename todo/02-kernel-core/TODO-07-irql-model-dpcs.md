@@ -71,7 +71,7 @@ title: "TODO-07 -- IRQL Model & DPCs"
 | 💎  |  17   | Per-CPU threaded DPC worker affinity                   | §8, §15     |  [/]   |
 | ⭐  |  18   | System worker thread pool (long-period periodic)       | §8          |  [/]   |
 | 💎  |  19   | Interference-proof DPC depth-accounting test seam      | §4, §8      |  [x]   |
-| 💎  |  20   | A thread never starts or resumes at another's IRQL     | §8          |  [ ]   |
+| 💎  |  20   | A thread never starts or resumes at another's IRQL     | §8          |  [/]   |
 
 > 💎 = parity -- core IRQL, DPC, and APC behavior expected from Windows NT and mirrored by Linux's hardirq/softirq/signal split.
 > ⭐ = exclusive -- Impossible OS adds explicit diagnostics and fairness controls as first-class kernel guarantees.
@@ -429,10 +429,10 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
 - [x] Explicit fault path: `irql_set_strict()` strict mode bugchecks before any klog (default off = telemetry); `KeLowerIrqlForced(level,reason)` classifies + counts forced lowers (`task_exit`/`task_wrapper` routed).
 - [ ] **Per-CPU IRQL transition stack**: `{old,new,callsite}` LIFO validator, hooked in `irql_store()`. Spinlock restore, IDT exit and forced lowers still restore out of LIFO order, so the validator must define what those mean.
 - [x] **Centralize the IRQL write surface**: `irql_store()` in `include/kernel/sched/irql_store.h` is the one writer of `current_irql`; all 20 raw writes routed, `scripts/lint.sh` Check 34 refuses a new one, with a control fixture.
-- [ ] **The LAPIC TPR does not always mirror `current_irql`**: spinlock and IDT moves are software-only, so a `KeRaiseIrql` above the class then `KeLowerIrql` under a spinlock or ISR leaves the TPR masking after the restore.
-  - Observed by reading `KeRaiseIrql` (`src/kernel/sched/irql.c`) and `spin_unlock_irqrestore`. Not reproduced: the path is `KeSynchronizeExecution` called under a spinlock or from a lower-level ISR, and no driver binds a KINTERRUPT yet.
+- [ ] **The LAPIC TPR does not always mirror `current_irql`**: spinlock moves are software-only, so a `KeRaiseIrql` above the class then `KeLowerIrql` under a spinlock leaves the TPR masking after the unlock. Section 20 closed the ISR half.
+  - Observed by reading `KeRaiseIrql` (`src/kernel/sched/irql.c`) and `spin_unlock_irqrestore`. Not reproduced: the path is `KeSynchronizeExecution` called under a spinlock, and no driver binds a KINTERRUPT yet.
   - Effect when reached: `spin_lock_irqsave`, raise to a DIRQL, lower to DISPATCH (writes TPR 0x20), unlock to PASSIVE (no write), so vectors 0x20-0x2F stay masked until the next class-changing transition.
-  - `docs/infrastructure/bare-metal-gotchas.md` states the mirror as fact, so correct it with the fix. A likely shape is a per-CPU shadow of the programmed TPR that the skip compares against, written on restore only when it differs.
+  - A likely shape is a per-CPU shadow of the programmed TPR that the skip compares against, written on restore only when it differs.
 - [x] Feed counters into kernel logging: `irql_telemetry_dump()` sums per-CPU `irql_violations` + `irql_forced_lowers` to klog for boot/runtime health checks.
 - [ ] Raising and lowering IRQL stays on one CPU when threads run on several: `KeRaiseIrql`, `KeLowerIrql` and the checks read the CPU, then its level.
   - Found 2026-12-10. A thread that moves in between changes another CPU's level. Not reachable while threads run on the boot CPU only.
@@ -672,14 +672,30 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 
 > **User impact:** now and then a boot test fails on a change that did not cause it, and a thread that waits at DISPATCH_LEVEL on a real machine can stall its processor.
 
-- [ ] The threaded DPC worker sometimes resumes at DISPATCH_LEVEL and waits there: `event_wait` from `dpc_thread_fn` at IRQL 2, limit 1
+- [x] The threaded DPC worker sometimes resumes at DISPATCH_LEVEL and waits there: `event_wait` from `dpc_thread_fn` at IRQL 2, limit 1
   - Seen 2026-12-16 in the CI-parity boot (TCG, one CPU, 27.69 s, during `test_ipc.exe`, right after an overrun quota tick); the chain is `event_wait` <- `dpc_thread_fn` <- `task_wrapper`. CI hit the same check on 2026-12-14 before it printed its callers.
   - Intermittent: it fails a push or a CI run whose commit did not cause it. To check first: whether the timer interrupt can switch threads while the interrupted one is at DISPATCH with interrupts on (`KiDispatchDpc`), so the next thread inherits the CPU's level.
-- [ ] The owning switch path is fixed: a thread runs at the level it was itself at when it was switched out, and the timer never switches away from a thread at DISPATCH_LEVEL or above
-- [ ] A regression forces the interleaving (a tick while `KiDispatchDpc` holds DISPATCH_LEVEL) and checks the next thread's level; it fails before the fix
-- [ ] Commit: `"sched: a thread resumes at its own IRQL, never at the level of the one it replaced"`
+- [x] The owning switch path is fixed: a thread runs at the level it was itself at when it was switched out, and the timer never switches away from a thread at DISPATCH_LEVEL or above
+- [x] A regression forces the interleaving (a tick while `KiDispatchDpc` holds DISPATCH_LEVEL) and checks the next thread's level; it fails before the fix
+- [x] A level change inside an interrupt leaves the TPR and the interrupt flag alone (`src/kernel/sched/irql.c`) (plan pass, P1)
+- [x] The regression raises before it queues its DPC, checks that the DPC runs in a thread with interrupts on, and has a deadline (plan pass, P1)
+- [x] A yield at DISPATCH_LEVEL is reported at its entry, before the gate raises the level, and the gate lowers the TPR for the next thread (plan pass, P2)
+- [x] One-CPU TCG boots no longer stop with 0x3B: a write probe or compare-exchange whose locked instruction faults on its read half recovers (`src/kernel/mm/vmm.c`)
+- [x] The blocked-allocation pressure test waits for the disk flush it started, so the leak check no longer counts the flush's buffer, and its allocator really outranks the freeing thread (`test_pressure.c`)
+- [x] The level tests also hold on the PIT timer, where nothing masks the tick, and every wait ends without one (round 1, P2 and P3)
+- [x] The flush wait covers the dedicated pressure worker too, and a timer switch from APC_LEVEL and back is tested (round 1, P2 and P3)
+- [x] Commit: `"sched: a thread resumes at its own IRQL, never at the level of the one it replaced"`
 
 **Test checkpoint:** the sched suite passes on KVM and TCG with one and two CPUs, and 20 CI-parity boots in a row log no IRQL violation. The log and symbols of the sighting are in `~/backups/irql-event-wait-20261216-*`.
+
+> **Test runner:** `scripts/debug/kernel/run-sched-tests.bat` -- expect all `PASS`; the one-CPU check is `SMP_CPUS=1 FORCE_TCG=1 bash scripts/test.sh SUITE=sched`.
+
+> **Notes:**
+> - The interrupted level travels in `struct interrupt_frame` (`irql`, offset 124, the unused half of the vector slot); `isr_handler` takes the next level from the frame it returns.
+> - `schedule()` keeps a thread at DISPATCH_LEVEL or above and leaves its time slice expired, so the first tick that finds it lower switches.
+> - Causes: the window in `KeRaiseIrql` between the level store and the TPR write, and a lower from HIGH_LEVEL that turned interrupts on inside the timer interrupt.
+> - The 20 CI-parity boots ran at one and two CPUs in turn: no IRQL violation; one failed on the leak check above, fixed here.
+> - Docs: `docs/kernel/irql-dpc.md`, `docs/infrastructure/bare-metal-gotchas.md`. Not covered: the TPR after a raise and lower under a held spinlock, which is the open TPR item of section 13.
 
 ---
 
@@ -705,6 +721,7 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 | 💎  | Alertable wait + user APC      | ✅ WaitForSingleObjectEx     | ❌ No equivalent              | ⬜ §12                         |
 | 💎  | Special user-mode APCs         | ✅ NtQueueApcThreadEx (RS5+) | ❌ No equivalent              | ⬜ §12 SpecialUserApc          |
 | 💎  | ISR sync object                | ✅ KeSynchronizeExecution    | ✅ spin_lock_irqsave          | ✅ §10 KeSynchronizeExecution  |
+| 💎  | IRQL kept per thread           | ✅ No switch at DISPATCH     | ✅ preempt_count per task     | ✅ §20 saved in the frame      |
 | ⭐  | IRQL nesting validation (LIFO) | ❌ No runtime check          | ✅ lockdep IRQ-state          | ⬜ §13 transition stack        |
 | ⭐  | IRQL violation telemetry       | ⚠️ Checked builds only       | ⚠️ Fragmented debug warnings  | ✅ §13 counters + strict trap  |
 | ⭐  | DPC/APC fairness watchdog      | ⚠️ Internal heuristics       | ⚠️ Subsystem-specific         | ✅ §14 budget + 0x133 + APC    |

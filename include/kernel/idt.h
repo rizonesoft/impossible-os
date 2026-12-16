@@ -34,7 +34,9 @@
  *    96       8   rcx        common stub        pop
  *   104       8   rbx        common stub        pop
  *   112       8   rax        common stub first  pop last
- *   120       8   int_no     ISR/IRQ stub       add rsp,16
+ *   120       4   int_no     ISR/IRQ stub       add rsp,16
+ *   124       1   irql       isr_handler        add rsp,16  (stub pushes 0)
+ *   125       3   reserved   ISR/IRQ stub       add rsp,16
  *   128       8   err_code   ISR/IRQ stub       add rsp,16
  *   136       8   rip        CPU auto           iretq
  *   144       8   cs         CPU auto           iretq
@@ -60,7 +62,13 @@ struct interrupt_frame {
     uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
 
     /* Pushed by our ISR/IRQ stub */
-    uint64_t int_no;        /* interrupt number */
+    uint32_t int_no;        /* interrupt number */
+    /* IRQL the interrupted code ran at. isr_handler stores it on entry and, when
+     * it leaves through another thread's frame, takes the CPU's level from that
+     * frame. The stub pushes int_no as 64 bits and every frame built by hand
+     * zeroes the slot, so a new thread starts at PASSIVE_LEVEL. */
+    uint8_t  irql;
+    uint8_t  irql_pad[3];
     uint64_t err_code;      /* error code (or 0 if none) */
 
     /* Pushed by the CPU automatically */
@@ -86,6 +94,7 @@ _Static_assert(__builtin_offsetof(struct interrupt_frame, rax) == 112, "rax at o
 
 /* Interrupt metadata (pushed by stub) */
 _Static_assert(__builtin_offsetof(struct interrupt_frame, int_no)   == 120, "int_no at offset 120");
+_Static_assert(__builtin_offsetof(struct interrupt_frame, irql)     == 124, "irql in the high half of int_no's slot");
 _Static_assert(__builtin_offsetof(struct interrupt_frame, err_code) == 128, "err_code at offset 128");
 
 /* CPU-pushed iretq frame (must be last 5 fields, contiguous, in order) */

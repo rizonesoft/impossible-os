@@ -243,3 +243,7 @@ void KeLowerIrql(KIRQL old_irql);
  * holding a per-CPU drain guard across KeLowerIrql, never spans the yieldable
  * APC NormalRoutine with a guard set. Internal to the IRQL/DPC subsystem. */
 void irql_lower_deliver(KIRQL old_irql);
+
+/* The yield gate only: bring the LAPIC TPR down to the PASSIVE class when the
+ * thread being switched out had raised it (`outgoing` is its level). */
+void irql_switch_release_tpr(KIRQL outgoing);

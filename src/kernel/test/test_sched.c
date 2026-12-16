@@ -30,6 +30,7 @@
 #include "kernel/sched/ktimer.h"
 #include "kernel/sched/kinterrupt.h"
 #include "kernel/sched/apc.h"
+#include "kernel/drivers/lapic.h"   /* LAPIC_REG_TPR: the IRQL switch tests */
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/tlb.h"
 #include "kernel/mm/user_range.h"        /* pmm_get_free_frames -- exec stack reclaim */
@@ -1462,6 +1463,358 @@ static void test_dpc_flush_runs_at_dispatch(void)
     TEST_ASSERT_EQ((uint64_t)g_dpc_drain_ran, 1u, "KeFlushQueuedDpcs ran the DPC callback");
     TEST_ASSERT_EQ((uint64_t)g_dpc_drain_irql, (uint64_t)DISPATCH_LEVEL,
                    "flush ran the callback at DISPATCH_LEVEL");
+}
+
+/* ---- A thread runs at its own IRQL --------------------------------------- */
+
+#define LEVEL_TEST_TICKS     (SCHED_QUANTUM * 2u + 2u)
+#define LEVEL_TEST_LIMIT_NS  2000000000ULL
+/* A second bound for every wait: uptime_ns() can stand still with the timer. */
+#define LEVEL_TEST_SPINS     64000000u
+
+/* A sibling that counts its turns and records the highest level it ran at. */
+struct level_sibling {
+    volatile uint32_t stop;
+    volatile uint32_t turns;
+    volatile uint32_t max_irql;
+    volatile uint32_t last_tpr;
+    volatile uint32_t first_irql;  /* the level it started at */
+    volatile uint32_t keep_cpu;    /* spin instead of yielding: only a tick ends a turn */
+    volatile uint32_t gave_up;     /* no tick came while it kept the CPU */
+    KIRQL             run_at;      /* the level it raises itself to first */
+};
+
+static void level_sibling_entry(void *arg)
+{
+    struct level_sibling *ls = (struct level_sibling *)arg;
+    uint32_t kept = 0;
+    KIRQL old;
+
+    ls->first_irql = (uint32_t)KeGetCurrentIrql();
+    KeRaiseIrql(ls->run_at, &old);
+    while (!__atomic_load_n(&ls->stop, __ATOMIC_ACQUIRE)) {
+        uint32_t now = (uint32_t)KeGetCurrentIrql();
+
+        if (now > ls->max_irql)
+            ls->max_irql = now;
+        __atomic_fetch_add(&ls->turns, 1u, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&ls->keep_cpu, __ATOMIC_ACQUIRE) && !ls->gave_up) {
+            if (++kept >= LEVEL_TEST_SPINS)
+                ls->gave_up = 1u;
+            __asm__ volatile("pause");
+            continue;
+        }
+        if (lapic_available())
+            ls->last_tpr = lapic_read(LAPIC_REG_TPR) & 0xFFu;
+        yield();
+    }
+    /* Whatever level a broken switch left here, the thread ends at its own. */
+    if (KeGetCurrentIrql() > old)
+        KeLowerIrql(old);
+}
+
+static int level_sibling_start(struct level_sibling *ls, KIRQL run_at)
+{
+    int tid, i;
+
+    memset(ls, 0, sizeof(*ls));
+    ls->run_at = run_at;
+    tid = kthread_create(level_sibling_entry, ls, 0);
+    for (i = 0; tid > 0 && i < 100000 && !ls->turns; i++)
+        yield();
+    return tid;
+}
+
+static void level_sibling_end(struct level_sibling *ls, int tid)
+{
+    __atomic_store_n(&ls->stop, 1u, __ATOMIC_RELEASE);
+    if (tid > 0)
+        thread_join((uint32_t)tid);
+}
+
+struct level_dpc {
+    struct level_sibling *ls;
+    uint32_t turns_before, turns_after, ticks, isr_depth, irql_after, slice;
+};
+
+/* Runs at DISPATCH_LEVEL with the TPR at 0, which is what KeRaiseIrql leaves
+ * between its level store and its TPR write, for more ticks than a quantum. */
+static void level_dpc_routine(struct _KDPC *dpc, void *ctx, void *a1, void *a2)
+{
+    struct level_dpc *ld = (struct level_dpc *)ctx;
+    uint64_t start = system_get_ticks(), limit = uptime_ns() + LEVEL_TEST_LIMIT_NS;
+    uint32_t tpr = 0, spins = 0;
+
+    (void)dpc; (void)a1; (void)a2;
+    ld->isr_depth = smp_this_cpu()->isr_depth;
+    ld->turns_before = __atomic_load_n(&ld->ls->turns, __ATOMIC_ACQUIRE);
+    if (!ld->isr_depth) {
+        __asm__ volatile("sti");     /* the test queued and dispatched with them off */
+        if (lapic_available()) {
+            tpr = lapic_read(LAPIC_REG_TPR);
+            lapic_write(LAPIC_REG_TPR, 0);
+        }
+        while (system_get_ticks() - start < LEVEL_TEST_TICKS &&
+               uptime_ns() < limit && ++spins < LEVEL_TEST_SPINS)
+            __asm__ volatile("pause");
+        if (lapic_available())
+            lapic_write(LAPIC_REG_TPR, tpr);
+        __asm__ volatile("cli");
+    }
+    ld->slice = sched_test_slice_ticks();
+    ld->ticks = (uint32_t)(system_get_ticks() - start);
+    ld->irql_after = (uint32_t)KeGetCurrentIrql();
+    ld->turns_after = __atomic_load_n(&ld->ls->turns, __ATOMIC_ACQUIRE);
+}
+
+/* A tick that lands while KiDispatchDpc holds DISPATCH_LEVEL does not switch
+ * threads, and no other thread ever runs at that level. */
+static void test_sched_tick_at_dispatch_keeps_thread(void)
+{
+    struct level_sibling ls;
+    struct level_dpc ld;
+    KDPC dpc;
+    KIRQL old;
+    uint32_t violations = smp_this_cpu()->irql_violations;
+    uint32_t turns, spins = 0;
+    uint64_t limit, flags;
+    int tid, queued;
+
+    memset(&ld, 0, sizeof(ld));
+    ld.ls = &ls;
+    tid = level_sibling_start(&ls, PASSIVE_LEVEL);
+    TEST_ASSERT(tid > 0 && ls.turns, "the sibling runs");
+
+    KeInitializeDpc(&dpc, level_dpc_routine, &ld);
+    KeSetImportanceDpc(&dpc, HighImportance);
+    scheduler_enable();
+    /* Interrupts off from the queueing to the callback, so no tick takes the DPC
+     * first: with the PIT there is no TPR to hold it off. */
+    KeRaiseIrql(DISPATCH_LEVEL, &old);
+    flags = local_irq_save();
+    queued = KeInsertQueueDpc(&dpc, (void *)0, (void *)0);
+    KiDispatchDpc();
+    local_irq_restore(flags);
+    KeLowerIrql(old);
+
+    /* The expired quantum is taken once the thread is below DISPATCH_LEVEL. */
+    turns = __atomic_load_n(&ls.turns, __ATOMIC_ACQUIRE);
+    limit = uptime_ns() + LEVEL_TEST_LIMIT_NS;
+    while (__atomic_load_n(&ls.turns, __ATOMIC_ACQUIRE) == turns && uptime_ns() < limit &&
+           ++spins < LEVEL_TEST_SPINS)
+        __asm__ volatile("pause");
+    turns = __atomic_load_n(&ls.turns, __ATOMIC_ACQUIRE) - turns;
+    scheduler_disable();
+    level_sibling_end(&ls, tid);
+
+    TEST_ASSERT_EQ((uint64_t)queued, 1u, "the DPC was queued");
+    TEST_ASSERT_EQ((uint64_t)ld.isr_depth, 0u, "it ran in a thread, not in an interrupt");
+    TEST_ASSERT(ld.ticks >= LEVEL_TEST_TICKS, "more ticks than a quantum landed in it");
+    TEST_ASSERT_EQ((uint64_t)(ld.turns_after - ld.turns_before), 0u,
+                   "no other thread ran while this one held DISPATCH_LEVEL");
+    TEST_ASSERT_EQ((uint64_t)ld.irql_after, (uint64_t)DISPATCH_LEVEL,
+                   "the DPC is still at DISPATCH_LEVEL after the ticks");
+    TEST_ASSERT_EQ((uint64_t)ls.max_irql, (uint64_t)PASSIVE_LEVEL,
+                   "the sibling only ever ran at its own level");
+    TEST_ASSERT(ld.slice >= SCHED_QUANTUM,
+                "its slice stays expired, so the next tick below that level switches");
+    TEST_ASSERT(turns >= 1u, "the tick switches again once the level is down");
+    TEST_ASSERT_EQ((uint64_t)KeGetCurrentIrql(), (uint64_t)old, "the caller is back at its level");
+    TEST_ASSERT_EQ((uint64_t)(smp_this_cpu()->irql_violations - violations), 0u,
+                   "no IRQL violation");
+}
+
+/* The timer switches a thread at APC_LEVEL out and back: it returns at APC_LEVEL,
+ * and the PASSIVE_LEVEL thread it made way for ran at its own. */
+static void test_sched_tick_keeps_apc_level(void)
+{
+    struct level_sibling ls;
+    uint32_t violations = smp_this_cpu()->irql_violations;
+    uint32_t wrong = 0, round, seen, spins, switched = 0;
+    uint64_t limit;
+    KIRQL old;
+    int tid;
+
+    tid = level_sibling_start(&ls, PASSIVE_LEVEL);
+    KeRaiseIrql(APC_LEVEL, &old);
+    scheduler_enable();
+    __atomic_store_n(&ls.keep_cpu, 1u, __ATOMIC_RELEASE);
+    for (round = 0; tid > 0 && round < 3u; round++) {
+        /* Neither thread yields, so a tick makes every switch, both ways. */
+        seen = __atomic_load_n(&ls.turns, __ATOMIC_ACQUIRE);
+        limit = uptime_ns() + LEVEL_TEST_LIMIT_NS;
+        spins = 0;
+        while (__atomic_load_n(&ls.turns, __ATOMIC_ACQUIRE) == seen &&
+               uptime_ns() < limit && ++spins < LEVEL_TEST_SPINS)
+            __asm__ volatile("pause");
+        if (__atomic_load_n(&ls.turns, __ATOMIC_ACQUIRE) != seen)
+            switched++;
+        if (KeGetCurrentIrql() != APC_LEVEL)
+            wrong++;
+    }
+    __atomic_store_n(&ls.keep_cpu, 0u, __ATOMIC_RELEASE);
+    scheduler_disable();
+    if (KeGetCurrentIrql() > old)
+        KeLowerIrql(old);
+    level_sibling_end(&ls, tid);
+    TEST_ASSERT_EQ((uint64_t)switched, 3u, "the tick switched to the sibling each time");
+    TEST_ASSERT_EQ((uint64_t)ls.gave_up, 0u, "and a tick took the CPU back from it");
+    TEST_ASSERT_EQ((uint64_t)wrong, 0u, "and back to this thread at APC_LEVEL");
+    TEST_ASSERT_EQ((uint64_t)ls.max_irql, (uint64_t)PASSIVE_LEVEL, "the sibling at its own");
+    TEST_ASSERT_EQ((uint64_t)(smp_this_cpu()->irql_violations - violations), 0u,
+                   "no IRQL violation");
+}
+
+/* Two threads at different levels that yield to each other each keep their own. */
+static void test_sched_yield_keeps_own_level(void)
+{
+    struct level_sibling ls;
+    uint32_t violations = smp_this_cpu()->irql_violations;
+    uint32_t wrong = 0, i, turns;
+    KIRQL old, here = KeGetCurrentIrql();
+    int tid;
+
+    tid = level_sibling_start(&ls, APC_LEVEL);
+    turns = ls.turns;
+    for (i = 0; i < 20u; i++) {
+        yield();
+        if (KeGetCurrentIrql() != here)
+            wrong++;
+    }
+    turns = ls.turns - turns;
+    if (KeGetCurrentIrql() > here)
+        KeLowerIrql(here);
+    level_sibling_end(&ls, tid);
+    TEST_ASSERT(tid > 0 && turns > 0, "the APC_LEVEL sibling took turns");
+    TEST_ASSERT_EQ((uint64_t)wrong, 0u, "this thread stayed at its own level");
+    TEST_ASSERT_EQ((uint64_t)ls.max_irql, (uint64_t)APC_LEVEL, "the sibling at APC_LEVEL");
+
+    /* Created here, first run by a yield from APC_LEVEL. */
+    memset(&ls, 0, sizeof(ls));
+    ls.first_irql = 0xEEu;
+    tid = kthread_create(level_sibling_entry, &ls, 0);
+    KeRaiseIrql(APC_LEVEL, &old);
+    wrong = 0;
+    for (i = 0; tid > 0 && i < 100000u && !ls.turns; i++)
+        yield();
+    for (i = 0; i < 20u; i++) {
+        yield();
+        if (KeGetCurrentIrql() != APC_LEVEL)
+            wrong++;
+    }
+    if (KeGetCurrentIrql() > old)
+        KeLowerIrql(old);
+    level_sibling_end(&ls, tid);
+    TEST_ASSERT_EQ((uint64_t)wrong, 0u, "a thread at APC_LEVEL comes back at APC_LEVEL");
+    TEST_ASSERT_EQ((uint64_t)ls.first_irql, (uint64_t)PASSIVE_LEVEL,
+                   "a thread first run from APC_LEVEL starts at PASSIVE_LEVEL");
+    TEST_ASSERT_EQ((uint64_t)ls.max_irql, (uint64_t)PASSIVE_LEVEL,
+                   "and stays there");
+    TEST_ASSERT_EQ((uint64_t)(smp_this_cpu()->irql_violations - violations), 0u,
+                   "a yield at or below APC_LEVEL is no violation");
+}
+
+/* A yield at DISPATCH_LEVEL is reported, and does not take the timer away from
+ * the thread that runs next. */
+static void test_sched_yield_at_dispatch_reported(void)
+{
+    struct level_sibling ls;
+    uint32_t violations, turns;
+    KIRQL old, after;
+    int tid;
+
+    TEST_KLOG_EXPECT("irql", "IRQL violation in yield: CPU 0 at IRQL 2, max allowed 1");
+    tid = level_sibling_start(&ls, PASSIVE_LEVEL);
+    violations = smp_this_cpu()->irql_violations;
+    turns = ls.turns;
+    ls.last_tpr = 0xEEu;
+    KeRaiseIrql(DISPATCH_LEVEL, &old);
+    yield();
+    after = KeGetCurrentIrql();
+    violations = smp_this_cpu()->irql_violations - violations;
+    turns = ls.turns - turns;
+    if (after > old)
+        KeLowerIrql(old);
+    if (lapic_available()) {
+        TEST_ASSERT_EQ((uint64_t)ls.last_tpr, 0u, "the next thread has the timer unmasked");
+        TEST_ASSERT_EQ((uint64_t)(lapic_read(LAPIC_REG_TPR) & 0xFFu), 0u,
+                       "and so has this one once it lowers");
+    }
+    level_sibling_end(&ls, tid);
+    TEST_ASSERT_EQ((uint64_t)violations, 1u, "one violation");
+    TEST_ASSERT(turns >= 1u, "the sibling ran");
+    TEST_ASSERT_EQ((uint64_t)ls.max_irql, (uint64_t)PASSIVE_LEVEL, "at its own level");
+    TEST_ASSERT_EQ((uint64_t)after, (uint64_t)DISPATCH_LEVEL, "this thread came back at its own");
+}
+
+struct tick_dpc_level {
+    volatile uint32_t ran, isr_depth, if_after, irql_after, tpr_after;
+};
+
+/* What KeSynchronizeExecution does from a DPC: up to a device level and back. */
+static void tick_dpc_level_routine(struct _KDPC *dpc, void *ctx, void *a1, void *a2)
+{
+    struct tick_dpc_level *td = (struct tick_dpc_level *)ctx;
+    uint64_t flags;
+    KIRQL old;
+
+    (void)dpc; (void)a1; (void)a2;
+    KeRaiseIrql(HIGH_LEVEL, &old);
+    KeLowerIrql(old);
+    flags = local_irq_save();
+    td->if_after = (flags & 0x200u) ? 1u : 0u;
+    td->isr_depth = smp_this_cpu()->isr_depth;
+    td->irql_after = smp_this_cpu()->current_irql;
+    td->tpr_after = lapic_available() ? (lapic_read(LAPIC_REG_TPR) & 0xFFu) : 0u;
+    local_irq_restore(flags);
+    __atomic_store_n(&td->ran, 1u, __ATOMIC_RELEASE);
+}
+
+/* A DPC the timer interrupt drains may raise and lower its level: the interrupt
+ * still ends with the TPR it found and never turns interrupts on inside itself,
+ * so the thread it interrupted keeps its timer. */
+static void test_irql_in_interrupt_leaves_hardware(void)
+{
+    struct tick_dpc_level td;
+    KDPC dpc;
+    uint64_t start, limit;
+    uint32_t tpr_thread = 0, round, spins;
+
+    for (round = 0; round < 50u; round++) {
+        memset((void *)&td, 0, sizeof(td));
+        KeInitializeDpc(&dpc, tick_dpc_level_routine, (void *)&td);
+        KeSetImportanceDpc(&dpc, HighImportance);
+        limit = uptime_ns() + LEVEL_TEST_LIMIT_NS;
+        spins = 0;
+        KeInsertQueueDpc(&dpc, (void *)0, (void *)0);
+        while (!__atomic_load_n(&td.ran, __ATOMIC_ACQUIRE) && uptime_ns() < limit &&
+               ++spins < LEVEL_TEST_SPINS)
+            __asm__ volatile("pause");
+        if (!td.ran)
+            KeRemoveQueueDpc(&dpc);
+        if (lapic_available())
+            tpr_thread = lapic_read(LAPIC_REG_TPR) & 0xFFu;
+        if (!td.ran || td.isr_depth)
+            break;      /* a lower elsewhere drained it: try another tick */
+    }
+    /* A mask left behind is taken off before the wait that needs the timer. */
+    if (lapic_available() && tpr_thread)
+        lapic_write(LAPIC_REG_TPR, irql_to_tpr(KeGetCurrentIrql()));
+    start = system_get_ticks();
+    limit = uptime_ns() + LEVEL_TEST_LIMIT_NS;
+    spins = 0;
+    while (system_get_ticks() - start < 2u && uptime_ns() < limit &&
+           ++spins < LEVEL_TEST_SPINS)
+        __asm__ volatile("pause");
+    start = system_get_ticks() - start;
+
+    TEST_ASSERT_EQ((uint64_t)td.ran, 1u, "the timer drained the DPC");
+    TEST_ASSERT(td.isr_depth > 0u, "inside the interrupt");
+    TEST_ASSERT_EQ((uint64_t)td.irql_after, (uint64_t)DISPATCH_LEVEL, "back at DISPATCH_LEVEL");
+    TEST_ASSERT_EQ((uint64_t)td.if_after, 0u, "interrupts stay off inside the interrupt");
+    TEST_ASSERT_EQ((uint64_t)td.tpr_after, 0u, "the TPR was not written");
+    TEST_ASSERT_EQ((uint64_t)tpr_thread, 0u, "the interrupted thread has the timer unmasked");
+    TEST_ASSERT(start >= 2u, "and the ticks keep coming");
 }
 
 /* ---- Section 9: Timer-DPC association (kernel_timer_t) -------------------- */
@@ -6049,6 +6402,16 @@ void test_register_sched(void)
     test_suite_register_cat("Sched: per-thread PKRU preserved before and across first #NM",
                             test_sched_per_thread_pkru_before_simd,
                             TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: a tick at DISPATCH_LEVEL switches no thread",
+                            test_sched_tick_at_dispatch_keeps_thread, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: threads that yield keep their own IRQL",
+                            test_sched_yield_keeps_own_level, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: a tick switch keeps a thread at APC_LEVEL",
+                            test_sched_tick_keeps_apc_level, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: a yield at DISPATCH_LEVEL is reported",
+                            test_sched_yield_at_dispatch_reported, TEST_CAT_SCHED);
+    test_suite_register_cat("IRQL: a level change in an interrupt leaves the hardware alone",
+                            test_irql_in_interrupt_leaves_hardware, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: secondary-thread fork snapshots live caller FPU state",
                             test_sched_secondary_thread_fork_fpu_snapshot,
                             TEST_CAT_SCHED);
