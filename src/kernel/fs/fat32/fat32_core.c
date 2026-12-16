@@ -121,6 +121,20 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
     return 0;
 }
 
+/* Ask for a repair at the next mount, under vol->lock. A shutdown may have staged its clean
+ * mark already, in the cache or on the device, while other callers still run: it is taken
+ * back here, so no order of a late lookup and the shutdown's flush leaves a volume that
+ * asked for a repair marked clean. */
+void fat32_ask_repair(struct fat32_volume *vol)
+{
+    vol->needs_repair = 1;
+    if (!vol->clean_staged || vol->read_only)
+        return;
+    vol->clean_staged = 0;
+    if (fat32_set_dirty_marker(vol) != 0)
+        klog(LOG_WARN, "fat32", "clean marker not taken back: the next mount may skip the repair");
+}
+
 /* Every write of a mounted volume to its device. The first one of a session
  * puts the in-use marker on the device before it, so a session that ends
  * without a clean marker, after a crash or with work left for repair, is
@@ -896,7 +910,7 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
                      * reaches: the volume needs repair. */
                     if (rc == FAT32_SET_PARTIAL) {
                         fat32_free_count_lost(vol);
-                        vol->needs_repair = 1;
+                        fat32_ask_repair(vol);
                     }
                     return 0;
                 }
@@ -939,7 +953,7 @@ int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
     /* A cluster that could not be freed stays allocated with no file
      * reaching it: the volume needs repair, so no clean marker vouches for it. */
     if (rc != 0) {
-        vol->needs_repair = 1;
+        fat32_ask_repair(vol);
         if (rc == FAT32_SET_PARTIAL)
             fat32_free_count_lost(vol);
         return -1;
@@ -1145,7 +1159,7 @@ static void fat32_free_chain_in_order(struct fat32_volume *vol, uint32_t cluster
         if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
             fat32_read_fat_entry(vol, cluster, &next) != 0 || next == FAT32_FREE ||
             fat32_release_cluster(vol, cluster) != 0) {
-            vol->needs_repair = 1;
+            fat32_ask_repair(vol);
             break;
         }
         cluster = next;

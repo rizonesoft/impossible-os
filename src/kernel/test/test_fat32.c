@@ -74,6 +74,7 @@ struct fx_volume {
     int                  fail_sync;         /* a sync reports failure */
     uint32_t             synced_fat1[2];    /* FAT[1] of each copy as the last good sync left it */
     int                  clean_during_sync; /* an unmount marks the volume clean while a sync runs */
+    struct vfs_node *look_during_sync;  /* the next sync looks ROOTDIR up in this root first */
     int                  lock_watch;        /* count device I/O done outside the volume lock */
     uint32_t             io_irqs_off;       /* device I/O with interrupts off */
     uint32_t             io_unlocked;       /* device I/O without the volume lock held */
@@ -182,6 +183,13 @@ static int fx_flush(void *data)
     }
     if (fx->fail_sync)
         return -1;
+    if (fx->look_during_sync) {
+        struct vfs_node *root = fx->look_during_sync;
+
+        fx->look_during_sync = (struct vfs_node *)0;
+        (void)fat32_dir_ops.finddir(root, "ROOTDIR");
+        return 0;                       /* what it changed is newer than this sync */
+    }
     memcpy(&fx->synced_fat1[0], fx->disk + FX_RESERVED * 512u + 4u, 4u);
     memcpy(&fx->synced_fat1[1], fx->disk + (FX_RESERVED + FX_FAT_SECTORS) * 512u + 4u, 4u);
     return 0;
@@ -9180,14 +9188,16 @@ static struct vfs_node *fx_seal_root_of(char letter)
     return (struct vfs_node *)0;
 }
 
-/* A session that writes nothing meets an entry naming the root: the shutdown takes the old
- * clean mark off the device, durably, also when it was staged once more before the damage
- * was met, and the next mount repairs the entry. */
+/* A session that writes nothing meets an entry naming the root: before the shutdown, after
+ * one clean seal, between the staging and the write-back of the clean mark, or in the
+ * shutdown's device sync. Each time the mark is off the device, durably, and the next
+ * mount repairs the entry. */
 static void test_fat32_refusal_reaches_the_next_mount(void)
 {
-    uint32_t staged;
+    enum { BEFORE, RESEALED, STAGED, SYNCING, WHEN_COUNT };
+    uint32_t when;
 
-    for (staged = 0; staged < 2u; staged++) {
+    for (when = BEFORE; when < WHEN_COUNT; when++) {
         struct fx_volume fx;
         struct fat32_volume *vol;
         struct fat32_dir_entry *de;
@@ -9207,13 +9217,20 @@ static void test_fat32_refusal_reaches_the_next_mount(void)
         root = fat32_get_root(vol);
         s_seal_fat_root = root;
         s_seal_other_root = (struct vfs_node *)0;
-        if (staged)
+        if (when == RESEALED)
             TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 0, "it is sealed once, clean");
-        fx.writes = 0;
-        TEST_ASSERT(fat32_dir_ops.finddir(root, "ROOTDIR") == NULL, "the entry is refused");
-        TEST_ASSERT_EQ(fx.writes, 0u, "by a session that writes nothing");
+        if (when == STAGED)
+            TEST_ASSERT_EQ(fat32_mark_clean(vol), 0, "the clean mark is staged");
         fx.synced_fat1[0] = fx.synced_fat1[1] = 0x0FFFFFFFu;
-        TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 1, "the shutdown leaves it for repair");
+        if (when == SYNCING)
+            fx.look_during_sync = root;
+        else
+            TEST_ASSERT(fat32_dir_ops.finddir(root, "ROOTDIR") == NULL, "the entry is refused");
+        if (when == STAGED)
+            TEST_ASSERT_EQ(vfs_flush(root), 0, "and the shutdown's flush goes on");
+        else
+            TEST_ASSERT_EQ(fat32_seal_mounted(fx_seal_root_of), 1, "the shutdown leaves it for repair");
+        TEST_ASSERT_EQ(vol->needs_repair, 1, "a repair is due");
         TEST_ASSERT_EQ((fx.synced_fat1[0] | fx.synced_fat1[1]) & 0x08000000u, 0u, "durably, in both copies");
         fat32_dir_index_release(vol);
         pmm_free_run(vol, (sizeof(struct fat32_volume) + 4095u) / 4096u);

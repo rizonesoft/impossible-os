@@ -353,7 +353,7 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     if (scache_flush(vol) != 0) {
         /* The switch stays dirty in the cache, which retries it on the next flush;
          * once it lands nothing owns the old chain, which stays allocated. */
-        vol->needs_repair = 1;
+        fat32_ask_repair(vol);
         klog(LOG_WARN, "fat32", "rename: destination switch not yet on the device");
         goto out;
     }
@@ -391,7 +391,7 @@ out:
  * stays there for lookups and is owed to nobody, so the other files close as usual. */
 static void fat32_rename_seal(struct fat32_volume *vol, const struct fat32_dirent_loc *gone)
 {
-    vol->needs_repair = 1;
+    fat32_ask_repair(vol);
     (void)fat32_dir_hide_entry(vol, gone);
     scache_keep_in_memory(vol);
     vol->read_only = 1;   /* after the hiding, which writes only the cache */
@@ -659,7 +659,7 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
                 /* A later flush can still land the cut, which
                  * detaches the tail for good: only a repair
                  * finds it, so no clean marker may skip one. */
-                vol->needs_repair = 1;
+                fat32_ask_repair(vol);
                 klog(LOG_WARN, "fat32", "truncate: chain cut not durable; "
                      "tail at cluster %u left allocated", (uint64_t)tail);
             }

@@ -543,7 +543,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         /* A fresh cluster linked at the chain's end: no run any reader
          * holds changes, so fat_gen stays. */
         if (fat32_set_fat_link(vol, prev_cluster, new_cluster) != 0) {
-            vol->needs_repair = 1;
+            fat32_ask_repair(vol);
             klog(LOG_WARN, "fat32",
                  "directory extension: link %u -> %u failed; cluster retained",
                  (uint64_t)prev_cluster, (uint64_t)new_cluster);
@@ -848,7 +848,7 @@ int fat32_entry_misplaced(struct fat32_volume *vol, uint32_t dir_cluster, uint32
 {
     if (first < 2 || (first != vol->bpb.root_cluster && first != dir_cluster))
         return 0;
-    vol->needs_repair = 1;
+    fat32_ask_repair(vol);
     klog(LOG_WARN, "fat32", "an entry names the directory at cluster %u as its data; refused until repair",
          (uint64_t)first);
     return 1;
@@ -2293,7 +2293,7 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
         }
         rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : FAT32_LINK_UNSURE;
         if (rc == FAT32_LINK_UNSURE)
-            vol->needs_repair = 1;   /* the caller keeps the cluster: fsck reclaims it */
+            fat32_ask_repair(vol);   /* the caller keeps the cluster: fsck reclaims it */
     }
     kfree(buf);
     return rc;
@@ -2367,7 +2367,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
 
         if (!is_new) {
             if (!is_old) {
-                vol->needs_repair = 1;
+                fat32_ask_repair(vol);
                 vol->read_only = 1;
                 klog(LOG_ERROR, "fat32",
                      "replace: entry write at sector %u unverifiable, volume read-only until repair",

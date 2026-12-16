@@ -980,6 +980,10 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `365c9af4e`, `src/kernel/fs/fat32/fat32_dir.c:847-854`
   - Fixed for every repair a session asks for: the shutdown takes the old clean mark off the device and syncs it (`fat32_mark_clean`, `fat32_seal_mounted`); test "a refusal reaches the next mount".
 
+- [x] A lookup during shutdown can leave a refused volume marked clean
+  - P2, plan pass at `29fbc1f54`, `src/kernel/fs/fat32/fat32_ops.c:2086-2095`
+  - Fixed at the request: every place that asks for a repair takes a staged clean mark back under the same lock, and the shutdown looks again after its flush; the test "a refusal reaches the next mount" now covers four orders of refusal and shutdown.
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

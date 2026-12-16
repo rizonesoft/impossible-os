@@ -88,7 +88,7 @@ int fat32_link_fresh(struct fat32_volume *vol, uint32_t last, uint32_t next)
     if (fat32_set_fat_entry(vol, last, 0x0FFFFFFF) == 0)
         fat32_free_chain(vol, next);
     else {
-        vol->needs_repair = 1;   /* a lost cluster: no clean marker over it */
+        fat32_ask_repair(vol);   /* a lost cluster: no clean marker over it */
         klog(LOG_WARN, "fat32", "extend: link of cluster %u half written; kept allocated",
              (uint64_t)next);
     }
@@ -1447,7 +1447,7 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
         /* A relock refused (a panic began) leaves reclaims_pending raised: no
          * clean marker, the safe side. */
         if (fat32_lock(vol) == 0) {
-            vol->needs_repair = 1;
+            fat32_ask_repair(vol);
             vol->reclaims_pending--;
             fat32_unlock(vol);
         }
@@ -1459,7 +1459,7 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
         return 0;   /* the chain stays allocated: lost space for repair, never reused */
     fat32_free_chain(vol, old_chain);
     if (scache_flush(vol) != 0) {
-        vol->needs_repair = 1;
+        fat32_ask_repair(vol);
         klog(LOG_WARN, "fat32", "replace: freeing the chain at cluster %u did not reach the device",
              (uint64_t)old_chain);
     }
@@ -2052,13 +2052,10 @@ int fat32_mark_clean(struct fat32_volume *vol)
         fat32_set_clean_marker(vol);
         staged = vol->clean_staged;
     }
-    /* A session that only read can ask for a repair too. The mark the last session left,
-     * or one staged before the damage was met, would have the next mount skip it. */
-    if (vol->needs_repair && !vol->in_use_marked && !vol->read_only) {
-        vol->clean_staged = 0;
-        if (fat32_set_dirty_marker(vol) != 0)
-            klog(LOG_WARN, "fat32", "in-use marker not written: the next mount may skip the repair");
-    }
+    /* A session that only read can ask for a repair too: the mark the last session left
+     * on the device would have the next mount skip it. */
+    if (vol->needs_repair && !vol->in_use_marked && !vol->read_only && fat32_set_dirty_marker(vol) != 0)
+        klog(LOG_WARN, "fat32", "in-use marker not written: the next mount may skip the repair");
     fat32_unlock(vol);
     return staged ? 0 : -1;
 }
@@ -2076,25 +2073,27 @@ int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
     for (letter = 'A'; letter <= 'Z'; letter++) {
         struct vfs_node *root = root_of((char)letter);
         struct fat32_volume *vol = fat32_volume_from_root(root);
+        int left;
 
         if (!vol)
             continue;
         /* A volume left dirty has had its one flush: another would only
-         * ask a failing device again, and the next mount repairs it. Only a
-         * repair asked for has its in-use marker made durable here: the
-         * marker can be the session's one write. */
-        if (fat32_mark_clean(vol) != 0) {
-            failed++;
-            if (vol->needs_repair && fat32_device_sync(vol) != 0)
-                klog(LOG_WARN, "fat32", "%c: the repair mark may not be durable", (uint64_t)letter);
+         * ask a failing device again, and the next mount repairs it. */
+        left = fat32_mark_clean(vol) != 0;
+        if (!left && vol->mounted_read_only)   /* fixed at mount: nothing to flush */
             continue;
-        }
-        if (vol->mounted_read_only)   /* fixed at mount: nothing to flush */
-            continue;
-        if (vfs_flush(root) != 0) {
+        if (!left && vfs_flush(root) != 0) {
             klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
-            failed++;
+            left = 1;
         }
+        /* Asked for before the seal or by a lookup since: the in-use marker may be
+         * newer than any flush, so it is made durable here. */
+        if (vol->needs_repair) {
+            if (fat32_device_sync(vol) != 0)
+                klog(LOG_WARN, "fat32", "%c: the repair mark may not be durable", (uint64_t)letter);
+            left = 1;
+        }
+        failed += left;
     }
     return failed;
 }

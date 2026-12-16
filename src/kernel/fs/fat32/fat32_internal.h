@@ -345,7 +345,8 @@ struct fat32_volume {
     mutex_t             sync_mutex;
     /* Volume health */
     uint8_t             volume_dirty;   /* 1 if FAT[1] dirty bit was clear on mount */
-    uint8_t             needs_repair;   /* this session left lost space or an unverified entry: no clean marker */
+    uint8_t             needs_repair;   /* this session left lost space or an unverified entry: no clean marker.
+                                         * Set by fat32_ask_repair */
     uint32_t            reclaims_pending; /* replaced chains not yet freed (under lock): no clean marker */
     uint8_t             mounted_read_only; /* no write path at mount: FSInfo hints stay in memory */
     uint8_t             sealed;         /* shutdown begun (under lock): no replace is admitted */
@@ -497,6 +498,7 @@ void     fat32_read_dirty_marker(struct fat32_volume *vol);
 int      fat32_set_dirty_marker(struct fat32_volume *vol);
 int      fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf);
 void     fat32_set_clean_marker(struct fat32_volume *vol);
+void     fat32_ask_repair(struct fat32_volume *vol);
 
 /* FSInfo flush and free cluster scan */
 /* 0 when the FSInfo sector holds the kept count (or there is none to keep);
