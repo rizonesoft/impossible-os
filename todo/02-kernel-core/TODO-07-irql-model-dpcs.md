@@ -682,8 +682,10 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 - [x] A yield at DISPATCH_LEVEL is reported at its entry, before the gate raises the level, and the gate lowers the TPR for the next thread (plan pass, P2)
 - [x] One-CPU TCG boots no longer stop with 0x3B: a write probe or compare-exchange whose locked instruction faults on its read half recovers (`src/kernel/mm/vmm.c`)
 - [x] The blocked-allocation pressure test waits for the disk flush it started, so the leak check no longer counts the flush's buffer, and its allocator really outranks the freeing thread (`test_pressure.c`)
-- [x] The level tests also hold on the PIT timer, where nothing masks the tick, and every wait ends without one (round 1, P2 and P3)
+- [x] The level tests also hold on the PIT timer, where nothing masks the tick, and every wait in them ends without one (round 1, P2 and P3)
 - [x] The flush wait covers the dedicated pressure worker too, and a timer switch from APC_LEVEL and back is tested (round 1, P2 and P3)
+- [x] The timer handlers pass the frame's level to the lower: a real tick above DISPATCH_LEVEL leaves the queued DPCs, tested on both timers (`test_timer_tick_cb.c`) (round 6, P3)
+- [x] A tick that cannot switch leaves before it takes the run-queue lock, and an ordinary yield makes no TPR call (performance pass, P3)
 - [x] Commit: `"sched: a thread resumes at its own IRQL, never at the level of the one it replaced"`
 
 **Test checkpoint:** the sched suite passes on KVM and TCG with one and two CPUs, and 20 CI-parity boots in a row log no IRQL violation. The log and symbols of the sighting are in `~/backups/irql-event-wait-20261216-*`.
@@ -692,10 +694,16 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 
 > **Notes:**
 > - The interrupted level travels in `struct interrupt_frame` (`irql`, offset 124, the unused half of the vector slot); `isr_handler` takes the next level from the frame it returns.
-> - `schedule()` keeps a thread at DISPATCH_LEVEL or above and leaves its time slice expired, so the first tick that finds it lower switches.
+> - `schedule()` keeps a thread at DISPATCH_LEVEL or above. Those ticks count towards its time slice, so once that is spent the first tick that finds it lower may switch.
 > - Causes: the window in `KeRaiseIrql` between the level store and the TPR write, and a lower from HIGH_LEVEL that turned interrupts on inside the timer interrupt.
 > - The 20 CI-parity boots ran at one and two CPUs in turn: no IRQL violation; one failed on the leak check above, fixed here.
 > - Docs: `docs/kernel/irql-dpc.md`, `docs/infrastructure/bare-metal-gotchas.md`. Not covered: the TPR after a raise and lower under a held spinlock, which is the open TPR item of section 13.
+
+- [x] [plan-delivery] Persistent allocation failure can hang the pressure test without timer ticks: rejected, no code changed
+  - P1, completion pass at `631142efb`, `src/kernel/test/test_pressure.c:916-930`
+  - That case tests a timed sleep, whose only wake is the timer, as for every sleep in the kernel. It is older than this section (`bb142b4eba`), which promises waits without a timer for the level tests only. If the timer stops there, the test run fails at its own deadline.
+- [x] [record] The TODO promised a switch on the first lower-level tick unconditionally: the note above now says when
+  - P3, completion pass at `631142efb`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:695`
 
 ---
 

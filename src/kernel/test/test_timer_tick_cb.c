@@ -28,6 +28,7 @@
 #include "kernel/sched/dpc.h"
 #include "kernel/smp.h"
 #include "kernel/sched/irql_store.h"
+#include "kernel/drivers/lapic.h"
 
 extern void spinner_stop(void);
 extern void spinner_start(void);
@@ -107,6 +108,8 @@ static void test_tick_cb_divisor_zero_guard(void)
  * at DISPATCH_LEVEL, because the handler lowers between the two. A zero IRQL
  * means "not recorded", which no assertion below accepts. */
 #define TICK_IRQL_WAIT_TICKS 100u
+/* The way out when no tick comes: the tick count stands still then. */
+#define TICK_IRQL_WAIT_SPINS 64000000u
 
 static KDPC              s_tick_dpc;
 static volatile uint32_t s_tick_cb_irql;
@@ -132,6 +135,7 @@ static void test_tick_irql_clock_then_dispatch(void)
 {
     int spinner_was_active = spinner_is_active();
     uint64_t start;
+    uint32_t spins = 0;
 
     spinner_stop();
 
@@ -143,9 +147,10 @@ static void test_tick_irql_clock_then_dispatch(void)
     timer_register_tick_callback(tick_irql_cb, 1);
     start = system_get_ticks();
     while (!__atomic_load_n(&s_tick_dpc_irql, __ATOMIC_ACQUIRE) &&
-           system_get_ticks() - start < TICK_IRQL_WAIT_TICKS)
+           system_get_ticks() - start < TICK_IRQL_WAIT_TICKS && ++spins < TICK_IRQL_WAIT_SPINS)
         __asm__ volatile("pause");
     timer_unregister_tick_callback();
+    (void)KeRemoveQueueDpc(&s_tick_dpc);    /* queued and never drained */
 
     TEST_ASSERT_EQ(s_tick_cb_irql, (uint32_t)CLOCK_LEVEL, "tick work runs at CLOCK_LEVEL");
     TEST_ASSERT_EQ(s_tick_dpc_irql, (uint32_t)DISPATCH_LEVEL,
@@ -153,6 +158,46 @@ static void test_tick_irql_clock_then_dispatch(void)
 
     if (spinner_was_active)
         spinner_start();
+}
+
+/* A real tick on a thread above DISPATCH_LEVEL: the handler has to pass on the
+ * level it interrupted, so the queued DPC waits for the thread to lower. The TPR
+ * is down meanwhile, or no tick would come. */
+static void test_tick_above_dispatch_leaves_dpcs(void)
+{
+    uint32_t tpr = 0, spins = 0, early, level, ticks, ran;
+    uint64_t flags, start;
+    KIRQL old;
+
+    s_tick_dpc_irql = 0;
+    KeInitializeDpc(&s_tick_dpc, tick_irql_dpc, (void *)0);
+
+    flags = local_irq_save();
+    KeRaiseIrql(DIRQL_MIN, &old);
+    KeInsertQueueDpc(&s_tick_dpc, (void *)0, (void *)0);
+    if (lapic_available()) {
+        tpr = lapic_read(LAPIC_REG_TPR);
+        lapic_write(LAPIC_REG_TPR, 0);
+    }
+    __asm__ volatile("sti");
+    start = system_get_ticks();
+    while (system_get_ticks() - start < 3u && ++spins < TICK_IRQL_WAIT_SPINS)
+        __asm__ volatile("pause");
+    __asm__ volatile("cli");
+    ticks = (uint32_t)(system_get_ticks() - start);
+    early = __atomic_load_n(&s_tick_dpc_irql, __ATOMIC_ACQUIRE);
+    level = (uint32_t)KeGetCurrentIrql();
+    if (lapic_available())
+        lapic_write(LAPIC_REG_TPR, tpr);
+    KeLowerIrql(old);
+    ran = __atomic_load_n(&s_tick_dpc_irql, __ATOMIC_ACQUIRE);
+    (void)KeRemoveQueueDpc(&s_tick_dpc);
+    local_irq_restore(flags);
+
+    TEST_ASSERT(ticks >= 3u, "ticks landed on the raised thread");
+    TEST_ASSERT_EQ(early, 0u, "no tick ran the DPC below the interrupted level");
+    TEST_ASSERT_EQ(level, (uint32_t)DIRQL_MIN, "the thread is still at its own level");
+    TEST_ASSERT_EQ(ran, (uint32_t)DISPATCH_LEVEL, "the DPC ran when the thread lowered");
 }
 
 /* The lower must never go below what the tick interrupted, and must refuse the
@@ -198,6 +243,8 @@ void test_register_timer_tick_cb(void)
 {
     test_suite_register_cat("Timer tick: callback at CLOCK_LEVEL, DPC at DISPATCH_LEVEL",
         test_tick_irql_clock_then_dispatch, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer tick: a tick above DISPATCH_LEVEL leaves the DPCs",
+        test_tick_above_dispatch_leaves_dpcs, TEST_CAT_BOOT);
     test_suite_register_cat("Timer tick: lower targets and drain permission",
         test_tick_irql_lower_targets, TEST_CAT_BOOT);
     test_suite_register_cat("Timer tick callback: divisor counting + unregister",
