@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Where each Heliograph request between the Impossible projects stands, from the sender's ask to its use.
+
+Nothing is recorded here: Heliograph's store has who asked whom, when it was taken, closed and landed; a roadmap line
+`Requested-by: <sender> <message id>` names the row that owns it; a program's sdk.json names the SDK it uses. A closed
+request says only that somebody dealt with it, so the stage is read from the work:
+
+  delivered      open, nobody took it
+  acknowledged   taken
+  refused
+  closed         done, with no row and no commit to show for it
+  planned        done, and an open roadmap row owns it
+  implemented    its row is ticked, or a commit was named, that is not on the owner's main yet
+  published      the commit is on the owner's main
+  adopted        every program that tracks it pins an SDK that has the commit
+
+  request_ledger.py [--since YYYY-MM-DD] [--json]     the table
+  request_ledger.py --stale                           what needs a follow-up, one line each, nothing when all is well
+"""
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BASE = pathlib.Path(os.environ.get("REQUEST_LEDGER_BASE") or ROOT.parent)
+START = "2026-12-16"                                   # the rule that a large request becomes a row began here
+OPEN_H, TAKEN_H, ADOPT_H = 4, 24, 72
+ID = re.compile(r"\b\d{16}-[0-9a-f]{6}\b")
+
+
+def head(path):
+    """The `key: value` lines of one store file, to its first empty line."""
+    out = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line:
+            break
+        key, _, value = line.partition(": ")
+        out[key.rstrip(":")] = value.strip()
+    return out
+
+
+def requests(store, since):
+    found = {}
+    for post in sorted(store.glob("*.post")):
+        h = head(post)
+        if h.get("kind") == "request" and h.get("time", "") >= since and h.get("to", "").startswith("impossible/"):
+            found[h["id"]] = {"id": h["id"], "from": h["from"], "to": h["to"], "subject": h["subject"], "sent": h["time"],
+                              "acknowledged": None, "closed": None, "state": "open", "commits": [], "answered": False}
+    for link in sorted(store.glob("*.link.*")):
+        r, h = found.get(link.name.split(".")[0]), None
+        if r:
+            h = head(link)
+            r["state"] = h.get("state", r["state"])
+            if r["state"] == "taken":
+                r["acknowledged"] = r["acknowledged"] or h.get("time")
+            r["closed"] = h.get("time") if r["state"] in ("done", "refused") else None
+    for landed in store.glob("*.landed.*"):
+        r = found.get(landed.name.split(".")[0])
+        if r:
+            r["commits"].append(landed.name.rsplit(".", 1)[1])
+    for post in store.glob("*.post"):                  # an answer names the request it belongs to
+        h = head(post)
+        r = found.get(h.get("re", ""))
+        if r and h.get("from") == r["to"] and r["closed"] and h["time"] > r["closed"]:
+            r["answered"] = True
+    return list(found.values())
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30)
+
+
+def checkouts(base):
+    """lane -> the checkout that answers for it. Programs without a lane of their own sit in the SDK's, so the SDK is named."""
+    lanes = {"impossible/apps": base / "SDK", "impossible/main": base / "OS"}
+    for conf in sorted(base.glob("*/helio.conf")):
+        lane = re.search(r"^lane: *(\S+)", conf.read_text(encoding="utf-8"), re.M)
+        if lane and not re.match(r"impossible-os-", conf.parent.name):
+            lanes.setdefault(f"impossible/{lane[1]}", conf.parent)
+    return lanes
+
+
+def ticked(text, section):
+    """Whether a section's Implementation Order row is ticked. The section is the `\u00a7N` cell in most files and the
+    second cell, `N`, in this repository's; a first cell `N` is an order number and is never taken for a section."""
+    end = r"\s*\|[^\n]*\|\s*\[(.)\]\s*\|\s*$"
+    row = re.search(rf"^\|[^|\n]*\|\s*\u00a7{section}{end}", text, re.M) or \
+        re.search(rf"^\|[^|\n]*\|\s*{section}{end}", text, re.M)
+    return bool(row and row[1] == "x")
+
+
+def mentions(repo):
+    """message id -> [(file, section number, whether its row is ticked)] over a checkout's roadmap."""
+    out = {}
+    for path in sorted(repo.glob("todo/*/TODO-*.md")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if not ID.search(text):
+            continue
+        section = 0
+        for line in text.splitlines():
+            m = re.match(r"## (\d+)\. ", line)
+            section = int(m[1]) if m else 0 if line.startswith("## ") else section
+            for ident in ID.findall(line):
+                out.setdefault(ident, []).append((path.relative_to(repo).as_posix(), section, ticked(text, section)))
+    return out
+
+
+def has(repo, commit, tip):
+    return git(repo, "merge-base", "--is-ancestor", commit, tip).returncode == 0
+
+
+def ledger(base, since, store=None):
+    reqs, lanes = requests(store or base / "Heliograph-signals/messages", since), checkouts(base)
+    notes = {lane: mentions(repo) for lane, repo in lanes.items() if repo.is_dir()}
+    for r in reqs:
+        owner = lanes.get(r["to"])
+        rows = notes.get(r["to"], {}).get(r["id"], [])
+        r["row"] = "; ".join(f"{f} section {n}" for f, n, _ in rows)
+        users = {lane for lane, ids in notes.items() if lane != r["to"] and r["id"] in ids}
+        r["consumers"] = {}
+        if r["state"] in ("open", "taken", "refused"):
+            r["stage"] = {"open": "delivered", "taken": "acknowledged"}.get(r["state"], "refused")
+            continue
+        done = bool(rows) and all(ticked for _, _, ticked in rows)
+        r["stage"] = "implemented" if r["commits"] or done else "planned" if rows else "closed"
+        if not (r["commits"] and owner and (not rows or done)):
+            if rows and not done:                      # a commit that only wrote the plan is no implementation
+                r["stage"] = "planned"
+            continue
+        if all(has(owner, c, "origin/main") for c in r["commits"]):
+            r["stage"] = "published"
+            for lane in sorted(users):
+                pin = lanes[lane] / "sdk.json"
+                if r["to"] == "impossible/apps" and pin.is_file():
+                    commit = json.loads(pin.read_text(encoding="utf-8")).get("commit", "")
+                    r["consumers"][lane] = all(has(owner, c, commit) for c in r["commits"])
+            if r["consumers"] and all(r["consumers"].values()):
+                r["stage"] = "adopted"
+    return reqs
+
+
+def stale(reqs, now):
+    def hours(stamp):
+        return (now - datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() / 3600
+    for r in reqs:
+        what = f"{r['to']}: {r['subject'][:70]} ({r['id']})"
+        if r["stage"] == "delivered" and hours(r["sent"]) > OPEN_H:
+            yield f"unread {hours(r['sent']):.0f} h: {what}"
+        elif r["stage"] == "acknowledged" and hours(r["acknowledged"] or r["sent"]) > TAKEN_H:
+            yield f"taken {hours(r['acknowledged'] or r['sent']):.0f} h and not closed: {what}"
+        elif r["stage"] == "implemented" and r["row"] and not r["answered"]:
+            yield f"its row shipped and {r['from']} was not told: {what}"
+        elif r["stage"] == "published" and hours(r["closed"]) > ADOPT_H:
+            for lane, uses in r["consumers"].items():
+                if not uses:
+                    yield f"published, {lane} still pins an older SDK: {what}"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="where each request between the Impossible projects stands")
+    ap.add_argument("--since", default=START)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--stale", action="store_true")
+    args = ap.parse_args(argv)
+    reqs = ledger(BASE, args.since)
+    if args.stale:
+        for line in stale(reqs, datetime.datetime.now(datetime.timezone.utc)):
+            print(f"ALERT request {line}")
+    elif args.json:
+        print(json.dumps(reqs, indent=1))
+    else:
+        for r in reqs:
+            print(" | ".join([r["id"], r["from"], r["to"], r["stage"], f"sent {r['sent'][5:16]}",
+                              f"ack {(r['acknowledged'] or 'none')[5:16] or 'none'}" if r["acknowledged"] else "ack none",
+                              r["row"] or "no row", ",".join(c[:9] for c in r["commits"]) or "no commit", r["subject"][:70]]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

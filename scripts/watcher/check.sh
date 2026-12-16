@@ -10,6 +10,8 @@ systemctl --user is-active -q impossible-os-recorder.service || { systemctl --us
 n=$(cat "$D/.seen" 2>/dev/null || echo 0); t=$(wc -l < "$D/alerts.log" 2>/dev/null || echo 0)
 [ "$t" -gt "$n" ] && sed -n "$((n+1)),${t}p" "$D/alerts.log" | cut -c27- | sort | uniq -c | cut -c1-200
 echo "$t" > "$D/.seen"
+# Requests between the projects that need a follow-up: unread, taken and left, shipped without an answer, not adopted.
+timeout 60 python3 "$HERE/request_ledger.py" --stale || echo "ALERT request_ledger.py --stale failed: requests are not followed"
 # One snapshot of every listed session (scripts/watcher/panes.py --status, from .conclave/sessions.toml): each row
 # with no live writer (stopped, unresolved) is printed, and each live writer's last line is read
 # from the socket and pane that same row names, never from a second lookup that a writer could leave in between.

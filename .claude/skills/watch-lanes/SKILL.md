@@ -22,6 +22,7 @@ The watcher keeps the runner on `main` productive, and the sessions of the SDK, 
 | The run idle with ready work, or the same pane line for 2 h+ | Steer it to the next row (`python3 scripts/todo-plan.py --next 5`): the focus plan first, then the main plan. |
 | The run taking `00-infrastructure` work that repairs nothing that stopped a product section (Operating Mandate, product first) | Steer it to the next product row. |
 | `ALERT reviewer pin`: the pin and `~/.codex/config.toml` name different models, so every review pass is refused | Steer the runner to move the pin to the configured model (the operator moved the config), with the CLAUDE.md mentions, in one commit. |
+| `ALERT request ...`: a request between the projects is unread, left taken, shipped without an answer, or published and not used yet (`scripts/watcher/request_ledger.py` shows every stage) | Remind the side that owes the step, once, by `helio` naming the message id; a stopped runner is the on-call timer's. Never send the request again. |
 | A review bypass, red CI on `main`, a dead session | Steer the owner; for red CI the runner fixes it with a test. |
 | Broken machinery (a script, hook or gate) | Fix it at its owning layer in a throwaway worktree (`git worktree add --detach ../impossible-os-watch-fix origin/main`), with a test, pushed to `main`; then remove the worktree. Never edit the primary tree. |
 
