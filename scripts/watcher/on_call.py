@@ -253,9 +253,9 @@ def wake(world, p, state, fresh):
             state["tried"][r["id"]] = world.now().isoformat()
         state["save"]()
         world.tell(f"{p['name']} goes on", line(fresh), stay=False)
-    elif got not in ("", "busy"):
-        for r in fresh:
-            once(world, state["told"], f"asleep {r['id']}", f"{p['name']} has a request waiting",
+    elif got not in ("", "busy"):                      # it may be at work and read the request itself: no early alarm
+        for r in (r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN):
+            once(world, state["told"], f"left {r['id']}", f"{p['name']} has a request waiting",
                  f"{line([r])}. Its open session could not be woken: {got}")
 
 

@@ -349,11 +349,14 @@ def test_a_busy_runner_is_woken_when_its_turn_ends(desk):
     assert len(world.woken) == 3 and "a" in state["tried"]
 
 
-def test_a_session_that_cannot_be_woken_is_reported_once(desk):
+def test_a_session_that_cannot_be_woken_is_reported_once_and_only_after_a_long_wait(desk):
+    """2026-12-17: Fonts was at work, and a notification at 5 minutes read as if its request had failed."""
     world, _, _, passes = desk
     world.live, world.ours, world.wakes = True, False, "no writer pane"
     world.ask("a")
     passes(3)
+    assert not world.told
+    passes(45)
     assert len(world.told) == 1 and "no writer pane" in world.told[0]
 
 
