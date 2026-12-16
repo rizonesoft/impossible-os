@@ -3288,7 +3288,7 @@ Operator decision 2026-12-16 (`todo/answers.md` Q160), superseding the three int
 - [x] The parked work is dropped and its three sections are built fresh in their planned places; the focus plan is pinned whole, then the main plan follows
 - [x] Every `lane/*` and `lane5/*` branch and worktree is deleted; copies in `~/backups/impossible-os-lane-branches-20261216.bundle`
 - [x] `run-desktop.sh terminal <claude|codex|agy>` opens a hands-on session in its own worktree; no desktop icon carries a number
-- [ ] The manual lane 17 to 19 shortcuts are replaced by the three terminals once the primary tree holds the launcher
+- [x] The manual lane 17 to 19 shortcuts are replaced by the three terminals
 - [x] What the kept parts share leaves `scripts/lanes.py` for a small module of its own: bounded record reads, the run identity, the flock and the push lock's directory
 - [x] The run starts, stops, beats and recovers with no lane map, lane bus or lane record (`run-common.sh`, `run.sh`, `heartbeat.sh`, the triage oracle)
 - [x] Commits, pushes and reviews are judged with no lane identity (`.githooks/`, `.claude/hooks/`, `codex-dispatch.sh`, `review_spawn.py`, `imports.py`, `brand_contract.py`, lint)
