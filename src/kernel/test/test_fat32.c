@@ -4460,19 +4460,20 @@ static void test_fat32_long_paths_are_never_cut(void)
     struct vfs_stat st;
     char letter, *path, *other;
     uint32_t seps, i;
+    uint32_t reads;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
     path = (char *)kmalloc(2048u);
-    other = path + 1024;
     fx_root_dir(&fx, &root);
-    letter = fx_mount(&root);
+    letter = path ? fx_mount(&root) : 0;
     if (!path || !letter) {
         TEST_SKIP("no memory or no free drive letter");
         kfree(path);
         fx_close(&fx);
         return;
     }
+    other = path + 1024;
     memcpy(path, "Z:\\", 4);
     path[0] = letter;
     memset(path + 3, 'n', 256u);
@@ -4500,6 +4501,13 @@ static void test_fat32_long_paths_are_never_cut(void)
 
     path[3] = 0;
     TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "Sub", VFS_DIRECTORY), 0, "a directory Sub");
+    memcpy(path + 3, "Sub\\", 4);
+    memset(path + 7, 'n', 256u);
+    path[7 + 256] = 0;
+    fx_cold(&fx);
+    reads = fx.reads;
+    TEST_ASSERT(vfs_open(path, VFS_O_WRITE | VFS_O_CREATE) == NULL, "too long a name is not made in it");
+    TEST_ASSERT_EQ(fx.reads, reads, "and no directory is read to find that out");
     /* A path whose directory part ends past the 511th byte, by separators alone. */
     for (seps = 505u; seps < 600u; seps += 47u) {
         memset(path + 2, '\\', seps);

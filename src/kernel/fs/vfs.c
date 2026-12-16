@@ -292,6 +292,16 @@ static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
     return walk_parts(root, path, (const char *)0, 0);
 }
 
+/* No part of `path` is longer than a name can be. */
+static int parts_fit(const char *path)
+{
+    uint32_t len = 0;
+
+    for (; *path && len < VFS_MAX_NAME; path++)
+        len = (*path == '\\' || *path == '/') ? 0 : len + 1u;
+    return len < VFS_MAX_NAME;
+}
+
 /* The last part of `path`, which is all of it when it has no separator. */
 static const char *last_part(const char *path)
 {
@@ -648,6 +658,8 @@ static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, 
     idx = parse_drive(path, &rest);
     if (idx < 0 || !mounts[idx].mounted)
         VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
+    if (!parts_fit(rest))
+        VFS_OPEN_FAIL(VFS_OPEN_ENOENT);   /* no such path, and none to create: nothing is read */
 
     /* Walk the path to find the node */
     node = walk_parts(mounts[idx].root, rest, (const char *)0, listed);
