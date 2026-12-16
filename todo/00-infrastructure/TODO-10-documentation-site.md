@@ -1513,6 +1513,7 @@ Promotion of two review classes into automation under the reviewer-to-automation
 ## 34. Links to SDK, Brand and Fonts
 
 > **Spawned-by:** root
+> **Requested-by:** impossible/fonts 1797369218033099-8182a9 (Fonts D01 T01 section 4 waits on both Fonts website links)
 
 The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fonts are its siblings and get the same links. The request is Heliograph 1797363053056270-adde98; the Fonts site is `https://fonts.impossibleos.co/`.
 
@@ -1520,7 +1521,8 @@ The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fo
   - Test: `python3 scripts/site/linkcheck.py` reports both as reachable, and no page holds either address by hand
 - [ ] Brand and Fonts stand beside SDK in the navigation and the footer of `gh-pages/index.html` and in `gh-pages/docs-template.html`
   - Test: the site test finds the three links in both places, and the navigation fits at 320 px
-- [ ] `README.md` lists both repositories in "Programs and SDK"
+- [ ] `README.md` lists both repositories in "Programs and SDK", with the Fonts website linked beside its repository
+  - Test: in ImpossibleFonts, `python3 tools/links.py` finds `https://fonts.impossibleos.co/` in `README.md` and `gh-pages/index.html` on `main`
   - Test: `python3 scripts/site/build.py --check` exits 0
 - [ ] Commit: `"site: link Impossible Brand and Impossible Fonts"`
 

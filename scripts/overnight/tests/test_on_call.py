@@ -283,6 +283,9 @@ def test_unfinished_reads_a_real_checkout(tmp_path):
     git("update-ref", "refs/remotes/origin/main", "HEAD")
     repo, world = tmp_path / "repo", on_call.World()
     assert world.unfinished(repo) == ""
+    (repo / "docs/phase-runs").mkdir(parents=True)
+    (repo / "docs/phase-runs/log.md").write_text("a run's logbook")
+    assert world.unfinished(repo) == ""
     git("commit", "-q", "--allow-empty", "-m", "two")
     assert world.unfinished(repo) == "unpushed commits"
     (repo / "x").write_text("x")

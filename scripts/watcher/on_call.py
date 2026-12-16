@@ -104,7 +104,8 @@ class World:
         """What an earlier run left in the checkout, or "" when it is clean and pushed."""
         if (repo / ".git/codex-runner-row").is_file() and (repo / ".git/codex-runner-row").stat().st_size:
             return "a row in progress"
-        rc, out = run(["git", "-C", str(repo), "status", "--porcelain"])
+        # A run's logbook is saved only now and then: one left behind is no unfinished work, its next runner commits it.
+        rc, out = run(["git", "-C", str(repo), "status", "--porcelain", "--", ".", ":(exclude)docs/phase-runs"])
         if rc or out:
             return "uncommitted changes" if not rc else "a checkout git cannot read"
         rc, out = run(["git", "-C", str(repo), "rev-list", "-1", "HEAD", "--not", "origin/main"])
