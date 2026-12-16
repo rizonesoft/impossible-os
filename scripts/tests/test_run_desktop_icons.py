@@ -108,7 +108,9 @@ class TerminalTest(unittest.TestCase):
         import sessions
         sock = sessions.socket_of("")
         self.env["TMUX_TMPDIR"] = str(self.tmp)
-        listed = {e["session"]: sessions.socket_of(e.get("server", "")) for e in sessions.load(ROOT) if e["kind"] == "manual"}
+        # This launcher's own: a hand-run session of another repository (the SDK's glyph design) has its own launcher.
+        listed = {e["session"]: sessions.socket_of(e.get("server", "")) for e in sessions.load(ROOT)
+                  if e["kind"] == "manual" and e["repository"].startswith("../impossible-os-terminal-")}
         self.assertEqual(listed, {f"impossible-os-terminal-{e}": sock for e in ("claude", "codex", "agy")})
         for engine, launched in (("claude", "claude"), ("codex", "codex --no-daemon"), ("agy", "agy")):
             done = self.open(engine)
