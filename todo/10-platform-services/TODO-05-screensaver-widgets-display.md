@@ -51,6 +51,7 @@ title: "TODO-05 -- Screensaver, Widgets & Display"
 | 💎  |   5   | §5 Display management -- `display_enum_modes()`, current mode Registry, `desk.cpl` dropdown update      | `boot_info->gop_modes[]` (exists); `desk.cpl` stub (09-desktop-shell/TODO-11 §3)                            |  [ ]   |
 | 💎  |   6   | §6 Multi-monitor stubs -- `struct monitor`, `monitor_enum()`, virtual coordinate space stubs             | §5; no hardware dep (stubs only)                                                             |  [ ]   |
 | 💎 | 7 | §7 Import Screensavers | `10-platform-services/TODO-07` §7 (PE programs run), `TODO-13` §2 | [ ] |
+| 💎 | 8 | §8 Screen saver selector -- list, live preview, each saver's settings, wait and password | §1; §2; §7 | [ ] |
 
 ---
 
@@ -97,7 +98,7 @@ After dismiss: if `HKCU\Software\Impossible\Screensaver\RequirePassword=1` (defa
 - [ ] Extend `scr_dismiss()`: check `HKCU\...\RequirePassword` → route to `lock_screen_show()` vs direct resume
 - [ ] `lock_screen_show()` from TODO-06 §7 called with `fb_unlock_compositor` as on-success callback
 - [ ] Registry: `HKCU\Software\Impossible\Screensaver\RequirePassword` (default 1, set at `auth_create_user()`)
-- [ ] Screensaver Settings UI (in §5 desk.cpl or separate): `RequirePassword` checkbox; `IdleTimeout` slider; type selector
+- [ ] Read `RequirePassword` and `IdleTimeout` anew at each idle check, so a change made in the selector (§8) holds at once
 - [ ] Commit: `"desktop: screensaver lock bridge -- RequirePassword Registry, lock_screen_show() on dismiss"`
 
 ## 3. Desktop Widget Framework
@@ -194,6 +195,25 @@ Screensavers is developed in its own repository and proved on Windows. This sect
 - [ ] Open Screensavers on the desktop and walk it by pointer and by keyboard
 - [ ] Propose what had to change here with `python3 scripts/imports.py --propose screensavers`
 - [ ] Commit: `"apps: Screensavers imported"`
+
+## 8. Screen Saver Selector
+
+> **Spawned-by:** root
+
+**Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows), [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame)
+
+**Need:** screensavers-selector
+
+One place to choose a saver, see it move and change its own settings (operator, 2026-12-17). It is reached from Settings > Personalisation > Lock screen > Screen saver. The savers and their choices come from the imported program (§7), through the catalogue its `docs/impossible-os.md` describes; the selector holds no list of its own.
+
+- [ ] List None, Blank and every saver the catalogue names, so a saver added there appears without a change here
+- [ ] Show the chosen saver live in the small monitor picture, drawn by the saver itself, and stop it when the window is hidden or closed
+- [ ] Settings opens the chosen saver's own choices (Glyphfall's colour, Clock's 12 or 24 hours) and is disabled, with the reason as its description, where there are none
+- [ ] Preview runs the saver full screen, and any input comes back to the selector without the lock screen
+- [ ] Set the wait in minutes (`IdleTimeout`, 1 to 9999) and "On resume, display the lock screen" (`RequirePassword`) here and nowhere else
+- [ ] OK and Apply write the Registry values of §1 and §2, and Cancel leaves every one as it was, the saver's own choices included
+- [ ] Test each control by pointer and by keyboard, a saver that fails to start, and a chosen saver that is no longer installed (the selector shows None and says so)
+- [ ] Commit: `"desktop: screen saver selector"`
 
 ---
 

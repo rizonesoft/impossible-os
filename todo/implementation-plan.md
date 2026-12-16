@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1112 of 3022 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1112 of 3023 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2704,6 +2704,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T12 §1`  | Kernel Debugger (GDB RSP Stub)                                                                                         | none  |     9 |
 | [ ]  | `D10 T05 §4`  | Built-in Widgets                                                                                                       | none  |     8 |
 | [ ]  | `D10 T05 §7`  | Import Screensavers                                                                                                    | none  |     5 |
+| [ ]  | `D10 T05 §8`  | Screen Saver Selector                                                                                                  | none  |     8 |
 | [ ]  | `D10 T13 §4`  | Tier 3 Functions: Media                                                                                                | none  |     5 |
 | [ ]  | `D11 T15 §13` | Import Music                                                                                                           | none  |     5 |
 | [ ]  | `D10 T01 §8`  | Media Player App                                                                                                       | none  |     3 |

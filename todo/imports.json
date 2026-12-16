@@ -1649,6 +1649,12 @@
       "source": "impossible-sdk",
       "what": "4 more Windows function(s) of tier 1",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §17"
+    },
+    {
+      "id": "screensavers-selector",
+      "source": "screensavers",
+      "what": "The screen saver selector lists the savers, previews them and opens each one's settings",
+      "section": "todo/10-platform-services/TODO-05-screensaver-widgets-display.md §8"
     }
   ],
   "removed": [
