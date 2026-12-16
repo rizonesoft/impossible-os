@@ -345,8 +345,12 @@ int vfs_unlink_in(struct vfs_node *dir, const char *name);
  * and the name of the second opens the first. */
 int vfs_unlink_listed(struct vfs_node *dir, const char *name);
 /* vfs_open(path, VFS_O_READ) for a clean-up that deletes what the directory holds: NULL
- * also when a part of `path` only matches another directory's 8.3 name. */
+ * also when a part of `path` only matches another directory's 8.3 name, or when a
+ * directory on the way cannot be read. */
 struct vfs_node *vfs_open_listed(const char *path);
+/* Make the directory `path` unless it is there: 0 when it then opens by its own name (as
+ * vfs_open_listed), -1 otherwise. Its parent has to be one this has answered 0 for. */
+int vfs_mkdir_listed(const char *path);
 
 /* Rename a file or directory (both paths must be on the same drive) */
 int vfs_rename(const char *old_path, const char *new_path);

@@ -4265,6 +4265,39 @@ static void test_fat32_entry_naming_its_directory_is_refused(void)
     fx_close(&fx);
 }
 
+/* An open file that replaces another goes by the name that one's entry keeps, whichever way
+ * the caller spelled it, so a path and a listing agree while it is open. */
+static void test_fat32_replacing_file_takes_the_kept_name(void)
+{
+    static const uint16_t kept[] = { 'K', 'e', 'p', 't', ' ', 'n', 'a', 'm', 'e' };
+    static const char *const spelled[] = { "KEPTNA~1", "kEPT NAME" };
+    uint32_t i;
+
+    for (i = 0; i < 2u; i++) {
+        struct fx_volume fx;
+        struct fat32_file root;
+        struct vfs_node *src;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_root_dir(&fx, &root);
+        fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, kept, 9u, "KEPTNA~1   ");
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "new.txt"), 0, "a new file");
+        src = fat32_dir_ops.finddir(&root.node, "new.txt");
+        TEST_ASSERT(src != NULL, "opens");
+        if (!src) { fx_close(&fx); return; }
+        src->ref_count = 1u;
+        TEST_ASSERT_EQ(fat32_file_ops.rename_open(src, spelled[i], VFS_RENAME_REPLACE_EXISTING), 0, spelled[i]);
+        TEST_ASSERT(strcmp(src->name, "Kept name") == 0, "goes by the kept name");
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "Kept name") == src, "which opens it");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "Kept name"), 1u, "and is listed");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "new.txt"), 0u, "the old one is gone");
+        TEST_ASSERT_EQ(vfs_close(src), 0, "closed");
+        fx_close(&fx);
+    }
+}
+
 /* A clean-up of "Boot" never works in a directory that only has that as its 8.3 name. */
 static void test_fat32_clean_up_wants_the_directory_by_name(void)
 {
@@ -4275,6 +4308,7 @@ static void test_fat32_clean_up_wants_the_directory_by_name(void)
     struct fat32_file root, inside;
     struct vfs_node *n;
     char letter = 0, d, path[] = "Z:\\Boot", shown[] = "Z:\\pHOTOS\\";
+    char logs[] = "Z:\\Logs", serial[] = "Z:\\Logs\\Serial";
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
@@ -4303,6 +4337,19 @@ static void test_fat32_clean_up_wants_the_directory_by_name(void)
     if (n)
         vfs_close(n);
     TEST_ASSERT(vfs_open_listed(path) == NULL, "but not for a clean-up");
+    fx_cold(&fx);
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.fail_read_once = 1;
+    TEST_ASSERT(vfs_open_listed(path) == NULL, "nor when the first read of the directory fails");
+    TEST_ASSERT_EQ(fx.fail_read_lba == FX_NO_FAULT, 1, "as it did");
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fail_read_once = 0;
+    TEST_ASSERT_EQ(vfs_mkdir_listed(path), -1, "and no directory of that name can be made");
+    logs[0] = serial[0] = letter;
+    TEST_ASSERT_EQ(vfs_mkdir_listed(logs), 0, "another one is made");
+    TEST_ASSERT_EQ(vfs_mkdir_listed(serial), 0, "with one inside it");
+    TEST_ASSERT_EQ(vfs_mkdir_listed(logs), 0, "and is there the next time");
+    TEST_ASSERT_EQ(fx_listed(&root.node, "Logs"), 1u, "once");
     TEST_ASSERT_EQ(wer_prune_reports(path, 0u), 0u, "which deletes nothing in it");
     TEST_ASSERT_EQ(fx_listed(&inside.node, "p_20260101000000.json"), 1u, "so the file stays");
     n = vfs_open_listed(shown);
@@ -9414,6 +9461,7 @@ static void test_fat32_rename_of_an_open_file(void)
     for (kind = FREE; kind < KINDS; kind++) {
         const char *from = kind == OWN_ALIAS ? "example.txt" : "A.TXT";
         const char *to = kind == OWN_ALIAS ? "EXAMPL~1.TXT" : "B.TXT";
+        const char *shown = kind == OWN_ALIAS ? "exampl~1.txt" : "b.txt";   /* a short name alone */
         struct fx_volume fx;
         struct fat32_file root;
         struct vfs_node *held, *fresh, *over;
@@ -9447,7 +9495,8 @@ static void test_fat32_rename_of_an_open_file(void)
                        kind == OVER_UNSURE, "renamed while open");
         fx.fault_lba = FX_NO_FAULT;
         TEST_ASSERT(fat32_dir_ops.finddir(&root.node, to) == held, "the new name is the open file");
-        TEST_ASSERT_EQ(strcmp(held->name, to), 0, "which knows its name");
+        TEST_ASSERT_EQ(strcmp(held->name, shown), 0, "which goes by the name");
+        TEST_ASSERT_EQ(fx_listed(&root.node, shown), 1u, "its directory lists");
 
         fresh = fx_populated(&fx, &root, from, 0);
         TEST_ASSERT(fresh != NULL && fresh != held, "the old name is another file");
@@ -11242,6 +11291,8 @@ void test_register_fat32(void)
                             test_fat32_open_file_is_its_own_entry, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an entry naming its directory is refused",
                             test_fat32_entry_naming_its_directory_is_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a replacing file takes the kept name",
+                            test_fat32_replacing_file_takes_the_kept_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: clean-up wants the directory by name",
                             test_fat32_clean_up_wants_the_directory_by_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a clusterless directory is not the root",

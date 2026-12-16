@@ -231,8 +231,21 @@ int vfs_resolve_path(const char *cwd, const char *in, char *out, uint32_t out_si
 }
 
 /* --- Internal: walk a path from a root node --- */
-/* Splits path by backslash and walks each component via finddir */
-static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
+/* 1 when two names are one to the case-insensitive file systems. */
+static int names_equal(const char *a, const char *b)
+{
+    uint32_t ca, cb;
+
+    do {
+        ca = nls_name_fold_next(&a);
+        cb = nls_name_fold_next(&b);
+    } while (ca == cb && ca != 0);
+    return ca == cb;
+}
+
+/* Splits path by backslash and walks each component via finddir. With `listed`, a part
+ * has to be the name its directory lists the entry by, not its 8.3 alias. */
+static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, int listed)
 {
     struct vfs_node *current = root;
     char component[VFS_MAX_NAME];
@@ -253,7 +266,7 @@ static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
                     return (struct vfs_node *)0;
 
                 current = current->ops->finddir(current, component);
-                if (!current)
+                if (!current || (listed && current->name[0] && !names_equal(current->name, component)))
                     return (struct vfs_node *)0;
 
                 ci = 0;
@@ -269,6 +282,11 @@ static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
     }
 
     return current;
+}
+
+static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
+{
+    return walk_parts(root, path, 0);
 }
 
 /* --- Public: a path in the spelling its directories hold --- */
@@ -1076,19 +1094,26 @@ int vfs_unlink_in(struct vfs_node *dir, const char *name)
 
 struct vfs_node *vfs_open_listed(const char *path)
 {
-    char *buf = (char *)kmalloc(3u * VFS_MAX_PATH);
-    char *held, *want;
-    int same;
+    const char *rest;
+    int idx = path ? parse_drive(path, &rest) : -1;
 
-    if (!buf)
+    if (idx < 0 || !mounts[idx].mounted || !walk_parts(mounts[idx].root, rest, 1))
         return (struct vfs_node *)0;
-    held = buf + VFS_MAX_PATH;
-    want = held + VFS_MAX_PATH;
-    same = vfs_path_true(path, buf, VFS_MAX_PATH) == 0 &&
-           vfs_path_fold(buf, held, VFS_MAX_PATH) == 0 &&
-           vfs_path_fold(path, want, VFS_MAX_PATH) == 0 && str_eq(held, want);
-    kfree(buf);
-    return same ? vfs_open(path, VFS_O_READ) : (struct vfs_node *)0;
+    return vfs_open(path, VFS_O_READ);
+}
+
+int vfs_mkdir_listed(const char *path)
+{
+    struct vfs_node *n = vfs_open_listed(path);
+    int rc;
+
+    if (!n && path && vfs_create(path, VFS_DIRECTORY) == 0)
+        n = vfs_open_listed(path);
+    if (!n)
+        return -1;
+    rc = (n->type & VFS_DIRECTORY) ? 0 : -1;
+    vfs_close(n);
+    return rc;
 }
 
 int vfs_unlink_listed(struct vfs_node *dir, const char *name)

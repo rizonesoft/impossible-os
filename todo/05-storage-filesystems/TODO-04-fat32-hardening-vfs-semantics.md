@@ -945,6 +945,16 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 > - Canonical doc: `docs/storage/fat32-vfs.md`.
 > - Scope boundary: 255 bytes a name (section 27); native calls still carry one byte per character (02-kernel-core/TODO-12 section 48).
 
+- [x] A failed directory lookup can authorize cleanup through an 8.3 alias
+  - P1, plan pass at `095de2516`, `src/kernel/fs/vfs.c:1087-1091`
+  - Fixed: `vfs_open_listed` walks the path itself, and a part that does not resolve, or resolves under another name, refuses it; test "clean-up wants the directory by name".
+- [x] Boot log rotation still follows directory aliases and deletes unrelated files
+  - P1, plan pass at `095de2516`, `src/kernel/fs/vfs.c:1117-1148`
+  - Fixed where every BlackBox writer is covered: `src/kernel/main/boot_storage.c` accepts `X:` only with each managed directory there by its own name (`vfs_mkdir_listed`), and otherwise closes and unmounts it; same test.
+- [x] Rename-replace publishes the destination alias as the open file's real name
+  - P2, plan pass at `095de2516`, `src/kernel/fs/fat32/fat32_write.c:325-338`
+  - Fixed for all three kinds of rename: an open node takes the name its entry is listed by; tests "a replacing file takes the kept name" and "a file renamed while it is open".
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

@@ -495,6 +495,38 @@ static void boot_blackbox_manage_space(void)
     }
 }
 
+/* The directories the BlackBox writers use, a parent before its children. 0 when each is
+ * there by its own name: on a disk written elsewhere one can be the 8.3 name of somebody's
+ * own directory, and the writers rotate, replace and delete files by fixed names. */
+static int boot_blackbox_dirs(void)
+{
+    static const char *const dirs[] = {
+        "X:\\Logs", "X:\\Logs\\Serial", "X:\\Boot", "X:\\Crash",
+        "X:\\Crash\\WER", "X:\\Perf", "X:\\Diag", "X:\\Tools"
+    };
+    uint32_t d;
+
+    for (d = 0; d < sizeof(dirs) / sizeof(dirs[0]); d++)
+        if (vfs_mkdir_listed(dirs[d]) != 0) {
+            klog(LOG_WARN, "boot", "BlackBox: no directory %s of its own", dirs[d]);
+            return -1;
+        }
+    return 0;
+}
+
+/* Take X: away, closed cleanly, so that no writer follows a fixed path into it: the logs
+ * go to C:\, as on a machine with no BlackBox. */
+static void boot_blackbox_drop(void)
+{
+    struct vfs_node *root = vfs_get_drive_root('X');
+    struct fat32_volume *vol = root ? fat32_volume_from_root(root) : (struct fat32_volume *)0;
+
+    klog(LOG_ERROR, "boot", "BlackBox: not used this session, its directories are not all there");
+    if (vol && fat32_mark_clean(vol) == 0 && vfs_flush(root) != 0)
+        klog(LOG_WARN, "boot", "BlackBox: not closed cleanly; the next mount checks it");
+    (void)vfs_unmount('X');
+}
+
 void boot_phase2(void)
 {
     uint32_t i;
@@ -944,27 +976,14 @@ void boot_phase2(void)
     boot_progress(2, "PARTITION", POST16_PARTITION_OK);
 
     /* --- BlackBox directory skeleton (X:\) ---
-     * Try every dir on every boot. vfs_create on an existing FAT32
-     * directory is a silent no-op (fat32_create_dir_vol returns -1
-     * when the dirent already exists), so re-running is safe. The
-     * old "probe Logs and skip everything if it exists" gate left
-     * Diag/Perf/Crash/Tools missing whenever Logs survived but a
-     * sibling didn't (firmware crash mid-skeleton, manual deletion,
-     * mismatch between BlackBox builds). */
-    {
-        static const char *bb_dirs[] = {
-            "X:\\Logs", "X:\\Logs\\Serial", "X:\\Boot", "X:\\Crash",
-            "X:\\Crash\\WER", "X:\\Perf", "X:\\Diag", "X:\\Tools"
-        };
-        uint32_t d;
-        for (d = 0; d < sizeof(bb_dirs) / sizeof(bb_dirs[0]); d++) {
-            if (vfs_create(bb_dirs[d], VFS_DIRECTORY) == 0)
-                klog(LOG_INFO, "boot", "BlackBox: created %s",
-                     bb_dirs[d]);
-        }
+     * Every directory, on every boot: a sibling can be missing while Logs is there.
+     * Once more after the clean-up, which can free the space one needed. */
+    if (vfs_is_mounted('X')) {
+        (void)boot_blackbox_dirs();
+        boot_blackbox_manage_space();
+        if (boot_blackbox_dirs() != 0)
+            boot_blackbox_drop();
     }
-
-    boot_blackbox_manage_space();
 
     /* End of the BlackBox X:\ skeleton + cleanup window -- pet the watchdog
      * (boot_progress supersets the raw POST16 port-0x80 write with a WDAT pet
