@@ -5,8 +5,9 @@
 #   bash scripts/watcher/watcher.sh start      # recorder + watcher session (tmux), then attach
 #   bash scripts/watcher/watcher.sh attach     # attach to the live watcher
 #   bash scripts/watcher/watcher.sh stop       # stop the watcher session (the recorder stays up)
+#   bash scripts/watcher/watcher.sh stop --ask # the same from the desktop shortcut: asks first, and waits at the end
 #   bash scripts/watcher/watcher.sh status
-#   bash scripts/watcher/watcher.sh install    # the recorder service + the "Impossible OS - Watcher" shortcut
+#   bash scripts/watcher/watcher.sh install    # the recorder service + the two "Impossible OS - ..." watcher shortcuts
 #
 # The session reads from the primary checkout and never edits it: a machinery fix is made in a
 # throwaway worktree that is removed once the fix is on main. Data: .claude/overnight/watcher/
@@ -68,6 +69,14 @@ case "${1:-}" in
     T attach -t "=$SESSION" ;;
   attach) T attach -t "=$SESSION" ;;
   stop)
+    if [ "${2:-}" = --ask ]; then
+      printf 'Stop the watcher? Its conversation ends; main and the other projects keep running. [y/N] '
+      read -r answer || answer=
+      case "$answer" in y|Y|yes|Yes) ;; *) echo "left running"; exit 0 ;; esac
+      bash "${BASH_SOURCE[0]}" stop; rc=$?
+      printf 'Press Enter to close. '; read -r _ || true
+      exit "$rc"
+    fi
     why=$(Tb kill-session -t "=$SESSION" 2>&1)
     case "$?:$why" in
       0:*|1:"can't find session: "*|1:"no server running on "*|1:"error connecting to "*" (No such file or directory)")
@@ -80,5 +89,5 @@ case "${1:-}" in
     echo "needs-timer: $(systemctl --user is-active "$NEEDS_TIMER" 2>/dev/null || true)"
     tail -3 "$D/steering.log" 2>/dev/null ;;
   install) install_recorder && install_needs_timer && bash "$HERE/shortcut.sh" ;;
-  *) sed -n 2,13p "$0"; exit 2 ;;
+  *) sed -n 2,14p "$0"; exit 2 ;;
 esac

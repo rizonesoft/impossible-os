@@ -290,6 +290,20 @@ class OverlayTest(unittest.TestCase):
                 self.assertEqual([p.name for p in Path(tmp).iterdir()], ["launcher.ico"])
 
 class WatcherBadgeTest(unittest.TestCase):
+    def test_the_stopped_watcher_is_told_from_the_live_one_and_from_the_runs_stop(self):
+        """At every size the desktop draws, down to 16 pixels: a grey scope with a red centre."""
+        for size in icon.SIZES:
+            c = int(size - size * 0.24 - max(0.25, size * 0.01))
+            out = icon.radar_badge_frame(size, solid(size), stopped=True)
+            live = icon.radar_badge_frame(size, solid(size))
+            run = icon.badge_frame(size, solid(size), *icon.BADGES["stop"])
+            at = (c * size + c) * 4
+            self.assertGreater(out[at], 2 * out[at + 2], size)                  # red at the centre
+            edge = (c * size + int(c - size * 0.24 * 0.72)) * 4
+            self.assertLess(max(out[edge:edge + 3]) - min(out[edge:edge + 3]), 40, size)   # grey around it
+            self.assertNotEqual(out, live)
+            self.assertNotEqual(out, run)
+
     def test_the_watcher_carries_its_scope_and_no_number(self):
         """Until 2026-12-16 the watcher's icon also drew a 9, its number among the lanes."""
         size = 128

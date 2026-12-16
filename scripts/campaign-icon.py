@@ -34,7 +34,7 @@ import struct
 import sys
 import zlib
 
-USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop|watcher> <target.ico>\n"
+USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop|watcher|watcher-stop> <target.ico>\n"
          "       campaign-icon.py overlay <base.png or .ico> <claude|agy|codex|wordpress|site> <target.ico>\n"
          "       campaign-icon.py frames <large.png> <small.png> <target.ico>")
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
@@ -52,6 +52,8 @@ CONTROLS = {
     "stop": ("#D93A3A", "stop"),
     # The run watcher (scripts/watcher/): the badge is itself a radar scope (radar_badge_frame).
     "watcher": ("#0B1F3A", None),
+    # The same scope switched off, with a red stop square: never mistaken for the run's own red stop.
+    "watcher-stop": ("#3B424C", None),
 }
 BADGES = {**RUNNERS, **CONTROLS}
 MARKS = {
@@ -446,10 +448,11 @@ def badge_frame(size: int, rgba: bytearray, fill: str, mark: str | None) -> byte
     return out
 
 
-def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
+def radar_badge_frame(size: int, rgba: bytearray, stopped: bool = False) -> bytearray:
     """`rgba` with the watcher's badge in the bottom right: the badge disc is a radar scope filling the whole
     badge (white ring, navy face, a cyan sweep from noon to three o'clock, a centre and lane blips, the one in the sweep cut out in the face's navy),
-    not a mark inside a disc. Below MARK_FROM pixels only the face and the sweep are drawn."""
+    not a mark inside a disc. Below MARK_FROM pixels only the face and the sweep are drawn. STOPPED draws the scope
+    switched off: a grey face and lines, no sweep and no blips, and a red square ringed in white at its centre."""
     out = bytearray(rgba)
     radius = size * 0.24
     c = size - radius - max(0.25, size * 0.01)
@@ -466,13 +469,18 @@ def radar_badge_frame(size: int, rgba: bytearray) -> bytearray:
         return list(reversed(disc(x, y, r)))
 
     fill([circle(c, c, radius)], "#FFFFFF")
-    fill([circle(c, c, face)], "#0B1F3A")
+    fill([circle(c, c, face)], "#3B424C" if stopped else "#0B1F3A")
     if size >= MARK_FROM:
         w = max(0.6, face * 0.06)
         fill([disc(0, 0, 0.62), hole(0, 0, 0.62 - w / face),
               [(c - w / 2, c - face), (c + w / 2, c - face), (c + w / 2, c + face), (c - w / 2, c + face)],
               [(c - face, c - w / 2), (c + face, c - w / 2), (c + face, c + w / 2), (c - face, c + w / 2)]],
-             "#1E6A86")
+             "#7B8592" if stopped else "#1E6A86")
+    if stopped:
+        for half, colour in ((0.56, "#FFFFFF"), (0.44, "#E5383B")):
+            lo, hi = c - half * face, c + half * face
+            fill([[(lo, lo), (hi, lo), (hi, hi), (lo, hi)]], colour)
+        return out
     sweep = [(c, c)] + [(c + face * math.sin(math.radians(a)), c - face * math.cos(math.radians(a)))
                         for a in range(0, 91, 5)]
     fill([sweep], "#22D3EE")
@@ -552,8 +560,9 @@ def write_atomic(target: Path, data: bytes) -> None:
 def badge(source: Path, runner: str, target: Path) -> None:
     fill, mark = BADGES[runner]
     frames = base_frames(source)
-    if runner == "watcher":
-        out = [(size, write_png(size, size, radar_badge_frame(size, frame_at(frames, size)))) for size in SIZES]
+    if runner in ("watcher", "watcher-stop"):
+        out = [(size, write_png(size, size, radar_badge_frame(size, frame_at(frames, size), runner == "watcher-stop")))
+               for size in SIZES]
     else:
         out = [(size, write_png(size, size, badge_frame(size, frame_at(frames, size), fill, mark)))
                for size in SIZES]
