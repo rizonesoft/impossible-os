@@ -4450,6 +4450,83 @@ static void test_fat32_cache_age_survives_the_wrap(void)
     }
 }
 
+/* A name or a path too long for the VFS is refused or walked whole, never cut to fit: cut, it
+ * is the name of another file, which the open would empty, or another directory. */
+static void test_fat32_long_paths_are_never_cut(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+    struct vfs_stat st;
+    char letter, *path, *other;
+    uint32_t seps, i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    path = (char *)kmalloc(2048u);
+    other = path + 1024;
+    fx_root_dir(&fx, &root);
+    letter = fx_mount(&root);
+    if (!path || !letter) {
+        TEST_SKIP("no memory or no free drive letter");
+        kfree(path);
+        fx_close(&fx);
+        return;
+    }
+    memcpy(path, "Z:\\", 4);
+    path[0] = letter;
+    memset(path + 3, 'n', 256u);
+    path[3 + 255] = 0;                          /* 255 bytes: the longest name */
+    n = vfs_open(path, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n != NULL, "the longest name is made");
+    if (n) {
+        TEST_ASSERT_EQ(vfs_write(n, 0, 4u, (const uint8_t *)"kept"), 4, "and holds data");
+        vfs_close(n);
+    }
+    path[3 + 255] = 'n';
+    path[3 + 256] = 0;
+    TEST_ASSERT(vfs_open(path, VFS_O_WRITE | VFS_O_TRUNC) == NULL, "one byte more opens nothing");
+    TEST_ASSERT(vfs_open(path, VFS_O_WRITE | VFS_O_CREATE | VFS_O_TRUNC) == NULL, "and makes nothing");
+    TEST_ASSERT(vfs_stat(path, &st) != 0, "nor has it a size");
+    TEST_ASSERT(vfs_unlink(path) != 0, "nor is it deleted");
+    path[3 + 255] = 0;
+    TEST_ASSERT_EQ(vfs_stat(path, &st), 0, "the file of 255 bytes is there");
+    TEST_ASSERT_EQ(st.size, 4u, "with its data");
+    TEST_ASSERT_EQ(vfs_unlink(path), 0, "and goes by its own name");
+
+    TEST_ASSERT_EQ(vfs_create(path, VFS_DIRECTORY), 0, "a directory of the longest name");
+    memcpy(path + 3 + 255, "n\\F.TXT", 8);
+    TEST_ASSERT(vfs_create(path, VFS_FILE) != 0, "is not the parent of a path with a longer one");
+
+    path[3] = 0;
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "Sub", VFS_DIRECTORY), 0, "a directory Sub");
+    /* A path whose directory part ends past the 511th byte, by separators alone. */
+    for (seps = 505u; seps < 600u; seps += 47u) {
+        memset(path + 2, '\\', seps);
+        memcpy(path + 2 + seps, "Sub\\A.TXT", 10);
+        memcpy(other, path, 2u + seps);
+        memcpy(other + 2 + seps, "Sub\\B.TXT", 10);
+        TEST_ASSERT_EQ(vfs_create(path, VFS_FILE), 0, "a file made by a long path");
+        TEST_ASSERT_EQ(fx_listed(&root.node, "A.TXT"), 0u, "is not in another directory");
+        TEST_ASSERT_EQ(vfs_rename(path, other), 0, "it is renamed by one");
+        TEST_ASSERT(vfs_stat(path, &st) != 0 && vfs_stat(other, &st) == 0, "in its place");
+        TEST_ASSERT_EQ(vfs_unlink(other), 0, "and deleted by one");
+        TEST_ASSERT(vfs_stat(other, &st) != 0, "itself");
+    }
+
+    /* The kernel's fold, like the one Windows uses, is by UTF-16 unit: letters past U+FFFF
+     * (here Deseret) keep their case. */
+    for (i = 0; i < 2u; i++) {
+        static const char *const deseret[] = { "\xF0\x90\x90\x80.TXT", "\xF0\x90\x90\xA8.TXT" };
+
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, deseret[i]) == NULL, "a letter past U+FFFF in one case");
+        TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, deseret[i], VFS_FILE), 0, "is a name of its own");
+    }
+    (void)vfs_unmount(letter);
+    kfree(path);
+    fx_close(&fx);
+}
+
 /* A clean-up of "Boot" never works in a directory that only has that as its 8.3 name. */
 static void test_fat32_clean_up_wants_the_directory_by_name(void)
 {
@@ -5785,6 +5862,23 @@ static void test_fat32_long_directory_costs(void)
         TEST_ASSERT_EQ(f != NULL, i != 0, "only a name that is there is found");
         TEST_ASSERT(!f || f == &fx.vol->dir_files[10], "in its own window");
     }
+
+    /* Nor when no page can be had at all until the lookup ends. */
+    fx_cold(&fx);
+    fat32_dir_index_release(fx.vol);
+    TEST_ASSERT(fat32_dir_listing_find(fx.vol, dir, "E0000970.DAT") != NULL, "eight windows indexed");
+    fx.watch_sectors = 0;
+    refused = pmm_alloc_fail_injections_triggered();
+    pmm_alloc_fail_max_injections_set(64u);     /* every page asked for, not only the next */
+    pmm_alloc_fail_countdown_set(1u);
+    f = fat32_dir_listing_find(fx.vol, dir, "NOWHERE.TXT");
+    pmm_alloc_fail_countdown_clear();
+    pmm_alloc_fail_max_injections_clear();
+    refused = pmm_alloc_fail_injections_triggered() - refused;
+    TEST_ASSERT(refused >= 1u && refused <= 2u, "the page is not asked for at every window");
+    TEST_ASSERT(f == NULL, "a missing name is missing without memory too");
+    TEST_ASSERT_EQ(fx.watch_sectors, 4u * one, "from the four windows that were not indexed");
+    TEST_ASSERT_EQ(fx.vol->dir_index[0] ? fx.vol->dir_index[0]->windows : 0u, 8u, "and the index stays as it was");
 
     /* With every cached sector waiting to be written, a change still reads its sector once. */
     f = (struct fat32_file *)fat32_dir_ops.finddir(&parent.node, "E0000700.DAT");
@@ -11636,6 +11730,8 @@ void test_register_fat32(void)
                             test_fat32_short_names_run_out, TEST_CAT_FS);
     test_suite_register_cat("FAT32: short name avoids long names",
                             test_fat32_short_name_avoids_long_names, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: long paths are never cut",
+                            test_fat32_long_paths_are_never_cut, TEST_CAT_FS);
     test_suite_register_cat("FAT32: long directory costs",
                             test_fat32_long_directory_costs, TEST_CAT_FS);
     test_suite_register_cat("FAT32: open by short name",

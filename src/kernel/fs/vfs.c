@@ -243,9 +243,11 @@ static int names_equal(const char *a, const char *b)
     return ca == cb;
 }
 
-/* Splits path by backslash and walks each component via finddir. With `listed`, a part
- * has to be the name its directory lists the entry by, not its 8.3 alias. */
-static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, int listed)
+/* Splits path by backslash, up to its end or to `end`, and walks each component via
+ * finddir. With `listed`, a part has to be the name its directory lists the entry by, not
+ * its 8.3 alias. A part longer than any name is in no directory: cut to fit, it would be
+ * the name of another file. */
+static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, const char *end, int listed)
 {
     struct vfs_node *current = root;
     char component[VFS_MAX_NAME];
@@ -257,7 +259,7 @@ static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, int 
         return root;
 
     while (1) {
-        if (*p == '\\' || *p == '/' || *p == '\0') {
+        if (p == end || *p == '\\' || *p == '/' || *p == '\0') {
             if (ci > 0) {
                 component[ci] = '\0';
 
@@ -272,11 +274,12 @@ static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, int 
                 ci = 0;
             }
 
-            if (*p == '\0')
+            if (p == end || *p == '\0')
                 break;
         } else {
-            if (ci < VFS_MAX_NAME - 1)
-                component[ci++] = *p;
+            if (ci == VFS_MAX_NAME - 1)
+                return (struct vfs_node *)0;
+            component[ci++] = *p;
         }
         p++;
     }
@@ -286,7 +289,24 @@ static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, int 
 
 static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
 {
-    return walk_parts(root, path, 0);
+    return walk_parts(root, path, (const char *)0, 0);
+}
+
+/* The last part of `path`, which is all of it when it has no separator. */
+static const char *last_part(const char *path)
+{
+    const char *name = path;
+
+    for (; *path; path++)
+        if (*path == '\\' || *path == '/')
+            name = path + 1;
+    return name;
+}
+
+/* The directory that holds the last part, `name`, of `path`. */
+static struct vfs_node *walk_parent(struct vfs_node *root, const char *path, const char *name)
+{
+    return walk_parts(root, path, name, 0);
 }
 
 /* --- Public: a path in the spelling its directories hold --- */
@@ -630,7 +650,7 @@ static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, 
         VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
 
     /* Walk the path to find the node */
-    node = walk_parts(mounts[idx].root, rest, listed);
+    node = walk_parts(mounts[idx].root, rest, (const char *)0, listed);
     if (node && (flags & VFS_O_CREATE) && (flags & VFS_O_EXCL))
         VFS_OPEN_FAIL(VFS_OPEN_EEXIST);   /* exclusive create: the name exists */
     if (!node) {
@@ -1000,32 +1020,13 @@ int vfs_create(const char *path, uint8_t type)
     int idx;
     struct vfs_node *parent;
     const char *name;
-    const char *p;
-    char parent_path[VFS_MAX_PATH];
-    uint32_t len;
 
     idx = parse_drive(path, &rest);
     if (idx < 0 || !mounts[idx].mounted)
         return -1;
 
-    /* Find the last path separator to split parent/name */
-    name = rest;
-    p = rest;
-    while (*p) {
-        if (*p == '\\' || *p == '/')
-            name = p + 1;
-        p++;
-    }
-
-    /* Build parent path */
-    len = (uint32_t)(name - rest);
-    if (len > 0) {
-        str_copy(parent_path, rest, len < VFS_MAX_PATH ? len + 1 : VFS_MAX_PATH);
-        parent_path[len > 0 ? len - 1 : 0] = '\0';   /* remove trailing slash */
-        parent = walk_path(mounts[idx].root, parent_path);
-    } else {
-        parent = mounts[idx].root;
-    }
+    name = last_part(rest);
+    parent = walk_parent(mounts[idx].root, rest, name);
 
     if (!parent || !parent->ops || !parent->ops->create)
         return -1;
@@ -1042,30 +1043,13 @@ int vfs_unlink(const char *path)
     int idx;
     struct vfs_node *parent;
     const char *name;
-    const char *p;
-    char parent_path[VFS_MAX_PATH];
-    uint32_t len;
 
     idx = parse_drive(path, &rest);
     if (idx < 0 || !mounts[idx].mounted)
         return -1;
 
-    name = rest;
-    p = rest;
-    while (*p) {
-        if (*p == '\\' || *p == '/')
-            name = p + 1;
-        p++;
-    }
-
-    len = (uint32_t)(name - rest);
-    if (len > 0) {
-        str_copy(parent_path, rest, len < VFS_MAX_PATH ? len + 1 : VFS_MAX_PATH);
-        parent_path[len > 0 ? len - 1 : 0] = '\0';
-        parent = walk_path(mounts[idx].root, parent_path);
-    } else {
-        parent = mounts[idx].root;
-    }
+    name = last_part(rest);
+    parent = walk_parent(mounts[idx].root, rest, name);
 
     if (!parent || !parent->ops || !parent->ops->unlink)
         return -1;
@@ -1081,8 +1065,7 @@ int vfs_unlink(const char *path)
          * backs `parent` (FAT32 per-volume dir_files cache) -- its
          * fs_data would then describe a child and the unlink would scan
          * the wrong cluster. Re-resolve parent before dispatching. */
-        parent = (len > 0) ? walk_path(mounts[idx].root, parent_path)
-                           : mounts[idx].root;
+        parent = walk_parent(mounts[idx].root, rest, name);
         if (!parent || !parent->ops || !parent->ops->unlink)
             return -1;
     }
@@ -1194,9 +1177,6 @@ int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags)
     int old_idx, new_idx;
     struct vfs_node *old_parent, *new_parent;
     const char *old_name, *new_name;
-    const char *p;
-    char parent_path[VFS_MAX_PATH];
-    uint32_t len;
 
     /* Both paths must be on the same drive */
     old_idx = parse_drive(old_path, &old_rest);
@@ -1206,39 +1186,11 @@ int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags)
     if (!mounts[old_idx].mounted)
         return -1;
 
-    /* Split old_path into parent + name */
-    old_name = old_rest;
-    p = old_rest;
-    while (*p) {
-        if (*p == '\\' || *p == '/')
-            old_name = p + 1;
-        p++;
-    }
-    len = (uint32_t)(old_name - old_rest);
-    if (len > 0) {
-        str_copy(parent_path, old_rest, len < VFS_MAX_PATH ? len + 1 : VFS_MAX_PATH);
-        parent_path[len > 0 ? len - 1 : 0] = '\0';
-        old_parent = walk_path(mounts[old_idx].root, parent_path);
-    } else {
-        old_parent = mounts[old_idx].root;
-    }
+    old_name = last_part(old_rest);
+    old_parent = walk_parent(mounts[old_idx].root, old_rest, old_name);
 
-    /* Split new_path into parent + name */
-    new_name = new_rest;
-    p = new_rest;
-    while (*p) {
-        if (*p == '\\' || *p == '/')
-            new_name = p + 1;
-        p++;
-    }
-    len = (uint32_t)(new_name - new_rest);
-    if (len > 0) {
-        str_copy(parent_path, new_rest, len < VFS_MAX_PATH ? len + 1 : VFS_MAX_PATH);
-        parent_path[len > 0 ? len - 1 : 0] = '\0';
-        new_parent = walk_path(mounts[new_idx].root, parent_path);
-    } else {
-        new_parent = mounts[new_idx].root;
-    }
+    new_name = last_part(new_rest);
+    new_parent = walk_parent(mounts[new_idx].root, new_rest, new_name);
 
     if (!old_parent || !new_parent)
         return -1;
@@ -1259,11 +1211,9 @@ int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags)
          * filesystem's directory node cache with THIS directory's
          * children, clobbering the slot backing the parent -- the rename
          * would then target the wrong cluster. Re-resolve before
-         * dispatching (parent_path still holds the new-path parent,
-         * which equals the old-path parent per the same-directory check
-         * above). */
-        old_parent = (len > 0) ? walk_path(mounts[new_idx].root, parent_path)
-                               : mounts[new_idx].root;
+         * dispatching (the new path's parent is the old one's, by the
+         * same-directory check above). */
+        old_parent = walk_parent(mounts[new_idx].root, new_rest, new_name);
         if (!old_parent || !old_parent->ops || !old_parent->ops->rename)
             return -1;
     }

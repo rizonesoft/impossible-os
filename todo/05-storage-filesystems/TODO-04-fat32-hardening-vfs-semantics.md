@@ -896,7 +896,7 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] Writing: a name is encoded from UTF-8 to UTF-16 and its slots counted in units; invalid UTF-8 and the characters Windows refuses in a name are refused before any write (test "unstorable names refused")
 - [x] `nls_cp_utf8_next` in `src/kernel/nt/nls_cp.c` is the one decoder; the fuzz target builds with it and checks that every name read from a disk is valid UTF-8 and encodes back to the same units
 - [x] Short names: a character past ASCII becomes `_`, and a file gets `~1` to `~99`, then a tail over a hash of its name; a first byte of 0xE5 from another system is stored as 0x05
-- [x] Lookup ignores case past ASCII: the kernel's own fold now covers every script, from a table generated from the Unicode data (`tools/gen_upcase_table.py`), so object and registry names fold the same way
+- [x] Lookup ignores case past ASCII: the kernel's own fold now covers every letter up to U+FFFF, as on Windows, from a table generated from the Unicode data (`tools/gen_upcase_table.py`), so object and registry names fold the same way
 - [x] A name is at most 255 bytes of UTF-8 (`FAT32_MAX_NAME`, the VFS entry name) and a longer one is refused before any write; one another system wrote is listed and opened by its 8.3 name (Q162)
   - Windows allows 255 UTF-16 units, up to 765 bytes; names and paths of that length are section 27.
 - [x] A file or directory opens by its 8.3 name too, from the same index, with no second walk of a long directory (test "open by short name")
@@ -1007,6 +1007,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - Same pass: a date change reads its sector once, and a long name is read a sector at a time.
 - [x] An index refused memory part-way keeps what it holds, and the lookup reads only the rest (performance pass at `e44014a19`)
   - Same pass: a date or attribute change writes back the sector it checked, so it reads it once with the cache full of unwritten sectors too.
+
+- [x] [plan-delivery] An overlong component can truncate an existing file
+  - P1, completion pass at `795fb3792`, `src/kernel/fs/vfs.c:277-280`
+  - Fixed: a part longer than 255 bytes resolves to nothing, and create, delete and rename walk the parent in the path itself instead of a copy cut at 511 bytes, which also wrote past its buffer; test "long paths are never cut".
+- [x] [record] The completed case-fold item claims coverage beyond the implemented table
+  - P3, completion pass at `795fb3792`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899`
+  - Fixed: the item and `docs/storage/fat32-vfs.md` state the limit (U+FFFF, the same as Windows), and the same test holds it.
 
 ---
 
