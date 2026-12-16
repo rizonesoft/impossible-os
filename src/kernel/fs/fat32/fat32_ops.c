@@ -2072,10 +2072,8 @@ int fat32_seal_volume(struct vfs_node *root, char letter)
         klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
         left = 1;
     }
-    /* A repair asked for, before the seal or by a lookup since, also in a session that only
-     * read: the clean mark of the last session, or one just staged, would have the next
-     * mount skip it. The in-use marker may be newer than any flush, or not written yet
-     * after an error, so it is written and made durable here. */
+    /* A repair asked for marked the volume in use when it was asked for, which may be later
+     * than any flush, or it met an error: written if it is missing, and made durable. */
     if (vol->needs_repair) {
         if (fat32_lock(vol) == 0) {
             fat32_mark_for_repair(vol);

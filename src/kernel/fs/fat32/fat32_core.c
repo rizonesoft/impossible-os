@@ -133,15 +133,14 @@ void fat32_mark_for_repair(struct fat32_volume *vol)
         klog(LOG_WARN, "fat32", "in-use marker not written: the next mount may skip the repair");
 }
 
-/* Ask for a repair at the next mount, under vol->lock. A shutdown may have staged its clean
- * mark already, in the cache or on the device, while other callers still run: it is taken
- * back here, so no order of a late lookup and the shutdown's flush leaves a volume that
- * asked for a repair marked clean. */
+/* Ask for a repair at the next mount, under vol->lock. The device is marked at once, not at
+ * shutdown: a session that only read, a power loss before any shutdown, and a clean mark a
+ * running shutdown has already staged all end the same way. After an error the next request
+ * and the shutdown (fat32_seal_volume) write it again. */
 void fat32_ask_repair(struct fat32_volume *vol)
 {
     vol->needs_repair = 1;
-    if (vol->sealed)
-        fat32_mark_for_repair(vol);
+    fat32_mark_for_repair(vol);
 }
 
 /* Every write of a mounted volume to its device. The first one of a session

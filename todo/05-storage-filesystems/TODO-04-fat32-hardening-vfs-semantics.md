@@ -991,6 +991,10 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `89e617e1d`, `src/kernel/fs/fat32/fat32_core.c:128-135`
   - Fixed: one routine closes a volume, for the shutdown and for a BlackBox given up at boot, and writes a missing in-use mark again before its last sync; test "a refusal reaches the next mount".
 
+- [x] A refusal before shutdown gets only one attempt to persist the repair mark
+  - P2, plan pass at `c1395fe5b`, `src/kernel/fs/fat32/fat32_ops.c:2079-2085`
+  - Fixed by marking the device when the repair is asked for, not at shutdown, so a power loss before any shutdown keeps the request too; the shutdown writes a mark that met an error again. Test "a refusal reaches the next mount", six orders.
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

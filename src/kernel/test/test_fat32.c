@@ -9201,10 +9201,11 @@ static struct vfs_node *fx_seal_root_of(char letter)
 /* A session that writes nothing meets an entry naming the root: before the shutdown, after
  * one clean seal, between the staging and the write-back of the clean mark, or in the
  * shutdown's device sync, also with one read error as the mark is taken back. Each time the
- * mark is off the device, durably, and the next mount repairs the entry. */
+ * mark is off the device at once, unless that error came, durably after the shutdown, and the
+ * next mount repairs the entry. */
 static void test_fat32_refusal_reaches_the_next_mount(void)
 {
-    enum { BEFORE, RESEALED, STAGED, SYNCING, UNMARKED, WHEN_COUNT };
+    enum { BEFORE, RESEALED, STAGED, SYNCING, UNMARKED, UNMARKED_FIRST, WHEN_COUNT };
     uint32_t when;
 
     for (when = BEFORE; when < WHEN_COUNT; when++) {
@@ -9235,8 +9236,17 @@ static void test_fat32_refusal_reaches_the_next_mount(void)
         fx.look_unmarked = when == UNMARKED;
         if (when == SYNCING || when == UNMARKED)
             fx.look_during_sync = root;
-        else
+        else {
+            if (when == UNMARKED_FIRST) {       /* the marker's first read fails, once */
+                fx.fail_read_lba = FX_RESERVED;
+                fx.fail_read_once = 1;
+            }
             TEST_ASSERT(fat32_dir_ops.finddir(root, "ROOTDIR") == NULL, "the entry is refused");
+            if (when != UNMARKED_FIRST)
+                TEST_ASSERT_EQ((((uint32_t *)(fx.disk + FX_RESERVED * 512u))[1] |
+                                ((uint32_t *)(fx.disk + (FX_RESERVED + FX_FAT_SECTORS) * 512u))[1]) & 0x08000000u,
+                               0u, "and the device marked at once");
+        }
         if (when == STAGED)
             TEST_ASSERT_EQ(vfs_flush(root), 0, "and the shutdown's flush goes on");
         else
