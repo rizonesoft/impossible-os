@@ -834,16 +834,18 @@ int fat32_dir_name_taken(struct fat32_volume *vol, uint32_t dir_cluster, const c
 int fat32_dir_entry_name(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
                          char name[FAT32_MAX_NAME])
 {
-    uint32_t cluster = loc->run_cluster, byte = loc->run_offset, s;
+    uint32_t cluster = loc->run_cluster, byte = loc->run_offset, loaded = 0, s;
     uint8_t sector[512];
     fat32_lfn_run_t run;
 
     fat32_lfn_run_reset(&run);
     for (s = 1u; s < loc->run_entries; s++) {
         const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&sector[byte % 512u];
+        uint32_t at = cluster_to_sector(vol, cluster) + byte / 512u;
 
-        if (fat32_read_sector(vol, cluster_to_sector(vol, cluster) + byte / 512u, sector) != 0)
+        if (at != loaded && fat32_read_sector(vol, at, sector) != 0)
             return -1;
+        loaded = at;
         if (fat32_dirent_step(&run.slots, de) == FAT32_DE_SLOT)
             fat32_lfn_run_feed(&run, (const struct fat32_lfn_entry *)de);
         if (dir_cursor_next(vol, &cluster, &byte) != 0)
@@ -1779,9 +1781,15 @@ static int dir_index_search(struct fat32_volume *vol, struct fat32_dir_index *ix
  * `name`, else the first whose 8.3 name it is. */
 static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir_cluster, const char *name)
 {
-    uint32_t alias_window = 0;
+    struct fat32_chain_walk first = FAT32_CHAIN_WALK_INIT;
+    struct fat32_dir_at at, alias_at = { 0 };   /* where the listed window starts, and the alias's */
+    uint32_t alias_window = 0, alias_base = 0;
     int alias_seen = 0;
     struct fat32_file *slot;
+
+    at.cluster = dir_cluster;
+    at.offset = 0;
+    at.walk = first;
 
     if (fat32_read_dir(vol, dir_cluster) != 0)
         return (struct fat32_file *)0;
@@ -1792,20 +1800,25 @@ static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir
         if (!alias_seen && dir_listing_search(vol, name, 1)) {
             alias_seen = 1;
             alias_window = vol->dir_window;
+            alias_base = vol->dir_base;
+            alias_at = at;
         }
         if (!vol->dir_more)
             break;
+        at.cluster = vol->dir_cont_cluster;
+        at.offset = vol->dir_cont_offset;
+        at.walk = vol->dir_cont_walk;
         if (dir_slide(vol) != 0)
             return (struct fat32_file *)0;
     }
     if (!alias_seen)
         return (struct fat32_file *)0;
     if (vol->dir_window != alias_window) {
-        if (fat32_read_dir(vol, dir_cluster) != 0)
+        vol->dir_base = alias_base;
+        vol->dir_file_count = 0;
+        vol->dir_more = 0;
+        if (dir_fill(vol, dir_cluster, alias_at.cluster, alias_at.offset, alias_at.walk, alias_window, 1) != 0)
             return (struct fat32_file *)0;
-        while (vol->dir_window < alias_window)
-            if (!vol->dir_more || dir_slide(vol) != 0)
-                return (struct fat32_file *)0;
     }
     return dir_listing_search(vol, name, 1);
 }
@@ -2273,19 +2286,16 @@ out:
     return rc;
 }
 
-/* Read the sector at `f`'s recorded place: 1 when its entry is there, 0 when the place is
- * not known or holds another entry, -1 when it could not be read. */
-static int own_place_read(struct fat32_volume *vol, const struct fat32_file *f, uint8_t *buf,
-                          uint32_t *sector_out, uint32_t *off_out)
+/* The sector and offset of `f`'s recorded place: 1, or 0 when it names none on the volume. */
+static int own_place(struct fat32_volume *vol, const struct fat32_file *f,
+                     uint32_t *sector_out, uint32_t *off_out)
 {
     if (f->dirent_cluster < 2 || f->dirent_cluster > fat32_last_cluster(vol) ||
         f->dirent_offset >= vol->bpb.sectors_per_cluster * 512u || (f->dirent_offset & 31u) != 0)
         return 0;
     *sector_out = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
     *off_out = f->dirent_offset % 512u;
-    if (fat32_read_sectors_multi(vol, *sector_out, 1, buf) != 0)
-        return -1;
-    return dirent_is_file(buf, *off_out, f);
+    return 1;
 }
 
 int fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
@@ -2294,8 +2304,8 @@ int fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
     uint8_t buf[512];
     uint32_t sector, off;
 
-    if (own_place_read(vol, f, buf, &sector, &off) != 1 ||
-        fat32_entry_misplaced(vol, f->dir_cluster, f->first_cluster))
+    if (!own_place(vol, f, &sector, &off) || fat32_read_sector(vol, sector, buf) != 0 ||
+        !dirent_is_file(buf, off, f) || fat32_entry_misplaced(vol, f->dir_cluster, f->first_cluster))
         return -1;
     __builtin_memset(loc, 0, sizeof(*loc));
     loc->dir = FAT32_DIR_CACHE_NONE;
@@ -2312,10 +2322,12 @@ int fat32_dir_own_entry(struct fat32_volume *vol, const struct fat32_file *f,
 int fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,
                     uint32_t *sector_out, uint32_t *off_out)
 {
-    int at_place = own_place_read(vol, f, buf, sector_out, off_out);
-
-    if (at_place != 0)
-        return at_place == 1 ? 0 : -1;
+    if (own_place(vol, f, sector_out, off_out)) {
+        if (fat32_read_sectors_multi(vol, *sector_out, 1, buf) != 0)
+            return -1;
+        if (dirent_is_file(buf, *off_out, f))
+            return 0;
+    }
     return fat32_find_own_entry(vol, f, buf, sector_out, off_out);
 }
 

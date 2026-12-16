@@ -1003,6 +1003,8 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] A replace takes the kept name from the entry it found, with no second walk (same pass)
 - [x] A listed open or delete walks its path once, and boot checks the BlackBox directories twice only when one was missing (same pass)
   - Rejected from that pass: hash buckets for the name index. The scan costs 11 us an open in a full 65,536-entry directory, measured on the host.
+- [x] An 8.3 name found with no memory for an index is listed again from its own window, not from the start (performance pass at `a8577ea89`)
+  - Same pass: a date change reads its sector once, and a long name is read a sector at a time.
 
 ---
 

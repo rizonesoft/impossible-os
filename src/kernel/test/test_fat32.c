@@ -5697,6 +5697,7 @@ static void test_fat32_ordered_opens_read_each_part_once(void)
  * of it, reads no more of the directory than it needs. */
 static void test_fat32_long_directory_costs(void)
 {
+    static const uint16_t late[] = { 'L', 'a', 't', 'e' };
     const uint32_t dir = 3u, windows = 12u, per = 128u, one = 8u;   /* sectors a window */
     struct fx_volume fx;
     struct vfs_dirent de;
@@ -5735,7 +5736,7 @@ static void test_fat32_long_directory_costs(void)
     when.seconds = 1700000000;
     TEST_ASSERT_EQ(fat32_set_times(fx.vol, f, (const filetime_t *)0, &when, (const filetime_t *)0), 0, "dated");
     TEST_ASSERT_EQ(fat32_set_attr(fx.vol, f, FAT32_ATTR_READ_ONLY), 0, "made read-only");
-    TEST_ASSERT(fx.watch_sectors <= 4u, "each from the entry's own sector");
+    TEST_ASSERT(fx.watch_sectors <= 1u, "from one read of the entry's own sector");
     TEST_ASSERT((fx_entry(&fx, dir + 11u, 1500u % per)->attr & FAT32_ATTR_READ_ONLY) != 0, "on the device");
     TEST_ASSERT_EQ(fat32_set_attr(fx.vol, f, FAT32_ATTR_ARCHIVE), 0, "and writable again");
 
@@ -5750,6 +5751,22 @@ static void test_fat32_long_directory_costs(void)
     TEST_ASSERT(strcmp(f->node.name, "e0001500.dat") == 0, "and goes by its name, as it is listed");
     TEST_ASSERT(fx.watch_sectors <= (windows + 2u) * one, "from one walk of the directory");
     f->node.ref_count = 0;
+
+    fx_cold(&fx);
+    fx_plant_long(&fx, dir + windows - 2u, 10u, late, 4u, "LATE~1     ");
+    fat32_dir_index_release(fx.vol);
+    fx.watch_sectors = 0;
+    refused = pmm_alloc_fail_injections_triggered();
+    pmm_alloc_fail_countdown_set(1u);           /* no memory for the index */
+    f = fat32_dir_listing_find(fx.vol, dir, "LATE~1");
+    pmm_alloc_fail_countdown_clear();
+    TEST_ASSERT(pmm_alloc_fail_injections_triggered() > refused, "the index is refused its memory");
+    TEST_ASSERT(f && memcmp(f->sfn, "LATE~1     ", 11) == 0, "an 8.3 name near the end opens without an index");
+    TEST_ASSERT(f && f == &fx.vol->dir_files[10], "from its own window");
+    TEST_ASSERT(fx.watch_sectors <= (windows + 2u) * one, "after one walk and that window");
+    TEST_ASSERT_EQ(fat32_dir_ops.readdir_entry(&parent.node, fx.vol->dir_base + 10u, &de), VFS_DIR_ENTRY,
+                   "and the listing goes on from there");
+    TEST_ASSERT(strcmp(de.name, "Late") == 0, "in the right place");
     fx_close(&fx);
 }
 
