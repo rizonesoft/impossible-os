@@ -4221,46 +4221,97 @@ static void test_fat32_open_file_is_its_own_entry(void)
     fx_close(&fx);
 }
 
-/* Two entries on one chain, as a damaged disk can hold: what one gives up stays the other's,
- * and the volume asks for a repair. */
-static void test_fat32_shared_chain_is_never_freed(void)
+/* An entry that names the root or its own directory as its data, as a damaged disk can hold:
+ * nothing opens, changes or deletes it, so the directory keeps its clusters. */
+static void test_fat32_entry_naming_its_directory_is_refused(void)
 {
-    static const char *const what[] = { "cut to a part", "emptied", "deleted", "replaced" };
+    static const char *const names[] = { "rootfile.bin", "rootdir", "selffile.bin", "selfdir" };
+    const uint32_t dir = 20u;
     struct fx_volume fx;
-    uint32_t i, k;
+    struct fat32_file parent;
+    uint32_t i;
 
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat32_set_fat_entry(fx.vol, dir, FAT32_EOC);
+    fx_root_dir(&fx, &parent);
+    parent.first_cluster = dir;
     for (i = 0; i < 4u; i++) {
-        int rc = -1;
+        struct fat32_dir_entry *de = fx_raw(&fx, dir, i);
 
-        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
-        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-        memcpy(fx_raw(&fx, FX_ROOT_CLUSTER, 0u)->name, "KEPT    BIN", 11);
-        memcpy(fx_raw(&fx, FX_ROOT_CLUSTER, 1u)->name, "OTHER   BIN", 11);
-        memcpy(fx_raw(&fx, FX_ROOT_CLUSTER, 2u)->name, "NEW     BIN", 11);
-        for (k = 0; k < 3u; k++) {
-            fx_raw(&fx, FX_ROOT_CLUSTER, k)->attr = FAT32_ATTR_ARCHIVE;
-            fx_raw(&fx, FX_ROOT_CLUSTER, k)->first_cluster_lo = k < 2u ? 20u : 30u;
-            fx_raw(&fx, FX_ROOT_CLUSTER, k)->file_size = k < 2u ? 1024u : 512u;
-        }
-        fx_cold(&fx);
-        fat32_set_fat_entry(fx.vol, 20u, 21u);
-        fat32_set_fat_entry(fx.vol, 21u, FAT32_EOC);
-        fat32_set_fat_entry(fx.vol, 30u, FAT32_EOC);
+        memcpy(de->name, i == 0 ? "ROOTFILEBIN" : i == 1u ? "ROOTDIR    " : i == 2u ? "SELFFILEBIN" : "SELFDIR    ",
+               11);
+        de->attr = (i & 1u) ? FAT32_ATTR_DIRECTORY : FAT32_ATTR_ARCHIVE;
+        de->first_cluster_lo = (uint16_t)(i < 2u ? FX_ROOT_CLUSTER : dir);
+        de->file_size = (i & 1u) ? 0u : 512u;
+    }
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, dir, "new.txt"), 0, "the directory itself works");
+    for (i = 0; i < 4u; i++) {
         fx_cold(&fx);
         fx.vol->needs_repair = 0;
-        if (i < 2u)
-            rc = fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "other.bin", i == 0 ? 100u : 0u);
-        else if (i == 2u)
-            rc = fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "other.bin");
-        else
-            rc = fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "new.bin", "other.bin", VFS_RENAME_REPLACE_EXISTING);
-        TEST_ASSERT_EQ(rc, 0, what[i]);
-        TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, 20u), 21u, "the other file keeps its first cluster");
-        TEST_ASSERT(fat32_get_fat_entry(fx.vol, 21u) >= FAT32_EOC, "and its last");
-        TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "and a repair is due");
-        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "kept.bin"), 20u, "under its own name");
-        fx_close(&fx);
+        TEST_ASSERT(fat32_dir_ops.finddir(&parent.node, names[i]) == NULL, names[i]);
+        TEST_ASSERT_EQ(fx.vol->needs_repair, 1, "does not open, and a repair is due");
+        TEST_ASSERT(fat32_dir_ops.unlink(&parent.node, names[i]) != 0, "is not deleted");
+        TEST_ASSERT(fat32_dir_ops.rmdir(&parent.node, names[i]) != 0, "nor removed");
+        TEST_ASSERT(fat32_truncate(fx.vol, dir, names[i], 0u) != 0, "nor emptied");
+        TEST_ASSERT(fat32_dir_ops.rename(&parent.node, names[i], "other", 0u) != 0, "nor renamed");
+        TEST_ASSERT(fat32_dir_ops.rename(&parent.node, "new.txt", names[i], VFS_RENAME_REPLACE_EXISTING) != 0,
+                    "nor replaced");
     }
+    TEST_ASSERT(fat32_get_fat_entry(fx.vol, FX_ROOT_CLUSTER) >= FAT32_EOC, "the root keeps its cluster");
+    TEST_ASSERT(fat32_get_fat_entry(fx.vol, dir) >= FAT32_EOC, "and the directory its own");
+    TEST_ASSERT_EQ(fx_listed(&parent.node, "new.txt"), 1u, "with its files");
+    fx_close(&fx);
+}
+
+/* A clean-up of "Boot" never works in a directory that only has that as its 8.3 name. */
+static void test_fat32_clean_up_wants_the_directory_by_name(void)
+{
+    static const uint16_t photos[] = { 'P', 'h', 'o', 't', 'o', 's' };
+    static struct vfs_fs_driver drv;
+    const uint32_t dir = 20u;
+    struct fx_volume fx;
+    struct fat32_file root, inside;
+    struct vfs_node *n;
+    char letter = 0, d, path[] = "Z:\\Boot", shown[] = "Z:\\pHOTOS\\";
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat32_set_fat_entry(fx.vol, dir, FAT32_EOC);
+    fx_root_dir(&fx, &root);
+    fx_root_dir(&fx, &inside);
+    inside.first_cluster = dir;
+    fx_plant_long(&fx, FX_ROOT_CLUSTER, 0u, photos, 6u, "BOOT       ");
+    fx_raw(&fx, FX_ROOT_CLUSTER, 1u)->attr = FAT32_ATTR_DIRECTORY;
+    fx_raw(&fx, FX_ROOT_CLUSTER, 1u)->first_cluster_lo = (uint16_t)dir;
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, dir, "p_20260101000000.json"), 0, "a file in it");
+    drv.name = "test-fat32-listed";
+    drv.ops = &fat32_dir_ops;
+    for (d = 'Z'; d > 'C' && !letter; d--)
+        if (vfs_mount(d, &drv, &root.node) == 0)
+            letter = d;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    path[0] = shown[0] = letter;
+    n = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(n != NULL, "the 8.3 name opens the directory");
+    if (n)
+        vfs_close(n);
+    TEST_ASSERT(vfs_open_listed(path) == NULL, "but not for a clean-up");
+    TEST_ASSERT_EQ(wer_prune_reports(path, 0u), 0u, "which deletes nothing in it");
+    TEST_ASSERT_EQ(fx_listed(&inside.node, "p_20260101000000.json"), 1u, "so the file stays");
+    n = vfs_open_listed(shown);
+    TEST_ASSERT(n != NULL, "its own name does, in any case");
+    if (n)
+        vfs_close(n);
+    TEST_ASSERT_EQ(wer_prune_reports(shown, 0u), 1u, "and is cleaned up");
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
 }
 
 /* A directory whose entry names no cluster is not the root: it lists nothing, and nothing is
@@ -11189,8 +11240,10 @@ void test_register_fat32(void)
                             test_fat32_names_in_two_cases, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an open file is its own entry",
                             test_fat32_open_file_is_its_own_entry, TEST_CAT_FS);
-    test_suite_register_cat("FAT32: a shared chain is never freed",
-                            test_fat32_shared_chain_is_never_freed, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an entry naming its directory is refused",
+                            test_fat32_entry_naming_its_directory_is_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: clean-up wants the directory by name",
+                            test_fat32_clean_up_wants_the_directory_by_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a clusterless directory is not the root",
                             test_fat32_clusterless_directory_is_not_the_root, TEST_CAT_FS);
     test_suite_register_cat("FAT32: refused long names",

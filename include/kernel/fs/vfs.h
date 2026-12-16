@@ -344,6 +344,9 @@ int vfs_unlink_in(struct vfs_node *dir, const char *name);
  * spelled another way. A disk written elsewhere can list two names that differ only in case,
  * and the name of the second opens the first. */
 int vfs_unlink_listed(struct vfs_node *dir, const char *name);
+/* vfs_open(path, VFS_O_READ) for a clean-up that deletes what the directory holds: NULL
+ * also when a part of `path` only matches another directory's 8.3 name. */
+struct vfs_node *vfs_open_listed(const char *path);
 
 /* Rename a file or directory (both paths must be on the same drive) */
 int vfs_rename(const char *old_path, const char *new_path);

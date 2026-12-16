@@ -928,8 +928,9 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] An unveil rule holds for a file's 8.3 alias and for its name in another case (kernel audit; test "unveil by every spelling")
 - [x] A refused index page is covered for lookup and listing (round 1; test "index page unavailable")
 - [x] A rename, a delete on close and a change of times or attributes through a handle reach the open file, not another of its name (round 2; test "an open file is its own entry")
-- [x] A truncate, delete or replace keeps a chain that another entry of the directory names too, and asks for a repair (round 2; test "a shared chain is never freed")
-  - A chain shared across directories, or joined past its first cluster, is found by the repair, which reads the whole volume.
+- [x] An entry that names the root or its own directory as its data is refused and the volume marked for repair (rounds 2 and 3; test "an entry naming its directory is refused")
+  - Round 2 asked for an owner check before any chain is freed. Round 3 showed it could prove nothing past one directory, left a cut file writable and read the directory again for each delete, so it was removed. Shared chains are the repair's, as on Windows and Linux.
+- [x] A clean-up works only in a directory that has the wanted name as its own, not as its 8.3 name (round 3; test "clean-up wants the directory by name")
 - [x] A directory whose entry names no cluster is refused, never read as the root (round 2; test "a clusterless directory is not the root")
 - [x] The low-space clean-up deletes only `.log.N` and `.jsonl.N` files, not any name holding `.log` (round 2; test "rotated log names")
 - [x] An entry is claimed by what it is shown as only when that is an 8.3 name, and a path of 511 bytes is resolved whole (round 2; tests "8.3 name claims", "unveil by every spelling")

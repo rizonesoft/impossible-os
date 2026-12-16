@@ -231,7 +231,7 @@ static int fat32_delete_file_entry(struct fat32_volume *vol, uint32_t dir_cluste
     fat32_open_slot_gone(vol, dir_cluster, loc);
 
     first = ((uint32_t)loc->de.first_cluster_hi << 16) | loc->de.first_cluster_lo;
-    if (first >= 2 && fat32_chain_is_sole(vol, dir_cluster, first, loc->cluster, loc->byte_offset))
+    if (first >= 2)
         fat32_free_chain(vol, first);
     return 0;
 }
@@ -344,8 +344,7 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     }
 
-    if (old_first >= 2 && old_first != src_first &&
-        fat32_chain_is_sole(vol, dir_cluster, old_first, dst->cluster, dst->byte_offset)) {
+    if (old_first >= 2 && old_first != src_first) {
         fat32_free_chain(vol, old_first);
         scache_flush(vol);
     }
@@ -540,13 +539,11 @@ int fat32_rename_open(struct fat32_volume *vol, const struct fat32_file *f, cons
     return fat32_rename_entry(vol, f->dir_cluster, &src, f->node.name, new_name, flags);
 }
 
-/* Set the size of the file whose short entry is at `at` in directory `dir`, its sector read
- * into `buf`, and free what a shrink leaves over. Clusters another entry of the directory
- * names too are kept, and the volume is marked for repair. 0, or -1 with nothing changed. */
-static int truncate_entry(struct fat32_volume *vol, uint32_t dir, uint32_t at_cluster, uint32_t at_offset,
-                          uint8_t *buf, uint32_t new_size)
+/* Set the size of the file whose short entry is at `off` of `buf`, as read from `sector`,
+ * and free what a shrink leaves over. 0, or -1 with nothing changed. */
+static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t off, uint8_t *buf,
+                          uint32_t new_size)
 {
-    uint32_t sector = cluster_to_sector(vol, at_cluster) + at_offset / 512u, off = at_offset % 512u;
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
     uint32_t fc = ((uint32_t)de->first_cluster_hi << 16)
@@ -566,7 +563,6 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t dir, uint32_t at_cl
         struct fat32_chain_walk cut_walk = FAT32_CHAIN_WALK_INIT;
         uint32_t c, next = FAT32_EOC;
         int ended = 0;   /* the kept part already ends the chain */
-        int tail_found = 0;
 
         /* The checked reader: this walk decides what is freed, and
          * the unchecked one reads a failed sector as end of chain,
@@ -597,13 +593,9 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t dir, uint32_t at_cl
                 keep_last = 0;
                 break;
             }
-            if (c != keep_last) {
+            if (c != keep_last)
                 fat32_run_list_add(&runs, c);
-                tail_found = 1;
-            }
         }
-        if (keep_last && tail_found && !fat32_chain_is_sole(vol, dir, fc, at_cluster, at_offset))
-            keep_last = 0;
     }
 
     /* The entry reaches the device BEFORE any cluster returns to the
@@ -626,7 +618,7 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t dir, uint32_t at_cl
     }
 
     if (new_size == 0) {
-        if (fc >= 2 && fat32_chain_is_sole(vol, dir, fc, at_cluster, at_offset))
+        if (fc >= 2)
             fat32_free_chain(vol, fc);
     } else if (keep_last >= 2) {
         uint32_t tail;
@@ -664,6 +656,7 @@ int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
 {
     struct fat32_dirent_loc loc;
     uint8_t *buf;
+    uint32_t sector;
     int rc = -1;
 
     if (fat32_dir_lookup(vol, dir_cluster, name, &loc) != 1)
@@ -671,8 +664,9 @@ int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
     buf = (uint8_t *)kmalloc(512);
     if (!buf)
         return -1;
-    if (fat32_read_sectors_multi(vol, cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u, 1, buf) == 0)
-        rc = truncate_entry(vol, dir_cluster, loc.cluster, loc.byte_offset, buf, new_size);
+    sector = cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u;
+    if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0)
+        rc = truncate_entry(vol, sector, loc.byte_offset % 512u, buf, new_size);
     kfree(buf);
     return rc;
 }
@@ -686,7 +680,7 @@ int fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     if (!buf)
         return -1;
     if (fat32_own_entry(vol, f, buf, &sector, &off) == 0)
-        rc = truncate_entry(vol, f->dir_cluster, f->dirent_cluster, f->dirent_offset, buf, new_size);
+        rc = truncate_entry(vol, sector, off, buf, new_size);
     kfree(buf);
     return rc;
 }
@@ -754,7 +748,7 @@ static int fat32_delete_dir_entry(struct fat32_volume *vol, uint32_t parent_clus
         vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
     }
     fat32_dir_names_changed(vol, first);
-    if (first >= 2 && fat32_chain_is_sole(vol, parent_cluster, first, loc->cluster, loc->byte_offset))
+    if (first >= 2)
         fat32_free_chain(vol, first);
     scache_flush(vol);
     return 0;

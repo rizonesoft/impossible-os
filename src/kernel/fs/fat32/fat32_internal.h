@@ -690,12 +690,11 @@ int      fat32_lock_held(struct fat32_volume *vol);
  * 0, or -1 when that place does not hold it or the directory cannot be read that far. */
 int      fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f,
                            struct fat32_dirent_loc *loc);
-/* 1 when no entry of the directory but the one at `own_cluster`, `own_offset` names the
- * chain at `first`, so freeing it takes no other file's data. 0 when one does, as on a
- * damaged disk, or that could not be told: the caller keeps the chain, and the volume is
- * marked for the repair, which is what sorts shared chains out. */
-int      fat32_chain_is_sole(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first,
-                             uint32_t own_cluster, uint32_t own_offset);
+/* 1 when `first`, as an entry of directory `dir_cluster` names it, is the cluster of the
+ * root or of that directory itself: a damaged entry, which no operation may act on, since
+ * a write or a delete through it would destroy the directory. The volume is marked for
+ * repair. Any other shared chain is the repair's to find: it reads the whole volume. */
+int      fat32_entry_misplaced(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first);
 /* Read the sector of `f`'s own short entry into `buf` (512 bytes): 0 with its sector and
  * its offset in it, -1 when it was not found, could not be read or is in doubt. */
 int      fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf,

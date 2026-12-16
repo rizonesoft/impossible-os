@@ -1096,7 +1096,7 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
     if (fat32_lock(vol) != 0)
         return (struct vfs_node *)0;
     slot = fat32_dir_listing_find(vol, dir_cluster, name);
-    if (slot)
+    if (slot && !fat32_entry_misplaced(vol, dir_cluster, slot->first_cluster))
         found = fat32_open_node_locked(vol, dir_cluster, slot, node);
     fat32_unlock(vol);
     return found;

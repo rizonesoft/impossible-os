@@ -1074,6 +1074,23 @@ int vfs_unlink_in(struct vfs_node *dir, const char *name)
     return dir->ops->unlink(dir, name);
 }
 
+struct vfs_node *vfs_open_listed(const char *path)
+{
+    char *buf = (char *)kmalloc(3u * VFS_MAX_PATH);
+    char *held, *want;
+    int same;
+
+    if (!buf)
+        return (struct vfs_node *)0;
+    held = buf + VFS_MAX_PATH;
+    want = held + VFS_MAX_PATH;
+    same = vfs_path_true(path, buf, VFS_MAX_PATH) == 0 &&
+           vfs_path_fold(buf, held, VFS_MAX_PATH) == 0 &&
+           vfs_path_fold(path, want, VFS_MAX_PATH) == 0 && str_eq(held, want);
+    kfree(buf);
+    return same ? vfs_open(path, VFS_O_READ) : (struct vfs_node *)0;
+}
+
 int vfs_unlink_listed(struct vfs_node *dir, const char *name)
 {
     const struct vfs_node *target;

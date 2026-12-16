@@ -150,7 +150,7 @@ uint32_t wer_prune_reports(const char *dir, uint32_t max)
 
         if (guard++ > 4096) break;   /* hard bound on passes */
 
-        dnode = vfs_open(dirpath, VFS_O_READ);
+        dnode = vfs_open_listed(dirpath);
         if (!dnode) break;
 
         while (vfs_readdir_entry(dnode, idx++, de) == VFS_DIR_ENTRY) {

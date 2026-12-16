@@ -811,6 +811,9 @@ static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char
 
 out:
     kfree(cluster_buf);
+    if (result == 1 && fat32_entry_misplaced(vol, dir_cluster, ((uint32_t)loc->de.first_cluster_hi << 16) |
+                                                                   loc->de.first_cluster_lo))
+        result = -1;
     return result;
 }
 
@@ -841,41 +844,14 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
     return dirent_is_file((const uint8_t *)&loc->de, 0, f) ? 0 : -1;
 }
 
-int fat32_chain_is_sole(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first,
-                        uint32_t own_cluster, uint32_t own_offset)
+int fat32_entry_misplaced(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first)
 {
-    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
-    uint32_t cur = dir_cluster, i;
-    uint8_t *buf = (uint8_t *)kmalloc(bytes_per_cluster);
-    int sole = 0;
-
-    while (buf && cur >= 2 && cur < FAT32_EOC) {
-        if (fat32_chain_visit(vol, cur, &walk) != 0 ||
-            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cur),
-                                     vol->bpb.sectors_per_cluster, buf) != 0)
-            goto out;
-        for (i = 0; i < bytes_per_cluster; i += 32) {
-            const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&buf[i];
-            int kind = fat32_dirent_kind(de);
-
-            if (kind == FAT32_DE_END) { sole = 1; goto out; }
-            if (kind == FAT32_DE_FILE && !(cur == own_cluster && i == own_offset) &&
-                (((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) == first)
-                goto out;
-        }
-        if (fat32_next_cluster_checked(vol, cur, &cur) != 0)
-            goto out;
-        sole = cur >= FAT32_EOC;
-    }
-out:
-    kfree(buf);
-    if (!sole) {
-        vol->needs_repair = 1;
-        klog(LOG_WARN, "fat32", "the chain at cluster %u may be another file's too; kept for repair",
-             (uint64_t)first);
-    }
-    return sole;
+    if (first < 2 || (first != vol->bpb.root_cluster && first != dir_cluster))
+        return 0;
+    vol->needs_repair = 1;
+    klog(LOG_WARN, "fat32", "an entry names the directory at cluster %u as its data; refused until repair",
+         (uint64_t)first);
+    return 1;
 }
 
 int fat32_dir_rewrite_entry(struct fat32_volume *vol,

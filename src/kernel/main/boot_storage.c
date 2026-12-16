@@ -407,7 +407,7 @@ static void boot_blackbox_manage_space(void)
                 struct vfs_node *boot_dir;
 
                 /* Delete oldest files in Boot\ beyond max_sessions */
-                boot_dir = vfs_open("X:\\Boot", VFS_O_READ);
+                boot_dir = vfs_open_listed("X:\\Boot");
                 if (boot_dir) {
                     uint32_t file_count = 0;
                     struct vfs_dirent ent, *de = &ent;
@@ -439,7 +439,7 @@ static void boot_blackbox_manage_space(void)
 
                 /* Delete rotated logs (.1, .2, .3) in Logs\ */
                 {
-                    struct vfs_node *logs_dir = vfs_open("X:\\Logs", VFS_O_READ);
+                    struct vfs_node *logs_dir = vfs_open_listed("X:\\Logs");
                     if (logs_dir) {
                         uint32_t idx2 = 0;
                         struct vfs_dirent ent2, *de2 = &ent2;
