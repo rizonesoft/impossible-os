@@ -1182,7 +1182,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T07 §10` | Driver Migration and Workqueue Contract Split                                                     | none       |     8 |
 | [ ]  | `D02 T07 §11` | APC Object Type and Per-Thread Queues                                                             | none       |    13 |
 | [ ]  | `D02 T07 §12` | APC Delivery Mechanism (KiDeliverApc)                                                             | none       |    10 |
-| [ ]  | `D02 T07 §13` | IRQL Violation Traps and Structured Telemetry                                                     | none       |     9 |
+| [ ]  | `D02 T07 §13` | IRQL Violation Traps and Structured Telemetry                                                     | none       |    10 |
 | [ ]  | `D02 T07 §14` | Budgeted DPC/APC Fairness and Starvation Watchdog                                                 | none       |    10 |
 | [ ]  | `D02 T07 §15` | Threaded DPC List Synchronization                                                                 | none       |     9 |
 | [x]  | `D02 T07 §16` | KeFlushQueuedDpcs Threaded DPC Completion                                                         | none       |     6 |

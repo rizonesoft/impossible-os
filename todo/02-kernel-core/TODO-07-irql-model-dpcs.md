@@ -433,6 +433,9 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
   - Effect when reached: `spin_lock_irqsave`, raise to a DIRQL, lower to DISPATCH (writes TPR 0x20), unlock to PASSIVE (no write), so vectors 0x20-0x2F stay masked until the next class-changing transition.
   - `docs/infrastructure/bare-metal-gotchas.md` states the mirror as fact, so correct it with the fix. A likely shape is a per-CPU shadow of the programmed TPR that the skip compares against, written on restore only when it differs.
 - [x] Feed counters into kernel logging: `irql_telemetry_dump()` sums per-CPU `irql_violations` + `irql_forced_lowers` to klog for boot/runtime health checks.
+- [ ] The threaded DPC worker sometimes resumes at DISPATCH_LEVEL and waits there: `event_wait` from `dpc_thread_fn` at IRQL 2, limit 1
+  - Seen 2026-12-16 in the CI-parity boot (TCG, one CPU, 27.69 s, during `test_ipc.exe`, right after an overrun quota tick); the chain is `event_wait` <- `dpc_thread_fn` <- `task_wrapper`. CI hit the same check on 2026-12-14 before it printed its callers.
+  - Intermittent: it fails a push or a CI run whose commit did not cause it. To check first: whether the timer interrupt can switch threads while the interrupted one is at DISPATCH with interrupts on (`KiDispatchDpc`), so the next thread inherits the CPU's level.
 - [ ] Raising and lowering IRQL stays on one CPU when threads run on several: `KeRaiseIrql`, `KeLowerIrql` and the checks read the CPU, then its level.
   - Found 2026-12-10. A thread that moves in between changes another CPU's level. Not reachable while threads run on the boot CPU only.
 - [x] Commit: `"kernel: sched -- add IRQL contract diagnostics and telemetry"`
