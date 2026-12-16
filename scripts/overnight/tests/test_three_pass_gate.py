@@ -631,6 +631,29 @@ def test_skill_state_for_another_todo_leaves_the_staged_diff_to_name_the_section
     assert not ok and "re-adversarial" in why, "receipts for section 7 do not release section 8"
 
 
+def test_the_section_whose_row_the_commit_completes_owns_it(tmp_path):
+    """2026-12-16: a section ship that also filed items in another TODO, and in two more sections of its own,
+    was judged by the other file's receipts, because that file sorts first and no diff names one section."""
+    root, h = _history(tmp_path)
+    manifest = root / gate._PASS_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(_receipt("plan", h["plan"], 1, "7")) + "\n")
+    (root / ".claude/state").mkdir(parents=True, exist_ok=True)
+    (root / ".claude/state/last-review-stamps.json").write_text("{}")
+    (root / "src/kernel/a.c").write_text("int a = 1;\nspinlock_t sa_lock;\n")
+    _git(root, "add", "src/kernel/a.c")
+    other = "todo/00-first/TODO-01-first.md"
+
+    def hold(flipped):
+        return gate._re_adversarial_trigger_check(root, ["src/kernel/a.c"], [other, TODO], flipped)[0]
+
+    assert hold({TODO: ["7"]}) is True
+    assert hold({TODO: ["8"]}) is False, "receipts for section 7 do not release section 8"
+    assert hold({TODO: ["7", "8"]}) is False, "two rows name no one section"
+    assert hold({other: ["7"], TODO: ["7"]}) is False
+    assert hold(None) is False
+
+
 def test_one_comparison_of_two_commits_is_run_once_and_given_a_short_wait(tmp_path, monkeypatch):
     root, h = _history(tmp_path)
     gate._commit_diffs.clear()

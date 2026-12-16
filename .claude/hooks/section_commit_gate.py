@@ -3347,9 +3347,14 @@ def _attribute_review_todo(root: Path, todo_files: list[str]) -> str:
 
 
 def _re_adversarial_trigger_check(
-    root: Path, staged_src: list[str], todo_files: list[str]
+    root: Path, staged_src: list[str], todo_files: list[str],
+    flipped_sections: dict[str, list[str]] | None = None,
 ) -> tuple[bool, str]:
     """TODO-08 §17 re-adversarial trigger gate.
+
+    `flipped_sections`: the sections whose table row this commit completes. One section in one TODO owns the
+    commit, whatever other TODOs it stages (2026-12-16: a FAT32 section that also filed items in two other
+    files was judged by the first file's receipts, with its own complete).
 
     Returns (ok, error_message). When the staged C/H diff matches any
     of the step-13.5 triggers AND last-review-stamps.json lacks a
@@ -3451,7 +3456,9 @@ def _re_adversarial_trigger_check(
 
     # Triggers fired; require a re-adversarial entry in
     # last-review-stamps.json[<todo>] within TTL.
-    todo = _attribute_review_todo(root, todo_files)
+    owners = [(t, sec) for t in (flipped_sections or {}) for sec in _sections_for_flipped_todo(t, flipped_sections)]
+    owner = owners[0] if len(owners) == 1 else ("", "")
+    todo = owner[0] or _attribute_review_todo(root, todo_files)
     if not todo:
         # No attribution path -- emit a gentle message but don't
         # BLOCK. A pure-source fix commit with no active review skill
@@ -3468,7 +3475,7 @@ def _re_adversarial_trigger_check(
         )
         return (True, "")
 
-    active_todo, active_section = _active_section(root)
+    active_todo, active_section = owner if owner[0] else _active_section(root)
     if active_todo != todo:
         # No skill state (a Codex writer), or skill state for another TODO (main landing a lane's section while
         # its own review of another file is in flight, 2026-12-15): the staged TODO diff names the section, or
@@ -4125,7 +4132,8 @@ def _evaluate_inner(root: Path, mode: str, cmd: str = "") -> int:
         fourd_ok, fourd_err = _four_dispatch_evidence(root, stamped)
     # TODO-08 §17: re-adversarial trigger gate.
     re_adv_ok, re_adv_err = _re_adversarial_trigger_check(
-        root, staged_src, all_staged_todos
+        root, staged_src, all_staged_todos,
+        flipped_sections if isinstance(flipped_sections, dict) else None,
     )
     # TODO-08 §20: impl-pipeline section-commit gates (steps 8/13/16).
     test_wiring_ok, test_wiring_err = _step8_test_wiring_check(
