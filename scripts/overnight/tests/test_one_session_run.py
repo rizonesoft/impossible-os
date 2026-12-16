@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import signal
@@ -2942,7 +2943,7 @@ def test_a_session_from_before_the_ownership_marker_is_adopted_only_in_its_own_r
         subprocess.run([real_tmux, "-L", sock, "kill-server"], capture_output=True, timeout=30)
 
 
-def test_the_run_never_takes_stops_or_reads_a_hands_on_terminal(tmp_path):
+def test_the_run_never_takes_stops_or_reads_a_terminal_or_the_watcher(tmp_path):
     """The terminals' names are theirs alone. The run and they are found by tmux name, and a name they could share let
     a stop kill the operator's terminal and a steer reach it (Astra, 2026-12-16). Refused before tmux is asked, so a
     query that fails, a record from anywhere and a terminal opened a moment later change nothing."""
@@ -2958,12 +2959,12 @@ def test_the_run_never_takes_stops_or_reads_a_hands_on_terminal(tmp_path):
     def sh(body, **extra):
         return subprocess.run(["bash", "-c", f'. "{common}"; {body}'], cwd=tmp_path, env={**env, **extra},
                               capture_output=True, text=True, timeout=30)
-    for name in ("impossible-os-terminal-claude", "impossible-os-terminal-agy"):
+    for name in ("impossible-os-terminal-claude", "impossible-os-terminal-agy", "impossible-os-watcher"):
         r = sh(f'run_verify_session_owner "={name}"')
-        assert r.returncode == 1 and "operator's own terminal" in r.stderr, r.stderr
+        assert r.returncode == 1 and "hands-on terminal or the watcher" in r.stderr, r.stderr
         for key in ("RUN_SESSION", "RUN_HEARTBEAT_SESSION"):
-            r = sh("run_resolve_identity", **{key: name})
-            assert r.returncode == 2 and "REFUSED" in r.stderr, r.stderr
+            r = sh("run_resolve_identity; echo reached", **{key: name})      # refused as the file loads
+            assert r.returncode == 2 and "REFUSED" in r.stderr and "reached" not in r.stdout, r.stderr
         try:
             session_state.parse_run_identity(f"/tmp/s\n{name}\nbeat\n".encode())
         except ValueError:
@@ -2977,3 +2978,15 @@ def test_the_run_never_takes_stops_or_reads_a_hands_on_terminal(tmp_path):
     r = sh("run_stop_locked")
     assert r.returncode != 0
     assert not (tmp_path / "asked").exists() or "kill-session" not in (tmp_path / "asked").read_text()
+
+
+def test_the_heartbeats_own_ownership_check_carries_every_function_it_calls(tmp_path):
+    """owner_ok runs run_verify_session_owner in a fresh shell that holds only the functions it is given: a missing one
+    is "command not found", which read as neither absent nor unanswered and let the check go on."""
+    beat = (REPO / "scripts/overnight/heartbeat.sh").read_text()
+    given = re.search(r"declare -f (run_verify_session_owner[^)]*)\)", beat).group(1).split()
+    common = (REPO / "scripts/overnight/run-common.sh").read_text()
+    body = re.search(r"^run_verify_session_owner\(\) \{\n(.*?)^\}", common, re.S | re.M).group(1)
+    defined = set(re.findall(r"^(run_\w+)\(\)", common, re.M))
+    called = {w for w in re.findall(r"\brun_\w+", body)} & defined
+    assert called and called <= set(given), (called, given)

@@ -215,7 +215,7 @@ owner_ok() {
   setsid env OWNER_CHECK_LEFT="$left" OWNER_DIR="$dir" OWNER_TIMEOUT_FLAG="$dir/timed-out" \
     RUN_TMUX_SOCKET="${RUN_TMUX_SOCKET:-}" TICK_DEADLINE="$TICK_DEADLINE" HEARTBEAT_TMUX_SECS="$HEARTBEAT_TMUX_SECS" bash -c "
       ( sleep \"\$OWNER_CHECK_LEFT\"; rm -rf \"\$OWNER_DIR\"; pkill -KILL -s 0 ) </dev/null >/dev/null 2>&1 &
-      $(declare -f run_verify_session_owner tmuxq tick_left tick_left_cs mono_now)
+      $(declare -f run_verify_session_owner run_name_is_reserved run_session_state tmuxq tick_left tick_left_cs mono_now)
       tmux() {
         [ ! -e \"\$OWNER_TIMEOUT_FLAG\" ] || return 124
         local r=0
