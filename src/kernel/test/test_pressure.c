@@ -759,6 +759,9 @@ struct freer_ctx {
     volatile int ready;
     volatile int go;
     volatile int done;
+    volatile int saw_waiting;   /* it ran while the allocator was blocked */
+    uint32_t     target_pid;
+    uint32_t     target_tid;
 };
 
 /* Static storage so the helper thread can never dereference expired stack. */
@@ -774,8 +777,11 @@ static void test_freer_thread(void *arg)
         yield();
 
     stop = uptime_ns() + 15000000ULL; /* 15 ms controlled stall */
-    while (uptime_ns() < stop)
+    do {
+        if (mm_pressure_test_is_thread_waiting(ctx->target_pid, ctx->target_tid))
+            __atomic_store_n(&ctx->saw_waiting, 1, __ATOMIC_RELEASE);
         yield();
+    } while (uptime_ns() < stop);
 
     if (ctx->reserved_frame) {
         (void)pmm_free_frame(ctx->reserved_frame);
@@ -1000,6 +1006,9 @@ static void test_pressure_blocking_alloc_and_psi(void)
                 __atomic_store_n(&s_fctx.ready, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&s_fctx.go, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&s_fctx.done, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_fctx.saw_waiting, 0, __ATOMIC_RELEASE);
+                s_fctx.target_pid = cur ? cur->pid : 0u;
+                s_fctx.target_tid = thr ? thr->id : 0u;
                 TEST_ASSERT(s_fctx.reserved_frame != 0, "reserved frame for freer thread");
 
                 (void)quota_stall_get(QUOTA_STALL_MEM, &before);
@@ -1047,6 +1056,8 @@ static void test_pressure_blocking_alloc_and_psi(void)
 
                 TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.done, __ATOMIC_ACQUIRE), 1,
                                "the lower-priority freeing thread ran and completed");
+                TEST_ASSERT_EQ(__atomic_load_n(&s_fctx.saw_waiting, __ATOMIC_ACQUIRE), 1,
+                               "and it ran while the allocator was blocked");
                 TEST_ASSERT(mm_pressure_test_get_wait_entries() > waits_before,
                             "user_vm_commit actually entered pmm_alloc_frame_wait blocking path");
                 TEST_ASSERT_EQ(crc, USER_VM_OK,
