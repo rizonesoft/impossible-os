@@ -699,16 +699,16 @@ Found during the TODO-26 §2 review (2026-09-04, adversarial + consistency legs 
 > - Causes: the window in `KeRaiseIrql` between the level store and the TPR write, and a lower from HIGH_LEVEL that turned interrupts on inside the timer interrupt.
 > - The 20 CI-parity boots ran at one and two CPUs in turn: no IRQL violation; one failed on the leak check above, fixed here.
 > - Docs: `docs/kernel/irql-dpc.md`, `docs/infrastructure/bare-metal-gotchas.md`. Not covered: the TPR after a raise and lower under a held spinlock, which is the open TPR item of section 13.
-> **Verified:** 2026-12-16 | commit `4973469f3` | all items | build OK | full suite 91413 kernel + 17 user-mode passed; smoke matrix 50/50 and a WHPX boot at `631142efb`, only tests changed since
+> **Verified:** 2026-12-16 | commit `d1980e22c` | all items | build OK | full suite 91413 kernel + 17 user-mode passed; smoke matrix 50/50 and a WHPX boot at `c7d75d765`, only tests changed since
 > **Quality reviewed:** 2026-12-16 | Codex 16x (plan, round, performance, completion, reconciliation) | last wave without findings, one P1 rejected with its reason below | scope: kernel-code-quality
 
 - [x] [plan-delivery] Persistent allocation failure can hang the pressure test without timer ticks: rejected, no code changed
-  - P1, completion pass at `631142efb`, `src/kernel/test/test_pressure.c:916-930`
+  - P1, completion pass at `c7d75d765`, `src/kernel/test/test_pressure.c:916-930`
   - That case tests a timed wait in which no frame is freed, so only the timer can end it at its deadline. A freed frame would wake it for a retry. It is older than this section (`bb142b4eba`), which promises waits without a timer for the level tests only. If the timer stops there, the test run fails at its own deadline.
 - [x] [record] The TODO promised a switch on the first lower-level tick unconditionally: the note above now says when
-  - P3, completion pass at `631142efb`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:695`
+  - P3, completion pass at `c7d75d765`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:695`
 - [x] [record] Pressure wait has a second wake source: the rejection above now names it
-  - P3, reconciliation pass at `b3c946487`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:704`
+  - P3, reconciliation pass at `23ff17170`, `todo/02-kernel-core/TODO-07-irql-model-dpcs.md:704`
 
 ---
 
