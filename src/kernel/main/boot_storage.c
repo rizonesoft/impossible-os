@@ -518,11 +518,8 @@ static int boot_blackbox_dirs(void)
  * go to C:\, as on a machine with no BlackBox. */
 static void boot_blackbox_drop(void)
 {
-    struct vfs_node *root = vfs_get_drive_root('X');
-    struct fat32_volume *vol = root ? fat32_volume_from_root(root) : (struct fat32_volume *)0;
-
     klog(LOG_ERROR, "boot", "BlackBox: not used this session, its directories are not all there");
-    if (vol && fat32_mark_clean(vol) == 0 && vfs_flush(root) != 0)
+    if (fat32_seal_volume(vfs_get_drive_root('X'), 'X') != 0)
         klog(LOG_WARN, "boot", "BlackBox: not closed cleanly; the next mount checks it");
     (void)vfs_unmount('X');
 }

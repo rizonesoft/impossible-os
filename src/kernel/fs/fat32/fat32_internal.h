@@ -498,6 +498,7 @@ void     fat32_read_dirty_marker(struct fat32_volume *vol);
 int      fat32_set_dirty_marker(struct fat32_volume *vol);
 int      fat32_dev_write(struct fat32_volume *vol, uint32_t sector, uint32_t count, const void *buf);
 void     fat32_set_clean_marker(struct fat32_volume *vol);
+void     fat32_mark_for_repair(struct fat32_volume *vol);
 void     fat32_ask_repair(struct fat32_volume *vol);
 
 /* FSInfo flush and free cluster scan */

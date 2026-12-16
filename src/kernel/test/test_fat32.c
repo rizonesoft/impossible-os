@@ -74,6 +74,7 @@ struct fx_volume {
     int                  fail_sync;         /* a sync reports failure */
     uint32_t             synced_fat1[2];    /* FAT[1] of each copy as the last good sync left it */
     int                  clean_during_sync; /* an unmount marks the volume clean while a sync runs */
+    int                  look_unmarked;     /* and that lookup's in-use marker meets a read error */
     struct vfs_node *look_during_sync;  /* the next sync looks ROOTDIR up in this root first */
     int                  lock_watch;        /* count device I/O done outside the volume lock */
     uint32_t             io_irqs_off;       /* device I/O with interrupts off */
@@ -187,6 +188,11 @@ static int fx_flush(void *data)
         struct vfs_node *root = fx->look_during_sync;
 
         fx->look_during_sync = (struct vfs_node *)0;
+        if (fx->look_unmarked) {        /* the marker's first read fails, once */
+            fx->look_unmarked = 0;
+            fx->fail_read_lba = FX_RESERVED;
+            fx->fail_read_once = 1;
+        }
         (void)fat32_dir_ops.finddir(root, "ROOTDIR");
         return 0;                       /* what it changed is newer than this sync */
     }
@@ -4311,7 +4317,8 @@ static void test_fat32_replacing_file_takes_the_kept_name(void)
  * name opens, which a disk written elsewhere can list beside it. */
 static void test_fat32_serial_cap_deletes_the_log_it_chose(void)
 {
-    static const char *const names[] = { "serial_25010101.log", "Serial_25010101.log", "Serial_25010207.log" };
+    static const char *const names[] = { "serial_25010101.log", "Serial_25010101.log", "Serial_25010207.log",
+                                         "Serial_25010209.log" };   /* the last a directory */
     struct fx_volume fx;
     struct fat32_file root;
     uint16_t units[19];
@@ -4321,20 +4328,23 @@ static void test_fat32_serial_cap_deletes_the_log_it_chose(void)
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
     fx_root_dir(&fx, &root);
-    for (i = 0; i < 3u; i++) {
+    for (i = 0; i < 4u; i++) {
         for (k = 0; k < 19u; k++)
             units[k] = (uint16_t)names[i][k];
         short83[7] = (char)('1' + i);
         fx_plant_long(&fx, FX_ROOT_CLUSTER, i * 3u, units, 19u, short83);
     }
+    fx_raw(&fx, FX_ROOT_CLUSTER, 11u)->attr = FAT32_ATTR_DIRECTORY;
     fx_cold(&fx);
-    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 2u, 3u), 7u, "under the cap, the day's last number");
-    for (i = 0; i < 3u; i++)
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 2u, 3u), 9u, "two logs: under the cap, the day's last number");
+    for (i = 0; i < 4u; i++)
         TEST_ASSERT_EQ(fx_listed(&root.node, names[i]), 1u, names[i]);
-    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 2u, 2u), 7u, "at the cap");
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 2u, 2u), 9u, "at the cap");
     TEST_ASSERT_EQ(fx_listed(&root.node, names[0]), 1u, "the file that is no log of ours stays");
     TEST_ASSERT_EQ(fat32_dir_ops.unlink(&root.node, names[0]), 0, "with it gone");
-    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 3u, 2u), 0u, "a day with no log");
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 3u, 3u), 0u, "a day with no log");
+    TEST_ASSERT_EQ(fx_listed(&root.node, names[1]), 1u, "a directory does not count toward the cap");
+    TEST_ASSERT_EQ(klog_serial_scan(&root.node, 25u, 1u, 3u, 2u), 0u, "at the cap again");
     TEST_ASSERT_EQ(fx_listed(&root.node, names[1]), 0u, "the oldest is deleted");
     TEST_ASSERT_EQ(fx_listed(&root.node, names[2]), 1u, "the newer one is kept");
     fx_close(&fx);
@@ -9190,11 +9200,11 @@ static struct vfs_node *fx_seal_root_of(char letter)
 
 /* A session that writes nothing meets an entry naming the root: before the shutdown, after
  * one clean seal, between the staging and the write-back of the clean mark, or in the
- * shutdown's device sync. Each time the mark is off the device, durably, and the next
- * mount repairs the entry. */
+ * shutdown's device sync, also with one read error as the mark is taken back. Each time the
+ * mark is off the device, durably, and the next mount repairs the entry. */
 static void test_fat32_refusal_reaches_the_next_mount(void)
 {
-    enum { BEFORE, RESEALED, STAGED, SYNCING, WHEN_COUNT };
+    enum { BEFORE, RESEALED, STAGED, SYNCING, UNMARKED, WHEN_COUNT };
     uint32_t when;
 
     for (when = BEFORE; when < WHEN_COUNT; when++) {
@@ -9222,7 +9232,8 @@ static void test_fat32_refusal_reaches_the_next_mount(void)
         if (when == STAGED)
             TEST_ASSERT_EQ(fat32_mark_clean(vol), 0, "the clean mark is staged");
         fx.synced_fat1[0] = fx.synced_fat1[1] = 0x0FFFFFFFu;
-        if (when == SYNCING)
+        fx.look_unmarked = when == UNMARKED;
+        if (when == SYNCING || when == UNMARKED)
             fx.look_during_sync = root;
         else
             TEST_ASSERT(fat32_dir_ops.finddir(root, "ROOTDIR") == NULL, "the entry is refused");

@@ -2052,12 +2052,40 @@ int fat32_mark_clean(struct fat32_volume *vol)
         fat32_set_clean_marker(vol);
         staged = vol->clean_staged;
     }
-    /* A session that only read can ask for a repair too: the mark the last session left
-     * on the device would have the next mount skip it. */
-    if (vol->needs_repair && !vol->in_use_marked && !vol->read_only && fat32_set_dirty_marker(vol) != 0)
-        klog(LOG_WARN, "fat32", "in-use marker not written: the next mount may skip the repair");
     fat32_unlock(vol);
     return staged ? 0 : -1;
+}
+
+int fat32_seal_volume(struct vfs_node *root, char letter)
+{
+    struct fat32_volume *vol = fat32_volume_from_root(root);
+    int left;
+
+    if (!vol)
+        return 0;
+    /* A volume left dirty has had its one flush: another would only
+     * ask a failing device again, and the next mount repairs it. */
+    left = fat32_mark_clean(vol) != 0;
+    if (!left && vol->mounted_read_only)   /* fixed at mount: nothing to flush */
+        return 0;
+    if (!left && vfs_flush(root) != 0) {
+        klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
+        left = 1;
+    }
+    /* A repair asked for, before the seal or by a lookup since, also in a session that only
+     * read: the clean mark of the last session, or one just staged, would have the next
+     * mount skip it. The in-use marker may be newer than any flush, or not written yet
+     * after an error, so it is written and made durable here. */
+    if (vol->needs_repair) {
+        if (fat32_lock(vol) == 0) {
+            fat32_mark_for_repair(vol);
+            fat32_unlock(vol);
+        }
+        if (fat32_device_sync(vol) != 0)
+            klog(LOG_WARN, "fat32", "%c: the repair mark may not be durable", (uint64_t)letter);
+        left = 1;
+    }
+    return left ? -1 : 0;
 }
 
 int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
@@ -2070,31 +2098,8 @@ int fat32_seal_mounted(struct vfs_node *(*root_of)(char letter))
     /* Every written volume is marked in use, so a volume left out here is
      * repaired in full at its next mount. A volume mounted under two letters
      * is sealed twice, which writes the same marker again. */
-    for (letter = 'A'; letter <= 'Z'; letter++) {
-        struct vfs_node *root = root_of((char)letter);
-        struct fat32_volume *vol = fat32_volume_from_root(root);
-        int left;
-
-        if (!vol)
-            continue;
-        /* A volume left dirty has had its one flush: another would only
-         * ask a failing device again, and the next mount repairs it. */
-        left = fat32_mark_clean(vol) != 0;
-        if (!left && vol->mounted_read_only)   /* fixed at mount: nothing to flush */
-            continue;
-        if (!left && vfs_flush(root) != 0) {
-            klog(LOG_WARN, "fat32", "%c: cache flush failed: the clean marker may not be durable", (uint64_t)letter);
-            left = 1;
-        }
-        /* Asked for before the seal or by a lookup since: the in-use marker may be
-         * newer than any flush, so it is made durable here. */
-        if (vol->needs_repair) {
-            if (fat32_device_sync(vol) != 0)
-                klog(LOG_WARN, "fat32", "%c: the repair mark may not be durable", (uint64_t)letter);
-            left = 1;
-        }
-        failed += left;
-    }
+    for (letter = 'A'; letter <= 'Z'; letter++)
+        failed += fat32_seal_volume(root_of((char)letter), (char)letter) != 0;
     return failed;
 }
 

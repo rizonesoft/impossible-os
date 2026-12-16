@@ -984,6 +984,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
   - P2, plan pass at `29fbc1f54`, `src/kernel/fs/fat32/fat32_ops.c:2086-2095`
   - Fixed at the request: every place that asks for a repair takes a staged clean mark back under the same lock, and the shutdown looks again after its flush; the test "a refusal reaches the next mount" now covers four orders of refusal and shutdown.
 
+- [x] Serial retention counts directories toward the file cap
+  - P1, plan pass at `89e617e1d`, `src/kernel/klog_disk.c:992-1007`
+  - Fixed: only files count and only a file is deleted; a directory of that name still takes its number, so the next log can be created. Test "the serial log cap deletes the log it chose".
+- [x] A failed marker read during shutdown can leave the refused volume clean
+  - P2, plan pass at `89e617e1d`, `src/kernel/fs/fat32/fat32_core.c:128-135`
+  - Fixed: one routine closes a volume, for the shutdown and for a BlackBox given up at boot, and writes a missing in-use mark again before its last sync; test "a refusal reaches the next mount".
+
 ---
 
 ## 26. One rule at the FAT32 sector cache for a write that fails

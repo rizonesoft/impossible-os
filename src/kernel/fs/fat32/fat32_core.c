@@ -121,6 +121,18 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
     return 0;
 }
 
+/* Have the next mount repair the volume: the in-use marker goes to the device unless it is
+ * there already, over a clean mark of the last session or one just staged. Under vol->lock.
+ * A marker that could not be written leaves in_use_marked clear, so the next call tries again. */
+void fat32_mark_for_repair(struct fat32_volume *vol)
+{
+    if (vol->in_use_marked || vol->read_only)
+        return;
+    vol->clean_staged = 0;
+    if (fat32_set_dirty_marker(vol) != 0)
+        klog(LOG_WARN, "fat32", "in-use marker not written: the next mount may skip the repair");
+}
+
 /* Ask for a repair at the next mount, under vol->lock. A shutdown may have staged its clean
  * mark already, in the cache or on the device, while other callers still run: it is taken
  * back here, so no order of a late lookup and the shutdown's flush leaves a volume that
@@ -128,11 +140,8 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
 void fat32_ask_repair(struct fat32_volume *vol)
 {
     vol->needs_repair = 1;
-    if (!vol->clean_staged || vol->read_only)
-        return;
-    vol->clean_staged = 0;
-    if (fat32_set_dirty_marker(vol) != 0)
-        klog(LOG_WARN, "fat32", "clean marker not taken back: the next mount may skip the repair");
+    if (vol->sealed)
+        fat32_mark_for_repair(vol);
 }
 
 /* Every write of a mounted volume to its device. The first one of a session

@@ -994,9 +994,11 @@ uint8_t klog_serial_scan(struct vfs_node *dir, uint8_t day_yy, uint8_t day_mm, u
 
         if (!parse_log_filename(ent.name, &yy, &mm, &dd, &seq))
             continue;
-        count++;
         if (yy == day_yy && mm == day_mm && dd == day_dd && seq > max_seq)
             max_seq = seq;
+        if (ent.type != VFS_FILE)   /* a directory takes its number, but is no log */
+            continue;
+        count++;
         if (log_date_cmp(yy, mm, dd, seq, old_yy, old_mm, old_dd, old_seq) < 0) {
             old_yy = yy; old_mm = mm; old_dd = dd; old_seq = seq;
             memcpy(oldest, ent.name, sizeof(oldest) - 1u);   /* the parser checked the length */
