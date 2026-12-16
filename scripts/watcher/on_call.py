@@ -7,8 +7,11 @@ The operator allowed this start on 2026-12-16, as the one exception to "a run st
 - only for an open request from another project, 5 minutes old, never to resume a run that ended early: a checkout
   with unfinished work is reported and left alone;
 - never beside a live session in that checkout (the launcher's own writer check decides, `codex-runner.sh free`);
+- a Codex runner that is open but has nothing left to do, such as one that waits for another project's work, is woken:
+  one line typed into its empty prompt, once a request, and never over a draft or into a turn (operator, 2026-12-17);
 - one start a request. A start that fails, or a session that ends with the request open, is reported, not repeated;
-- `.conclave/on-call.toml` switches each project on or off.
+- `.conclave/on-call.toml` switches each project's starts on or off. Waking an open session starts no run, so it is
+  always on.
 
 The runner starts with CODEX_RUNNER_ON_CALL=1, in a window the operator sees, works the open requests only, and is
 stopped here once they are closed and the checkout is clean and pushed. A request that waits 2 hours is reported once,
@@ -27,6 +30,9 @@ import subprocess
 import sys
 import tomllib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import sessions  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = ROOT / ".conclave/on-call.toml"
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "impossible-on-call"
@@ -35,6 +41,15 @@ SETTLE_MIN = 5                                         # a sender may still corr
 WAIT_MIN = 120
 LONG_MIN = 360
 KEEP_DAYS = 30
+IDLE = "\u203a Ask Codex to do anything"                # Codex draws this only in an empty prompt
+
+
+def idle(screen):
+    """Whether a Codex screen shows a finished turn and an empty prompt. A draft replaces the prompt's text."""
+    rows = [row.strip() for row in screen.splitlines() if row.strip()]
+    prompts = [row for row in rows if row.startswith("\u203a")]
+    return bool(prompts) and prompts[-1] == IDLE and "esc to interrupt" not in screen
+
 
 # The ordinary toast is gone in 5 seconds (operator, 2026-12-16: "displayed, but briefly"). One that needs the operator
 # stays until it is dismissed; the others stay 25 seconds. Both remain in the notification list.
@@ -99,6 +114,23 @@ class World:
     def launcher(self, repo, verb, timeout=120):
         env = dict(os.environ, CODEX_RUNNER_ON_CALL="1")
         return run(["bash", "-l", str(repo / "scripts/codex-runner.sh"), verb], timeout, cwd=repo, env=env)
+
+    def wake(self, session, text):
+        """Type TEXT into the listed Codex session SESSION when it is idle: "sent", "busy", or why it cannot be."""
+        here = pathlib.Path(__file__).resolve().parent
+        names = [e["name"] for e in sessions.load(ROOT) if e["session"] == session and e["engine"] == "codex"
+                 and e["kind"] == "session"]
+        if not names:
+            return f"{session} is not a listed runner"
+        rc, out = run([sys.executable, str(here / "panes.py"), "--resolve", names[0]])
+        if rc:
+            return out[-160:]
+        _, sock, _, pane, *_ = out.split("\t")
+        rc, screen = run(["tmux", "-S", sock, "capture-pane", "-p", "-t", pane], 10)
+        if rc or not idle(screen):
+            return "busy" if not rc else screen[-160:]
+        rc, out = run(["bash", str(here / "steer.sh"), names[0], text])
+        return "sent" if rc == 0 or (rc == 3 and "typed and submitted" in out) else out[-160:]
 
     def unfinished(self, repo):
         """What an earlier run left in the checkout, or "" when it is clean and pushed."""
@@ -210,14 +242,33 @@ def follow(world, p, state, reqs):
         world.tell(f"{name} on call", f"Finished and closed: {len(act['ids'])} request(s) done.", stay=False)
 
 
+def wake(world, p, state, fresh):
+    """The project's runner is open. An idle one is told of the requests, once each; a busy one reads them itself."""
+    rc, out = world.launcher(p["path"], "status")
+    alive = re.search(r"^session: alive \((.+)\)$", out, re.M) if rc == 0 else None
+    got = world.wake(alive[1], f"Open requests to {p['lane']} are waiting: {', '.join(r['id'] for r in fresh)}. Take them "
+                     "as your runner prompt says, then go on with any row that is ready again.") if alive else ""
+    if got == "sent":
+        for r in fresh:
+            state["tried"][r["id"]] = world.now().isoformat()
+        state["save"]()
+        world.tell(f"{p['name']} goes on", line(fresh), stay=False)
+    elif got not in ("", "busy"):
+        for r in fresh:
+            once(world, state["told"], f"asleep {r['id']}", f"{p['name']} has a request waiting",
+                 f"{line([r])}. Its open session could not be woken: {got}")
+
+
 def consider(world, p, state, reqs):
     name, seen = p["name"], state["told"]
     waiting = sorted((r for r in reqs if r["state"] == "open" and minutes(world, r["time"]) >= SETTLE_MIN),
                      key=lambda r: r["time"])
     fresh = [r for r in waiting if r["id"] not in state["tried"]]
-    if p["enabled"] and fresh:
+    if fresh:
         rc, _out = world.launcher(p["path"], "free")
-        if rc == 0:
+        if rc:
+            wake(world, p, state, fresh)
+        elif p["enabled"]:
             left = world.unfinished(p["path"])
             if left:
                 for r in fresh:

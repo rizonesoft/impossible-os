@@ -21,6 +21,11 @@ class Fake(on_call.World):
         self.clock, self.reqs, self.calls, self.told = T0, [], [], []
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
         self.ours = True
+        self.woken, self.wakes = [], "busy"
+
+    def wake(self, session, text):
+        self.woken.append(text)
+        return self.wakes
 
     def now(self):
         return self.clock
@@ -146,7 +151,7 @@ def test_only_a_settled_request_from_a_listed_project_counts(desk):
     assert world.calls == []
     projects[0]["enabled"] = False                                     # switched off: told, never started
     passes(60)
-    assert world.calls == [] and world.told == ["Brand has a request waiting: main asks: do new"]
+    assert "start" not in world.calls and world.told == ["Brand has a request waiting: main asks: do new"]
 
 
 def test_a_request_that_arrives_while_it_works_is_worked_too(desk):
@@ -317,3 +322,45 @@ def test_unfinished_reads_a_real_checkout(tmp_path):
     (repo / ".git/codex-runner-row").write_text("the row")
     assert world.unfinished(repo) == "a row in progress"
     assert world.unfinished(tmp_path / "absent")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_idle_open_runner_is_woken_once_a_request(desk, enabled):
+    """2026-12-17: Calculator's runner sat at an empty prompt, parked on the SDK, and nothing told it the part had shipped."""
+    world, state, projects, passes = desk
+    projects[0]["enabled"] = enabled                   # waking an open session starts no run
+    world.live, world.ours, world.wakes = True, False, "sent"
+    world.ask("a")
+    passes(3)
+    assert len(world.woken) == 1 and "a" in world.woken[0] and "start" not in world.calls
+    world.ask("b")
+    passes(2)
+    assert len(world.woken) == 2 and " b." in world.woken[1]
+
+
+def test_a_busy_runner_is_woken_when_its_turn_ends(desk):
+    world, state, _, passes = desk
+    world.live, world.ours = True, False
+    world.ask("a")
+    passes(2)
+    assert not world.told and "a" not in state["tried"]
+    world.wakes = "sent"
+    passes(2)
+    assert len(world.woken) == 3 and "a" in state["tried"]
+
+
+def test_a_session_that_cannot_be_woken_is_reported_once(desk):
+    world, _, _, passes = desk
+    world.live, world.ours, world.wakes = True, False, "no writer pane"
+    world.ask("a")
+    passes(3)
+    assert len(world.told) == 1 and "no writer pane" in world.told[0]
+
+
+def test_only_an_empty_prompt_after_a_finished_turn_is_idle():
+    sign = "\u203a"
+    foot = "\n\n  GPT-6.3-Astra medium\n  ? for shortcuts\n"
+    assert on_call.idle(f"  Returned to idle.\n\n{sign} Ask Codex to do anything{foot}")
+    assert not on_call.idle(f"  Working (3s esc to interrupt)\n\n{sign} Ask Codex to do anything{foot}")
+    assert not on_call.idle(f"{sign} Ask Codex to do anything\n\n{sign} half a thought{foot}")     # a draft
+    assert not on_call.idle(f"{sign} 1. Trust all and continue{foot}") and not on_call.idle("")
