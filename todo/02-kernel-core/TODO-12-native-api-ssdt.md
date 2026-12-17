@@ -2976,6 +2976,10 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Completion: IXFS sizes for 512 and 4096-byte sectors and its creation time are checked through `NtQueryVolumeInformationFile` (`test_ixfs_volume_facts`)
 - [x] Completion: the OS Comparison row says NTFS gives identity and attributes only, sizes after 05-storage-filesystems TODO-02 section 5
 
+- [x] Reconciliation: the IXFS native test queries through C:'s root handle and makes no file; the read-failure test leaves an existing fixture name alone
+- [x] Reconciliation: `NO NAME` padded with NULs is no label (compared after the field is trimmed)
+- [x] Reconciliation: damaged root and boot labels are checked through `NtQueryVolumeInformationFile` (an I/O error, an empty label)
+
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
 > **Spawned-by:** root

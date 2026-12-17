@@ -445,7 +445,6 @@ static void test_ixfs_volume_facts(void)
      * as a literal FILETIME (5000000000 s after 1970), none when unrecorded. */
     {
         static const struct { uint32_t sector, spu; } geo[] = { { 512u, 8u }, { 4096u, 1u } };
-        const char *path = "C:\\Impossible\\test_ixfs_volq.txt";
         static uint8_t qb[128];
         FILE_FS_SIZE_INFORMATION *si = (FILE_FS_SIZE_INFORMATION *)qb;
         FILE_FS_VOLUME_INFORMATION *fv = (FILE_FS_VOLUME_INFORMATION *)qb;
@@ -456,8 +455,8 @@ static void test_ixfs_volume_facts(void)
         struct vfs_node *real;
         uint32_t g;
 
-        if (vfs_create(path, VFS_FILE) == 0)
-            fh = ob_create_file_handle(path, VFS_O_READ);
+        /* The root of C: opened to read: no file is made or removed. */
+        fh = ob_create_file_handle("C:\\", VFS_O_READ);
         if (fh != INVALID_HANDLE_VALUE)
             e = ObpLookupHandle(&task_current()->handle_table, fh);
         fo = e ? (FILE_OBJECT *)e->object : (FILE_OBJECT *)0;
@@ -495,7 +494,6 @@ static void test_ixfs_volume_facts(void)
         }
         if (fh != INVALID_HANDLE_VALUE)
             NtClose(&task_current()->handle_table, fh);
-        vfs_unlink(path);
     }
 
     /* A block taken is one fewer free, and given back, one more. */
@@ -1210,7 +1208,16 @@ static void test_ixfs_read_failure_is_not_eof(void)
     TEST_ASSERT_EQ(vfs_read(&v->node, 0, sizeof(buf), buf), (int)IXFS_BLOCK_SIZE,
                    "a read across it returns the block before it");
 
-    /* Through NtReadFile, on a handle whose file is this one. */
+    /* Through NtReadFile, on a handle whose file is this one. A file of the
+     * name that is already there is someone's: left alone, not borrowed. */
+    {
+        struct vfs_stat st;
+
+        if (vfs_stat(path, &st) == 0) {
+            TEST_SKIP("a file of the fixture's name exists on C:");
+            return;
+        }
+    }
     if (vfs_create(path, VFS_FILE) != 0) {
         TEST_SKIP("vfs_create failed (C: not mounted?)");
         return;

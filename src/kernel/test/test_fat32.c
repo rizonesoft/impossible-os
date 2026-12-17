@@ -11834,6 +11834,24 @@ static void test_fat32_native_volume_facts(void)
 
     TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), 99u, &iosb), (uint64_t)STATUS_INVALID_INFO_CLASS,
                    "a class no volume has is refused");
+
+    /* A damaged root label entry is a device error, never part of a label;
+     * with no root label, a boot label the mount found damaged (none kept)
+     * is an empty label, successfully. */
+    memcpy(ent + 32, "RO\0T LBL  ", 11);
+    fx.vol->label_read = FAT32_LABEL_UNREAD;
+    fx_cold(&fx);
+    memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsVolumeInformation, &iosb),
+                   (uint64_t)STATUS_IO_DEVICE_ERROR, "a damaged root label is an I/O error");
+    TEST_ASSERT_EQ(vb[vhdr], 0xABu, "with no label written");
+    memset(ent + 32, 0, 32);
+    fx.vol->label[0] = '\0';
+    fx.vol->label_read = FAT32_LABEL_UNREAD;
+    fx_cold(&fx);
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsVolumeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "no root label and no boot label is read");
+    TEST_ASSERT_EQ(vi->VolumeLabelLength, 0u, "as an empty label");
 out:
     if (fh)
         NtClose(&task_current()->handle_table, fh);
@@ -11952,8 +11970,9 @@ static void test_fat32_volume_id_at_mount(void)
     int sig;
 
     /* 0: no signature; 1: signature and a label; 2: signature and "NO NAME";
-     * 3: a damaged label, bytes after a NUL, which is no label at all. */
-    for (sig = 0; sig < 4; sig++) {
+     * 3: a damaged label, bytes after a NUL, which is no label at all;
+     * 4: "NO NAME" padded with NULs, still no label. */
+    for (sig = 0; sig < 5; sig++) {
         TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
         if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
         fx_write_boot_sector(&fx);
@@ -11962,7 +11981,8 @@ static void test_fat32_volume_id_at_mount(void)
 
             __builtin_memcpy(fx.disk + 67, &id, sizeof(id));
         }
-        __builtin_memcpy(fx.disk + 71, sig == 2 ? "NO NAME    " : sig == 3 ? "DA\0TA     " : "DATA       ", 11);
+        __builtin_memcpy(fx.disk + 71, sig == 2 ? "NO NAME    " : sig == 3 ? "DA\0TA     " :
+                         sig == 4 ? "NO NAME\0\0\0\0" : "DATA       ", 11);
         if (!sig)
             fx.disk[66] = 0x28;
         fx_disk_clean(&fx);
@@ -11974,7 +11994,8 @@ static void test_fat32_volume_id_at_mount(void)
                            sig ? "its serial is BS_VolID" : "without the signature it has no serial");
             TEST_ASSERT(__builtin_strcmp(mounted->label, sig == 1 ? "DATA" : "") == 0,
                         sig == 1 ? "its boot label is BS_VolLab" :
-                        sig == 2 ? "NO NAME is no label" : sig == 3 ? "a damaged one is none" : "nor a boot label");
+                        sig == 2 || sig == 4 ? "NO NAME is no label" :
+                        sig == 3 ? "a damaged one is none" : "nor a boot label");
             fat32_dir_index_release(mounted);
             pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
         }

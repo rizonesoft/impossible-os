@@ -527,8 +527,9 @@ int fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
      * signature, and "NO NAME" is the formatter's word for no label. A
      * damaged field is no label, never the part before its first NUL. */
     label[0] = '\0';
-    if (boot[66] == 0x29 && __builtin_memcmp(boot + 71, "NO NAME    ", 11) != 0)
-        (void)fat32_label_from_field(boot + 71, label);
+    if (boot[66] == 0x29 && fat32_label_from_field(boot + 71, label) &&
+        __builtin_memcmp(label, "NO NAME", 8) == 0)
+        label[0] = '\0';   /* compared trimmed, so NUL padding is padding too */
 
     return fat32_bpb_check(bpb, boot);
 }
