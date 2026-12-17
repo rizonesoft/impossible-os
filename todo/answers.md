@@ -1187,3 +1187,15 @@ A: (run decision, 2026-12-15, replaced 2026-12-16) It does not need to know. A r
 Windows allows 255 UTF-16 units, which is up to 765 bytes of UTF-8. Every name in the VFS is a 256-byte array, held in directory entries, nodes and on kernel stacks.
 
 A: (run decision, 2026-12-16) 255 bytes of UTF-8, for now. That is 255 letters, about 127 Cyrillic or 85 Chinese characters. A longer name is refused before anything is written, and one another system wrote is listed and opened by its 8.3 name, so nothing is hidden or cut. Tripling the arrays would add about the size of two names to every listed file and overrun 8 KiB stacks in rename, so the longer names need storage sized for the name, which is section 27. Reversal: raise `FAT32_MAX_NAME` once the VFS entry holds more; nothing on the disk changes.
+
+## Q163 (02-kernel-core/TODO-20, the SDK's native build): which binary format do Impossible OS's own programs use?
+
+EIF validates more strictly than PE or ELF and carries metadata, LZ4 segments and integer service imports, but it has no enforced segment protection, no ASLR, no signing, no shared libraries and no resources, and every one of those is already specified in PE32+, with its tools (clang and lld-link, PDB, Authenticode). Win32 is the native API.
+
+A: (operator, 2026-12-17) PE32+ (.exe and .dll) is the native program format. EIF is frozen: no new EIF features, and its strengths move to the PE loader (strict canonical range and overlap validation before any byte is copied, an API version gate, metadata and optional compression in a custom section, and a caller that runs on after any refused exec). The kernel image stays ELF (CLAUDE.md, pinned). An SDK app builds one .exe for Windows and Impossible OS. Reversing it costs the PE loader hardening and the SDK's build-target change, more for every app shipped as PE.
+
+## Q164 (05-storage-filesystems/TODO-02, TODO-06): IXFS or NTFS on the system disk?
+
+NTFS on the system disk would let Windows read it directly, but no licence-compatible implementation exists (NTFS-3G is GPL-2.0), Microsoft publishes no specification, and its $LogFile must be followed exactly or a Windows chkdsk damages the disk. IXFS still has to become crash-safe either way.
+
+A: (operator, 2026-12-17) IXFS stays the native system file system, crash safety first (the redo journal in TODO-06's Subsystem Verification before any new IXFS feature), and NTFS read/write (TODO-02) is first-class for Windows disks. Reversing it means a from-scratch NTFS with exact $LogFile behaviour and stopping IXFS.
