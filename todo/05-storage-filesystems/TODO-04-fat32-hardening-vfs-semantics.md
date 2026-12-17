@@ -71,7 +71,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
 | 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [x]   |
-| 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [/]   |
+| 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [x]   |
 | 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [ ]   |
 | 💎  |  27   | Names and paths as long as Windows allows                                             | §25                                                |  [ ]   |
 
@@ -944,6 +944,9 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 > - Downstream effects: object, registry and atom names past Latin-1 now compare without case, up to U+FFFF.
 > - Canonical doc: `docs/storage/fat32-vfs.md`.
 > - Scope boundary: 255 bytes a name (section 27); native calls still carry one byte per character (02-kernel-core/TODO-12 section 48).
+
+> **Verified:** 2026-12-17 | commit `4f6a10704` | all items | build OK | full suite 93193 kernel + 17 user-mode passed, smoke matrix 50/50
+> **Quality reviewed:** 2026-12-17 | Codex 25x (plan, round, performance, completion, reconciliation) | every P1/P2 fixed and named above, one P3 declined (a second in-memory compare of one window when no index page is free), longer names filed in section 27 | scope: kernel-code-quality
 
 - [x] A failed directory lookup can authorize cleanup through an 8.3 alias
   - P1, plan pass at `095de2516`, `src/kernel/fs/vfs.c:1087-1091`
