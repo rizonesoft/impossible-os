@@ -2994,6 +2994,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Completion 2: the free inode is found before a full folder grows, and a create that fails after the growth takes it back
 - [x] Completion 2: a superblock whose checksum fails at mount is mounted read-only and gives no sizes (`sb_damaged`)
 - [x] Performance 8-9 (watcher redesign): a create reserves its blocks from the allocator before it reads the inode table, so a full volume fails at the reservation with no count to go stale; every failure gives them back
+- [x] Performance 10: a reusable slot's block is read only once the reservations hold, and an unchanged checksum entry leaves its table block clean
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 

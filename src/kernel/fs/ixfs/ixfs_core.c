@@ -308,8 +308,8 @@ void ixfs_checksum_set(struct ixfs_volume *vol, uint32_t block, uint32_t crc)
 {
     uint32_t tb;
 
-    if (!vol->checksum_table || block >= vol->checksum_count)
-        return;
+    if (!vol->checksum_table || block >= vol->checksum_count || vol->checksum_table[block] == crc)
+        return;   /* an unchanged entry leaves its table block clean */
     vol->checksum_table[block] = crc;
     tb = block / IXFS_CSUMS_PER_BLOCK;
     if (vol->checksum_dirty && tb < vol->sb.s_checksum_blocks)

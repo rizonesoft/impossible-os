@@ -774,7 +774,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     struct vfs_node *made = (struct vfs_node *)0;
     uint32_t new_ino, dir_block, total_entries, free_slot, slot, child_blk = 0;
     uint8_t *lbuf, *ibuf, *cbuf = (uint8_t *)0;
-    int found, grew = 0, grew_written = 0;
+    int found, grew = 0, grew_written = 0, reread = 0;
 
     *err = -1;
     if (!pv) return made;
@@ -819,9 +819,8 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         dir_block = ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK);
         if (dir_block == 0)
             goto out;
-        if (slot / IXFS_DIRENTS_PER_BLOCK != (total_entries - 1) / IXFS_DIRENTS_PER_BLOCK &&
-            ixfs_read_block(vol, dir_block, lbuf) != 0)
-            goto out;
+        /* Read once the reservations hold, so a full volume reads nothing. */
+        reread = slot / IXFS_DIRENTS_PER_BLOCK != (total_entries - 1) / IXFS_DIRENTS_PER_BLOCK;
     } else {
         slot = total_entries;
         dir_block = ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK);
@@ -855,7 +854,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
             goto undo_grow;
     }
     new_ino = ixfs_find_free_inode(vol, ibuf);
-    if (new_ino == 0)
+    if (new_ino == 0 || (reread && ixfs_read_block(vol, dir_block, lbuf) != 0))
         goto undo_child;
 
     /* A grown folder: its new block written zeroed, then the inode that

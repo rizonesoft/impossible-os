@@ -1547,6 +1547,24 @@ static void test_ixfs_create_growth_undone(void)
     TEST_ASSERT(made == (struct vfs_node *)0 && vol->test_block_reads <= 1u,
                 "a stale free count in the superblock does not send it to the inode table");
 
+    /* A reusable slot in the first of two listing blocks: a new folder on a
+     * full volume fails before that block is read again. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, one_free, 0u);
+    ((struct ixfs_dir_entry *)blk)[5].d_inode = 0;
+    (void)ixfs_write_block(vol, 100u, blk);
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    ((struct ixfs_dir_entry *)blk)[0].d_inode = 6u;
+    ((struct ixfs_dir_entry *)blk)[0].d_name[0] = 'q';
+    (void)ixfs_write_block(vol, 101u, blk);
+    (void)ixfs_extent_map(&v->inode, 1u, 101u);
+    v->inode.i_blocks = 2u;
+    v->inode.i_size = (IXFS_DIRENTS_PER_BLOCK + 1u) * sizeof(struct ixfs_dir_entry);
+    vol->test_block_reads = 0;
+    made = ixfs_dir_ops.create_node(&v->node, "w", VFS_DIRECTORY, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0 && vol->test_block_reads <= 2u,
+                "a full volume reads only the listing, not the free slot's block again");
+
     /* One free block: the folder grows by it, the new folder's own block
      * cannot be had, and the growth is taken back. */
     ixfs_t_writable(vol, &d, bm, v);
@@ -1571,6 +1589,28 @@ static void test_ixfs_create_growth_undone(void)
     TEST_ASSERT(vol->sb.s_free_blocks == 2u && bitmap_test(bm, 200u) == 0 && bitmap_test(bm, 201u) == 0,
                 "and every block free");
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and every inode");
+}
+
+/* A checksum entry set to the value it holds leaves its table block clean;
+ * a changed one marks it for the next flush. */
+static void test_ixfs_checksum_set_unchanged_stays_clean(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint32_t table[8];
+    uint8_t dirty[1];
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(table, 0, sizeof(table));
+    dirty[0] = 0;
+    vol->checksum_table = table;
+    vol->checksum_dirty = dirty;
+    vol->checksum_count = 8u;
+    vol->sb.s_checksum_blocks = 1u;
+    ixfs_checksum_set(vol, 3u, 0u);
+    TEST_ASSERT_EQ(dirty[0], 0u, "clearing a clear entry dirties nothing");
+    ixfs_checksum_set(vol, 3u, 0x1234u);
+    TEST_ASSERT(table[3] == 0x1234u && dirty[0] == 1u, "a changed entry marks its table block");
 }
 
 /* A superblock whose checksum is wrong mounts read-only and gives no sizes;
@@ -1997,6 +2037,8 @@ void test_register_ixfs(void)
                             test_ixfs_create_inode_scan_by_block, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create that fails after the folder grew takes the growth back",
                             test_ixfs_create_growth_undone, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: an unchanged checksum entry leaves its table block clean",
+                            test_ixfs_checksum_set_unchanged_stays_clean, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a damaged superblock mounts read-only with no sizes",
                             test_ixfs_damaged_superblock_has_no_sizes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder hash index covers every entry or none",
