@@ -2901,6 +2901,10 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
   - P3, completion pass at `8856372cd`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2907`
   - Recommendation: Change the GetVolumeInformationW cross-reference to 05-storage-filesystems/TODO-03 section 6.
 
+- [x] The fold regression puts back the NLS table it replaced: `nls_test_set_active` returns the previous descriptor
+  - P3, reconciliation pass at `541ffd6a2`, `src/kernel/test/test_nt_file_native.c:74-83`
+  - Recommendation: Make the test publication helper return the previous descriptor through an atomic exchange, then restore that descriptor after the assertions. Verify restoration with a pre-existing non-null table.
+
 
 ## 49. Volume facts from the volume: serial, sizes and file system name
 

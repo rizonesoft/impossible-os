@@ -173,8 +173,9 @@ uint32_t nls_get_version(void);
 #ifdef KERNEL_TESTS
 /* Test-only: publish a parsed descriptor / reset to the compiled fallback so a
  * unit test can exercise the accessor table path without booting a loader. The
- * caller owns `desc` lifetime; pass NULL to revert to the compiled fallback. */
-void nls_test_set_active(const nls_published_t *desc);
+ * caller owns `desc` lifetime; pass NULL to revert to the compiled fallback.
+ * Returns the descriptor it replaced, so a test can put the boot's table back. */
+const nls_published_t *nls_test_set_active(const nls_published_t *desc);
 #endif
 
 #endif /* KERNEL_NT_NLS_H */

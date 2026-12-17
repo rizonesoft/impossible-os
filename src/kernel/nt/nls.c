@@ -225,9 +225,9 @@ uint32_t nls_get_version(void)
 }
 
 #ifdef KERNEL_TESTS
-void nls_test_set_active(const nls_published_t *desc)
+const nls_published_t *nls_test_set_active(const nls_published_t *desc)
 {
-    __atomic_store_n(&s_active, desc, __ATOMIC_RELEASE);
+    return __atomic_exchange_n(&s_active, desc, __ATOMIC_ACQ_REL);
 }
 #endif
 

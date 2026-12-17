@@ -62,6 +62,7 @@ static void test_nt_name_in_expression(void)
          * opens in another case is also found by a search in that case. */
         static uint16_t up[0x431];
         static nls_published_t tbl;
+        const nls_published_t *prev;
         NT_DIR_NAME dn;
         uint16_t dx[NT_DIR_EXPR_MAX + 1];
 
@@ -71,7 +72,7 @@ static void test_nt_name_in_expression(void)
         memset(&tbl, 0, sizeof(tbl));
         tbl.upcase = up;
         tbl.upcase_count = 0x431u;
-        nls_test_set_active(&tbl);
+        prev = nls_test_set_active(&tbl);
         memset(&dn, 0, sizeof(dn));
         dn.present = 1;
         dn.bytes = 2;
@@ -80,7 +81,8 @@ static void test_nt_name_in_expression(void)
         TEST_ASSERT_EQ((uint64_t)dx[0], 0x0410ull, "folds by the compiled table, not a loaded one");
         TEST_ASSERT_EQ(nt_name_in_expression(u"\u0410", "\320\260"), 1,
                        "and a lower-case Cyrillic name matches its upper-case expression");
-        nls_test_set_active(0);
+        TEST_ASSERT_EQ((uint64_t)(uintptr_t)nls_test_set_active(prev), (uint64_t)(uintptr_t)&tbl,
+                       "the table the boot published is put back");
     }
     {
         /* A kept status that is not an error still fails the conversion. */
