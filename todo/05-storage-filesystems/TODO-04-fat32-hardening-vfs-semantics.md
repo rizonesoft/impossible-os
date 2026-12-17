@@ -728,7 +728,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - P3, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/test/test_ntfs_parse.c:336-372`
   - Recommendation: Make the child record readable after an injected failure and assert its recovered size. Exercise native extended enumeration with the pool held full, including exhaustion and restart.
 - [ ] An exclusive create: IXFS and FAT32 `create` refuse an existing name with a distinct result under their namespace lock, and `vfs_create` maps it to `VFS_OPEN_EEXIST` (XREF: 02-kernel-core/TODO-12 section 43).
-- [ ] A driver create returns the node it made, held: `vfs_open_node` opens it (no re-lookup a replacement can win), withdraws it on a given-up open, and FILE_OPEN_IF reports FILE_CREATED only for it (XREF: 02-kernel-core/TODO-12 section 43).
+- [ ] A driver create returns the node it made, held: `vfs_open_node` opens it (no re-lookup a replacement can win), withdraws it on a given-up open, and FILE_OPEN_IF reports FILE_CREATED only for it (XREF: 02-kernel-core/TODO-12 sections 43 and 49).
 - [ ] A lookup says whether the name is absent or could not be read: `finddir`, `walk_path` and `vfs_stat` carry a typed outcome, so a device read failure is an I/O error, not `VFS_OPEN_ENOENT` (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] An append-only open (FILE_APPEND_DATA alone) writes, each write at the end of the file under the node's write lock, and never truncates (XREF: 02-kernel-core/TODO-12 section 43).
 - [x] A refused open says why: a share conflict is STATUS_SHARING_VIOLATION and a pending delete STATUS_DELETE_PENDING through NtCreateFile (built in 02-kernel-core/TODO-12 section 43: `VFS_OPEN_E*`).

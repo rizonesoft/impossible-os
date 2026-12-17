@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |    32 |
+| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |    34 |
 | [ ]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name                   | none       |     3 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
@@ -2073,7 +2073,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T05 §11` | Internal Migration -- `vfs_open` → `CreateFile`                         | none  |     4 |
 | [ ]  | `D05 T05 §12` | File Change Notifications                                               | none  |     8 |
 | [ ]  | `D05 T05 §14` | `DeviceIoControl` + FSCTL Dispatch + Oplock Ioctls                      | none  |    10 |
-| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                  | none  |    12 |
+| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                  | none  |    13 |
 | [ ]  | `D05 T06 §2`  | Extended Inode v3                                                       | none  |     8 |
 | [ ]  | `D05 T06 §4`  | Alternate Data Streams (ADS)                                            | none  |     9 |
 | [ ]  | `D05 T06 §5`  | Security Descriptors                                                    | none  |     8 |

@@ -2982,6 +2982,8 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Reconciliation 2: the IXFS read-failure and volume-facts tests borrow C:'s root handle and make no file on C:
 - [x] Reconciliation 2: a damaged BS_VolLab is parsed and then queried natively: an empty label, not its first part
 - [x] Reconciliation 3: an IXFS create refuses a name it finds or cannot rule out, so an exclusive create never claims a file; the section 48 tests on C: skip on a collision
+- [x] Reconciliation 4: an IXFS create refuses a listing that ends inside an entry and grows a full folder before it takes an inode
+- [x] Reconciliation 4: an IXFS create checks every write, the inode before the name and the name before the size, and undoes the inode and child block on a failure
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 

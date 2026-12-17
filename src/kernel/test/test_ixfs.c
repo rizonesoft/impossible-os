@@ -1191,6 +1191,7 @@ static void test_ixfs_create_refuses_existing(void)
     struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &bad_block);
     static struct ixfs_inode file;
     const uint32_t four = 4u * (uint32_t)sizeof(struct ixfs_dir_entry);
+    uint32_t k;
 
     ixfs_t_writable(vol, &d, bm, v);
     d.read = ixfs_t_read_fail_at;
@@ -1236,6 +1237,48 @@ static void test_ixfs_create_refuses_existing(void)
                 "in the free slot, beside f");
     TEST_ASSERT_EQ(v->inode.i_size, four, "without growing the folder");
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking one inode");
+
+    /* A listing whose size ends inside an entry is not written over. */
+    v->inode.i_size = four - 1u;
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "h", VFS_FILE), -1, "a listing cut inside an entry takes no name");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and no inode");
+
+    /* A full folder on a full volume fails before an inode is taken. The
+     * folder is back to its one block, 100. */
+    v->inode.i_extent_count = 0;
+    v->inode.i_blocks = 0;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 0u, 100u) == 0, "the folder is on block 100 alone");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0, "the folder's block is read");
+    for (k = 4u; k < IXFS_DIRENTS_PER_BLOCK; k++) {
+        de[k].d_inode = 7u + k;
+        de[k].d_name[0] = (char)('i' + k);
+        de[k].d_name[1] = '\0';
+    }
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "and filled");
+    v->inode.i_size = IXFS_BLOCK_SIZE;
+    __builtin_memset(bm, 0xFF, sizeof(bm));
+    vol->sb.s_free_blocks = 0u;
+    ixfs_init_groups(vol);
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "h", VFS_FILE), -1, "a full folder that cannot grow takes no name");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and no inode");
+    TEST_ASSERT_EQ(v->inode.i_size, (uint32_t)IXFS_BLOCK_SIZE, "and keeps its size");
+
+    /* With a free block the full folder grows, the new block zeroed. */
+    __builtin_memset(bm, 0, sizeof(bm));
+    for (k = 0; k < 64u; k++)
+        bitmap_set(bm, k);
+    bitmap_set(bm, 100u);
+    bitmap_set(bm, 101u);
+    vol->sb.s_free_blocks = 190u;
+    ixfs_init_groups(vol);
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "h", VFS_FILE), 0, "a full folder with room grows");
+    TEST_ASSERT_EQ(v->inode.i_size, (uint32_t)IXFS_BLOCK_SIZE + (uint32_t)sizeof(struct ixfs_dir_entry),
+                   "by one entry");
+    k = ixfs_get_block(vol, &v->inode, 1u);
+    TEST_ASSERT(k != 0u && ixfs_read_block(vol, k, blk) == 0 && de[0].d_name[0] == 'h' && de[1].d_inode == 0u &&
+                    de[IXFS_DIRENTS_PER_BLOCK - 1].d_inode == 0u,
+                "onto a zeroed block holding the new name first");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 56u, "taking one inode");
 }
 
 /* A data block that cannot be read is a device error, never the end of the

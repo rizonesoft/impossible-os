@@ -68,6 +68,8 @@ Eight independent verification passes -- one per subsystem. Fix known header doc
 
 - [ ] **Doc fixes**: fix comment at line ~14 ("indirect block pointers" → "extent tree"); fix comment at line ~163 ("64 bytes each" → "256 bytes each, 16 per block"); verify `IXFS_DIRENTS_PER_BLOCK = 4096 / 256 = 16`; commit `"ixfs: fix stale header comments -- extent tree, dir-entry 256 bytes"`
 - [ ] **Superblock**: verify `s_magic == IXFS_MAGIC (0x49584653)`, `s_version == 2`, CRC32C field, layout fields (`s_inode_table_block`, `s_bitmap_block`, `s_root_inode`); commit `"ixfs: verify superblock -- magic, version, CRC32C, layout"`
+- [ ] IXFS mounts more than one volume: `ixfs_init` and `ixfs_get_root` keep one global volume, so a test cannot mount its own
+  - Then the 02-kernel-core/TODO-12 section 48 rename and spelling tests move off C: onto a mounted fixture (XREF: TODO-12 section 49 reconciliation 4).
 - [ ] **Block allocator**: bitmap ops (set/clear/find-free), group hints, locality-aware alloc, flush on unmount; commit `"ixfs: verify block allocator -- bitmap, group hints, locality, flush"`
 - [ ] **Inode table**: 128B packed, 4 inline extents, overflow block, timestamps, `i_links`; clarify `i_ctime` is *creation* time (not POSIX "change" time) in comment; commit `"ixfs: verify inode table -- 128B, extents, timestamps, i_ctime=creation"`
 - [ ] **Extent engine**: block mapping, overflow extents, inline data ≤48 B, extent merging; commit `"ixfs: verify extent engine -- block map, overflow, inline data, merge"`

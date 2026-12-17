@@ -746,7 +746,7 @@ static int ixfs_create(struct vfs_node *parent, const char *name, uint8_t type)
     struct ixfs_volume *vol;
     struct ixfs_inode new_inode;
     struct ixfs_dir_entry *de;
-    uint32_t new_ino, dir_block, total_entries, free_slot, i;
+    uint32_t new_ino, dir_block, total_entries, free_slot, slot, child_blk = 0, i;
     uint8_t *lbuf, *data_buf;
     int rc = -1;
 
@@ -758,21 +758,42 @@ static int ixfs_create(struct vfs_node *parent, const char *name, uint8_t type)
     lbuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!lbuf) return -1;
 
-    /* Proven absent before anything is allocated. lbuf then holds the block
-     * the new entry goes in: the free slot's (read again unless the scan's
-     * last block was it), or for an append into a part-filled last block,
-     * that block, which the scan read last. */
+    /* A listing whose size ends inside an entry is damaged: nothing is
+     * written over the entry it cuts. */
+    if (pv->inode.i_size % sizeof(struct ixfs_dir_entry) != 0)
+        goto out;
+    /* Proven absent before anything is allocated. */
     if (ixfs_create_scan(vol, pv, name, lbuf, &free_slot) != 0)
         goto out;
     total_entries = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
-    dir_block = 0;
+
+    /* The block the entry goes in is ready in lbuf before an inode is taken:
+     * the free slot's block (read again unless the scan read it last), the
+     * part-filled last block the scan read last, or a new block for a full
+     * folder, written zeroed and recorded in the folder's inode first, so a
+     * folder grown here and then left reads as free slots. */
     if (free_slot != IXFS_NO_SLOT) {
-        dir_block = ixfs_get_block(vol, &pv->inode, free_slot / IXFS_DIRENTS_PER_BLOCK);
+        slot = free_slot;
+        dir_block = ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK);
         if (dir_block == 0)
             goto out;
-        if (free_slot / IXFS_DIRENTS_PER_BLOCK != (total_entries - 1) / IXFS_DIRENTS_PER_BLOCK &&
+        if (slot / IXFS_DIRENTS_PER_BLOCK != (total_entries - 1) / IXFS_DIRENTS_PER_BLOCK &&
             ixfs_read_block(vol, dir_block, lbuf) != 0)
             goto out;
+    } else {
+        slot = total_entries;
+        dir_block = ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK);
+        if (dir_block == 0) {
+            dir_block = ixfs_add_block_to_extent(vol, &pv->inode);
+            if (dir_block == 0)
+                goto out;
+            memset(lbuf, 0, IXFS_BLOCK_SIZE);
+            if (ixfs_write_block(vol, dir_block, lbuf) != 0 ||
+                ixfs_write_inode(vol, pv->ino, &pv->inode) != 0)
+                goto out;
+        } else if (slot % IXFS_DIRENTS_PER_BLOCK == 0 && ixfs_read_block(vol, dir_block, lbuf) != 0) {
+            goto out;
+        }
     }
 
     /* Find a free inode (0 = reserved, 1 = root) */
@@ -841,43 +862,50 @@ static int ixfs_create(struct vfs_node *parent, const char *name, uint8_t type)
         de[1].d_inode = pv->ino;
         ixfs_strcpy(de[1].d_name, "..", IXFS_MAX_NAME);
 
-        ixfs_write_block(vol, blk, data_buf);
-        kfree(data_buf);
-    }
-
-    ixfs_write_inode(vol, new_ino, &new_inode);
-    vol->sb.s_free_inodes--;
-
-    if (free_slot != IXFS_NO_SLOT) {
-        de = (struct ixfs_dir_entry *)lbuf + free_slot % IXFS_DIRENTS_PER_BLOCK;
-    } else {
-        /* Append, growing the folder by a block when its last one is full. */
-        dir_block = ixfs_get_block(vol, &pv->inode, total_entries / IXFS_DIRENTS_PER_BLOCK);
-        if (dir_block == 0) {
-            dir_block = ixfs_add_block_to_extent(vol, &pv->inode);
-            if (dir_block == 0)
-                goto out;
-            memset(lbuf, 0, IXFS_BLOCK_SIZE);
-        } else if (total_entries % IXFS_DIRENTS_PER_BLOCK == 0 &&
-                   ixfs_read_block(vol, dir_block, lbuf) != 0) {
+        if (ixfs_write_block(vol, blk, data_buf) != 0) {
+            kfree(data_buf);
+            ixfs_free_block(vol, blk);
             goto out;
         }
-        de = (struct ixfs_dir_entry *)lbuf + total_entries % IXFS_DIRENTS_PER_BLOCK;
-        pv->inode.i_size += sizeof(struct ixfs_dir_entry);
+        kfree(data_buf);
+        child_blk = blk;
     }
+
+    /* The inode is written before any name points at it, the name before
+     * the folder's size counts it; a failed write undoes what came before,
+     * so no name points at a free inode and no inode is lost. */
+    if (ixfs_write_inode(vol, new_ino, &new_inode) != 0)
+        goto undo_child;
+    vol->sb.s_free_inodes--;
+    de = (struct ixfs_dir_entry *)lbuf + slot % IXFS_DIRENTS_PER_BLOCK;
     de->d_inode = new_ino;
     ixfs_strcpy(de->d_name, name, IXFS_MAX_NAME);
-    ixfs_write_block(vol, dir_block, lbuf);
-
-    /* Flush parent inode */
+    if (ixfs_write_block(vol, dir_block, lbuf) != 0)
+        goto undo_inode;
+    if (slot == total_entries)
+        pv->inode.i_size += sizeof(struct ixfs_dir_entry);
+    if (ixfs_write_inode(vol, pv->ino, &pv->inode) != 0) {
+        pv->inode.i_size = total_entries * (uint32_t)sizeof(struct ixfs_dir_entry);
+        memset(de, 0, sizeof(*de));
+        (void)ixfs_write_block(vol, dir_block, lbuf);
+        goto undo_inode;
+    }
     pv->node.size = pv->inode.i_size;
-    ixfs_write_inode(vol, pv->ino, &pv->inode);
     ixfs_flush_bitmap(vol);
     ixfs_flush_superblock(vol);
 
     /* Invalidate hash index -- will rebuild on next finddir */
     ixfs_hash_free(pv);
     rc = 0;
+    goto out;
+
+undo_inode:
+    memset(&new_inode, 0, sizeof(new_inode));
+    (void)ixfs_write_inode(vol, new_ino, &new_inode);
+    vol->sb.s_free_inodes++;
+undo_child:
+    if (child_blk)
+        ixfs_free_block(vol, child_blk);
 out:
     kfree(lbuf);
     return rc;
