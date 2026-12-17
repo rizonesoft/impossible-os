@@ -2111,7 +2111,7 @@ static int fat32_root_label(struct fat32_volume *vol, uint8_t raw[11])
 static int fat32_label_current(struct fat32_volume *vol)
 {
     uint8_t raw[11];
-    int rc, i;
+    int rc;
 
     if (vol->label_read == FAT32_LABEL_BROKEN)
         return -1;
@@ -2122,12 +2122,10 @@ static int fat32_label_current(struct fat32_volume *vol)
         vol->label_read = FAT32_LABEL_BROKEN;
     if (rc < 0)
         return -1;
-    if (rc > 0) {
-        for (i = 0; i < 11; i++)
-            vol->label[i] = (char)raw[i];
-        vol->label[11] = '\0';
-        for (i = 10; i >= 0 && vol->label[i] == ' '; i--)
-            vol->label[i] = '\0';
+    if (rc > 0 && !fat32_label_from_field(raw, vol->label)) {
+        /* A damaged label entry is no label to report, not its first part. */
+        vol->label_read = FAT32_LABEL_BROKEN;
+        return -1;
     }
     vol->label_read = FAT32_LABEL_READ;
     return 0;

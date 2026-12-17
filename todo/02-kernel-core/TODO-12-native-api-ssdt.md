@@ -2972,6 +2972,10 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 > - The Win32 callers (`GetVolumeInformationW`, `GetDiskFreeSpaceExW`, not yet built) now specify these replies, not Registry copies.
 > - Not here: NTFS sizes and its label (05-storage-filesystems/TODO-02 section 5 items), and label writes.
 
+- [x] Completion: a damaged FAT32 label (bytes after a NUL, a control byte) is refused, not cut; BS_VolLab's is no label (`fat32_label_from_field`)
+- [x] Completion: IXFS sizes for 512 and 4096-byte sectors and its creation time are checked through `NtQueryVolumeInformationFile` (`test_ixfs_volume_facts`)
+- [x] Completion: the OS Comparison row says NTFS gives identity and attributes only, sizes after 05-storage-filesystems TODO-02 section 5
+
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
 > **Spawned-by:** root
@@ -3026,7 +3030,7 @@ Section 49 (Volume facts from the volume: serial, sizes and file system name) st
 | 💎  | SW-interrupt compat path   | ✅ INT 0x2E (legacy)            | ✅ INT 0x80 (32-bit)      | ✅ §3 INT 0x2E + 0x80                                                       |
 | 💎  | IO_STATUS_BLOCK async I/O  | ✅ IOSB on all file Nt          | ⚠️ io_uring only          | ⬜ §11                                                                      |
 | 💎  | File metadata syscalls     | ✅ NtQuery/SetInfoFile          | ✅ stat/fstat/utimensat   | ⬜ §13                                                                      |
-| 💎  | Volume information         | ✅ NtQueryVolumeInformationFile | ✅ statfs/statvfs         | ✅ §49 -- four classes from FAT32, IXFS and NTFS, FastFAT reply semantics   |
+| 💎  | Volume information         | ✅ NtQueryVolumeInformationFile | ✅ statfs/statvfs         | ✅ §49 -- four classes on FAT32 and IXFS, two on NTFS, FastFAT replies      |
 | 💎  | Device I/O control         | ✅ NtDeviceIoControlFile        | ✅ ioctl()                | ⬜ §13                                                                      |
 | 💎  | I/O completion ports       | ✅ NtCreateIoCompletion         | ✅ epoll/io_uring         | ⬜ §13                                                                      |
 | 💎  | Process/thread create API  | ✅ NtCreate{Process,Thread}     | ✅ clone/execve           | ✅ §7 23 handlers wired                                                     |

@@ -389,6 +389,10 @@ int      fat32_name_to_units(const char *name, uint16_t *units);
 void     fat32_short_name_to_str(const uint8_t *raw, char *out);
 void     fat32_short_name_stored(const uint8_t *raw, char *out);
 void     fat32_label_to_str(const char *label, char *out);
+/* An 11-byte FAT label field (root entry or BS_VolLab) into label[12], its
+ * space or NUL padding trimmed. 0 with label empty when the field is damaged:
+ * a control byte, or anything but padding after a NUL. */
+int      fat32_label_from_field(const uint8_t *raw, char *label);
 /* The same in an explicit OEM code page (the system's is NLS_CP_OEMCP). */
 void     fat32_short_name_to_str_cp(const uint8_t *raw, uint32_t cp, int lower, char *out);
 void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);

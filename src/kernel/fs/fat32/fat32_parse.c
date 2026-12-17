@@ -182,6 +182,25 @@ void fat32_label_to_str(const char *label, char *out)
     fat32_label_to_str_cp(label, NLS_CP_OEMCP, out);
 }
 
+int fat32_label_from_field(const uint8_t *raw, char *label)
+{
+    int i, ended = 0;
+
+    label[0] = '\0';
+    for (i = 0; i < 11; i++) {
+        if (raw[i] == 0)
+            ended = 1;
+        else if (ended ? raw[i] != ' ' : raw[i] < 0x20)
+            return 0;
+    }
+    for (i = 0; i < 11; i++)
+        label[i] = raw[i] ? (char)raw[i] : ' ';
+    label[11] = '\0';
+    for (i = 10; i >= 0 && label[i] == ' '; i--)
+        label[i] = '\0';
+    return 1;
+}
+
 /* ---- BPB strict validation (Microsoft FAT spec S3) ---- */
 
 /* Suppresses LOG_ERROR diagnostics inside fat32_validate_bpb when set.
@@ -465,7 +484,6 @@ int fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
                             struct fat32_bpb *bpb, char label[12])
 {
     uint32_t backup;
-    int i, end;
 
     if (boot[510] != 0x55 || boot[511] != 0xAA) {
         FAT32_BPB_FAIL("FAT32: invalid boot signature");
@@ -506,15 +524,11 @@ int fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
     bpb->volume_id = (boot[66] == 0x29) ? le32_at(boot + 67) : 0u;
 
     /* BS_VolLab, offset 71, 11 bytes, space-padded: there only with the same
-     * signature, and "NO NAME" is the formatter's word for no label. */
+     * signature, and "NO NAME" is the formatter's word for no label. A
+     * damaged field is no label, never the part before its first NUL. */
     label[0] = '\0';
-    if (boot[66] == 0x29 && __builtin_memcmp(boot + 71, "NO NAME    ", 11) != 0) {
-        for (i = 0; i < 11; i++)
-            label[i] = (char)boot[71 + i];
-        label[11] = '\0';
-        for (end = 10; end >= 0 && label[end] == ' '; end--)
-            label[end] = '\0';
-    }
+    if (boot[66] == 0x29 && __builtin_memcmp(boot + 71, "NO NAME    ", 11) != 0)
+        (void)fat32_label_from_field(boot + 71, label);
 
     return fat32_bpb_check(bpb, boot);
 }

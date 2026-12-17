@@ -11919,6 +11919,28 @@ static void test_fat32_root_label_broken_chain(void)
     TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), 0, "the next query reads it");
     TEST_ASSERT_EQ(fx.vol->label_read, FAT32_LABEL_READ, "and the label is read");
     fx_close(&fx);
+
+    /* A label entry padded with NULs is whole; one with bytes after its NUL is
+     * damaged, and is no label rather than the part before the NUL. */
+    for (k = 0; k < 2u; k++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_cold(&fx);
+        ent = fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u;
+        memset(ent, 0, 64);
+        memcpy(ent, k ? "AB\0DEF    " : "AB\0\0\0\0\0\0\0\0\0", 11);
+        ent[11] = FAT32_ATTR_VOLUME_ID;
+        memcpy(fx.vol->label, "BOOTSECT", 9);
+        fx.vol->label_read = FAT32_LABEL_UNREAD;
+        fx_root_dir(&fx, &root);
+        TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), k ? -1 : 0,
+                       k ? "a label with bytes after its NUL is refused" : "a NUL-padded label is read");
+        if (k)
+            TEST_ASSERT_EQ(fx.vol->label_read, FAT32_LABEL_BROKEN, "and is known damaged");
+        else
+            TEST_ASSERT(__builtin_strcmp(label, "AB") == 0, "whole");
+        fx_close(&fx);
+    }
 }
 
 /* The serial is BS_VolID, read at mount, only where the extended boot
@@ -11929,8 +11951,9 @@ static void test_fat32_volume_id_at_mount(void)
     struct fat32_volume *mounted;
     int sig;
 
-    /* 0: no signature; 1: signature and a label; 2: signature and "NO NAME". */
-    for (sig = 0; sig < 3; sig++) {
+    /* 0: no signature; 1: signature and a label; 2: signature and "NO NAME";
+     * 3: a damaged label, bytes after a NUL, which is no label at all. */
+    for (sig = 0; sig < 4; sig++) {
         TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
         if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
         fx_write_boot_sector(&fx);
@@ -11939,7 +11962,7 @@ static void test_fat32_volume_id_at_mount(void)
 
             __builtin_memcpy(fx.disk + 67, &id, sizeof(id));
         }
-        __builtin_memcpy(fx.disk + 71, sig == 2 ? "NO NAME    " : "DATA       ", 11);
+        __builtin_memcpy(fx.disk + 71, sig == 2 ? "NO NAME    " : sig == 3 ? "DA\0TA     " : "DATA       ", 11);
         if (!sig)
             fx.disk[66] = 0x28;
         fx_disk_clean(&fx);
@@ -11951,7 +11974,7 @@ static void test_fat32_volume_id_at_mount(void)
                            sig ? "its serial is BS_VolID" : "without the signature it has no serial");
             TEST_ASSERT(__builtin_strcmp(mounted->label, sig == 1 ? "DATA" : "") == 0,
                         sig == 1 ? "its boot label is BS_VolLab" :
-                        sig == 2 ? "NO NAME is no label" : "nor a boot label");
+                        sig == 2 ? "NO NAME is no label" : sig == 3 ? "a damaged one is none" : "nor a boot label");
             fat32_dir_index_release(mounted);
             pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
         }

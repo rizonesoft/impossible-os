@@ -440,6 +440,64 @@ static void test_ixfs_volume_facts(void)
     TEST_ASSERT(vi.sectors_per_unit == 1u && vi.bytes_per_sector == 4096u, "one 4096-byte sector a block");
     d.sector_size = 512u;
 
+    /* Through NtQueryVolumeInformationFile, on a handle whose node is this
+     * volume's: each size field for both sector sizes, and the creation time
+     * as a literal FILETIME (5000000000 s after 1970), none when unrecorded. */
+    {
+        static const struct { uint32_t sector, spu; } geo[] = { { 512u, 8u }, { 4096u, 1u } };
+        const char *path = "C:\\Impossible\\test_ixfs_volq.txt";
+        static uint8_t qb[128];
+        FILE_FS_SIZE_INFORMATION *si = (FILE_FS_SIZE_INFORMATION *)qb;
+        FILE_FS_VOLUME_INFORMATION *fv = (FILE_FS_VOLUME_INFORMATION *)qb;
+        IO_STATUS_BLOCK iosb;
+        HANDLE fh = INVALID_HANDLE_VALUE;
+        HANDLE_TABLE_ENTRY *e = (HANDLE_TABLE_ENTRY *)0;
+        FILE_OBJECT *fo = (FILE_OBJECT *)0;
+        struct vfs_node *real;
+        uint32_t g;
+
+        if (vfs_create(path, VFS_FILE) == 0)
+            fh = ob_create_file_handle(path, VFS_O_READ);
+        if (fh != INVALID_HANDLE_VALUE)
+            e = ObpLookupHandle(&task_current()->handle_table, fh);
+        fo = e ? (FILE_OBJECT *)e->object : (FILE_OBJECT *)0;
+        if (!fo) {
+            TEST_SKIP("no handle for the native query");
+        } else {
+            real = fo->vfs_node;
+            fo->vfs_node = &vn->node;
+            for (g = 0; g < 2u; g++) {
+                d.sector_size = geo[g].sector;
+                TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)fh,
+                                                       (uint64_t)&iosb, (uint64_t)qb, sizeof(qb),
+                                                       FileFsSizeInformation, 0),
+                               (uint64_t)STATUS_SUCCESS, "the native size query answers");
+                TEST_ASSERT_EQ(si->TotalAllocationUnits, 16384ull, "every block a unit");
+                TEST_ASSERT_EQ(si->AvailableAllocationUnits, 16284ull, "the bitmap's free blocks");
+                TEST_ASSERT_EQ(si->SectorsPerAllocationUnit, geo[g].spu, "a block's sectors");
+                TEST_ASSERT_EQ(si->BytesPerSector, geo[g].sector, "the device's sector");
+            }
+            d.sector_size = 512u;
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)fh,
+                                                   (uint64_t)&iosb, (uint64_t)qb, sizeof(qb),
+                                                   FileFsVolumeInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "the native volume query answers");
+            TEST_ASSERT_EQ(fv->VolumeCreationTime, 166444736000000000ull, "its creation time as a FILETIME");
+            TEST_ASSERT_EQ(fv->VolumeSerialNumber, 0x1234ABCDu, "and its serial");
+            vol->sb.s_create_time = 0;
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)fh,
+                                                   (uint64_t)&iosb, (uint64_t)qb, sizeof(qb),
+                                                   FileFsVolumeInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "an unrecorded time answers");
+            TEST_ASSERT_EQ(fv->VolumeCreationTime, 0ull, "with no creation time");
+            vol->sb.s_create_time = 5000000000ull;
+            fo->vfs_node = real;
+        }
+        if (fh != INVALID_HANDLE_VALUE)
+            NtClose(&task_current()->handle_table, fh);
+        vfs_unlink(path);
+    }
+
     /* A block taken is one fewer free, and given back, one more. */
     {
         uint32_t blk = ixfs_alloc_block(vol);
