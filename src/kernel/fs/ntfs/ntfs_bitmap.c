@@ -31,6 +31,34 @@ static int popcount8(uint8_t b)
     return c;
 }
 
+static int bitmap_read_byte(struct ntfs_volume *vol, uint64_t byte_offset);
+
+/* The free clusters the loaded $Bitmap records, in one pass: whole bytes as
+ * they are, the last byte of a volume whose cluster count is not a multiple of
+ * eight only for its real clusters (the bits above them are padding, marked in
+ * use). 1 with *out the count; 0 when the bitmap ends before the volume does,
+ * which is no count. */
+static int ntfs_count_free(struct ntfs_volume *vol, uint64_t *out)
+{
+    uint64_t total_bytes = (vol->total_clusters + 7) / 8, byte_off, free_count = 0;
+    uint8_t tail_bits = (uint8_t)(vol->total_clusters % 8);
+
+    for (byte_off = 0; byte_off < total_bytes; byte_off++) {
+        int val = bitmap_read_byte(vol, byte_off);
+        uint8_t real = 8u;
+
+        if (val < 0)
+            return 0;
+        if (byte_off == total_bytes - 1 && tail_bits != 0) {
+            val &= (int)((1u << tail_bits) - 1u);
+            real = tail_bits;
+        }
+        free_count += (uint64_t)(real - popcount8((uint8_t)val));
+    }
+    *out = free_count;
+    return 1;
+}
+
 /* Map a byte offset within the $Bitmap data to an LBA on disk.
  * Uses the bitmap data runs to translate file offset → disk sector.
  * Returns 0 on success, -1 if offset is out of range. */
@@ -246,9 +274,7 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
     struct ntfs_nonres_header nrhdr;
     struct ntfs_data_run temp_runs[NTFS_MAX_BITMAP_RUNS];
     int run_count;
-    uint64_t byte_off;
     uint64_t free_count;
-    uint64_t total_bytes;
     int complete;
 
     if (!vol)
@@ -399,46 +425,7 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
 
     /* Count free clusters by scanning the entire bitmap */
     free_count = 0;
-    complete = 1;
-    total_bytes = (vol->total_clusters + 7) / 8;
-
-    for (byte_off = 0; byte_off < total_bytes; byte_off++) {
-        int val = bitmap_read_byte(vol, byte_off);
-        if (val < 0) {
-            complete = 0;   /* a $Bitmap shorter than the volume: no count */
-            break;
-        }
-        /* Count zero bits (free clusters) */
-        free_count += 8 - popcount8((uint8_t)val);
-    }
-
-    /* Adjust for trailing bits beyond total_clusters */
-    uint8_t tail_bits = (uint8_t)(vol->total_clusters % 8);
-    if (tail_bits != 0) {
-        /* The last byte has (8 - tail_bits) padding bits at the top.
-         * Those are marked allocated but don't count as real clusters. */
-        int last_val = bitmap_read_byte(vol, total_bytes - 1);
-        if (last_val < 0)
-            complete = 0;
-        if (last_val >= 0) {
-            uint8_t padding_mask = (uint8_t)(0xFF << tail_bits);
-            int padding_free = 8 - popcount8((uint8_t)(last_val | padding_mask));
-            /* Recalculate: only tail_bits are real clusters */
-            free_count = free_count + popcount8(padding_mask)
-                         - (8 - popcount8((uint8_t)last_val));
-            /* Actually simpler: recount just the real bits */
-            free_count = 0;
-            for (byte_off = 0; byte_off < total_bytes - 1; byte_off++) {
-                int v = bitmap_read_byte(vol, byte_off);
-                if (v < 0) { complete = 0; break; }
-                free_count += 8 - popcount8((uint8_t)v);
-            }
-            /* Last byte: only count tail_bits worth of bits */
-            uint8_t real_mask = (uint8_t)((1u << tail_bits) - 1);
-            free_count += tail_bits - popcount8((uint8_t)(last_val & real_mask));
-            (void)padding_free;
-        }
-    }
+    complete = ntfs_count_free(vol, &free_count);
 
     /* Only a count over the whole bitmap is a count: a partial one is not
      * reported as the volume's free space (ntfs_vfs_volume_info). */
@@ -523,8 +510,6 @@ int ntfs_free_clusters(struct ntfs_volume *vol,
 
 uint64_t ntfs_get_free_space(struct ntfs_volume *vol)
 {
-    uint64_t byte_off;
-    uint64_t total_bytes;
     uint64_t free_count = 0;
     uint64_t flags;
     int complete = 1;
@@ -534,35 +519,7 @@ uint64_t ntfs_get_free_space(struct ntfs_volume *vol)
 
     spin_lock_irqsave(&vol->bitmap_lock, &flags);
 
-    total_bytes = (vol->total_clusters + 7) / 8;
-
-    for (byte_off = 0; byte_off < total_bytes; byte_off++) {
-        int val = bitmap_read_byte(vol, byte_off);
-        if (val < 0) {
-            complete = 0;
-            break;
-        }
-        free_count += 8 - popcount8((uint8_t)val);
-    }
-
-    /* Correct for padding bits in the last byte */
-    uint8_t tail_bits = (uint8_t)(vol->total_clusters % 8);
-    if (tail_bits != 0) {
-        int last_val = bitmap_read_byte(vol, total_bytes - 1);
-        if (last_val < 0)
-            complete = 0;
-        if (last_val >= 0) {
-            /* Remove previously counted free padding bits */
-            uint8_t padding_zeros = (uint8_t)(8 - tail_bits);
-            /* Re-count only the real bits in the last byte */
-            uint8_t real_mask = (uint8_t)((1u << tail_bits) - 1);
-            int real_free = tail_bits - popcount8((uint8_t)(last_val & real_mask));
-            int total_free_in_byte = 8 - popcount8((uint8_t)last_val);
-            free_count -= (uint64_t)total_free_in_byte;
-            free_count += (uint64_t)real_free;
-            (void)padding_zeros;
-        }
-    }
+    complete = ntfs_count_free(vol, &free_count);
 
     /* A partial count is not the volume's: the last whole count stands, and
      * with none there is no count (0, free_exact clear), never the prefix. */

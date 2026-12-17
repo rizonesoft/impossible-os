@@ -2074,9 +2074,11 @@ static int fat32_root_label(struct fat32_volume *vol, uint8_t raw[11])
     for (n = 0; cluster < FAT32_EOC; n++) {
         uint32_t s, off;
 
-        if (cluster < 2 || n >= max_clusters || fat32_chain_visit(vol, cluster, &walk) != 0 ||
-            fat32_next_cluster_checked(vol, cluster, &next) != 0)
-            return -1;
+        if (cluster < 2 || n >= max_clusters || fat32_chain_visit(vol, cluster, &walk) != 0)
+            return FAT32_ROOT_BROKEN;
+        next = FAT32_LINK_UNREAD;
+        if (fat32_next_cluster_checked(vol, cluster, &next) != 0)
+            return next == FAT32_LINK_UNREAD ? -1 : FAT32_ROOT_BROKEN;
         for (s = 0; !decided && s < spc; s++) {
             if (fat32_read_sector(vol, cluster_to_sector(vol, cluster) + s, sec) != 0)
                 return -1;
@@ -2101,16 +2103,23 @@ static int fat32_root_label(struct fat32_volume *vol, uint8_t raw[11])
 }
 
 /* vol->label made current: the root's label entry read once, BS_VolLab kept
- * when the root has none. -1, the label unchanged and unread, when the root
- * cannot be read, so a later query tries again. Volume lock held. */
+ * when the root has none. -1 when the root cannot be read: after a failed
+ * read the label stays unread and a later query tries again; a root chain
+ * that is itself broken stays broken until the volume is mounted again (its
+ * repair is the mount's fsck), so it is not walked again on every query.
+ * Volume lock held. */
 static int fat32_label_current(struct fat32_volume *vol)
 {
     uint8_t raw[11];
     int rc, i;
 
-    if (vol->label_read)
+    if (vol->label_read == FAT32_LABEL_BROKEN)
+        return -1;
+    if (vol->label_read == FAT32_LABEL_READ)
         return 0;
     rc = fat32_root_label(vol, raw);
+    if (rc == FAT32_ROOT_BROKEN)
+        vol->label_read = FAT32_LABEL_BROKEN;
     if (rc < 0)
         return -1;
     if (rc > 0) {
@@ -2120,7 +2129,7 @@ static int fat32_label_current(struct fat32_volume *vol)
         for (i = 10; i >= 0 && vol->label[i] == ' '; i--)
             vol->label[i] = '\0';
     }
-    vol->label_read = 1;
+    vol->label_read = FAT32_LABEL_READ;
     return 0;
 }
 

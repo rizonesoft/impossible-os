@@ -1678,10 +1678,12 @@ static void test_ata_no_command_after_the_deadline(void)
  * registered: its file system would count clusters that do not exist, or be
  * mounted twice with two locks and two caches. */
 static uint8_t s_ebr_disk[64 * 512];
+static uint32_t s_ebr_reads;
 
 static int ebr_disk_read(uint64_t lba, uint32_t count, void *buf, void *data)
 {
     (void)data;
+    s_ebr_reads++;
     if (lba + count > 64u)
         return -1;
     memcpy(buf, s_ebr_disk + lba * 512u, (size_t)count * 512u);
@@ -1732,7 +1734,9 @@ static void test_mbr_ebr_walk_bounds(void)
         memcpy(e + 462 + 8, &back, 4);
         e[462 + 12] = 1;
     }
+    s_ebr_reads = 0;
     TEST_ASSERT_EQ(mbr_walk_ebr(&d, 8u, 64u, out, 8), 0, "a cycle of empty EBRs ends, with no logical partition");
+    TEST_ASSERT_EQ(s_ebr_reads, 2u, "once each EBR has been read");
 
     ebr_put(8u, 0xFFFFFFFCu, 8u, 0u);   /* 8 + start1 wraps to 4 in 32 bits */
     TEST_ASSERT_EQ(mbr_walk_ebr(&d, 8u, 64u, out, 8), 0, "a logical start past 32 bits is no partition");

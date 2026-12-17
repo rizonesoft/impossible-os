@@ -37,6 +37,10 @@
  * record is complete, and readers load it with acquire. */
 static struct grow_table parts = GROW_TABLE_INIT(struct partition_info);
 static int part_count;
+/* The first record of the disk being scanned: a disk's partitions are
+ * registered together, so an extent is checked against its own disk's
+ * records only, not every disk's. Written by the single-threaded scan. */
+static int s_disk_first;
 
 static struct partition_info *part_at(int i)
 {
@@ -270,7 +274,7 @@ static int partition_extent_admissible(const struct blkdev *parent, uint64_t sta
 
     if (!parent || !partition_extent_inside(parent->sector_count, start_lba, sector_count))
         return 0;
-    for (i = 0; i < part_count; i++) {
+    for (i = s_disk_first; i < part_count; i++) {
         const struct partition_info *o = part_at(i);
 
         if (o->parent == parent &&
@@ -425,6 +429,7 @@ static void scan_device(const struct blkdev *dev, int disk_idx)
         __atomic_store_n(&g_scan_incomplete, 1, __ATOMIC_RELEASE);
         return;
     }
+    s_disk_first = part_count;
     scan_device_in(dev, disk_idx, sect);
     kfree(sect);
 }

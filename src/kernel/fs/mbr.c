@@ -284,30 +284,40 @@ static int entry_is_zero(const uint8_t *entry)
 
 static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
                            uint64_t disk_sectors, struct mbr_entry *out,
-                           int max_out, uint8_t *sect);
+                           int max_out, uint8_t *sect, uint32_t *seen);
 
 /* The EBR reads go into a buffer of the device's own sector size: a 4 KiB
- * logical-sector disk returns 4096 bytes for a one-sector read. */
+ * logical-sector disk returns 4096 bytes for a one-sector read. `seen` holds
+ * the LBAs of the EBRs read, so a chain that comes back to one ends there. */
 int mbr_walk_ebr(const struct blkdev *dev, uint32_t ext_start_lba,
                  uint64_t disk_sectors,
                  struct mbr_entry *out, int max_out)
 {
     uint8_t *sect;
+    uint32_t *seen;
     int r;
 
+    _Static_assert(MBR_MAX_EBR_HOPS * sizeof(uint32_t) <= 4096u, "the seen list is one kmalloc");
     if (!blkdev_sector_size_ok(dev))
         return -1;
     sect = (uint8_t *)kmalloc(dev->sector_size);
-    if (!sect)
+    seen = (uint32_t *)kmalloc(MBR_MAX_EBR_HOPS * sizeof(uint32_t));
+    if (!sect || !seen) {
+        if (sect)
+            kfree(sect);
+        if (seen)
+            kfree(seen);
         return -1;
-    r = mbr_walk_ebr_in(dev, ext_start_lba, disk_sectors, out, max_out, sect);
+    }
+    r = mbr_walk_ebr_in(dev, ext_start_lba, disk_sectors, out, max_out, sect, seen);
+    kfree(seen);
     kfree(sect);
     return r;
 }
 
 static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
                            uint64_t disk_sectors, struct mbr_entry *out,
-                           int max_out, uint8_t *sect)
+                           int max_out, uint8_t *sect, uint32_t *seen)
 {
     uint32_t first_ebr_lba = ext_start_lba;
     uint32_t current_ebr_lba = ext_start_lba;
@@ -335,11 +345,23 @@ static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
         uint32_t start2;
         uint16_t sig;
 
-        /* A chain longer than any disk holds is a cycle of EBRs, empty ones
-         * included, which add no logical partition to stop the walk. */
-        if (hops++ >= MBR_MAX_EBR_HOPS) {
-            klog(LOG_WARN, "mbr", "EBR chain past %u links -- aborting", (uint64_t)MBR_MAX_EBR_HOPS);
-            break;
+        /* An EBR read before is a cycle, empty EBRs included, which add no
+         * logical partition to stop the walk; a chain longer than the list
+         * holds ends too. */
+        {
+            uint32_t h;
+
+            if (hops >= MBR_MAX_EBR_HOPS) {
+                klog(LOG_WARN, "mbr", "EBR chain past %u links -- aborting", (uint64_t)MBR_MAX_EBR_HOPS);
+                break;
+            }
+            for (h = 0; h < hops && seen[h] != current_ebr_lba; h++)
+                ;
+            if (h < hops) {
+                klog(LOG_WARN, "mbr", "EBR chain returns to LBA %u -- aborting", (uint64_t)current_ebr_lba);
+                break;
+            }
+            seen[hops++] = current_ebr_lba;
         }
         /* Bounds check: current EBR must be within disk */
         if ((uint64_t)current_ebr_lba >= disk_sectors) {

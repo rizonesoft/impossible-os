@@ -144,6 +144,7 @@ Wire `ntfs_recovery_replay()` (which already exists in `ntfs_recovery.c`) into t
   - Done when a 4Kn NTFS image mounts and reads through `ntfs_init` with a 4096-byte fixture test. XREF: `01-boot-platform/TODO-03` section 25 round 48 (the 512-only guard).
 - [ ] Prove the loaded `$Bitmap` is the volume's whole one before `free_exact`: boot-sector size within the device, initialized length, runs from VCN 0 inside the volume, raw MFT fixups
   - Done when loader fixtures for each case leave no count and `NtQueryVolumeInformationFile` sizes are then given for NTFS (`ntfs_volume_info` refuses them until). XREF: 02-kernel-core/TODO-12 section 49.
+  - Size the buffer from the validated geometry and the runs' coverage before allocating, and read contiguous runs in multi-cluster transfers, not one request per cluster (section 49 performance pass).
 - [ ] Keep the `$VOLUME_NAME` label as UTF-16 (not ASCII with '?'), and give NTFS `vfs_ops.volume_label` from it
   - Done when an NTFS fixture with a non-ASCII label reads it whole through `NtQueryVolumeInformationFile`. XREF: 02-kernel-core/TODO-12 section 49 (the other volume facts NTFS already answers).
 - [ ] Commit: `"fs/ntfs: wire dirty volume recovery -- mount checks VOLUME_IS_DIRTY, ntfs_recovery_replay()"`

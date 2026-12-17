@@ -438,6 +438,13 @@ static void test_ntfs_volume_info_counts_whole(void)
     TEST_ASSERT(vi.fs_flags & VFS_FS_READ_ONLY, "a read-only volume");
     TEST_ASSERT_EQ(vi.max_component, 255u, "a name is 255 characters at most");
     TEST_ASSERT(__builtin_memcmp(vi.fs_name, "NTFS", 5) == 0, "named NTFS");
+
+    /* 1003 clusters: the last byte holds three, the five above them padding
+     * that reads free here and is not counted. */
+    vol.total_clusters = 1003u;
+    vol.bitmap_size = 126u;
+    s49_ntfs_bitmap[125] = 0x02u;
+    TEST_ASSERT_EQ(ntfs_get_free_space(&vol), 922ull, "the last byte counts its three clusters only");
 }
 
 /* A bitmap the runs fill only in part (124 of 125 bytes held) has no count:

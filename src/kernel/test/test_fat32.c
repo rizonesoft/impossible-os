@@ -11844,8 +11844,9 @@ out:
 }
 
 /* A root whose full first cluster has no end entry and links to a free or
- * reserved cluster is broken: its label is not found, nor cached as absent.
- * Ending the chain properly, the boot sector's label stands. */
+ * reserved cluster is broken: its label is not found, nor cached as absent,
+ * and the broken chain is not walked again on the next query. A failed read
+ * is tried again. Ending the chain properly, the boot sector's label stands. */
 static void test_fat32_root_label_broken_chain(void)
 {
     /* link: the root cluster's FAT entry, link3 cluster 3's; first: 0 every
@@ -11890,12 +11891,34 @@ static void test_fat32_root_label_broken_chain(void)
         TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), cases[k].rc,
                        "a root chain broken or cyclic is an error, whatever its first cluster holds");
         if (cases[k].rc < 0) {
-            TEST_ASSERT_EQ(fx.vol->label_read, 0u, "and is read again next time");
+            uint32_t reads;
+
+            TEST_ASSERT_EQ(fx.vol->label_read, FAT32_LABEL_BROKEN, "and is known broken");
+            fx_cold(&fx);   /* a walk now would read the disk */
+            reads = fx.reads;
+            TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), -1, "the next query fails too");
+            TEST_ASSERT_EQ(fx.reads, reads, "without walking the chain again");
         } else {
             TEST_ASSERT(__builtin_strcmp(label, "BOOTSECT") == 0, "an ended root keeps the boot sector's label");
         }
         fx_close(&fx);
     }
+
+    /* A root sector that cannot be read is no broken chain: the next query
+     * reads it again and finds the label. */
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_cold(&fx);
+    memcpy(fx.vol->label, "BOOTSECT", 9);
+    fx.vol->label_read = FAT32_LABEL_UNREAD;
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.fail_read_once = 1;
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), -1, "an unreadable root sector fails");
+    TEST_ASSERT_EQ(fx.vol->label_read, FAT32_LABEL_UNREAD, "and leaves the label unread");
+    TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), 0, "the next query reads it");
+    TEST_ASSERT_EQ(fx.vol->label_read, FAT32_LABEL_READ, "and the label is read");
+    fx_close(&fx);
 }
 
 /* The serial is BS_VolID, read at mount, only where the extended boot

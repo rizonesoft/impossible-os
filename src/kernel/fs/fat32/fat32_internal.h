@@ -270,11 +270,24 @@ struct fat32_dir_index {
 };
 _Static_assert(sizeof(struct fat32_dir_index) <= 4096u, "the header is one kmalloc");
 
+/* fat32_volume.label_read: the root's label entry not read yet, read, or
+ * the root chain found broken (free, reserved or out-of-range link, a cycle,
+ * past the 65536-entry limit), which is not walked again until the next
+ * mount. FAT32_ROOT_BROKEN is the root label walk's answer for the last. */
+#define FAT32_LABEL_UNREAD  0
+#define FAT32_LABEL_READ    1
+#define FAT32_LABEL_BROKEN  2
+#define FAT32_ROOT_BROKEN   (-2)
+/* No FAT entry holds this (entries are 28 bits): set before a link read, it
+ * tells a failed read from a link that was read and refused. */
+#define FAT32_LINK_UNREAD   0xFFFFFFFFu
+
 struct fat32_volume {
     struct fat32_bpb    bpb;
     /* The volume label (11 chars + NUL, space-trimmed): BS_VolLab at mount,
      * replaced by the root directory's label entry once that has been read
-     * (label_read), as Windows reads it. Written under the volume lock. */
+     * (label_read, a FAT32_LABEL_* state), as Windows reads it. Written under
+     * the volume lock. */
     char                label[12];
     int                 label_read;
     const struct blkdev *dev;

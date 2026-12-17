@@ -2959,6 +2959,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Round 5: one bounded root walk keeps what the entries said until the chain ends; a sealed or read-only FAT32 count schedules no FSInfo write; NTFS gives no partial count
 - [x] Round 6: the partition scan registers no extent past its disk or over another (`partition_extent_inside`, `partition_extents_overlap`), so no FAT32 size counts missing clusters or a second mount
 - [x] Round 7: the EBR walk is bounded in EBRs read and computes LBAs in 64 bits; logical numbers run on across extended containers
+- [x] Performance pass: a broken FAT32 root is not walked again per query; the EBR walk ends on its first revisit; NTFS counts its bitmap once; extents checked per disk
 - [x] Round 1 (P3): byte-safe `BS_VolID` store, IXFS layout comment, storage docs and the Win32-caller note corrected
 
 > **Test runner:** `scripts/debug/kernel/run-fs-tests.bat` (and `run-abi-tests.bat` for the FILETIME check); all PASS.
