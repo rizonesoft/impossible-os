@@ -4507,6 +4507,10 @@ static void test_fat32_long_paths_are_never_cut(void)
     fx_cold(&fx);
     reads = fx.reads;
     TEST_ASSERT(vfs_open(path, VFS_O_WRITE | VFS_O_CREATE) == NULL, "too long a name is not made in it");
+    memcpy(other, path, 3);
+    memcpy(other + 3, "Sub\\A.TXT", 10);
+    TEST_ASSERT(vfs_rename(path, other) != 0, "nor renamed");
+    TEST_ASSERT(vfs_rename(other, path) != 0, "nor given to a file");
     TEST_ASSERT_EQ(fx.reads, reads, "and no directory is read to find that out");
     /* U+0250 is two bytes and its capital, U+2C6F, three: a spelling too long to open a file
      * by does not delete or rename it either. */
@@ -4523,6 +4527,7 @@ static void test_fat32_long_paths_are_never_cut(void)
     TEST_ASSERT(vfs_rename(other, path) != 0, "nor renamed");
     TEST_ASSERT(vfs_rename(path, other) != 0, "nor takes them as its name");
     TEST_ASSERT(vfs_unlink(other) != 0, "nor deleted");
+    TEST_ASSERT(vfs_unlink_in(&root.node, other + 3) != 0, "nor deleted from its directory");
     TEST_ASSERT_EQ(vfs_stat(path, &st), 0, "and is still there");
 
     /* A path whose directory part ends past the 511th byte, by separators alone. */

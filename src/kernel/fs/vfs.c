@@ -1092,7 +1092,7 @@ static int unlink_one(struct vfs_node *dir, const char *name, int listed)
     const char *p;
 
     if (!dir || !name || !name[0] || !(dir->type & VFS_DIRECTORY) || !dir->ops ||
-        !dir->ops->unlink || !dir->ops->finddir)
+        !dir->ops->unlink || !dir->ops->finddir || !parts_fit(name))
         return -1;
     for (p = name; *p; p++)
         if (*p == '\\' || *p == '/')
@@ -1196,7 +1196,7 @@ int vfs_rename_ex(const char *old_path, const char *new_path, uint32_t flags)
     new_idx = parse_drive(new_path, &new_rest);
     if (old_idx < 0 || new_idx < 0 || old_idx != new_idx)
         return -1;
-    if (!mounts[old_idx].mounted)
+    if (!mounts[old_idx].mounted || !parts_fit(old_rest) || !parts_fit(new_rest))
         return -1;
 
     old_name = last_part(old_rest);
