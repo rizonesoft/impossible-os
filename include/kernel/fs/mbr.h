@@ -141,6 +141,10 @@ struct mbr_table {
  * If .has_gpt is set, caller should redirect to GPT parser. */
 struct mbr_table mbr_parse(const void *sector0);
 
+/* 1 when t->parts[i] is an extended container and no earlier entry is one at
+ * the same start: a second entry for one container is not walked again. */
+int mbr_extended_first(const struct mbr_table *t, int i);
+
 /* Return human-readable name for a partition type ID.
  * Returns static string -- never returns NULL. */
 const char *mbr_type_name(uint8_t type);

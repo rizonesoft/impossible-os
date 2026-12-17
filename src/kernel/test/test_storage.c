@@ -1747,6 +1747,32 @@ static void test_mbr_ebr_walk_bounds(void)
     TEST_ASSERT_EQ(out[0].start_lba, 24u, "after the one logical partition before it");
 }
 
+/* Two MBR entries for one extended container: the chain is walked once. */
+static void test_mbr_duplicate_extended(void)
+{
+    static uint8_t mbr[512];
+    struct mbr_table t;
+    uint32_t start = 8u, count = 40u, other = 50u;
+
+    memset(mbr, 0, sizeof(mbr));
+    mbr[446 + 4] = 0x05;
+    memcpy(mbr + 446 + 8, &start, 4);
+    memcpy(mbr + 446 + 12, &count, 4);
+    mbr[462 + 4] = 0x0F;
+    memcpy(mbr + 462 + 8, &start, 4);
+    memcpy(mbr + 462 + 12, &count, 4);
+    mbr[478 + 4] = 0x05;
+    memcpy(mbr + 478 + 8, &other, 4);
+    memcpy(mbr + 478 + 12, &count, 4);
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    t = mbr_parse(mbr);
+    TEST_ASSERT_EQ(t.count, 3, "three entries parsed");
+    TEST_ASSERT_EQ(mbr_extended_first(&t, 0), 1, "the first entry for a container is walked");
+    TEST_ASSERT_EQ(mbr_extended_first(&t, 1), 0, "a second entry for it is not");
+    TEST_ASSERT_EQ(mbr_extended_first(&t, 2), 1, "a container elsewhere is");
+}
+
 static void test_partition_extent_rules(void)
 {
     const uint64_t disk = 1000u;
@@ -1765,6 +1791,8 @@ static void test_partition_extent_rules(void)
 
 void test_register_storage(void)
 {
+    test_suite_register_cat("partition: one extended container is walked once",
+                            test_mbr_duplicate_extended, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: the EBR walk ends on cycles and wrapped pointers",
                             test_mbr_ebr_walk_bounds, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: an extent past the disk or over another is refused",

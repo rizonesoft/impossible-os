@@ -486,3 +486,16 @@ static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
 
     return logical_num;
 }
+
+int mbr_extended_first(const struct mbr_table *t, int i)
+{
+    int j;
+
+    if (!t || i < 0 || i >= t->count || i >= MBR_MAX_PARTITIONS || !t->parts[i].is_extended)
+        return 0;
+    for (j = 0; j < i; j++) {
+        if (t->parts[j].is_extended && t->parts[j].start_lba == t->parts[i].start_lba)
+            return 0;
+    }
+    return 1;
+}

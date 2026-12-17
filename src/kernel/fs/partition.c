@@ -508,7 +508,7 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
         int logical_seen = 0;
 
         for (i = 0; i < mtbl.count; i++) {
-            if (!mtbl.parts[i].is_extended)
+            if (!mbr_extended_first(&mtbl, i))
                 continue;
             {
                 struct mbr_entry logical[32];

@@ -40,9 +40,13 @@ static int bitmap_read_byte(struct ntfs_volume *vol, uint64_t byte_offset);
  * which is no count. */
 static int ntfs_count_free(struct ntfs_volume *vol, uint64_t *out)
 {
-    uint64_t total_bytes = (vol->total_clusters + 7) / 8, byte_off, free_count = 0;
+    uint64_t total_bytes = vol->total_clusters / 8 + (vol->total_clusters % 8 != 0), byte_off, free_count = 0;
     uint8_t tail_bits = (uint8_t)(vol->total_clusters % 8);
 
+    /* A bitmap shorter than the volume has no count: known before a byte is
+     * read, not after the whole of what is there has been counted. */
+    if (!vol->bitmap_data || vol->bitmap_size < total_bytes)
+        return 0;
     for (byte_off = 0; byte_off < total_bytes; byte_off++) {
         int val = bitmap_read_byte(vol, byte_off);
         uint8_t real = 8u;
