@@ -165,6 +165,7 @@ int      ixfs_groups_free(const struct ixfs_volume *vol, uint64_t *out);
 uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group);
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
+void     ixfs_cancel_block(struct ixfs_volume *vol, uint32_t block);
 int      ixfs_flush_bitmap(struct ixfs_volume *vol);
 int      ixfs_flush_superblock(struct ixfs_volume *vol);
 

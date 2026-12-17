@@ -373,6 +373,7 @@ Six findings verified at file:line while fixing the unrelated `ixfs_finddir` UAF
   - The directory hash takes the new entry in place of a rebuild; lookups reuse the block they already read.
   - A small-folder `ixfs_finddir` reads its listing block once per entry, not once per block (02-kernel-core/TODO-12 section 49 performance pass 4).
   - A create initialises its node from the inode it wrote, so the inode block is not copied twice more from the cache under the volume lock (TODO-12 section 49 performance pass 7).
+  - A create tests listing membership against the folder's inline extent ranges, not by resolving each listing block again (TODO-12 section 49 performance pass 11).
   - A create in a folder past the hash threshold keeps the folder's hash index current instead of dropping it, so the next open-or-create does not rebuild it and scan the listing again (TODO-12 section 49 performance pass 6).
 
 **Test checkpoint:** the six hostile-volume/failure-injection/concurrency cases above all pass; existing `ixfs` and `vfs` suites stay green; `bash scripts/test-smoke.sh` boots to `C:\>` on an ordinary, non-crafted volume (a validation gate that rejects a legitimate volume is a regression, not hardening). Scope: this section owns validation, failure-atomicity, and vnode-cache locking for the paths named above; it does not re-open `TODO-10` §32's `ixfs_finddir` fix or build new snapshot/journal features (`TODO-07` §6-§9 own those). Platforms: QEMU KVM + TCG.

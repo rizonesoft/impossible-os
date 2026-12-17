@@ -774,7 +774,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     struct vfs_node *made = (struct vfs_node *)0;
     uint32_t new_ino, dir_block, total_entries, free_slot, slot, child_blk = 0;
     uint8_t *lbuf, *ibuf, *cbuf = (uint8_t *)0;
-    int found, grew = 0, grew_written = 0, reread = 0;
+    int found, grew = 0, grew_written = 0, reread = 0, child_written = 0, dir_written = 0;
 
     *err = -1;
     if (!pv) return made;
@@ -825,7 +825,10 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         slot = total_entries;
         dir_block = ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK);
         if (slot % IXFS_DIRENTS_PER_BLOCK != 0) {
-            if (dir_block == 0)
+            /* A part-filled last block that is also an earlier listing
+             * block would take the entry over a live one. */
+            if (dir_block == 0 ||
+                ixfs_listing_has_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK, dir_block))
                 goto out;
         } else if (dir_block != 0) {
             if (ixfs_listing_has_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK, dir_block))
@@ -866,8 +869,10 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     /* A grown folder: its new block written zeroed, then the inode that
      * maps it. */
     if (grew) {
-        if (ixfs_write_block(vol, dir_block, lbuf) != 0 ||
-            ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0)
+        if (ixfs_write_block(vol, dir_block, lbuf) != 0)
+            goto undo_child;
+        dir_written = 1;
+        if (ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0)
             goto undo_child;
         grew_written = 1;
     }
@@ -902,6 +907,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         ixfs_strcpy(de[1].d_name, "..", IXFS_MAX_NAME);
         if (ixfs_write_block(vol, child_blk, cbuf) != 0)
             goto undo_child;
+        child_written = 1;
     }
 
     /* The inode, then its node held, then the name. */
@@ -953,8 +959,10 @@ undo_inode:
     }
     vol->sb.s_free_inodes++;
 undo_child:
-    if (child_blk)
+    if (child_blk && child_written)
         ixfs_free_block(vol, child_blk);
+    else if (child_blk)
+        ixfs_cancel_block(vol, child_blk);
 undo_grow:
     if (grew) {
         pv->inode = saved_dir;
@@ -963,7 +971,10 @@ undo_grow:
             klog(LOG_ERROR, "ixfs", "create of '%s' could not be undone; the volume is now read-only", name);
             goto out;
         }
-        ixfs_free_block(vol, dir_block);
+        if (dir_written)
+            ixfs_free_block(vol, dir_block);
+        else
+            ixfs_cancel_block(vol, dir_block);
     }
 out:
     kfree(cbuf);

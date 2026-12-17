@@ -2997,6 +2997,8 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
   - A failure undone gives the blocks back; a failed undo seals the volume read-only and keeps them
 - [x] Performance 10: a reusable slot's block is read only once the reservations hold, and an unchanged checksum entry leaves its table block clean
 - [x] Completion 3: a new folder's own block is checked against every block of the parent's listing and the append block, and a refused one is given back
+- [x] Completion 4: an append into a part-filled block that is also an earlier listing block is refused
+- [x] Completion 4: a reservation refused before it was written is cancelled with its checksum kept (`ixfs_cancel_block`)
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
@@ -3043,6 +3045,8 @@ Section 49 (Volume facts from the volume: serial, sizes and file system name) st
 - [ ] First FAT32 size query serializes hundreds of thousands of device reads
   - P2, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_ops.c:2165-2175`
   - Recommendation: Batch contiguous FAT sectors using the existing cache-coherent multi-sector read path, preserving exact-count failure semantics and dirty-cache overlays. Add an instrumented large-volume fixture that checks request counts and concurrent operation latency.
+- [ ] An IXFS folder's extent map is checked once when the folder is loaded (no logical block maps a physical block twice, every mapped block allocated in the bitmap), so a create needs no per-block alias check
+  - Redesign of the alias class completion passes 2, 3 and 4 of section 49 each found in a new shape; the per-create checks of section 49 stay as defence until it lands
 
 ---
 

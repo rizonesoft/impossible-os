@@ -1517,6 +1517,8 @@ static void test_ixfs_create_growth_undone(void)
     const uint32_t listing_free[1] = { 100u };
     const uint32_t one_free[1] = { 200u };
     const uint32_t two_free[2] = { 200u, 201u };
+    static uint32_t csums[256];
+    uint32_t crc100;
     struct vfs_node *made;
     int err;
 
@@ -1537,13 +1539,34 @@ static void test_ixfs_create_growth_undone(void)
     ixfs_t_writable(vol, &d, bm, v);
     ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, listing_free, 1u);
     ((struct ixfs_dir_entry *)blk)[5].d_inode = 0;
+    vol->checksum_table = csums;
+    vol->checksum_count = 256u;
     (void)ixfs_write_block(vol, 100u, blk);
     __builtin_memcpy(copy, blk, IXFS_BLOCK_SIZE);
+    crc100 = csums[100];
     made = ixfs_dir_ops.create_node(&v->node, "c", VFS_DIRECTORY, &err);
+    TEST_ASSERT(crc100 != 0u && csums[100] == crc100, "the refused block keeps its checksum");
+    vol->checksum_table = (uint32_t *)0;
+    vol->checksum_count = 0;
     TEST_ASSERT(made == (struct vfs_node *)0, "a new folder does not take its parent's listing block");
     TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && __builtin_memcmp(blk, copy, IXFS_BLOCK_SIZE) == 0,
                 "and the parent's listing is unchanged");
     TEST_ASSERT(vol->sb.s_free_blocks == 1u && vol->sb.s_free_inodes == 57u, "and nothing is taken");
+
+    /* The listing's second block maps the first block again: an entry
+     * appended to that part-filled block is refused, not written over a
+     * live one. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, one_free, 1u);
+    (void)ixfs_extent_map(&v->inode, 1u, 100u);
+    v->inode.i_blocks = 2u;
+    v->inode.i_size = (IXFS_DIRENTS_PER_BLOCK + 1u) * sizeof(struct ixfs_dir_entry);
+    __builtin_memcpy(copy, blk, IXFS_BLOCK_SIZE);
+    made = ixfs_dir_ops.create_node(&v->node, "p", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "an append into an aliased listing block is refused");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && __builtin_memcmp(blk, copy, IXFS_BLOCK_SIZE) == 0,
+                "and the listing it aliases is unchanged");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking no inode");
 
     /* No free block: a create that must grow fails before it reads the
      * inode table. */
