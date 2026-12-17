@@ -169,6 +169,18 @@ def test_box_state_reads_the_whole_input_box():
     assert panes.box_state("\n".join([RULE, "  [Watcher] an older steer in the transcript", RULE]), msg) == panes.UNREADABLE
 
 
+def test_box_state_ignores_the_buddy_drawn_beside_the_box():
+    """2026-12-17: the /buddy pet drawn to the right of the rule lines made every steer to main read "unreadable"."""
+    msg = "[Watcher] move the backend fixes out"
+    art = ["    .---.", "<(\u00a0\u00b7\u00a0\u00a0\u00a0\\_//", "   (###\\___/", "  `-||-\u00b4"]
+    def screen(row):
+        return "\n".join(["\u2722 Cascading", " " * 40 + "4% until auto-compact", RULE + art[0],
+                          row.ljust(40) + art[1], RULE + art[2], "   OS" + " " * 35 + art[3]])
+    assert panes.box_state(screen("\u276f\u00a0"), msg) == panes.EMPTY
+    assert panes.box_state(screen("\u276f " + msg), msg) == panes.HELD
+    assert panes.box_state(screen("\u276f my draft"), msg) == panes.OTHER
+
+
 def test_box_cli_prints_a_state_word():
     def run(screen):
         return subprocess.run([sys.executable, str(SCRIPTS / "watcher" / "panes.py"), "--box", "[Watcher] x"],

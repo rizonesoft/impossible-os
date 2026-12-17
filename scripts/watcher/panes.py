@@ -357,10 +357,13 @@ def box_state(screen, message):
     mistook dialogs, menus, older steers and drafts for one, so only the whole text decides.
     """
     lines = screen.splitlines()
-    rules = [i for i, line in enumerate(lines) if line.strip() and set(line.strip()) == {"\u2500"}]
+    rules = [i for i, line in enumerate(lines) if _rule_width(line)]
     if len(rules) < 2:
         return UNREADABLE
-    box = lines[rules[-2] + 1:rules[-1]]
+    # The box is as wide as its rule lines: what is drawn to their right (the /buddy pet beside the box, 2026-12-17:
+    # every steer to main was refused as "unreadable" once its art sat on the rule rows) is not the box's.
+    width = _rule_width(lines[rules[-1]])
+    box = [line[:width] for line in lines[rules[-2] + 1:rules[-1]]]
     if not box or not box[0].lstrip().startswith(("\u276f", ">")):
         return UNREADABLE
     raw = list(box)
@@ -372,8 +375,15 @@ def box_state(screen, message):
     pairs = [(line.rstrip(), line.strip()) for line in raw if line.strip()]
     if not pairs or [row for _, row in pairs] == [QUEUED_HINT]:
         return EMPTY
-    width = _cols(lines[rules[-1]].rstrip())         # the rule lines span the box
     return HELD if _wrapped_equal(pairs, message.strip(), width) else OTHER
+
+
+def _rule_width(line, least=8):
+    """The columns a rule line spans (its indent and its run of U+2500), or 0 when LINE does not open with such a run.
+    Anything after the run (another program's art) is not the rule."""
+    body = line.lstrip()
+    run = len(body) - len(body.lstrip("\u2500"))
+    return len(line) - len(body) + run if run >= least else 0
 
 
 def _cols(text):
