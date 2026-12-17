@@ -186,6 +186,16 @@ class World:
         """Whether the window may still be bringing the runner up: it takes the note away when it fails."""
         return (repo / ".git/on-call").exists()
 
+    def start_said(self, repo):
+        """Why the window's start failed, from what it kept (.git/on-call-start.log): its FAIL and refusal lines, short.
+        "" when it kept nothing, as a Codex start does. The window is closed by the time anyone reads the notice."""
+        try:
+            lines = (repo / ".git/on-call-start.log").read_text(errors="replace").splitlines()
+        except OSError:
+            return ""
+        why = [ln.strip() for ln in lines if ln.startswith(("FAIL ", "start: "))]
+        return " ".join(why)[-300:]
+
     def note(self, repo, ids):
         """The one start the next window is good for."""
         self.forget(repo)
@@ -346,7 +356,9 @@ def follow(world, p, state, reqs):
         world.forget(p["path"])
         mine = [r for r in reqs if (r["id"] in act["ids"] and r["state"] in ("open", "taken"))
                 or (r["id"] in state["tried"] and r["state"] == "taken")]
-        how = "Its session ended" if act.get("up") else "It did not start, its window says why,"
+        said = "" if act.get("up") else world.start_said(p["path"])
+        how = "Its session ended" if act.get("up") else f"It did not start ({said})," if said else \
+            "It did not start, its window says why,"
         world.tell(f"{name} on call", f"{how} with a request open. {line(mine)}. Start it yourself."
                    if mine else "Finished. The requests are closed.", stay=bool(mine))
         return

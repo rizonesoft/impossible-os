@@ -25,7 +25,7 @@ class Fake(on_call.World):
         self.woken, self.wakes = [], "busy"
         self.percent = {"agy": 41, "codex": 65, "claude": 13}
         self.shows, self.sent, self.goes, self.engine, self.open_engine = True, [], True, "", "codex"
-        self.early, self.coming = "", True
+        self.early, self.coming, self.said = "", True, ""
 
     def usage(self):
         return {e: (p, "") for e, p in self.percent.items()}
@@ -51,6 +51,9 @@ class Fake(on_call.World):
 
     def starting(self, repo, engine):
         return self.coming
+
+    def start_said(self, repo):
+        return self.said
 
     def interrupted(self, repo):
         return self.early
@@ -568,3 +571,21 @@ def test_only_an_empty_prompt_after_a_finished_turn_is_idle():
     assert on_call.idle(f"Done.\n----\n{claude}\u00a0\n----\n  auto mode on\n", "claude")
     assert not on_call.idle(f"Done. 1 shell still running\n----\n{claude}\u00a0\n----\n", "claude")
     assert not on_call.idle(f"Thinking (esc to interrupt)\n----\n{claude}\n----\n", "claude")
+
+
+def test_a_failed_start_names_its_reason_because_the_window_is_gone(desk):
+    world, _state, _projects, passes = desk
+    world.said = "FAIL check build: exit 1 start: the preflight refused the run"
+    world.ask("a")
+    passes()
+    world.live, world.coming = False, False                            # the preflight refused; the window took its note
+    passes(3)
+    assert "It did not start (FAIL check build: exit 1" in world.told[-1] and "Start it yourself" in world.told[-1]
+
+
+def test_start_said_reads_the_fail_lines_the_window_kept(tmp_path):
+    (tmp_path / ".git").mkdir()
+    assert on_call.World().start_said(tmp_path) == ""
+    (tmp_path / ".git/on-call-start.log").write_text("PASS disk: ok\nFAIL check build: exit 1: x\n"
+                                                     "start: the preflight refused the run\n")
+    assert on_call.World().start_said(tmp_path) == "FAIL check build: exit 1: x start: the preflight refused the run"
