@@ -26,7 +26,7 @@
 #include "kernel/ob/handle_table.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/nt/nt_unicode.h"   /* nt_wname_to_utf8 / nt_utf8_to_wname */
-#include "kernel/nt/nls.h"          /* nls_upcase_char: the expression fold */
+#include "kernel/nt/nt_rtlstr.h"      /* rtl_upcase_char: the compiled fold file names use */
 #include "kernel/sched/task.h"
 #include "kernel/nt/pledge.h"
 #include "kernel/nt/zw.h"           /* ssdt_previous_mode via pledge_user_mode */
@@ -159,7 +159,7 @@ static int nt_name_units(const char *name, uint16_t *out)
     if (n < 0)
         return -1;
     for (i = 0; i < (uint32_t)n; i++)
-        out[i] = nls_upcase_char(out[i]);
+        out[i] = rtl_upcase_char(out[i]);   /* as FAT32 lookup folds; never a loaded table */
     out[n] = 0;
     return n;
 }
@@ -310,7 +310,7 @@ NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, uint16_t *out)
     if (!NT_SUCCESS(st))
         return st;
     for (i = 0; i < units; i++)
-        out[i] = nls_upcase_char(n->wide[i]);
+        out[i] = rtl_upcase_char(n->wide[i]);
     out[units] = 0;
     return STATUS_SUCCESS;
 }

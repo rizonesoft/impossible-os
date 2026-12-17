@@ -2713,7 +2713,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] A file name query reads `vfs_node_name()` (`src/kernel/fs/vfs.c`), copied under the FAT32 or IXFS volume lock its rename takes
 - [x] The PEB strings are UTF-16 from UTF-8 through `peb_build_ustr` (`src/kernel/sched/task.c`), bounded by the page end, the same conversion as the native query
 - [x] The volume label is the handle's own volume's (`vfs_volume_label`: FAT32 OEM-decoded, IXFS `s_volume_name`), empty with no op
-- [x] The pattern is folded UTF-16 (`nls_upcase_char`), names fold the same way, and `?` is one UTF-16 unit
+- [x] The pattern is folded UTF-16 by the compiled table (`rtl_upcase_char`, as FAT32 lookup folds), names fold the same way, and `?` is one UTF-16 unit
 - [x] The one conversion is `src/kernel/nt/nls_cp.c`; the byte copies in `src/kernel/nt/nt_file.c` and the directory query are gone
 - [x] A ring-3 test (`user/test/test_fileio.c`) creates, lists, opens in another case, renames and deletes a Cyrillic, Chinese and emoji name on X:, and creates, lists, opens and deletes it on C:
 - [x] Rename takes the DELETE right on the handle, as on Windows, not write access
@@ -2827,7 +2827,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
   - P3, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:471-476`
 - [x] The C: ring-3 listing assertion can silently skip or accept stale data: the open is asserted, the reply poisoned and every unit compared
   - P3, round pass at `44d8c16eb` (tree), `user/test/test_fileio.c:843-854`
-- [x] The stored-alias tests use the result as their own oracle: known raw aliases decoded in three code pages, and `_~1.T` asserted through an alias-only wildcard listing
+- [x] The stored-alias tests use the result as their own oracle: known raw aliases decoded in two code pages (UTF-8 and 437), and `_~1.T` asserted through an alias-only wildcard listing
   - P3, round pass at `44d8c16eb` (tree), `src/kernel/test/test_fat32.c:11047-11090`
 - [x] The rename snapshot and extended-record overflow contracts lack targeted regressions: a one-unit-short emoji record overflows and the retry returns it whole
   - P3, round pass at `44d8c16eb` (tree), `src/kernel/test/test_fat32.c:11184-11198`; an overlapping rename needs a pause inside the rename that no test hook offers, so the lock is held by review
@@ -2888,6 +2888,19 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
   - P3, completion pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2719`
   - Recommendation: Treat the commit item as pending until the section commit lands and verify its subject against the checklist.
 
+- [x] [plan-delivery] FAT32 lookup and native directory matching fold the same way: pattern and names use the compiled `rtl_upcase_char`, never a loaded NLS table
+  - P2, completion pass at `8856372cd`, `src/kernel/nt/nt_file.c:158-162`
+  - Recommendation: Use the same invariant fold for native filename expressions, candidate names and FAT32 lookup. Add a regression with a differing loaded UPCASE mapping above U+00FF.
+- [x] [record] The IXFS follow-up names both formatter defaults (256 in the kernel, 128 in `mkfs-ixfs`, which makes C:)
+  - P3, completion pass at `8856372cd`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:252-254`
+  - Recommendation: Record the two formatter defaults separately and identify the actual free-inode constraint on the C: fixture. Keep the indexed rename test with its assigned owner.
+- [x] [record] The alias regression item says two code pages, UTF-8 and 437, as the test does
+  - P3, completion pass at `8856372cd`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2830-2831`
+  - Recommendation: Add a distinct CP850 or CP1252 alias with independently specified expected characters, or correct the disposition to two code pages.
+- [x] [record] The volume follow-up names 05-storage-filesystems/TODO-03 section 6, where `GetVolumeInformationW` is
+  - P3, completion pass at `8856372cd`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2907`
+  - Recommendation: Change the GetVolumeInformationW cross-reference to 05-storage-filesystems/TODO-03 section 6.
+
 
 ## 49. Volume facts from the volume: serial, sizes and file system name
 
@@ -2904,7 +2917,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [ ] Kernel tests read each class on a FAT32 fixture and on C:, with an undersized buffer for each variable field
 - [ ] Commit: `"nt: volume facts from the volume"`
 
-→ XREF: 05-storage-filesystems/TODO-03 §4 (item: "`GetVolumeInformationW`", the Win32 caller); 05-storage-filesystems/TODO-05 (`GetDiskFreeSpaceExW`, the Win32 caller of the sizes)
+→ XREF: 05-storage-filesystems/TODO-03 §6 (item: "`GetVolumeInformationW`", the Win32 caller); 05-storage-filesystems/TODO-05 (`GetDiskFreeSpaceExW`, the Win32 caller of the sizes)
 
 **Test checkpoint:** a FAT32 fixture with a known `BS_VolID`, size and free count reports them through the native call, and C: reports IXFS.
 

@@ -14,6 +14,7 @@
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_unicode.h"
+#include "kernel/nt/nls.h"
 #include "kernel/nt/nt_sync.h"
 #include "kernel/nt/zw.h"
 #include "kernel/nt/nt_syscall.h"
@@ -55,6 +56,32 @@ static void test_nt_name_in_expression(void)
     uint32_t i;
 
     TEST_ASSERT_EQ(nt_name_in_expression(u"*", "anything.at.all"), 1, "* matches every name");
+    {
+        /* A loaded NLS table may fold U+0100 and above its own way; file names
+         * fold by the compiled table, as FAT32 lookup does, so a name that
+         * opens in another case is also found by a search in that case. */
+        static uint16_t up[0x431];
+        static nls_published_t tbl;
+        NT_DIR_NAME dn;
+        uint16_t dx[NT_DIR_EXPR_MAX + 1];
+
+        for (i = 0; i < 0x431u; i++)
+            up[i] = (uint16_t)i;
+        up[0x430] = 0x8430u;                    /* not U+0410, the compiled fold */
+        memset(&tbl, 0, sizeof(tbl));
+        tbl.upcase = up;
+        tbl.upcase_count = 0x431u;
+        nls_test_set_active(&tbl);
+        memset(&dn, 0, sizeof(dn));
+        dn.present = 1;
+        dn.bytes = 2;
+        dn.wide[0] = 0x0430u;
+        TEST_ASSERT_EQ((uint64_t)nt_dir_name_expr(&dn, dx), (uint64_t)STATUS_SUCCESS, "a Cyrillic expression");
+        TEST_ASSERT_EQ((uint64_t)dx[0], 0x0410ull, "folds by the compiled table, not a loaded one");
+        TEST_ASSERT_EQ(nt_name_in_expression(u"\u0410", "\320\260"), 1,
+                       "and a lower-case Cyrillic name matches its upper-case expression");
+        nls_test_set_active(0);
+    }
     {
         /* A kept status that is not an error still fails the conversion. */
         NT_DIR_NAME dn;

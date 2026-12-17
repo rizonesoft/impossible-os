@@ -249,8 +249,8 @@ Upgrade `ixfs_format()` to emit a v3 superblock: 256-byte inodes, security descr
 - [ ] Add to superblock: `uint64_t s_sd_table_inode`, `uint64_t s_key_table_inode`, `uint64_t s_usn_journal_inode`, `uint64_t s_quota_table_inode`, `uint32_t s_feature_flags`, `uint8_t s_volume_label[64]`, `uint64_t s_backup_sb_block`; bump `s_version = 3`
 - [ ] `ixfs_format_v3(blkdev, label, inode_count, journal_mib, feature_flags)`: compute layout; write superblock v3; create reserved inodes 0–15 (0=root, 8=SD table, 9=key table, 10=USN journal, 11=quota, 12=object ID table); write default SD (Everyone:Full-Control) to SD table inode; write backup superblock to last block
 - [ ] Wire to `diskpart format fs=ixfs label=<str> quick`: calls `ixfs_format_v3(dev, label, default_inodes, 4, 0)`
-- [ ] `default_inodes` scales with the volume, one per 16 KiB as ext4 does, in `ixfs_format` and `tools/mkfs-ixfs.c` alike; `IXFS_DEFAULT_INODES` is 128 at any size today
-  - A 269 MiB C: holds 126 files, so a folder of 65 (the hash-index threshold) cannot be made; XREF 02-kernel-core/TODO-12 section 48
+- [ ] `default_inodes` scales with the volume, one per 16 KiB as ext4 does, in `ixfs_format` and `tools/mkfs-ixfs.c` alike; today `IXFS_DEFAULT_INODES` is 256 in the kernel and 128 in `mkfs-ixfs`
+  - C: is made by `mkfs-ixfs`: 126 free inodes before the image's own files, so a folder of 65 (the hash-index threshold) cannot be made; XREF 02-kernel-core/TODO-12 section 48
   - Test: rename an open file in a hash-indexed folder; the new name is found, the old one is not (`ixfs_rename` drops the index)
 - [ ] Wire to Disk Manager GUI "Format → IXFS" dialog: same call with user-specified label and optional flags
 - [ ] `ixfs_format()` (old v2 entry point): call `ixfs_format_v3()` with defaults; maintain backward-compatible signature
