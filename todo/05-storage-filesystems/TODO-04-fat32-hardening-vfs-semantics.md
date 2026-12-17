@@ -945,85 +945,85 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 > - Canonical doc: `docs/storage/fat32-vfs.md`.
 > - Scope boundary: 255 bytes a name (section 27); native calls still carry one byte per character (02-kernel-core/TODO-12 section 48).
 
-> **Verified:** 2026-12-17 | commit `4f6a10704` | all items | build OK | full suite 93193 kernel + 17 user-mode passed, smoke matrix 50/50
+> **Verified:** 2026-12-17 | commit `366cf5cc1` | all items | build OK | full suite 93193 kernel + 17 user-mode passed, smoke matrix 50/50
 > **Quality reviewed:** 2026-12-17 | Codex 25x (plan, round, performance, completion, reconciliation) | every P1/P2 fixed and named above, one P3 declined (a second in-memory compare of one window when no index page is free), longer names filed in section 27 | scope: kernel-code-quality
 
 - [x] A failed directory lookup can authorize cleanup through an 8.3 alias
-  - P1, plan pass at `095de2516`, `src/kernel/fs/vfs.c:1087-1091`
+  - P1, plan pass at `0c573d760`, `src/kernel/fs/vfs.c:1087-1091`
   - Fixed: `vfs_open_listed` walks the path itself, and a part that does not resolve, or resolves under another name, refuses it; test "clean-up wants the directory by name".
 - [x] Boot log rotation still follows directory aliases and deletes unrelated files
-  - P1, plan pass at `095de2516`, `src/kernel/fs/vfs.c:1117-1148`
+  - P1, plan pass at `0c573d760`, `src/kernel/fs/vfs.c:1117-1148`
   - Fixed where every BlackBox writer is covered: `src/kernel/main/boot_storage.c` accepts `X:` only with each managed directory there by its own name (`vfs_mkdir_listed`), and otherwise closes and unmounts it; same test.
 - [x] Rename-replace publishes the destination alias as the open file's real name
-  - P2, plan pass at `095de2516`, `src/kernel/fs/fat32/fat32_write.c:325-338`
+  - P2, plan pass at `0c573d760`, `src/kernel/fs/fat32/fat32_write.c:325-338`
   - Fixed for all three kinds of rename: an open node takes the name its entry is listed by; tests "a replacing file takes the kept name" and "a file renamed while it is open".
 
 - [x] Serial-log retention can delete a different file from the one selected
-  - P1, plan pass at `5cd871f92`, `src/kernel/klog_disk.c:1057-1059`
+  - P1, plan pass at `ce706abf3`, `src/kernel/klog_disk.c:1057-1059`
   - Fixed: the serial cap deletes only the entry it chose (`klog_serial_scan`); no other clean-up in the kernel deletes by a listed name without the check; test "the serial log cap deletes the log it chose".
 - [x] BlackBox admission accepts an unusable clusterless managed directory
-  - P2, plan pass at `5cd871f92`, `src/kernel/fs/vfs.c:1105-1116`
+  - P2, plan pass at `ce706abf3`, `src/kernel/fs/vfs.c:1105-1116`
   - Fixed: `vfs_mkdir_listed` wants a directory that lists; test "a clusterless directory is not the root".
 
 - [x] BlackBox admission accepts an end-of-chain marker as a directory
-  - P2, plan pass at `98333c487`, `src/kernel/fs/fat32/fat32_ops.c:141-146`
+  - P2, plan pass at `045105111`, `src/kernel/fs/fat32/fat32_ops.c:141-146`
   - Fixed for every directory operation: a directory whose first cluster is outside the volume is refused (`dir_cluster_from_node`); test "a clusterless directory is not the root" covers six such values.
 - [x] Rename-replace can lose the source long name after a failed destination read
-  - P2, plan pass at `98333c487`, `src/kernel/fs/fat32/fat32_write.c:311-346`
+  - P2, plan pass at `045105111`, `src/kernel/fs/fat32/fat32_write.c:311-346`
   - Fixed: the kept name is looked up before the destination sector is read for the switch; test "a replace reads before it removes" fails each read in turn.
 
 - [x] Directory removal still accepts an end-of-chain marker as an empty directory
-  - P2, plan pass at `d922eaeda`, `src/kernel/fs/fat32/fat32_write.c:722-742`
+  - P2, plan pass at `81d3c7c46`, `src/kernel/fs/fat32/fat32_write.c:722-742`
   - Fixed: the emptiness check always visits the first cluster, so one outside the volume refuses the removal, by name and at the last close; test "a clusterless directory is not the root".
 - [x] Cache counter rollover defeats the rename-replace read guarantee
-  - P2, plan pass at `d922eaeda`, `src/kernel/fs/fat32/fat32_write.c:322-347`
+  - P2, plan pass at `81d3c7c46`, `src/kernel/fs/fat32/fat32_write.c:322-347`
   - Fixed: a slot is evicted by its age, right across the wrap, and the replace flushes before that read, so a cache full of unwritten sectors still has a slot for it; tests "cache age survives the counter's wrap" and "a replace reads before it removes".
 
 - [x] A refused entry can leave the volume marked clean on disk
-  - P2, plan pass at `365c9af4e`, `src/kernel/fs/fat32/fat32_dir.c:847-854`
+  - P2, plan pass at `6fea648bf`, `src/kernel/fs/fat32/fat32_dir.c:847-854`
   - Fixed for every repair a session asks for: the shutdown takes the old clean mark off the device and syncs it (`fat32_mark_clean`, `fat32_seal_mounted`); test "a refusal reaches the next mount".
 
 - [x] A lookup during shutdown can leave a refused volume marked clean
-  - P2, plan pass at `29fbc1f54`, `src/kernel/fs/fat32/fat32_ops.c:2086-2095`
+  - P2, plan pass at `d1f5029b1`, `src/kernel/fs/fat32/fat32_ops.c:2086-2095`
   - Fixed at the request: every place that asks for a repair takes a staged clean mark back under the same lock, and the shutdown looks again after its flush; the test "a refusal reaches the next mount" now covers four orders of refusal and shutdown.
 
 - [x] Serial retention counts directories toward the file cap
-  - P1, plan pass at `89e617e1d`, `src/kernel/klog_disk.c:992-1007`
+  - P1, plan pass at `04849d4c8`, `src/kernel/klog_disk.c:992-1007`
   - Fixed: only files count and only a file is deleted; a directory of that name still takes its number, so the next log can be created. Test "the serial log cap deletes the log it chose".
 - [x] A failed marker read during shutdown can leave the refused volume clean
-  - P2, plan pass at `89e617e1d`, `src/kernel/fs/fat32/fat32_core.c:128-135`
+  - P2, plan pass at `04849d4c8`, `src/kernel/fs/fat32/fat32_core.c:128-135`
   - Fixed: one routine closes a volume, for the shutdown and for a BlackBox given up at boot, and writes a missing in-use mark again before its last sync; test "a refusal reaches the next mount".
 
 - [x] A refusal before shutdown gets only one attempt to persist the repair mark
-  - P2, plan pass at `c1395fe5b`, `src/kernel/fs/fat32/fat32_ops.c:2079-2085`
+  - P2, plan pass at `885289664`, `src/kernel/fs/fat32/fat32_ops.c:2079-2085`
   - Fixed by marking the device when the repair is asked for, not at shutdown; the shutdown writes a mark that met an error again. Test "a refusal reaches the next mount", six orders.
 
 - [x] A power loss after refusal can still discard the repair request
-  - P2, plan pass at `25a5f789f`, `src/kernel/fs/fat32/fat32_core.c:136-144`
+  - P2, plan pass at `ae216a7e5`, `src/kernel/fs/fat32/fat32_core.c:136-144`
   - Settled: the claim is corrected. No in-use mark is synced when it is written, for a repair or for a session's first write, so a drive's own cache can lose it in a power cut; the next session refuses the entry and asks again. Section 26 has the item.
-- [x] Listing a long directory stays linear while memory for its index is refused (performance pass at `1731c28ff`)
+- [x] Listing a long directory stays linear while memory for its index is refused (performance pass at `d63e4832f`)
 - [x] A date or attribute change reads the entry's own sector, not the directory before it (same pass)
 - [x] A replace takes the kept name from the entry it found, with no second walk (same pass)
 - [x] A listed open or delete walks its path once, and boot checks the BlackBox directories twice only when one was missing (same pass)
   - Rejected from that pass: hash buckets for the name index. The scan costs 11 us an open in a full 65,536-entry directory, measured on the host.
-- [x] An 8.3 name found with no memory for an index is listed again from its own window, not from the start (performance pass at `a8577ea89`)
+- [x] An 8.3 name found with no memory for an index is listed again from its own window, not from the start (performance pass at `a7cfa66dc`)
   - Same pass: a date change reads its sector once, and a long name is read a sector at a time.
-- [x] An index refused memory part-way keeps what it holds, and the lookup reads only the rest (performance pass at `e44014a19`)
+- [x] An index refused memory part-way keeps what it holds, and the lookup reads only the rest (performance pass at `3ce42205b`)
   - Same pass: a date or attribute change writes back the sector it checked, so it reads it once with the cache full of unwritten sectors too.
 
 - [x] [plan-delivery] An overlong component can truncate an existing file
-  - P1, completion pass at `795fb3792`, `src/kernel/fs/vfs.c:277-280`
+  - P1, completion pass at `9d5255bc6`, `src/kernel/fs/vfs.c:277-280`
   - Fixed: a part longer than 255 bytes resolves to nothing, and create, delete and rename walk the parent in the path itself instead of a copy cut at 511 bytes, which also wrote past its buffer; test "long paths are never cut".
 - [x] A spelling too long to open a file by no longer deletes or renames it: a capital can take more bytes than its small letter (found while the reconciliation ran; same test)
 - [x] [record] The completed case-fold item claims coverage beyond the implemented table
-  - P3, completion pass at `795fb3792`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899`
+  - P3, completion pass at `9d5255bc6`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899`
   - Fixed: the item and `docs/storage/fat32-vfs.md` state the limit (U+FFFF, the same as Windows), and the same test holds it.
 
 - [x] [record] The section summary still promises full Unicode case folding
-  - P3, reconciliation pass at `006e0ffef`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:942-944`
+  - P3, reconciliation pass at `577cc7601`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:942-944`
   - Fixed: the Notes give the limit for file names and for object, registry and atom names.
 - [x] [integration] Direct FAT32 operations still accept overlong folded spellings
-  - P3, reconciliation pass at `006e0ffef`, `src/kernel/fs/fat32/fat32_dir.c:716-722`
+  - P3, reconciliation pass at `577cc7601`, `src/kernel/fs/fat32/fat32_dir.c:716-722`
   - Fixed: both by-name lookups in `src/kernel/fs/fat32/fat32_dir.c` refuse a spelling past 255 bytes; test "long paths are never cut".
 
 ---
@@ -1068,20 +1068,20 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 **Test checkpoint:** a tree of long Chinese names copied from a Linux mount is listed, opened, renamed and deleted whole, and the IXFS cases fail with today's cut put back.
 
 - [x] Partial truncation leaves shared data writable and prevents repair
-  - P1, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_write.c:605-630`
-  - Settled in section 25 at `9c694ed5a`: the per-directory owner scan that kept half a cut is removed. A chain two files share is decided over the whole volume in `02-kernel-core/TODO-12` section 45.
+  - P1, round pass at `79ef6e9bd`, `src/kernel/fs/fat32/fat32_write.c:605-630`
+  - Settled in section 25 at `c2f3db01b`: the per-directory owner scan that kept half a cut is removed. A chain two files share is decided over the whole volume in `02-kernel-core/TODO-12` section 45.
 - [x] The ownership scan can free the directory containing the file
-  - P1, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_dir.c:844-865`
-  - Settled in section 25 at `9c694ed5a`: the scan is removed, and an entry naming the root or its own directory is refused; test "an entry naming its directory is refused".
+  - P1, round pass at `79ef6e9bd`, `src/kernel/fs/fat32/fat32_dir.c:844-865`
+  - Settled in section 25 at `c2f3db01b`: the scan is removed, and an entry naming the root or its own directory is refused; test "an entry naming its directory is refused".
 - [x] A non-root directory can still redirect cleanup to the root
-  - P1, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_ops.c:138-145`
-  - Settled in section 25 at `9c694ed5a` by the same refusal and test.
+  - P1, round pass at `79ef6e9bd`, `src/kernel/fs/fat32/fat32_ops.c:138-145`
+  - Settled in section 25 at `c2f3db01b` by the same refusal and test.
 - [x] Cleanup accepts an unrelated directory through its short alias
-  - P1, round pass at `3bfc55a53`, `src/kernel/main/boot_storage.c:409-428`
-  - Settled in section 25 at `9c694ed5a`: clean-ups open their directory with `vfs_open_listed`; test "clean-up wants the directory by name".
+  - P1, round pass at `79ef6e9bd`, `src/kernel/main/boot_storage.c:409-428`
+  - Settled in section 25 at `c2f3db01b`: clean-ups open their directory with `vfs_open_listed`; test "clean-up wants the directory by name".
 - [x] Every deletion adds a full directory reread during boot cleanup
-  - P2, round pass at `3bfc55a53`, `src/kernel/fs/fat32/fat32_dir.c:853-869`
-  - Settled in section 25 at `9c694ed5a`: the scan that reread the directory is removed.
+  - P2, round pass at `79ef6e9bd`, `src/kernel/fs/fat32/fat32_dir.c:853-869`
+  - Settled in section 25 at `c2f3db01b`: the scan that reread the directory is removed.
 
 ---
 
