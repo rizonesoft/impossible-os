@@ -12,6 +12,7 @@ title: "TODO-02 -- NTFS Read/Write Driver"
 
 > [!IMPORTANT]
 > **Purpose:** NTFS is used to access **external Windows drives** -- USB drives, secondary HDD/SSD formatted by Windows, dual-boot Windows partitions. The Impossible OS system drive `C:\` remains IXFS permanently. §1–13 (BPB, MFT, attributes, data runs, B+ tree read, VFS registration, LZNT1, MFT cache, write foundations, file CRUD, `$LogFile` journal) are **done**. This TODO delivers only the remaining items. Verify `ntfs_vfs.c` wires §1, §2, and §5 (dirty recovery) into the mount/unmount paths before marking any section complete.
+> **First-class (2026-12-18, `todo/answers.md` Q164):** NTFS read/write is a first-class file system for Windows disks, not a compatibility extra; IXFS stays the system disk.
 
 ## Inputs
 

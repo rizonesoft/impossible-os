@@ -54,6 +54,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 | 💎  |   8   | §8 Format precedence -- `exec_load()` tries PE first, ELF fallback; file assoc routing                 | §7; `elf_load()` (exists); `task_exec()`                                                  |  [ ]   |
 | 💎  |   9   | §9 User CRT -- `crt0_pe.asm` Windows `_start`; `kernel32_stub.c` thin wrappers; `libcrt.a`            | §2 ABI; §7 working PE execution; `user/lib/` (exists)                                    |  [ ]   |
 | 💎  |  10   | §10 Section 3's open findings -- shared import names; the owed plan, round and reconciliation passes | §3                                                                                         |  [x]   |
+| ⭐  |  11   | §11 Native PE carries what EIF carried -- API version gate, `.imos` metadata, LZ4 sections, W^X, ASLR, signing| §4, §5; Q163, Q165                                                                         |  [ ]   |
 
 ---
 
@@ -343,6 +344,29 @@ Section 3 reached its then-current limit of 23 passes; what its last passes foun
 
 > **Verified:** 2026-12-12 | commit `cc47375e4` | 6/6 items | build OK | CI parity 42,281 kernel + 17 user-mode PASS | same test blob before plan rebase: KVM 42,303 + 17, matrix 50/50, WHPX DESKTOP_READY with two baselined timing misses
 > **Quality reviewed:** 2026-12-12 | Codex 8x (plan, 4 rounds, performance, completion, reconciliation) | 5L fixed, 0 open | scope: kernel-code-quality
+
+---
+
+## 11. Native PE carries what EIF carried
+
+> **Spawned-by:** root
+
+**Design:** n/a -- loader internals, nothing drawn
+
+PE32+ is the native program format and EIF is frozen (`todo/answers.md` Q163). EIF's strengths move here so an SDK program built once for Windows and Impossible OS loads as strictly as an EIF did. Already on the PE path and not repeated: canonical-range and overlap checks before a byte is copied (`pe_preflight`, `src/kernel/pe_validate.c`), per-section page protection (`src/kernel/pe.c`), module registration with the real image range, and a caller that runs on after a refused exec (section 4).
+
+- [ ] An `.imos` section (a fixed header plus bounded key/value records) parsed by `pe_preflight`: absent on a Windows image, malformed refused before mapping; host fuzz target and seed in `tools/fuzz/`
+- [ ] API version gate: a native image names the Impossible API version it needs in `.imos`; a newer one than the kernel's is refused with its own status and a klog naming both versions
+- [ ] Metadata: name, version, publisher and icon resource name from `.imos`, kept with the loaded module and readable by the shell (replaces 02-kernel-core/TODO-20 section 5 for new programs)
+- [ ] LZ4 sections: a section `.imos` marks compressed is decompressed with the vendored LZ4 into its mapped span before protection is applied; a size or bound mismatch refuses the image
+- [ ] W^X: a native image (one carrying `.imos`) with a section both `IMAGE_SCN_MEM_WRITE` and `IMAGE_SCN_MEM_EXECUTE` is refused; a Windows image keeps loading and is logged once
+- [ ] ASLR: an image with `IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE` and relocations loads at a CSPRNG-chosen 64 KiB-aligned base, with a measured entropy floor over many loads
+  - Depends on section 5's relocations; the per-boot seed is 03-memory-concurrency/TODO-02's.
+- [ ] Signing: an Authenticode-signed image is verified before mapping (Q165), through 02-kernel-core/TODO-19 section 4 (item: "PE: parse `WIN_CERTIFICATE`"); an unsigned image follows the code-integrity policy
+- [ ] An SVG app icon in `.rsrc` as a custom resource type, read by 09-desktop-shell/TODO-02 section 9 (replaces 02-kernel-core/TODO-20 section 12)
+- [ ] Commit: `"kernel: pe -- native images carry metadata, version gate, compression, W^X, ASLR and signing"`
+
+**Test checkpoint:** `PE: native image` tests load an image with and without `.imos`, refuse a newer API version, a malformed record, a W+X section and a bad LZ4 span before mapping, read back the metadata, and load one relocatable image at many bases above the entropy floor; the PE fuzz target covers the `.imos` parser.
 
 ---
 

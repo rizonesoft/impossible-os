@@ -13,6 +13,9 @@ title: "TODO-20 -- EIF Full Implementation"
 > **Gap-audited:** 2026-07-10 | gap-audit + codex-gap-audit; 4H filed -- W^X page-sharing (§2), ASLR entropy/private-frames/PIC-soundness (§8), CET compat flag (§10 new), EIF signature-block ABI (§11 new, resolves the D02 T19 §4 signing-ownership cycle)
 
 > [!IMPORTANT]
+> **Frozen (2026-12-18, `todo/answers.md` Q163):** PE32+ (.exe and .dll) is the native program format and EIF takes no new features. Its strengths move to the PE loader, [10-platform-services/TODO-07 section 11](../10-platform-services/TODO-07-win32-pe-loader.md#11-native-pe-carries-what-eif-carried); every open section here is deferred to its PE owner. Shipped EIF code stays until the last EIF producer is gone.
+
+> [!IMPORTANT]
 > **Decision pinned (2026-04-24):** EIF is the **native binary format** for Impossible OS user-mode and module code. EIF is **NOT** a replacement for the **kernel image format** -- the kernel itself stays **ELF indefinitely** (see `CLAUDE.md` → Toolchain → Kernel Binary Format). The kernel binary format is strictly internal to the UEFI bootloader handoff; nothing on the Win32 ABI surface or the EIF loader surface depends on it. Do not propose re-targeting the kernel to EIF or PE32+ under "unified format" reasoning -- the two layers are independently optimal. Distribution converters (`eif2pe`, `eif2elf`) exist for cross-OS user-app portability and are tracked in TODO-17 §13 as follow-ups.
 
 > **Goal:** Complete the Executable Impossible Format (EIF) from its current basic loader to a production-quality native binary format. The basic loader (TODO-17 §5) validates headers, copies segments, and builds import dispatch tables. This TODO fills the gaps. Shipped + reviewed: range overlap validation, API version gating, metadata parsing, LZ4 decompression, CET flag reservation. Open: segment permission enforcement (§2), loader-owned module registration (§3), per-process dispatch isolation (§9), resource section (§12). Parked: optional import stubs (§7) and the signature-block ABI (§11) on operator decisions, ASLR (§8) on a PIC producer. When done, EIF is the fastest, most secure native binary format on any OS.
@@ -63,18 +66,17 @@ title: "TODO-20 -- EIF Full Implementation"
 | ⭐  | Order | Deliverable                                                   | Depends On          | Status |
 | --- | :---: | ------------------------------------------------------------- | ------------------- | :----: |
 | ⭐  |   1   | Range overlap validation (normative rule 2)                   | --                  |  [x]   |
-| 💎  |   2   | Segment permission enforcement (R/W/X PTE)                    | §1                  |  [ ]   |
-| ⭐  |   3   | Module registration for EIF                                   | T17 §6              |  [ ]   |
+| 💎  |   2   | Segment permission enforcement (R/W/X PTE)                    | §1                  |  [/]   |
+| ⭐  |   3   | Module registration for EIF                                   | T17 §6              |  [/]   |
 | ⭐  |   4   | API version gating                                            | §1                  |  [x]   |
 | ⭐  |   5   | Metadata section parser                                       | §1                  |  [x]   |
 | ⭐  |   6   | LZ4 compressed segments                                       | T03 §3              |  [x]   |
 | ⭐  |   7   | Optional import stubs                                         | §3, T17 §4, T17 §13 |  [/]   |
 | ⭐  |   8   | EIF ASLR (load_base=0 randomization)                          | §2, T17 §15, T03 §5 |  [/]   |
-| ⭐  |   9   | Per-process dispatch table isolation                          | §2, §3, D01 T10 §8  |  [ ]   |
+| ⭐  |   9   | Per-process dispatch table isolation                          | §2, §3, D01 T10 §8  |  [/]   |
 | 💎  |  10   | CET compatibility flag (format reservation)                   | --                  |  [/]   |
 | 💎  |  11   | EIF signature-block ABI (signer key)                          | D02 T19 §4          |  [/]   |
-| 💎  |  12   | §12 Resource section with SVG app icons (format version bump) | §5                  |  [ ]   |
-
+| 💎  |  12   | §12 Resource section with SVG app icons (format version bump) | §5                  |  [/]   |
 > 💎 = parity -- matches a capability Windows PE and Linux ELF both have.
 > ⭐ = exclusive -- Impossible OS native format superiority.
 
@@ -114,15 +116,24 @@ The loader copies segment data but does not set page permissions. Segments shoul
 > **Prerequisite (found in the §2 exploration, corrects the old note):** `vmm_protect_range` does NOT split 2 MiB huge pages (returns -1); use `vmm_set_ro`/`vmm_set_nx` (RMW + auto-split). BUT those + `vmm_split_huge_page` are all hardcoded to `kernel_pml4` (T17 §5 "per-process PML4 support deferred"), and `vmm_create_user_pml4` rebuilds the user PT as Present|Writable (no NX). So perms set from `eif_load` are INVISIBLE to the per-process PML4 in CR3. The ELF loader has the identical dead-enforcement gap (`elf.c` `nx_stack`/`relro` are unused). Needs a new per-process-PML4 protect API first, and that API is this section's own work (no such function exists in `vmm.h` as of 2026-11-07).
 
 - [/] Per-segment PTE permission enforcement (NX/RO/exec-not-writable). Waits on the two prereq items below and, for a CR3 live on another CPU, on `tlb_shootdown` (03-memory-concurrency/TODO-07 §2).
-- [ ] Prereq: add a per-process-PML4 protect API to vmm.c (`vmm_set_ro_pml4(pml4_phys,virt,size)` / `vmm_set_nx_pml4` + pml4-aware huge-page split); shared with the ELF loader. -> XREF: T17 §5.
-- [ ] Prereq: thread per-segment R/W/X metadata from `eif_load` to `task_exec` (an `eif_exec_wrapper`; `eif_load` returns only the entry) + apply perms on the per-process cr3 after User bits. -> XREF: §9.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
+- [/] Prereq: add a per-process-PML4 protect API to vmm.c (`vmm_set_ro_pml4(pml4_phys,virt,size)` / `vmm_set_nx_pml4` + pml4-aware huge-page split); shared with the ELF loader. -> XREF: T17 §5.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
+- [/] Prereq: thread per-segment R/W/X metadata from `eif_load` to `task_exec` (an `eif_exec_wrapper`; `eif_load` returns only the entry) + apply perms on the per-process cr3 after User bits. -> XREF: §9.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
 - [/] Prereq: SMP TLB shootdown for the RMW protect path. BLOCKED: `tlb_shootdown` does not exist and `vmm_pte_rmw` is single-CPU-only (`vmm.c`). -> XREF: 03-memory-concurrency/TODO-07 §2 (item: "Hook `tlb_shootdown()` into `vmm_unmap()`").
-- [ ] Reject W+X segments (`EIF_SEG_WRITE | EIF_SEG_EXEC`) in `eif_validate` -- self-contained policy check, no PTE writes.
-- [ ] Require page-aligned `seg->vaddr` in `eif_validate` so no two differently-flagged segments share a 4K page (the W^X page-granularity precondition; gap-audit). Self-contained.
-- [ ] Split `scripts/build-eif.py` output before enforcing: it emits ONE `EIF_SEG_READ | EIF_SEG_EXEC` segment over the whole flat blob, so enforcing R-X would fault any write to data inside that blob. Found 2026-11-07.
-- [ ] Commit: `"kernel: eif -- segment permission enforcement via PTE flags"`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
+- [/] Reject W+X segments (`EIF_SEG_WRITE | EIF_SEG_EXEC`) in `eif_validate` -- self-contained policy check, no PTE writes.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
+- [/] Require page-aligned `seg->vaddr` in `eif_validate` so no two differently-flagged segments share a 4K page (the W^X page-granularity precondition; gap-audit). Self-contained.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
+- [/] Split `scripts/build-eif.py` output before enforcing: it emits ONE `EIF_SEG_READ | EIF_SEG_EXEC` segment over the whole flat blob, so enforcing R-X would fault any write to data inside that blob. Found 2026-11-07.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
+- [/] Commit: `"kernel: eif -- segment permission enforcement via PTE flags"`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
 
 **Test checkpoint:** (self-contained half, implementable now) a W+X segment (`EIF_SEG_WRITE|EIF_SEG_EXEC`) is rejected; a non-page-aligned `seg->vaddr` is rejected. (PTE-enforcement half) `.text` executable-not-writable + `.data` writable-not-executable once the per-process-PML4 protect API lands. EIF is post-boot (no POST16). Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
+> **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so segment permission enforcement moves to the PE path -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "W^X: a native image")
 
 ---
 
@@ -131,12 +142,17 @@ The loader copies segment data but does not set page permissions. Segments shoul
 Every loaded binary must be registered in the crash registry and module list. EIF modules ARE registered today via the generic `task_exec` path; the metadata-name refinement shipped in §5 (`task.c` prefers the parsed name on first load). The remaining refinement -- loader-owned registration with the accurate load range + replace-on-re-exec -- is this §3's own open refactor.
 
 - [/] Build `loaded_module_t`: DONE generically in `task_exec` with `format=EXEC_FMT_EIF` + task name -- but with the whole USER_ELF range, not the accurate load range, and not the metadata `"name"`.
-- [ ] Register from `eif_load()` with the ACTUAL load range (lowest..highest segment vaddr), replacing the generic `task_exec` path -- a refactor (`eif_load` returns only the entry, so needs an ABI change or header re-parse).
-- [ ] Replace-on-re-exec: `task_exec` skips re-registration when a module already covers the entry point, so a re-exec keeps the stale name/range (all formats). Add same-base replace keyed by image ownership.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §4 (item: "PE loader core: module registration with the real image range is shipped there")
+- [/] Register from `eif_load()` with the ACTUAL load range (lowest..highest segment vaddr), replacing the generic `task_exec` path -- a refactor (`eif_load` returns only the entry, so needs an ABI change or header re-parse).
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §4 (item: "PE loader core: module registration with the real image range is shipped there")
+- [/] Replace-on-re-exec: `task_exec` skips re-registration when a module already covers the entry point, so a re-exec keeps the stale name/range (all formats). Add same-base replace keyed by image ownership.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §4 (item: "PE loader core: module registration with the real image range is shipped there")
 - [x] Name from the metadata `"name"` key -- shipped in §5 (`task.c` prefers `eif_parse_metadata` name on first load). -> XREF: §5.
-- [ ] Commit: `"kernel: eif -- module registration via exec_register_module"`
+- [/] Commit: `"kernel: eif -- module registration via exec_register_module"`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §4 (item: "PE loader core: module registration with the real image range is shipped there")
 
 **Test checkpoint:** After loading an EIF, `exec_find_module_by_pc(entry_va)` returns the EIF module with `EXEC_FMT_EIF` (already true via the generic path); once the loader-owned refactor lands, `base_address` is the actual load base + `size_of_image` the segment span. EIF is post-boot (no POST16). Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
+> **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so module registration moves to the PE path -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §4 (item: "PE loader core: module registration with the real image range is shipped there")
 
 ---
 
@@ -226,15 +242,23 @@ The spec reserves `EIF_FLAG_COMPRESSED` for LZ4-compressed segment data. This en
 Spec normative rule 5: skipped optional imports MUST have their dispatch table entry set to a deterministic stub returning `STATUS_NOT_IMPLEMENTED`.
 
 - [/] ABI prerequisite: reconcile `specs/eif-format.md` rule 5, `eif_dispatch_entry_t` and `TODO-17-binary-system.md` §13; the contract is data-only (`{syscall_id, available}`), not callable slots. BLOCKED: `todo/answers.md` Q6.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 - [/] If the ABI stays data-only: have `elf2eif` emit deterministic user thunks that translate `available=0` into `STATUS_NOT_IMPLEMENTED`. BLOCKED: Q6, then `elf2eif` (`TODO-17-binary-system.md §13`).
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 - [/] If the ABI changes to callable stub slots: update the EIF spec and `eif_dispatch_entry_t` layout first. BLOCKED: Q6. -> XREF: `TODO-17-binary-system.md §4` (EIF format spec, the ABI source of truth).
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 - [/] In the dispatch table write pass: for optional imports where `available=0`, point the entry at a kernel-provided stub returning `STATUS_NOT_IMPLEMENTED` (0xC0000002). BLOCKED: only exists if Q6 picks callable slots.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 - [/] The stub address should be a well-known kernel page mapped read-only into user space. BLOCKED: only exists if Q6 picks callable slots.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 - [/] User code calling an unavailable optional import gets a clean `STATUS_NOT_IMPLEMENTED` return instead of a crash. BLOCKED: Q6; no user code reads the table at 0x8F0000 today.
-- [ ] Commit: `"kernel: eif -- optional import stub generation"` -- BLOCKED: Q6.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
+- [/] Commit: `"kernel: eif -- optional import stub generation"` -- BLOCKED: Q6.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 
 **Test checkpoint:** An EIF importing an unregistered optional SSDT entry gets `STATUS_NOT_IMPLEMENTED` (0xC0000002) return value, not a crash. Serial log shows `"eif: optional import 0x%x stubbed"`. EIF is post-boot (no POST16). Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
 > **Notes:** Reopened 2026-11-11: Q6 is answered in `todo/answers.md`, so apply the answer and build this section. Was Deferred: [M] awaiting-answer Q6: optional-import stub slots (spec rule 5) contradict the data-only dispatch table (`{syscall_id, available}`), and this section and `TODO-17` §13 each waited on the other for the import-CALL ABI, so the decision had no owner. -> XREF: `todo/answers.md` Q6; 02-kernel-core/TODO-17 §13 (item: "Generate import table -> the required-import CALL ABI").
+> **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so optional import stubs moves to the PE path -> XREF: 02-kernel-core/TODO-17-binary-system.md §19 (item: "PE API-set + delay-load/bound import support")
 
 ---
 
@@ -264,14 +288,21 @@ The EIF dispatch table at 0x8F0000 is written through the identity map. Per-proc
 
 - [x] Foundation check: `01-boot-platform/TODO-10-bare-metal-hardening.md §8` per-process PML4 base shipped (`vmm_create_user_pml4`, `vmm_map_user_page`, `vmm_remap_user_page`).
 - [x] Dropped the wait on `03-memory-concurrency/TODO-01` §3: this section allocates its own table frames, so whole-image isolation is not a prerequisite for the table.
-- [ ] Allocate physical frames for the dispatch table pages via `pmm_alloc_frame()`
-- [ ] Map at EIF_DISPATCH_TABLE_ADDR in the per-process PML4 (not kernel PML4)
-- [ ] Write dispatch entries into the per-process pages
-- [ ] Set pages as User + Read-Only (dispatch table should not be writable by user code). `vmm_remap_user_page` takes no flags, so this uses the §2 per-process protect API. Map RO before first ring-3 entry so no stale translation exists.
-- [ ] Correct the `eif_load` comment that says only one process image can exist at a time (`src/kernel/eif.c`, dispatch table write): fork+exec children already hold private images.
-- [ ] Commit: `"kernel: eif -- per-process dispatch table isolation"`
+- [/] Allocate physical frames for the dispatch table pages via `pmm_alloc_frame()`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
+- [/] Map at EIF_DISPATCH_TABLE_ADDR in the per-process PML4 (not kernel PML4)
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
+- [/] Write dispatch entries into the per-process pages
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
+- [/] Set pages as User + Read-Only (dispatch table should not be writable by user code). `vmm_remap_user_page` takes no flags, so this uses the §2 per-process protect API. Map RO before first ring-3 entry so no stale translation exists.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
+- [/] Correct the `eif_load` comment that says only one process image can exist at a time (`src/kernel/eif.c`, dispatch table write): fork+exec children already hold private images.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
+- [/] Commit: `"kernel: eif -- per-process dispatch table isolation"`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
 
 **Test checkpoint:** With per-process page tables enabled, two EIF processes with different import tables each observe isolated physical backing for the dispatch slot at `0x8F0000` (no cross-process bleed through the shared kernel map). A user-mode write attempt to the dispatch table pages faults. Serial log shows a clear per-process map message (exact substring documented in the implementation PR). Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
+> **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so per-process dispatch table isolation moves to the PE path -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §6 (item: "Import resolution: each process gets its own IAT, so no shared dispatch table exists")
 
 ---
 
@@ -306,12 +337,17 @@ Both Win11 (`IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT`) and Linux (`.note.gnu.prop
 The spec'd signature block (`algo`, `sig_size`, `signature` over `[0, signature_offset)`) carries no signer pubkey or key-id, and CI trust anchors store only a pubkey hash -- so a verifier has no pubkey to run Ed25519 against. TODO-19 §4 deferred this ABI decision here (TODO-20 owns the EIF format); the verify implementation is TODO-17 §17. This section owns the FORMAT amendment that unblocks both -- resolving the current signing-ownership cycle.
 
 - [/] Amend `specs/eif-format.md` signature block to carry signer `pubkey[32]` (+ key-id) alongside `algo`/`sig_size`/`signature`; map `algo` to `ci_sig_alg_t` (Ed25519; reject RSA = unsupported). BLOCKED: `todo/answers.md` Q7.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-19-code-integrity-trust-policy.md §4 (item: "PE: parse `WIN_CERTIFICATE`")
 - [/] Bump `EIF_VERSION` for the signature-block layout change; gate old vs new by version. BLOCKED: Q7.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-19-code-integrity-trust-policy.md §4 (item: "PE: parse `WIN_CERTIFICATE`")
 - [/] Verifier contract: `ci_crypto_verify(ED25519, [0,sig_off), sig, pubkey)` AND the pubkey hash must match a trusted CI anchor tier. BLOCKED: Q7. -> XREF: D02 T19 §3, D02 T19 §4.
-- [ ] Commit: `"kernel: eif -- signature-block ABI (signer key delivery)"` -- BLOCKED: Q7.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-19-code-integrity-trust-policy.md §4 (item: "PE: parse `WIN_CERTIFICATE`")
+- [/] Commit: `"kernel: eif -- signature-block ABI (signer key delivery)"` -- BLOCKED: Q7.
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 02-kernel-core/TODO-19-code-integrity-trust-policy.md §4 (item: "PE: parse `WIN_CERTIFICATE`")
 
 **Test checkpoint:** the amended signature block round-trips through `elf2eif` + the loader; a signed EIF with a pubkey whose hash matches a trusted anchor verifies, and one with an untrusted pubkey is rejected. (Verify impl lands in TODO-17 §17.) Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
 > **Notes:** Reopened 2026-11-11: Q7 is answered in `todo/answers.md`, so apply the answer and build this section. Was Deferred: [M] awaiting-answer Q7: security-sensitive EIF signature-block ABI + `EIF_VERSION` bump. The producer (`eifsign`) and verifier are unbuilt and no compiled CI anchor exists, so no end-to-end test can validate the format yet, and `TODO-19` §4 waits on this. -> XREF: `todo/answers.md` Q7; `TODO-17-binary-system.md §17` (verify impl + `eifsign` producer); `TODO-19-code-integrity-trust-policy.md §4` (item: "EIF sig-block ABI decision").
+> **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so the EIF signature-block ABI moves to the PE path -> XREF: 02-kernel-core/TODO-19-code-integrity-trust-policy.md §4 (item: "PE: parse `WIN_CERTIFICATE`")
 
 ---
 
@@ -326,18 +362,27 @@ Impossible OS is SVG-first: system icons are SVG and rendered at the exact size 
 > [!IMPORTANT]
 > This is an on-disk format change: design-review it, bump the EIF format version in `specs/eif-format.md`, and keep older EIFs loading (a missing resource section means "no resources", never an error).
 
-- [ ] A resource table in `specs/eif-format.md`: entries of (type, name or ID, language, offset, size), bounded counts and lengths validated like the metadata section (§5), unknown types skipped for forward compatibility
-- [ ] Resource types: `EIF_RT_SVG_ICON` (the vector app icon), `EIF_RT_ICON` (PNG/ICO bitmap fallback), `EIF_RT_VERSION`, `EIF_RT_STRING`, `EIF_RT_MANIFEST`
+- [/] A resource table in `specs/eif-format.md`: entries of (type, name or ID, language, offset, size), bounded counts and lengths validated like the metadata section (§5), unknown types skipped for forward compatibility
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
+- [/] Resource types: `EIF_RT_SVG_ICON` (the vector app icon), `EIF_RT_ICON` (PNG/ICO bitmap fallback), `EIF_RT_VERSION`, `EIF_RT_STRING`, `EIF_RT_MANIFEST`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
   - SVG icons are restricted to the system SVG profile of `08-graphics-ui/TODO-01-graphics-asset-foundation.md`
-- [ ] The `icon` metadata key names the resource to use; a loader API returns resource bytes by type and name without mapping the whole image
-- [ ] `scripts/build-eif.py` embeds resources from a small resource list, validating SVG icons against the system profile at build time
-- [ ] Unit tests: resource table parse with valid, truncated, overlapping and oversized entries; lookup by type/name; an EIF without a resource section still loads
-- [ ] Add every `EIF_RT_SVG_ICON` name to the brand contract's inventory (`scripts/brand_contract.py`)
+- [/] The `icon` metadata key names the resource to use; a loader API returns resource bytes by type and name without mapping the whole image
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
+- [/] `scripts/build-eif.py` embeds resources from a small resource list, validating SVG icons against the system profile at build time
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
+- [/] Unit tests: resource table parse with valid, truncated, overlapping and oversized entries; lookup by type/name; an EIF without a resource section still loads
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
+- [/] Add every `EIF_RT_SVG_ICON` name to the brand contract's inventory (`scripts/brand_contract.py`)
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
   - -> XREF: `08-graphics-ui/TODO-01-graphics-asset-foundation.md` §11, which publishes the names Impossible Brand draws
-- [ ] Icon extraction for the shell and Win32 APIs is owned by `09-desktop-shell/TODO-02-file-associations-resources.md` §9
-- [ ] Commit: `"kernel: eif -- resource section, SVG app icons"`
+- [/] Icon extraction for the shell and Win32 APIs is owned by `09-desktop-shell/TODO-02-file-associations-resources.md` §9
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
+- [/] Commit: `"kernel: eif -- resource section, SVG app icons"`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
 
 **Test checkpoint:** an EIF built with an SVG icon resource shows that icon, crisp, in Explorer at 16, 32, 48 and 256 px; an older EIF without resources loads unchanged. Test on: QEMU TCG.
+> **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so the EIF resource section moves to the PE path -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
 
 ## OS Comparison
 
@@ -363,7 +408,8 @@ Impossible OS is SVG-first: system icons are SVG and rendered at the exact size 
 > Wire into `test_runner_init()` via `test_register_eif()` -- register in `src/kernel/test/test_runner.c`.
 > Tests run with `debug=1` or `test=1` in boot.conf. Use `TEST_CAT_EXEC` category.
 
-- [ ] Create `src/kernel/test/test_eif.c` with:
+- [/] Create `src/kernel/test/test_eif.c` with:
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
   - Overlap validation: overlapping segment data ranges rejected
   - Overlap validation: valid non-overlapping EIF accepted
   - API version: `api_version=1` accepted, `api_version=99` rejected
@@ -374,22 +420,34 @@ Impossible OS is SVG-first: system icons are SVG and rendered at the exact size 
   - Module registration: after `eif_load`, `exec_find_module_by_pc(entry)` finds module with `EXEC_FMT_EIF`
   - Optional imports: reserve a real assertion or `TEST_PENDING` case for the chosen §7 ABI path so unavailable optional imports return `STATUS_NOT_IMPLEMENTED` without crashing
   - Compressed segments: reserve a test for >4 KiB compressed input so the implementation does not use `kmalloc()` past repo limits
-- [ ] Move existing EIF tests from `test_exec.c` into `test_eif.c` for consolidation
-- [ ] Register in `test_runner_init()`: `test_register_eif()`
-- [ ] Commit: `"test: add EIF full implementation test suite"`
+- [/] Move existing EIF tests from `test_exec.c` into `test_eif.c` for consolidation
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] Register in `test_runner_init()`: `test_register_eif()`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] Commit: `"test: add EIF full implementation test suite"`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
 
 **Test checkpoint:** `bash scripts/test.sh SUITE=exec` -- all `test_eif_*` cases PASS; `tail -1 build/build.log` is `=== BUILD OK ===`. Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
 
 ## Verification
 
-- [ ] `bash scripts/build.sh clean` -> `tail -1 build/build.log` -> `=== BUILD OK ===`
-- [ ] EIF binary loads with correct segment permissions (R-X text, RW- data)
-- [ ] EIF with `api_version` > current is rejected cleanly
-- [ ] EIF with metadata shows parsed name/version in serial log
-- [ ] EIF module appears in crash registry via `exec_find_module_by_pc`
-- [ ] Two PIC EIF loads (`load_base=0`) get different ASLR base addresses
-- [ ] Optional import returns `STATUS_NOT_IMPLEMENTED`, not crash
-- [ ] All POST16 codes appear in correct order on serial output (where still used); otherwise verify the same scenarios via documented `klog("eif", ...)` substrings from each section
-- [ ] Verify on: QEMU WHPX (2 CPUs), QEMU TCG, VirtualBox, bare metal
+- [/] `bash scripts/build.sh clean` -> `tail -1 build/build.log` -> `=== BUILD OK ===`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] EIF binary loads with correct segment permissions (R-X text, RW- data)
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] EIF with `api_version` > current is rejected cleanly
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] EIF with metadata shows parsed name/version in serial log
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] EIF module appears in crash registry via `exec_find_module_by_pc`
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] Two PIC EIF loads (`load_base=0`) get different ASLR base addresses
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] Optional import returns `STATUS_NOT_IMPLEMENTED`, not crash
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] All POST16 codes appear in correct order on serial output (where still used); otherwise verify the same scenarios via documented `klog("eif", ...)` substrings from each section
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
+- [/] Verify on: QEMU WHPX (2 CPUs), QEMU TCG, VirtualBox, bare metal
+  - Frozen by Q163 (PE32+ is the native format) -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "`PE: native image` tests (its test checkpoint)")
 
 **Test runner:** `scripts\debug\kernel\run-exec-tests.bat` (SUITE=exec)

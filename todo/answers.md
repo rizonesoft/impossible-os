@@ -1199,3 +1199,10 @@ A: (operator, 2026-12-17) PE32+ (.exe and .dll) is the native program format. EI
 NTFS on the system disk would let Windows read it directly, but no licence-compatible implementation exists (NTFS-3G is GPL-2.0), Microsoft publishes no specification, and its $LogFile must be followed exactly or a Windows chkdsk damages the disk. IXFS still has to become crash-safe either way.
 
 A: (operator, 2026-12-17) IXFS stays the native system file system, crash safety first (the redo journal in TODO-06's Subsystem Verification before any new IXFS feature), and NTFS read/write (TODO-02) is first-class for Windows disks. Reversing it means a from-scratch NTFS with exact $LogFile behaviour and stopping IXFS.
+
+## Q165 (02-kernel-core/TODO-19 section 4, 10-platform-services/TODO-07 section 11): how is a native PE program signed?
+
+Q163 makes PE32+ the native program format, so EIF's own signature block (02-kernel-core/TODO-20 section 11) will not ship. A signed PE carries an Authenticode `WIN_CERTIFICATE` (PKCS#7 SignedData over the image digest with the checksum, certificate-table entry and certificate table excluded), which Windows tools and signtool already produce. The TODO-19 section 4 item asked whether to invent a simplified `wCertificateType` instead.
+
+A: (run decision, 2026-12-18) Real Authenticode, `WIN_CERT_TYPE_PKCS_SIGNED_DATA` only, parsed with the vendored Mbed TLS PKCS#7 and X.509 code; the signer certificate's key must chain to a code-integrity trust anchor, and Ed25519 anchors stay valid for Impossible OS's own signer. No custom certificate type. Reversal: drop the PKCS#7 path and define a custom one, which every Windows signing tool would then not produce.
+

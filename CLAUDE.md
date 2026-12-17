@@ -350,7 +350,7 @@ The kernel image is ELF and stays ELF. This is a pinned decision, not a defer-ti
 
 Switch condition (what would unpin this): ONLY if Impossible OS needs to run under a hypervisor or firmware that rejects ELF kernel images (niche -- QEMU KVM/TCG, WHPX, VirtualBox, and UEFI bare metal all accept ELF via our bootloader). Driver ecosystem reach, Win32 API compat, `.sys` loading, `ntoskrnl`-parity claims -- none of these require a PE32+ kernel image.
 
-Driver and module formats are tracked separately in the [kernel module system TODO](todo/04-drivers-hardware/TODO-05-kernel-module-system.md) (kernel module loader) and the [EIF full implementation TODO](todo/02-kernel-core/TODO-20-eif-full-implementation.md) (EIF native binary format). Both accept multiple formats (EIF native + PE32+ for drivers) without influencing the kernel's own format.
+Driver and module formats are tracked separately in the [kernel module system TODO](todo/04-drivers-hardware/TODO-05-kernel-module-system.md) (kernel module loader) and the [EIF full implementation TODO](todo/02-kernel-core/TODO-20-eif-full-implementation.md) (frozen since 2026-12-18: PE32+ is the native program format, `todo/answers.md` Q163, and EIF's strengths move to the [PE loader](todo/10-platform-services/TODO-07-win32-pe-loader.md) section 11). Both accept multiple formats (PE32+ native, EIF for the programs already built) without influencing the kernel's own format.
 
 ## Model Roles
 
