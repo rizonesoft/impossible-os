@@ -698,6 +698,17 @@ int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *lo
 
 /* ---- Lookup and removal by name ---- */
 
+/* `name` is longer than any name is shown. A letter and its capital can differ in length, so
+ * such a spelling could still fold to an entry's name: no lookup takes it. */
+static int dir_name_too_long(const char *name)
+{
+    uint32_t n = 0;
+
+    while (n < FAT32_MAX_NAME && name[n])
+        n++;
+    return n == FAT32_MAX_NAME;
+}
+
 /* fat32_dir_lookup; with `besides` fat32_dir_name_taken: that entry is passed over and no
  * alias counts; with no `name` fat32_dir_own_loc: the entry at the place of `besides`. */
 static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
@@ -716,6 +727,8 @@ static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char
     /* Dot entries are the directory's structure, never a file to act on by name.
      * Every by-name operation comes through here, so each of them refuses these. */
     if (name && name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+        return -1;
+    if (name && dir_name_too_long(name))
         return -1;
 
     if (dir_chain_valid(vol, dir_cluster) != 0)
@@ -1779,14 +1792,15 @@ static int dir_index_search(struct fat32_volume *vol, struct fat32_dir_index *ix
 
 /* The directory read in order, for one with no index or past what its index `ix` holds: the
  * first entry that goes by `name`, else the first whose 8.3 name it is. The caller has found
- * no entry that goes by `name` in the index, so its windows are not read again for one. */
+ * no entry that goes by `name` in the index, so its windows are not read again for one; with
+ * no index the first window is the one listed, and the search goes on from it. */
 static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir_cluster, const char *name,
                                           struct fat32_dir_index *ix)
 {
     struct fat32_chain_walk first = FAT32_CHAIN_WALK_INIT;
     struct fat32_dir_at at, alias_at = { 0 };   /* where the listed window starts, and the alias's */
-    uint32_t alias_window = 0, alias_base = 0, window = 0, base = 0;
-    int alias_seen = 0, same_dir;
+    uint32_t alias_window = 0, alias_base = 0;
+    int alias_seen = 0;
     struct fat32_file *slot;
 
     at.cluster = dir_cluster;
@@ -1801,18 +1815,10 @@ static struct fat32_file *dir_walk_search(struct fat32_volume *vol, uint32_t dir
             alias_base = vol->dir_base;
             alias_at = *dir_ix_at(ix, alias_window);
         }
-        window = ix->windows;
-        base = dir_index_base(ix, window);
-        at = *dir_ix_at(ix, window);
+        at = *dir_ix_at(ix, ix->windows);
+        if (dir_window_fill(vol, ix, ix->windows) != 0)
+            return (struct fat32_file *)0;
     }
-
-    same_dir = (vol->dir_cached_cluster == dir_cluster);
-    vol->dir_file_count = 0;
-    vol->dir_base = base;
-    vol->dir_base_known = 1;
-    vol->dir_more = 0;
-    if (dir_fill(vol, dir_cluster, at.cluster, at.offset, at.walk, window, same_dir) != 0)
-        return (struct fat32_file *)0;
     for (;;) {
         slot = dir_listing_search(vol, name, 0);
         if (slot)
@@ -1860,6 +1866,8 @@ struct fat32_file *fat32_dir_listing_find(struct fat32_volume *vol, uint32_t dir
     uint32_t h;
     int found;
 
+    if (dir_name_too_long(name))
+        return slot;
     if (!first_listed && !ix) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
             return slot;

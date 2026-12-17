@@ -46,7 +46,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    50 |
 | [x]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |    50 |
 | [x]  | `D02 T07 §20` | A Thread Never Starts or Resumes at Another's IRQL                              | none  |    16 |
-| [/]  | `D05 T04 §25` | FAT32 long names in every script                                                | none  |    55 |
+| [/]  | `D05 T04 §25` | FAT32 long names in every script                                                | none  |    57 |
 | [ ]  | `D02 T12 §48` | File names in every script through the native calls                             | none  |     7 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                       | none  |     7 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |   103 |
@@ -273,4 +273,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=71493f961d0bce651c41edf71ebe30df5dc8313c5db2ddd0c665131ba5985ec2 -->
+<!-- track: end sha256=12f32f32154f47815c32aea05e2023272824c9420280238f1598df89c3884c67 -->

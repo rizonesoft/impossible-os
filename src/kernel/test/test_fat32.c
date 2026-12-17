@@ -4528,6 +4528,9 @@ static void test_fat32_long_paths_are_never_cut(void)
     TEST_ASSERT(vfs_rename(path, other) != 0, "nor takes them as its name");
     TEST_ASSERT(vfs_unlink(other) != 0, "nor deleted");
     TEST_ASSERT(vfs_unlink_in(&root.node, other + 3) != 0, "nor deleted from its directory");
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, other + 3) == NULL, "nor found by the driver itself");
+    TEST_ASSERT(fat32_dir_ops.rename(&root.node, other + 3, "B.TXT", 0) != 0, "nor renamed by it");
+    TEST_ASSERT(fat32_dir_ops.unlink(&root.node, other + 3) != 0, "nor deleted by it");
     TEST_ASSERT_EQ(vfs_stat(path, &st), 0, "and is still there");
 
     /* A path whose directory part ends past the 511th byte, by separators alone. */
@@ -5870,7 +5873,7 @@ static void test_fat32_long_directory_costs(void)
     TEST_ASSERT(pmm_alloc_fail_injections_triggered() > refused, "the index is refused its memory");
     TEST_ASSERT(f && memcmp(f->sfn, "LATE~1     ", 11) == 0, "an 8.3 name near the end opens without an index");
     TEST_ASSERT(f && f == &fx.vol->dir_files[10], "from its own window");
-    TEST_ASSERT(fx.watch_sectors <= (windows + 2u) * one, "after one walk and that window");
+    TEST_ASSERT_EQ(fx.watch_sectors, (windows + 1u) * one, "after one walk and that window");
     TEST_ASSERT_EQ(fat32_dir_ops.readdir_entry(&parent.node, fx.vol->dir_base + 10u, &de), VFS_DIR_ENTRY,
                    "and the listing goes on from there");
     TEST_ASSERT(strcmp(de.name, "Late") == 0, "in the right place");

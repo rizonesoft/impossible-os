@@ -939,9 +939,9 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 > **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: names in every script", "FAT32: unstorable names refused", "FAT32: unusable long name falls back", "FAT32: short names run out", "FAT32: open by short name" -- 0 failures
 
 > **Notes:**
-> - What shipped: UTF-16 long names both ways, a full Unicode case fold, 8.3 names that never clash, and opening by 8.3 name.
+> - What shipped: UTF-16 long names both ways, names compared without case up to U+FFFF, 8.3 names that never clash, and opening by 8.3 name.
 > - How it integrates: `src/kernel/fs/fat32/fat32_parse.c` holds the one slot and name rule that listing, lookup, repair and the fuzzer use.
-> - Downstream effects: object, registry and atom names past Latin-1 now compare without case.
+> - Downstream effects: object, registry and atom names past Latin-1 now compare without case, up to U+FFFF.
 > - Canonical doc: `docs/storage/fat32-vfs.md`.
 > - Scope boundary: 255 bytes a name (section 27); native calls still carry one byte per character (02-kernel-core/TODO-12 section 48).
 
@@ -1015,6 +1015,13 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 - [x] [record] The completed case-fold item claims coverage beyond the implemented table
   - P3, completion pass at `795fb3792`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:899`
   - Fixed: the item and `docs/storage/fat32-vfs.md` state the limit (U+FFFF, the same as Windows), and the same test holds it.
+
+- [x] [record] The section summary still promises full Unicode case folding
+  - P3, reconciliation pass at `006e0ffef`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:942-944`
+  - Fixed: the Notes give the limit for file names and for object, registry and atom names.
+- [x] [integration] Direct FAT32 operations still accept overlong folded spellings
+  - P3, reconciliation pass at `006e0ffef`, `src/kernel/fs/fat32/fat32_dir.c:716-722`
+  - Fixed: both by-name lookups in `src/kernel/fs/fat32/fat32_dir.c` refuse a spelling past 255 bytes; test "long paths are never cut".
 
 ---
 
