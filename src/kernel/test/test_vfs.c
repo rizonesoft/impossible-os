@@ -473,6 +473,108 @@ static void test_vfs_created_file_is_not_truncated(void)
     (void)vfs_unmount(letter);
 }
 
+/* A driver whose create hands back the node it made: the open opens that
+ * node, whatever a lookup of the name would find afterwards, and drops the
+ * reference the create gave it on every outcome. */
+static struct vfs_node test_cn_root, test_cn_made, test_cn_other;
+static int test_cn_mode;        /* 0 make, 1 the name exists */
+static int test_cn_open_rc;
+
+static struct vfs_node *test_cn_finddir(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    (void)name;
+    /* What a second lookup would find: a file renamed into the name. */
+    return test_cn_mode == 1 || test_cn_made.ref_count != 0 ? &test_cn_other : (struct vfs_node *)0;
+}
+
+static struct vfs_node *test_cn_create_node(struct vfs_node *parent, const char *name, uint8_t type, int *err)
+{
+    (void)parent;
+    (void)name;
+    (void)type;
+    if (test_cn_mode == 1) {
+        *err = -VFS_OPEN_EEXIST;
+        return (struct vfs_node *)0;
+    }
+    *err = 0;
+    test_cn_made.ref_count++;
+    return &test_cn_made;
+}
+
+static int test_cn_open(struct vfs_node *node, uint32_t flags)
+{
+    (void)node;
+    (void)flags;
+    return test_cn_open_rc;
+}
+
+static void test_vfs_create_opens_the_node_made(void)
+{
+    static struct vfs_ops ops, file_ops;
+    static struct vfs_fs_driver drv;
+    char fpath[5] = { 0, ':', '\\', 'N', 0 };
+    char letter = 0, c;
+    int slot, created = 0, err = 0;
+    struct vfs_node *n;
+
+    memset(&ops, 0, sizeof(ops));
+    memset(&file_ops, 0, sizeof(file_ops));
+    ops.finddir = test_cn_finddir;
+    ops.create_node = test_cn_create_node;
+    file_ops.open = test_cn_open;
+    drv.name = "test-cn";
+    drv.ops = &ops;
+    memset(&test_cn_root, 0, sizeof(test_cn_root));
+    memset(&test_cn_made, 0, sizeof(test_cn_made));
+    memset(&test_cn_other, 0, sizeof(test_cn_other));
+    test_cn_root.type = VFS_DIRECTORY;
+    test_cn_root.ops = &ops;
+    test_cn_made.type = VFS_FILE;
+    test_cn_made.ops = &file_ops;
+    test_cn_other.type = VFS_FILE;
+    test_cn_other.ops = &file_ops;
+    test_cn_mode = 0;
+    test_cn_open_rc = 0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &test_cn_root) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    fpath[0] = letter;
+
+    n = vfs_open_node(fpath, VFS_O_CREATE | VFS_O_EXCL | VFS_O_WRITE, &slot, &err, &created);
+    TEST_ASSERT(n == &test_cn_made, "an exclusive create opens the node the driver made, not a later lookup's");
+    TEST_ASSERT_EQ(created, 1, "and reports it created");
+    TEST_ASSERT_EQ(test_cn_made.ref_count, 1u, "holding the open's reference only");
+    TEST_ASSERT_EQ(test_cn_other.ref_count, 0u, "and none on the other file");
+    if (n)
+        vfs_close_slot(n, slot);
+    TEST_ASSERT_EQ(test_cn_made.ref_count, 0u, "the close leaves no reference");
+
+    /* An open of the made node that fails keeps no reference. */
+    test_cn_open_rc = -1;
+    n = vfs_open_node(fpath, VFS_O_CREATE | VFS_O_EXCL | VFS_O_WRITE, &slot, &err, &created);
+    TEST_ASSERT(n == (struct vfs_node *)0, "a driver open that fails fails the create-open");
+    TEST_ASSERT_EQ(test_cn_made.ref_count, 0u, "and drops the create's reference");
+    test_cn_open_rc = 0;
+
+    /* The name exists: an exclusive create collides, any other opens it. */
+    test_cn_mode = 1;
+    err = 0;
+    n = vfs_open_node(fpath, VFS_O_CREATE | VFS_O_EXCL | VFS_O_WRITE, &slot, &err, &created);
+    TEST_ASSERT(n == (struct vfs_node *)0 && err == VFS_OPEN_EEXIST,
+                "an exclusive create of an existing name collides");
+    created = 1;
+    n = vfs_open_node(fpath, VFS_O_CREATE | VFS_O_WRITE, &slot, &err, &created);
+    TEST_ASSERT(n == &test_cn_other && created == 0, "an open-if of an existing name opens it, not created");
+    if (n)
+        vfs_close_slot(n, slot);
+    (void)vfs_unmount(letter);
+}
+
 static void test_vfs_failed_delete_on_close_open(void)
 {
     static struct vfs_ops ops;
@@ -713,6 +815,8 @@ void test_register_vfs(void)
                             test_vfs_failed_delete_on_close_open, TEST_CAT_FS);
     test_suite_register_cat("vfs: a file an open creates is not truncated by it",
                             test_vfs_created_file_is_not_truncated, TEST_CAT_FS);
+    test_suite_register_cat("VFS: a create-open opens the node the driver made",
+                            test_vfs_create_opens_the_node_made, TEST_CAT_FS);
     test_suite_register_cat("VFS: a truncate publishes the size under its lock",
                             test_vfs_truncate_publishes_size, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",

@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |    34 |
+| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |    39 |
 | [ ]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name                   | none       |     3 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
@@ -2059,7 +2059,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [x]  | `D05 T04 §16` | VFS Rename Replace-Existing -- Atomic Temp-File Durable-Write Primitive | none  |    12 |
 | [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                 | none  |    14 |
 | [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                   | none  |     5 |
-| [/]  | `D05 T04 §22` | Backend findings of the native file services review                     | none  |    41 |
+| [/]  | `D05 T04 §22` | Backend findings of the native file services review                     | none  |    42 |
 | [ ]  | `D05 T05 §1`  | IRP Engine                                                              | none  |     8 |
 | [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                           | none  |     7 |
 | [ ]  | `D05 T05 §3`  | File Handle Table                                                       | none  |     9 |

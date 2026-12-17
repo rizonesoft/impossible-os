@@ -1281,6 +1281,195 @@ static void test_ixfs_create_refuses_existing(void)
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 56u, "taking one inode");
 }
 
+/* An IXFS create is all or nothing: the node made comes back held and named
+ * as a lookup names it, a write that fails at any step leaves the folder,
+ * the inode table and the counts as they were, an undo that cannot be
+ * written makes the volume read-only and frees nothing, and a damaged
+ * listing is not written into. */
+static void test_ixfs_create_node_all_or_nothing(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(copy, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    static struct ixfs_inode tmp;
+    const uint32_t two = 2u * (uint32_t)sizeof(struct ixfs_dir_entry);
+    const uint32_t three = 3u * (uint32_t)sizeof(struct ixfs_dir_entry);
+    struct vfs_node *made;
+    uint32_t k, first = 0, second = 0, step, saved_count;
+    int err, named;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    d.read = ixfs_t_read_fail_at;
+    vol->sb.s_free_inodes = 58u;
+    v->inode.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 0u, 100u) == 0, "a folder listed on block 100");
+    v->inode.i_size = two;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 5u; de[0].d_name[0] = '.';
+    de[1].d_inode = 1u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "holding . and ..");
+    for (k = 2u; k < 64u && !second; k++)
+        if (ixfs_read_inode(vol, k, &tmp) == 0 && tmp.i_mode == 0u) {
+            if (!first)
+                first = k;
+            else
+                second = k;
+        }
+    TEST_ASSERT(first != 0u && second != 0u, "two free inodes");
+
+    /* Each write of an append failing in turn: the inode, the entry past
+     * the folder's size, the size that publishes it. */
+    for (step = 1u; step <= 3u; step++) {
+        vol->test_write_fail_in = step;
+        made = ixfs_dir_ops.create_node(&v->node, "n", VFS_FILE, &err);
+        vol->test_write_fail_in = 0;
+        TEST_ASSERT(made == (struct vfs_node *)0 && err == -1, "a create whose write fails makes nothing");
+        TEST_ASSERT_EQ(vol->sb.s_free_inodes, 58u, "takes no inode");
+        TEST_ASSERT(ixfs_read_inode(vol, first, &tmp) == 0 && tmp.i_mode == 0u, "leaves the inode free");
+        TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)two, "keeps the folder's size");
+        TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 0u && de[2].d_name[0] == '\0',
+                    "and leaves no entry past it");
+        for (k = 0; k < vol->vnode_count; k++)
+            TEST_ASSERT(vol->vnodes[k].ino != first, "nor a node for the inode");
+    }
+
+    /* The entry write fails and so does every write after it: the inode
+     * cannot be freed on disk, so it stays allocated and the volume stops. */
+    TEST_KLOG_EXPECT("ixfs", "could not be undone");
+    vol->test_write_fail_in = 2u;
+    vol->test_write_fail_sticky = 1u;
+    made = ixfs_dir_ops.create_node(&v->node, "n", VFS_FILE, &err);
+    vol->test_write_fail_in = 0;
+    vol->test_write_fail_sticky = 0;
+    TEST_ASSERT(made == (struct vfs_node *)0, "a create whose undo cannot be written fails");
+    TEST_ASSERT_EQ(vol->read_only, 1u, "and makes the volume read-only");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "counting the inode as used");
+    TEST_ASSERT(ixfs_read_inode(vol, first, &tmp) == 0 && tmp.i_mode != 0u, "which stays allocated");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 0u, "and no name reaches");
+    vol->read_only = 0;
+    __builtin_memset(&tmp, 0, sizeof(tmp));
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, first, &tmp), 0, "(the inode freed by hand)");
+    vol->sb.s_free_inodes = 58u;
+
+    /* A create that succeeds hands back the node made, held and named. */
+    made = ixfs_dir_ops.create_node(&v->node, "n", VFS_FILE, &err);
+    TEST_ASSERT(made != (struct vfs_node *)0 && err == 0, "a create makes the file");
+    if (!made)
+        return;
+    TEST_ASSERT_EQ(made->ref_count, 1u, "and hands back its node holding one reference");
+    named = made->parent == &v->node && made->name[0] == 'n' && made->name[1] == '\0';
+    TEST_ASSERT(named, "named and parented as a lookup names it");
+    TEST_ASSERT_EQ(made->inode, first, "on the inode it took");
+    TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)three, "the folder counting the entry");
+    TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "N") == made, "and a lookup finds that same node");
+    made->ref_count--;
+
+    /* No node slot for the inode: the create fails before any name. */
+    saved_count = vol->vnode_count;
+    for (k = saved_count; k < IXFS_MAX_OPEN_NODES; k++)
+        vol->vnodes[k].ino = 1000u + k;
+    vol->vnode_count = IXFS_MAX_OPEN_NODES;
+    made = ixfs_dir_ops.create_node(&v->node, "p", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "a full node table refuses the create");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking no inode");
+    TEST_ASSERT(ixfs_read_inode(vol, second, &tmp) == 0 && tmp.i_mode == 0u, "leaving the next one free");
+    TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)three, "and naming nothing");
+    for (k = saved_count; k < IXFS_MAX_OPEN_NODES; k++)
+        vol->vnodes[k].ino = 0;
+    vol->vnode_count = saved_count;
+
+    /* An entry count past what a slot number holds, the size still a whole
+     * number of entries: refused, the listing as it was. */
+    v->inode.i_size = 0x100000000ULL * sizeof(struct ixfs_dir_entry) + three;
+    made = ixfs_dir_ops.create_node(&v->node, "q", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "an oversized listing takes no name");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_name[0] == 'n' && de[3].d_inode == 0u,
+                "and keeps its entries");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "nor an inode");
+
+    /* A full first block whose next block maps back onto it: an append
+     * there would write over the listing, so it is refused. */
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0, "the listing is read");
+    for (k = 3u; k < IXFS_DIRENTS_PER_BLOCK; k++) {
+        de[k].d_inode = 6u;
+        de[k].d_name[0] = 'b';
+        de[k].d_name[1] = (char)('a' + k);
+        de[k].d_name[2] = '\0';
+    }
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "and filled");
+    __builtin_memcpy(copy, blk, IXFS_BLOCK_SIZE);
+    v->inode.i_size = IXFS_BLOCK_SIZE;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 1u, 100u) == 0, "its second block maps to block 100 again");
+    made = ixfs_dir_ops.create_node(&v->node, "r", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "an append onto a listing block is refused");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && __builtin_memcmp(blk, copy, IXFS_BLOCK_SIZE) == 0,
+                "and the listing is unchanged");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking no inode");
+}
+
+/* A folder's hash index covers every entry or is not kept: one built past a
+ * block it could not reach would call a name in a later block absent. */
+static void test_ixfs_hash_index_covers_every_entry(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    static struct ixfs_inode file;
+    uint32_t b, k;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    d.read = ixfs_t_read_fail_at;
+    __builtin_memset(&file, 0, sizeof(file));
+    file.i_mode = IXFS_S_FILE;
+    file.i_links = 1u;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &file), 0, "a file, inode 6");
+    v->inode.i_mode = IXFS_S_DIR;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    /* Five listing blocks, 80 entries, past the hash threshold; "zz" is the
+     * first entry of the fifth. The fourth is a hole at first. */
+    for (b = 0; b < 5u; b++) {
+        __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+        for (k = 0; k < IXFS_DIRENTS_PER_BLOCK; k++) {
+            de[k].d_inode = 6u;
+            de[k].d_name[0] = 'c';
+            de[k].d_name[1] = (char)('0' + b);
+            de[k].d_name[2] = (char)('a' + k);
+        }
+        if (b == 4u) {
+            de[0].d_name[0] = 'z';
+            de[0].d_name[1] = 'z';
+            de[0].d_name[2] = '\0';
+        }
+        TEST_ASSERT_EQ(ixfs_write_block(vol, 100u + b, blk), 0, "a listing block is written");
+        if (b != 3u)
+            TEST_ASSERT(ixfs_extent_map(&v->inode, b, 100u + b) == 0, "and mapped");
+    }
+    v->inode.i_size = 5u * IXFS_BLOCK_SIZE;
+    TEST_ASSERT(5u * IXFS_DIRENTS_PER_BLOCK > IXFS_HASH_THRESHOLD, "(the folder is past the hash threshold)");
+
+    TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") == (struct vfs_node *)0, "with a hole, zz is not found");
+    TEST_ASSERT(v->dir_hash == (struct ixfs_dir_hash *)0, "and no partial index is kept");
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 3u, 103u) == 0, "the hole is mapped");
+    TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") != (struct vfs_node *)0, "and zz, past it, is found");
+    ixfs_hash_free(v);
+}
+
 /* A data block that cannot be read is a device error, never the end of the
  * file: IXFS returned 0 for it, and NtReadFile reported STATUS_END_OF_FILE
  * for a file that had more. The bytes before the bad block still arrive. */
@@ -1615,6 +1804,10 @@ void test_register_ixfs(void)
                             test_ixfs_rmdir_unreadable_listing, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create refuses a name it finds or cannot rule out",
                             test_ixfs_create_refuses_existing, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a create is all or nothing", test_ixfs_create_node_all_or_nothing,
+                            TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a folder hash index covers every entry or none",
+                            test_ixfs_hash_index_covers_every_entry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a failed cache refill leaves no block named on its bytes",

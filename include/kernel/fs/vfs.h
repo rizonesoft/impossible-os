@@ -216,6 +216,14 @@ struct vfs_ops {
      * matches an expression against the 8.3 alias as well as the long name,
      * so the long name's length is not bounded by the expression. */
     uint32_t short_names;
+    /* Make `name` in the directory `parent` and return the node made, which
+     * holds one reference for the caller to drop, or NULL with *err
+     * -VFS_OPEN_EEXIST (the name exists), -VFS_OPEN_EROFS or -1. The check
+     * that the name is absent, the create and the reference are one step
+     * under the driver's lock, so the node an open then opens is the one it
+     * made, and no other create or unlink can take it in between. Optional:
+     * without it an open creates by name and looks the name up again. */
+    struct vfs_node *(*create_node)(struct vfs_node *parent, const char *name, uint8_t type, int *err);
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */

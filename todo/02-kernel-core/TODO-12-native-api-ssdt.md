@@ -2984,6 +2984,11 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Reconciliation 3: an IXFS create refuses a name it finds or cannot rule out, so an exclusive create never claims a file; the section 48 tests on C: skip on a collision
 - [x] Reconciliation 4: an IXFS create refuses a listing that ends inside an entry and grows a full folder before it takes an inode
 - [x] Reconciliation 4: an IXFS create checks every write, the inode before the name and the name before the size, and undoes the inode and child block on a failure
+- [x] Redesign (the watcher's steer after reconciliation 4): a driver `create_node` returns the node it made, held, and `vfs_open` opens that node with no second lookup; IXFS has it
+- [x] Redesign: an IXFS create is all or nothing: scratch ready first, the name published by the last write that can fail, a failure undone in reverse, a failed undo seals the volume read-only
+- [x] Redesign: the made node is named and parented as a lookup names it; a full node table, an aligned oversized listing and an append block that aliases the listing are refused
+- [x] Redesign: a folder hash index covers every entry or is not kept, so a name past an unreadable block or hole is found once it can be read
+- [x] Redesign, filed in owners: an unlink rechecking open and creation references under the driver lock (05-storage-filesystems TODO-04 section 22); durable IXFS metadata ordering (TODO-06 section 1)
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 

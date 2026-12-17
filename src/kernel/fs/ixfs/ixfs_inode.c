@@ -97,14 +97,14 @@ int ixfs_read_inode(struct ixfs_volume *vol, uint32_t ino, struct ixfs_inode *in
 }
 
 /* Write an inode to disk */
-int ixfs_write_inode(struct ixfs_volume *vol, uint32_t ino, const struct ixfs_inode *inode)
+int ixfs_write_inode_buf(struct ixfs_volume *vol, uint32_t ino, const struct ixfs_inode *inode,
+                         uint8_t *scratch)
 {
     uint32_t inodes_per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode);
     uint32_t block;
     uint32_t offset;
     uint32_t i;
     const uint8_t *src;
-    uint8_t *tmp_buf;
 
     /* Same boundary as ixfs_read_inode: an out-of-table `ino` here does not
      * merely misread, it OVERWRITES an arbitrary volume block. */
@@ -114,22 +114,26 @@ int ixfs_write_inode(struct ixfs_volume *vol, uint32_t ino, const struct ixfs_in
     block  = vol->sb.s_inode_start + (ino / inodes_per_block);
     offset = (ino % inodes_per_block) * sizeof(struct ixfs_inode);
 
-    tmp_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!tmp_buf) return -1;
-
     /* Read the block first (to preserve other inodes in the same block) */
-    if (ixfs_read_block(vol, block, tmp_buf) != 0) {
-        kfree(tmp_buf);
+    if (ixfs_read_block(vol, block, scratch) != 0)
         return -1;
-    }
 
     src = (const uint8_t *)inode;
     for (i = 0; i < sizeof(struct ixfs_inode); i++)
-        tmp_buf[offset + i] = src[i];
+        scratch[offset + i] = src[i];
 
-    i = ixfs_write_block(vol, block, tmp_buf);
+    return ixfs_write_block(vol, block, scratch);
+}
+
+int ixfs_write_inode(struct ixfs_volume *vol, uint32_t ino, const struct ixfs_inode *inode)
+{
+    uint8_t *tmp_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+    int rc;
+
+    if (!tmp_buf) return -1;
+    rc = ixfs_write_inode_buf(vol, ino, inode, tmp_buf);
     kfree(tmp_buf);
-    return i;
+    return rc;
 }
 
 /* --- FNV-1a hash for directory names --- */
@@ -207,11 +211,18 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
         uint32_t bucket_idx;
         uint32_t ni;
 
-        disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
-        if (disk_block == 0) break;
-
-        if (ixfs_read_block(vol, disk_block, data_buf) != 0)
-            break;
+        /* An index covers every entry or none: one built past a block it
+         * could not read would answer "absent" for the names in that block
+         * until the folder changed. */
+        if (blk_off == 0) {
+            disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
+            if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0) {
+                kfree(data_buf);
+                kfree(dh->nodes);
+                kfree(dh);
+                return;
+            }
+        }
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_off);
         if (de->d_inode == 0) continue;  /* skip deleted */

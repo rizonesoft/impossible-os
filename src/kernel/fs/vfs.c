@@ -634,9 +634,11 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
 
 #define VFS_OPEN_FAIL(code) do { if (err) *err = (code); return (struct vfs_node *)0; } while (0)
 
-/* vfs_open_node; `listed`: every part of the path has to be the name its entry goes by. */
-static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, int *slot, int *err,
-                                  int *created)
+/* open_node's body. *held is the node a driver's create_node made, still
+ * holding the reference create_node gave it, which open_node drops once the
+ * open has its own or has failed. */
+static struct vfs_node *open_node_held(const char *path, uint32_t flags, int listed, int *slot, int *err,
+                                       int *created, struct vfs_node **held)
 {
     const char *rest;
     int idx;
@@ -672,11 +674,36 @@ static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, 
          * file, so a truncate needs write access. With VFS_O_EXCL a name
          * another creator made first fails here (vfs_create refuses it). */
         if (flags & VFS_O_CREATE) {
+            uint8_t type = (flags & VFS_O_DIRECTORY) ? VFS_DIRECTORY : VFS_FILE;
+            const char *name = last_part(rest);
+            struct vfs_node *parent = walk_parent(mounts[idx].root, rest, name);
             int crc;
 
             if ((flags & VFS_O_TRUNC) && !(flags & (VFS_O_WRITE | VFS_O_SUPERSEDE)))
                 VFS_OPEN_FAIL(VFS_OPEN_EACCES);
-            crc = vfs_create(path, (flags & VFS_O_DIRECTORY) ? VFS_DIRECTORY : VFS_FILE);
+            /* A driver that hands back the node it made: that node is opened,
+             * with no second lookup a file renamed into the name could win. */
+            if (parent && parent->ops && parent->ops->create_node) {
+                node = parent->ops->create_node(parent, name, type, &crc);
+                if (node) {
+                    *held = node;
+                    flags &= ~VFS_O_TRUNC;
+                    if (created)
+                        *created = 1;
+                } else if (crc == -VFS_OPEN_EROFS) {
+                    VFS_OPEN_FAIL(VFS_OPEN_EROFS);
+                } else if (crc != -VFS_OPEN_EEXIST) {
+                    VFS_OPEN_FAIL(VFS_OPEN_EIO);
+                } else if (flags & VFS_O_EXCL) {
+                    VFS_OPEN_FAIL(VFS_OPEN_EEXIST);
+                } else {
+                    node = walk_path(mounts[idx].root, rest);
+                    if (!node)
+                        VFS_OPEN_FAIL(VFS_OPEN_EIO);
+                }
+                goto found;
+            }
+            crc = vfs_create(path, type);
             if (crc == -VFS_OPEN_EROFS)
                 VFS_OPEN_FAIL(VFS_OPEN_EROFS);
             node = walk_path(mounts[idx].root, rest);
@@ -699,6 +726,7 @@ static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, 
         if (!node)
             VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
     }
+found:
 
     /* VFS-level policy: VFS_O_TRUNC on a directory is silently masked
      * BEFORE FS dispatch, so all 3 backends see consistent flags. NTFS
@@ -771,6 +799,18 @@ static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, 
     node->ref_count++;
     if (slot)
         *slot = slot_idx;
+    return node;
+}
+
+/* vfs_open_node; `listed`: every part of the path has to be the name its entry goes by. */
+static struct vfs_node *open_node(const char *path, uint32_t flags, int listed, int *slot, int *err,
+                                  int *created)
+{
+    struct vfs_node *held = (struct vfs_node *)0;
+    struct vfs_node *node = open_node_held(path, flags, listed, slot, err, created, &held);
+
+    if (held && held->ref_count > 0)
+        held->ref_count--;
     return node;
 }
 

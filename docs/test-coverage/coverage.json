@@ -1,6 +1,6 @@
 {
-  "total_suites": 4419,
-  "total_assertions": 25932,
+  "total_suites": 4422,
+  "total_assertions": 25983,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -61,7 +61,7 @@
     {"file": "test_idt.c", "suites": 4, "assertions": 19},
     {"file": "test_ipc.c", "suites": 9, "assertions": 34},
     {"file": "test_irq_timer.c", "suites": 29, "assertions": 134},
-    {"file": "test_ixfs.c", "suites": 36, "assertions": 306},
+    {"file": "test_ixfs.c", "suites": 38, "assertions": 348},
     {"file": "test_ixfs_fsck.c", "suites": 26, "assertions": 34},
     {"file": "test_json_builder.c", "suites": 10, "assertions": 23},
     {"file": "test_kernel_config.c", "suites": 49, "assertions": 309},
@@ -138,7 +138,7 @@
     {"file": "test_user_vm.c", "suites": 18, "assertions": 203},
     {"file": "test_usermode.c", "suites": 0, "assertions": 0},
     {"file": "test_usermode_launcher.c", "suites": 224, "assertions": 1078},
-    {"file": "test_vfs.c", "suites": 18, "assertions": 82},
+    {"file": "test_vfs.c", "suites": 19, "assertions": 91},
     {"file": "test_vmm.c", "suites": 34, "assertions": 378},
     {"file": "test_vpd.c", "suites": 2, "assertions": 22},
     {"file": "test_watchdog.c", "suites": 16, "assertions": 17},

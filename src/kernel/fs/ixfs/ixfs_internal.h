@@ -89,6 +89,12 @@ struct ixfs_volume {
 
     /* Volume state */
     uint8_t                  read_only;        /* 1 = v1 volume, writes blocked */
+#ifdef KERNEL_TESTS
+    /* Test failpoint: when nonzero, the write this many block writes from now
+     * fails (1 = the next); with write_fail_sticky every later one fails too. */
+    uint32_t                 test_write_fail_in;
+    uint8_t                  test_write_fail_sticky;
+#endif
     /* Serialises every VFS operation on this volume: the allocator, the
      * bitmap, the shared transaction and each inode's promotion are one
      * critical section. 0 is unlocked. Taken with ixfs_vol_lock(). */
@@ -192,6 +198,10 @@ int  ixfs_read_inode(struct ixfs_volume *vol, uint32_t ino,
                       struct ixfs_inode *inode);
 int  ixfs_write_inode(struct ixfs_volume *vol, uint32_t ino,
                        const struct ixfs_inode *inode);
+/* ixfs_write_inode with the caller's block-sized scratch: allocates nothing,
+ * so a step that has to be undone can always be. */
+int  ixfs_write_inode_buf(struct ixfs_volume *vol, uint32_t ino,
+                          const struct ixfs_inode *inode, uint8_t *scratch);
 uint32_t ixfs_fnv1a(const char *name);
 void     ixfs_hash_free(struct ixfs_vnode *v);
 void     ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v);

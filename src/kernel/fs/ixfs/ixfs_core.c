@@ -186,6 +186,13 @@ int ixfs_write_block(struct ixfs_volume *vol, uint32_t block, const void *buf)
      * the cache, where it would look written and be lost. */
     if (vol->read_only)
         return -1;
+#ifdef KERNEL_TESTS
+    if (vol->test_write_fail_in != 0 && --vol->test_write_fail_in == 0) {
+        if (vol->test_write_fail_sticky)
+            vol->test_write_fail_in = 1;
+        return -1;
+    }
+#endif
 
     /* Check if already cached */
     ce = ixfs_cache_find(vol, block);

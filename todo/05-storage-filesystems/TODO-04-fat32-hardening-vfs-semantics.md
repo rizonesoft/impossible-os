@@ -729,6 +729,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Recommendation: Make the child record readable after an injected failure and assert its recovered size. Exercise native extended enumeration with the pool held full, including exhaustion and restart.
 - [ ] An exclusive create: IXFS and FAT32 `create` refuse an existing name with a distinct result under their namespace lock, and `vfs_create` maps it to `VFS_OPEN_EEXIST` (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] A driver create returns the node it made, held: `vfs_open_node` opens it (no re-lookup a replacement can win), withdraws it on a given-up open, and FILE_OPEN_IF reports FILE_CREATED only for it (XREF: 02-kernel-core/TODO-12 sections 43 and 49).
+  - `vfs_ops.create_node` and the `vfs_open_node` path that opens the node it returns are built, and IXFS has it (02-kernel-core/TODO-12 section 49); FAT32 still creates by name.
 - [ ] A lookup says whether the name is absent or could not be read: `finddir`, `walk_path` and `vfs_stat` carry a typed outcome, so a device read failure is an I/O error, not `VFS_OPEN_ENOENT` (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] An append-only open (FILE_APPEND_DATA alone) writes, each write at the end of the file under the node's write lock, and never truncates (XREF: 02-kernel-core/TODO-12 section 43).
 - [x] A refused open says why: a share conflict is STATUS_SHARING_VIOLATION and a pending delete STATUS_DELETE_PENDING through NtCreateFile (built in 02-kernel-core/TODO-12 section 43: `VFS_OPEN_E*`).
@@ -749,6 +750,9 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Built in section 17's performance pass 3: "FAT32: a long directory lists and opens every entry" opens all 300.
 - [ ] A FAT32 path walk keeps its parents' listings: lookups are cached per directory, so a repeated open of `A\file.txt` does not re-read the root and `A`
   - Found in 02-kernel-core/TODO-12 section 43 (performance pass at `f358ff39d`). Today the volume keeps one listing and each component evicts the last. Done when a warm nested open reads no directory cluster.
+- [ ] An unlink rechecks under the driver lock that no open handle or creation holds its target (XREF: 02-kernel-core/TODO-12 section 49)
+  - `vfs_unlink` and `unlink_one` read `ref_count` before the driver lock, so a create or open published after that read loses its file.
+  - Distinct from the last-close delete of a delete-on-close file, which deletes its own node; IXFS first, the FAT32 pin item below is its twin.
 - [ ] A FAT32 node is pinned from lookup through a destructive open: a slot `finddir` hands out cannot be reused by another lookup between the driver's open check and `ref_count++` (XREF: 02-kernel-core/TODO-12 section 44)
 - [ ] A truncate or replace never frees clusters a shared reader is still reading: readers and the cut share one sleepable lifetime rule, or freed clusters wait for readers of the old chain to drain (XREF: 02-kernel-core/TODO-12 section 44)
 - [x] Every writable FAT32 mount sets the dirty marker before its first write, not only BlackBox (`partition.c`), so a session that ends without a clean marker is repaired at the next mount
