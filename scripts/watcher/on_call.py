@@ -47,7 +47,7 @@ SETTLE_MIN = 5                                         # a sender may still corr
 WAIT_MIN = 120
 LONG_MIN = 360
 KEEP_DAYS = 30
-STARTING_MIN = 90                                      # a campaign checks its project first, in its window: Brand up to an hour
+STARTING_MIN = 240                                     # a campaign checks its project first, in its window: Brand for hours
 LEAST = 20                                             # percent of its usage a runner must have left to be started
 ORDER = ("agy", "claude", "codex")             # Codex last: it costs the most, and every review needs it
 LABEL = {"agy": "Gemini", "codex": "Codex", "claude": "Claude"}
@@ -183,11 +183,16 @@ class World:
         return rc, out
 
     def starting(self, repo, engine):
-        """Whether the window may still be bringing the runner up: a campaign's takes its note away when it fails."""
-        return engine == "codex" or (repo / ".git/on-call").exists()
+        """Whether the window may still be bringing the runner up: it takes the note away when it fails."""
+        return (repo / ".git/on-call").exists()
+
+    def note(self, repo, ids):
+        """The one start the next window is good for."""
+        self.forget(repo)
+        (repo / ".git/on-call").write_text("\n".join(ids) + "\n")
 
     def forget(self, repo):
-        for name in ("on-call", "on-call-session"):
+        for name in ("on-call", "on-call-used", "on-call-session"):
             (repo / ".git" / name).unlink(missing_ok=True)
 
     def seen(self, session):
@@ -236,11 +241,11 @@ class World:
         rc, out = run(["git", "-C", str(repo), "rev-list", "-1", "HEAD", "--not", "origin/main"])
         return "unpushed commits" if out and not rc else "a checkout git cannot read" if rc else ""
 
-    def window(self, name, repo, engine, ids=None):
-        """Open a window that starts the runner (with IDS) or shows the one at work. "" or why it did not open."""
+    def window(self, name, repo, engine, start=False):
+        """Open a window that starts the runner or shows the one at work. "" or why it did not open."""
         distro = os.environ.get("WSL_DISTRO_NAME") or "Ubuntu"
-        what = f'"{HERE}/on_call_window.sh" {engine} {" ".join(ids)}' if ids else "scripts/codex-runner.sh attach"
-        shell = f"bash -l {what}" if ids or engine == "codex" else "python3 scripts/unattended-run.py attach"
+        what = f'"{HERE}/on_call_window.sh" {engine}' if start else "scripts/codex-runner.sh attach"
+        shell = f"bash -l {what}" if start or engine == "codex" else "python3 scripts/unattended-run.py attach"
         rc, out = run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
                        'Start-Process (Join-Path $env:LOCALAPPDATA "Microsoft\\WindowsApps\\wt.exe") -ArgumentList $env:W_ARGS '
                        '-ErrorAction Stop'],
@@ -435,8 +440,10 @@ def begin(world, p, state, fresh, engine):
         state["tried"][ident] = world.now().isoformat()
     state["active"][name] = {"ids": ids, "since": world.now().isoformat(), "done": 0, "engine": engine}
     state["save"]()                                    # before the start: a crash here never starts it twice
-    bad = world.window(name, p["path"], engine, ids)
+    world.note(p["path"], ids)
+    bad = world.window(name, p["path"], engine, True)
     if bad:
+        world.forget(p["path"])
         del state["active"][name]
         world.tell(f"{name} could not start", f"{line(fresh)}. Its window did not open: {bad}")
         return

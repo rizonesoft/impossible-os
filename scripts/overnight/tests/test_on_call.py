@@ -85,9 +85,12 @@ class Fake(on_call.World):
     def unfinished(self, repo):
         return self.left
 
-    def window(self, name, repo, engine, ids=None):
-        self.calls.append("start" if ids else "window")
-        if ids:
+    def note(self, repo, ids):
+        self.noted = ids
+
+    def window(self, name, repo, engine, start=False):
+        self.calls.append("start" if start else "window")
+        if start:
             self.live, self.engine = not self.start_rc, engine
             return "refused" if self.start_rc else ""
         return ""
@@ -499,6 +502,25 @@ def test_a_session_that_cannot_be_woken_is_reported_once_and_only_after_a_long_w
     assert not world.told
     passes(45)
     assert len(world.told) == 1 and "no writer pane" in world.told[0]
+
+
+def test_a_window_starts_one_run_and_never_again(tmp_path):
+    """2026-12-17: an old window was run again after its start had failed, and started Brand a second time."""
+    script = HERE.parents[2] / "watcher/on_call_window.sh"
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/unattended-run.py").write_text(
+        "import sys\nopen('ran', 'a').write(sys.argv[1] + ' ')\nprint('refused: no disk')\nsys.exit(1)\n")
+
+    def window():
+        return subprocess.run(["bash", str(script), "agy"], cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=60).stdout
+    assert "This start is over" in window() and not (tmp_path / "ran").exists()
+    on_call.World().note(tmp_path, ["r1"])
+    assert "It did not start" in window() and (tmp_path / "ran").read_text() == "start "
+    assert "refused: no disk" in (tmp_path / ".git/on-call-start.log").read_text()
+    assert not on_call.World().starting(tmp_path, "agy")
+    assert "This start is over" in window() and (tmp_path / "ran").read_text() == "start "
 
 
 def test_usage_is_the_lowest_window_and_a_passed_reset_is_full(tmp_path):
