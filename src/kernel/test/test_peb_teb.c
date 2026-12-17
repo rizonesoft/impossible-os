@@ -137,6 +137,20 @@ static void test_peb_cmdline_exact_fit(void)
     (void)peb_build_cmdline_cwd(pp, &buf, base + 9, 2, av2, "img", "C:\\");
     TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 6ull, "one unit short drops the pair whole");
 
+    /* Two units for a character and then a pair: the pair is dropped whole,
+     * never cut into a replacement character (the bytes counted reach past
+     * the last scalar that can show). */
+    {
+        static const char mixed[] = "\xe4\xb8\xad\xf0\x9f\x98\x80";
+        const char *av4[1] = { mixed };
+
+        memset(page, 0, sizeof(page));
+        buf = base;
+        (void)peb_build_cmdline_cwd(pp, &buf, base + 7, 1, av4, "img", "C:\\");
+        TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 2ull, "two units keep the one character that fits");
+        TEST_ASSERT(pp->CommandLine.Buffer && pp->CommandLine.Buffer[0] == 0x4E2D, "and it is that character");
+    }
+
     memset(page, 0, sizeof(page));
     buf = base;
     kmalloc_fail_next();

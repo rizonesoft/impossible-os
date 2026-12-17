@@ -61,8 +61,8 @@ static void test_nt_name_in_expression(void)
          * fold by the compiled table, as FAT32 lookup does, so a name that
          * opens in another case is also found by a search in that case. */
         static uint16_t up[0x431];
-        static nls_published_t tbl;
-        const nls_published_t *prev;
+        static nls_published_t tbl, before;
+        const nls_published_t *prev, *boot;
         NT_DIR_NAME dn;
         uint16_t dx[NT_DIR_EXPR_MAX + 1];
 
@@ -72,6 +72,11 @@ static void test_nt_name_in_expression(void)
         memset(&tbl, 0, sizeof(tbl));
         tbl.upcase = up;
         tbl.upcase_count = 0x431u;
+        /* A known table stands in for whatever was active, so the restore is
+         * checked against something that is not the compiled fallback. */
+        memset(&before, 0, sizeof(before));
+        before.nls_version = 0x4E4C5331u;
+        boot = nls_test_set_active(&before);
         prev = nls_test_set_active(&tbl);
         memset(&dn, 0, sizeof(dn));
         dn.present = 1;
@@ -82,7 +87,9 @@ static void test_nt_name_in_expression(void)
         TEST_ASSERT_EQ(nt_name_in_expression(u"\u0410", "\320\260"), 1,
                        "and a lower-case Cyrillic name matches its upper-case expression");
         TEST_ASSERT_EQ((uint64_t)(uintptr_t)nls_test_set_active(prev), (uint64_t)(uintptr_t)&tbl,
-                       "the table the boot published is put back");
+                       "the test's table is the one taken off");
+        TEST_ASSERT_EQ((uint64_t)(uintptr_t)nls_test_set_active(boot), (uint64_t)(uintptr_t)&before,
+                       "and the table active before it is the one put back");
     }
     {
         /* A kept status that is not an error still fails the conversion. */

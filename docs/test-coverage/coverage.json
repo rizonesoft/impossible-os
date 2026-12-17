@@ -1,6 +1,6 @@
 {
   "total_suites": 4405,
-  "total_assertions": 25719,
+  "total_assertions": 25722,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -75,7 +75,7 @@
     {"file": "test_mmap.c", "suites": 1, "assertions": 2},
     {"file": "test_nls.c", "suites": 96, "assertions": 343},
     {"file": "test_nt_audit.c", "suites": 9, "assertions": 34},
-    {"file": "test_nt_file_native.c", "suites": 19, "assertions": 371},
+    {"file": "test_nt_file_native.c", "suites": 19, "assertions": 372},
     {"file": "test_nt_misc.c", "suites": 10, "assertions": 40},
     {"file": "test_nt_sync.c", "suites": 14, "assertions": 89},
     {"file": "test_nt_types.c", "suites": 51, "assertions": 210},
@@ -84,7 +84,7 @@
     {"file": "test_ob.c", "suites": 60, "assertions": 385},
     {"file": "test_panic.c", "suites": 41, "assertions": 107},
     {"file": "test_pci_pm.c", "suites": 54, "assertions": 172},
-    {"file": "test_peb_teb.c", "suites": 28, "assertions": 125},
+    {"file": "test_peb_teb.c", "suites": 28, "assertions": 127},
     {"file": "test_pm_callback.c", "suites": 9, "assertions": 121},
     {"file": "test_pm_idle.c", "suites": 17, "assertions": 50},
     {"file": "test_pmm.c", "suites": 28, "assertions": 170},

@@ -2904,6 +2904,10 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] The fold regression puts back the NLS table it replaced: `nls_test_set_active` returns the previous descriptor
   - P3, reconciliation pass at `541ffd6a2`, `src/kernel/test/test_nt_file_native.c:74-83`
   - Recommendation: Make the test publication helper return the previous descriptor through an atomic exchange, then restore that descriptor after the assertions. Verify restoration with a pre-existing non-null table.
+- [x] A command line cut for room drops a pair whole, never as a replacement character: the PEB count reads three bytes past `avail * 3`
+  - P3, round pass 10 at `c46d1857d`, `src/kernel/sched/task.c:3641-3657`
+- [x] The fold test checks the restore against a known predecessor table, not only that its own table was taken off
+  - P3, round pass 10 at `c46d1857d`, `src/kernel/test/test_nt_file_native.c:75-85`
 
 
 ## 49. Volume facts from the volume: serial, sizes and file system name

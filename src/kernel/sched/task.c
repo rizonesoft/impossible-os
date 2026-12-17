@@ -3636,12 +3636,16 @@ int peb_build_cmdline_cwd(RTL_USER_PROCESS_PARAMETERS *pp, uint16_t **buf_pos, c
         avail = (avail > keep) ? avail - keep : 0u;
     }
     if (avail > 0u && argv && argc > 0) {
-        /* The whole line, or as much of it as `avail` units can show (a unit
-         * is at most three bytes of UTF-8), and its NUL: counting stops there. */
-        uint64_t need = argv_cmdline_len(argc, argv, avail * 3u) + 1u;
+        /* The whole line, or as much of it as `avail` units can show, and its
+         * NUL. A unit is at most three bytes of UTF-8, so `avail` units end
+         * within avail * 3 bytes; three more finish the scalar that crosses
+         * that point, so the fit below drops it whole instead of reading its
+         * cut bytes as a replacement character. Counting stops there. */
+        uint32_t room = avail * 3u + 3u;
+        uint64_t need = argv_cmdline_len(argc, argv, room) + 1u;
         uint32_t bcap, clen;
 
-        bcap = (need < (uint64_t)avail * 3u + 1u) ? (uint32_t)need : avail * 3u + 1u;
+        bcap = (need < (uint64_t)room + 1u) ? (uint32_t)need : room + 1u;
         if (bcap <= 4096u) {
             line = (char *)kmalloc(bcap);
         } else {

@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §48` | File names in every script through the native calls                                                  | none       |    76 |
+| [/]  | `D02 T12 §48` | File names in every script through the native calls                                                  | none       |    78 |
 | [ ]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |     6 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
