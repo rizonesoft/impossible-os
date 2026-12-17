@@ -282,7 +282,9 @@ class World:
                                   T_STAY="1" if stay else ""))
         if rc:
             print(f"notification not shown: {out[:200]}", file=sys.stderr)
-        return rc == 0
+        # The operator is often away from the screen: Oliver says it on Telegram too (operator, 2026-12-17).
+        sent = self.oliver("telegram", title, text)
+        return rc == 0 or sent
 
 
 def load_config(path=CONFIG, root=ROOT):

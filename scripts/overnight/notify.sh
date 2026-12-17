@@ -8,8 +8,10 @@
 # dependency-light:
 #   1. Always writes/updates .claude/overnight/NEEDS-OPERATOR.md (a durable
 #      marker the morning-after operator + run-status surface).
-#   2. If OVERNIGHT_NOTIFY_URL is set, POSTs the message to it (Slack/ntfy/webhook)
-#      so the alert can reach a phone *during* the night. Failure is ignored.
+#   2. Sends it to the operator's phone as a Telegram message from Oliver Grant, through Cadence, which holds
+#      the bot's credentials (`cadence telegram say --from oliver-grant`; operator 2026-12-17, replacing the ntfy
+#      webhook). OVERNIGHT_CADENCE names another cadence command (the tests' fake). A failed send is reported
+#      and ignored: the marker above still holds the message.
 #
 # Usage: notify.sh <PROJECT_DIR> <level: fixpoint|critical|info> <message...>
 set -euo pipefail
@@ -32,13 +34,15 @@ mkdir -p "$(dirname "$MARKER")"
 } > "$MARKER"
 echo "notify[$LEVEL]: $MESSAGE (marker: $MARKER)"
 
-if [ -n "${OVERNIGHT_NOTIFY_URL:-}" ]; then
-  # ntfy-style plain-text POST works for ntfy.sh and most webhook receivers;
-  # Slack/Discord incoming webhooks accept a JSON {"text":...} body instead.
-  curl -fsS -m 10 -X POST \
-    -H "Title: Impossible OS overnight ($LEVEL)" \
-    -d "$MESSAGE ($STAMP)" \
-    "$OVERNIGHT_NOTIFY_URL" >/dev/null 2>&1 \
-    && echo "notify: webhook delivered" \
-    || echo "notify: webhook delivery failed (ignored)"
+CADENCE="${OVERNIGHT_CADENCE:-$HOME/cadence/bin/cadence}"
+if [ -x "$CADENCE" ]; then
+  # deadline: 50 s, inside supervisor.py's 60 s wait on this script.
+  if (cd "$(dirname "$CADENCE")/.." && timeout 50 "$CADENCE" telegram say --from oliver-grant \
+        "Impossible OS run ($LEVEL)"$'\n\n'"$MESSAGE ($STAMP)") >/dev/null 2>&1; then
+    echo "notify: sent by Oliver on Telegram"
+  else
+    echo "notify: Oliver's Telegram send failed (ignored)"
+  fi
+else
+  echo "notify: no cadence command at $CADENCE (the marker holds the message)"
 fi

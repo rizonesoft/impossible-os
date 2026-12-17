@@ -589,3 +589,15 @@ def test_start_said_reads_the_fail_lines_the_window_kept(tmp_path):
     (tmp_path / ".git/on-call-start.log").write_text("PASS disk: ok\nFAIL check build: exit 1: x\n"
                                                      "start: the preflight refused the run\n")
     assert on_call.World().start_said(tmp_path) == "FAIL check build: exit 1: x start: the preflight refused the run"
+
+
+def test_a_notice_also_goes_to_telegram_from_oliver_and_counts_when_only_telegram_takes_it(monkeypatch):
+    calls = []
+
+    def run(cmd, timeout=60, cwd=None, env=None, text_in=None):
+        calls.append(cmd)
+        return (1, "no desktop") if cmd[0] == on_call.POWERSHELL else (0, "")
+    monkeypatch.setattr(on_call, "run", run)
+    assert on_call.World().tell("Screensavers on call", "It did not start (FAIL check build)")
+    said = [c for c in calls if "telegram" in c]
+    assert said and said[0][1:5] == ["telegram", "say", "--from", "oliver-grant"] and "FAIL check build" in said[0][5]

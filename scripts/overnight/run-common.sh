@@ -334,19 +334,6 @@ if [ -z "${RUN_ENGINE:-}" ] && [ -s "$RUN_ENGINE_FILE" ]; then
 fi
 RUN_ENGINE="${RUN_ENGINE:-claude}"
 run_apply_engine_defaults
-# Optional alert destination, kept outside the repo. Never printed. Every secret lives in ~/.conclave/secrets/
-# (operator, 2026-11-28); the old ~/.config/impossible-os/notify.env is still read for one release when the new
-# file is absent (the smart-mechanics work), then the fallback goes.
-if [ -z "${RUN_NOTIFY_ENV:-}" ]; then
-  RUN_NOTIFY_ENV="$HOME/.conclave/secrets/overnight-notify.env"
-  [ -f "$RUN_NOTIFY_ENV" ] || [ ! -f "$HOME/.config/impossible-os/notify.env" ] \
-    || RUN_NOTIFY_ENV="$HOME/.config/impossible-os/notify.env"
-fi
-if [ -f "$RUN_NOTIFY_ENV" ]; then
-  # shellcheck disable=SC1090
-  set -a; . "$RUN_NOTIFY_ENV"; set +a
-fi
-
 # The run's goal, set by the operator 2026-11-09. Both prompts carry it, so every start
 # and every restart begins with it.
 RUN_GOAL="The aim: a product that rivals Windows and Linux. Finish the roadmap to a verified fixpoint at that standard: a section is done when it is complete, polished and works end to end, not when its checklist is ticked. File every adjacent gap a real user would hit next in its owning TODO, without duplicating existing work. You work under the Operating Mandate in CLAUDE.md: act autonomously, decide instead of asking, heal what breaks, improve the run's own machinery and methods as you go, and aim past every incumbent, with verification never lowered."
