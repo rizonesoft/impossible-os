@@ -77,6 +77,7 @@ title: "TODO-20 -- EIF Full Implementation"
 | 💎  |  10   | CET compatibility flag (format reservation)                   | --                  |  [/]   |
 | 💎  |  11   | EIF signature-block ABI (signer key)                          | D02 T19 §4          |  [/]   |
 | 💎  |  12   | §12 Resource section with SVG app icons (format version bump) | §5                  |  [/]   |
+| ⭐  |  13   | Remove EIF once native PE carries everything                  | D10 T07 §11         |  [ ]   |
 > 💎 = parity -- matches a capability Windows PE and Linux ELF both have.
 > ⭐ = exclusive -- Impossible OS native format superiority.
 
@@ -383,6 +384,27 @@ Impossible OS is SVG-first: system icons are SVG and rendered at the exact size 
 
 **Test checkpoint:** an EIF built with an SVG icon resource shows that icon, crisp, in Explorer at 16, 32, 48 and 256 px; an older EIF without resources loads unchanged. Test on: QEMU TCG.
 > **Deferred:** [M] EIF is frozen by Q163 (PE32+ is the native program format), so the EIF resource section moves to the PE path -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "An SVG app icon in `.rsrc`")
+
+---
+
+## 13. Remove EIF once native PE carries everything
+
+> **Spawned-by:** root
+
+**Design:** n/a -- loader removal, nothing drawn
+
+EIF is frozen (`todo/answers.md` Q163). Once the PE loader carries what EIF carried (10-platform-services/TODO-07-win32-pe-loader.md §11), EIF is removed rather than kept as a second loader to maintain. -> XREF: 10-platform-services/TODO-07-win32-pe-loader.md §11 (item: "Commit: `\"kernel: pe -- native images carry metadata, version gate, compression, W^X, ASLR and signing\"`")
+
+- [ ] Confirm no shipped program, test image or SDK output is EIF (the sysroot, `user/`, the SDK import, the image builder)
+- [ ] Remove `src/kernel/eif.c`, `src/kernel/eif_parse.c`, `include/kernel/eif.h`, `scripts/build-eif.py`, `tools/fuzz/fuzz_eif.c` and `specs/eif-format.md`
+- [ ] Remove the Makefile EIF rules and `user/test/test_loader_eif.asm` with its loader test and every test that loads an EIF
+- [ ] Drop `EXEC_FMT_EIF` (`include/kernel/exec.h`, `include/kernel/kimage.h`, `src/kernel/sched/task.c`) and the `0x8F0000` dispatch-table reservation from the memory map once nothing uses them
+- [ ] `docs/kernel/eif-executable-format.md` becomes a short retired note; the CLAUDE.md format mentions say EIF is gone
+- [ ] Commit: `"kernel: remove EIF, PE32+ is the only native program format"`
+
+**Test checkpoint:** the build, the full suite and the boot matrix pass with no EIF code, rule, test or reservation left (`grep -rn -i eif src include scripts user tools Makefile` finds nothing but history notes).
+
+---
 
 ## OS Comparison
 

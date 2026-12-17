@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1121 of 3029 sections complete (37%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1121 of 3030 sections complete (36%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2752,6 +2752,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T04 §3`  | System Rollback                                                                                                        | none  |     7 |
 | [ ]  | `D10 T04 §4`  | `rstrui.cpl` -- System Restore UI                                                                                      | none  |     8 |
 | [ ]  | `D10 T04 §10` | Disk Cleanup Utility                                                                                                   | none  |     9 |
+| [ ]  | `D02 T20 §13` | Remove EIF once native PE carries everything                                                                           | none  |     6 |
 
 ### Phase 11 -- Apps
 
