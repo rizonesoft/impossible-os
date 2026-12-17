@@ -1175,6 +1175,69 @@ static void test_ixfs_failed_refill_keeps_cache_true(void)
     TEST_ASSERT(intact, "with its own bytes, not the failed refill's");
 }
 
+/* A create names nothing already in the folder, in any case (a lookup that
+ * failed once sends an exclusive create here), and nothing in a folder whose
+ * listing cannot be read; a new name takes the first free slot. */
+static void test_ixfs_create_refuses_existing(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    uint64_t bad_block = 101u;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &bad_block);
+    static struct ixfs_inode file;
+    const uint32_t four = 4u * (uint32_t)sizeof(struct ixfs_dir_entry);
+
+    ixfs_t_writable(vol, &d, bm, v);
+    d.read = ixfs_t_read_fail_at;
+    vol->sb.s_free_inodes = 58u;
+
+    /* The folder, inode 5, on block 100: ., .., a free slot, then "f". */
+    __builtin_memset(&file, 0, sizeof(file));
+    file.i_mode = IXFS_S_FILE;
+    file.i_links = 1u;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &file), 0, "a file, inode 6");
+    v->inode.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 0u, 100u) == 0, "its folder is listed on block 100");
+    v->inode.i_size = four;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 5u; de[0].d_name[0] = '.';
+    de[1].d_inode = 1u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    de[3].d_inode = 6u; de[3].d_name[0] = 'f';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "and names it f, after a free slot");
+
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "F", VFS_FILE), -1,
+                   "a name already there, in another case, is refused");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 58u, "no inode is taken");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 0u && de[3].d_inode == 6u &&
+                    v->inode.i_size == four,
+                "and the folder is as it was");
+
+    /* A second listing block that cannot be read: the name may be there. */
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 1u, 101u) == 0, "the folder grows onto block 101");
+    v->inode.i_size = IXFS_BLOCK_SIZE + 2u * (uint32_t)sizeof(struct ixfs_dir_entry);
+    ixfs_t_failed_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "g", VFS_FILE), -1, "a name in an unreadable listing is refused");
+    TEST_ASSERT(ixfs_t_failed_reads > 0, "(the unreadable block was read)");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 58u, "and no inode is taken");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 0u, "nor the free slot");
+
+    /* The listing readable: a new name is made in the first free slot. */
+    v->inode.i_size = four;
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "g", VFS_FILE), 0, "a new name is made");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode != 0u && de[2].d_name[0] == 'g' &&
+                    de[2].d_name[1] == '\0' && de[3].d_inode == 6u,
+                "in the free slot, beside f");
+    TEST_ASSERT_EQ(v->inode.i_size, four, "without growing the folder");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking one inode");
+}
+
 /* A data block that cannot be read is a device error, never the end of the
  * file: IXFS returned 0 for it, and NtReadFile reported STATUS_END_OF_FILE
  * for a file that had more. The bytes before the bad block still arrive. */
@@ -1507,6 +1570,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder with an unreadable listing is not deleted",
                             test_ixfs_rmdir_unreadable_listing, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a create refuses a name it finds or cannot rule out",
+                            test_ixfs_create_refuses_existing, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a failed cache refill leaves no block named on its bytes",

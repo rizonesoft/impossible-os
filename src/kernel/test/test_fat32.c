@@ -11042,6 +11042,10 @@ static void test_ixfs_rename_names_open_file(void)
     NTSTATUS cst = fx_nt_create(dir, sizeof(dir) - 1, GENERIC_READ | DELETE, 0, 7, FILE_CREATE,
                                 FILE_DIRECTORY_FILE, &dh, &iosb);
 
+    if (cst == STATUS_OBJECT_NAME_COLLISION) {
+        TEST_SKIP("a folder of the fixture's name exists on C:");
+        return;
+    }
     TEST_ASSERT_EQ((uint64_t)cst, (uint64_t)STATUS_SUCCESS, "a folder is created on C:");
     if (cst != STATUS_SUCCESS || !dh)
         return;
@@ -11145,7 +11149,12 @@ static void test_ixfs_lookup_keeps_spelling(void)
     NTSTATUS cst = fx_nt_create(p1, sizeof(p1) - 1, GENERIC_READ | GENERIC_WRITE | DELETE, 0, 7, FILE_CREATE, 0,
                                 &h1, &iosb);
 
-    /* C: is the system volume: nothing is touched unless this create made it. */
+    /* C: is the system volume: nothing is touched unless this create made it,
+     * and the create is exclusive, so a file of this name stays someone's. */
+    if (cst == STATUS_OBJECT_NAME_COLLISION) {
+        TEST_SKIP("a file of the fixture's name exists on C:");
+        return;
+    }
     TEST_ASSERT_EQ((uint64_t)cst, (uint64_t)STATUS_SUCCESS, "a mixed-case file is created on C:");
     if (cst != STATUS_SUCCESS || !h1)
         return;

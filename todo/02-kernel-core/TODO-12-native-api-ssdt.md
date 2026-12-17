@@ -2979,9 +2979,9 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Reconciliation: the IXFS native test queries through C:'s root handle and makes no file; the read-failure test leaves an existing fixture name alone
 - [x] Reconciliation: `NO NAME` padded with NULs is no label (compared after the field is trimmed)
 - [x] Reconciliation: damaged root and boot labels are checked through `NtQueryVolumeInformationFile` (an I/O error, an empty label)
-
-- [x] Reconciliation 2: the IXFS read-failure test also borrows C:'s root handle; no IXFS test makes or deletes a file on C:
+- [x] Reconciliation 2: the IXFS read-failure and volume-facts tests borrow C:'s root handle and make no file on C:
 - [x] Reconciliation 2: a damaged BS_VolLab is parsed and then queried natively: an empty label, not its first part
+- [x] Reconciliation 3: an IXFS create refuses a name it finds or cannot rule out, so an exclusive create never claims a file; the section 48 tests on C: skip on a collision
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
