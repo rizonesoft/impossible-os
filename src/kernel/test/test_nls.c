@@ -1561,11 +1561,12 @@ static void test_nls_upcase_inline_matches_authority(void)
     TEST_ASSERT_EQ((uint64_t)rtl_upcase_char_inline(0x00FFu), 0x0178u, "y-diaeresis -> U+0178");
 }
 
-/* File-name APIs fail closed on a non-ASCII code unit instead of masking it to
- * an aliased ASCII path (which would target the WRONG file). */
+/* File-name APIs fail closed on a unit that names no character instead of
+ * masking it to an aliased path (which would target the WRONG file): an
+ * unpaired surrogate has no UTF-8 spelling. */
 static void test_nls_file_nonascii_fail_closed(void)
 {
-    uint16_t name[2] = { 'x', 0x00E9 };     /* "x" + e-acute (non-ASCII) */
+    uint16_t name[2] = { 'x', 0xD800 };     /* "x" + a lone high surrogate */
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
     uint8_t fbi[64];   /* non-NULL out buffer so NtQueryAttributesFile reaches the name check */
@@ -1575,11 +1576,11 @@ static void test_nls_file_nonascii_fail_closed(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)ssdt_dispatch(SSDT_NtDeleteFile,
                    (uint64_t)(uintptr_t)&oa, 0, 0, 0, 0, 0),
                    (uint64_t)(int64_t)STATUS_OBJECT_NAME_INVALID,
-                   "NtDeleteFile non-ASCII name fail-closed");
+                   "NtDeleteFile unpaired-surrogate name fail-closed");
     TEST_ASSERT_EQ((uint64_t)(int64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile,
                    (uint64_t)(uintptr_t)&oa, (uint64_t)(uintptr_t)fbi, 0, 0, 0, 0),
                    (uint64_t)(int64_t)STATUS_OBJECT_NAME_INVALID,
-                   "NtQueryAttributesFile non-ASCII name fail-closed");
+                   "NtQueryAttributesFile unpaired-surrogate name fail-closed");
     /* Embedded NUL must be rejected, not truncate "vic\0tim" into "vic" (which
      * would unlink a DIFFERENT object than the counted name). */
     uint16_t embnul[3] = { 'a', 0x0000, 'b' };

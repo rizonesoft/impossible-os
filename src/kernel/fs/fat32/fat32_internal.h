@@ -370,6 +370,11 @@ void     fat32_strcpy(char *dst, const char *src, uint32_t max);
 int      fat32_strcasecmp(const char *a, const char *b);
 int      fat32_name_to_units(const char *name, uint16_t *units);
 void     fat32_short_name_to_str(const uint8_t *raw, char *out);
+void     fat32_short_name_stored(const uint8_t *raw, char *out);
+void     fat32_label_to_str(const char *label, char *out);
+/* The same in an explicit OEM code page (the system's is NLS_CP_OEMCP). */
+void     fat32_short_name_to_str_cp(const uint8_t *raw, uint32_t cp, int lower, char *out);
+void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);
 
 /* Sector cache. scache_flush returns 0 when every dirty sector reached
  * blkdev_write, -1 when any write failed (failed slots stay dirty for

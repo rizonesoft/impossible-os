@@ -11,6 +11,7 @@
  * ============================================================================ */
 
 #include "fat32_internal.h"
+#include "libc/string.h"     /* strcmp */
 #include "kernel/mm/pmm.h"
 #include "kernel/panic.h"
 #include "kernel/smp.h"
@@ -127,6 +128,10 @@ static int fat32_vfs_set_times(struct vfs_node *node,
 static int fat32_vfs_flush(struct vfs_node *node);
 static int fat32_vfs_delete_open(struct vfs_node *node);
 static int fat32_vfs_rename_open(struct vfs_node *node, const char *new_name, uint32_t flags);
+static int fat32_vfs_name(struct vfs_node *node, char *out, uint32_t cap);
+static int fat32_vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap);
+
+_Static_assert(VFS_SHORT_NAME_MAX == FAT32_SFN_STR, "a dirent holds the widest 8.3 alias FAT32 renders");
 
 /* Helper: extract volume from a VFS node */
 static struct fat32_volume *vol_from_node(struct vfs_node *node)
@@ -169,6 +174,8 @@ struct vfs_ops fat32_file_ops = {
     .flush   = fat32_vfs_flush,
     .delete_open = fat32_vfs_delete_open,
     .rename_open = fat32_vfs_rename_open,
+    .name = fat32_vfs_name,
+    .volume_label = fat32_vfs_volume_label,
 };
 
 struct vfs_ops fat32_dir_ops = {
@@ -190,6 +197,9 @@ struct vfs_ops fat32_dir_ops = {
     .flush   = fat32_vfs_flush,
     .delete_open = fat32_vfs_delete_open,
     .rename_open = fat32_vfs_rename_open,
+    .name = fat32_vfs_name,
+    .volume_label = fat32_vfs_volume_label,
+    .short_names = 1,
 };
 
 static struct vfs_fs_driver fat32_driver = {
@@ -959,6 +969,7 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
     struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
     struct fat32_file *slot = (struct fat32_file *)0;
+    uint8_t sfn[11];
     uint32_t dir_cluster;
     int rc;
 
@@ -978,6 +989,7 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     }
 
     fat32_strcpy(out->name, slot->node.name, VFS_MAX_NAME);
+    __builtin_memcpy(sfn, slot->sfn, sizeof(sfn));
     out->inode = slot->node.inode;
     out->type = slot->node.type;
     /* What fat32_vfs_stat reports, from the directory record just read: a
@@ -987,6 +999,17 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     out->st.type = out->type;
     out->has_stat = 1;
     fat32_unlock(vol);
+    /* The alias, spelled as stored, for an entry the name of which is not its
+     * own 8.3 name: a name read from the short entry alone is that entry
+     * rendered for a listing, and has no alias of its own, as on FastFAT.
+     * Rendered from the copy, after the lock: it reads nothing the volume owns. */
+    {
+        char listed[FAT32_SFN_STR];
+
+        fat32_short_name_to_str(sfn, listed);
+        if (strcmp(listed, out->name) != 0)
+            fat32_short_name_stored(sfn, out->short_name);
+    }
     return VFS_DIR_ENTRY;
 }
 
@@ -1984,6 +2007,49 @@ struct fat32_volume *fat32_volume_from_root(struct vfs_node *root)
         return (struct fat32_volume *)0;
     struct fat32_file *ff = (struct fat32_file *)root->fs_data;
     return ff->volume;
+}
+
+/* The name of the file a node has open, copied under the volume lock: a rename
+ * writes it under that lock (fat32_open_slot_renamed). */
+static int fat32_vfs_name(struct vfs_node *node, char *out, uint32_t cap)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    uint32_t i;
+    int rc = 0;
+
+    if (!vol || !out || cap == 0)
+        return -1;
+    if (fat32_lock(vol) != 0)
+        return -1;
+    for (i = 0; i < VFS_MAX_NAME && node->name[i]; i++) {
+        if (i + 1 >= cap) {
+            rc = -1;
+            break;
+        }
+        out[i] = node->name[i];
+    }
+    out[rc ? 0 : i] = '\0';
+    fat32_unlock(vol);
+    return rc;
+}
+
+/* The BPB volume label, its OEM bytes as UTF-8, empty when it has none. */
+static int fat32_vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    char label[FAT32_SFN_STR];
+    uint32_t i;
+
+    if (!vol || !out || cap == 0)
+        return -1;
+    fat32_label_to_str(vol->label, label);
+    for (i = 0; label[i]; i++) {
+        if (i + 1 >= cap)
+            return -1;
+        out[i] = label[i];
+    }
+    out[i] = '\0';
+    return 0;
 }
 
 const char *fat32_get_label(struct fat32_volume *vol)

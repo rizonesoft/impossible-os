@@ -2028,7 +2028,7 @@ static void test_ob_file_offset_past_vfs(void)
         vfs_write(n, 0, 4u, (const uint8_t *)"ABCD");
         vfs_close(n);
     }
-    fh = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    fh = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE | VFS_O_DELETE);
     if (fh == INVALID_HANDLE_VALUE) {
         vfs_unlink(path);
         TEST_SKIP("ob_create_file_handle failed for offset test");

@@ -90,30 +90,49 @@ uint8_t fat32_lfn_checksum(const uint8_t sfn[11])
     return sum;
 }
 
-/* One byte of an 8.3 name as it is shown, at out[j]. Bytes past ASCII are in the
- * system's OEM code page. A byte no path can carry shows as '_'. Returns the new j. */
-static int sfn_byte_to_str(uint8_t b, char *out, int j)
+/* The n OEM bytes of one 8.3 field (a name part, the extension or the label)
+ * as UTF-8 at out[j], in code page cp. An ASCII byte is itself, in lower case
+ * for a listing name; one no path can carry shows as '_'. Each run of bytes
+ * past ASCII is decoded whole, so a multi-byte OEM code page (UTF-8 among
+ * them) keeps its characters, and a byte it cannot read is U+FFFD. A field is
+ * at most 11 bytes, each at most one UTF-16 unit and three UTF-8 bytes, so the
+ * result fits FAT32_SFN_STR. Returns the new j. */
+static int sfn_field_to_str(const uint8_t *raw, int n, uint32_t cp, char *out, int j, int lower)
 {
-    uint16_t unit;
-    int n;
+    int i = 0;
 
-    if (b < 0x80) {
-        if (b >= 'A' && b <= 'Z')
-            b = (uint8_t)(b + 32);
-        out[j] = (b < 0x20 || b == '/' || b == '\\') ? '_' : (char)b;
-        return j + 1;
+    while (i < n) {
+        uint8_t b = raw[i];
+
+        if (b < 0x80) {
+            if (lower && b >= 'A' && b <= 'Z')
+                b = (uint8_t)(b + 32);
+            out[j++] = (b < 0x20 || b == '/' || b == '\\') ? '_' : (char)b;
+            i++;
+        } else {
+            uint16_t units[11];
+            int run = i, u, w;
+
+            while (run < n && raw[run] >= 0x80)
+                run++;
+            u = nls_cp_to_utf16(cp, raw + i, (uint32_t)(run - i), units, 11u, NLS_CP_REPLACE);
+            if (u < 0) {
+                units[0] = NLS_CP_REPL_U16;
+                u = 1;
+            }
+            w = nls_cp_utf16_to_utf8(units, (uint32_t)u, (uint8_t *)out + j,
+                                     (uint32_t)(FAT32_SFN_STR - 1 - j), NLS_CP_REPLACE);
+            if (w > 0)
+                j += w;
+            i = run;
+        }
     }
-    if (nls_cp_to_utf16(NLS_CP_OEMCP, &b, 1, &unit, 1, NLS_CP_REPLACE) != 1)
-        unit = NLS_CP_REPL_U16;
-    n = nls_cp_utf16_to_utf8(&unit, 1, (uint8_t *)out + j, NLS_CP_UTF8_MAX_CHAR, NLS_CP_REPLACE);
-    return n > 0 ? j + n : j;
+    return j;
 }
 
-/* The 8.3 name as a listing shows it, in FAT32_SFN_STR bytes. A first byte of 0x05
- * stands for 0xE5, which on the disk marks a deleted entry. A name part of nothing but
- * spaces, which no writer makes, shows as '_': never empty, "." or "..". */
-void fat32_short_name_to_str(const uint8_t *raw, char *out)
+void fat32_short_name_to_str_cp(const uint8_t *raw, uint32_t cp, int lower, char *out)
 {
+    uint8_t base_raw[8];
     int base = 8, ext = 3, i, j = 0;
 
     while (base > 0 && raw[base - 1] == ' ')
@@ -121,14 +140,46 @@ void fat32_short_name_to_str(const uint8_t *raw, char *out)
     while (ext > 0 && raw[8 + ext - 1] == ' ')
         ext--;
     for (i = 0; i < base; i++)
-        j = sfn_byte_to_str((i == 0 && raw[0] == 0x05) ? 0xE5 : raw[i], out, j);
+        base_raw[i] = (i == 0 && raw[0] == 0x05) ? 0xE5 : raw[i];
+    j = sfn_field_to_str(base_raw, base, cp, out, j, lower);
     if (base == 0)
         out[j++] = '_';
-    if (ext > 0)
+    if (ext > 0) {
         out[j++] = '.';
-    for (i = 0; i < ext; i++)
-        j = sfn_byte_to_str(raw[8 + i], out, j);
+        j = sfn_field_to_str(raw + 8, ext, cp, out, j, lower);
+    }
     out[j] = '\0';
+}
+
+/* The 8.3 name in FAT32_SFN_STR bytes: in lower case as a listing shows a file with
+ * no long name, or as stored, in the system's OEM code page. A first byte of 0x05
+ * stands for 0xE5, which on the disk marks a deleted entry. A name part of nothing
+ * but spaces, which no writer makes, shows as '_': never empty, "." or "..". */
+void fat32_short_name_to_str(const uint8_t *raw, char *out)
+{
+    fat32_short_name_to_str_cp(raw, NLS_CP_OEMCP, 1, out);
+}
+
+void fat32_short_name_stored(const uint8_t *raw, char *out)
+{
+    fat32_short_name_to_str_cp(raw, NLS_CP_OEMCP, 0, out);
+}
+
+void fat32_label_to_str_cp(const char *label, uint32_t cp, char *out)
+{
+    int n = 0, j;
+
+    while (n < 11 && label[n])
+        n++;
+    j = sfn_field_to_str((const uint8_t *)label, n, cp, out, 0, 0);
+    out[j] = '\0';
+}
+
+/* The volume label's OEM bytes (up to 11, NUL-ended) as UTF-8 in FAT32_SFN_STR
+ * bytes, case kept, in the system's OEM code page. */
+void fat32_label_to_str(const char *label, char *out)
+{
+    fat32_label_to_str_cp(label, NLS_CP_OEMCP, out);
 }
 
 /* ---- BPB strict validation (Microsoft FAT spec S3) ---- */

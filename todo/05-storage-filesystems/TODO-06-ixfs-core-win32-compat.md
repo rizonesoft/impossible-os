@@ -43,7 +43,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | --- | :---: | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
 | 💎  |   1   | §1 Subsystem verification -- 8 passes, fix header doc bugs, each committed separately   | Working v2 foundation                                          |  [ ]   |
 | ⭐  |   2   | §2 Extended inode v3 -- 256B, 10 new fields, v2 read-only mount, `IXFS_VERSION=3`      | §1 (subsystems verified before on-disk format change)          |  [ ]   |
-| ⭐  |   3   | §3 Case-insensitive paths -- `ixfs_name_cmp()`, FNV1a fold-to-lower, per-mount override | §2 (v3 inode; no new inode fields needed but must be stable)  |  [ ]   |
+| ⭐  |   3   | §3 Case-insensitive paths -- `ixfs_name_cmp()`, FNV1a fold-to-lower, per-mount override | None (no inode field; folds names only)                        |  [ ]   |
 | 💎  |   4   | §4 Alternate Data Streams -- `i_ads_first` chain, `filename:stream` syntax, `FindFirstStreamW` | §2 (`i_ads_first` in v3 inode)                          |  [ ]   |
 | 💎  |   5   | §5 Security descriptors -- hash-deduped table, `i_security_id`, `GetFileSecurity`, DACL inherit | §2 (`i_security_id` in v3 inode)                       |  [ ]   |
 | 💎  |   6   | §6 Hard links -- `CreateHardLink`, `i_links`, cascade-free on last unlink               | §2 (`i_links` already in v2; this section wires the Win32 API)              |  [ ]   |
@@ -89,7 +89,7 @@ Eight independent verification passes -- one per subsystem. Fix known header doc
   - Callers already treat a zero return as a durability predicate and act irreversibly on it. The cross-boot crash path is the sharp case: it wants to retire the evidence page once `last-panic.txt` is written, and cannot, because a reset after a cache-only flush would lose the file AND the record. That retirement is parked on this item.
   - The fix is `blkdev_sync` on the underlying device plus error propagation, so a caller that needs stable storage can distinguish "cached" from "on the platter". Compare `src/kernel/fs/partition.c:103`, which already does the device-level call.
   - Second parked caller, same predicate: -> XREF: `01-boot-platform/TODO-14-boot-diagnostics.md §12` (item: "last-panic.txt durability is parked on the IXFS owner: flush never reaches the device"). Its `last-panic.txt` write retires the `0x80000` evidence page on `vfs_flush() == 0`, so a reset after a cache-only flush loses both the file and the record.
-- [ ] **Reject over-length names**: `ixfs_ops.c` rename/create silently truncate names > IXFS_MAX_NAME (252), so a 252-259 char op resolves to a different entry. Fail with a name-too-long error instead of truncating. XREF: TODO-12 §13.
+- [ ] **Reject over-length names**: create and rename now refuse a name of `IXFS_MAX_NAME` bytes or more (`ixfs_name_storable`, 02-kernel-core/TODO-12 §48); left: a name-too-long status, not a bare -1. XREF: TODO-12 §13.
 - [ ] **`ixfs_rename` honours `VFS_RENAME_REPLACE_EXISTING`**: it refuses the flag outright (`ixfs_ops.c`), so nothing on `C:` can publish atomically through a temporary file.
   - `test_vfs_rename_replace_ixfs_rejects` pins today's refusal and must change with this. Do not fall back to unlink-then-rename, which loses the old file on a crash between the two. Waiting on it: `01-boot-platform/TODO-29` §20 (item: "C:\ fallback for `boot-trend.json`").
 
@@ -126,6 +126,10 @@ Replace `ixfs_strcmp()` with `ixfs_name_cmp()` in all directory lookups. Fold lo
 - [ ] Add `IXFS_MOUNT_CASE_SENSITIVE (1 << 0)` to `ixfs_volume.mount_flags`; if set: use `ixfs_strcmp()` instead
 - [ ] `ixfs_name_cmp` is also used by `vfs_probe()` (TODO-03 §1) IXFS identification -- verify probe still works after change
 - [ ] Add to `ixfs_test.c`: create file `"Hello.txt"`, open `"hello.txt"` → same inode; open `"HELLO.TXT"` → same inode; commit `"ixfs: case-insensitive dir lookup -- ixfs_name_cmp, FNV1a fold, per-mount override"`
+- [ ] Names in every script: compare and hash fold through `src/kernel/nt/nls_cp.c` (the fold FAT32 and the VFS use), so a Cyrillic name opens in another case in a linear and an indexed directory. XREF: 02-kernel-core/TODO-12 §48
+- [ ] Two existing entries equal under the fold: lookup, unlink and rename pick the same one, an exact spelling wins, and a destructive call on an ambiguous name refused; tested with two files of different data above and below `IXFS_HASH_THRESHOLD`
+- [ ] Rename refuses a destination another entry already holds under the fold (a case-only rename of the same entry is allowed), under the volume lock; the hash drop on rename shipped in 02-kernel-core/TODO-12 §48
+- [ ] A native rename reaches IXFS: a file on C: renamed by its open handle (`src/kernel/nt/nt_file.c`), tested in a linear and an indexed directory; the parent link shipped in 02-kernel-core/TODO-12 §48
 
 ## 4. Alternate Data Streams (ADS)
 
@@ -245,6 +249,9 @@ Upgrade `ixfs_format()` to emit a v3 superblock: 256-byte inodes, security descr
 - [ ] Add to superblock: `uint64_t s_sd_table_inode`, `uint64_t s_key_table_inode`, `uint64_t s_usn_journal_inode`, `uint64_t s_quota_table_inode`, `uint32_t s_feature_flags`, `uint8_t s_volume_label[64]`, `uint64_t s_backup_sb_block`; bump `s_version = 3`
 - [ ] `ixfs_format_v3(blkdev, label, inode_count, journal_mib, feature_flags)`: compute layout; write superblock v3; create reserved inodes 0–15 (0=root, 8=SD table, 9=key table, 10=USN journal, 11=quota, 12=object ID table); write default SD (Everyone:Full-Control) to SD table inode; write backup superblock to last block
 - [ ] Wire to `diskpart format fs=ixfs label=<str> quick`: calls `ixfs_format_v3(dev, label, default_inodes, 4, 0)`
+- [ ] `default_inodes` scales with the volume, one per 16 KiB as ext4 does, in `ixfs_format` and `tools/mkfs-ixfs.c` alike; `IXFS_DEFAULT_INODES` is 128 at any size today
+  - A 269 MiB C: holds 126 files, so a folder of 65 (the hash-index threshold) cannot be made; XREF 02-kernel-core/TODO-12 section 48
+  - Test: rename an open file in a hash-indexed folder; the new name is found, the old one is not (`ixfs_rename` drops the index)
 - [ ] Wire to Disk Manager GUI "Format → IXFS" dialog: same call with user-specified label and optional flags
 - [ ] `ixfs_format()` (old v2 entry point): call `ixfs_format_v3()` with defaults; maintain backward-compatible signature
 - [ ] Commit: `"ixfs: format v3 -- 256B inodes, SD/key/USN/quota regions, backup superblock, feature flags"`

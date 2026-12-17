@@ -367,6 +367,60 @@ static int ixfs_l_flush(struct vfs_node *n)
     return rc;
 }
 
+/* The name of the file a node has open, copied under the volume lock: a
+ * lookup writes a cached node's name under it (ixfs_finddir). */
+static int ixfs_name_copy(struct vfs_node *n, char *out, uint32_t cap)
+{
+    uint32_t i;
+
+    for (i = 0; i < VFS_MAX_NAME && n->name[i]; i++) {
+        if (i + 1 >= cap) {
+            out[0] = '\0';
+            return -1;
+        }
+        out[i] = n->name[i];
+    }
+    out[i] = '\0';
+    return 0;
+}
+
+static int ixfs_l_name(struct vfs_node *n, char *out, uint32_t cap)
+{
+    int rc;
+
+    if (!out || cap == 0)
+        return -1;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_name_copy(n, out, cap));
+    return rc;
+}
+
+/* The label the superblock stores (UTF-8, NUL-ended in its 32 bytes). */
+static int ixfs_volume_label(struct vfs_node *n, char *out, uint32_t cap)
+{
+    struct ixfs_volume *vol = ixfs_node_vol(n);
+    uint32_t i;
+
+    if (!vol || !out || cap == 0)
+        return -1;
+    for (i = 0; i < sizeof(vol->sb.s_volume_name) && vol->sb.s_volume_name[i]; i++) {
+        if (i + 1 >= cap) {
+            out[0] = '\0';
+            return -1;
+        }
+        out[i] = (char)vol->sb.s_volume_name[i];
+    }
+    out[i] = '\0';
+    return 0;
+}
+
+static int ixfs_l_volume_label(struct vfs_node *n, char *out, uint32_t cap)
+{
+    int rc;
+
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_volume_label(n, out, cap));
+    return rc;
+}
+
 struct vfs_ops ixfs_file_ops = {
     .open    = ixfs_file_open,
     .close   = ixfs_file_close,
@@ -383,9 +437,38 @@ struct vfs_ops ixfs_file_ops = {
     .set_attr = (void *)0,
     .set_times = (void *)0,
     .flush   = ixfs_l_flush,
+    .name    = ixfs_l_name,
+    .volume_label = ixfs_l_volume_label,
 };
 
 /* --- VFS directory operations --- */
+
+_Static_assert(IXFS_BLOCK_SIZE % sizeof(struct ixfs_dir_entry) == 0,
+               "a directory entry never spans two listing blocks");
+
+/* A name IXFS stores as one directory entry, by the rules Windows gives every
+ * file name: not empty, not "." or "..", shorter than IXFS_MAX_NAME, and no
+ * control character or any of " * / : < > ? \\ |. A separator in an entry
+ * would name a file no path can reach again. */
+static int ixfs_name_storable(const char *name)
+{
+    static const char refused[] = "\"*/:<>?\\|";
+    uint32_t n;
+    int k;
+
+    if (!name || !name[0])
+        return 0;
+    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+        return 0;
+    for (n = 0; name[n]; n++) {
+        if (n + 1u >= IXFS_MAX_NAME || (uint8_t)name[n] < 0x20u)
+            return 0;
+        for (k = 0; refused[k]; k++)
+            if (name[n] == refused[k])
+                return 0;
+    }
+    return 1;
+}
 
 /* The index-th live entry of a directory into `out`: VFS_DIR_ENTRY,
  * VFS_DIR_END past the last, VFS_DIR_ERROR when a block of the directory
@@ -481,6 +564,12 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
     uint32_t total_entries;
     uint32_t i;
     uint8_t *data_buf;
+    /* The entry's own spelling, read before data_buf is freed: a lookup is
+     * case-insensitive, so the caller's spelling is not the file's name. The
+     * node found also records this directory as its parent, the one a
+     * delete-on-close unlinks through (vfs_release); ixfs_vnode_reusable keeps
+     * a directory's slot while a child in use names it. */
+    char stored[IXFS_MAX_NAME];
 
     if (!v) return (struct vfs_node *)0;
 
@@ -517,10 +606,12 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
                  * ixfs_get_vnode(vol, 0) then fabricates a zero-size inode-0
                  * vnode that is returned as if it were the file. */
                 d_ino = de->d_inode;
+                ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
                 kfree(data_buf);
                 found = ixfs_get_vnode(vol, d_ino);
                 if (!found) return (struct vfs_node *)0;
-                ixfs_strcpy(found->node.name, name, VFS_MAX_NAME);
+                ixfs_strcpy(found->node.name, stored, VFS_MAX_NAME);
+                found->node.parent = node;
                 return &found->node;
             }
         }
@@ -550,11 +641,13 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
             /* Same aliasing rule as the hash branch above: read before free. */
             uint32_t d_ino = de->d_inode;
 
+            ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
             kfree(data_buf);
             found = ixfs_get_vnode(vol, d_ino);
             if (!found) return (struct vfs_node *)0;
 
-            ixfs_strcpy(found->node.name, name, VFS_MAX_NAME);
+            ixfs_strcpy(found->node.name, stored, VFS_MAX_NAME);
+            found->node.parent = node;
             return &found->node;
         }
     }
@@ -570,6 +663,7 @@ static int ixfs_create(struct vfs_node *parent, const char *name, uint8_t type)
     uint32_t new_ino;
 
     if (vol->read_only) return -VFS_OPEN_EROFS;
+    if (!ixfs_name_storable(name)) return -1;
     struct ixfs_inode new_inode;
     uint32_t dir_block;
     uint8_t *data_buf;
@@ -780,25 +874,37 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
                 uint8_t *dir_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
                 if (!dir_buf) { kfree(data_buf); return -1; }
 
-                for (d_idx = 0; d_idx < d_total; d_idx++) {
-                    uint32_t d_off = d_idx * sizeof(struct ixfs_dir_entry);
-                    uint32_t d_bi = d_off / IXFS_BLOCK_SIZE;
-                    uint32_t d_bo = d_off % IXFS_BLOCK_SIZE;
+                /* Each listing block is read once, and the first child
+                 * found ends the scan: one is enough to refuse. */
+                for (d_idx = 0; d_idx < d_total && d_real == 0; ) {
+                    uint32_t d_bi = d_idx / IXFS_DIRENTS_PER_BLOCK;
                     uint32_t d_blk = ixfs_get_block(vol, &target, d_bi);
-                    struct ixfs_dir_entry *child;
+                    uint32_t d_stop = (d_bi + 1u) * IXFS_DIRENTS_PER_BLOCK;
 
-                    if (d_blk == 0) break;
-                    if (ixfs_read_block(vol, d_blk, dir_buf) != 0) break;
+                    /* A listing block that is missing or cannot be read
+                     * may hold children: the folder is not known empty,
+                     * so nothing is deleted. */
+                    if (d_blk == 0 || ixfs_read_block(vol, d_blk, dir_buf) != 0) {
+                        kfree(dir_buf);
+                        kfree(data_buf);
+                        return -1;
+                    }
+                    if (d_stop > d_total)
+                        d_stop = d_total;
+                    for (; d_idx < d_stop; d_idx++) {
+                        const struct ixfs_dir_entry *child = (const struct ixfs_dir_entry *)dir_buf +
+                                                             d_idx % IXFS_DIRENTS_PER_BLOCK;
 
-                    child = (struct ixfs_dir_entry *)(dir_buf + d_bo);
-                    if (child->d_inode == 0) continue;
-                    /* Skip . and .. */
-                    if (child->d_name[0] == '.' &&
-                        (child->d_name[1] == '\0' ||
-                         (child->d_name[1] == '.'
-                          && child->d_name[2] == '\0')))
-                        continue;
-                    d_real++;
+                        if (child->d_inode == 0)
+                            continue;
+                        /* Skip . and .. */
+                        if (child->d_name[0] == '.' &&
+                            (child->d_name[1] == '\0' ||
+                             (child->d_name[1] == '.' && child->d_name[2] == '\0')))
+                            continue;
+                        d_real = 1;
+                        break;
+                    }
                 }
                 kfree(dir_buf);
 
@@ -863,7 +969,7 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
     uint32_t i;
     uint8_t *data_buf;
 
-    if (!pv || !old_name || !new_name)
+    if (!pv || !old_name || !new_name || !ixfs_name_storable(new_name))
         return -1;
     if (vol->read_only)
         return -1;
@@ -894,9 +1000,25 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
         de = (struct ixfs_dir_entry *)(data_buf + bo);
 
         if (de->d_inode != 0 && ixfs_strcmp(de->d_name, old_name)) {
+            uint32_t d_ino = de->d_inode;
+            uint32_t k;
+
             /* Found -- update the name */
             ixfs_strcpy(de->d_name, new_name, IXFS_MAX_NAME);
-            ixfs_write_block(vol, dir_block, data_buf);
+            if (ixfs_write_block(vol, dir_block, data_buf) != 0) {
+                kfree(data_buf);
+                return -1;
+            }
+
+            /* The node a handle holds open is named by the new entry from
+             * now on, and the directory's hash index, keyed on the old name,
+             * is rebuilt on the next lookup. Both under the volume lock the
+             * caller holds, as a lookup writes them. */
+            for (k = 0; k < vol->vnode_count; k++) {
+                if (vol->vnodes[k].ino == d_ino)
+                    ixfs_strcpy(vol->vnodes[k].node.name, new_name, VFS_MAX_NAME);
+            }
+            ixfs_hash_free(pv);
 
             /* Update parent timestamps */
             pv->inode.i_mtime = (uint32_t)uptime();
@@ -1273,4 +1395,6 @@ struct vfs_ops ixfs_dir_ops = {
     .set_attr = ixfs_l_set_attr,
     .set_times = ixfs_l_set_times,
     .flush   = ixfs_l_flush,
+    .name    = ixfs_l_name,
+    .volume_label = ixfs_l_volume_label,
 };

@@ -110,7 +110,9 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                          | §44                                     |  [ ]   |
 | 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                      | §45                                     |  [ ]   |
 | 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped | §44                                     |  [ ]   |
-| 💎  |  48   | File names in every script through the native calls                                                | 05-storage-filesystems/TODO-04 §25      |  [ ]   |
+| 💎  |  48   | File names in every script through the native calls                                                | 05-storage-filesystems/TODO-04 §25      |  [x]   |
+| 💎  |  49   | Volume facts from the volume: serial, sizes and file system name                                   | §48                                     |  [ ]   |
+| 💎  |  50   | Native file paths the Windows way: NtDeleteFile and handle-relative names                          | §48                                     |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -2704,17 +2706,229 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 
 The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-storage-filesystems/TODO-04 section 25. The native file calls still copy one byte to one UTF-16 unit, or refuse a unit above 0x7F (`src/kernel/nt/nt_file.c`, the directory query in `src/kernel/nt/nt_syscall.c`).
 
-- [ ] Names in: create, open, delete, attribute queries, rename and the directory query's pattern take real UTF-16 and refuse an unpaired surrogate
-- [ ] Names out: directory records, the file name query, the volume label and the current directory return real UTF-16; a record is sized in units, and one that does not fit leaves the entry for the next call
-- [ ] A directory record's short name is the one on the disk, not one made up from the long name
-- [ ] The pattern match folds case as the file system does, and `?` is one UTF-16 unit, as on Windows
-- [ ] The one conversion is `src/kernel/nt/nls_cp.c`; the per-file copies in `src/kernel/nt/nt_file.c` go
-- [ ] A ring-3 test creates, lists, opens in another case, renames and deletes Cyrillic, Chinese and emoji names on X: and C:
-- [ ] Commit: `"nt: file names in every script through the native calls"`
+- [x] Names in: paths for create, open, delete, attribute queries and the current directory go through `nt_wname_to_utf8` (`src/kernel/nt/nt_unicode.c`) into `VFS_MAX_PATH` buffers
+  - A rename's new name converts into `VFS_MAX_NAME`; the directory pattern stays UTF-16, checked and folded by `nt_dir_name_expr` (`src/kernel/nt/nt_file.c`)
+- [x] Names out: directory records, the file name query, the volume label and the current directory are UTF-16 through `nt_utf8_to_wname`; records are sized in units
+- [x] A record's short name is the stored 8.3 alias, OEM decoded with its case, in `vfs_dirent.short_name[VFS_SHORT_NAME_MAX]` (asserted equal to `FAT32_SFN_STR`)
+- [x] A file name query reads `vfs_node_name()` (`src/kernel/fs/vfs.c`), copied under the FAT32 or IXFS volume lock its rename takes
+- [x] The PEB strings are UTF-16 from UTF-8 through `peb_build_ustr` (`src/kernel/sched/task.c`), bounded by the page end, the same conversion as the native query
+- [x] The volume label is the handle's own volume's (`vfs_volume_label`: FAT32 OEM-decoded, IXFS `s_volume_name`), empty with no op
+- [x] The pattern is folded UTF-16 (`nls_upcase_char`), names fold the same way, and `?` is one UTF-16 unit
+- [x] The one conversion is `src/kernel/nt/nls_cp.c`; the byte copies in `src/kernel/nt/nt_file.c` and the directory query are gone
+- [x] A ring-3 test (`user/test/test_fileio.c`) creates, lists, opens in another case, renames and deletes a Cyrillic, Chinese and emoji name on X:, and creates, lists, opens and deletes it on C:
+- [x] Rename takes the DELETE right on the handle, as on Windows, not write access
+- [x] Commit: `"nt: file names in every script through the native calls"`
 
-→ XREF: 05-storage-filesystems/TODO-04 §25 (the names on the disk), §27 (names and paths as long as Windows allows); 02-kernel-core/TODO-14 §5 (item: "UTF-16 decode for `UNICODE_STRING` inputs (kernel-wide)", the registry and object names)
+→ XREF: 05-storage-filesystems/TODO-04 §25 (the names on the disk), §27 (names and paths as long as Windows allows); 02-kernel-core/TODO-14 §4 (item: "UTF-16 decode for `UNICODE_STRING` inputs (kernel-wide)", the registry and object names); 05-storage-filesystems/TODO-06 §3 (item: "Names in every script", the C: case fold, collision policy and native rename); 02-kernel-core/TODO-05 §3 (item: "Add `ObpReferenceObjectByHandle`", a query racing the last close of its handle)
 
-**Test checkpoint:** the ring-3 test passes on both volumes, and fails with the byte-per-unit copy put back.
+**Test checkpoint:** the ring-3 test passes on both volumes, and fails with the byte-per-unit copy put back; kernel tests refuse an unpaired surrogate and an embedded NUL, size a record in units, fold an accented pattern, and read the file name, the current directory and the PEB folder back as the UTF-16 written.
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat` (fat32: names in every script through the native calls), `run-abi-tests.bat` (PEB/TEB: process strings in every script), and `test_fileio.exe` on boot
+
+> **Notes:**
+> - Names cross the native calls as UTF-16 and live as UTF-8 in the VFS, converted only in `src/kernel/nt/nt_unicode.c` over `nls_cp.c`.
+> - Directory records carry the stored 8.3 alias; a pattern matches the long name or the alias, one record per entry.
+> - `vfs_ops` gained `name` and `volume_label`, implemented by FAT32 and IXFS under their volume locks.
+> - Rename needs the DELETE right, as on Windows; its destination is refused past `VFS_MAX_PATH`.
+> - One decoder, `nt_file_oa_path`, reads every native path; a volume root is named `\`.
+> - Volume serial, sizes, file system name and the root-entry label are section 49's; `NtDeleteFile` on a folder and handle-relative names are section 50's.
+
+- [x] FAT32 short-name conversion overruns the proposed 13-byte field: the field is `VFS_SHORT_NAME_MAX` (38)
+  - P1, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2709`
+  - Recommendation: Store the rendered alias in a field sized for FAT32_SFN_STR and convert it from UTF-8 exactly once. Test a full-width extended-OEM alias with an accompanying long name and verify adjacent storage remains intact.
+- [x] IXFS lookup disagrees with the Unicode pattern fold: filed in 05-storage-filesystems/TODO-06 §3 (item: "Names in every script")
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2710-2712`
+  - Recommendation: Include IXFS comparison and hashing in the plan, using identical Unicode folding for both. Define handling for existing names that become equivalent and exercise genuine Cyrillic case changes in both linear and indexed directories.
+- [x] UTF-8 expansion lets an IXFS create or rename truncate a name: refused here (`ixfs_name_storable`); its own status is 05-storage-filesystems/TODO-06 §1 (item: "Reject over-length names")
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2707`
+  - Recommendation: Reject encoded components exceeding each filesystem's actual storage capacity before any create or rename mutation. Test the IXFS byte boundary with multibyte names and verify rejection preserves the original directory entry.
+- [x] Renaming in an indexed IXFS directory leaves the new name unreachable: the hash is dropped on rename here; the indexed test is 05-storage-filesystems/TODO-06 §3 (item: "A native rename reaches IXFS")
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2712`
+  - Recommendation: Include IXFS rename index invalidation under the existing volume lock. Run the Unicode lifecycle test in a directory above the hash threshold with old and new names in different buckets, then immediately reopen and delete the renamed file.
+- [x] Fold-equivalent IXFS entries can cause deletion of the wrong file: filed in 05-storage-filesystems/TODO-06 §3 (item: "Two existing entries equal under the fold")
+  - P1, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2722-2724`
+  - Recommendation: Define a non-destructive collision policy for existing equivalent names. Resolve exact spellings consistently across indexed and linear lookup and mutation, reject ambiguous destructive requests, and test two distinct pre-existing files containing different data above and below the threshold.
+- [x] Native IXFS rename cannot reach IXFS: `ixfs_finddir` sets the parent here; the handle rename test on C: is 05-storage-filesystems/TODO-06 §3 (item: "A native rename reaches IXFS")
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2728-2730`
+  - Recommendation: Include IXFS parent and open-file identity management in the plan. Maintain a valid parent relationship under the volume lock and implement rename by stable open-file identity. Exercise the actual native handle rename on C: in both directory sizes.
+- [x] Rename can create a second entry equal to an existing destination: filed in 05-storage-filesystems/TODO-06 §3 (item: "Rename refuses a destination")
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2725-2730`
+  - Recommendation: Check folded destination uniqueness and source identity within the same IXFS volume-lock acquisition as the rename. Allow a case-only rename of the same entry, reject a different existing destination with a collision status, and verify both files survive rejection.
+- [x] Changing ObjectName encoding breaks existing native-call test clients: every producer migrated to UTF-16
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2707`
+  - Recommendation: Inventory existing native file-call producers and migrate their ObjectName buffers and byte counts to genuine UTF-16 in the same change. Preserve the existing assertions and run the affected native and FAT32 suites alongside the new ring-3 test.
+
+- [x] Concurrent rename can produce a torn UTF-16 file name: the name is copied under the volume lock
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2708`
+  - Recommendation: Specify a VFS name snapshot synchronized with the filesystem's rename operation. Convert and size that immutable snapshot once. Test overlapping queries and renames between different multibyte names, accepting only either complete name.
+- [x] A Unicode current directory is corrupted when the process environment block is rebuilt: `peb_build_ustr` decodes it
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2708`
+  - Recommendation: Include the PEB current-directory producer in the migration. Decode cwd_snap through nls_cp.c with bounded destination capacity and correct counted lengths. Add an exec regression comparing the initial PEB directory with the native query.
+- [x] An existing registered test explicitly requires valid Unicode patterns to fail: now an accented fold succeeds
+  - P3, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2710-2712`
+  - Recommendation: Explicitly replace the obsolete ASCII rejection assertion with a successful accented-character fold assertion. Preserve malformed-input coverage using an unpaired surrogate, and update the direct matcher fixtures for the new UTF-16 representation.
+
+- [x] FAT32 short-name storage can overrun adjacent fields: `_Static_assert(VFS_SHORT_NAME_MAX == FAT32_SFN_STR)`
+  - P1, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2709`
+  - Recommendation: Make the FAT32_SFN_STR capacity an explicit implementation requirement and test an extended-OEM alias with adjacent-storage canaries.
+- [x] The native current-directory setter still rejects the planned Unicode folder: set and read back in Cyrillic
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2707-2711`
+  - Recommendation: Include NtSetCurrentDirectory in the STRICT conversion migration. Exercise native chdir, exec, PEB readback and NtQueryCurrentDirectory against the original UTF-16 path.
+- [x] The existing FAT32 alias renderer changes the spelling stored on disk: `fat32_short_name_stored` keeps it
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2709`
+  - Recommendation: Separate faithful OEM alias decoding from listing presentation. Verify the exact UTF-16 short-name spelling in both directory information classes against a known raw alias.
+- [x] UTF-8 replacement decoding cannot recover the FAT32 volume label: decoded from OEM at the file system
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2708`
+  - Recommendation: Specify a handle-bound volume-label source and decode FAT32 OEM bytes at the filesystem boundary. Test a non-ASCII mounted label, its exact UTF-16 byte count and an undersized reply.
+
+- [x] Filesystem locking does not protect the queried node from concurrent close: owned by 02-kernel-core/TODO-05 §3 (item: "Add `ObpReferenceObjectByHandle`")
+  - P1, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2710-2712`
+  - Recommendation: Specify an acquisition protocol that keeps both the file object and its open VFS node alive through snapshot completion. Coordinate with TODO-05 section 3 and test a last-handle close and reuse paused between lookup and callback for both queries.
+- [x] UTF-8 expansion makes a successfully created path impossible to delete or query by name: every path buffer is `VFS_MAX_PATH`
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2707`
+  - Recommendation: Require consistent VFS_MAX_PATH byte capacity for native path destinations, with independent UTF-16 capture bounds. Add a nested multibyte path regression crossing 259 UTF-8 bytes that creates, reopens, queries attributes and deletes the same file.
+
+- [x] Rename can create a destination beyond the native path limit: `STATUS_NAME_TOO_LONG`, old name kept
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2707`
+  - Recommendation: Require validation of the complete UTF-8 destination independently of unveil before rename mutates the directory. Test a nested FAT32 path with a multibyte replacement crossing the limit, checking rejection and preservation of the old name.
+- [x] Legacy directory enumeration can consume a truncated Unicode name: whole name or `STATUS_BUFFER_OVERFLOW`, cursor kept
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2708`
+  - Recommendation: Specify the class 0 encoding and preserve its existing caller ABI. Require a complete encoded name and terminator before advancing the cursor, and test a short buffer ending inside a multibyte character followed by a successful retry.
+
+- [x] Directory searches can miss an entry by its stored 8.3 name: `dirq_entry_matches` tries both, one record
+  - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2709-2713`
+  - Recommendation: Require both enumeration paths to match the captured expression against the long name or the decoded stored alias, returning each entry once. Test an alias-only exact match, an alias-only wildcard match and a pattern matching both names. Ensure record-size optimizations remain valid when the alias matched.
+
+- [x] Open and delete resolve the same native name on different drives: one decoder, `nt_file_oa_path`, for create, open, delete and the attribute query
+  - P1, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:87-114`; test "its \??\ name is found by the attribute query"
+- [x] Ring-3 Unicode tests can delete files they did not create: the test touches only names its exclusive create made
+  - P1, round pass at `44d8c16eb` (tree), `user/test/test_fileio.c:781-863`
+- [x] Empty counted names can delete the current directory: an empty name is `STATUS_OBJECT_NAME_NOT_FOUND` in the shared decoder
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:103-114`; test "an empty name deletes nothing"
+- [x] Rename validates the destination against a stale parent path: filed in 05-storage-filesystems/TODO-04 §27 (item: "Renaming a folder checks its open descendants' paths")
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:707-728`; the class is a renamed parent lengthening every open descendant's path
+- [x] Directory DELETE opens do not acquire the promised share reservation: owned by 05-storage-filesystems/TODO-04 §22 (item: "Directory opens honour native ShareAccess")
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:565-572`
+- [x] IXFS name snapshots return the most recent lookup spelling: `ixfs_finddir` names the node with the stored entry
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/fs/ixfs/ixfs_ops.c:370-395`; test "ixfs: a lookup in another case keeps the file's own spelling"
+- [x] FAT32 root name queries report the wrong drive: `vfs_node_name` names a mount root `\`
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/fs/fat32/fat32_ops.c:2010-2029`
+- [x] Changing from a Unicode folder back to its root fails: `NtSetCurrentDirectory` takes any directory, a mount root included
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_process.c:1110-1116`
+- [x] PEB command lines truncate UTF-8 before measuring UTF-16: the line is built in bytes and cut between characters where its UTF-16 fills (`nt_utf8_fit_units`)
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/sched/task.c:3709-3723`; test "PEB/TEB: the command line is cut between characters"
+- [x] FAT32 labels and aliases break under the supported UTF-8 OEM policy: each run of bytes past ASCII is decoded whole
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/fs/fat32/fat32_parse.c:96-110`; test "fat32: an 8.3 name and a label are decoded whole in the OEM page"
+- [x] FAT32 volume queries ignore the root-directory volume label: filed in section 49 (item: "The FAT32 label is the root directory's volume-label entry")
+  - P2, round pass at `44d8c16eb` (tree), `src/kernel/fs/fat32/fat32_ops.c:2032-2048`
+- [x] Alias matches invalidate the minimum record-size optimization: on a volume with aliases (`vfs_ops.short_names`) the bound is one unit
+  - P3, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_syscall.c:1155-1158`; test "and the batch holds the second entry too"
+- [x] Partial file-name replies can end with an unpaired high surrogate: a cut pair is left out
+  - P3, round pass at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:471-476`
+- [x] The C: ring-3 listing assertion can silently skip or accept stale data: the open is asserted, the reply poisoned and every unit compared
+  - P3, round pass at `44d8c16eb` (tree), `user/test/test_fileio.c:843-854`
+- [x] The stored-alias tests use the result as their own oracle: known raw aliases decoded in three code pages, and `_~1.T` asserted through an alias-only wildcard listing
+  - P3, round pass at `44d8c16eb` (tree), `src/kernel/test/test_fat32.c:11047-11090`
+- [x] The rename snapshot and extended-record overflow contracts lack targeted regressions: a one-unit-short emoji record overflows and the retry returns it whole
+  - P3, round pass at `44d8c16eb` (tree), `src/kernel/test/test_fat32.c:11184-11198`; an overlapping rename needs a pause inside the rename that no test hook offers, so the lock is held by review
+
+- [x] The shared path decoder ignores RootDirectory: a name relative to a directory handle is `STATUS_NOT_SUPPORTED`, as rename already refuses it; relative names are section 50's
+  - P1, round pass 2 at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:101-119`; test "a name relative to a directory handle is refused"
+- [x] The new IXFS spelling test deletes an existing file after a create collision: it touches nothing unless its exclusive create made the file
+  - P1, round pass 2 at `44d8c16eb` (tree), `src/kernel/test/test_fat32.c:11028-11044`
+- [x] PEB command lines still truncate before UTF-16 sizing: `peb_build_cmdline_cwd` sizes the UTF-8 three bytes a unit (a page run above 4 KB) and sets aside the directory's units, not its bytes
+  - P2, round pass 2 at `44d8c16eb` (tree), `src/kernel/sched/task.c:3709-3730`; test "PEB/TEB: a long command line in any script is whole"
+- [x] NtSetCurrentDirectory can select a different drive from native open: it normalizes through `nt_file_path_normalize`, as every native path does
+  - P2, round pass 2 at `44d8c16eb` (tree), `src/kernel/nt/nt_process.c:1090-1099`; test "a device-prefixed folder on the fixture becomes current"
+- [x] Native metadata queries still classify mounted roots as ordinary files: every reply tests the directory bit
+  - P2, round pass 2 at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:1125-1130`; tests "and name a directory", "as a directory"
+- [x] Exact-fit PEB command lines lose their final character: the line takes every unit left after the directory and both NULs
+  - P2, round pass 3 at `44d8c16eb` (tree), `src/kernel/sched/task.c:3632-3651`; test "PEB/TEB: a command line that fills its room is whole"
+- [x] Allocation failure silently replaces argv with the image name: the buffer is sized from the quoted argv, and a failed one fails the exec (`peb_alloc_for_task` returns NULL)
+  - P2, round pass 3 at `44d8c16eb` (tree), `src/kernel/sched/task.c:3636-3656`; same test, "a buffer that cannot be had fails the build"
+- [x] IXFS name queries remain stale after a completed VFS rename: `ixfs_rename` renames the cached node and drops the folder's hash index, under the volume lock
+  - P2, round pass 3 at `44d8c16eb` (tree), `src/kernel/fs/ixfs/ixfs_ops.c:370-394`; test "ixfs: a rename names an open file, and delete-on-close deletes"
+- [x] IXFS delete-on-close deleted nothing: `ixfs_finddir` records the folder as the node's parent, the one `vfs_release` unlinks through, as FAT32 does
+  - Found writing the rename test; the hash-indexed rename case waits on 05-storage-filesystems/TODO-06 section 10 (128 inodes leave no folder of 65)
+- [x] Native IXFS rename can make a file unreachable: the native rename refuses a separator, "." and ".." (`STATUS_OBJECT_NAME_INVALID`); IXFS refuses any name Windows refuses (`ixfs_name_storable`)
+  - P1, round pass 4 at `44d8c16eb` (tree), `src/kernel/fs/ixfs/ixfs_ops.c:621-623`; test "a rename to a path or a dot name is refused", "a name with a reserved character is not stored"
+- [x] Directory delete-on-close can orphan children after a read failure: a missing or unreadable listing block refuses the delete
+  - P1, round pass 4 at `44d8c16eb` (tree), `src/kernel/fs/ixfs/ixfs_ops.c:856-878`; test "IXFS: a folder with an unreadable listing is not deleted"
+- [x] Invalid rename targets return the wrong NTSTATUS: a control character or any of `" * : < > ? |` is `STATUS_OBJECT_NAME_INVALID` too, whatever `ReplaceIfExists` says
+  - P2, round pass 5 at `44d8c16eb` (tree), `src/kernel/nt/nt_file.c:738-742`; IXFS create and rename guards and a missing listing block now have tests of their own (two P3s)
+- [x] Control-character rejection has its own test: a name with U+001F is refused by the native rename (both `ReplaceIfExists` values) and by IXFS create and rename
+  - P3, round pass 6 at `44d8c16eb` (tree), `src/kernel/test/test_fat32.c:11059-11071`
+- [x] FAT32 can scan an entire directory after the last possible record fits: an expression longer than an 8.3 alias (12 units) bounds the batch on an aliased volume
+  - P2, performance pass at `44d8c16eb` (tree), `src/kernel/nt/nt_syscall.c:1103-1108`; test "and reads no entry once no other match could fit" (4 reads before, 1 after)
+- [x] The other performance findings: FAT32 renders the alias after the volume lock, PEB sizes the line exactly (`argv_cmdline_len`), IXFS reads each listing block once and stops at a child
+  - Three P3s, performance pass at `44d8c16eb` (tree); the double decode of a matched name is filed in section 50
+- [x] Zero-capacity encoding returns 0 again: `argv_to_cmdline` with no room counts nothing, NULL or not; counting is `argv_cmdline_len` alone
+  - P3, round pass 7 at `44d8c16eb` (tree), `src/kernel/env.c:1344-1347`; a second P3 (count cache-hit block reads) rejected: no device-level count sees a cached read
+- [x] A literal that cannot be an 8.3 alias (ten letters with no dot, a four-letter extension) bounds the batch too: `dirq_alias_can_match` checks the 8.3 shape
+  - P2, performance pass 2 at `44d8c16eb` (tree), `src/kernel/nt/nt_syscall.c:1117-1121`; and `argv_cmdline_len` stops counting at the room the PEB has (P3)
+- [x] The alias bound follows what the renderer can emit (a damaged base may hold dots), and a capped count returns the moment it reaches the cap
+  - Two P3s, performance pass 3 at `44d8c16eb` (tree), `src/kernel/nt/nt_syscall.c:1008-1010` and `src/kernel/env.c:1306-1335`
+- [x] The counter returns as its count reaches the cap, and an 8.3-shaped literal (`ABCDEFGH.TXT`) is tested to keep a batch reading
+  - Two P3s, round pass 8 at `44d8c16eb` (tree), `src/kernel/env.c:1284-1286` and `src/kernel/test/test_nt_file_native.c:2208-2257`
+  - Round pass 9 clean; performance pass 4 P3 (one argument read past a full cap) rejected: at most 4,095 bytes once per exec, the bytes the writer copies anyway
+
+- [x] [plan-delivery] The X: listing test lists by the whole lower-case name, so no earlier entry on X: can answer first
+  - P3, completion pass at `44d8c16eb`, `user/test/test_fileio.c:804-811`
+  - Recommendation: Use the complete case-varied component as the expression, or continue enumeration until the created name is found or the directory is exhausted.
+- [x] [record] The UTF-16 conversion item names its three paths: full paths, the rename component (`VFS_MAX_NAME`) and the folded pattern
+  - P3, completion pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2709`
+  - Recommendation: Describe full paths, rename components and folded directory expressions separately, using their actual buffer limits and conversion functions.
+- [x] [record] The kernel-wide UTF-16 cross-reference names 02-kernel-core/TODO-14 section 4, where the item is
+  - P3, completion pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2721`
+  - Recommendation: Change the TODO-14 cross-reference to section 4.
+- [x] [record] IXFS follow-ups name what shipped here (parent link, hash drop, the name check) and keep what is left in TODO-06 sections 1 and 3
+  - P3, completion pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2741-2752`
+  - Recommendation: Reconcile the section 48 dispositions and TODO-06 items with the delivered checks, parent wiring and index invalidation. Retain the outstanding error mapping, collision policy and native or indexed test obligations.
+- [x] [record] The commit item checked before the commit exists: rejected, the commit that it names ticks it (`implement-todo-section` step 19)
+  - P3, completion pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2719`
+  - Recommendation: Treat the commit item as pending until the section commit lands and verify its subject against the checklist.
+
+
+## 49. Volume facts from the volume: serial, sizes and file system name
+
+> **Spawned-by:** §48 (review)
+
+> **User impact:** a program asking for free space or the file system of X: gets a fixed 1 GiB / 512 MiB and "IXFS" on FAT32, so installers and Explorer-style views report the wrong space and type.
+
+`NtQueryVolumeInformationFile` (`src/kernel/nt/nt_file.c`) answers `FileFsSizeInformation`, the serial in `FileFsVolumeInformation` and `FileFsAttributeInformation` from constants. Section 48 made the label the volume's own; the rest still is not.
+
+- [ ] A `vfs_ops` volume query gives total and free clusters, bytes per sector and sectors per cluster from FAT32 (BPB and FSInfo) and IXFS (superblock), for `FileFsSizeInformation` and `FileFsFullSizeInformation`
+- [ ] `VolumeSerialNumber` is the volume's own (FAT32 `BS_VolID`, IXFS superblock), and `VolumeCreationTime` IXFS's creation time where it has one
+- [ ] The FAT32 label is the root directory's volume-label entry, as Windows reads it, with `BS_VolLab` only when the root has none
+- [ ] `FileFsAttributeInformation` names the volume's file system ("FAT32", "IXFS"), with its own flags (case preserved, Unicode on disk) and component limit
+- [ ] Kernel tests read each class on a FAT32 fixture and on C:, with an undersized buffer for each variable field
+- [ ] Commit: `"nt: volume facts from the volume"`
+
+→ XREF: 05-storage-filesystems/TODO-03 §4 (item: "`GetVolumeInformationW`", the Win32 caller); 05-storage-filesystems/TODO-05 (`GetDiskFreeSpaceExW`, the Win32 caller of the sizes)
+
+**Test checkpoint:** a FAT32 fixture with a known `BS_VolID`, size and free count reports them through the native call, and C: reports IXFS.
+
+## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
+
+> **Spawned-by:** root
+
+> **User impact:** a program that deletes an empty folder with `NtDeleteFile` gets "not found" and the folder stays; deleting a file another program has open says "not found" instead of a sharing violation; and a name relative to a directory handle, as the Windows loader and many installers pass it, is refused.
+
+`NtDeleteFile` (`src/kernel/nt/nt_file.c`) calls `vfs_unlink`, which refuses a directory and any open file, and every refusal is `STATUS_OBJECT_NAME_NOT_FOUND`. Windows opens the name with `DELETE` and `FILE_DELETE_ON_CLOSE` and closes it, so the delete follows the open's rules. Found while building section 48.
+
+- [ ] `NtDeleteFile` deletes through the open path: `DELETE` access, `FILE_DELETE_ON_CLOSE`, every share mode, then the close, so an empty folder is removed and a non-empty one is `STATUS_DIRECTORY_NOT_EMPTY`
+- [ ] A file open without `FILE_SHARE_DELETE` is `STATUS_SHARING_VIOLATION`; one open with it is deleted at its last close; a read-only file is `STATUS_CANNOT_DELETE`
+- [ ] A missing name is `STATUS_OBJECT_NAME_NOT_FOUND` and a missing parent `STATUS_OBJECT_PATH_NOT_FOUND`
+- [ ] `OBJECT_ATTRIBUTES.RootDirectory` names a directory handle the path is relative to, for create, open, delete, the attribute query and rename; section 48 refuses it with `STATUS_NOT_SUPPORTED` until then
+- [ ] A rename to a full path moves the file to another folder, as `MoveFileEx` does; section 48 takes one name in the same folder and refuses a separator
+- [ ] A directory query decodes each candidate name to UTF-16 once, matches the expression on that, and packs the record from the same units
+  - From section 48's performance pass (P3): a matching name is now decoded twice, once to match and once to pack, and an alias once more for the classes that return it
+- [ ] Kernel tests on a FAT32 fixture and on C: for each case, and the ring-3 test deletes a folder it made
+- [ ] Commit: `"nt: native file paths the Windows way"`
+
+→ XREF: 05-storage-filesystems/TODO-04 §22 (item: "Directory opens honour native ShareAccess", the share accounting the open uses)
+
+**Test checkpoint:** an empty FAT32 folder deleted by `NtDeleteFile` is gone, and a file held open without delete sharing survives with `STATUS_SHARING_VIOLATION`.
 
 ---
 

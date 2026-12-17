@@ -8,6 +8,7 @@
  * ============================================================================ */
 
 #include "kernel/nt/nt_unicode.h"
+#include "kernel/nt/nls_cp.h"      /* the one UTF-8 <-> UTF-16 conversion */
 #include "kernel/nt/zw.h"          /* ssdt_previous_mode, SSDT_USER_MODE, ProbeFor* */
 #include "kernel/cpu_security.h"   /* copy_from_user */
 #include "kernel/types.h"
@@ -172,4 +173,97 @@ NTSTATUS nt_unicode_to_ascii(const uint16_t *wbuf, uint32_t wchars, char *abuf,
     if (out_len)
         *out_len = wchars;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS nt_wname_check(const uint16_t *w, uint32_t units)
+{
+    uint32_t i;
+
+    if (!w && units)
+        return STATUS_INVALID_PARAMETER;
+    /* An embedded NUL would cut the name short into another one. */
+    for (i = 0; i < units; i++)
+        if (w[i] == 0u)
+            return STATUS_OBJECT_NAME_INVALID;
+    if (units && nls_cp_utf16_to_utf8(w, units, (uint8_t *)0, 0, NLS_CP_STRICT) == NLS_CP_ERR_INVALID)
+        return STATUS_OBJECT_NAME_INVALID;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS nt_wname_to_utf8(const uint16_t *w, uint32_t units, char *out, uint32_t cap,
+                          uint32_t *out_len)
+{
+    uint32_t i;
+    int n;
+
+    if (!out || cap == 0u || (!w && units))
+        return STATUS_INVALID_PARAMETER;
+    /* An embedded NUL would cut the name short into another one. */
+    for (i = 0; i < units; i++)
+        if (w[i] == 0u)
+            return STATUS_OBJECT_NAME_INVALID;
+    if (units == 0u) {
+        out[0] = '\0';
+        if (out_len)
+            *out_len = 0;
+        return STATUS_SUCCESS;
+    }
+    n = nls_cp_utf16_to_utf8(w, units, (uint8_t *)out, cap - 1u, NLS_CP_STRICT);
+    if (n == NLS_CP_ERR_INVALID)
+        return STATUS_OBJECT_NAME_INVALID;
+    if (n < 0)
+        return STATUS_NAME_TOO_LONG;
+    out[n] = '\0';
+    if (out_len)
+        *out_len = (uint32_t)n;
+    return STATUS_SUCCESS;
+}
+
+int nt_utf8_to_wname(const char *s, uint32_t len, uint16_t *dst, uint32_t cap)
+{
+    if (!s)
+        return -1;
+    if (len == 0u)
+        return 0;
+    return nls_cp_utf8_to_utf16((const uint8_t *)s, len, dst, cap, NLS_CP_REPLACE);
+}
+
+/* The walk both helpers share: the bytes of the longest prefix of s[len]
+ * whose UTF-16 takes at most `units` units, and in *used how many it takes. */
+static uint32_t nt_utf8_walk_units(const char *s, uint32_t len, uint32_t units, uint32_t *used)
+{
+    uint32_t i = 0, used_units = 0;
+
+    while (s && i < len) {
+        uint32_t scalar, need;
+        int step = nls_cp_utf8_next((const uint8_t *)s, len, i, &scalar);
+
+        if (step == 0) {
+            step = 1;                           /* one bad byte, one U+FFFD */
+            need = 1;
+        } else {
+            need = scalar > 0xFFFFu ? 2u : 1u;
+        }
+        if (used_units + need > units)
+            break;
+        used_units += need;
+        i += (uint32_t)step;
+    }
+    *used = used_units;
+    return i;
+}
+
+uint32_t nt_utf8_fit_units(const char *s, uint32_t len, uint32_t units)
+{
+    uint32_t used;
+
+    return nt_utf8_walk_units(s, len, units, &used);
+}
+
+uint32_t nt_utf8_units(const char *s, uint32_t len)
+{
+    uint32_t used;
+
+    (void)nt_utf8_walk_units(s, len, ~0u, &used);
+    return used;
 }

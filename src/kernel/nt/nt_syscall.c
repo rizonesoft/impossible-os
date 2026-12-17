@@ -55,6 +55,7 @@ _Static_assert(SYSTEM_RESOURCE_PRESSURE_WINDOW_COUNT == QUOTA_STALL_WINDOW_COUNT
 #include "kernel/knf/knf.h"             /* KNF diagnostics counters */
 #include "kernel/nt/nls.h"             /* nls_get_version */
 #include "kernel/nt/nls_cp.h"          /* nls_cp_get_acp / nls_cp_get_oemcp */
+#include "kernel/nt/nt_unicode.h"      /* nt_wname_to_utf8 / nt_utf8_to_wname */
 #include "kernel/nt/nls_locale.h"      /* nls_locale_get_system / _user */
 #include "kernel/nt/nt_misc.h"         /* nt_locale_get_ui_language / _install */
 #include "kernel/policy_lock.h"       /* kernel_lockdown_level_get */
@@ -72,63 +73,6 @@ extern void *memset(void *s, int c, uint64_t n);
 #include "kernel/drivers/keyboard.h"
 #include "kernel/drivers/serial.h"
 #include "desktop/terminal.h"
-
-/* ---- Helper: extract path from OBJECT_ATTRIBUTES into a bounded buffer ----
- * The ObjectName Buffer carries an ASCII path in this codebase's ASCII-in-char
- * convention (see the note in nt_file.c and test_alpc.c). The copy is bounded
- * by BOTH the declared Length and the output buffer so a non-NUL-terminated or
- * oversized Buffer cannot overread. The full UTF-16-vs-ASCII decode-convention
- * unification across the NT file-path surface is tracked in TODO-12. */
-static NTSTATUS oa_extract_path(OBJECT_ATTRIBUTES *uoa, char *out, uint32_t out_size)
-{
-    OBJECT_ATTRIBUTES oa;
-    UNICODE_STRING name;
-    const char *src;
-    uint32_t max, i;
-    NTSTATUS st;
-
-    if (!uoa || !out || out_size == 0)
-        return STATUS_INVALID_PARAMETER;
-    /* The attributes, the name and its bytes are the caller's: each is copied
-     * once, by previous mode, and only the copy is read. */
-    st = nt_get(&oa, uoa, sizeof(oa));
-    if (!NT_SUCCESS(st))
-        return st;
-    if (!oa.ObjectName)
-        return STATUS_INVALID_PARAMETER;
-    st = nt_get(&name, oa.ObjectName, sizeof(name));
-    if (!NT_SUCCESS(st))
-        return st;
-    if (!name.Buffer)
-        return STATUS_INVALID_PARAMETER;
-
-    src = (const char *)name.Buffer;
-    /* Length is the authoritative declared byte count. Validate it against
-     * MaximumLength, then REJECT (never truncate) a name that will not fit --
-     * a silent truncation would alias an overlong name to a shorter existing
-     * object. A zero Length is an empty name (Buffer never scanned) -> caller
-     * maps that to OBJECT_NAME_NOT_FOUND. */
-    max = (uint32_t)name.Length;
-    if (max > (uint32_t)name.MaximumLength)
-        return STATUS_OBJECT_NAME_INVALID;
-    if (max > out_size - 1)
-        return STATUS_NAME_TOO_LONG;
-    st = nt_get(out, src, max);
-    if (!NT_SUCCESS(st))
-        return st;
-    for (i = 0; i < max && out[i]; i++)
-        ;
-    out[i] = '\0';
-
-    /* Strip \??\ prefix (NT device namespace -> drive letter) in place. */
-    if (out[0] == '\\' && out[1] == '?' && out[2] == '?' && out[3] == '\\') {
-        uint32_t j = 0;
-        for (i = 4; out[i]; i++)
-            out[j++] = out[i];
-        out[j] = '\0';
-    }
-    return STATUS_SUCCESS;
-}
 
 /* The pledge and unveil gate of a native open, on the VFS flags the open
  * will use: a pledge violation, then an unveiled path missing a needed
@@ -333,11 +277,9 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
          (disposition != FILE_CREATE && disposition != FILE_OPEN && disposition != FILE_OPEN_IF)))
         return STATUS_INVALID_PARAMETER;
 
-    ep = oa_extract_path(oa, raw_path, sizeof(raw_path));
+    ep = nt_file_oa_path(oa, raw_path, sizeof(raw_path));
     if (ep != STATUS_SUCCESS)
         return ep;
-    if (!raw_path[0])
-        return STATUS_OBJECT_NAME_NOT_FOUND;
 
     /* Resolve relative paths against the caller's cwd (absolute paths pass
      * through unchanged, still normalized). vfs_open stays absolute-only. */
@@ -971,18 +913,34 @@ static FILETIME dirq_vfs_to_filetime(uint32_t secs)
     return base + (uint64_t)secs * FILETIME_TICKS_PER_SECOND;
 }
 
-/* Generate 8.3 short name from a long name (uppercase, truncated) */
-static uint32_t dirq_make_short_name(const char *name, uint16_t *out)
+/* An entry is listed when the expression matches its name or, as FastFAT
+ * matches, the 8.3 alias the disk stores for it. */
+static int dirq_entry_matches(const uint16_t *expr, const struct vfs_dirent *de)
 {
-    uint32_t i, len = 0;
-    for (i = 0; i < 12 && name[i]; i++) {
-        char c = name[i];
-        if (c >= 'a' && c <= 'z')
-            c -= 32;
-        out[i] = (uint16_t)(uint8_t)c;
-        len++;
-    }
-    return len * 2;  /* byte count */
+    return nt_name_in_expression(expr, de->name) ||
+           (de->short_name[0] && nt_name_in_expression(expr, de->short_name));
+}
+
+/* An 8.3 alias is at most 12 UTF-16 units (eight, a dot, three), the size
+ * of the ShortName field a record carries it in. */
+#define DIRQ_ALIAS_MAX_UNITS 12u
+_Static_assert(sizeof(((FILE_BOTH_DIR_INFORMATION *)0)->ShortName) == 2u * DIRQ_ALIAS_MAX_UNITS &&
+                   sizeof(((FILE_ID_BOTH_DIR_INFORMATION *)0)->ShortName) == 2u * DIRQ_ALIAS_MAX_UNITS,
+               "an alias fills the ShortName field");
+
+/* The 8.3 alias as UTF-16 into out[DIRQ_ALIAS_MAX_UNITS]: its byte count, 0
+ * when it has none. */
+static uint32_t dirq_short_name(const struct vfs_dirent *de, uint16_t *out)
+{
+    uint32_t len;
+    int units;
+
+    if (!de->short_name[0])
+        return 0;
+    for (len = 0; len < VFS_SHORT_NAME_MAX && de->short_name[len]; len++)
+        ;
+    units = nt_utf8_to_wname(de->short_name, len, out, DIRQ_ALIAS_MAX_UNITS);
+    return units > 0 ? (uint32_t)units * 2u : 0u;
 }
 
 /* Directory queries through one FILE_OBJECT are serialised by its own
@@ -1004,11 +962,11 @@ static uint64_t nt_dir_query_cap(uint32_t info_class, uint32_t single)
     return ~(uint64_t)0;
 }
 
-/* The fewest characters a name matching `expr` can have, never fewer than
+/* The fewest UTF-16 units a name matching `expr` can have, never fewer than
  * one. '*', '<' and the DOS '>' may match nothing anywhere; the DOS '"' may
  * match nothing only at the end of the name, so it counts as its dot once a
  * character that must be matched follows it. Scanned from the end. */
-static uint32_t dirq_expr_min_chars(const char *expr)
+static uint32_t dirq_expr_min_chars(const uint16_t *expr)
 {
     uint32_t n = 0, len = 0;
     int required_after = 0;
@@ -1016,7 +974,7 @@ static uint32_t dirq_expr_min_chars(const char *expr)
     while (expr[len])
         len++;
     while (len--) {
-        char c = expr[len];
+        uint16_t c = expr[len];
         if (c == '*' || c == '<' || c == '>')
             continue;
         if (c == '"' && !required_after)
@@ -1025,6 +983,33 @@ static uint32_t dirq_expr_min_chars(const char *expr)
         required_after = 1;
     }
     return n ? n : 1u;
+}
+
+/* Whether an expression could match an 8.3 alias. A listing renders an alias
+ * as its base, at most eight characters, then a dot and at most three when
+ * it has an extension; a base or extension read from a damaged entry may hold
+ * dots of its own. So a literal could be an alias when it is at most eight
+ * units, or has a dot after one to eight units with one to three after it.
+ * An expression with a wildcard is judged by its length alone. `min_chars`
+ * is dirq_expr_min_chars(expr). */
+static int dirq_alias_can_match(const uint16_t *expr, uint32_t min_chars)
+{
+    uint32_t len, p;
+
+    if (min_chars > DIRQ_ALIAS_MAX_UNITS)
+        return 0;
+    for (len = 0; expr[len]; len++) {
+        uint16_t c = expr[len];
+
+        if (c == '*' || c == '?' || c == '<' || c == '>' || c == '"')
+            return 1;
+    }
+    if (len <= 8u)
+        return 1;
+    for (p = 1u; p <= 8u && p < len; p++)
+        if (expr[p] == '.' && len - p - 1u >= 1u && len - p - 1u <= 3u)
+            return 1;
+    return 0;
 }
 
 /* The smallest record of `info_class` holding a name of `chars` characters,
@@ -1063,8 +1048,8 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                                            uint32_t return_single, uint32_t restart_scan,
                                            const NT_DIR_NAME *name)
 {
-    const char *expr;
-    char shim_expr[NT_DIR_EXPR_MAX + 1];
+    const uint16_t *expr;
+    uint16_t shim_expr[NT_DIR_EXPR_MAX + 1];
     int first_query = 1;
     uint64_t offset = 0;
     uint64_t last_entry_end = 0;   /* actual end of the last entry (no trailing pad) */
@@ -1114,10 +1099,13 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
         }
 #endif
 
-        /* Legacy info class 0: filename-only ASCII (original S6 behavior) */
+        /* Legacy info class 0: the name alone, as the NUL-terminated UTF-8
+         * the VFS holds. Only a whole name and its terminator are written: a
+         * buffer too small for them is STATUS_BUFFER_OVERFLOW with the cursor
+         * left on the entry, so the retry lists the same one. */
         if (info_class == 0) {
             int got = vfs_readdir_entry(dir_node, start_index, de);
-            while (got == VFS_DIR_ENTRY && !nt_name_in_expression(expr, de->name))
+            while (got == VFS_DIR_ENTRY && !dirq_entry_matches(expr, de))
                 got = vfs_readdir_entry(dir_node, ++start_index, de);
             if (got == VFS_DIR_ERROR) {
                 if (fo) fo->dir_enum_index = start_index;
@@ -1129,23 +1117,40 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                 return none;
             }
             {
-                uint64_t i;
-                for (i = 0; i < buf_size - 1 && de->name[i]; i++)
+                uint64_t i, len;
+                for (len = 0; len < VFS_MAX_NAME && de->name[len]; len++)
+                    ;
+                if (len + 1 > buf_size) {
+                    if (fo) fo->dir_enum_index = start_index;
+                    return STATUS_BUFFER_OVERFLOW;
+                }
+                for (i = 0; i < len; i++)
                     buf[i] = (uint8_t)de->name[i];
-                buf[i] = '\0';
+                buf[len] = '\0';
                 if (fo) fo->dir_enum_index = start_index + 1;
-                *info_out = i;
+                *info_out = len;
             }
             return STATUS_SUCCESS;
         }
 
         /* Extended info classes: pack entries into the output buffer. A
          * batch ends once the space left cannot hold the smallest record a
-         * matching name needs. */
-        min_record = dirq_min_record(info_class, dirq_expr_min_chars(expr));
+         * match can make. A record carries the long name even when the 8.3
+         * alias matched, so where an alias can match (a volume with aliases,
+         * and an expression an alias could satisfy) the smallest is a
+         * one-unit name; otherwise only the long name can match, and the
+         * expression's length bounds it. */
+        {
+            uint32_t expr_min = dirq_expr_min_chars(expr);
+
+            min_record = dirq_min_record(info_class,
+                                         (dir_node->ops && dir_node->ops->short_names &&
+                                          dirq_alias_can_match(expr, expr_min)) ? 1u : expr_min);
+        }
         while (1) {
             struct vfs_stat st;
             struct vfs_node *child;
+            uint16_t wname[NT_DIR_EXPR_MAX];
             uint32_t name_bytes, entry_size, aligned_size;
             uint32_t name_len, j;
             int got = vfs_readdir_entry(dir_node, start_index, de);
@@ -1156,7 +1161,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
             }
             if (got != VFS_DIR_ENTRY)
                 break;
-            if (!nt_name_in_expression(expr, de->name)) {
+            if (!dirq_entry_matches(expr, de)) {
                 start_index++;
                 continue;
             }
@@ -1180,11 +1185,21 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                     st.size = child->size;
             }
 
-            /* Compute filename length in bytes (UTF-16). Capped at 255, the
-             * Windows max path-component length; a disk-sourced name longer
-             * than that is intentionally truncated to the component limit. */
-            for (name_len = 0; name_len < 255 && de->name[name_len]; name_len++)
-                ;
+            /* The name as UTF-16, converted once and sized in units; a name
+             * cannot hold more units than VFS_MAX_NAME has bytes. */
+            {
+                uint32_t blen;
+                int units;
+
+                for (blen = 0; blen < VFS_MAX_NAME && de->name[blen]; blen++)
+                    ;
+                units = nt_utf8_to_wname(de->name, blen, wname, NT_DIR_EXPR_MAX);
+                if (units < 0) {
+                    dir_error = 1;
+                    break;
+                }
+                name_len = (uint32_t)units;
+            }
             name_bytes = name_len * 2;
 
             /* Compute entry size based on info class */
@@ -1222,7 +1237,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                 FILETIME wt = dirq_vfs_to_filetime(st.mtime);
                 uint64_t eof = st.size;
                 uint64_t alloc = (eof + 4095) & ~(uint64_t)4095;
-                uint32_t attrs = (st.type == VFS_DIRECTORY)
+                uint32_t attrs = ((st.type & VFS_DIRECTORY) != 0)
                     ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
 
                 /* Zero the entry region. aligned_size <= remaining by the
@@ -1247,7 +1262,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                     di->FileAttributes = attrs;
                     di->FileNameLength = name_bytes;
                     for (j = 0; j < name_len; j++)
-                        di->FileName[j] = (uint16_t)(uint8_t)de->name[j];
+                        di->FileName[j] = wname[j];
                 } else if (info_class == FileBothDirectoryInformation) {
                     FILE_BOTH_DIR_INFORMATION *bi = (FILE_BOTH_DIR_INFORMATION *)dst;
                     bi->NextEntryOffset = 0;
@@ -1261,9 +1276,9 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                     bi->FileAttributes = attrs;
                     bi->FileNameLength = name_bytes;
                     bi->EaSize = 0;
-                    bi->ShortNameLength = (uint8_t)dirq_make_short_name(de->name, bi->ShortName);
+                    bi->ShortNameLength = (uint8_t)dirq_short_name(de, bi->ShortName);
                     for (j = 0; j < name_len; j++)
-                        bi->FileName[j] = (uint16_t)(uint8_t)de->name[j];
+                        bi->FileName[j] = wname[j];
                 } else {
                     FILE_ID_BOTH_DIR_INFORMATION *ii = (FILE_ID_BOTH_DIR_INFORMATION *)dst;
                     ii->NextEntryOffset = 0;
@@ -1277,10 +1292,10 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                     ii->FileAttributes = attrs;
                     ii->FileNameLength = name_bytes;
                     ii->EaSize = 0;
-                    ii->ShortNameLength = (uint8_t)dirq_make_short_name(de->name, ii->ShortName);
+                    ii->ShortNameLength = (uint8_t)dirq_short_name(de, ii->ShortName);
                     ii->FileId = (uint64_t)de->inode;
                     for (j = 0; j < name_len; j++)
-                        ii->FileName[j] = (uint16_t)(uint8_t)de->name[j];
+                        ii->FileName[j] = wname[j];
                 }
 
                 /* Link previous entry's NextEntryOffset */

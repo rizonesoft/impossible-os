@@ -1970,6 +1970,17 @@ static void test_argv_to_cmdline_quoting(void)
 
     argv_to_cmdline(1, bs, out, sizeof(out));
     TEST_ASSERT(env_streq(out, "c:\\path"), "backslash w/o quote stays verbatim");
+
+    /* The counting form sizes exactly what the writer writes. */
+    TEST_ASSERT_EQ(argv_cmdline_len(3, plain, 0), 16ull, "the length of a plain line is counted");
+    TEST_ASSERT_EQ(argv_cmdline_len(3, rt, 0), (uint64_t)argv_to_cmdline(3, rt, out, sizeof(out)),
+                   "and of a quoted one, as written");
+    TEST_ASSERT_EQ(argv_cmdline_len(1, quoted, 0), 6ull, "an escaped quote counts its backslash");
+    TEST_ASSERT_EQ(argv_cmdline_len(0, plain, 0), 0ull, "and no arguments count nothing");
+    TEST_ASSERT_EQ(argv_cmdline_len(3, plain, 5), 5ull, "a capped count stops at its cap");
+    TEST_ASSERT_EQ(argv_cmdline_len(3, plain, 100), 16ull, "and a cap above the line changes nothing");
+    TEST_ASSERT_EQ((uint64_t)argv_to_cmdline(3, plain, (char *)0, 0), 0ull,
+                   "while the writer with no room writes and counts nothing");
 }
 
 /* argv_frame_bytes returns the exact stack footprint, and the SYS_EXEC frame-fit

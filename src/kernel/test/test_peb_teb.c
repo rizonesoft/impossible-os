@@ -13,8 +13,12 @@
 
 #include "kernel/mm/vmm.h"
 #include "kernel/test/test.h"
+#include "libc/string.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/heap.h"
 #include "kernel/test/klog_suppress.h"   /* silence "sched: uthread_create PID 0 has no PEB" klog */
 #include "kernel/ob/peb.h"
+#include "kernel/nt/nt_unicode.h"
 
 /* snprintf is not in freestanding kernel headers; declared extern at file
  * scope so test functions can build per-iteration assertion messages
@@ -59,6 +63,175 @@ static void test_peb_offsets(void)
                 "PEB.OSBuildNumber at offset 0xAC");
     TEST_ASSERT(__builtin_offsetof(PEB, NumberOfProcessors) == 0xB8,
                 "PEB.NumberOfProcessors at offset 0xB8");
+}
+
+/* ---- PEB strings in every script ---- */
+
+/* The process parameters' strings are UTF-16 from the kernel's UTF-8: a
+ * Cyrillic folder is its own characters, an emoji a surrogate pair, and a
+ * string with no room is left empty rather than cut. */
+static void test_peb_build_ustr_unicode(void)
+{
+    static uint16_t page[64];
+    static const char cyr[] = "C:\\\xd0\x9f\xd1\x80\xd0\xb8";   /* C:\ then three Cyrillic letters */
+    static const char emo[] = "\xf0\x9f\x98\x80";
+    UNICODE_STRING us;
+    uint16_t *pos = page;
+
+    memset(page, 0xAA, sizeof(page));
+    peb_build_ustr(&us, &pos, page + 64, cyr);
+    TEST_ASSERT_EQ((uint64_t)us.Length, 12ull, "six characters, twelve bytes");
+    TEST_ASSERT_EQ((uint64_t)us.MaximumLength, 14ull, "with room for the terminator");
+    TEST_ASSERT(us.Buffer == page && page[3] == 0x041F && page[4] == 0x0440 && page[5] == 0x0438 && page[6] == 0,
+                "the Cyrillic letters as their own units, then the NUL");
+    TEST_ASSERT(pos == page + 7, "and the cursor moves past the terminator");
+
+    peb_build_ustr(&us, &pos, page + 64, emo);
+    TEST_ASSERT(us.Length == 4 && us.Buffer == page + 7 && page[7] == 0xD83D && page[8] == 0xDE00,
+                "an emoji is a surrogate pair");
+
+    pos = page + 60;
+    peb_build_ustr(&us, &pos, page + 64, cyr);
+    TEST_ASSERT_EQ((uint64_t)us.Length, 0ull, "a string with no room is left empty");
+    TEST_ASSERT(page[60] == 0 && page[63] == 0xAAAA,
+                "terminated where it starts, the unit kept for a terminator untouched");
+    pos = page + 64;
+    peb_build_ustr(&us, &pos, page + 64, cyr);
+    TEST_ASSERT(us.Length == 0 && us.Buffer == (uint16_t *)0 && pos == page + 64,
+                "at the end of the page nothing is written at all");
+}
+
+/* A line that exactly fills its room is whole, ending in a character of the
+ * BMP or in a surrogate pair; one unit less drops the pair whole. And a
+ * buffer that cannot be had fails the build: the image name never stands in
+ * for arguments the process was given. */
+static void test_peb_cmdline_exact_fit(void)
+{
+    static uint8_t page[4096];
+    static const char cjk[] = "\xe4\xb8\xad\xe6\x96\x87";   /* two BMP characters */
+    static const char emo[] = "\xf0\x9f\x98\x80";             /* one surrogate pair */
+    RTL_USER_PROCESS_PARAMETERS *pp = (RTL_USER_PROCESS_PARAMETERS *)page;
+    const char *av1[2] = { "ab", cjk };
+    const char *av2[2] = { "ab", emo };
+    uint16_t *base = (uint16_t *)(page + sizeof(*pp));
+    uint16_t *buf;
+
+    /* "ab" + space + two characters: 5 units, then "C:\": 3, and two NULs. */
+    memset(page, 0, sizeof(page));
+    buf = base;
+    TEST_ASSERT_EQ((uint64_t)peb_build_cmdline_cwd(pp, &buf, base + 10, 2, av1, "img", "C:\\"), 0ull,
+                   "an exact fit is built");
+    TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 10ull, "with every unit of the line");
+    TEST_ASSERT(pp->CommandLine.Buffer && pp->CommandLine.Buffer[4] == 0x6587, "its last character kept");
+    TEST_ASSERT_EQ((uint64_t)pp->CurrentDirectoryDosPath.Length, 6ull, "and the directory after it");
+
+    memset(page, 0, sizeof(page));
+    buf = base;
+    (void)peb_build_cmdline_cwd(pp, &buf, base + 10, 2, av2, "img", "C:\\");
+    TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 10ull, "an exact fit ending in a pair is whole");
+    TEST_ASSERT(pp->CommandLine.Buffer && pp->CommandLine.Buffer[3] == 0xD83D && pp->CommandLine.Buffer[4] == 0xDE00,
+                "with both halves of the pair");
+
+    memset(page, 0, sizeof(page));
+    buf = base;
+    (void)peb_build_cmdline_cwd(pp, &buf, base + 9, 2, av2, "img", "C:\\");
+    TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 6ull, "one unit short drops the pair whole");
+
+    memset(page, 0, sizeof(page));
+    buf = base;
+    kmalloc_fail_next();
+    TEST_ASSERT_EQ((uint64_t)(int64_t)peb_build_cmdline_cwd(pp, &buf, base + 10, 2, av1, "img", "C:\\"),
+                   (uint64_t)(int64_t)-1, "a buffer that cannot be had fails the build");
+    kmalloc_fail_countdown_clear();
+    TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 0ull, "with no image name put in the arguments' place");
+
+    /* A plain 2,048-byte argument needs 2,049 bytes, not twice that: its
+     * buffer comes from the heap (a failed heap allocation fails the build),
+     * never a page run, even with a parameter area of two pages. */
+    {
+        uint8_t *two = (uint8_t *)pmm_alloc_run(2);
+        char *plain = (char *)kmalloc(2049u);
+        const char *av3[1];
+        uint16_t *b2;
+
+        if (!two || !plain) {
+            if (two) pmm_free_run(two, 2);
+            if (plain) kfree(plain);
+            TEST_SKIP("no memory for the two-page case");
+            return;
+        }
+        memset(plain, 'q', 2048u);
+        plain[2048] = '\0';
+        av3[0] = plain;
+        memset(two, 0, 8192u);
+        pp = (RTL_USER_PROCESS_PARAMETERS *)two;
+        b2 = (uint16_t *)(two + sizeof(*pp));
+        kmalloc_fail_next();
+        TEST_ASSERT_EQ((uint64_t)(int64_t)peb_build_cmdline_cwd(pp, &b2, (uint16_t *)(two + 8192u), 1, av3, "img",
+                                                                "C:\\"),
+                       (uint64_t)(int64_t)-1, "a 2,048-byte argument is sized exactly, on the heap");
+        kmalloc_fail_countdown_clear();
+        b2 = (uint16_t *)(two + sizeof(*pp));
+        TEST_ASSERT_EQ((uint64_t)peb_build_cmdline_cwd(pp, &b2, (uint16_t *)(two + 8192u), 1, av3, "img", "C:\\"),
+                       0ull, "and built whole");
+        TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 4096ull, "every unit of it");
+        kfree(plain);
+        pmm_free_run(two, 2);
+    }
+}
+
+/* The whole builder: two arguments of 700 Chinese characters are 4,204 bytes
+ * of UTF-8 but 1,404 UTF-16 units, which fit the page, so the command line is
+ * whole; a Chinese current directory sets aside its units, not its bytes. */
+static void test_peb_cmdline_long_unicode(void)
+{
+    static char a1[700 * 3 + 1], a2[700 * 3 + 1];
+    static const char cwd[] = "C:\\\xe4\xb8\xad\xe6\x96\x87";   /* C:\ and two characters */
+    const char *argv[3] = { "xy", a1, a2 };
+    uint8_t *page = (uint8_t *)pmm_alloc_run(1);
+    RTL_USER_PROCESS_PARAMETERS *pp = (RTL_USER_PROCESS_PARAMETERS *)page;
+    uint16_t *buf, *end;
+    uint32_t i;
+
+    if (!page) {
+        TEST_SKIP("no page for the process parameters");
+        return;
+    }
+    for (i = 0; i < 700; i++) {
+        a1[3 * i] = (char)0xE4; a1[3 * i + 1] = (char)0xB8; a1[3 * i + 2] = (char)0xAD;
+        a2[3 * i] = (char)0xE6; a2[3 * i + 1] = (char)0x96; a2[3 * i + 2] = (char)0x87;
+    }
+    a1[2100] = '\0';
+    a2[2100] = '\0';
+    memset(page, 0, 4096);
+    buf = (uint16_t *)(page + sizeof(*pp));
+    end = (uint16_t *)(page + 4096);
+    TEST_ASSERT_EQ((uint64_t)peb_build_cmdline_cwd(pp, &buf, end, 3, argv, "fallback", cwd), 0ull, "it is built");
+    TEST_ASSERT_EQ((uint64_t)pp->CommandLine.Length, 1404ull * 2u, "the whole line, 1,404 units");
+    TEST_ASSERT(pp->CommandLine.Buffer && pp->CommandLine.Buffer[0] == 'x' && pp->CommandLine.Buffer[3] == 0x4E2D &&
+                    pp->CommandLine.Buffer[1403] == 0x6587,
+                "its first and last characters as written");
+    TEST_ASSERT_EQ((uint64_t)pp->CurrentDirectoryDosPath.Length, 10ull, "the directory after it, five units");
+    TEST_ASSERT(pp->CurrentDirectoryDosPath.Buffer && pp->CurrentDirectoryDosPath.Buffer[3] == 0x4E2D,
+                "with its Chinese folder");
+    pmm_free_run(page, 1);
+}
+
+/* The command line is cut where its UTF-16 fills the units left, between
+ * characters: three Chinese characters (nine bytes) need three units, an
+ * emoji two, and a bad byte one U+FFFD. */
+static void test_peb_cmdline_fit_units(void)
+{
+    static const char zh[] = "\xe4\xb8\xad\xe6\x96\x87\xe5\xad\x97";   /* three characters */
+    static const char mix[] = "a\xf0\x9f\x98\x80" "b";                  /* a, emoji, b */
+    static const char bad[] = "a\xff" "b";
+
+    TEST_ASSERT_EQ((uint64_t)nt_utf8_fit_units(zh, 9, 3), 9ull, "three characters fill three units");
+    TEST_ASSERT_EQ((uint64_t)nt_utf8_fit_units(zh, 9, 2), 6ull, "two units keep two whole characters");
+    TEST_ASSERT_EQ((uint64_t)nt_utf8_fit_units(mix, 6, 2), 1ull, "an emoji is never split from its pair");
+    TEST_ASSERT_EQ((uint64_t)nt_utf8_fit_units(mix, 6, 3), 5ull, "with three units the emoji fits whole");
+    TEST_ASSERT_EQ((uint64_t)nt_utf8_fit_units(bad, 3, 3), 3ull, "a bad byte is one replacement unit");
+    TEST_ASSERT_EQ((uint64_t)nt_utf8_fit_units(zh, 9, 0), 0ull, "no units, no bytes");
 }
 
 /* ---- PEB OS version fields ---- */
@@ -814,6 +987,13 @@ void test_register_peb_teb(void)
     test_suite_register_cat("PEB/TEB: TEB offsets", test_teb_offsets, TEST_CAT_ABI);
     test_suite_register_cat("PEB/TEB: PEB offsets", test_peb_offsets, TEST_CAT_ABI);
     test_suite_register_cat("PEB/TEB: OS version", test_peb_os_version, TEST_CAT_ABI);
+    test_suite_register_cat("PEB/TEB: process strings in every script", test_peb_build_ustr_unicode, TEST_CAT_ABI);
+    test_suite_register_cat("PEB/TEB: the command line is cut between characters", test_peb_cmdline_fit_units,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("PEB/TEB: a long command line in any script is whole", test_peb_cmdline_long_unicode,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("PEB/TEB: a command line that fills its room is whole", test_peb_cmdline_exact_fit,
+                            TEST_CAT_ABI);
     test_suite_register_cat("PEB/TEB: populated", test_peb_populated, TEST_CAT_ABI);
     test_suite_register_cat("PEB/TEB: RTLPP content", test_rtlpp_content, TEST_CAT_ABI);
     /* S12: TLS expansion slots */

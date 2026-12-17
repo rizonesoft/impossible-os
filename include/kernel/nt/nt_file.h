@@ -69,6 +69,7 @@
 /* ---- File information structures ---------------------------------------- */
 
 #include "kernel/nt/filetime.h"
+#include "kernel/nt/nt_types.h"   /* OBJECT_ATTRIBUTES for nt_file_oa_path */
 
 typedef struct {
     FILETIME CreationTime;
@@ -336,9 +337,10 @@ NTSTATUS io_completion_validate_handle(HANDLE iocp_handle);
 
 struct file_object;
 
-/* 1 if `name` is in the upper-case expression `expr`, else 0. A name longer
- * than NT_DIR_EXPR_MAX matches nothing. */
-int nt_name_in_expression(const char *expr, const char *name);
+/* 1 if the UTF-8 `name` is in `expr`, else 0. `expr` is UTF-16 units folded by
+ * nls_upcase_char and ending in 0; the name is folded the same way, so '?'
+ * matches one unit. A name longer than NT_DIR_EXPR_MAX units matches nothing. */
+int nt_name_in_expression(const uint16_t *expr, const char *name);
 
 /* A caller's FileName (a UNICODE_STRING*, 0 for none), captured before the
  * call takes its Event. Only memory the caller cannot give fails the capture;
@@ -353,21 +355,22 @@ typedef struct nt_dir_name {
 
 NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n);
 
-/* The upper-case expression of a captured FileName into out[NT_DIR_EXPR_MAX +
- * 1]: "*" for none or an empty one, else its conversion or `defer`. */
-NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, char *out);
+/* The folded expression of a captured FileName into out[NT_DIR_EXPR_MAX + 1]
+ * units ending in 0: "*" for none or an empty one, else its fold, or `defer`.
+ * An embedded NUL or an unpaired surrogate is STATUS_OBJECT_NAME_INVALID. */
+NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, uint16_t *out);
 
 /* The expression a directory handle filters with: the FileName of its first
  * query, kept for the life of the handle whatever later calls pass; a later
- * call's FileName is captured but never converted. `*expr` is an upper-case
- * string ("*" for every name); `*first` is 1 when this call set it. Called
- * under the handle's directory query lock. */
+ * call's FileName is captured but never converted. `*expr` is the
+ * folded expression ("*" for every name); `*first` is 1 when this call set it.
+ * Called under the handle's directory query lock. */
 NTSTATUS nt_dir_search_expr(struct file_object *fo, const NT_DIR_NAME *name,
-                            const char **expr, int *first);
+                            const uint16_t **expr, int *first);
 
 /* Capture and convert in one step: the expression goes to
  * out[NT_DIR_EXPR_MAX + 1]. */
-NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out);
+NTSTATUS nt_dir_expr_from_user(uint64_t user_name, uint16_t *out);
 
 /* The VFS open flags of a native CreateDisposition, DesiredAccess and
  * CreateOptions, and the pledge and unveil gate a user-mode open passes on
@@ -375,6 +378,11 @@ NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out);
 struct task;
 uint32_t nt_file_disposition_to_vfs(uint32_t disp, uint32_t access, uint32_t options);
 NTSTATUS nt_file_open_gate(struct task *t, const char *path, uint32_t vfs_flags);
+/* The UTF-8 drive path an OBJECT_ATTRIBUTES names (UTF-16 in, \??\ dropped),
+ * shared by every native call that takes a file name; an empty name is
+ * STATUS_OBJECT_NAME_NOT_FOUND. */
+NTSTATUS nt_file_path_normalize(char *path);
+NTSTATUS nt_file_oa_path(const OBJECT_ATTRIBUTES *uoa, char *out, uint32_t cap);
 
 /* Registration for SSDT handlers (called from nt_syscall_register_ssdt) */
 void nt_file_register_ssdt(void);

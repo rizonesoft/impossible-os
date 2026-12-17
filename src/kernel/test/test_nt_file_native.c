@@ -13,6 +13,7 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/nt_unicode.h"
 #include "kernel/nt/nt_sync.h"
 #include "kernel/nt/zw.h"
 #include "kernel/nt/nt_syscall.h"
@@ -28,6 +29,24 @@
 #include "kernel/atomic.h"
 #include "libc/string.h"
 
+/* A path as the counted UTF-16 name a native caller passes: converted into
+ * w[VFS_MAX_NAME], which must outlive the UNICODE_STRING. */
+static void s48_wname(UNICODE_STRING *us, uint16_t *w, const char *path)
+{
+    uint32_t len;
+    int units;
+
+    for (len = 0; path[len]; len++)
+        ;
+    units = nt_utf8_to_wname(path, len, w, VFS_MAX_NAME);
+    if (units < 0)
+        units = 0;
+    us->Length = (uint16_t)(units * 2);
+    us->MaximumLength = (uint16_t)(units * 2);
+    us->_pad = 0;
+    us->Buffer = w;
+}
+
 /* ---- The FileName expression -------------------------------------------- */
 
 static void test_nt_name_in_expression(void)
@@ -35,11 +54,11 @@ static void test_nt_name_in_expression(void)
     char longname[NT_DIR_EXPR_MAX + 2];
     uint32_t i;
 
-    TEST_ASSERT_EQ(nt_name_in_expression("*", "anything.at.all"), 1, "* matches every name");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"*", "anything.at.all"), 1, "* matches every name");
     {
         /* A kept status that is not an error still fails the conversion. */
         NT_DIR_NAME dn;
-        char dx[NT_DIR_EXPR_MAX + 1];
+        uint16_t dx[NT_DIR_EXPR_MAX + 1];
 
         memset(&dn, 0, sizeof(dn));
         dn.present = 1;
@@ -51,7 +70,8 @@ static void test_nt_name_in_expression(void)
     }
     {
         /* A fixed-width expression (literals and '?') matches in one pass. */
-        static char fx_expr[242], fx_name[242];
+        static uint16_t fx_expr[242];
+        static char fx_name[242];
         uint32_t k;
 
         for (k = 0; k < 240u; k++) {
@@ -59,7 +79,7 @@ static void test_nt_name_in_expression(void)
             fx_name[k] = (char)('a' + k % 26u);
         }
         fx_expr[240] = 'Z';
-        fx_expr[241] = '\0';
+        fx_expr[241] = 0;
         fx_name[240] = 'z';
         fx_name[241] = '\0';
         TEST_ASSERT_EQ(nt_name_in_expression(fx_expr, fx_name), 1, "240 '?' and Z match a 241-character name ending z");
@@ -67,42 +87,52 @@ static void test_nt_name_in_expression(void)
         TEST_ASSERT_EQ(nt_name_in_expression(fx_expr, fx_name), 0, "and not one ending y");
         fx_name[240] = '\0';
         TEST_ASSERT_EQ(nt_name_in_expression(fx_expr, fx_name), 0, "nor a name one character short");
-        TEST_ASSERT_EQ(nt_name_in_expression("A?C.TXT", "abc.txt"), 1, "literals and '?' case aside");
-        TEST_ASSERT_EQ(nt_name_in_expression("A?C.TXT", "abc.txtx"), 0, "a longer name does not match");
+        TEST_ASSERT_EQ(nt_name_in_expression(u"A?C.TXT", "abc.txt"), 1, "literals and '?' case aside");
+        TEST_ASSERT_EQ(nt_name_in_expression(u"A?C.TXT", "abc.txtx"), 0, "a longer name does not match");
     }
-    TEST_ASSERT_EQ(nt_name_in_expression("*.TXT", "hello.txt"), 1, "*.TXT matches hello.txt, case aside");
-    TEST_ASSERT_EQ(nt_name_in_expression("*.TXT", "hello.doc"), 0, "*.TXT does not match hello.doc");
-    TEST_ASSERT_EQ(nt_name_in_expression("*.TXT", "txt"), 0, "nor a name with no dot");
-    TEST_ASSERT_EQ(nt_name_in_expression("H?LLO.TXT", "hallo.txt"), 1, "? is one character");
-    TEST_ASSERT_EQ(nt_name_in_expression("H?LLO.TXT", "hllo.txt"), 0, "and never none");
-    TEST_ASSERT_EQ(nt_name_in_expression("README", "readme"), 1, "a name with no wildcard is itself");
-    TEST_ASSERT_EQ(nt_name_in_expression("README", "readme.md"), 0, "and nothing longer");
-    TEST_ASSERT_EQ(nt_name_in_expression("A*B*C", "aXXbYYc"), 1, "two stars");
-    TEST_ASSERT_EQ(nt_name_in_expression("A*B*C", "aXXcYYb"), 0, "two stars in order");
-    TEST_ASSERT_EQ(nt_name_in_expression("<.TXT", "a.b.txt"), 1, "< runs up to the last dot");
-    TEST_ASSERT_EQ(nt_name_in_expression("<.TXT", "a.txt.b"), 0, "and not past it");
-    TEST_ASSERT_EQ(nt_name_in_expression("<", "a.b"), 0, "< alone stops at a dot");
-    TEST_ASSERT_EQ(nt_name_in_expression("<", "abc"), 1, "and takes a name with none");
-    TEST_ASSERT_EQ(nt_name_in_expression(">>>", "ab"), 1, "> matches nothing at the end");
-    TEST_ASSERT_EQ(nt_name_in_expression(">>>", "abcd"), 0, "and one character elsewhere");
-    TEST_ASSERT_EQ(nt_name_in_expression("A>.TXT", "a.txt"), 1, "> matches nothing before a dot");
-    TEST_ASSERT_EQ(nt_name_in_expression("ABC\"", "abc"), 1, "\" matches nothing at the end");
-    TEST_ASSERT_EQ(nt_name_in_expression("ABC\"", "abc."), 1, "or a dot");
-    TEST_ASSERT_EQ(nt_name_in_expression("ABC\"", "abcd"), 0, "and nothing else");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"*.TXT", "hello.txt"), 1, "*.TXT matches hello.txt, case aside");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"*.TXT", "hello.doc"), 0, "*.TXT does not match hello.doc");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"*.TXT", "txt"), 0, "nor a name with no dot");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"H?LLO.TXT", "hallo.txt"), 1, "? is one character");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"H?LLO.TXT", "hllo.txt"), 0, "and never none");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"README", "readme"), 1, "a name with no wildcard is itself");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"README", "readme.md"), 0, "and nothing longer");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"A*B*C", "aXXbYYc"), 1, "two stars");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"A*B*C", "aXXcYYb"), 0, "two stars in order");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"<.TXT", "a.b.txt"), 1, "< runs up to the last dot");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"<.TXT", "a.txt.b"), 0, "and not past it");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"<", "a.b"), 0, "< alone stops at a dot");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"<", "abc"), 1, "and takes a name with none");
+    TEST_ASSERT_EQ(nt_name_in_expression(u">>>", "ab"), 1, "> matches nothing at the end");
+    TEST_ASSERT_EQ(nt_name_in_expression(u">>>", "abcd"), 0, "and one character elsewhere");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"A>.TXT", "a.txt"), 1, "> matches nothing before a dot");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"ABC\"", "abc"), 1, "\" matches nothing at the end");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"ABC\"", "abc."), 1, "or a dot");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"ABC\"", "abcd"), 0, "and nothing else");
+    /* Names past ASCII: the name is UTF-8, the expression folded units, and
+     * '?' is one unit, so a pair needs two. */
+    TEST_ASSERT_EQ(nt_name_in_expression(u"\u00C9T\u00C9.TXT", "\xc3\xa9t\xc3\xa9.txt"), 1,
+                   "an accented name matches its fold");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"\u041F*", "\xd0\xbf\xd1\x80\xd0\xb8"), 1,
+                   "a Cyrillic name matches across case");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"?.TXT", "\xe4\xb8\xad.txt"), 1, "a Chinese character is one unit");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"?.TXT", "\xf0\x9f\x98\x80.txt"), 0,
+                   "an emoji is two units, not one");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"??.TXT", "\xf0\x9f\x98\x80.txt"), 1, "and two '?' take it");
 
     for (i = 0; i <= NT_DIR_EXPR_MAX; i++)
         longname[i] = 'a';
     longname[NT_DIR_EXPR_MAX + 1] = '\0';
-    TEST_ASSERT_EQ(nt_name_in_expression("*A", longname), 0, "a name past the component limit matches nothing");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"*A", longname), 0, "a name past the component limit matches nothing");
     longname[NT_DIR_EXPR_MAX] = '\0';
-    TEST_ASSERT_EQ(nt_name_in_expression("*A", longname), 1, "a name at the limit is matched");
+    TEST_ASSERT_EQ(nt_name_in_expression(u"*A", longname), 1, "a name at the limit is matched");
     {
         /* A run of < over the longest dotless name: each row fills each
          * position once, and the answer is still a match. */
-        char many[NT_DIR_EXPR_MAX + 1];
+        uint16_t many[NT_DIR_EXPR_MAX + 1];
         for (i = 0; i < NT_DIR_EXPR_MAX; i++)
             many[i] = DOS_STAR;
-        many[NT_DIR_EXPR_MAX] = '\0';
+        many[NT_DIR_EXPR_MAX] = 0;
         TEST_ASSERT_EQ(nt_name_in_expression(many, longname), 1, "a full row of < matches a dotless name");
     }
 }
@@ -110,14 +140,16 @@ static void test_nt_name_in_expression(void)
 static void test_nt_dir_expr_from_user(void)
 {
     static uint16_t wide[] = { '*', '.', 't', 'x', 't' };
-    static uint16_t bad[] = { 'a', 0x00E9 };
+    static uint16_t accent[] = { 'a', 0x00E9 };
+    static uint16_t lone[] = { 'a', 0xD83D, 'b' };
+    static uint16_t nul[] = { 'a', 0, 'b' };
     UNICODE_STRING us = { .Length = sizeof(wide), .MaximumLength = sizeof(wide), .Buffer = wide };
-    char out[NT_DIR_EXPR_MAX + 1];
+    uint16_t out[NT_DIR_EXPR_MAX + 1];
 
     TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user(0, out), (uint64_t)STATUS_SUCCESS, "no FileName");
-    TEST_ASSERT(out[0] == '*' && out[1] == '\0', "is every name");
+    TEST_ASSERT(out[0] == '*' && out[1] == 0, "is every name");
     TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user((uint64_t)&us, out), (uint64_t)STATUS_SUCCESS, "a FileName");
-    TEST_ASSERT(out[0] == '*' && out[2] == 'T' && out[4] == 'T' && out[5] == '\0', "is kept in upper case");
+    TEST_ASSERT(out[0] == '*' && out[2] == 'T' && out[4] == 'T' && out[5] == 0, "is kept in upper case");
     us.Length = 3;
     TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user((uint64_t)&us, out), (uint64_t)STATUS_OBJECT_NAME_INVALID,
                    "half a character is refused");
@@ -125,10 +157,19 @@ static void test_nt_dir_expr_from_user(void)
     us.MaximumLength = 2;
     TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user((uint64_t)&us, out), (uint64_t)STATUS_OBJECT_NAME_INVALID,
                    "a length past the capacity is refused");
-    us.Buffer = bad;
-    us.Length = us.MaximumLength = sizeof(bad);
+    us.Buffer = accent;
+    us.Length = us.MaximumLength = sizeof(accent);
+    TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user((uint64_t)&us, out), (uint64_t)STATUS_SUCCESS,
+                   "a character past ASCII is taken");
+    TEST_ASSERT(out[0] == 'A' && out[1] == 0x00C9 && out[2] == 0, "and folded like ASCII");
+    us.Buffer = lone;
+    us.Length = us.MaximumLength = sizeof(lone);
     TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user((uint64_t)&us, out), (uint64_t)STATUS_OBJECT_NAME_INVALID,
-                   "a character past ASCII is refused, not folded");
+                   "an unpaired surrogate is refused");
+    us.Buffer = nul;
+    us.Length = us.MaximumLength = sizeof(nul);
+    TEST_ASSERT_EQ((uint64_t)nt_dir_expr_from_user((uint64_t)&us, out), (uint64_t)STATUS_OBJECT_NAME_INVALID,
+                   "an embedded NUL is refused");
 }
 
 /* ---- The Event of a native I/O call -------------------------------------- */
@@ -440,9 +481,10 @@ static void test_nt_io_user_buffer_refused(void)
 
     {
         /* A handle out-parameter in the kernel: nothing is created. */
-        static const UNICODE_STRING kname = { .Length = sizeof(dir_name) - 1,
-                                              .MaximumLength = sizeof(dir_name),
-                                              .Buffer = (uint16_t *)(uintptr_t)dir_name };
+        static const uint16_t dir_name_w[] = u"C:\\Impossible\\test_s35_av_new.txt";
+        static const UNICODE_STRING kname = { .Length = sizeof(dir_name_w) - 2,
+                                              .MaximumLength = sizeof(dir_name_w),
+                                              .Buffer = (uint16_t *)(uintptr_t)dir_name_w };
         OBJECT_ATTRIBUTES koa;
         HANDLE kh = 0;
         memset(&koa, 0, sizeof(koa));
@@ -934,6 +976,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     static struct vfs_ops ops, file_ops, dir_ops;
     static struct vfs_fs_driver drv;
     static char path[] = "?:\\F";
+    static uint16_t path_w[VFS_MAX_NAME];
     static UNICODE_STRING name;
     OBJECT_ATTRIBUTES oa;
     HANDLE holder, kh = 0;
@@ -984,9 +1027,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         return;
     }
     path[0] = letter;
-    name.Length = sizeof(path) - 1;
-    name.MaximumLength = sizeof(path);
-    name.Buffer = (uint16_t *)(uintptr_t)path;
+    s48_wname(&name, path_w, path);
     holder = ob_create_file_handle(path, VFS_O_READ);
     TEST_ASSERT(holder != INVALID_HANDLE_VALUE, "the file opens");
     memset(&oa, 0, sizeof(oa));
@@ -1331,6 +1372,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
      * reports the shortage, not a collision. */
     {
         static char npath[] = "?:\\N";
+        static uint16_t npath_w[VFS_MAX_NAME];
         static UNICODE_STRING nname;
         OBJECT_ATTRIBUTES noa;
         HANDLE_TABLE *ht = &task_current()->handle_table;
@@ -1339,9 +1381,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         NTSTATUS st;
 
         npath[0] = letter;
-        nname.Length = sizeof(npath) - 1;
-        nname.MaximumLength = sizeof(npath);
-        nname.Buffer = (uint16_t *)(uintptr_t)npath;
+        s48_wname(&nname, npath_w, npath);
         memset(&noa, 0, sizeof(noa));
         noa.Length = sizeof(noa);
         noa.ObjectName = &nname;
@@ -1515,13 +1555,12 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         /* A create the driver refuses as read-only is write-protected too. */
         {
             static char rpath[] = "?:\\N";
+            static uint16_t rpath_w[VFS_MAX_NAME];
             static UNICODE_STRING rname;
             OBJECT_ATTRIBUTES roa = oa;
 
             rpath[0] = letter;
-            rname.Length = sizeof(rpath) - 1;
-            rname.MaximumLength = sizeof(rpath);
-            rname.Buffer = (uint16_t *)(uintptr_t)rpath;
+            s48_wname(&rname, rpath_w, rpath);
             roa.ObjectName = &rname;
             s43_new_exists = 0;
             x1 = 0;
@@ -1600,6 +1639,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
      * a name the open creates has nothing to truncate. */
     {
         static char cpath[] = "?:\\N";
+        static uint16_t cpath_w[VFS_MAX_NAME];
         static UNICODE_STRING cname;
         OBJECT_ATTRIBUTES coa = oa;
         static const uint32_t make[] = { FILE_SUPERSEDE, FILE_OVERWRITE_IF };
@@ -1612,9 +1652,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         if (ch)
             NtClose(&task_current()->handle_table, ch);
         cpath[0] = letter;
-        cname.Length = sizeof(cpath) - 1;
-        cname.MaximumLength = sizeof(cpath);
-        cname.Buffer = (uint16_t *)(uintptr_t)cpath;
+        s48_wname(&cname, cpath_w, cpath);
         coa.ObjectName = &cname;
         for (i = 0; i < 2; i++) {
             ch = 0;
@@ -1636,15 +1674,14 @@ static void test_nt_create_failed_delivery_keeps_file(void)
      * collides and keeps no hold on it; opening it still opens. */
     {
         static char dpath[] = "?:\\D";
+        static uint16_t dpath_w[VFS_MAX_NAME];
         static UNICODE_STRING dname;
         OBJECT_ATTRIBUTES doa;
         static const uint32_t dispositions[] = { FILE_OVERWRITE, FILE_OVERWRITE_IF, FILE_SUPERSEDE };
         HANDLE dh;
 
         dpath[0] = letter;
-        dname.Length = sizeof(dpath) - 1;
-        dname.MaximumLength = sizeof(dpath);
-        dname.Buffer = (uint16_t *)(uintptr_t)dpath;
+        s48_wname(&dname, dpath_w, dpath);
         doa = oa;
         doa.ObjectName = &dname;
         s43_open_calls = 0;
@@ -1737,13 +1774,12 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         }
         {
             static char mpath[] = "?:\\N";
+            static uint16_t mpath_w[VFS_MAX_NAME];
             static UNICODE_STRING mname;
             OBJECT_ATTRIBUTES moa = oa;
 
             mpath[0] = letter;
-            mname.Length = sizeof(mpath) - 1;
-            mname.MaximumLength = sizeof(mpath);
-            mname.Buffer = (uint16_t *)(uintptr_t)mpath;
+            s48_wname(&mname, mpath_w, mpath);
             moa.ObjectName = &mname;
             s43_new_exists = 0;
             s43_create_ok = 1;
@@ -1954,6 +1990,8 @@ static struct vfs_node s35_fx_dir, s35_fx_kids[3];
 static int s35_fx_bad_index = -1;
 static char s35_fx_bad_name;
 static int s35_fx_txt;                               /* names are "A.TXT" and so on */
+static int s35_fx_long;                              /* names are "A" and s35_fx_tail */
+static const char *s35_fx_tail = "-long-file-name.txt";
 
 static uint32_t s35_fx_reads;
 
@@ -1969,6 +2007,8 @@ static int s35_fx_readdir(struct vfs_node *node, uint32_t index, struct vfs_dire
     out->name[0] = (char)('A' + index);
     if (s35_fx_txt)
         memcpy(out->name + 1, ".TXT", 5);
+    else if (s35_fx_long)
+        memcpy(out->name + 1, s35_fx_tail, strlen(s35_fx_tail) + 1u);
     out->type = VFS_FILE;
     return VFS_DIR_ENTRY;
 }
@@ -1977,12 +2017,15 @@ static struct vfs_node *s35_fx_finddir(struct vfs_node *node, const char *name)
 {
     (void)node;
     if (name[0] == s35_fx_bad_name || name[0] < 'A' || name[0] > 'C' ||
-        (s35_fx_txt ? strcmp(name + 1, ".TXT") != 0 : name[1] != 0))
+        (s35_fx_txt ? strcmp(name + 1, ".TXT") != 0
+                    : s35_fx_long ? strcmp(name + 1, s35_fx_tail) != 0 : name[1] != 0))
         return (struct vfs_node *)0;
     return &s35_fx_kids[name[0] - 'A'];
 }
 
 static struct vfs_ops s35_fx_ops = { .finddir = s35_fx_finddir, .readdir_entry = s35_fx_readdir };
+static struct vfs_ops s35_fx_alias_ops = { .finddir = s35_fx_finddir, .readdir_entry = s35_fx_readdir,
+                                           .short_names = 1u };
 
 /* The names a FileDirectoryInformation buffer holds, as one letter each. */
 static uint32_t s35_fx_names(const uint8_t *buf, uint64_t info, char *out, uint64_t *sizes)
@@ -2102,9 +2145,9 @@ static void test_nt_dir_full_batch_stops(void)
         memset(&ff, 0, sizeof(ff));
         mutex_init(&ff.dir_lock, "nt_dir_query");
         ff.vfs_node = &s35_fx_dir;
-        ff.search_expr = (char *)kmalloc(6);
+        ff.search_expr = (uint16_t *)kmalloc(sizeof(u"*.TXT"));
         if (!ff.search_expr) { TEST_SKIP("no memory for the expression"); return; }
-        memcpy(ff.search_expr, "*.TXT", 6);
+        memcpy(ff.search_expr, u"*.TXT", sizeof(u"*.TXT"));
         s35_fx_txt = 1;
         s35_fx_reads = 0;
         TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&ff, &s35_fx_dir, fbuf, sizeof(fbuf), &info,
@@ -2122,9 +2165,9 @@ static void test_nt_dir_full_batch_stops(void)
             memset(&ff, 0, sizeof(ff));
             mutex_init(&ff.dir_lock, "nt_dir_query");
             ff.vfs_node = &s35_fx_dir;
-            ff.search_expr = (char *)kmalloc(7);
+            ff.search_expr = (uint16_t *)kmalloc(sizeof(u"A*\"TXT"));
             if (!ff.search_expr) { s35_fx_txt = 0; TEST_SKIP("no memory for the expression"); return; }
-            memcpy(ff.search_expr, "A*\"TXT", 7);
+            memcpy(ff.search_expr, u"A*\"TXT", sizeof(u"A*\"TXT"));
             s35_fx_reads = 0;
             TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&ff, &s35_fx_dir, dbuf, sizeof(dbuf), &info,
                                                        FileDirectoryInformation, 0),
@@ -2135,6 +2178,112 @@ static void test_nt_dir_full_batch_stops(void)
             kfree(ff.search_expr);
         }
         s35_fx_txt = 0;
+    }
+
+    /* On a volume with 8.3 aliases, an expression longer than any alias can
+     * match only a long name, so it still bounds the batch: 70 bytes are left
+     * after the 20-character match, room for a one-letter record (66) and
+     * not for another match (104). */
+    {
+        static uint8_t lbuf[104u + 70u];
+        static const uint16_t lexpr[] = u"A-LONG-FILE-NAME.TXT";
+        FILE_OBJECT fl;
+
+        s35_fx_dir.ops = &s35_fx_alias_ops;
+        memset(&fl, 0, sizeof(fl));
+        mutex_init(&fl.dir_lock, "nt_dir_query");
+        fl.vfs_node = &s35_fx_dir;
+        fl.search_expr = (uint16_t *)kmalloc(sizeof(lexpr));
+        if (!fl.search_expr) { s35_fx_dir.ops = &s35_fx_ops; TEST_SKIP("no memory for the expression"); return; }
+        memcpy(fl.search_expr, lexpr, sizeof(lexpr));
+        s35_fx_long = 1;
+        s35_fx_reads = 0;
+        TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fl, &s35_fx_dir, lbuf, sizeof(lbuf), &info,
+                                                   FileDirectoryInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "a long literal on an aliased volume finds its file");
+        TEST_ASSERT_EQ(s35_fx_reads, 1u, "and reads no entry once no other match could fit");
+        TEST_ASSERT_EQ(fl.dir_enum_index, 1u, "the cursor stands on the next entry");
+        kfree(fl.search_expr);
+
+        /* A ten-letter name with no dot is no 8.3 alias either, though no
+         * longer than one: 70 bytes left after its 88-byte record hold a
+         * one-letter record and not another match (84). */
+        {
+            static uint8_t sbuf[88u + 70u];
+            static const uint16_t sexpr[] = u"ABCDEFGHIJ";
+
+            s35_fx_tail = "BCDEFGHIJ";
+            memset(&fl, 0, sizeof(fl));
+            mutex_init(&fl.dir_lock, "nt_dir_query");
+            fl.vfs_node = &s35_fx_dir;
+            fl.search_expr = (uint16_t *)kmalloc(sizeof(sexpr));
+            if (fl.search_expr) {
+                memcpy(fl.search_expr, sexpr, sizeof(sexpr));
+                s35_fx_reads = 0;
+                TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fl, &s35_fx_dir, sbuf, sizeof(sbuf), &info,
+                                                           FileDirectoryInformation, 0),
+                               (uint64_t)STATUS_SUCCESS, "a literal no alias could be finds its file");
+                TEST_ASSERT_EQ(s35_fx_reads, 1u, "and reads no entry after it");
+                kfree(fl.search_expr);
+            } else {
+                TEST_SKIP("no memory for the expression");
+            }
+            s35_fx_tail = "-long-file-name.txt";
+        }
+
+        /* "ABCDEFGH.TXT" has the 8.3 shape, so an alias could match it and
+         * a one-letter record still bounds the batch: 70 bytes left after
+         * its 88-byte record keep it reading. */
+        {
+            static uint8_t abuf[88u + 70u];
+            static const uint16_t aexpr[] = u"ABCDEFGH.TXT";
+
+            s35_fx_tail = "BCDEFGH.TXT";
+            memset(&fl, 0, sizeof(fl));
+            mutex_init(&fl.dir_lock, "nt_dir_query");
+            fl.vfs_node = &s35_fx_dir;
+            fl.search_expr = (uint16_t *)kmalloc(sizeof(aexpr));
+            if (fl.search_expr) {
+                memcpy(fl.search_expr, aexpr, sizeof(aexpr));
+                s35_fx_reads = 0;
+                TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fl, &s35_fx_dir, abuf, sizeof(abuf), &info,
+                                                           FileDirectoryInformation, 0),
+                               (uint64_t)STATUS_SUCCESS, "an 8.3-shaped literal finds its file");
+                TEST_ASSERT_EQ(s35_fx_reads, 4u, "and the batch goes on while an alias could still match");
+                kfree(fl.search_expr);
+            } else {
+                TEST_SKIP("no memory for the expression");
+            }
+            s35_fx_tail = "-long-file-name.txt";
+        }
+
+        /* "A.BCDE" could be an alias read from a damaged entry (a raw base
+         * of A.BCDE, no extension), so a one-letter record still bounds the
+         * batch: 70 bytes left after its 80-byte record keep it reading. */
+        {
+            static uint8_t dbuf2[80u + 70u];
+            static const uint16_t dexpr[] = u"A.BCDE";
+
+            s35_fx_tail = ".BCDE";
+            memset(&fl, 0, sizeof(fl));
+            mutex_init(&fl.dir_lock, "nt_dir_query");
+            fl.vfs_node = &s35_fx_dir;
+            fl.search_expr = (uint16_t *)kmalloc(sizeof(dexpr));
+            if (fl.search_expr) {
+                memcpy(fl.search_expr, dexpr, sizeof(dexpr));
+                s35_fx_reads = 0;
+                TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fl, &s35_fx_dir, dbuf2, sizeof(dbuf2), &info,
+                                                           FileDirectoryInformation, 0),
+                               (uint64_t)STATUS_SUCCESS, "a literal a damaged alias could be finds its file");
+                TEST_ASSERT_EQ(s35_fx_reads, 4u, "and the batch goes on while a one-letter record fits");
+                kfree(fl.search_expr);
+            } else {
+                TEST_SKIP("no memory for the expression");
+            }
+            s35_fx_tail = "-long-file-name.txt";
+        }
+        s35_fx_long = 0;
+        s35_fx_dir.ops = &s35_fx_ops;
     }
 
     /* One record needs a buffer of one record, whatever the caller offers. */
@@ -2222,7 +2371,7 @@ static void test_nt_dir_queries_independent(void)
     for (i = 0; i < S35_IND_OBJS; i++)
         if (s35_ind_fo[i].search_expr) {
             kfree(s35_ind_fo[i].search_expr);
-            s35_ind_fo[i].search_expr = (char *)0;
+            s35_ind_fo[i].search_expr = (uint16_t *)0;
         }
 }
 

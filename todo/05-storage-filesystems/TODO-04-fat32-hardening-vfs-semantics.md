@@ -1060,6 +1060,7 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 
 - [ ] A VFS name holds 255 UTF-16 units of any script: the directory entry, node and FAT32 listing take it from storage sized for the name, not from a longer fixed array in each, and no kernel stack grows
 - [ ] A path holds 32,767 units: open, create, rename, delete, the current directory and module paths; a longer one is refused by name, never cut
+- [ ] Renaming a folder checks its open descendants' paths: a handle under it whose new path would pass the limit refuses the rename, so no open file's `fo->path` outgrows `VFS_MAX_PATH` (XREF: 02-kernel-core/TODO-12 section 48)
 - [ ] IXFS stores the same names: today `src/kernel/fs/ixfs/ixfs_ops.c` cuts a name at 251 bytes on create, mkdir and rename; until its on-disk entry holds more, it refuses the name
 - [ ] FAT32 lists, opens and creates names up to 255 units, and the 8.3 fallback for long ones goes
 - [ ] Tests: 255 Chinese characters and 255 emoji units on FAT32, 252 to 255 letters on IXFS, a 40-level path past 512 bytes; one character more is refused in each, with nothing written

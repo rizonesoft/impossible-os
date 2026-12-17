@@ -1271,20 +1271,27 @@ static int argv_arg_needs_quote(const char *a)
     return 0;
 }
 
-uint32_t argv_to_cmdline(int argc, const char *const *argv, char *out, uint32_t max)
+/* The encoder behind argv_to_cmdline and argv_cmdline_len: with `out` NULL
+ * it writes nothing and counts the line's bytes, returning `max` the moment
+ * the count would pass it when it is nonzero. */
+static uint64_t argv_encode(int argc, const char *const *argv, char *out, uint32_t max)
 {
-    uint32_t w = 0;                         /* bytes written (excl NUL) */
+    uint64_t w = 0;                         /* bytes written or counted (excl NUL) */
     int i;
     int trunc = 0;
 
     /* Append one byte, reserving the final slot for NUL; sets trunc on overflow. */
     #define CMDL_PUT(ch) do { \
-            if (w + 1u < max) out[w++] = (char)(ch); else trunc = 1; \
+            if (!out) { if (++w == max) return max; } \
+            else if (w + 1u < max) out[w++] = (char)(ch); \
+            else trunc = 1; \
         } while (0)
 
-    if (max == 0)
-        return 0;
-    out[0] = '\0';
+    if (out) {
+        if (max == 0)
+            return 0;
+        out[0] = '\0';
+    }
     if (argc <= 0 || !argv) {
         return 0;
     }
@@ -1298,11 +1305,12 @@ uint32_t argv_to_cmdline(int argc, const char *const *argv, char *out, uint32_t 
      * backslashes verbatim. */
     for (i = 0; i < argc && !trunc; i++) {
         const char *a = argv[i] ? argv[i] : "";
-        int quote = argv_arg_needs_quote(a);
+        int quote;
         uint32_t j = 0;
 
         if (i > 0)
             CMDL_PUT(' ');
+        quote = argv_arg_needs_quote(a);   /* after the separator: a capped count may end there */
         if (quote)
             CMDL_PUT('"');
 
@@ -1329,8 +1337,22 @@ uint32_t argv_to_cmdline(int argc, const char *const *argv, char *out, uint32_t 
     }
 
     #undef CMDL_PUT
+    if (!out)
+        return w;
     out[w] = '\0';
     return trunc ? max : w;
+}
+
+uint32_t argv_to_cmdline(int argc, const char *const *argv, char *out, uint32_t max)
+{
+    if (max == 0)
+        return 0;   /* no room, whatever `out` is: the counting form is argv_cmdline_len */
+    return (uint32_t)argv_encode(argc, argv, out, max);
+}
+
+uint64_t argv_cmdline_len(int argc, const char *const *argv, uint32_t cap)
+{
+    return argv_encode(argc, argv, (char *)0, cap);
 }
 
 uint32_t argv_frame_bytes(int argc, const char *const *argv)

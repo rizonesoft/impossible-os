@@ -195,3 +195,11 @@ _Static_assert(
 _Static_assert(
     __builtin_offsetof(PEB, TlsBitmapBits) == 0x238,
     "PEB.TlsBitmapBits");
+
+/* A UNICODE_STRING over the UTF-8 string s, written as UTF-16 (invalid bytes
+ * become U+FFFD) at *buf_pos with its NUL and never at or past end; *buf_pos
+ * moves past it. A string that does not fit is left empty. Used to build the
+ * PEB's process parameters and loader names (sched/task.c). */
+void peb_build_ustr(UNICODE_STRING *us, uint16_t **buf_pos, const uint16_t *end, const char *s);
+int peb_build_cmdline_cwd(RTL_USER_PROCESS_PARAMETERS *pp, uint16_t **buf_pos, const uint16_t *end,
+                          int argc, const char *const *argv, const char *fallback, const char *cwd);

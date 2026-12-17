@@ -15,9 +15,10 @@
  *     into kernel memory before any validation acts on the contents.
  *   - Stateless / re-entrant: no shared mutable state, safe on all CPUs.
  *   - Transcoding (UTF-16 to/from UTF-8 or code pages) is owned by the code-page
- *     conversion layer, NOT here. This layer keeps validated data as UTF-16 and
- *     offers only a lossless ASCII-range narrowing bridge (`nt_unicode_to_ascii`)
- *     for interim char* consumers.
+ *     conversion layer (nls_cp.c). File names cross between UTF-16 and the VFS's
+ *     UTF-8 through nt_wname_to_utf8 / nt_utf8_to_wname, which call it; the
+ *     ASCII narrowing bridge (`nt_unicode_to_ascii`) remains for names that are
+ *     not file names yet.
  * ============================================================================ */
 
 #pragma once
@@ -89,3 +90,41 @@ NTSTATUS nt_encode_unicode_string(UNICODE_STRING *us, uint16_t *wbuf,
  */
 NTSTATUS nt_unicode_to_ascii(const uint16_t *wbuf, uint32_t wchars, char *abuf,
                              uint32_t abuf_size, uint32_t *out_len);
+
+/*
+ * nt_wname_check -- STATUS_OBJECT_NAME_INVALID when a counted UTF-16 name in
+ * kernel memory holds an embedded NUL or an unpaired surrogate, else success.
+ */
+NTSTATUS nt_wname_check(const uint16_t *w, uint32_t units);
+
+/*
+ * nt_wname_to_utf8 -- a counted UTF-16 file name, already copied into kernel
+ * memory, as a NUL-terminated UTF-8 string in out[cap].
+ *
+ * Refuses an embedded NUL or an unpaired surrogate (STATUS_OBJECT_NAME_INVALID),
+ * so a name never aliases a shorter or different one; STATUS_NAME_TOO_LONG when
+ * the UTF-8 and its terminator do not fit cap. *out_len (may be NULL) receives
+ * the byte length written, excluding the NUL.
+ */
+NTSTATUS nt_wname_to_utf8(const uint16_t *w, uint32_t units, char *out, uint32_t cap,
+                          uint32_t *out_len);
+
+/*
+ * nt_utf8_to_wname -- a UTF-8 name of len bytes as UTF-16 units in dst[cap].
+ *
+ * Bytes that are not UTF-8 (a name a foreign writer stored) each become U+FFFD.
+ * Returns the units written, or a negative value when they do not fit; dst NULL
+ * only counts. A name never needs more units than it has bytes.
+ */
+int nt_utf8_to_wname(const char *s, uint32_t len, uint16_t *dst, uint32_t cap);
+
+/*
+ * nt_utf8_fit_units -- the byte length of the longest prefix of the UTF-8
+ * string s[len] whose UTF-16 form (as nt_utf8_to_wname converts it, a bad
+ * byte one U+FFFD) takes at most `units` units. The prefix ends between
+ * scalars, never inside a character or a surrogate pair.
+ */
+uint32_t nt_utf8_fit_units(const char *s, uint32_t len, uint32_t units);
+
+/* nt_utf8_units -- how many UTF-16 units the UTF-8 string s[len] converts to. */
+uint32_t nt_utf8_units(const char *s, uint32_t len);

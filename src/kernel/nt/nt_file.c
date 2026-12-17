@@ -25,6 +25,8 @@
 #include "kernel/ob/ob_file.h"
 #include "kernel/ob/handle_table.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/nt/nt_unicode.h"   /* nt_wname_to_utf8 / nt_utf8_to_wname */
+#include "kernel/nt/nls.h"          /* nls_upcase_char: the expression fold */
 #include "kernel/sched/task.h"
 #include "kernel/nt/pledge.h"
 #include "kernel/nt/zw.h"           /* ssdt_previous_mode via pledge_user_mode */
@@ -77,67 +79,49 @@ static FILETIME vfs_seconds_to_filetime(uint32_t secs)
     return base + (uint64_t)secs * FILETIME_TICKS_PER_SECOND;
 }
 
-/* Copy ASCII name to UTF-16LE buffer. Returns bytes written (not chars). */
-static uint32_t ascii_to_utf16(const char *src, uint16_t *dst, uint32_t max_chars)
+/* A decoded native path as the VFS takes it: the \\??\\ prefix of the DOS
+ * device namespace removed, so "\\??\\X:\\a" and "X:\\a" name one file in
+ * every call, and an empty name refused, never read as the current directory. */
+NTSTATUS nt_file_path_normalize(char *path)
 {
-    uint32_t i;
-    for (i = 0; i < max_chars && src[i]; i++)
-        dst[i] = (uint16_t)(uint8_t)src[i];
-    return i * 2;  /* byte count */
-}
+    if (path[0] == '\\' && path[1] == '?' && path[2] == '?' && path[3] == '\\') {
+        uint32_t i, j = 0;
 
-/* Narrow a counted UTF-16 name to an ASCII C string in out[cap], validating the
- * full counted-string contract and failing closed. Callers MUST pass values
- * ALREADY snapshotted from caller-owned memory into locals (len_bytes/max_bytes/
- * buf read once), so the validation is bound to the data used -- no TOCTOU
- * re-read of a mutable UNICODE_STRING between the check and the copy. Rejects:
- * odd len (not whole WCHARs), len past the declared capacity, over-long (> cap-1
- * chars), embedded NUL (would truncate the counted name into a SHORTER aliased C
- * string), and any non-ASCII code unit (a lossy fold would alias to an unrelated
- * path). Real UTF-16/code-page conversion at this boundary is deferred; this is
- * the fail-closed ASCII narrowing shared by the file-name syscalls. */
-static NTSTATUS nt_wname_to_ascii(const uint16_t *buf, uint32_t len_bytes,
-                                  uint32_t max_bytes, char *out, uint32_t cap,
-                                  uint32_t *out_chars)
-{
-    uint32_t chars, i;
-    if (!buf || cap == 0)
-        return STATUS_INVALID_PARAMETER;
-    if ((len_bytes & 1u) || len_bytes > max_bytes)
-        return STATUS_OBJECT_NAME_INVALID;
-    chars = len_bytes / 2u;
-    if (chars + 1u > cap)
-        return STATUS_NAME_TOO_LONG;
-    for (i = 0; i < chars; i++) {
-        uint16_t wc = buf[i];
-        if (wc == 0u || wc > 0x7Fu)
-            return STATUS_OBJECT_NAME_INVALID;
-        out[i] = (char)wc;
+        for (i = 4; path[i]; i++)
+            path[j++] = path[i];
+        path[j] = '\0';
     }
-    out[chars] = '\0';
-    if (out_chars)
-        *out_chars = chars;
-    return STATUS_SUCCESS;
+    return path[0] ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-/* The ASCII path a caller's OBJECT_ATTRIBUTES names. The attributes, the
- * UNICODE_STRING and the name's bytes are each copied in by previous mode
+/* The UTF-8 path a caller's OBJECT_ATTRIBUTES names, in out[cap], for every
+ * native file call that takes a name (create and open, delete, the attribute
+ * queries), so they all resolve one name to one file. The attributes, the
+ * UNICODE_STRING and the name's units are each copied in by previous mode
  * before they are read, so a user pointer is never dereferenced in place and
- * each field is read once. */
-static NTSTATUS nt_file_oa_name(const OBJECT_ATTRIBUTES *uoa, char *out, uint32_t cap)
+ * each field is read once; the name then crosses to UTF-8 through
+ * nt_wname_to_utf8, which refuses an embedded NUL or an unpaired surrogate.
+ * The \??\ prefix (the DOS device namespace) is dropped, leaving the drive
+ * path. An empty name, before or after the prefix, names nothing: it is never
+ * resolved against the current directory. */
+NTSTATUS nt_file_oa_path(const OBJECT_ATTRIBUTES *uoa, char *out, uint32_t cap)
 {
     OBJECT_ATTRIBUTES koa;
     UNICODE_STRING kus;
-    uint16_t wname[260];
+    uint16_t wname[VFS_MAX_PATH];
     NTSTATUS st;
 
-    if (!uoa)
+    if (!uoa || !out || cap == 0)
         return STATUS_INVALID_PARAMETER;
     st = nt_get(&koa, uoa, sizeof(koa));
     if (!NT_SUCCESS(st))
         return st;
     if (!koa.ObjectName)
         return STATUS_INVALID_PARAMETER;
+    /* A name relative to a directory handle is not resolved yet: refused
+     * rather than read against the current directory (section 50). */
+    if (koa.RootDirectory)
+        return STATUS_NOT_SUPPORTED;
     st = nt_get(&kus, koa.ObjectName, sizeof(kus));
     if (!NT_SUCCESS(st))
         return st;
@@ -145,41 +129,62 @@ static NTSTATUS nt_file_oa_name(const OBJECT_ATTRIBUTES *uoa, char *out, uint32_
         return STATUS_INVALID_PARAMETER;
     if ((kus.Length & 1u) || kus.Length > kus.MaximumLength)
         return STATUS_OBJECT_NAME_INVALID;
+    /* A UTF-8 name has at least as many bytes as it has units. */
     if (kus.Length > sizeof(wname) || (uint32_t)kus.Length / 2u + 1u > cap)
         return STATUS_NAME_TOO_LONG;
     st = nt_get(wname, kus.Buffer, kus.Length);
     if (!NT_SUCCESS(st))
         return st;
-    return nt_wname_to_ascii(wname, kus.Length, kus.MaximumLength, out, cap, (uint32_t *)0);
+    st = nt_wname_to_utf8(wname, (uint32_t)kus.Length / 2u, out, cap, (uint32_t *)0);
+    if (!NT_SUCCESS(st))
+        return st;
+    return nt_file_path_normalize(out);
 }
 
 /* ---- The FileName expression of NtQueryDirectoryFile ------------------- */
 
-static char nt_upper_ascii(char c)
+/* A UTF-8 name as folded UTF-16 units in out[NT_DIR_EXPR_MAX + 1], ending in
+ * 0. The count, or -1 for a name longer than a component: it matches nothing.
+ * Bytes that are not UTF-8 stand for U+FFFD, as a listing shows them. */
+static int nt_name_units(const char *name, uint16_t *out)
 {
-    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    uint32_t len, i;
+    int n;
+
+    for (len = 0; len <= VFS_MAX_NAME && name[len]; len++)
+        ;
+    if (len > VFS_MAX_NAME)
+        return -1;
+    n = nt_utf8_to_wname(name, len, out, NT_DIR_EXPR_MAX);
+    if (n < 0)
+        return -1;
+    for (i = 0; i < (uint32_t)n; i++)
+        out[i] = nls_upcase_char(out[i]);
+    out[n] = 0;
+    return n;
 }
 
-int nt_name_in_expression(const char *expr, const char *name)
+int nt_name_in_expression(const uint16_t *expr, const char *name)
 {
-    /* One row of reachable name positions per expression character: the
+    /* One row of reachable name positions per expression unit: the
      * expression consumed so far can end at name position p when row[p] is set.
      * O(expression x name), no backtracking, whatever the run of stars. */
     uint8_t rows[2][NT_DIR_EXPR_MAX + 2];
+    uint16_t nm[NT_DIR_EXPR_MAX + 1];
     uint8_t *cur = rows[0], *nxt = rows[1];
     uint32_t n, p, q, last_dot, fill;
-    int any;
+    int any, got;
 
     if (!expr || !name)
         return 0;
-    if (expr[0] == '*' && expr[1] == '\0')
+    if (expr[0] == '*' && expr[1] == 0)
         return 1;
-    for (n = 0; n <= NT_DIR_EXPR_MAX && name[n]; n++)
-        ;
-    if (n > NT_DIR_EXPR_MAX)
+    got = nt_name_units(name, nm);
+    if (got < 0)
         return 0;
+    n = (uint32_t)got;
     /* Literals and '?' alone match one name position each: one pass, not a
-     * row per character. */
+     * row per unit. */
     for (p = 0; expr[p]; p++)
         if (expr[p] == '*' || expr[p] == DOS_STAR || expr[p] == DOS_QM || expr[p] == DOS_DOT)
             break;
@@ -187,19 +192,19 @@ int nt_name_in_expression(const char *expr, const char *name)
         if (p != n)
             return 0;
         for (p = 0; p < n; p++)
-            if (expr[p] != '?' && nt_upper_ascii(name[p]) != expr[p])
+            if (expr[p] != '?' && nm[p] != expr[p])
                 return 0;
         return 1;
     }
     last_dot = n;   /* none */
     for (p = 0; p < n; p++)
-        if (name[p] == '.')
+        if (nm[p] == '.')
             last_dot = p;
 
     memset(cur, 0, n + 1);
     cur[0] = 1;
     for (; *expr; expr++) {
-        char e = *expr;
+        uint16_t e = *expr;
 
         memset(nxt, 0, n + 1);
         any = 0;
@@ -223,7 +228,7 @@ int nt_name_in_expression(const char *expr, const char *name)
                     fill = end + 1;
                 any = 1;
             } else if (e == DOS_QM) {
-                if (p == n || name[p] == '.')
+                if (p == n || nm[p] == '.')
                     nxt[p] = 1;
                 else
                     nxt[p + 1] = 1;
@@ -232,11 +237,11 @@ int nt_name_in_expression(const char *expr, const char *name)
                 if (p == n) {
                     nxt[p] = 1;
                     any = 1;
-                } else if (name[p] == '.') {
+                } else if (nm[p] == '.') {
                     nxt[p + 1] = 1;
                     any = 1;
                 }
-            } else if (p < n && (e == '?' || nt_upper_ascii(name[p]) == e)) {
+            } else if (p < n && (e == '?' || nm[p] == e)) {
                 nxt[p + 1] = 1;
                 any = 1;
             }
@@ -263,7 +268,7 @@ NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n)
     if (!user_name)
         return STATUS_SUCCESS;
     n->present = 1;
-    /* One snapshot of the counted string, then of its characters. */
+    /* One snapshot of the counted string, then of its units. */
     st = nt_get(&us, (const void *)user_name, sizeof(us));
     if (!NT_SUCCESS(st))
         return st;
@@ -273,8 +278,8 @@ NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n)
         return STATUS_ACCESS_VIOLATION;
     if ((us.Length & 1) || us.Length > us.MaximumLength || us.Length > sizeof(n->wide)) {
         /* Malformed or too long to keep: rejected only by a query that would
-         * use it, but its declared characters are still the caller's memory
-         * to prove before the Event. */
+         * use it, but its declared units are still the caller's memory to
+         * prove before the Event. */
         n->defer = (us.Length > sizeof(n->wide) && !(us.Length & 1) && us.Length <= us.MaximumLength)
                  ? STATUS_NAME_TOO_LONG : STATUS_OBJECT_NAME_INVALID;
         return ProbeForReadTouchIfUser(us.Buffer, us.Length, 1);
@@ -286,29 +291,31 @@ NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, char *out)
+NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, uint16_t *out)
 {
-    uint32_t i;
+    uint32_t i, units;
     NTSTATUS st;
 
     if (!n || !n->present || (!n->bytes && n->defer == STATUS_SUCCESS)) {
         out[0] = '*';
-        out[1] = '\0';
+        out[1] = 0;
         return STATUS_SUCCESS;
     }
     /* A kept format error is always a failure: a success-class status here
      * would hand back an expression that was never written. */
     if (n->defer != STATUS_SUCCESS)
         return NT_SUCCESS(n->defer) ? STATUS_OBJECT_NAME_INVALID : n->defer;
-    st = nt_wname_to_ascii(n->wide, n->bytes, n->bytes, out, NT_DIR_EXPR_MAX + 1, (uint32_t *)0);
+    units = n->bytes / 2u;
+    st = nt_wname_check(n->wide, units);
     if (!NT_SUCCESS(st))
         return st;
-    for (i = 0; out[i]; i++)
-        out[i] = nt_upper_ascii(out[i]);
+    for (i = 0; i < units; i++)
+        out[i] = nls_upcase_char(n->wide[i]);
+    out[units] = 0;
     return STATUS_SUCCESS;
 }
 
-NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
+NTSTATUS nt_dir_expr_from_user(uint64_t user_name, uint16_t *out)
 {
     NT_DIR_NAME n;
     NTSTATUS st = nt_dir_name_capture(user_name, &n);
@@ -317,10 +324,10 @@ NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
 }
 
 NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const NT_DIR_NAME *name,
-                            const char **expr, int *first)
+                            const uint16_t **expr, int *first)
 {
-    char captured[NT_DIR_EXPR_MAX + 1];
-    char *mine, *seen;
+    uint16_t captured[NT_DIR_EXPR_MAX + 1];
+    uint16_t *mine, *seen;
     uint32_t len;
     NTSTATUS st;
 
@@ -338,14 +345,14 @@ NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const NT_DIR_NAME *name,
         return st;
     for (len = 0; captured[len]; len++)
         ;
-    mine = (char *)kmalloc(len + 1);
+    mine = (uint16_t *)kmalloc((len + 1u) * sizeof(uint16_t));
     if (!mine)
         return STATUS_INSUFFICIENT_RESOURCES;
-    memcpy(mine, captured, len + 1);
+    memcpy(mine, captured, (len + 1u) * sizeof(uint16_t));
 
     /* Two first queries racing on one handle: one expression is kept, and the
      * call that loses takes the winner's. */
-    seen = (char *)0;
+    seen = (uint16_t *)0;
     if (__atomic_compare_exchange_n(&fo->search_expr, &seen, mine, 0,
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         *expr = mine;
@@ -448,7 +455,7 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         bi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
         bi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
         bi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
-        bi.FileAttributes = (st.type == VFS_DIRECTORY)
+        bi.FileAttributes = ((st.type & VFS_DIRECTORY) != 0)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         return nt_file_reply(iosb, info, &bi, sizeof(bi), sizeof(bi), STATUS_SUCCESS);
     }
@@ -463,38 +470,41 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         si.EndOfFile = st.size;
         si.NumberOfLinks = 1;
         si.DeletePending = fo->vfs_node->delete_on_close || fo->vfs_node->delete_disposition;
-        si.Directory = (st.type == VFS_DIRECTORY) ? 1 : 0;
+        si.Directory = ((st.type & VFS_DIRECTORY) != 0) ? 1 : 0;
         return nt_file_reply(iosb, info, &si, sizeof(si), sizeof(si), STATUS_SUCCESS);
     }
     case FileNameInformation: {
         FILE_NAME_INFORMATION ni;
-        uint32_t avail_chars, full_chars, copy_chars, full_bytes, copied;
+        char name[VFS_MAX_NAME];
+        uint32_t len, avail_units, copy_units;
+        int full_units;
         NTSTATUS status;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
-        /* Full required name length. Bound the scan to VFS_MAX_NAME so a
-         * corrupted/unterminated node name cannot read past the fixed-size
-         * name storage. */
-        for (full_chars = 0;
-             full_chars < VFS_MAX_NAME && fo->vfs_node->name[full_chars];
-             full_chars++)
+        /* One snapshot of the name, copied under the lock a rename writes it
+         * under, then converted and sized once: a rename beside the query
+         * gives the old name or the new, never a mix of the two. */
+        if (vfs_node_name(fo->vfs_node, name, sizeof(name)) != 0)
+            return STATUS_IO_DEVICE_ERROR;
+        for (len = 0; name[len]; len++)
             ;
-        full_bytes = full_chars * 2;
-        /* Copy count is bounded by BOTH the caller buffer AND the scanned
-         * name length -- the buffer cap alone would let ascii_to_utf16 read
-         * past name[] on an unterminated node. */
-        avail_chars = (length - sizeof(uint32_t)) / sizeof(uint16_t);
-        if (avail_chars > 260) avail_chars = 260;
-        copy_chars = (avail_chars < full_chars) ? avail_chars : full_chars;
-        copied = ascii_to_utf16(fo->vfs_node->name, ni.FileName, copy_chars);
+        full_units = nt_utf8_to_wname(name, len, ni.FileName, (uint32_t)(sizeof(ni.FileName) / sizeof(uint16_t)));
+        if (full_units < 0)
+            return STATUS_IO_DEVICE_ERROR;
         /* Win11 ZwQueryInformationFile contract: FileNameLength is the FULL
          * required byte length even when the buffer only held part of it, so
          * a grow-and-retry caller learns the real size. On truncation report
          * STATUS_BUFFER_OVERFLOW, not SUCCESS. */
-        ni.FileNameLength = full_bytes;
-        status = (copied < full_bytes) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
-        return nt_file_reply(iosb, info, &ni, (uint32_t)sizeof(uint32_t) + copied,
-                             sizeof(uint32_t) + copied, status);
+        avail_units = (length - sizeof(uint32_t)) / sizeof(uint16_t);
+        copy_units = (avail_units < (uint32_t)full_units) ? avail_units : (uint32_t)full_units;
+        /* A partial copy never ends on a high surrogate whose pair it cut. */
+        if (copy_units < (uint32_t)full_units && copy_units > 0 &&
+            ni.FileName[copy_units - 1] >= 0xD800 && ni.FileName[copy_units - 1] <= 0xDBFF)
+            copy_units--;
+        ni.FileNameLength = (uint32_t)full_units * 2u;
+        status = (copy_units < (uint32_t)full_units) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, &ni, (uint32_t)sizeof(uint32_t) + copy_units * 2u,
+                             sizeof(uint32_t) + copy_units * 2u, status);
     }
     case FilePositionInformation: {
         FILE_POSITION_INFORMATION pi = {0};
@@ -518,7 +528,7 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         noi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
         noi.AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
         noi.EndOfFile = st.size;
-        noi.FileAttributes = (st.type == VFS_DIRECTORY)
+        noi.FileAttributes = ((st.type & VFS_DIRECTORY) != 0)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         return nt_file_reply(iosb, info, &noi, sizeof(noi), sizeof(noi), STATUS_SUCCESS);
     }
@@ -581,13 +591,15 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
     case FileBasicInformation:
     case FileEndOfFileInformation:
     case FileAllocationInformation:
-    case FileRenameInformation:
         if (!ob_file_handle_may(&seen, VFS_O_WRITE))
             return STATUS_ACCESS_DENIED;
         break;
     case FileDispositionInformation:
-        /* Deleting takes the DELETE right, as on Windows: the open then
-         * holds the delete reservation other handles' sharing can refuse. */
+    case FileRenameInformation:
+        /* Deleting or renaming takes the DELETE right, as on Windows (a
+         * rename removes the source name): the open then holds the delete
+         * reservation other handles' sharing can refuse. Write access alone
+         * renames nothing. */
         if (!ob_file_handle_may(&seen, VFS_O_DELETE))
             return STATUS_ACCESS_DENIED;
         break;
@@ -683,7 +695,8 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
     }
     case FileRenameInformation: {
         FILE_RENAME_INFORMATION ri;
-        char ascii_name[260];
+        char new_name[VFS_MAX_NAME];
+        char dst_path[VFS_MAX_PATH];
         uint32_t fixed_size, fnl;
         NTSTATUS rns;
         /* Fixed header: ReplaceIfExists(1) + pad(7) + RootDirectory(8) + FileNameLength(4) = 20 */
@@ -710,45 +723,68 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
         st = nt_get(ri.FileName, (const uint8_t *)info + fixed_size, fnl);
         if (!NT_SUCCESS(st))
             return st;
-        /* Fail-closed narrow (odd length, embedded NUL, non-ASCII, over-long all
-         * rejected before any rename) -- same helper as NtDeleteFile so a rename
-         * target cannot lossily alias to an unrelated path. */
-        rns = nt_wname_to_ascii(ri.FileName, fnl, fnl, ascii_name,
-                                sizeof(ascii_name), (uint32_t *)0);
+        /* The new name as UTF-8: an embedded NUL or an unpaired surrogate is
+         * refused before any rename, as NtDeleteFile refuses it, so a rename
+         * target never aliases another name. */
+        rns = nt_wname_to_utf8(ri.FileName, fnl / 2u, new_name, sizeof(new_name), (uint32_t *)0);
         if (rns != STATUS_SUCCESS)
             return rns;
-        /* Unveil the DESTINATION, not just the (already-open) source: a rename
-         * to a sibling name would otherwise escape a file-granularity unveil.
-         * Rename is same-parent-dir, so dest = dirname(source) + '\' + newname. */
-        if (pledge_user_mode() &&
-            __atomic_load_n(&task_current()->unveil_active, __ATOMIC_ACQUIRE)) {
+        /* The name is one entry of the source's directory, by the rules
+         * Windows gives every file name: "." and "..", a separator, a control
+         * character and " * : < > ? | are STATUS_OBJECT_NAME_INVALID before
+         * the driver is asked, so a caller learns the name is wrong rather
+         * than that the rename failed. (A full path, a move between folders,
+         * is section 50's.) */
+        {
+            static const char refused[] = "\"*/:<>?\\|";
+            uint32_t q;
+            int r;
+
+            if (new_name[0] == '.' && (new_name[1] == '\0' || (new_name[1] == '.' && new_name[2] == '\0')))
+                return STATUS_OBJECT_NAME_INVALID;
+            for (q = 0; new_name[q]; q++) {
+                if ((uint8_t)new_name[q] < 0x20u)
+                    return STATUS_OBJECT_NAME_INVALID;
+                for (r = 0; refused[r]; r++)
+                    if (new_name[q] == refused[r])
+                        return STATUS_OBJECT_NAME_INVALID;
+            }
+        }
+        /* The destination is the source's directory and the new name. It is
+         * built whether or not the task is unveiled: a name the native path
+         * calls could not spell again is refused before the directory changes,
+         * never made. Without the source path it cannot be checked, so the
+         * rename is refused rather than made unchecked. */
+        {
             const char *src_path = fo->path;   /* authoritative canonical path */
-            char dst_path[VFS_MAX_PATH];
             uint32_t cut, j, k, namelen, plen;
-            /* Fail CLOSED: without the source path the destination cannot be
-             * verified against unveil -- deny (NULL on a path-alloc failure). */
+
             if (!src_path || src_path[0] == '\0')
-                return STATUS_ACCESS_DENIED;
+                return (pledge_user_mode() &&
+                        __atomic_load_n(&task_current()->unveil_active, __ATOMIC_ACQUIRE))
+                       ? STATUS_ACCESS_DENIED : STATUS_INSUFFICIENT_RESOURCES;
             for (plen = 0; src_path[plen]; plen++)
                 ;
             cut = plen;
             while (cut > 0 && src_path[cut - 1] != '\\')
                 cut--;                         /* strip the source's last component */
-            for (namelen = 0; ascii_name[namelen]; namelen++)
+            for (namelen = 0; new_name[namelen]; namelen++)
                 ;
-            /* Deny on truncation: unveil must authorize the SAME complete path
-             * the rename will use, not a silently shortened prefix. */
             if (cut + namelen >= VFS_MAX_PATH)
-                return STATUS_ACCESS_DENIED;
+                return STATUS_NAME_TOO_LONG;
             j = 0;
             for (k = 0; k < cut; k++)
                 dst_path[j++] = src_path[k];
             for (k = 0; k < namelen; k++)
-                dst_path[j++] = ascii_name[k];
+                dst_path[j++] = new_name[k];
             dst_path[j] = '\0';
-            if (unveil_check(task_current(), dst_path, UNVEIL_C) != STATUS_SUCCESS)
-                return STATUS_ACCESS_DENIED;
         }
+        /* Unveil the DESTINATION, not just the (already-open) source: a rename
+         * to a sibling name would otherwise escape a file-granularity unveil. */
+        if (pledge_user_mode() &&
+            __atomic_load_n(&task_current()->unveil_active, __ATOMIC_ACQUIRE) &&
+            unveil_check(task_current(), dst_path, UNVEIL_C) != STATUS_SUCCESS)
+            return STATUS_ACCESS_DENIED;
         /* Rename must be supported by the FS; a node with no parent/rename op
          * cannot be renamed -- report the failure instead of a false success
          * that would also wrongly poison the handle's path below. */
@@ -757,8 +793,8 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
         /* An open file cannot take another's place yet: one in the way stays. The driver
          * renames the file that is open where it can: its name may open another. */
         if ((node->ops && node->ops->rename_open
-                 ? node->ops->rename_open(node, ascii_name, 0)
-                 : node->parent->ops->rename(node->parent, node->name, ascii_name, 0)) != 0)
+                 ? node->ops->rename_open(node, new_name, 0)
+                 : node->parent->ops->rename(node->parent, node->name, new_name, 0)) != 0)
             return ri.ReplaceIfExists ? STATUS_NOT_SUPPORTED : STATUS_UNSUCCESSFUL;
         /* fo->path is IMMUTABLE for this handle's life (allocated at open, freed
          * once at file_on_delete): mutating it here would reintroduce a cross-
@@ -811,12 +847,12 @@ static NTSTATUS NtDeleteFile_handler(uint64_t a1)
 {
     /* a1 = OBJECT_ATTRIBUTES* (we extract the path) */
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a1;
-    char path[260];
+    char path[VFS_MAX_PATH];
     char resolved[VFS_MAX_PATH];
     int ret;
     NTSTATUS ns;
 
-    ns = nt_file_oa_name(oa, path, sizeof(path));
+    ns = nt_file_oa_path(oa, path, sizeof(path));
     if (ns != STATUS_SUCCESS)
         return ns;
 
@@ -1032,15 +1068,27 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, u
         FILE_FS_VOLUME_INFORMATION vi = {0};
         const uint32_t hdr =
             (uint32_t)__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
-        const uint32_t label_bytes = 10 * 2;  /* "Impossible" in UTF-16 */
-        int fits = length >= hdr + label_bytes;
+        char label[VFS_MAX_NAME];
+        uint32_t label_bytes, len;
+        int units, fits;
         if (length < hdr)
             return STATUS_BUFFER_TOO_SMALL;
+        /* The label of the volume the handle is on, converted once; empty when
+         * the volume has none. */
+        if (vfs_volume_label(fo->vfs_node, label, sizeof(label)) != 0)
+            return STATUS_IO_DEVICE_ERROR;
+        for (len = 0; label[len]; len++)
+            ;
+        units = nt_utf8_to_wname(label, len, vi.VolumeLabel,
+                                 (uint32_t)(sizeof(vi.VolumeLabel) / sizeof(uint16_t)));
+        if (units < 0)
+            return STATUS_IO_DEVICE_ERROR;
+        label_bytes = (uint32_t)units * 2u;
+        fits = length >= hdr + label_bytes;
         vi.VolumeCreationTime = vfs_seconds_to_filetime(0);
         vi.VolumeSerialNumber = 0x494D5053;  /* "IMPS" */
         vi.SupportsObjects = 1;
         vi.VolumeLabelLength = label_bytes;
-        (void)ascii_to_utf16("Impossible", vi.VolumeLabel, 32);
         return nt_file_reply(iosb, buf, &vi, fits ? hdr + label_bytes : hdr, hdr + label_bytes,
                              fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
     }
@@ -1055,7 +1103,10 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, u
         ai.FileSystemAttributes = 0x00000003;  /* case sensitive + case preserved */
         ai.MaximumComponentNameLength = 255;
         ai.FileSystemNameLength = name_bytes;
-        (void)ascii_to_utf16("IXFS", ai.FileSystemName, 16);
+        ai.FileSystemName[0] = 'I';
+        ai.FileSystemName[1] = 'X';
+        ai.FileSystemName[2] = 'F';
+        ai.FileSystemName[3] = 'S';
         return nt_file_reply(iosb, buf, &ai, fits ? hdr + name_bytes : hdr, hdr + name_bytes,
                              fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
     }
@@ -1070,7 +1121,7 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
 {
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a1;
     FILE_BASIC_INFORMATION *bi = (FILE_BASIC_INFORMATION *)a2;
-    char path[260];
+    char path[VFS_MAX_PATH];
     char resolved[VFS_MAX_PATH];
     struct vfs_stat st;
     int ret;
@@ -1081,7 +1132,7 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
     ns = ProbeForWriteIfUser(bi, sizeof(*bi), 1);
     if (ns != STATUS_SUCCESS)
         return ns;
-    ns = nt_file_oa_name(oa, path, sizeof(path));
+    ns = nt_file_oa_path(oa, path, sizeof(path));
     if (ns != STATUS_SUCCESS)
         return ns;
 
@@ -1106,7 +1157,7 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
         kbi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
         kbi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
         kbi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
-        kbi.FileAttributes = (st.type == VFS_DIRECTORY)
+        kbi.FileAttributes = ((st.type & VFS_DIRECTORY) != 0)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         kbi._pad = 0;
         return nt_put(bi, &kbi, sizeof(kbi));

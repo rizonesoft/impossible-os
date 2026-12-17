@@ -879,6 +879,114 @@ static int ixfs_t_read_partial(uint64_t lba, uint32_t count, void *buf, void *da
     return 0;
 }
 
+/* A device that fails the one block in driver_data, counting each failed
+ * read, and reads zeros elsewhere. */
+static uint32_t ixfs_t_failed_reads;
+
+static int ixfs_t_read_fail_at(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    uint64_t bad = *(const uint64_t *)data * IXFS_SECTORS_PER_BLK;
+
+    if (lba < bad + IXFS_SECTORS_PER_BLK && bad < lba + count) {
+        ixfs_t_failed_reads++;
+        return -1;
+    }
+    return ixfs_t_read(lba, count, buf, data);
+}
+
+/* A folder whose listing cannot be read is not known empty: deleting it (the
+ * rmdir a delete-on-close takes) refuses and changes nothing, so the children
+ * an unreadable block may hold are never cut off. */
+static void test_ixfs_rmdir_unreadable_listing(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    uint64_t bad_block = 102u;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &bad_block);
+    static struct ixfs_inode dir, back;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    d.read = ixfs_t_read_fail_at;
+
+    /* The folder, inode 6: listing blocks 101 (. and ..) and 102, unreadable. */
+    __builtin_memset(&dir, 0, sizeof(dir));
+    dir.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&dir, 0u, 101u) == 0 && ixfs_extent_map(&dir, 1u, 102u) == 0,
+                "a folder listed on blocks 101 and 102");
+    dir.i_size = 2u * IXFS_BLOCK_SIZE;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &dir), 0, "its inode is written");
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 6u; de[0].d_name[0] = '.';
+    de[1].d_inode = 5u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 101u, blk), 0, "its first block holds . and ..");
+
+    /* Its parent, inode 5, lists it as "d" on block 100. */
+    v->inode.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 0u, 100u) == 0, "the parent is listed on block 100");
+    v->inode.i_size = 3u * sizeof(struct ixfs_dir_entry);
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 5u; de[0].d_name[0] = '.';
+    de[1].d_inode = 1u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    de[2].d_inode = 6u; de[2].d_name[0] = 'd';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "and names the folder");
+
+    ixfs_t_failed_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.rmdir(&v->node, "d"), -1, "a folder whose listing cannot be read is not deleted");
+    TEST_ASSERT(ixfs_t_failed_reads > 0, "(the unreadable block was read)");
+    __builtin_memset(&back, 0, sizeof(back));
+    TEST_ASSERT(ixfs_read_inode(vol, 6u, &back) == 0 && (back.i_mode & IXFS_S_DIR) &&
+                    back.i_size == 2u * IXFS_BLOCK_SIZE,
+                "its inode is kept");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 6u, "and its parent still names it");
+
+    /* A listing block the folder's size covers but its map lacks is no
+     * more known empty than one that cannot be read. */
+    __builtin_memset(&dir, 0, sizeof(dir));
+    dir.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&dir, 0u, 101u) == 0, "the folder keeps only its first block");
+    dir.i_size = 2u * IXFS_BLOCK_SIZE;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &dir), 0, "its second block is unmapped");
+    TEST_ASSERT_EQ(ixfs_dir_ops.rmdir(&v->node, "d"), -1, "a folder with a missing listing block is not deleted");
+    TEST_ASSERT(ixfs_read_inode(vol, 6u, &back) == 0 && (back.i_mode & IXFS_S_DIR),
+                "and its inode is kept");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 6u, "and its parent names it");
+
+    /* IXFS itself stores no name Windows refuses: a create or a rename to
+     * one is refused and the listing is as it was. */
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "a?b", VFS_FILE), -1, "IXFS creates no name with a ?");
+    TEST_ASSERT_EQ(ixfs_dir_ops.rename(&v->node, "d", "x\\y", 0), -1, "or renames to a path");
+    TEST_ASSERT_EQ(ixfs_dir_ops.rename(&v->node, "d", "..", 0), -1, "or to ..");
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "a\037b", VFS_FILE), -1, "or a name with a control character");
+    TEST_ASSERT_EQ(ixfs_dir_ops.rename(&v->node, "d", "a\037b", 0), -1, "or renames to one");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 6u && de[2].d_name[0] == 'd' &&
+                    de[2].d_name[1] == '\0' && de[3].d_inode == 0u,
+                "and the listing is unchanged");
+
+    /* A child in the first listing block is enough to refuse: the scan ends
+     * there and never reads the unreadable second block. */
+    __builtin_memset(&dir, 0, sizeof(dir));
+    dir.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&dir, 0u, 101u) == 0 && ixfs_extent_map(&dir, 1u, 102u) == 0,
+                "the folder is listed on both blocks again");
+    dir.i_size = 2u * IXFS_BLOCK_SIZE;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &dir), 0, "its inode is rewritten");
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 6u; de[0].d_name[0] = '.';
+    de[1].d_inode = 5u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    de[2].d_inode = 7u; de[2].d_name[0] = 'c';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 101u, blk), 0, "and its first block holds a child");
+    ixfs_t_failed_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.rmdir(&v->node, "d"), -1, "a folder with a child is not deleted");
+    TEST_ASSERT_EQ(ixfs_t_failed_reads, 0u, "and the scan stops at the child");
+}
+
 /* A cache refill that fails part way leaves no block named on its bytes:
  * the evicted block used to keep its name on half-overwritten data and was
  * then served from the cache as if it were intact. */
@@ -1250,6 +1358,8 @@ void test_register_ixfs(void)
                             test_ixfs_readdir_unreadable_inode, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a listing takes no vnode for each child", test_ixfs_listing_takes_no_vnodes,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a folder with an unreadable listing is not deleted",
+                            test_ixfs_rmdir_unreadable_listing, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a failed cache refill leaves no block named on its bytes",

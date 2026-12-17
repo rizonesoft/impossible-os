@@ -363,6 +363,11 @@ void env_retire_blocks_for_task(struct task *t);
  * (truncation sentinel). `out` is always NUL-terminated when max>0. */
 uint32_t argv_to_cmdline(int argc, const char *const *argv, char *out, uint32_t max);
 
+/* The length argv_to_cmdline gives the whole line (excluding NUL), so a
+ * caller can size its buffer exactly; counting stops at `cap` bytes when
+ * `cap` is nonzero, so a caller with less room walks no more argv than fits. */
+uint64_t argv_cmdline_len(int argc, const char *const *argv, uint32_t cap);
+
 /* --- CommandLineToArgvW command-line decode (TODO-22 s15) ------------------
  * Parse a Windows command line into an argv vector -- the inverse of
  * argv_to_cmdline for argv[1+] (see the argv[0] NOTE below). Two parallel forms

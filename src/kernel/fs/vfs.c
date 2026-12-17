@@ -1013,7 +1013,45 @@ int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dire
         !dir_node->ops || !dir_node->ops->readdir_entry)
         return VFS_DIR_ERROR;
     out->has_stat = 0;
+    out->short_name[0] = '\0';
     return dir_node->ops->readdir_entry(dir_node, index, out);
+}
+
+int vfs_node_name(struct vfs_node *node, char *out, uint32_t cap)
+{
+    uint32_t i;
+
+    if (!node || !out || cap == 0)
+        return -1;
+    /* A volume's root is named "\\", as Windows names it, whatever spelling
+     * its driver gave the node (FAT32 initialises "A:\\" before the volume
+     * has a letter): the mount, not the driver, decides where it is. */
+    if (node->type & VFS_MOUNTPOINT) {
+        if (cap < 2)
+            return -1;
+        out[0] = '\\';
+        out[1] = '\0';
+        return 0;
+    }
+    if (node->ops && node->ops->name)
+        return node->ops->name(node, out, cap);
+    for (i = 0; i < VFS_MAX_NAME && node->name[i]; i++) {
+        if (i + 1 >= cap)
+            return -1;
+        out[i] = node->name[i];
+    }
+    out[i] = '\0';
+    return 0;
+}
+
+int vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap)
+{
+    if (!node || !out || cap == 0)
+        return -1;
+    out[0] = '\0';
+    if (node->ops && node->ops->volume_label)
+        return node->ops->volume_label(node, out, cap);
+    return 0;
 }
 
 struct vfs_node *vfs_finddir(struct vfs_node *dir_node, const char *name)

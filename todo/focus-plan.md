@@ -47,14 +47,16 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |    50 |
 | [x]  | `D02 T07 §20` | A Thread Never Starts or Resumes at Another's IRQL                              | none  |    16 |
 | [x]  | `D05 T04 §25` | FAT32 long names in every script                                                | none  |    57 |
-| [ ]  | `D02 T12 §48` | File names in every script through the native calls                             | none  |     7 |
+| [/]  | `D02 T12 §48` | File names in every script through the native calls                             | none  |    71 |
+| [ ]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                | none  |     6 |
+| [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                          | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                       | none  |     7 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |   103 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                      | none  |    10 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     7 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    14 |
-| [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                                       | none  |    11 |
+| [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                                       | none  |    12 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race               | none  |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                | none  |     3 |
 | [ ]  | `D04 T13 §12` | The ATA Boot Probe Times Its Reset                                              | none  |     2 |
@@ -273,4 +275,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=0de3e112b201bc1bb95431533b4fef58cab0af89481b2bc615264eacc86905e6 -->
+<!-- track: end sha256=d05d9f45bc3c007b3e56268f747dd1c710a90a0501f00d0f8c086a2c74e2fe75 -->

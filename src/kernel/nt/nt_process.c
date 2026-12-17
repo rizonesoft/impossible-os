@@ -8,6 +8,7 @@
 #include "kernel/nt/nt_process.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/ntstatus.h"
+#include "kernel/nt/nt_file.h"     /* nt_file_path_normalize */
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/task.h"
@@ -22,7 +23,7 @@
 #include "kernel/nt/zw.h"           /* ProbeForReadIfUser / ProbeForWrite / ssdt_previous_mode */
 #include "kernel/cpu_security.h"    /* copy_from_user / copy_to_user */
 #include "kernel/mm/heap.h"         /* kfree (inherited-filter cleanup) */
-#include "kernel/nt/nt_unicode.h"   /* nt_decode_unicode_string / nt_unicode_to_ascii */
+#include "kernel/nt/nt_unicode.h"   /* nt_decode_unicode_string / nt_wname_to_utf8 */
 #include "kernel/fs/vfs.h"          /* vfs_open / vfs_close / VFS_DIRECTORY (cwd validation) */
 #include "kernel/env.h"             /* env_set_drive_cwd (hidden =X: per-drive cwd, TODO-22 s12) */
 #include "kernel/quota/quota_policy.h"     /* ProcessQuotaLimits projection + commit txn */
@@ -1085,11 +1086,16 @@ static NTSTATUS NtSetCurrentDirectory_handler(uint64_t a1)
     if (!path)
         return STATUS_INVALID_PARAMETER;
 
-    /* Decode the (untrusted) UNICODE_STRING and narrow to an ANSI path. */
+    /* Decode the (untrusted) UNICODE_STRING into UTF-8, the VFS's encoding;
+     * an embedded NUL or an unpaired surrogate is refused. */
     st = nt_decode_unicode_string(path, wbuf, TASK_CWD_MAX, &wchars, prev_mode);
     if (st != STATUS_SUCCESS)
+        return st == STATUS_BUFFER_TOO_SMALL ? STATUS_NAME_TOO_LONG : st;
+    st = nt_wname_to_utf8(wbuf, wchars, in, sizeof(in), (uint32_t *)0);
+    if (st != STATUS_SUCCESS)
         return st;
-    st = nt_unicode_to_ascii(wbuf, wchars, in, sizeof(in), (uint32_t *)0);
+    /* The same namespace rules as every native path (nt_file.c). */
+    st = nt_file_path_normalize(in);
     if (st != STATUS_SUCCESS)
         return st;
 
@@ -1109,7 +1115,8 @@ static NTSTATUS NtSetCurrentDirectory_handler(uint64_t a1)
     node = vfs_open(resolved, VFS_O_READ);
     if (!node)
         return STATUS_OBJECT_PATH_NOT_FOUND;
-    if (node->type != VFS_DIRECTORY) {
+    /* A drive root is a directory too (VFS_DIRECTORY | VFS_MOUNTPOINT). */
+    if (!(node->type & VFS_DIRECTORY)) {
         vfs_close(node);
         return STATUS_NOT_A_DIRECTORY;
     }
@@ -1166,9 +1173,17 @@ static NTSTATUS NtQueryCurrentDirectory_handler(uint64_t a1, uint64_t a2)
         return STATUS_INVALID_PARAMETER;
 
     task_get_cwd(task_current(), cwd, sizeof(cwd));
-    while (cwd[clen] && clen < TASK_CWD_MAX - 1) {
-        wbuf[clen] = (uint16_t)(uint8_t)cwd[clen];
-        clen++;
+    {
+        uint32_t blen;
+        int units;
+
+        for (blen = 0; blen < TASK_CWD_MAX - 1 && cwd[blen]; blen++)
+            ;
+        /* UTF-8 to UTF-16: never more units than bytes, so it fits. */
+        units = nt_utf8_to_wname(cwd, blen, wbuf, TASK_CWD_MAX - 1);
+        if (units < 0)
+            return STATUS_IO_DEVICE_ERROR;
+        clen = (uint32_t)units;
     }
     wbuf[clen] = 0;
     need_bytes = (clen + 1) * (uint32_t)sizeof(uint16_t);

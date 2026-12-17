@@ -113,16 +113,23 @@ struct vfs_stat {
     uint32_t blocks;     /* number of disk blocks used */
 };
 
+/* The widest 8.3 alias a directory entry carries, as UTF-8: eleven OEM
+ * characters of up to three bytes each, the dot and the NUL. */
+#define VFS_SHORT_NAME_MAX 38
+
 /* One directory entry. A filesystem that reads the entry's metadata while
  * listing it (the inode, the directory record) hands it over in `st` and sets
  * `has_stat`, so a listing needs no node for every child; vfs_readdir_entry
- * clears `has_stat` before asking. */
+ * clears `has_stat` before asking. `short_name` is the 8.3 alias the disk
+ * stores for an entry whose long name differs from it, spelled as stored
+ * (UTF-8, case kept), and empty otherwise; vfs_readdir_entry clears it. */
 struct vfs_dirent {
     char     name[VFS_MAX_NAME];
     uint32_t inode;
     uint8_t  type;   /* VFS_FILE or VFS_DIRECTORY */
     uint8_t  has_stat;
     struct vfs_stat st;
+    char     short_name[VFS_SHORT_NAME_MAX];
 };
 
 /* Timestamp for set_times callback (NULL = don't change) */
@@ -168,6 +175,19 @@ struct vfs_ops {
     /* Rename the file or directory this node has open, whatever else goes by its name.
      * Flags as `rename`. Optional: without it the rename goes through the parent, by name. */
     int      (*rename_open)(struct vfs_node *node, const char *new_name, uint32_t flags);
+    /* The name of the file this node has open, copied into out[cap] under the
+     * lock its rename writes it under, so a rename beside the copy gives the
+     * old name or the new, never a mix. Optional: without it the node's name
+     * is copied as it stands, for a filesystem that never renames an open
+     * node in place. 0, or -1 when it does not fit or cannot be read. */
+    int      (*name)(struct vfs_node *node, char *out, uint32_t cap);
+    /* The label of the volume this node is on, as UTF-8 in out[cap], empty
+     * when the volume has none. Optional: without it the label is empty. */
+    int      (*volume_label)(struct vfs_node *node, char *out, uint32_t cap);
+    /* Nonzero when readdir_entry fills vfs_dirent.short_name: a listing then
+     * matches an expression against the 8.3 alias as well as the long name,
+     * so the long name's length is not bounded by the expression. */
+    uint32_t short_names;
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */
@@ -294,6 +314,14 @@ int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8
  * the last entry, or VFS_DIR_ERROR when the directory could not be read (or
  * dir_node is not a directory with the readdir_entry op). */
 int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dirent *out);
+
+/* The name of the file `node` has open, copied into out[cap] as the filesystem
+ * holds it (see the `name` op). 0, or -1 when it does not fit. */
+int vfs_node_name(struct vfs_node *node, char *out, uint32_t cap);
+
+/* The label of the volume `node` is on, as UTF-8 in out[cap] (see the
+ * `volume_label` op); empty when it has none. 0, or -1 on a failure. */
+int vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap);
 
 /* Write at the end of an open file. Choosing the end and writing there are
  * one step against every other write, append and truncate of the same node

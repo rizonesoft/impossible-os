@@ -288,8 +288,8 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
 - [x] Registry key/value lookup folds through the canonical `rtl_upcase_char_inline` (`reg_stricmp` + `reg_fnv1a`) and preserves original casing (stored name unchanged; only compare/hash fold).
 - [x] Environment-variable matching (`reg_lookup_env_var` over HKLM\System\Environment) is case-insensitive via the same registry `reg_stricmp` canonical fold.
 - [/] PE import lookup keeps its ASCII fast path (PE/COFF names are 8-bit ASCII, correct as-is). UTF-16 module-path input DEFERRED: no `LoadLibraryW`/wide-`CreateProcess` caller exists yet. (parity §9)
-- [/] File-name APIs fail closed on non-ASCII/NUL/malformed via the shared `nt_wname_to_ascii` (`NtDeleteFile`/`NtQueryAttributesFile`/`FileRenameInformation`; snapshot-once, no TOCTOU). `NtCreateFile` decode + full UTF-16 ABI DEFERRED. (Codex §9)
-- [ ] `NtCreateFile`/`NtOpenFile` name decode: `oa_extract_path` casts UTF-16 `Buffer` to `char*` with NO decode (reads 1 char of a real UTF-16 name); route through `nt_wname_to_ascii`. (parity §9)
+- [x] File-name APIs take any script: names decode as UTF-16 through `nt_wname_to_utf8` (NUL and unpaired surrogates refused), NtDeleteFile, NtQueryAttributesFile and rename included (02-kernel-core/TODO-12 section 48)
+- [x] `NtCreateFile`/`NtOpenFile` name decode: `oa_extract_path` is gone; every native path goes through `nt_file_oa_path` (02-kernel-core/TODO-12 section 48)
   - Reopened 2026-11-07: the decode needs nothing outside: `oa_extract_path` is `nt_syscall.c:75` and `nt_wname_to_ascii` is `nt_file.c:81` (static today). The stamp named this item, and the wider UTF-16 `OBJECT_ATTRIBUTES` ABI is a separate question.
 - [ ] Thread `OBJ_CASE_INSENSITIVE` through `dir_find`/`dir_name_eq` so a caller can request case-SENSITIVE OB lookup (NT default for named objects). (parity §9)
   - Reopened 2026-11-07: OB is unconditionally case-insensitive (`ob_ns.c:29`). The flag plumbing has no outside blocker and no other TODO claims it.

@@ -245,7 +245,7 @@ int main(void)
          * NtDeleteFile, each with its outputs set to sentinels first and the
          * words around its status block checked after. */
         {
-            static char cname[] = { 'C', ':', '\\', 's', '3', '5', 'u', '.', 't', 'x', 't' };
+            static unsigned short cname[] = { 'C', ':', '\\', 's', '3', '5', 'u', '.', 't', 'x', 't' };
             static unsigned short dname[] = { 'C', ':', '\\', 's', '3', '5', 'u', '.', 't', 'x', 't' };
             struct { unsigned short len, max; unsigned int pad; unsigned long long buf; }
                 cus = { sizeof(cname), sizeof(cname), 0, NT_ARG(cname) },
@@ -420,9 +420,8 @@ int main(void)
          * the native eleven under the FileName HELLO.TXT: one entry, then the
          * end. FILE_DIRECTORY_INFORMATION keeps its name at byte 64. */
         {
-            /* The open's ObjectName is ASCII in this kernel's convention until
-             * the NT path surface decodes UTF-16 (native API roadmap); FileName is UTF-16. */
-            static char dir_w[] = { 'C', ':', '\\' };
+            /* The open's ObjectName and the FileName are both UTF-16. */
+            static unsigned short dir_w[] = { 'C', ':', '\\' };
             static unsigned short pat_w[] = { 'H', 'E', 'L', 'L', 'O', '.', 'T', 'X', 'T' };
             struct { unsigned short len, max; unsigned int pad; unsigned long long buf; }
                 dir_us = { sizeof(dir_w), sizeof(dir_w), 0, NT_ARG(dir_w) },
@@ -737,6 +736,163 @@ int main(void)
                      "sys_closehandle(dir) returns 0");
     }
 
+    /* ---- 1d2. Names in every script from ring 3 ------------------------ *
+     * On X: (FAT32) a name in Cyrillic, Chinese and an emoji is created,
+     * opened in the other case, listed under a Cyrillic expression, renamed
+     * to another Cyrillic name through a DELETE handle, and deleted; on C:
+     * (IXFS) the same name is created, listed, opened and deleted. Every
+     * name crosses the native calls as UTF-16. */
+    {
+        struct u_us48 { unsigned short len, max; unsigned int pad; unsigned long long buf; };
+        struct u_oa48 { unsigned int len, pad; unsigned long long root, name; unsigned int attr, pad2;
+                        unsigned long long sd, qos; };
+        static const unsigned short xname[] = u"X:\\\u0422\u0435\u0441\u0442\u4e2d\u6587\U0001F600.txt";
+        static const unsigned short xupper[] = u"X:\\\u0422\u0415\u0421\u0422\u4e2d\u6587\U0001F600.TXT";
+        static const unsigned short xnew[] = u"X:\\\u041d\u043e\u0432\u044b\u0439.txt";
+        static const unsigned short cname48[] = u"C:\\\u0422\u0435\u0441\u0442\u4e2d\u6587\U0001F600.txt";
+        static const unsigned short xroot[] = u"X:\\";
+        static const unsigned short croot[] = u"C:\\";
+        /* The whole name in lower case: no wildcard, so no other entry on X: can come first. */
+        static const unsigned short pat_t[] = u"\u0442\u0435\u0441\u0442\u4e2d\u6587\U0001F600.txt";
+        static const unsigned short newcomp[] = u"\u041d\u043e\u0432\u044b\u0439.txt";
+        static unsigned char info48[512];
+        static unsigned char ri[20 + sizeof(newcomp)];
+        const unsigned int nunits = (unsigned int)(sizeof(xname) / 2 - 1);   /* without the NUL */
+        struct u_us48 us_x = { (unsigned short)(nunits * 2), (unsigned short)(nunits * 2), 0, NT_ARG(xname) };
+        struct u_us48 us_xu = { (unsigned short)(sizeof(xupper) - 2), (unsigned short)(sizeof(xupper) - 2), 0,
+                                NT_ARG(xupper) };
+        struct u_us48 us_xn = { (unsigned short)(sizeof(xnew) - 2), (unsigned short)(sizeof(xnew) - 2), 0,
+                                NT_ARG(xnew) };
+        struct u_us48 us_c = { (unsigned short)(sizeof(cname48) - 2), (unsigned short)(sizeof(cname48) - 2), 0,
+                               NT_ARG(cname48) };
+        struct u_us48 us_xr = { 6, 6, 0, NT_ARG(xroot) }, us_cr = { 6, 6, 0, NT_ARG(croot) };
+        struct u_us48 us_pat = { (unsigned short)(sizeof(pat_t) - 2), (unsigned short)(sizeof(pat_t) - 2), 0,
+                                 NT_ARG(pat_t) };
+        struct u_oa48 oa_x = { 48, 0, 0, NT_ARG(&us_x), 0x40, 0, 0, 0 };
+        struct u_oa48 oa_xu = { 48, 0, 0, NT_ARG(&us_xu), 0x40, 0, 0, 0 };
+        struct u_oa48 oa_xn = { 48, 0, 0, NT_ARG(&us_xn), 0x40, 0, 0, 0 };
+        struct u_oa48 oa_c = { 48, 0, 0, NT_ARG(&us_c), 0x40, 0, 0, 0 };
+        struct u_oa48 oa_xr = { 48, 0, 0, NT_ARG(&us_xr), 0x40, 0, 0, 0 };
+        struct u_oa48 oa_cr = { 48, 0, 0, NT_ARG(&us_cr), 0x40, 0, 0, 0 };
+        unsigned long long iob[2] = { 0, 0 };
+        unsigned long long h = 0, dh = 0;
+        unsigned int k, same, name_len;
+        int created = 0, renamed = 0;
+        long long st;
+
+        /* X: create, open in upper case, list, rename, delete. The create is
+         * exclusive, and nothing below touches a name this test did not
+         * create: X: is the persistent BlackBox volume. */
+        st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0xC0010000ULL, NT_ARG(&oa_x), NT_ARG(iob),
+                                   0ULL, 0ULL, 7ULL, 2ULL, 0ULL, 0ULL, 0ULL);
+        UTEST_ASSERT(st == 0 && h != 0, "a Cyrillic, Chinese and emoji name is created on X:");
+        if (st == 0 && h) {
+            created = 1;
+            sys_closehandle((HANDLE)h);
+            h = 0;
+        }
+        if (created) {
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x80000000ULL, NT_ARG(&oa_xu), NT_ARG(iob),
+                                       0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && h != 0, "and opens in upper case");
+            if (h) {
+                sys_closehandle((HANDLE)h);
+                h = 0;
+            }
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&dh), 0x80000000ULL, NT_ARG(&oa_xr), NT_ARG(iob),
+                                       0ULL, 0ULL, 7ULL, 1ULL, 1ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && dh != 0, "X:\\ opens as a directory");
+            if (dh) {
+                st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL, NT_ARG(iob),
+                                           NT_ARG(info48), sizeof(info48), 1ULL, 1ULL, NT_ARG(&us_pat), 1ULL);
+                name_len = *(unsigned int *)(info48 + 60);
+                same = name_len == (nunits - 3) * 2;
+                for (k = 0; same && k < nunits - 3; k++)
+                    if (((unsigned short *)(info48 + 64))[k] != xname[3 + k])
+                        same = 0;
+                UTEST_ASSERT(st == 0 && same, "a lower-case Cyrillic expression lists it by its own name");
+                sys_closehandle((HANDLE)dh);
+                dh = 0;
+            }
+            /* The destination is exclusive to this test too: a rename refused
+             * because it exists leaves both names where they were. */
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x00010000ULL, NT_ARG(&oa_x), NT_ARG(iob),
+                                       0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && h != 0, "it opens with DELETE for a rename");
+            if (h) {
+                for (k = 0; k < sizeof(ri); k++)
+                    ri[k] = 0;
+                *(unsigned int *)(ri + 16) = (unsigned int)(sizeof(newcomp) - 2);
+                for (k = 0; k < sizeof(newcomp) - 2; k++)
+                    ri[20 + k] = ((const unsigned char *)newcomp)[k];
+                st = (long long)nt_syscall(SSDT_NtSetInformationFile, NT_ARG(h), NT_ARG(iob), NT_ARG(ri),
+                                           sizeof(ri), 10ULL);
+                UTEST_ASSERT(st == 0, "and is renamed to another Cyrillic name");
+                if (st == 0)
+                    renamed = 1;
+                sys_closehandle((HANDLE)h);
+                h = 0;
+            }
+            if (renamed) {
+                st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x80000000ULL, NT_ARG(&oa_x),
+                                           NT_ARG(iob), 0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+                UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000034ULL, "the old name is gone");
+                if (h) {
+                    sys_closehandle((HANDLE)h);
+                    h = 0;
+                }
+                st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&oa_xn));
+                UTEST_ASSERT(st == 0, "and the new one is deleted");
+            } else {
+                st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&oa_x));
+                UTEST_ASSERT(st == 0, "the file this test created is deleted by its first name");
+            }
+        }
+
+        /* C: create, list, open, delete, again only a name created here. */
+        created = 0;
+        st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0xC0010000ULL, NT_ARG(&oa_c), NT_ARG(iob),
+                                   0ULL, 0ULL, 7ULL, 2ULL, 0ULL, 0ULL, 0ULL);
+        UTEST_ASSERT(st == 0 && h != 0, "the same name is created on C:");
+        if (st == 0 && h) {
+            created = 1;
+            sys_closehandle((HANDLE)h);
+            h = 0;
+        }
+        if (created) {
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&dh), 0x80000000ULL, NT_ARG(&oa_cr), NT_ARG(iob),
+                                       0ULL, 0ULL, 7ULL, 1ULL, 1ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && dh != 0, "C:\\ opens as a directory");
+            if (dh) {
+                struct u_us48 us_exact = { (unsigned short)((nunits - 3) * 2), (unsigned short)((nunits - 3) * 2),
+                                           0, NT_ARG(&cname48[3]) };
+                for (k = 0; k < sizeof(info48); k++)
+                    info48[k] = 0xCC;
+                iob[0] = iob[1] = 0x5A5A5A5A5A5A5A5AULL;
+                st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL, NT_ARG(iob),
+                                           NT_ARG(info48), sizeof(info48), 1ULL, 1ULL, NT_ARG(&us_exact), 1ULL);
+                name_len = *(unsigned int *)(info48 + 60);
+                same = name_len == (nunits - 3) * 2;
+                for (k = 0; same && k < nunits - 3; k++)
+                    if (((unsigned short *)(info48 + 64))[k] != cname48[3 + k])
+                        same = 0;
+                UTEST_ASSERT(st == 0 && same && iob[1] == 64ULL + (nunits - 3) * 2,
+                             "C:\\ lists it under its exact name, every unit and the record length");
+                sys_closehandle((HANDLE)dh);
+                dh = 0;
+            }
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x80000000ULL, NT_ARG(&oa_c), NT_ARG(iob),
+                                       0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && h != 0, "it opens on C:");
+            if (h) {
+                sys_closehandle((HANDLE)h);
+                h = 0;
+            }
+            st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&oa_c));
+            UTEST_ASSERT(st == 0, "and is deleted from C:");
+        }
+    }
+
     /* ---- 1e. A DELETE-only open through the ring-3 dispatch ------------ *
      * Last, because an unveil only narrows: with no pledge or unveil the file
      * opens for DELETE alone; after an unveil of C:\ without create the same
@@ -746,7 +902,7 @@ int main(void)
      * the kernel suite: a forked child here would take a task slot later
      * binaries need (reaped slots are not reused yet). */
     {
-        static char pname[] = { 'C', ':', '\\', 's', '4', '4', 'd', '.', 't', 'x', 't' };
+        static unsigned short pname[] = { 'C', ':', '\\', 's', '4', '4', 'd', '.', 't', 'x', 't' };
         static unsigned short dname[] = { 'C', ':', '\\', 's', '4', '4', 'd', '.', 't', 'x', 't' };
         static unsigned short root_w[] = { 'C', ':', '\\' };
         static unsigned short rw_w[] = { 'r', 'w' };

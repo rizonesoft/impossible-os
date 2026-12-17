@@ -48,6 +48,7 @@
 #include "kernel/nt/syscall_filter.h"
 #include "kernel/nt/mitigation_policy.h"
 #include "kernel/nt/pledge.h"       /* pledge_unveil_inherit / _teardown */
+#include "kernel/nt/nt_unicode.h"   /* nt_utf8_to_wname: PEB strings */
 #include "kernel/ob/ob_job.h"       /* ob_job_fork_inherit / _detach_task */
 #include "kernel/quota/quota.h"     /* quota_task_init / quota_task_teardown */
 #include "kernel/quota/quota_ledger.h" /* charge gate seal + ledger release */
@@ -3573,20 +3574,99 @@ int task_fork(struct interrupt_frame *frame)
 #define RTLPP_USER_ADDR 0x7FFDD000ULL  /* RTL_USER_PROCESS_PARAMETERS page */
 #define ENV_USER_ADDR   0x7FFDC000ULL  /* Environment block page */
 
-/* Helper: write a UTF-16 UNICODE_STRING from an ASCII source.
- * Writes UTF-16 data at *buf_pos, advances it, and fills us. */
-static void peb_build_ustr(UNICODE_STRING *us, uint16_t **buf_pos,
-                            const char *ascii)
+
+/* A UNICODE_STRING over the UTF-8 string `s`, written as UTF-16 at *buf_pos
+ * with its NUL and never past `end`; *buf_pos moves past it. A string that does
+ * not fit is left empty, never cut into another one. UTF-16 never needs more
+ * units than UTF-8 has bytes, so a budget of one unit per byte always fits. */
+void peb_build_ustr(UNICODE_STRING *us, uint16_t **buf_pos,
+                           const uint16_t *end, const char *s)
 {
     uint16_t *start = *buf_pos;
-    while (*ascii)
-        *(*buf_pos)++ = (uint16_t)(uint8_t)*ascii++;
-    *(*buf_pos)++ = 0;  /* NUL terminator */
-    uint32_t byte_len = (uint32_t)((uintptr_t)*buf_pos - (uintptr_t)start - 2);
+    uint32_t len, cap;
+    int units;
+
+    for (len = 0; s[len]; len++)
+        ;
+    cap = (end > start) ? (uint32_t)(end - start) : 0u;
+    if (cap == 0u) {
+        us->Length = 0;
+        us->MaximumLength = 0;
+        us->_pad = 0;
+        us->Buffer = (uint16_t *)0;
+        return;
+    }
+    units = nt_utf8_to_wname(s, len, start, cap - 1u);
+    if (units < 0)
+        units = 0;
+    start[units] = 0;  /* NUL terminator */
+    *buf_pos = start + units + 1;
+    uint32_t byte_len = (uint32_t)units * 2u;
     us->Length = (uint16_t)byte_len;
     us->MaximumLength = (uint16_t)(byte_len + 2);
     us->_pad = 0;
     us->Buffer = start;
+}
+
+/* The command line and the current directory of a process's parameters, from
+ * *buf_pos up to `end`. The directory always fits after the line: the line
+ * may take only the units left once the directory's units and both NULs are
+ * set aside. The line is argv as Windows quotes it (`fallback` only when there
+ * is no argv), built in UTF-8 and cut between characters where its UTF-16
+ * fills that room. Its buffer is the smaller of what the quoted argv can take
+ * (each byte at most twice, a backslash before a quote, plus quotes and a
+ * space per argument) and three bytes a unit of room, since a UTF-16 unit is
+ * at most three UTF-8 bytes: a kmalloc up to 4 KB, a run of pages above.
+ * Returns -1, building nothing, when that buffer cannot be had: a process is
+ * never started with its arguments silently replaced by its image name. */
+int peb_build_cmdline_cwd(RTL_USER_PROCESS_PARAMETERS *pp, uint16_t **buf_pos, const uint16_t *end,
+                          int argc, const char *const *argv, const char *fallback, const char *cwd)
+{
+    const char *cl = fallback;
+    char *line = (char *)0;
+    uint64_t pages = 0;
+    uint32_t cwd_len = 0, avail;
+
+    while (cwd[cwd_len])
+        cwd_len++;
+    avail = (end > *buf_pos) ? (uint32_t)(end - *buf_pos) : 0u;
+    {
+        uint32_t keep = nt_utf8_units(cwd, cwd_len) + 2u;
+
+        avail = (avail > keep) ? avail - keep : 0u;
+    }
+    if (avail > 0u && argv && argc > 0) {
+        /* The whole line, or as much of it as `avail` units can show (a unit
+         * is at most three bytes of UTF-8), and its NUL: counting stops there. */
+        uint64_t need = argv_cmdline_len(argc, argv, avail * 3u) + 1u;
+        uint32_t bcap, clen;
+
+        bcap = (need < (uint64_t)avail * 3u + 1u) ? (uint32_t)need : avail * 3u + 1u;
+        if (bcap <= 4096u) {
+            line = (char *)kmalloc(bcap);
+        } else {
+            pages = (bcap + 4095u) / 4096u;
+            line = (char *)pmm_alloc_run(pages);
+        }
+        if (!line)
+            return -1;
+        /* A cut line returns bcap and holds bcap - 1 bytes. */
+        clen = argv_to_cmdline(argc, argv, line, bcap);
+        if (clen >= bcap)
+            clen = bcap - 1u;
+        line[nt_utf8_fit_units(line, clen, avail)] = '\0';
+        cl = line;
+    }
+    if (cl && cl[0])
+        peb_build_ustr(&pp->CommandLine, buf_pos, end, cl);
+    if (line) {
+        if (pages)
+            pmm_free_run(line, pages);
+        else
+            kfree(line);
+    }
+    peb_build_ustr(&pp->CurrentDirectoryDosPath, buf_pos, end, cwd);
+    return 0;
 }
 
 /* Allocate and populate PEB + RTL_USER_PROCESS_PARAMETERS for the running
@@ -3664,49 +3744,20 @@ static PEB *peb_alloc_for_task(uint32_t pid, uintptr_t image_base,
     {
         uint16_t *buf = (uint16_t *)((uint8_t *)pp +
                          sizeof(RTL_USER_PROCESS_PARAMETERS));
+        const uint16_t *rtlpp_end = (const uint16_t *)((uint8_t *)pp + 4096);
 
         /* ImagePathName */
         if (name && name[0])
-            peb_build_ustr(&pp->ImagePathName, &buf, name);
+            peb_build_ustr(&pp->ImagePathName, &buf, rtlpp_end, name);
 
-        /* CommandLine: encode from task->argv so GetCommandLineW reflects the
-         * full argument vector; fall back to the image name when argv is unset.
-         * peb_build_ustr does NOT bound-check, so the encode buffer is sized to
-         * the RTLPP page's FULL remaining space (reserving room for
-         * CurrentDirectory, built next) -- kmalloc'd, not a fixed kernel-stack
-         * array (a large stack array risks the task-stack guard during boot).
-         * argv_to_cmdline writes 1 ASCII byte per output wchar, so the byte cap
-         * equals the wchar budget; the page budget is <= 2 KiB so kmalloc fits.
-         * A command line exceeding the whole page still truncates cleanly + stays
-         * NUL-terminated (best-effort GetCommandLineW; the stack argv/task->argv
-         * are authoritative). */
-        {
-            const char *cl = name;
-            char *cmdline = (char *)0;
-            uint16_t *page_end = (uint16_t *)((uint8_t *)pp + 4096);
-            uint32_t cwd_len = 0;
-            uint32_t avail;                 /* wchars available for CommandLine */
-            while (cwd_snap[cwd_len]) cwd_len++;
-            avail = (page_end > buf) ? (uint32_t)(page_end - buf) : 0;
-            avail = (avail > cwd_len + 2u) ? avail - (cwd_len + 2u) : 0;
-            if (avail > 0 && pid < TASK_MAX &&
-                tasks[pid].argv && tasks[pid].argc > 0) {
-                cmdline = (char *)kmalloc(avail);   /* avail <= ~2 KiB */
-                if (cmdline) {
-                    argv_to_cmdline(tasks[pid].argc,
-                                    (const char *const *)tasks[pid].argv,
-                                    cmdline, avail);
-                    cl = cmdline;
-                }
-            }
-            if (cl && cl[0])
-                peb_build_ustr(&pp->CommandLine, &buf, cl);
-            if (cmdline)
-                kfree(cmdline);
-        }
-
-        /* CurrentDirectory -- synced from task->cwd, not hardcoded */
-        peb_build_ustr(&pp->CurrentDirectoryDosPath, &buf, cwd_snap);
+        /* CommandLine from task->argv (the image name without one), then the
+         * CurrentDirectory, both in the page's remaining units. */
+        if (peb_build_cmdline_cwd(pp, &buf, rtlpp_end,
+                                  (pid < TASK_MAX) ? tasks[pid].argc : 0,
+                                  (pid < TASK_MAX) ? (const char *const *)tasks[pid].argv
+                                                   : (const char *const *)0,
+                                  name, cwd_snap) != 0)
+            return (PEB *)0;   /* the mapped pages go with the process's root */
     }
 
     /* Standard handles: INVALID for now (wires real console handles) */
@@ -3741,6 +3792,7 @@ static PEB *peb_alloc_for_task(uint32_t pid, uintptr_t image_base,
             (uint8_t *)ldr + sizeof(PEB_LDR_DATA));
         uint16_t *str_buf = (uint16_t *)(
             (uint8_t *)mod + sizeof(LDR_DATA_TABLE_ENTRY));
+        const uint16_t *peb_end = (const uint16_t *)((uint8_t *)peb + 4096);
 
         /* Zero both structs */
         {
@@ -3773,8 +3825,8 @@ static PEB *peb_alloc_for_task(uint32_t pid, uintptr_t image_base,
         mod->LoadCount = 1;
 
         /* Build FullDllName and BaseDllName UNICODE_STRINGs */
-        peb_build_ustr(&mod->FullDllName, &str_buf, name ? name : "a.out");
-        peb_build_ustr(&mod->BaseDllName, &str_buf, name ? name : "a.out");
+        peb_build_ustr(&mod->FullDllName, &str_buf, peb_end, name ? name : "a.out");
+        peb_build_ustr(&mod->BaseDllName, &str_buf, peb_end, name ? name : "a.out");
 
         /* Insert module into all three lists (single element: circular) */
         mod->InLoadOrderLinks.Flink = &ldr->InLoadOrderModuleList;

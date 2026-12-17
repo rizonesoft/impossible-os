@@ -16,6 +16,9 @@
 #include "libc/string.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/nt_unicode.h"   /* nt_utf8_to_wname: native names in tests */
+#include "kernel/nt/nls_cp.h"
+#include "kernel/env.h"
 #include "../fs/fat32/fat32_internal.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 #include "kernel/nt/ssdt.h"
@@ -10796,8 +10799,11 @@ static void test_fat32_replace_refuses_ambiguous_entry(void)
 static NTSTATUS fx_nt_create(char *path, uint32_t len, uint32_t access, uint32_t attrs, uint32_t share,
                              uint32_t disposition, uint32_t options, HANDLE *h, IO_STATUS_BLOCK *iosb)
 {
-    UNICODE_STRING us = { .Length = (uint16_t)len, .MaximumLength = (uint16_t)len,
-                          .Buffer = (uint16_t *)(uintptr_t)path };
+    /* The native call takes the name as UTF-16, as a caller passes it. */
+    uint16_t wide[VFS_MAX_NAME];
+    int units = nt_utf8_to_wname(path, len, wide, VFS_MAX_NAME);
+    UNICODE_STRING us = { .Length = (uint16_t)(units > 0 ? units * 2 : 0),
+                          .MaximumLength = (uint16_t)(units > 0 ? units * 2 : 0), .Buffer = wide };
     OBJECT_ATTRIBUTES oa;
     const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)h, access, (uint64_t)&oa, (uint64_t)iosb, 0, attrs, share,
                                         disposition, options, 0, 0 };
@@ -10898,6 +10904,751 @@ static void test_fat32_native_replace_and_dir_delete(void)
     if (h)
         (void)NtClose(&task_current()->handle_table, h);
     TEST_ASSERT(fx_attr_of(&fx, "FULL") != 0xFF, "and stays after its close");
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* ---- Names in every script through the native calls (native API section 48) ---- */
+
+/* UTF-8 spellings, kept as escapes so the source stays ASCII. */
+#define U48_PRIVET     "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82"   /* Privet, mixed case */
+#define U48_PRIVET_UP  "\xd0\x9f\xd0\xa0\xd0\x98\xd0\x92\xd0\x95\xd0\xa2"   /* PRIVET, upper case */
+#define U48_ZW         "\xe4\xb8\xad\xe6\x96\x87"                           /* two Chinese characters */
+#define U48_ZW10       U48_ZW U48_ZW U48_ZW U48_ZW U48_ZW
+#define U48_ZW30       U48_ZW10 U48_ZW10 U48_ZW10                           /* 30 characters, 90 bytes */
+#define U48_EMOJI      "\xf0\x9f\x98\x80"                                   /* U+1F600, a surrogate pair */
+
+/* "X:" followed by rest, into out[VFS_MAX_PATH]; returns the length in bytes. */
+static uint32_t fx_upath(char *out, char letter, const char *rest)
+{
+    uint32_t n = 2;
+
+    out[0] = letter;
+    out[1] = ':';
+    while (*rest && n + 1 < VFS_MAX_PATH)
+        out[n++] = *rest++;
+    out[n] = '\0';
+    return n;
+}
+
+/* An OBJECT_ATTRIBUTES naming path as UTF-16, as a caller passes it. */
+static void fx_uoa(OBJECT_ATTRIBUTES *oa, UNICODE_STRING *us, uint16_t *w, const char *path)
+{
+    uint32_t len;
+    int units;
+
+    for (len = 0; path[len]; len++)
+        ;
+    units = nt_utf8_to_wname(path, len, w, VFS_MAX_NAME);
+    us->Length = us->MaximumLength = (uint16_t)(units > 0 ? units * 2 : 0);
+    us->_pad = 0;
+    us->Buffer = w;
+    memset(oa, 0, sizeof(*oa));
+    oa->Length = sizeof(*oa);
+    oa->ObjectName = us;
+}
+
+/* A directory of the fixture opened for listing, or 0. */
+static HANDLE fx_udir(char letter, const char *rest)
+{
+    char path[VFS_MAX_PATH];
+    IO_STATUS_BLOCK iosb;
+    HANDLE h = 0;
+    uint32_t n = fx_upath(path, letter, rest);
+
+    if (fx_nt_create(path, n, GENERIC_READ, 0, 7, FILE_OPEN, FILE_DIRECTORY_FILE, &h, &iosb) != STATUS_SUCCESS)
+        return 0;
+    return h;
+}
+
+/* One FileBothDirectoryInformation entry of dh under the expression expr
+ * (units, units_n long); the record goes to buf. */
+static NTSTATUS fx_uquery(HANDLE dh, const uint16_t *expr, uint32_t units_n, int restart, uint8_t *buf, uint32_t cap)
+{
+    UNICODE_STRING us = { .Length = (uint16_t)(units_n * 2), .MaximumLength = (uint16_t)(units_n * 2),
+                          .Buffer = (uint16_t *)(uintptr_t)expr };
+    IO_STATUS_BLOCK iosb;
+    const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)dh, 0, 0, 0, (uint64_t)&iosb, (uint64_t)buf, cap,
+                                        FileBothDirectoryInformation, 1, expr ? (uint64_t)&us : 0,
+                                        (uint64_t)restart };
+
+    return ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+}
+
+/* Whether the record's FileName is the UTF-8 name s. */
+static int fx_uname_is(const uint16_t *units, uint32_t bytes, const char *s)
+{
+    uint16_t want[VFS_MAX_NAME];
+    uint32_t len, i;
+    int n;
+
+    for (len = 0; s[len]; len++)
+        ;
+    n = nt_utf8_to_wname(s, len, want, VFS_MAX_NAME);
+    if (n < 0 || (uint32_t)n * 2 != bytes)
+        return 0;
+    for (i = 0; i < (uint32_t)n; i++)
+        if (units[i] != want[i])
+            return 0;
+    return 1;
+}
+
+/* An 8.3 name and a label are decoded field by field in the OEM code page:
+ * under UTF-8 a two-byte character stays one character, under 437 each byte
+ * is its own, and a byte UTF-8 cannot read is one U+FFFD. */
+static void test_fat32_oem_fields_decode_whole(void)
+{
+    static const uint8_t raw[11] = { 'C', 'A', 'F', 0xC3, 0xA9, ' ', ' ', ' ', 'T', 'X', 'T' };
+    static const uint8_t bad[11] = { 'A', 0xFF, ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ' };
+    static char out[FAT32_SFN_STR];
+
+    fat32_short_name_to_str_cp(raw, NLS_CP_UTF8, 0, out);
+    TEST_ASSERT(memcmp(out, "CAF\xc3\xa9.TXT", 10) == 0, "a UTF-8 alias keeps its two-byte character, as stored");
+    fat32_short_name_to_str_cp(raw, NLS_CP_UTF8, 1, out);
+    TEST_ASSERT(memcmp(out, "caf\xc3\xa9.txt", 10) == 0, "and the listing spelling lowers only ASCII");
+    fat32_short_name_to_str_cp(raw, NLS_CP_437, 0, out);
+    TEST_ASSERT(memcmp(out, "CAF\xe2\x94\x9c\xe2\x8c\x90.TXT", 14) == 0,
+                "under 437 each byte is its own character");
+    fat32_short_name_to_str_cp(bad, NLS_CP_UTF8, 0, out);
+    TEST_ASSERT(memcmp(out, "A\xef\xbf\xbd", 5) == 0, "a byte UTF-8 cannot read is one U+FFFD");
+    fat32_label_to_str_cp("CAF\xc3\xa9", NLS_CP_UTF8, out);
+    TEST_ASSERT(memcmp(out, "CAF\xc3\xa9", 6) == 0, "a UTF-8 label keeps its character");
+}
+
+/* A rename names an open file by its new name at once, the new name is found
+ * and the old one is not. Everything is in a folder this test's exclusive
+ * create made. (A hash-indexed folder needs 65 entries, more than C:'s 128
+ * inodes leave; the IXFS core roadmap owns both.) */
+static void test_ixfs_rename_names_open_file(void)
+{
+    static char dir[] = "C:\\Impossible\\S48Ren";
+    static char p_old[] = "C:\\Impossible\\S48Ren\\f01";
+    static char p_new[] = "C:\\Impossible\\S48Ren\\g01";
+    static char path[48];
+    static FILE_NAME_INFORMATION ni;
+    IO_STATUS_BLOCK iosb;
+    HANDLE dh = 0, h = 0;
+    struct vfs_node *n;
+    uint32_t k, made = 0;
+    NTSTATUS cst = fx_nt_create(dir, sizeof(dir) - 1, GENERIC_READ | DELETE, 0, 7, FILE_CREATE,
+                                FILE_DIRECTORY_FILE, &dh, &iosb);
+
+    TEST_ASSERT_EQ((uint64_t)cst, (uint64_t)STATUS_SUCCESS, "a folder is created on C:");
+    if (cst != STATUS_SUCCESS || !dh)
+        return;
+    NtClose(&task_current()->handle_table, dh);
+    for (k = 0; k < 3; k++) {
+        memcpy(path, dir, sizeof(dir) - 1);
+        path[sizeof(dir) - 1] = '\\';
+        path[sizeof(dir)] = 'f';
+        path[sizeof(dir) + 1] = (char)('0' + k / 10);
+        path[sizeof(dir) + 2] = (char)('0' + k % 10);
+        path[sizeof(dir) + 3] = '\0';
+        if (vfs_create(path, VFS_FILE) == 0)
+            made++;
+    }
+    TEST_ASSERT_EQ((uint64_t)made, 3ull, "and holds three files");
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(p_old, sizeof(p_old) - 1, GENERIC_READ | DELETE, 0, 7, FILE_OPEN, 0, &h,
+                                          &iosb),
+                   (uint64_t)STATUS_SUCCESS, "one is opened");
+    if (h) {
+        /* A rename target is one entry: a separator or ".." is refused by
+         * the native call, a reserved character by IXFS itself, and the
+         * file keeps its name. */
+        static FILE_RENAME_INFORMATION ri;
+        static const char *const bad[5] = { "x\\y", "..", "a?b", "a:b", "a\037b" };
+        uint32_t b, q;
+
+        for (b = 0; b < 10; b++) {
+            memset(&ri, 0, sizeof(ri));
+            ri.ReplaceIfExists = (uint8_t)(b & 1u);
+            for (q = 0; bad[b / 2u][q]; q++)
+                ri.FileName[q] = (uint16_t)(uint8_t)bad[b / 2u][q];
+            ri.FileNameLength = q * 2u;
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)h, (uint64_t)&iosb,
+                                                   (uint64_t)&ri, sizeof(ri), FileRenameInformation, 0),
+                           (uint64_t)STATUS_OBJECT_NAME_INVALID,
+                           "a rename to a path, a dot name or a reserved character is an invalid name");
+        }
+        memset(&ni, 0, sizeof(ni));
+        (void)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)h, (uint64_t)&iosb, (uint64_t)&ni, sizeof(ni),
+                            FileNameInformation, 0);
+        TEST_ASSERT(fx_uname_is(ni.FileName, ni.FileNameLength, "f01"), "and the file keeps its name");
+    }
+    TEST_ASSERT_EQ((uint64_t)vfs_rename(p_old, p_new), 0ull, "and renamed while open");
+    memset(&ni, 0, sizeof(ni));
+    if (h)
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)h, (uint64_t)&iosb,
+                                               (uint64_t)&ni, sizeof(ni), FileNameInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "its handle's name is read");
+    TEST_ASSERT(fx_uname_is(ni.FileName, ni.FileNameLength, "g01"), "and is the new name");
+    n = vfs_open(p_new, VFS_O_READ);
+    TEST_ASSERT(n != (struct vfs_node *)0, "the new name is found");
+    if (n)
+        vfs_close(n);
+    n = vfs_open(p_old, VFS_O_READ);
+    TEST_ASSERT(n == (struct vfs_node *)0, "the old one is not");
+    if (n)
+        vfs_close(n);
+    if (h)
+        NtClose(&task_current()->handle_table, h);
+    h = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(p_new, sizeof(p_new) - 1, DELETE, 0, 7, FILE_OPEN, FILE_DELETE_ON_CLOSE,
+                                          &h, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the renamed file is opened to be deleted");
+    if (h)
+        NtClose(&task_current()->handle_table, h);
+    n = vfs_open(p_new, VFS_O_READ);
+    TEST_ASSERT(n == (struct vfs_node *)0, "and is gone once closed");
+    if (n)
+        vfs_close(n);
+    for (k = 0; k < 3; k++) {
+        memcpy(path, dir, sizeof(dir) - 1);
+        path[sizeof(dir) - 1] = '\\';
+        path[sizeof(dir)] = 'f';
+        path[sizeof(dir) + 1] = (char)('0' + k / 10);
+        path[sizeof(dir) + 2] = (char)('0' + k % 10);
+        path[sizeof(dir) + 3] = '\0';
+        (void)vfs_unlink(path);
+    }
+    dh = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(dir, sizeof(dir) - 1, DELETE, 0, 7, FILE_OPEN,
+                                          FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, &dh, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the emptied folder is opened to be deleted");
+    if (dh)
+        NtClose(&task_current()->handle_table, dh);
+    n = vfs_open(dir, VFS_O_READ);
+    TEST_ASSERT(n == (struct vfs_node *)0, "and the folder is gone");
+    if (n)
+        vfs_close(n);
+}
+
+/* A case-insensitive lookup on C: (IXFS) leaves the file's own spelling: a
+ * second open in another case does not rename what the first handle reads. */
+static void test_ixfs_lookup_keeps_spelling(void)
+{
+    static char p1[] = "C:\\Impossible\\S48Mixed.txt";
+    static char p2[] = "C:\\Impossible\\s48mixed.TXT";
+    static FILE_NAME_INFORMATION ni;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h1 = 0, h2 = 0;
+
+    NTSTATUS cst = fx_nt_create(p1, sizeof(p1) - 1, GENERIC_READ | GENERIC_WRITE | DELETE, 0, 7, FILE_CREATE, 0,
+                                &h1, &iosb);
+
+    /* C: is the system volume: nothing is touched unless this create made it. */
+    TEST_ASSERT_EQ((uint64_t)cst, (uint64_t)STATUS_SUCCESS, "a mixed-case file is created on C:");
+    if (cst != STATUS_SUCCESS || !h1)
+        return;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(p2, sizeof(p2) - 1, GENERIC_READ, 0, 7, FILE_OPEN, 0, &h2, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "and opens in another case");
+    memset(&ni, 0, sizeof(ni));
+    if (h1)
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)h1, (uint64_t)&iosb,
+                                               (uint64_t)&ni, sizeof(ni), FileNameInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "the first handle's name is read");
+    TEST_ASSERT(fx_uname_is(ni.FileName, ni.FileNameLength, "S48Mixed.txt"),
+                "and is still the file's own spelling");
+    if (h2)
+        NtClose(&task_current()->handle_table, h2);
+    NtClose(&task_current()->handle_table, h1);
+    (void)vfs_unlink(p1);
+}
+
+/* Names in Cyrillic, Chinese and an emoji through the native calls on a FAT32
+ * volume: a create opened again in the other case, the stored 8.3 alias in the
+ * listing and matched as a name, a path past 259 bytes, a rename whose new
+ * path would pass the native limit refused, a rename to an emoji, the volume
+ * label decoded from the OEM page, and the current directory set and read
+ * back in Cyrillic. */
+static void test_fat32_native_unicode_names(void)
+{
+    static struct vfs_fs_driver drv;
+    static uint8_t qb[1024];
+    static char path[VFS_MAX_PATH];
+    static uint16_t w[VFS_MAX_NAME];
+    struct fx_volume fx;
+    struct fat32_file root;
+    IO_STATUS_BLOCK iosb;
+    OBJECT_ATTRIBUTES oa;
+    UNICODE_STRING us;
+    FILE_BOTH_DIR_INFORMATION *bi = (FILE_BOTH_DIR_INFORMATION *)qb;
+    HANDLE h, dh;
+    uint32_t n;
+    char letter = 0, c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    drv.name = "test-fat32-s48";
+    drv.ops = &fat32_dir_ops;
+    drv.priv_data = (void *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+
+    /* A Cyrillic name is created, and opens again in upper case. */
+    n = fx_upath(path, letter, "\\" U48_PRIVET ".txt");
+    h = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_WRITE, 0, 0, FILE_CREATE, 0, &h, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "a Cyrillic name is created");
+    if (h)
+        NtClose(&task_current()->handle_table, h);
+    n = fx_upath(path, letter, "\\" U48_PRIVET_UP ".TXT");
+    h = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_READ, 0, 7, FILE_OPEN, 0, &h, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "and opens in upper case");
+    if (h)
+        NtClose(&task_current()->handle_table, h);
+
+    /* The listing gives the long name and the stored alias; the alias alone
+     * finds the same entry, once. */
+    {
+        static const uint16_t pe[] = { 0x041F, '*' };
+        uint16_t alias[12];
+        uint32_t alias_n = 0, i;
+
+        dh = fx_udir(letter, "\\");
+        TEST_ASSERT(dh != 0, "the root opens as a directory");
+        TEST_ASSERT_EQ((uint64_t)fx_uquery(dh, pe, 2, 1, qb, sizeof(qb)), (uint64_t)STATUS_SUCCESS,
+                       "a Cyrillic expression lists the file");
+        TEST_ASSERT(fx_uname_is(bi->FileName, bi->FileNameLength, U48_PRIVET ".txt"),
+                    "with its long name in UTF-16");
+        TEST_ASSERT(bi->ShortNameLength >= 2 && bi->ShortNameLength <= 24 && !(bi->ShortNameLength & 1),
+                    "and an 8.3 alias");
+        alias_n = bi->ShortNameLength / 2u;
+        for (i = 0; i < alias_n && i < 12; i++)
+            alias[i] = bi->ShortName[i];
+        for (i = 0; i < alias_n; i++)
+            TEST_ASSERT(alias[i] < 0x80, "the alias of a name no OEM page spells is ASCII");
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
+
+        dh = fx_udir(letter, "\\");
+        TEST_ASSERT_EQ((uint64_t)fx_uquery(dh, alias, alias_n, 1, qb, sizeof(qb)), (uint64_t)STATUS_SUCCESS,
+                       "the alias as an exact expression finds the entry");
+        TEST_ASSERT(fx_uname_is(bi->FileName, bi->FileNameLength, U48_PRIVET ".txt"),
+                    "and reports its long name");
+        TEST_ASSERT_EQ((uint64_t)fx_uquery(dh, alias, alias_n, 0, qb, sizeof(qb)), (uint64_t)STATUS_NO_MORE_FILES,
+                       "once");
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
+
+        /* An expression both names match lists the entry once. */
+        {
+            static const uint16_t star_txt[] = { '*', '.', 'T', 'X', 'T' };
+            uint32_t seen = 0;
+            NTSTATUS st;
+
+            dh = fx_udir(letter, "\\");
+            for (st = fx_uquery(dh, star_txt, 5, 1, qb, sizeof(qb)); st == STATUS_SUCCESS;
+                 st = fx_uquery(dh, star_txt, 5, 0, qb, sizeof(qb)))
+                seen++;
+            TEST_ASSERT_EQ(seen, 1u, "*.TXT matches the long name and the alias, and lists the entry once");
+            TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_NO_MORE_FILES, "then ends");
+            if (dh)
+                NtClose(&task_current()->handle_table, dh);
+        }
+    }
+
+    /* The legacy class 0: a buffer too small for the UTF-8 name and its
+     * terminator is an overflow, and the retry lists the same entry. */
+    {
+        static const uint16_t pe[] = { 0x041F, '*' };
+        UNICODE_STRING es = { .Length = 4, .MaximumLength = 4, .Buffer = (uint16_t *)(uintptr_t)pe };
+        static const char want[] = U48_PRIVET ".txt";
+        uint64_t w0[SSDT_ARGC_MAX] = { 0, 0, 0, 0, (uint64_t)&iosb, (uint64_t)qb, 8, 0, 1, (uint64_t)&es, 1 };
+
+        dh = fx_udir(letter, "\\");
+        w0[0] = (uint64_t)dh;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w0), (uint64_t)STATUS_BUFFER_OVERFLOW,
+                       "class 0 into 8 bytes is an overflow, not a cut name");
+        w0[6] = sizeof(want);
+        w0[10] = 0;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w0), (uint64_t)STATUS_SUCCESS,
+                       "and the retry with room");
+        TEST_ASSERT(memcmp(qb, want, sizeof(want)) == 0, "lists the same entry, whole and terminated");
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
+    }
+
+    /* A path past 259 bytes: three Chinese directories and a file. */
+    {
+        static const char *dirs[] = { "\\" U48_ZW30, "\\" U48_ZW30 "\\" U48_ZW30,
+                                      "\\" U48_ZW30 "\\" U48_ZW30 "\\" U48_ZW30 };
+        static const char deep[] = "\\" U48_ZW30 "\\" U48_ZW30 "\\" U48_ZW30 "\\a.txt";
+        uint8_t fbi[64];
+        uint32_t i;
+
+        for (i = 0; i < 3; i++) {
+            n = fx_upath(path, letter, dirs[i]);
+            h = 0;
+            TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_READ, 0, 7, FILE_CREATE, FILE_DIRECTORY_FILE,
+                                                  &h, &iosb),
+                           (uint64_t)STATUS_SUCCESS, "a Chinese directory is created");
+            if (h)
+                NtClose(&task_current()->handle_table, h);
+        }
+        n = fx_upath(path, letter, deep);
+        TEST_ASSERT(n > 259u, "the file's path is past 259 bytes");
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_WRITE, 0, 0, FILE_CREATE, 0, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "a file is created at that path");
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        fx_uoa(&oa, &us, w, path);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)fbi, 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "its attributes are read by name");
+
+        /* Write access alone renames nothing: the DELETE right does. */
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_WRITE, 0, 7, FILE_OPEN, 0, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "the file opens for writing");
+        if (h) {
+            static FILE_RENAME_INFORMATION wri;
+            memset(&wri, 0, sizeof(wri));
+            wri.FileName[0] = 'b';
+            wri.FileNameLength = 2;
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)h, (uint64_t)&iosb,
+                                                   (uint64_t)&wri, sizeof(wri), FileRenameInformation, 0),
+                           (uint64_t)STATUS_ACCESS_DENIED, "a write handle cannot rename it");
+            NtClose(&task_current()->handle_table, h);
+        }
+
+        /* A rename whose new path would pass the native limit is refused, and
+         * the file keeps its name. The handle holds DELETE alone, as a rename
+         * on Windows needs. */
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, DELETE, 0, 7, FILE_OPEN, 0, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "the file opens with DELETE for a rename");
+        if (h) {
+            static FILE_RENAME_INFORMATION ri;
+            static const char longname[] = U48_ZW30 U48_ZW30 U48_ZW10 U48_ZW10;
+            FILE_NAME_INFORMATION ni;
+            int units;
+
+            memset(&ri, 0, sizeof(ri));
+            units = nt_utf8_to_wname(longname, sizeof(longname) - 1, ri.FileName, 260);
+            ri.FileNameLength = (uint32_t)(units > 0 ? units * 2 : 0);
+            TEST_ASSERT(units == 80, "an 80-character name, 240 bytes: a valid component");
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)h, (uint64_t)&iosb,
+                                                   (uint64_t)&ri, sizeof(ri), FileRenameInformation, 0),
+                           (uint64_t)STATUS_NAME_TOO_LONG, "is refused where the new path would pass 511 bytes");
+            fx_uoa(&oa, &us, w, path);
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)fbi,
+                                                   0, 0, 0, 0),
+                           (uint64_t)STATUS_SUCCESS, "and the old name still opens");
+
+            memset(&ri, 0, sizeof(ri));
+            units = nt_utf8_to_wname(U48_EMOJI ".txt", 8, ri.FileName, 260);
+            ri.FileNameLength = (uint32_t)(units > 0 ? units * 2 : 0);
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)h, (uint64_t)&iosb,
+                                                   (uint64_t)&ri, sizeof(ri), FileRenameInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "a rename to an emoji name succeeds");
+            memset(&ni, 0, sizeof(ni));
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)h, (uint64_t)&iosb,
+                                                   (uint64_t)&ni, sizeof(ni), FileNameInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "the handle's name is read");
+            TEST_ASSERT(fx_uname_is(ni.FileName, ni.FileNameLength, U48_EMOJI ".txt"),
+                        "and is the new name, the emoji as a surrogate pair");
+            {
+                /* Room for one unit: no half of the emoji's pair is returned,
+                 * and the overflow still names the whole length. */
+                static uint8_t nb[6];
+                memset(nb, 0xEE, sizeof(nb));
+                TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)h,
+                                                       (uint64_t)&iosb, (uint64_t)nb, sizeof(nb),
+                                                       FileNameInformation, 0),
+                               (uint64_t)STATUS_BUFFER_OVERFLOW, "a name query with room for one unit overflows");
+                TEST_ASSERT(iosb.Information == 4u && *(uint32_t *)nb == ni.FileNameLength &&
+                                nb[4] == 0xEE && nb[5] == 0xEE,
+                            "and returns no unpaired high surrogate");
+            }
+            NtClose(&task_current()->handle_table, h);
+        }
+        {
+            /* A record one unit short of the emoji name is an overflow that
+             * keeps the entry; the retry, with no restart, returns it whole. */
+            static uint8_t rb[FILE_BOTH_DIR_INFO_FIXED_SIZE + 64];
+            static uint16_t ex[16];
+            FILE_BOTH_DIR_INFORMATION *bi = (FILE_BOTH_DIR_INFORMATION *)rb;
+            int eu = nt_utf8_to_wname(U48_EMOJI ".txt", 8, ex, 16);
+            HANDLE zd = fx_udir(letter, "\\" U48_ZW30 "\\" U48_ZW30 "\\" U48_ZW30);
+
+            TEST_ASSERT(zd != 0 && eu == 6, "the emoji's directory opens for a listing");
+            if (zd) {
+                TEST_ASSERT_EQ((uint64_t)fx_uquery(zd, ex, (uint32_t)eu, 1, rb,
+                                                   FILE_BOTH_DIR_INFO_FIXED_SIZE + 2u * (uint32_t)eu - 2u),
+                               (uint64_t)STATUS_BUFFER_OVERFLOW, "a record one unit short overflows");
+                TEST_ASSERT_EQ((uint64_t)fx_uquery(zd, ex, (uint32_t)eu, 0, rb, sizeof(rb)),
+                               (uint64_t)STATUS_SUCCESS, "the retry without a restart finds the entry");
+                TEST_ASSERT(fx_uname_is(bi->FileName, bi->FileNameLength, U48_EMOJI ".txt"),
+                            "whole, the pair together");
+                NtClose(&task_current()->handle_table, zd);
+            }
+        }
+        n = fx_upath(path, letter, "\\" U48_ZW30 "\\" U48_ZW30 "\\" U48_ZW30 "\\" U48_EMOJI ".txt");
+        fx_uoa(&oa, &us, w, path);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtDeleteFile, (uint64_t)&oa, 0, 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "the renamed file is deleted by its new name");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)fbi, 0, 0, 0, 0),
+                       (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "and is gone");
+    }
+
+    /* The volume label: an OEM byte past ASCII is decoded, and a buffer too
+     * small for the whole label is an overflow that says how much it needs. */
+    {
+        static uint8_t vb[sizeof(FILE_FS_VOLUME_INFORMATION)];
+        FILE_FS_VOLUME_INFORMATION *vi = (FILE_FS_VOLUME_INFORMATION *)vb;
+        const uint32_t hdr = (uint32_t)__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
+        uint8_t oem = 0x82;
+        uint16_t accent = 0;
+        char saved[12];
+
+        memcpy(saved, fx.vol->label, sizeof(saved));
+        memcpy(fx.vol->label, "CAF\x82", 5);
+        (void)nls_cp_to_utf16(NLS_CP_OEMCP, &oem, 1, &accent, 1, NLS_CP_REPLACE);
+        dh = fx_udir(letter, "\\");
+        memset(vb, 0, sizeof(vb));
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                               (uint64_t)vb, sizeof(vb), FileFsVolumeInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "the volume label is read");
+        TEST_ASSERT_EQ(vi->VolumeLabelLength, 8u, "four characters, eight bytes");
+        TEST_ASSERT(vi->VolumeLabel[0] == 'C' && vi->VolumeLabel[2] == 'F' && vi->VolumeLabel[3] == accent &&
+                    accent > 0x7F, "the OEM byte decoded to its character");
+        TEST_ASSERT_EQ(iosb.Information, (uint64_t)(hdr + 8u), "the reply is the header and the label");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                               (uint64_t)vb, hdr + 6u, FileFsVolumeInformation, 0),
+                       (uint64_t)STATUS_BUFFER_OVERFLOW, "a buffer one character short is an overflow");
+        TEST_ASSERT_EQ(iosb.Information, (uint64_t)(hdr + 8u), "that names the size it needs");
+        {
+            /* The volume's root is named "\\", not the driver's "A:\\". */
+            static FILE_NAME_INFORMATION rn;
+            memset(&rn, 0, sizeof(rn));
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                                   (uint64_t)&rn, sizeof(rn), FileNameInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "the root's name is read");
+            TEST_ASSERT(rn.FileNameLength == 2u && rn.FileName[0] == '\\', "and is the volume root, \\");
+        }
+        {
+            /* A root is a directory to every metadata query, by handle and by path. */
+            static FILE_BASIC_INFORMATION rb;
+            uint8_t rq[64];
+            char rp[4] = { letter, ':', '\\', '\0' };
+
+            memset(&rb, 0, sizeof(rb));
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                                   (uint64_t)&rb, sizeof(rb), FileBasicInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "the root's basic facts are read");
+            TEST_ASSERT(rb.FileAttributes & FILE_ATTRIBUTE_DIRECTORY, "and name a directory");
+            fx_uoa(&oa, &us, w, rp);
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)rq,
+                                                   0, 0, 0, 0),
+                           (uint64_t)STATUS_SUCCESS, "the root is found by its path");
+            TEST_ASSERT(((FILE_BASIC_INFORMATION *)rq)->FileAttributes & FILE_ATTRIBUTE_DIRECTORY,
+                        "as a directory");
+        }
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
+        memcpy(fx.vol->label, saved, sizeof(saved));
+    }
+
+    /* The current directory in Cyrillic: set by the native call, read back as
+     * the same UTF-16 (the drive letter and separator ahead of it). */
+    {
+        struct task *t = task_current();
+        static char saved[TASK_CWD_MAX];
+        static uint16_t got[TASK_CWD_MAX];
+        char drv_var[4] = { '=', letter, ':', '\0' };
+
+        n = fx_upath(path, letter, "\\" U48_PRIVET);
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_READ, 0, 7, FILE_CREATE, FILE_DIRECTORY_FILE, &h,
+                                              &iosb),
+                       (uint64_t)STATUS_SUCCESS, "a Cyrillic directory is created");
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        task_get_cwd(t, saved, sizeof(saved));
+        fx_uoa(&oa, &us, w, path);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetCurrentDirectory, (uint64_t)&us, 0, 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "it becomes the current directory");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryCurrentDirectory, (uint64_t)got, sizeof(got), 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "which is read back");
+        {
+            uint32_t k = 0;
+            while (got[k])
+                k++;
+            TEST_ASSERT(fx_uname_is(got, k * 2u, path), "as the same Cyrillic path");
+        }
+        {
+            /* The setter reads the device prefix as open does: from C: as the
+             * current drive, \\??\\X:\\..\\..\\<folder> is X:'s folder, not C:'s. */
+            static char dp[VFS_MAX_PATH];
+            static char want[VFS_MAX_PATH];
+            uint32_t k, wn;
+
+            (void)task_set_cwd(t, "C:\\");
+            wn = fx_upath(want, letter, "\\" U48_PRIVET);
+            dp[0] = '\\'; dp[1] = '?'; dp[2] = '?'; dp[3] = '\\';
+            dp[4] = letter; dp[5] = ':';
+            memcpy(dp + 6, "\\..\\..\\" U48_PRIVET, sizeof("\\..\\..\\" U48_PRIVET));
+            fx_uoa(&oa, &us, w, dp);
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetCurrentDirectory, (uint64_t)&us, 0, 0, 0, 0, 0),
+                           (uint64_t)STATUS_SUCCESS, "a device-prefixed folder on the fixture becomes current");
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryCurrentDirectory, (uint64_t)got, sizeof(got),
+                                                   0, 0, 0, 0),
+                           (uint64_t)STATUS_SUCCESS, "which is read back");
+            for (k = 0; got[k]; k++)
+                ;
+            TEST_ASSERT(fx_uname_is(got, k * 2u, want), "as the fixture's folder, not one on C:");
+            (void)wn;
+            fx_uoa(&oa, &us, w, path);
+            (void)ssdt_dispatch(SSDT_NtSetCurrentDirectory, (uint64_t)&us, 0, 0, 0, 0, 0);
+        }
+        {
+            /* From a Unicode folder back to its parent and to the drive root:
+             * a root is a directory too. */
+            static char up[8];
+            up[0] = '.';
+            up[1] = '.';
+            up[2] = '\0';
+            fx_uoa(&oa, &us, w, up);
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetCurrentDirectory, (uint64_t)&us, 0, 0, 0, 0, 0),
+                           (uint64_t)STATUS_SUCCESS, "the parent, the drive root, becomes the current directory");
+            n = fx_upath(path, letter, "\\");
+            fx_uoa(&oa, &us, w, path);
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetCurrentDirectory, (uint64_t)&us, 0, 0, 0, 0, 0),
+                           (uint64_t)STATUS_SUCCESS, "and so does the drive root by name");
+        }
+        (void)task_set_cwd(t, saved);
+        (void)env_unset(t, drv_var);
+        /* The "=X:" variable the call set grew the task's environment array by
+         * one slot; the unset leaves that slot for the next variable to reuse
+         * (env.c reallocates only on growth), so the array keeps its high-water
+         * size rather than leaking per call. */
+        TEST_EXPECT_LEAK(16, "the task environment array keeps its high-water slot after =X: is unset");
+    }
+
+    /* An expression only the 8.3 aliases match, longer than the long names it
+     * lists: a batch room for two such records holds both, because the long
+     * name, not the expression, sets a record's size. */
+    {
+        static const uint16_t ex[] = { '?', '~', '*', '.', 'T' };
+        static uint8_t bb[2u * 112u];
+        IO_STATUS_BLOCK bio;
+        FILE_BOTH_DIR_INFORMATION *b1 = (FILE_BOTH_DIR_INFORMATION *)bb, *b2;
+        UNICODE_STRING eus2 = { .Length = sizeof(ex), .MaximumLength = sizeof(ex), .Buffer = (uint16_t *)ex };
+        uint32_t rec = (uint32_t)FILE_BOTH_DIR_INFO_FIXED_SIZE + 6u, cap = ((rec + 7u) & ~7u) + rec;
+        uint8_t fbi0[64];
+        HANDLE ad;
+
+        n = fx_upath(path, letter, "\\s48al");
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_READ, 0, 7, FILE_CREATE, FILE_DIRECTORY_FILE, &h,
+                                              &iosb),
+                       (uint64_t)STATUS_SUCCESS, "a folder for the alias batch is created");
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        n = fx_upath(path, letter, "\\s48al\\\xe4\xb8\xad.t");
+        h = 0;
+        (void)fx_nt_create(path, n, GENERIC_WRITE, 0, 7, FILE_CREATE, 0, &h, &iosb);
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        n = fx_upath(path, letter, "\\s48al\\\xe6\x96\x87.t");
+        h = 0;
+        (void)fx_nt_create(path, n, GENERIC_WRITE, 0, 7, FILE_CREATE, 0, &h, &iosb);
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        ad = fx_udir(letter, "\\s48al");
+        TEST_ASSERT(ad != 0 && cap <= sizeof(bb), "the folder opens for a listing");
+        if (ad) {
+            const uint64_t qw[SSDT_ARGC_MAX] = { (uint64_t)ad, 0, 0, 0, (uint64_t)&bio, (uint64_t)bb, cap,
+                                                 FileBothDirectoryInformation, 0, (uint64_t)&eus2, 1 };
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, qw), (uint64_t)STATUS_SUCCESS,
+                           "an expression only the aliases match lists them");
+            TEST_ASSERT(b1->FileNameLength == 6u && b1->ShortNameLength > b1->FileNameLength,
+                        "a three-unit long name whose alias is longer");
+            TEST_ASSERT(b1->ShortNameLength == 10u && b1->ShortName[0] == '_' && b1->ShortName[1] == '~' &&
+                            b1->ShortName[2] == '1' && b1->ShortName[3] == '.' && b1->ShortName[4] == 'T',
+                        "the alias stored for it, _~1.T");
+            TEST_ASSERT(b1->NextEntryOffset != 0, "and the batch holds the second entry too");
+            b2 = (FILE_BOTH_DIR_INFORMATION *)(bb + b1->NextEntryOffset);
+            TEST_ASSERT(b1->NextEntryOffset == 0 || (b2->FileNameLength == 6u && b2->NextEntryOffset == 0),
+                        "the other three-unit name");
+            NtClose(&task_current()->handle_table, ad);
+        }
+        n = fx_upath(path, letter, "\\s48al\\\xe4\xb8\xad.t");
+        fx_uoa(&oa, &us, w, path);
+        (void)ssdt_dispatch(SSDT_NtDeleteFile, (uint64_t)&oa, 0, 0, 0, 0, 0);
+        n = fx_upath(path, letter, "\\s48al\\\xe6\x96\x87.t");
+        fx_uoa(&oa, &us, w, path);
+        (void)ssdt_dispatch(SSDT_NtDeleteFile, (uint64_t)&oa, 0, 0, 0, 0, 0);
+        n = fx_upath(path, letter, "\\s48al");
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, DELETE, 0, 7, FILE_OPEN,
+                                              FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "the emptied folder opens to be deleted on close");
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        fx_uoa(&oa, &us, w, path);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)fbi0,
+                                               0, 0, 0, 0),
+                       (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "and is gone");
+    }
+
+    /* One name names one file in every call: a \\??\\ drive path deletes
+     * and queries the file create made, not one under the current
+     * directory, and an empty name names nothing. */
+    {
+        static UNICODE_STRING eus;
+        static OBJECT_ATTRIBUTES eoa;
+        static char dev[VFS_MAX_PATH];
+        uint8_t fbi[64];
+        uint32_t k;
+
+        n = fx_upath(path, letter, "\\s48dev.txt");
+        h = 0;
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_WRITE, 0, 7, FILE_CREATE, 0, &h, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "a file is created by its drive path");
+        if (h)
+            NtClose(&task_current()->handle_table, h);
+        dev[0] = '\\';
+        dev[1] = '?';
+        dev[2] = '?';
+        dev[3] = '\\';
+        for (k = 0; k <= n; k++)
+            dev[4 + k] = path[k];
+        fx_uoa(&oa, &us, w, dev);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)fbi, 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "its \\??\\ name is found by the attribute query");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtDeleteFile, (uint64_t)&oa, 0, 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "and deletes the same file");
+        fx_uoa(&oa, &us, w, path);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&oa, (uint64_t)fbi, 0, 0, 0, 0),
+                       (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "which is gone by its drive path");
+        eus.Length = eus.MaximumLength = 0;
+        eus.Buffer = w;
+        memset(&eoa, 0, sizeof(eoa));
+        eoa.Length = sizeof(eoa);
+        eoa.ObjectName = &eus;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtDeleteFile, (uint64_t)&eoa, 0, 0, 0, 0, 0),
+                       (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "an empty name deletes nothing");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&eoa, (uint64_t)fbi,
+                                               0, 0, 0, 0),
+                       (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "and names nothing to a query");
+        fx_uoa(&eoa, &eus, w, "s48dev.txt");
+        eoa.RootDirectory = (HANDLE)(uintptr_t)4;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&eoa, (uint64_t)fbi,
+                                               0, 0, 0, 0),
+                       (uint64_t)STATUS_NOT_SUPPORTED, "a name relative to a directory handle is refused, not read "
+                                                       "against the current directory");
+    }
+
     (void)vfs_unmount(letter);
     fx_close(&fx);
 }
@@ -11679,6 +12430,14 @@ void test_register_fat32(void)
                             test_fat32_replace_refuses_ambiguous_entry, TEST_CAT_FS);
     test_suite_register_cat("fat32: native replace and directory delete-on-close",
                             test_fat32_native_replace_and_dir_delete, TEST_CAT_FS);
+    test_suite_register_cat("fat32: an 8.3 name and a label are decoded whole in the OEM page",
+                            test_fat32_oem_fields_decode_whole, TEST_CAT_FS);
+    test_suite_register_cat("ixfs: a lookup in another case keeps the file's own spelling",
+                            test_ixfs_lookup_keeps_spelling, TEST_CAT_FS);
+    test_suite_register_cat("ixfs: a rename names an open file, and delete-on-close deletes",
+                            test_ixfs_rename_names_open_file, TEST_CAT_FS);
+    test_suite_register_cat("fat32: names in every script through the native calls",
+                            test_fat32_native_unicode_names, TEST_CAT_FS);
     test_suite_register_cat("fat32: write reports only recorded bytes",
                             test_fat32_write_reports_only_recorded_bytes, TEST_CAT_FS);
     test_suite_register_cat("fat32: unlinked first cluster fails the write",
