@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import unicodedata
@@ -338,7 +339,11 @@ def _status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
     return out
 
 
-HELD, EMPTY, OTHER, UNREADABLE = "held", "empty", "other", "unreadable"
+HELD, EMPTY, OTHER, UNREADABLE, PASTED = "held", "empty", "other", "unreadable", "pasted"
+
+# Claude Code folds long typed text into one chip such as "[Pasted text #1]" or "[Pasted text #2 +3 lines]"
+# (2026-12-18: an 880-character steer to main was left unsubmitted as "other").
+PASTE_CHIP = re.compile(r"\[Pasted text #\d+(?: \+\d+ lines?)?\]")
 
 
 # Claude Code draws this in an empty box while a message typed mid-turn waits (2026-12-16: a delivered steer read as
@@ -375,6 +380,8 @@ def box_state(screen, message):
     pairs = [(line.rstrip(), line.strip()) for line in raw if line.strip()]
     if not pairs or [row for _, row in pairs] == [QUEUED_HINT]:
         return EMPTY
+    if len(pairs) == 1 and PASTE_CHIP.fullmatch(pairs[0][1]):
+        return PASTED                                 # only the steer.sh that typed it may take it for its own text
     return HELD if _wrapped_equal(pairs, message.strip(), width) else OTHER
 
 

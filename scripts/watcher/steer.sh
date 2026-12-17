@@ -126,6 +126,8 @@ type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
 sleep 1
 screen=$(capture) && [ -n "$screen" ] || { echo "steer typed into $NAME ($SESS $PANE) but its screen cannot be read; not delivered" >&2; exit 1; }
 typed=$(box "$screen")
+# Typed into a box seen empty just before, a lone paste chip is this steer folded by Claude Code: nothing else was typed.
+[ "$typed" = pasted ] && typed=held
 if [ "$typed" != held ]; then
   log "(typed, not submitted) "
   echo "typed into $NAME ($PANE), but its input box is ${typed:-not checkable}, not exactly the steer: left unsubmitted (no Enter), unverified" >&2
@@ -141,7 +143,7 @@ for _ in 1 2 3 4 5; do
   # Once an Enter went in, the steer may be submitted: a screen that cannot be read now is unverified, not undelivered.
   screen=$(capture) && [ -n "$screen" ] || { state=unreadable; break; }
   now=$(box "$screen")
-  case "$now" in held) state=held ;; empty) state=sent; break ;; *) state=unreadable; break ;; esac
+  case "$now" in held|pasted) state=held ;; empty) state=sent; break ;; *) state=unreadable; break ;; esac
 done
 # Any Enter that went in may have submitted the steer: an end that is not a confirmed delivery is then unverified.
 [ "$state" != sent ] && [ "$entered" -eq 1 ] && state=unreadable

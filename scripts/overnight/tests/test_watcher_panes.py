@@ -337,6 +337,7 @@ while True:
     buf = "" if c in "\\r\\n" else buf + c
     draw()
 """
+FAKE_BOX_FOLDING = FAKE_BOX.replace('"\\u276f " + buf', '"\\u276f " + (buf if len(buf) < 40 else "[Pasted text #1]")', 1)
 FAKE_BOX_THEN_MENU = """import os, sys, tty
 R = {rule!r}
 tty.setraw(0)
@@ -384,8 +385,8 @@ def _fake_claude(tmp_path, sock, source, session="w10"):
                                       "repository": "../m", "session": session, "server": sock}])
 
 
-def _steer(tmp_path, root, target="mechanics"):
-    return subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), target, "hello"],
+def _steer(tmp_path, root, target="mechanics", message="hello"):
+    return subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), target, message],
                           env=_steer_env(tmp_path, root), capture_output=True, text=True, timeout=60)
 
 
@@ -394,6 +395,19 @@ def test_steer_to_a_claude_writer_is_delivered_when_seen_in_its_box_then_gone(tm
     r = _steer(tmp_path, root)
     assert r.returncode == 0 and "delivered to mechanics" in r.stdout, r.stderr + r.stdout
     assert "mechanics: hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
+
+
+def test_box_state_reads_a_lone_paste_chip_as_pasted():
+    for chip in ("[Pasted text #1]", "[Pasted text #12 +3 lines]"):
+        assert panes.box_state("\n".join([RULE, "\u276f\u00a0" + chip, RULE]), "x") == panes.PASTED
+    assert panes.box_state("\n".join([RULE, "\u276f my draft [Pasted text #1]", RULE]), "x") == panes.OTHER
+
+
+def test_a_long_steer_folded_into_a_paste_chip_is_still_delivered(tmp_path, servers):
+    """2026-12-18: Claude Code folded an 880-character steer into "[Pasted text #1]" and steer.sh left it unsubmitted."""
+    root = _fake_claude(tmp_path, servers("steerp"), FAKE_BOX_FOLDING)
+    r = _steer(tmp_path, root, message=("hello " * 12).strip())
+    assert r.returncode == 0 and "delivered to mechanics" in r.stdout, r.stderr + r.stdout
 
 
 def test_steer_into_a_claude_selection_menu_types_nothing(tmp_path, servers):
