@@ -1627,6 +1627,44 @@ static void test_ixfs_create_growth_undone(void)
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and every inode");
 }
 
+/* An inode out of inline extents gives back the block it was handed
+ * without touching that block's stored checksum. */
+static void test_ixfs_extent_full_cancels_reservation(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    static uint32_t csums[256];
+    uint32_t k;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    for (k = 64u; k < 256u; k++)
+        bitmap_set(bm, k);
+    bitmap_clear(bm, 200u);
+    vol->sb.s_free_blocks = 1u;
+    ixfs_init_groups(vol);
+    __builtin_memset(&v->inode, 0, sizeof(v->inode));
+    for (k = 0; k < IXFS_INLINE_EXTENTS; k++) {
+        v->inode.i_extents[k].e_start = 100u + 10u * k;
+        v->inode.i_extents[k].e_count = 1u;
+    }
+    v->inode.i_extent_count = IXFS_INLINE_EXTENTS;
+    v->inode.i_blocks = IXFS_INLINE_EXTENTS;
+    __builtin_memset(csums, 0, sizeof(csums));
+    csums[200] = 0x5A5A1234u;
+    vol->checksum_table = csums;
+    vol->checksum_count = 256u;
+    TEST_ASSERT_EQ(ixfs_add_block_to_extent(vol, &v->inode), 0u, "an inode out of inline extents takes no block");
+    TEST_ASSERT(bitmap_test(bm, 200u) == 0 && vol->sb.s_free_blocks == 1u, "and gives the block back");
+    TEST_ASSERT_EQ(csums[200], 0x5A5A1234u, "keeping its stored checksum");
+    vol->checksum_table = (uint32_t *)0;
+    vol->checksum_count = 0;
+}
+
 /* A checksum entry set to the value it holds leaves its table block clean;
  * a changed one marks it for the next flush. */
 static void test_ixfs_checksum_set_unchanged_stays_clean(void)
@@ -2073,6 +2111,8 @@ void test_register_ixfs(void)
                             test_ixfs_create_inode_scan_by_block, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create that fails after the folder grew takes the growth back",
                             test_ixfs_create_growth_undone, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: an inode out of inline extents cancels its reservation",
+                            test_ixfs_extent_full_cancels_reservation, TEST_CAT_FS);
     test_suite_register_cat("IXFS: an unchanged checksum entry leaves its table block clean",
                             test_ixfs_checksum_set_unchanged_stays_clean, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a damaged superblock mounts read-only with no sizes",

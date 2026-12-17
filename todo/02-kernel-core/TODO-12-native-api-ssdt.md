@@ -2999,6 +2999,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Completion 3: a new folder's own block is checked against every block of the parent's listing and the append block, and a refused one is given back
 - [x] Completion 4: an append into a part-filled block that is also an earlier listing block is refused
 - [x] Completion 4: a reservation refused before it was written is cancelled with its checksum kept (`ixfs_cancel_block`)
+- [x] Performance 12: a folder out of inline extents cancels the block it was handed, keeping that block's checksum
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
