@@ -3000,6 +3000,8 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Completion 4: an append into a part-filled block that is also an earlier listing block is refused
 - [x] Completion 4: a reservation refused before it was written is cancelled with its checksum kept (`ixfs_cancel_block`)
 - [x] Performance 12: a folder out of inline extents cancels the block it was handed, keeping that block's checksum
+> **Verified:** 2026-12-18 | commit `65c7f349c` | 49/49 items | build OK | tests 93842 kernel PASS | boot matrix 50/50 legs PASS
+> **Quality reviewed:** 2026-12-18 | Astra, 35 passes (5 plan, 8 round, 13 performance, 5 completion, 4 reconciliation) | performance pass 13 clean at `65c7f349c`; rounds stopped by the spiral detector, the damaged-metadata class and its open findings in section 51 | scope: kernel-code-quality
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
@@ -3046,8 +3048,13 @@ Section 49 (Volume facts from the volume: serial, sizes and file system name) st
 - [ ] First FAT32 size query serializes hundreds of thousands of device reads
   - P2, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_ops.c:2165-2175`
   - Recommendation: Batch contiguous FAT sectors using the existing cache-coherent multi-sector read path, preserving exact-count failure semantics and dirty-cache overlays. Add an instrumented large-volume fixture that checks request counts and concurrent operation latency.
-- [ ] An IXFS folder's extent map is checked once when the folder is loaded (no logical block maps a physical block twice, every mapped block allocated in the bitmap), so a create needs no per-block alias check
-  - Redesign of the alias class completion passes 2, 3 and 4 of section 49 each found in a new shape; the per-create checks of section 49 stay as defence until it lands
+- [ ] A writable IXFS volume is checked once at mount: folder extent maps disjoint and allocated, every entry naming a live inode, no inode an entry names handed out again
+  - Redesign of the damaged-metadata class completion passes 2 to 5 of section 49 each found in a new shape; the per-create checks of section 49 stay as defence until it lands
+- [ ] [plan-delivery] A dangling directory entry can claim a newly created file
+  - P1, completion pass at `65c7f349c`, `src/kernel/fs/ixfs/ixfs_inode.c:81-85`
+- [ ] [plan-delivery, record] The checked test item omits part of the original native-query checkpoint
+  - P3, completion pass at `65c7f349c`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2930`
+  - Recommendation: Add a successful read-only C: full-size query and short-buffer assertions for both variable fields, checking status, lengths and returned prefixes. Restore the explicit coverage commitment in the section record.
 
 ---
 
