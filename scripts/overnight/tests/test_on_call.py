@@ -12,6 +12,7 @@ import pytest
 HERE = pathlib.Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[2] / "watcher"))
 import on_call  # noqa: E402
+import usage_left  # noqa: E402
 
 T0 = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
 
@@ -22,10 +23,44 @@ class Fake(on_call.World):
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
         self.ours = True
         self.woken, self.wakes = [], "busy"
+        self.percent = {"agy": 41, "codex": 65, "claude": 13}
+        self.shows, self.sent, self.goes, self.engine, self.open_engine = True, [], True, "", "codex"
+        self.early, self.coming = "", True
 
-    def wake(self, session, text):
+    def usage(self):
+        return {e: (p, "") for e, p in self.percent.items()}
+
+    def open_runner(self, repo):
+        return ("x", self.open_engine, "brand", "sock", "%1")
+
+    def idle(self, runner):
+        return "idle" if self.wakes == "sent" else self.wakes
+
+    def type(self, runner, text):
         self.woken.append(text)
-        return self.wakes
+        return ""
+
+    def status(self, repo, engine):
+        return self.launcher(repo, "status")
+
+    def stop(self, repo, engine):
+        return self.launcher(repo, "stop")
+
+    def forget(self, repo):
+        pass
+
+    def starting(self, repo, engine):
+        return self.coming
+
+    def interrupted(self, repo):
+        return self.early
+
+    def seen(self, session):
+        return self.shows
+
+    def oliver(self, channel, subject, text):
+        self.sent.append((channel, subject, text))
+        return self.goes
 
     def now(self):
         return self.clock
@@ -44,17 +79,17 @@ class Fake(on_call.World):
             return int(self.live), ""
         if verb == "status":
             return 0, ("session: alive (x)" + "\nstarted: on call" * self.ours) if self.live else "session: dead (x)"
-        if verb == "start":
-            self.live = not self.start_rc
-            return self.start_rc, "refused"
         self.live = False
         return 0, ""
 
     def unfinished(self, repo):
         return self.left
 
-    def window(self, name, repo):
-        self.calls.append("window")
+    def window(self, name, repo, engine, ids=None):
+        self.calls.append("start" if ids else "window")
+        if ids:
+            self.live, self.engine = not self.start_rc, engine
+            return "refused" if self.start_rc else ""
         return ""
 
     def tell(self, title, text, stay=True):
@@ -82,8 +117,8 @@ def test_a_request_starts_the_stopped_runner_and_it_closes_when_the_request_is_d
     world, state, _projects, passes = desk
     world.ask("r1")
     passes()
-    assert world.calls == ["free", "start", "window"] and "Brand" in state["active"]
-    assert world.told == ["Brand started on call: main asks: do r1"]
+    assert world.calls == ["free", "start"] and world.engine == "agy" and "Brand" in state["active"]
+    assert world.told == ["Brand started on call with Gemini: main asks: do r1"]
     passes()
     assert "stop" not in world.calls                                   # still at work
     world.reqs[0]["state"] = "done"
@@ -126,18 +161,19 @@ def test_one_start_a_request_when_the_start_fails_or_the_session_dies(desk):
     assert world.calls.count("start") == 2 and state["active"]["Brand"]["ids"] == ["r2"]
     world.live = False                                                 # the window was closed, or it crashed
     passes(5)
-    assert world.calls.count("start") == 2 and any("ended with a request open" in t for t in world.told)
+    assert not any("with a request open" in t for t in world.told)     # its window may still be checking the build
+    world.coming = False                                               # it failed, and its window says why
+    passes()
+    assert world.calls.count("start") == 2 and any("did not start" in t and "with a request open" in t for t in world.told)
 
 
 def test_a_pass_that_dies_at_the_start_never_starts_it_again(desk, tmp_path):
     world, state, projects, _passes = desk
     world.ask("r1")
 
-    def crash(_repo, verb, _timeout=120):
-        if verb == "start":
-            raise KeyboardInterrupt
-        return 0, ""
-    world.launcher = crash
+    def crash(*_args):
+        raise KeyboardInterrupt
+    world.window = crash
     with pytest.raises(KeyboardInterrupt):
         on_call.tick(world, projects, state)
     assert "r1" in on_call.load_state(tmp_path / "state.json")["tried"]
@@ -201,6 +237,7 @@ def test_a_taken_earlier_request_is_named_when_the_session_dies_before_a_pass(de
     world.start_rc = 0
     world.ask("b")
     passes()
+    passes()                                                           # seen at work once
     world.reqs[0].update(state="taken", session="x")
     world.reqs[1]["state"], world.live = "done", False
     passes()
@@ -324,18 +361,122 @@ def test_unfinished_reads_a_real_checkout(tmp_path):
     assert world.unfinished(tmp_path / "absent")
 
 
+@pytest.mark.parametrize("engine", ["codex", "agy", "claude"])
 @pytest.mark.parametrize("enabled", [True, False])
-def test_an_idle_open_runner_is_woken_once_a_request(desk, enabled):
-    """2026-12-17: Calculator's runner sat at an empty prompt, parked on the SDK, and nothing told it the part had shipped."""
-    world, state, projects, passes = desk
+def test_an_idle_open_runner_is_woken_where_it_is(desk, engine, enabled):
+    """2026-12-17: Calculator's runner sat at an empty prompt, parked on the SDK, and nothing told it the part had shipped.
+    The operator keeps the window that is open, whatever its engine: "this way I do have control"."""
+    world, _state, projects, passes = desk
     projects[0]["enabled"] = enabled                   # waking an open session starts no run
-    world.live, world.ours, world.wakes = True, False, "sent"
+    world.live, world.ours, world.wakes, world.open_engine, world.percent["claude"] = True, False, "sent", engine, 50
     world.ask("a")
     passes(3)
-    assert len(world.woken) == 1 and "a" in world.woken[0] and "start" not in world.calls
+    assert len(world.woken) == 1 and "a" in world.woken[0] and "start" not in world.calls and "stop" not in world.calls
     world.ask("b")
     passes(2)
     assert len(world.woken) == 2 and " b." in world.woken[1]
+
+
+def test_an_open_runner_without_usage_is_left_and_oliver_writes(desk):
+    world, _state, _projects, passes = desk
+    world.live, world.ours, world.wakes = True, False, "sent"
+    world.percent["codex"] = 12
+    world.ask("a")
+    passes(5)
+    assert not world.woken and "stop" not in world.calls and "start" not in world.calls
+    assert [c for c, _, _ in world.sent] == ["email", "telegram"] and "open Codex window" in world.sent[0][1]
+
+
+@pytest.mark.parametrize("agy,codex,claude,want", [(20, 99, 99, "agy"), (19, 99, 20, "claude"), (None, 99, 50, "claude"),
+                                                   (19, 20, 19, "codex"), (0, 55, None, "codex")])
+def test_the_operators_order_decides_who_starts(desk, agy, codex, claude, want):
+    world, _state, _projects, passes = desk
+    world.percent = {"agy": agy, "codex": codex, "claude": claude}
+    world.ask("a")
+    passes()
+    assert world.engine == want and not world.sent
+
+
+def test_without_usage_nothing_starts_oliver_writes_once_and_it_starts_after_the_reset(desk):
+    world, _state, _projects, passes = desk
+    world.percent = {"agy": 3, "codex": 19, "claude": None}
+    world.ask("a")
+    passes(20)
+    assert "start" not in world.calls and [c for c, _, _ in world.sent] == ["email", "telegram"]
+    assert "Gemini 3% left, Claude could not be read, Codex 19% left" in world.sent[0][2] and "do a" in world.sent[0][2]
+    world.percent["agy"] = 100
+    passes()
+    assert world.calls.count("start") == 1
+
+
+def test_a_later_request_gets_its_own_message(desk):
+    world, _state, _projects, passes = desk
+    world.percent = {"agy": 3, "codex": 1, "claude": 1}
+    world.ask("a")
+    passes(2)
+    world.ask("b")
+    passes(3)
+    mails = [text for channel, _, text in world.sent if channel == "email"]
+    assert len(mails) == 2 and "do a" in mails[0] and "do b" in mails[1] and "do a" not in mails[1]
+
+
+def test_a_run_that_ended_early_is_never_taken_up(desk):
+    world, _state, _projects, passes = desk
+    world.early = "a run that ended early"
+    world.ask("a")
+    passes(3)
+    assert "start" not in world.calls and "a run that ended early" in world.told[0]
+
+
+def test_an_open_runner_nobody_sees_gets_a_window_before_it_is_woken(desk):
+    world, _state, _projects, passes = desk
+    world.live, world.ours, world.wakes, world.shows = True, False, "sent", False
+    world.ask("a")
+    passes(4)
+    assert world.calls.count("window") == 1 and not world.woken        # one window, and nothing typed before it shows
+    world.shows = True
+    passes()
+    assert len(world.woken) == 1
+
+
+def test_a_request_that_comes_when_the_on_call_runner_is_done_is_told_to_it(desk):
+    world, _state, _projects, passes = desk
+    world.ask("a")
+    passes(2)
+    world.reqs[0]["state"] = "done"
+    world.ask("b", age=0)
+    passes(2)
+    assert not world.woken                                             # still finishing its turn
+    world.wakes = "sent"
+    passes(3)
+    assert len(world.woken) == 1 and "b" in world.woken[0] and "stop" not in world.calls
+
+
+def test_nothing_is_typed_when_a_draft_appears_meanwhile(monkeypatch):
+    world, ran = on_call.World(), []
+    monkeypatch.setattr(on_call.World, "idle", lambda self, runner: "busy")
+    monkeypatch.setattr(on_call, "run", lambda *a, **k: ran.append(a) or (0, ""))
+    assert world.type(("x", "codex", "brand", "sock", "%1"), "hello") == "busy" and not ran
+
+
+def test_a_message_that_does_not_go_is_tried_three_times(desk):
+    world, _state, _projects, passes = desk
+    world.percent, world.goes = {"agy": 3, "codex": 1, "claude": 1}, False
+    world.ask("a")
+    passes(10)
+    assert [c for c, _, _ in world.sent].count("email") == 3 and [c for c, _, _ in world.sent].count("telegram") == 3
+
+
+def test_a_runner_at_work_is_never_left_without_a_window(desk):
+    world, _state, _projects, passes = desk
+    world.ask("a")
+    passes(3)
+    assert "window" not in world.calls
+    world.shows = False                                                # its window was closed
+    passes()
+    assert world.calls.count("window") == 1 and world.calls.count("start") == 1
+    passes(9)
+    assert world.calls.count("window") == 3                            # one that never shows is not opened for ever
 
 
 def test_a_busy_runner_is_woken_when_its_turn_ends(desk):
@@ -345,8 +486,8 @@ def test_a_busy_runner_is_woken_when_its_turn_ends(desk):
     passes(2)
     assert not world.told and "a" not in state["tried"]
     world.wakes = "sent"
-    passes(2)
-    assert len(world.woken) == 3 and "a" in state["tried"]
+    passes()
+    assert len(world.woken) == 1 and "a" in state["tried"]
 
 
 def test_a_session_that_cannot_be_woken_is_reported_once_and_only_after_a_long_wait(desk):
@@ -360,10 +501,48 @@ def test_a_session_that_cannot_be_woken_is_reported_once_and_only_after_a_long_w
     assert len(world.told) == 1 and "no writer pane" in world.told[0]
 
 
+def test_usage_is_the_lowest_window_and_a_passed_reset_is_full(tmp_path):
+    now = datetime.datetime(2026, 12, 17, tzinfo=datetime.timezone.utc)
+    before, after = now.timestamp() - 60, now.timestamp() + 60
+
+    class Out:
+        stdout = "Gemini Models\tWeekly Limit Remaining\t41%\tx\nGemini Models\tFive Hour Limit Remaining\t9%\tx\nClaude and GPT models\tWeekly Limit Remaining\t2%\tx\n"
+    assert usage_left.agy(now, lambda *a, **k: Out) == 9
+    day = tmp_path / "2026/12/17"
+    day.mkdir(parents=True)
+    log = day / "a.jsonl"
+
+    def limits(used, reset):
+        row = {"payload": {"rate_limits": {"limit_id": "codex", "primary": {"used_percent": used, "resets_at": reset}, "secondary": None}}}
+        log.write_text('cut "rate_limits"\n' + json.dumps(row) + "\n{}\n")
+    limits(81, after)
+    assert usage_left.codex(now, tmp_path) == 19
+    limits(81, before)
+    assert usage_left.codex(now, tmp_path) == 100 and usage_left.codex(now, tmp_path / "none") is None
+    other = day / "b.jsonl"                            # written later, with an older reading
+    limits(81, after)
+    log.write_text(log.read_text().replace('{"payload"', '{"timestamp": "2026-12-17T02:00Z", "payload"'))
+    other.write_text('{"timestamp": "2026-12-17T01:00Z", "payload": {"rate_limits": {"limit_id": "codex", "primary": {"used_percent": 5}}}}\n')
+    assert usage_left.codex(now, tmp_path) == 19
+    card = tmp_path / "c.json"
+    card.write_text(json.dumps({"rate_limits": {"five_hour": None, "seven_day": {"used_percentage": 87, "resets_at": "2026-12-19T00:00:00.000Z"}}}))
+    assert usage_left.claude(now, card) == 13
+
+
 def test_only_an_empty_prompt_after_a_finished_turn_is_idle():
-    sign = "\u203a"
+    codex, claude = "\u203a", "\u276f"
     foot = "\n\n  GPT-6.3-Astra medium\n  ? for shortcuts\n"
-    assert on_call.idle(f"  Returned to idle.\n\n{sign} Ask Codex to do anything{foot}")
-    assert not on_call.idle(f"  Working (3s esc to interrupt)\n\n{sign} Ask Codex to do anything{foot}")
-    assert not on_call.idle(f"{sign} Ask Codex to do anything\n\n{sign} half a thought{foot}")     # a draft
-    assert not on_call.idle(f"{sign} 1. Trust all and continue{foot}") and not on_call.idle("")
+    assert on_call.idle(f"  Returned to idle.\n\n{codex} Ask Codex to do anything{foot}", "codex")
+    assert not on_call.idle(f"  Working (3s esc to interrupt)\n\n{codex} Ask Codex to do anything{foot}", "codex")
+    assert not on_call.idle(f"{codex} Ask Codex to do anything\n\n{codex} half a thought{foot}", "codex")     # a draft
+    assert not on_call.idle(f"{codex} 1. Trust all and continue{foot}", "codex") and not on_call.idle("", "codex")
+    cron = "  \u25cf [02:16:37] cron (every 5 minutes) running\n"
+    task = "  \u25cf [02:16:05] python3 -m unittest running\n"
+    assert on_call.idle(f"done\n----\n>\n----\n{cron}? for shortcuts   Gemini 4 Neon\n", "agy")
+    assert on_call.idle(f"----\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n----\n{cron}? for shortcuts\n", "agy")
+    assert not on_call.idle(f"done\n----\n>\n----\n{task}{cron}? for shortcuts   Gemini 4 Neon\n", "agy")     # waits for its own job
+    assert not on_call.idle(f"----\n>\n----\n{cron}esc to cancel   Gemini 4 Neon\n", "agy")
+    assert not on_call.idle("----\n> half\n----\n? for shortcuts\n", "agy")
+    assert on_call.idle(f"Done.\n----\n{claude}\u00a0\n----\n  auto mode on\n", "claude")
+    assert not on_call.idle(f"Done. 1 shell still running\n----\n{claude}\u00a0\n----\n", "claude")
+    assert not on_call.idle(f"Thinking (esc to interrupt)\n----\n{claude}\n----\n", "claude")
