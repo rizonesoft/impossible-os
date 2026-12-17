@@ -2936,13 +2936,14 @@ import query as q
 r_fd, w_fd = os.pipe()
 stop = threading.Event()
 def feeder():
-    with os.fdopen(w_fd, "wb") as w:
+    try:
         while not stop.is_set():
-            try:
-                w.write(b"x"); w.flush()
-            except (BrokenPipeError, ValueError):
-                return
+            os.write(w_fd, b"x")
             time.sleep(0.001)
+    except BrokenPipeError:
+        pass
+    finally:
+        os.close(w_fd)
 t = threading.Thread(target=feeder, daemon=True); t.start()
 try:
     reader = q._EventLineReader(r_fd)
@@ -2950,7 +2951,7 @@ try:
     line = reader.next_line(0.5)          # no newline will ever arrive
     elapsed = time.monotonic() - started
 finally:
-    stop.set(); t.join(timeout=2); os.close(r_fd)
+    stop.set(); os.close(r_fd); t.join(timeout=10)
 print(json.dumps({"line": line, "elapsed": elapsed}))
 DRAINFRAGEOF
 ); DRAINFRAG_RC=$?
@@ -3141,12 +3142,15 @@ import query as q
 r_fd, w_fd = os.pipe()
 stop = threading.Event()
 def feeder():
-    with os.fdopen(w_fd, "wb") as w:
+    # Unbuffered: a buffered writer flushes again as it closes, and that second broken pipe
+    # is an uncaught exception printed over the verdict.
+    try:
         while not stop.is_set():
-            try:
-                w.write(b"y" * 4096); w.flush()
-            except (BrokenPipeError, ValueError, OSError):
-                return
+            os.write(w_fd, b"y" * 4096)
+    except BrokenPipeError:
+        pass
+    finally:
+        os.close(w_fd)
 t = threading.Thread(target=feeder, daemon=True); t.start()
 try:
     reader = q._EventLineReader(r_fd)
@@ -3154,8 +3158,9 @@ try:
     for _ in range(5):
         reader.next_line(0.05)
         peaks.append(len(reader._buf))
+    time.sleep(0.3)     # as on a busy host: the feeder fills the pipe and blocks before the stop
 finally:
-    stop.set(); t.join(timeout=2); os.close(r_fd)
+    stop.set(); os.close(r_fd); t.join(timeout=10)
 print(json.dumps({"peak": max(peaks), "ceiling": q.WATCH_MAX_RECORD_BYTES}))
 BUFBOUNDEOF
 ); BUFBOUND_RC=$?
