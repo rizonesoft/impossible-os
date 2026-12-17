@@ -2909,6 +2909,8 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] The fold test checks the restore against a known predecessor table, not only that its own table was taken off
   - P3, round pass 10 at `c46d1857d`, `src/kernel/test/test_nt_file_native.c:75-85`
 
+> **Verified:** 2026-12-17 | code at `eb9b3bcc1`, record at HEAD | 78/78 items | build OK | tests 93402 kernel + 17 user PASS | boot matrix 50/50 legs PASS
+> **Quality reviewed:** 2026-12-17 | Astra, 30 passes (8 plan, 13 round, 5 performance, 2 completion, 2 reconciliation) | round 11 clean, reconciliation complete at `eb9b3bcc1`; performance pass 5 P3 (capped count scan, bounded per exec) rejected | scope: kernel-code-quality
 
 ## 49. Volume facts from the volume: serial, sizes and file system name
 
