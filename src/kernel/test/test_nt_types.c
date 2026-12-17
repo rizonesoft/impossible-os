@@ -405,6 +405,20 @@ static void test_filetime_roundtrip(void)
     TEST_ASSERT_EQ(back, unix_sec, "FILETIME round-trip preserves Unix seconds");
 }
 
+/* A recorded time past 32 bits converts whole; none (0) and a time a signed
+ * FILETIME cannot hold are both "no time", never a wrapped one. */
+static void test_filetime_checked(void)
+{
+    TEST_ASSERT_EQ(filetime_from_unix_seconds_checked(0), 0ull, "no time recorded is no FILETIME");
+    TEST_ASSERT_EQ(filetime_from_unix_seconds_checked(5000000000ull), 166444736000000000ull,
+                   "a time past 32 bits (2128) converts whole");
+    TEST_ASSERT_EQ(filetime_from_unix_seconds_checked(910692730085ull), 9223372036850000000ull,
+                   "the last second a signed FILETIME holds converts");
+    TEST_ASSERT_EQ(filetime_from_unix_seconds_checked(910692730086ull), 0ull,
+                   "one second later is no time, not a wrapped or negative one");
+    TEST_ASSERT_EQ(filetime_from_unix_seconds_checked(~0ull), 0ull, "nor is the largest recorded value");
+}
+
 static void test_filetime_dos_roundtrip(void)
 {
     /* FAT32 DOS date/time round-trip (2-second resolution, no sub-second) */
@@ -1153,6 +1167,7 @@ void test_register_nt_types(void)
     /* FILETIME tests */
     test_suite_register_cat("NT: FILETIME epoch", test_filetime_epoch, TEST_CAT_ABI);
     test_suite_register_cat("NT: FILETIME roundtrip", test_filetime_roundtrip, TEST_CAT_ABI);
+    test_suite_register_cat("NT: FILETIME from a checked Unix time", test_filetime_checked, TEST_CAT_ABI);
     test_suite_register_cat("NT: FILETIME DOS roundtrip", test_filetime_dos_roundtrip, TEST_CAT_ABI);
     test_suite_register_cat("NT: FILETIME pre-epoch guard", test_filetime_pre_epoch_guard, TEST_CAT_ABI);
     test_suite_register_cat("NT: FILETIME DOS low clamp", test_filetime_dos_clamp_low, TEST_CAT_ABI);

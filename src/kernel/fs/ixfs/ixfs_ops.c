@@ -1,8 +1,12 @@
 /* ============================================================================
  * ixfs_ops.c -- VFS file and directory operations
+ *
+ * Reached through ixfs_file_ops and ixfs_dir_ops, the tables, never by name:
+ * tested-by: test_ixfs.c
  * ============================================================================ */
 
 #include "ixfs_internal.h"
+#include "libc/string.h"
 
 /* --- VFS file operations --- */
 
@@ -421,6 +425,47 @@ static int ixfs_l_volume_label(struct vfs_node *n, char *out, uint32_t cap)
     return rc;
 }
 
+/* What the volume says of itself: one IXFS block is a unit, in the device's
+ * own sectors, and the free count is the bitmap's. Names are stored as UTF-8
+ * with their case, and matched without it (ixfs_strcmp). */
+static int ixfs_volume_info(struct vfs_node *n, struct vfs_volume_info *out, uint32_t want)
+{
+    static const char name[] = "IXFS";
+    struct ixfs_volume *vol = ixfs_node_vol(n);
+
+    if (!vol || !out)
+        return -1;
+    if (want & VFS_VOLINFO_SIZE) {
+        uint32_t per_blk = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
+        uint64_t free_blocks;
+
+        if (per_blk == 0 || ixfs_groups_free(vol, &free_blocks) != 0)
+            return -1;
+        out->total_units = vol->sb.s_total_blocks;
+        /* What the allocator can hand out: it takes a block only while both
+         * the bitmap and the superblock count have one, and an interrupted
+         * update leaves the superblock's a write behind the bitmap's. */
+        out->free_units = (free_blocks < vol->sb.s_free_blocks) ? free_blocks : vol->sb.s_free_blocks;
+        out->sectors_per_unit = per_blk;
+        out->bytes_per_sector = vol->dev->sector_size;
+    }
+    out->serial = vol->sb.s_serial;
+    out->created_unix = vol->sb.s_create_time;
+    out->fs_flags = VFS_FS_CASE_PRESERVED | VFS_FS_UNICODE_ON_DISK |
+                    (vol->read_only ? VFS_FS_READ_ONLY : 0u);
+    out->max_component = IXFS_MAX_NAME - 1u;
+    memcpy(out->fs_name, name, sizeof(name));
+    return 0;
+}
+
+static int ixfs_l_volume_info(struct vfs_node *n, struct vfs_volume_info *out, uint32_t want)
+{
+    int rc;
+
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_volume_info(n, out, want));
+    return rc;
+}
+
 struct vfs_ops ixfs_file_ops = {
     .open    = ixfs_file_open,
     .close   = ixfs_file_close,
@@ -439,6 +484,7 @@ struct vfs_ops ixfs_file_ops = {
     .flush   = ixfs_l_flush,
     .name    = ixfs_l_name,
     .volume_label = ixfs_l_volume_label,
+    .volume_info  = ixfs_l_volume_info,
 };
 
 /* --- VFS directory operations --- */
@@ -1397,4 +1443,5 @@ struct vfs_ops ixfs_dir_ops = {
     .flush   = ixfs_l_flush,
     .name    = ixfs_l_name,
     .volume_label = ixfs_l_volume_label,
+    .volume_info  = ixfs_l_volume_info,
 };

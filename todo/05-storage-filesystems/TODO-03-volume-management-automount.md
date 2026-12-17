@@ -149,12 +149,14 @@ Implement `GetLogicalDrives()`, `GetDriveTypeW()`, `GetVolumeInformationW()`, `S
 **Files:** `src/kernel/sched/syscalls.c` or `src/kernel/win32/volume.c` (new), `include/kernel/win32/volume.h` (new)
 
 > [!NOTE]
-> All five functions read from `HKLM\SYSTEM\Storage\Drive\{letter}\` populated by `vfs_probe_registry_write()`. Return values follow the Windows spec exactly. `GetVolumeInformationW`: `FileSystemFlags` should include `FILE_CASE_SENSITIVE_SEARCH (0x1)`, `FILE_UNICODE_ON_DISK (0x4)`, `FILE_PERSISTENT_ACLS (0x8)` for NTFS and IXFS; `MaximumComponentLength = 255`. `QueryDosDeviceW("C:")` returns `\\Device\\HardDisk0\\Partition1` (device path from Registry `Device` key).
+> The drive-type and device functions read `HKLM\SYSTEM\Storage\Drive\{letter}\` populated by `vfs_probe_registry_write()`. Return values follow the Windows spec exactly. `GetVolumeInformationW` takes every volume fact (label, serial, flags, component limit, file system name) from `NtQueryVolumeInformationFile` on the root, as kernel32 does, never from the Registry or a hash: the volume answers (02-kernel-core/TODO-12 section 49). `QueryDosDeviceW("C:")` returns `\\Device\\HardDisk0\\Partition1` (device path from Registry `Device` key).
 
 - [ ] `GetLogicalDrives()` → `DWORD`: iterate A:–Z: slots; set bit N if `vfs_is_mounted(letter)`; return bitmask
 - [ ] `GetDriveTypeW(lpRootPathName)` → `UINT`: extract letter; read `DriveType` from Registry; map: 2→`DRIVE_REMOVABLE`, 3→`DRIVE_FIXED`, 5→`DRIVE_CDROM`; unmounted → `DRIVE_NO_ROOT_DIR`
-- [ ] `GetVolumeInformationW(lpRootPathName, lpVolumeNameBuffer, nVolumeNameSize, lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags, lpFileSystemNameBuffer, nFileSystemNameSize)`: read label, serial (hash of device path), fs name from Registry; set filesystem flags per fs type
+- [ ] `GetVolumeInformationW(...)`: open the root, then `NtQueryVolumeInformationFile` `FileFsVolumeInformation` + `FileFsAttributeInformation` for label, serial, flags, limit and name
+  - The facts are the volume's own since 02-kernel-core/TODO-12 section 49 (`vfs_volume_info`); no Registry copy, no device-path hash.
 - [ ] `SetVolumeLabelW(lpRootPathName, lpVolumeName)`: call `vfs_set_label(letter, label)` (FS driver vtable); update Registry `Label` key; return `TRUE`/`FALSE`
+  - FAT32 writes the root's label entry and `BS_VolLab`, and updates `vol->label` under the lock (it is read once, `label_read`, since 02-kernel-core/TODO-12 section 49).
 - [ ] `QueryDosDeviceW(lpDeviceName, lpTargetPath, ucchMax)`: if `lpDeviceName` is `"C:"` etc., return Registry `Device` path; if NULL, enumerate all drive letters
 - [ ] Commit: `"win32: volume APIs -- GetLogicalDrives, GetVolumeInformation, SetVolumeLabel, QueryDosDevice"`
 

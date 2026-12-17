@@ -9,6 +9,7 @@
  * ============================================================================ */
 
 #include "fat32_internal.h"
+#include "kernel/csprng.h"
 
 int fat32_format(const struct blkdev *dev, const char *label)
 {
@@ -76,7 +77,15 @@ int fat32_format(const struct blkdev *dev, const char *label)
 
     /* FAT32 extended fields */
     boot[66] = 0x29;                           /* Extended boot sig */
-    *(uint32_t *)&boot[67] = 0x12345678;       /* Volume serial */
+    {
+        /* A serial of its own for every volume, as FORMAT gives one, so two
+         * formatted volumes are never told apart by label alone. */
+        uint32_t serial = 0;
+
+        while (serial == 0)
+            csprng_fill(&serial, sizeof(serial));
+        __builtin_memcpy(&boot[67], &serial, sizeof(serial));   /* Volume serial (BS_VolID), unaligned */
+    }
     /* Volume label (11 bytes, space-padded) */
     {
         int li;

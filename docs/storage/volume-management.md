@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/05-storage-filesystems/TODO-03-volume-management-automount.md sources=src/kernel/fs/partition.c,include/kernel/fs/partition.h,src/kernel/fs/vfs.c,include/kernel/fs/vfs.h,src/kernel/main/boot_storage.c,src/kernel/nt/nt_file.c,src/kernel/drivers/ahci/ahci_hotplug.c,src/kernel/test/test_vfs.c reviewed=2026-09-28 order=3 -->
+<!-- docs: covers=todo/05-storage-filesystems/TODO-03-volume-management-automount.md sources=src/kernel/fs/partition.c,include/kernel/fs/partition.h,src/kernel/fs/vfs.c,include/kernel/fs/vfs.h,src/kernel/main/boot_storage.c,src/kernel/nt/nt_file.c,src/kernel/drivers/ahci/ahci_hotplug.c,src/kernel/test/test_vfs.c reviewed=2026-12-17 order=3 -->
 # Volume Management and Auto-mount
 
 ## What is it?
@@ -22,7 +22,7 @@ Letters are not stored anywhere, so the same disk can land on a different letter
 
 **Removal and hot-plug.** `vfs_unmount()` only clears the drive slot; it does not flush or close open files. AHCI port hot-plug is detected in [`ahci_hotplug.c`](../../src/kernel/drivers/ahci/ahci_hotplug.c), but a new disk is not probed or mounted, and a removed one is flushed at the port but never unmounted. A USB stick is only mounted if it was present at boot ([Storage Controllers and Removable Media](../hardware/storage-controllers.md)).
 
-**Volume queries.** `NtQueryVolumeInformationFile` in [`nt_file.c`](../../src/kernel/nt/nt_file.c) returns fixed values for every drive: the label `Impossible`, serial `0x494D5053`, filesystem `IXFS` and a fixed size. `NtFsControlFile` returns `STATUS_INVALID_DEVICE_REQUEST` for every control code.
+**Volume queries.** `NtQueryVolumeInformationFile` in [`nt_file.c`](../../src/kernel/nt/nt_file.c) answers the volume, attribute, size and full-size classes from the volume itself through `vfs_volume_info()`: FAT32 gives its root label, `BS_VolID` and a free count taken from the FAT, IXFS its superblock serial and creation time and the free blocks its allocator can give, NTFS its serial, flags and name, but no sizes and no label yet. A volume that cannot give a whole count fails the size classes with `STATUS_IO_DEVICE_ERROR`. `NtFsControlFile` returns `STATUS_INVALID_DEVICE_REQUEST` for every control code.
 
 ```mermaid
 flowchart TD
@@ -42,8 +42,8 @@ flowchart TD
 | --- | --- |
 | `vfs_mount()`, `vfs_unmount()`, `vfs_is_mounted()`, `vfs_get_drive_root()` | Drive-letter table ([`vfs.h`](../../include/kernel/fs/vfs.h)) |
 | `partition_scan_all()`, `partition_mount_filesystems()`, `partition_fs_name()` | Boot-time scan and mount ([`partition.h`](../../include/kernel/fs/partition.h)) |
-| `vfs_query_volume_flags()` | Per-drive filesystem flags (Unicode on disk, case preserved, ACLs on NTFS and IXFS) |
-| `NtQueryVolumeInformationFile`, `NtFsControlFile` | Win32 volume surface, fixed values and a refusal today |
+| `vfs_volume_info()` | A volume's sizes, serial, creation time, flags, name limit and file system name, from its driver |
+| `NtQueryVolumeInformationFile`, `NtFsControlFile` | Win32 volume surface: the volume's own facts, and a refusal today |
 
 ## How do I use it?
 
@@ -63,7 +63,7 @@ There is no command to list, mount or unmount volumes yet. The VFS suites in [`t
 - **A probe chain and letter allocator** recorded in the Registry ([Filesystem Probe Chain + Drive-Letter Assignment](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#1-filesystem-probe-chain--drive-letter-assignment)), and the **boot mount rewrite** onto it ([Boot Mount Sequence Rewrite](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#2-boot-mount-sequence-rewrite)).
 - **USB hot-plug mounting** ([USB Hot-Plug Volume Arrival](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#3-usb-hot-plug-volume-arrival)) and **safe removal** ([USB Safe Removal](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#4-usb-safe-removal)).
 - **`mount` and `umount` commands** ([Manual `mount` / `umount` Shell Commands](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#5-manual-mount--umount-shell-commands)).
-- **Real Win32 volume answers** such as `GetLogicalDrives` and `GetVolumeInformationW` ([Win32 Volume Query APIs](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#6-win32-volume-query-apis)).
+- **Win32 volume answers** such as `GetLogicalDrives`, and `GetVolumeInformationW` taking the native replies ([Win32 Volume Query APIs](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#6-win32-volume-query-apis)).
 - **Optical discs** ([Optical Drive Handling](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#7-optical-drive-handling)) and **volume control codes** such as dismount and lock ([Volume Control Ioctls](../../todo/05-storage-filesystems/TODO-03-volume-management-automount.md#8-volume-control-ioctls)).
 
 ## How does it compare with Windows 11 and Linux?

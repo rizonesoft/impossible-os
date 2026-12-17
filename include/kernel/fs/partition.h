@@ -46,6 +46,15 @@ struct partition_info {
 
 /* ---- API ---- */
 
+/* The scan registers a partition only inside its disk and over no partition
+ * already registered there: one past the disk would give a file system
+ * clusters that do not exist, and two over one extent would mount it twice,
+ * with two locks and two caches. partition_extent_inside: 1 when a non-empty
+ * [start_lba, start_lba + sector_count) lies within disk_sectors.
+ * partition_extents_overlap: 1 when two such extents share a sector. */
+int partition_extent_inside(uint64_t disk_sectors, uint64_t start_lba, uint64_t sector_count);
+int partition_extents_overlap(uint64_t a_start, uint64_t a_count, uint64_t b_start, uint64_t b_count);
+
 /* Scan all registered block devices for partitions.
  * Creates sub-blkdevs named "disk0p1", "disk0p2", etc.
  * Call once at boot after all disk drivers and IDT/PIC are initialized. */

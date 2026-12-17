@@ -779,7 +779,6 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
 
 int fat32_fsck(struct fat32_volume *vol, int fix)
 {
-    uint32_t total_data_clusters;
     uint32_t max_cluster;
     uint32_t bitset_bytes;
     uint32_t bitset_pages;
@@ -823,9 +822,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     }
 
     /* Step 3: Build visited bitset and walk all reachable clusters */
-    total_data_clusters = (vol->bpb.total_sectors - vol->bpb.first_data_sector)
-                        / vol->bpb.sectors_per_cluster;
-    max_cluster = total_data_clusters + 2;
+    max_cluster = fat32_last_cluster(vol) + 1u;   /* one past the last usable cluster */
 
     bitset_bytes = (max_cluster + 7) / 8;
     bitset_pages = (bitset_bytes + 4095) / 4096;

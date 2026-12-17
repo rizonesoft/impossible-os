@@ -125,77 +125,23 @@ static int read_volume_info(struct ntfs_volume *vol)
 
 static int read_bitmap_free_space(struct ntfs_volume *vol)
 {
-    uint64_t free_count = 0;
-    uint64_t total_bytes;
-    uint64_t byte_pos = 0;
-    int ri;
-
-    if (!vol->bitmap_loaded || !vol->bitmap_runs ||
-        vol->bitmap_run_count <= 0) {
+    if (!vol->bitmap_loaded) {
         klog(LOG_WARN, "ntfs",
              "Bitmap not loaded -- cannot count free clusters");
         return NTFS_ERR_IO;
     }
 
-    total_bytes = vol->bitmap_size;
-    if (total_bytes == 0)
-        total_bytes = (vol->total_clusters + 7) / 8;
-
-    /* Read bitmap data one sector at a time, counting free bits */
-    for (ri = 0; ri < vol->bitmap_run_count && byte_pos < total_bytes; ri++) {
-        uint64_t run_bytes;
-        uint64_t run_lba;
-        uint32_t sectors_in_run;
-        uint32_t si;
-        uint8_t sector_buf[512];
-
-        if (vol->bitmap_runs[ri].lcn == NTFS_LCN_SPARSE) {
-            /* Sparse run -- all zeros means all free */
-            uint64_t bits = vol->bitmap_runs[ri].length *
-                            vol->cluster_size * 8;
-            free_count += bits;
-            byte_pos += vol->bitmap_runs[ri].length * vol->cluster_size;
-            continue;
-        }
-
-        run_bytes = vol->bitmap_runs[ri].length * vol->cluster_size;
-        run_lba = vol->bitmap_runs[ri].lcn * vol->sectors_per_cluster;
-        sectors_in_run = (uint32_t)(run_bytes / vol->bytes_per_sector);
-
-        for (si = 0; si < sectors_in_run && byte_pos < total_bytes; si++) {
-            uint32_t bytes_in_sector;
-            uint32_t bi;
-
-            if (blkdev_read(vol->dev, run_lba + si, 1, sector_buf) != 0)
-                continue;
-
-            bytes_in_sector = vol->bytes_per_sector;
-            if (byte_pos + bytes_in_sector > total_bytes)
-                bytes_in_sector = (uint32_t)(total_bytes - byte_pos);
-
-            for (bi = 0; bi < bytes_in_sector; bi++) {
-                uint8_t byte = sector_buf[bi];
-                uint64_t bit_offset = (byte_pos + bi) * 8;
-                int bit;
-
-                for (bit = 0; bit < 8; bit++) {
-                    if (bit_offset + (uint64_t)bit >= vol->total_clusters)
-                        goto done_counting;
-                    if (!(byte & (1u << bit)))
-                        free_count++;
-                }
-            }
-
-            byte_pos += bytes_in_sector;
-        }
+    /* The count is the one the load took from the bitmap it holds, by the one
+     * rule (every byte of the volume's clusters, or no count): not a second
+     * scan, and not a second reader of the device. */
+    if (!vol->free_exact) {
+        klog(LOG_WARN, "ntfs", "$Bitmap does not cover the volume: no free count");
+        return NTFS_ERR_IO;
     }
 
-done_counting:
-    vol->free_clusters = free_count;
-
     klog(LOG_INFO, "ntfs", "Free clusters: %llu / %llu (%llu MB free)",
-         free_count, vol->total_clusters,
-         (free_count * vol->cluster_size) / (1024 * 1024));
+         vol->free_clusters, vol->total_clusters,
+         (vol->free_clusters * vol->cluster_size) / (1024 * 1024));
 
     return NTFS_OK;
 }

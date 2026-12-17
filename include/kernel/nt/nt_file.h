@@ -222,6 +222,13 @@ _Static_assert(__builtin_offsetof(FILE_ID_BOTH_DIR_INFORMATION, FileName) == 104
 #define FileFsVolumeInformation        1
 #define FileFsSizeInformation          3
 #define FileFsAttributeInformation     5
+#define FileFsFullSizeInformation      7
+
+/* FILE_FS_ATTRIBUTE_INFORMATION.FileSystemAttributes */
+#define FILE_CASE_SENSITIVE_SEARCH     0x00000001u
+#define FILE_CASE_PRESERVED_NAMES      0x00000002u
+#define FILE_UNICODE_ON_DISK           0x00000004u
+#define FILE_READ_ONLY_VOLUME          0x00080000u
 
 typedef struct {
     uint64_t TotalAllocationUnits;
@@ -229,6 +236,15 @@ typedef struct {
     uint32_t SectorsPerAllocationUnit;
     uint32_t BytesPerSector;
 } FILE_FS_SIZE_INFORMATION;
+
+typedef struct {
+    uint64_t TotalAllocationUnits;
+    uint64_t CallerAvailableAllocationUnits;
+    uint64_t ActualAvailableAllocationUnits;
+    uint32_t SectorsPerAllocationUnit;
+    uint32_t BytesPerSector;
+} FILE_FS_FULL_SIZE_INFORMATION;
+_Static_assert(sizeof(FILE_FS_FULL_SIZE_INFORMATION) == 32, "FILE_FS_FULL_SIZE_INFORMATION is 32 bytes");
 
 typedef struct {
     FILETIME VolumeCreationTime;

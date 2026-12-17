@@ -388,8 +388,91 @@ static void test_ntfs_read_only_open_policy(void)
                        "an open that would change the file is refused as read-only");
 }
 
+static int ntfs_t_read_fails(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    (void)lba; (void)count; (void)buf; (void)data;
+    return -1;
+}
+
+/* A read-only NTFS volume of 1000 4 KiB clusters on a device of 8000 sectors,
+ * its bitmap held in memory with the first 80 clusters in use. */
+static uint8_t s49_ntfs_bitmap[4096];
+
+static void s49_ntfs_vol(struct ntfs_volume *vol, struct blkdev *dev)
+{
+    memset(vol, 0, sizeof(*vol));
+    memset(dev, 0, sizeof(*dev));
+    memset(s49_ntfs_bitmap, 0, sizeof(s49_ntfs_bitmap));
+    memset(s49_ntfs_bitmap, 0xFF, 10);
+    dev->sector_size = 512u;
+    dev->sector_count = 8000u;
+    dev->read = ntfs_t_read_fails;
+    dev->active = 1;
+    vol->dev = dev;
+    vol->bytes_per_sector = 512u;
+    vol->sectors_per_cluster = 8u;
+    vol->cluster_size = 4096u;
+    vol->frs_size = 1024u;
+    vol->total_clusters = 1000u;
+    vol->volume_serial = 0x1122334455667788ull;
+    vol->bitmap_data = s49_ntfs_bitmap;
+    vol->bitmap_size = 125u;
+    vol->bitmap_loaded = 1;
+}
+
+/* What a read-only NTFS volume says of itself: its serial, flags and name.
+ * Its bitmap counts 920 free clusters whole, but the sizes are refused until
+ * the loader proves that bitmap is the volume's (05-storage-filesystems TODO-02). */
+static void test_ntfs_volume_info_counts_whole(void)
+{
+    static struct ntfs_volume vol;
+    static struct blkdev dev;
+    struct vfs_volume_info vi;
+
+    s49_ntfs_vol(&vol, &dev);
+    TEST_ASSERT_EQ(ntfs_get_free_space(&vol), 920ull, "the bitmap counts 920 free clusters");
+    TEST_ASSERT_EQ(vol.free_exact, 1u, "a count of the whole bitmap");
+    TEST_ASSERT_EQ(ntfs_volume_info(&vol, &vi, VFS_VOLINFO_SIZE), -1, "the sizes are not yet given");
+    TEST_ASSERT_EQ(ntfs_volume_info(&vol, &vi, 0), 0, "the volume's identity is");
+    TEST_ASSERT_EQ(vi.serial, 0x55667788u, "the serial's low half, as NT reports it");
+    TEST_ASSERT(vi.fs_flags & VFS_FS_READ_ONLY, "a read-only volume");
+    TEST_ASSERT_EQ(vi.max_component, 255u, "a name is 255 characters at most");
+    TEST_ASSERT(__builtin_memcmp(vi.fs_name, "NTFS", 5) == 0, "named NTFS");
+}
+
+/* A bitmap the runs fill only in part (124 of 125 bytes held) has no count:
+ * not at the scan, and not at the mount-time recount, which once took the
+ * bytes it had as the whole. The buffer the load reads into is whole clusters. */
+static void test_ntfs_short_bitmap_has_no_count(void)
+{
+    static struct ntfs_volume vol;
+    static struct blkdev dev;
+
+    s49_ntfs_vol(&vol, &dev);
+    vol.bitmap_size = 124u;
+    vol.free_clusters = 500u;   /* a prefix a partial scan once left */
+    TEST_ASSERT_EQ(ntfs_get_free_space(&vol), 0ull, "a scan short of the volume gives no count");
+    TEST_ASSERT_EQ(vol.free_exact, 0u, "and is no count");
+    (void)ntfs_load_sysfiles(&vol);
+    TEST_ASSERT_EQ(vol.free_exact, 0u, "nor is the mount-time recount");
+    vol.bitmap_data = (uint8_t *)0;
+    vol.upcase_table = (uint16_t *)0;
+
+    TEST_ASSERT_EQ(ntfs_bitmap_buffer_bytes(125u, 8192u), 8192ull, "a bitmap in one 8 KiB cluster takes the cluster");
+    TEST_ASSERT_EQ(ntfs_bitmap_buffer_bytes(8193u, 8192u), 16384ull, "a byte more takes two");
+    TEST_ASSERT_EQ(ntfs_bitmap_buffer_bytes(4096u, 4096u), 4096ull, "an exact cluster takes one");
+    TEST_ASSERT_EQ(ntfs_bitmap_buffer_bytes(0u, 4096u), 0ull, "an empty bitmap is no size");
+    TEST_ASSERT_EQ(ntfs_bitmap_buffer_bytes(125u, 0u), 0ull, "nor is a cluster of no bytes");
+    TEST_ASSERT_EQ(ntfs_bitmap_buffer_bytes(NTFS_BITMAP_MAX_BYTES + 1u, 4096u), 0ull,
+                   "nor a bitmap past 2^32 clusters");
+}
+
 void test_register_ntfs_parse(void)
 {
+    test_suite_register_cat("ntfs: volume facts only from a whole count", test_ntfs_volume_info_counts_whole,
+                            TEST_CAT_FS);
+    test_suite_register_cat("ntfs: a short bitmap has no count", test_ntfs_short_bitmap_has_no_count,
+                            TEST_CAT_FS);
     test_suite_register_cat("ntfs: a read-only volume refuses every changing open",
                             test_ntfs_read_only_open_policy, TEST_CAT_FS);
     test_suite_register_cat("ntfs: lost child blocks fail the walk",

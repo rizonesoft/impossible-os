@@ -92,6 +92,14 @@ static int ntfs_vfs_flush_noop(struct vfs_node *n)
     (void)n; return 0;
 }
 
+/* The VFS volume query, from the node's volume (ntfs_volume_info). */
+static int ntfs_vfs_volume_info(struct vfs_node *node, struct vfs_volume_info *out, uint32_t want)
+{
+    struct ntfs_node_data *nd = node ? (struct ntfs_node_data *)node->fs_data : (void *)0;
+
+    return ntfs_volume_info(nd ? nd->vol : (struct ntfs_volume *)0, out, want);
+}
+
 /* ---- VFS ops tables ---- */
 
 static struct vfs_ops ntfs_file_ops = {
@@ -110,6 +118,7 @@ static struct vfs_ops ntfs_file_ops = {
     .set_attr  = (void *)0,
     .set_times = (void *)0,
     .flush     = ntfs_vfs_flush_noop,
+    .volume_info = ntfs_vfs_volume_info,
 };
 
 static struct vfs_ops ntfs_dir_ops = {
@@ -129,6 +138,7 @@ static struct vfs_ops ntfs_dir_ops = {
     .set_attr  = ntfs_vfs_set_attr_ro,
     .set_times = ntfs_vfs_set_times_ro,
     .flush     = ntfs_vfs_flush_noop,
+    .volume_info = ntfs_vfs_volume_info,
 };
 
 static struct vfs_fs_driver ntfs_driver = {

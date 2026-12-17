@@ -10,6 +10,7 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "kernel/le_bytes.h"
 #include "kernel/types.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/timer.h"
@@ -1737,6 +1738,14 @@ static void test_fat32_rename_keeps_a_name_after_unconfirmed_removal(void)
      * a truncate or delete through either would leave the next mount a pair it
      * cannot reconcile, or free the other's data. */
     TEST_ASSERT_EQ(fx.vol->read_only, 1, "the volume takes no more writes until repair");
+    {
+        struct fat32_file root;
+        struct vfs_volume_info vi;
+
+        fx_root_dir(&fx, &root);
+        TEST_ASSERT_EQ(vfs_volume_info(&root.node, &vi, 0), 0, "the sealed volume answers");
+        TEST_ASSERT(vi.fs_flags & VFS_FS_READ_ONLY, "and says it is read-only now");
+    }
     TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "LATER.LOG") != 0, "a later create is refused");
     fx.fail_write_lba = src_sector;                      /* the old entry's sector never lands again */
     fx_cold(&fx);
@@ -11409,9 +11418,11 @@ static void test_fat32_native_unicode_names(void)
         uint8_t oem = 0x82;
         uint16_t accent = 0;
         char saved[12];
+        int saved_read = fx.vol->label_read;
 
         memcpy(saved, fx.vol->label, sizeof(saved));
         memcpy(fx.vol->label, "CAF\x82", 5);
+        fx.vol->label_read = 1;   /* the label as read: no root entry replaces it */
         (void)nls_cp_to_utf16(NLS_CP_OEMCP, &oem, 1, &accent, 1, NLS_CP_REPLACE);
         dh = fx_udir(letter, "\\");
         memset(vb, 0, sizeof(vb));
@@ -11425,7 +11436,8 @@ static void test_fat32_native_unicode_names(void)
         TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
                                                (uint64_t)vb, hdr + 6u, FileFsVolumeInformation, 0),
                        (uint64_t)STATUS_BUFFER_OVERFLOW, "a buffer one character short is an overflow");
-        TEST_ASSERT_EQ(iosb.Information, (uint64_t)(hdr + 8u), "that names the size it needs");
+        TEST_ASSERT_EQ(iosb.Information, (uint64_t)(hdr + 6u), "that wrote what fit, as FAT on Windows does");
+        TEST_ASSERT_EQ(vi->VolumeLabelLength, 8u, "and names the whole label's length");
         {
             /* The volume's root is named "\\", not the driver's "A:\\". */
             static FILE_NAME_INFORMATION rn;
@@ -11456,6 +11468,7 @@ static void test_fat32_native_unicode_names(void)
         if (dh)
             NtClose(&task_current()->handle_table, dh);
         memcpy(fx.vol->label, saved, sizeof(saved));
+        fx.vol->label_read = saved_read;
     }
 
     /* The current directory in Cyrillic: set by the native call, read back as
@@ -11651,6 +11664,321 @@ static void test_fat32_native_unicode_names(void)
 
     (void)vfs_unmount(letter);
     fx_close(&fx);
+}
+
+/* One volume class of the handle into a buffer of cap bytes. */
+static NTSTATUS fx_volq(HANDLE h, void *buf, uint32_t cap, uint32_t cls, IO_STATUS_BLOCK *iosb)
+{
+    return (NTSTATUS)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)h, (uint64_t)iosb, (uint64_t)buf,
+                                   cap, cls, 0);
+}
+
+/* What a FAT32 volume says of itself through the native call: its serial from
+ * BS_VolID, the label in its root (over BS_VolLab, an LFN entry before it not
+ * read as one), its data clusters and the free ones counted from the FAT,
+ * "FAT32" with the flags FAT has, and no creation time or object IDs. A short
+ * buffer is a length mismatch with nothing written; a cut label or name is an
+ * overflow with what fit written, as the FAT driver of Windows replies. */
+static void test_fat32_native_volume_facts(void)
+{
+    static struct vfs_fs_driver drv;
+    static uint8_t vb[128];
+    struct fx_volume fx;
+    struct fat32_file root;
+    IO_STATUS_BLOCK iosb;
+    FILE_FS_VOLUME_INFORMATION *vi = (FILE_FS_VOLUME_INFORMATION *)vb;
+    FILE_FS_SIZE_INFORMATION *si = (FILE_FS_SIZE_INFORMATION *)vb;
+    FILE_FS_FULL_SIZE_INFORMATION *fi = (FILE_FS_FULL_SIZE_INFORMATION *)vb;
+    FILE_FS_ATTRIBUTE_INFORMATION *ai = (FILE_FS_ATTRIBUTE_INFORMATION *)vb;
+    const uint32_t vhdr = (uint32_t)__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
+    const uint32_t ahdr = (uint32_t)__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
+    const uint64_t clusters = FX_SECTORS - (FX_RESERVED + 2u * FX_FAT_SECTORS);
+    uint8_t *ent;
+    char letter = 0, c;
+    HANDLE dh = 0, fh = 0;
+    uint32_t k;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    /* The root: an LFN slot (its attribute carries the volume bit), then the label. */
+    ent = fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u;
+    ent[0] = 0x41; ent[11] = FAT32_ATTR_LFN;
+    memcpy(ent + 32, "ROOT LBL   ", 11);
+    ent[32 + 11] = FAT32_ATTR_VOLUME_ID | FAT32_ATTR_ARCHIVE;
+    memcpy(fx.vol->label, "BOOTSECT", 9);
+    fx.vol->bpb.volume_id = 0xCAFEF00Du;
+    fx_root_dir(&fx, &root);
+    drv.name = "test-fat32-s49";
+    drv.ops = &fat32_dir_ops;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &root.node) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        fx_close(&fx);
+        return;
+    }
+    dh = fx_udir(letter, "\\");
+    TEST_ASSERT(dh != 0, "the root opens");
+    if (!dh)
+        goto out;
+
+    /* The root cannot be read: an I/O error, and the next query reads it. */
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.fail_read_once = 1;
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsVolumeInformation, &iosb),
+                   (uint64_t)STATUS_IO_DEVICE_ERROR, "a root that cannot be read is an I/O error");
+    fx.fail_read_once = 0;
+    fx.fail_read_lba = FX_NO_FAULT;
+
+    memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsVolumeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the volume is read");
+    TEST_ASSERT_EQ(vi->VolumeSerialNumber, 0xCAFEF00Du, "its serial is BS_VolID");
+    TEST_ASSERT_EQ(vi->VolumeCreationTime, 0ull, "FAT records no creation time");
+    TEST_ASSERT_EQ(vi->SupportsObjects, 0u, "nor object IDs");
+    TEST_ASSERT_EQ(vi->VolumeLabelLength, 16u, "the root's label, eight characters");
+    TEST_ASSERT(vi->VolumeLabel[0] == 'R' && vi->VolumeLabel[4] == ' ' && vi->VolumeLabel[7] == 'L',
+                "read from the root, not the boot sector");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(vhdr + 16u), "the reply is the header and the label");
+
+    memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, vhdr + 5u, FileFsVolumeInformation, &iosb),
+                   (uint64_t)STATUS_INFO_LENGTH_MISMATCH, "a buffer below the fixed part is a length mismatch");
+    TEST_ASSERT(vb[0] == 0xAB && vb[vhdr] == 0xAB, "with nothing written");
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, vhdr + 7u, FileFsVolumeInformation, &iosb),
+                   (uint64_t)STATUS_BUFFER_OVERFLOW, "a buffer short of the label is an overflow");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(vhdr + 7u), "that wrote what fit, an odd byte too");
+    TEST_ASSERT_EQ(vi->VolumeLabelLength, 16u, "and names the whole label's length");
+    TEST_ASSERT(vb[vhdr + 6u] == 'T' && vb[vhdr + 7u] == 0xAB, "nothing past the buffer");
+
+    memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, 23u, FileFsSizeInformation, &iosb),
+                   (uint64_t)STATUS_INFO_LENGTH_MISMATCH, "a short size buffer is a length mismatch");
+    TEST_ASSERT_EQ(vb[0], 0xABu, "with nothing written");
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsSizeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the sizes are read");
+    TEST_ASSERT_EQ(si->TotalAllocationUnits, clusters, "every data cluster, none of the FATs");
+    TEST_ASSERT_EQ(si->AvailableAllocationUnits, clusters - 1u, "all free but the root's");
+    TEST_ASSERT(si->SectorsPerAllocationUnit == 1u && si->BytesPerSector == 512u, "one 512-byte sector a cluster");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)sizeof(FILE_FS_SIZE_INFORMATION), "the whole record");
+
+    {
+        char path[VFS_MAX_PATH];
+        static uint8_t data[1024];
+        uint32_t n = fx_upath(path, letter, "\\s49.bin");
+        uint64_t off = 0;
+
+        TEST_ASSERT_EQ((uint64_t)fx_nt_create(path, n, GENERIC_WRITE, 0, 0, FILE_CREATE, 0, &fh, &iosb),
+                       (uint64_t)STATUS_SUCCESS, "a file is created");
+        if (fh) {
+            const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb, (uint64_t)data,
+                                                sizeof(data), (uint64_t)&off, 0 };
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, w), (uint64_t)STATUS_SUCCESS,
+                           "and two clusters written to it");
+        }
+    }
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsFullSizeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the full sizes are read");
+    TEST_ASSERT_EQ(fi->TotalAllocationUnits, clusters, "the same total");
+    TEST_ASSERT_EQ(fi->ActualAvailableAllocationUnits, clusters - 3u, "two fewer free, counted from the FAT");
+    TEST_ASSERT_EQ(fi->CallerAvailableAllocationUnits, fi->ActualAvailableAllocationUnits,
+                   "no quota: the caller may use what is free");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)sizeof(FILE_FS_FULL_SIZE_INFORMATION), "the whole record");
+
+    memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsAttributeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "the file system is read");
+    TEST_ASSERT_EQ(ai->FileSystemAttributes, (uint32_t)(FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK),
+                   "case kept, matched without it, Unicode names");
+    TEST_ASSERT_EQ(ai->MaximumComponentNameLength, 255u, "a long name is 255 characters");
+    TEST_ASSERT_EQ(ai->FileSystemNameLength, 10u, "FAT32, five characters");
+    for (k = 0; k < 5u; k++)
+        TEST_ASSERT_EQ(ai->FileSystemName[k], (uint16_t)"FAT32"[k], "named FAT32");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(ahdr + 10u), "the reply is the header and the name");
+    memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, ahdr + 3u, FileFsAttributeInformation, &iosb),
+                   (uint64_t)STATUS_INFO_LENGTH_MISMATCH, "a buffer below the fixed part is a length mismatch");
+    TEST_ASSERT_EQ(vb[0], 0xABu, "with nothing written");
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, ahdr + 4u, FileFsAttributeInformation, &iosb),
+                   (uint64_t)STATUS_BUFFER_OVERFLOW, "a buffer short of the name is an overflow");
+    TEST_ASSERT_EQ(ai->FileSystemNameLength, 4u, "that names the bytes it wrote");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(ahdr + 4u), "and replies with them");
+    TEST_ASSERT_EQ(vb[ahdr + 4u], 0xABu, "nothing past the buffer");
+
+    fx.vol->read_only = 1;
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsAttributeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "a volume sealed read-only is read");
+    TEST_ASSERT(ai->FileSystemAttributes & FILE_READ_ONLY_VOLUME, "and says it is read-only");
+    fx.vol->read_only = 0;
+
+    /* Quiesced for shutdown it takes no change, and says so, until marked in use. */
+    TEST_ASSERT_EQ(fat32_mark_clean(fx.vol), 0, "the volume is marked clean");
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsAttributeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "a sealed volume is read");
+    TEST_ASSERT(ai->FileSystemAttributes & FILE_READ_ONLY_VOLUME, "and says it takes no change");
+    /* A stale FSInfo hint counted while sealed is corrected in memory only:
+     * no write is scheduled behind the clean marker. */
+    fx.vol->fsinfo_valid = 1;
+    fx.vol->fsinfo_count_exact = 0;
+    fx.vol->fsinfo_free_count = 7u;
+    fx.vol->fsinfo_dirty = 0;
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsSizeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "a sealed volume's sizes are read");
+    TEST_ASSERT(fx.vol->fsinfo_count_exact && fx.vol->fsinfo_free_count != 7u, "from a count of the FAT");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_dirty, 0u, "and no FSInfo write is scheduled while sealed");
+    fat32_mark_dirty(fx.vol);
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsAttributeInformation, &iosb),
+                   (uint64_t)STATUS_SUCCESS, "marked in use again it is read");
+    TEST_ASSERT(!(ai->FileSystemAttributes & FILE_READ_ONLY_VOLUME), "and takes changes again");
+
+    TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), 99u, &iosb), (uint64_t)STATUS_INVALID_INFO_CLASS,
+                   "a class no volume has is refused");
+out:
+    if (fh)
+        NtClose(&task_current()->handle_table, fh);
+    if (dh)
+        NtClose(&task_current()->handle_table, dh);
+    (void)vfs_unmount(letter);
+    fx_close(&fx);
+}
+
+/* A root whose full first cluster has no end entry and links to a free or
+ * reserved cluster is broken: its label is not found, nor cached as absent.
+ * Ending the chain properly, the boot sector's label stands. */
+static void test_fat32_root_label_broken_chain(void)
+{
+    /* link: the root cluster's FAT entry, link3 cluster 3's; first: 0 every
+     * slot full, 1 a label first, 2 the end entry first. A root that links to
+     * itself, or round through cluster 3, is a cycle however early it ends. */
+    static const struct { uint32_t link, link3; uint8_t first; int rc; } cases[] = {
+        { 0u, 0u, 0, -1 }, { 1u, 0u, 0, -1 }, { 0u, 0u, 1, -1 }, { 0u, 0u, 2, -1 },
+        { FX_ROOT_CLUSTER, 0u, 1, -1 }, { FX_ROOT_CLUSTER, 0u, 2, -1 }, { 3u, FX_ROOT_CLUSTER, 2, -1 },
+        { 0x0FFFFFFFu, 0u, 0, 0 },
+    };
+    struct fx_volume fx;
+    struct fat32_file root;
+    char label[16];
+    uint32_t *fat;
+    uint8_t *ent;
+    uint32_t k, e;
+
+    for (k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_cold(&fx);   /* nothing cached: the edits below are what is read */
+        ent = fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u;
+        for (e = 0; e < fx.vol->bpb.sectors_per_cluster * 16u; e++) {
+            memcpy(ent + e * 32u, "FILLER  TXT", 11);
+            ent[e * 32u] = (uint8_t)('A' + e % 26u);
+            ent[e * 32u + 11u] = FAT32_ATTR_ARCHIVE;
+        }
+        if (cases[k].first == 1u) {
+            memcpy(ent, "STALE      ", 11);
+            ent[11] = FAT32_ATTR_VOLUME_ID;
+        } else if (cases[k].first == 2u) {
+            memset(ent, 0, 32);
+        }
+        fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+        fat[FX_ROOT_CLUSTER] = cases[k].link;
+        fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + FX_ROOT_CLUSTER] = cases[k].link;
+        fat[3] = cases[k].link3;
+        fat[FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR + 3u] = cases[k].link3;
+        memcpy(fx.vol->label, "BOOTSECT", 9);
+        fx.vol->label_read = 0;
+        fx_root_dir(&fx, &root);
+        TEST_ASSERT_EQ(vfs_volume_label(&root.node, label, sizeof(label)), cases[k].rc,
+                       "a root chain broken or cyclic is an error, whatever its first cluster holds");
+        if (cases[k].rc < 0) {
+            TEST_ASSERT_EQ(fx.vol->label_read, 0u, "and is read again next time");
+        } else {
+            TEST_ASSERT(__builtin_strcmp(label, "BOOTSECT") == 0, "an ended root keeps the boot sector's label");
+        }
+        fx_close(&fx);
+    }
+}
+
+/* The serial is BS_VolID, read at mount, only where the extended boot
+ * signature (0x29) says the field is there; without it the volume has none. */
+static void test_fat32_volume_id_at_mount(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    int sig;
+
+    /* 0: no signature; 1: signature and a label; 2: signature and "NO NAME". */
+    for (sig = 0; sig < 3; sig++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_write_boot_sector(&fx);
+        {
+            const uint32_t id = 0x0BADF00Du;
+
+            __builtin_memcpy(fx.disk + 67, &id, sizeof(id));
+        }
+        __builtin_memcpy(fx.disk + 71, sig == 2 ? "NO NAME    " : "DATA       ", 11);
+        if (!sig)
+            fx.disk[66] = 0x28;
+        fx_disk_clean(&fx);
+        fx_cold(&fx);
+        mounted = fat32_init(&fx.dev);
+        TEST_ASSERT(mounted != NULL, "the volume mounts");
+        if (mounted) {
+            TEST_ASSERT_EQ(mounted->bpb.volume_id, sig ? 0x0BADF00Du : 0u,
+                           sig ? "its serial is BS_VolID" : "without the signature it has no serial");
+            TEST_ASSERT(__builtin_strcmp(mounted->label, sig == 1 ? "DATA" : "") == 0,
+                        sig == 1 ? "its boot label is BS_VolLab" :
+                        sig == 2 ? "NO NAME is no label" : "nor a boot label");
+            fat32_dir_index_release(mounted);
+            pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+        }
+        fx_close(&fx);
+    }
+}
+
+/* The boot sector a format writes, caught as it goes to the device. */
+static int fx_fmt_write(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    if (lba == 0 && count >= 1)
+        memcpy(data, buf, 512u);
+    return 0;
+}
+
+/* Every volume FORMAT makes has a serial of its own, never one fixed number. */
+static void test_fat32_format_serial_own(void)
+{
+    static uint8_t boot[512];
+    struct blkdev d;
+    uint32_t first;
+
+    memset(&d, 0, sizeof(d));
+    d.sector_size = 512u;
+    d.sector_count = 65536u;
+    d.write = fx_fmt_write;
+    d.driver_data = boot;
+    d.active = 1;
+    TEST_ASSERT_EQ(fat32_format(&d, "ONE"), 0, "a volume is formatted");
+    first = le32_at(boot + 67);
+    TEST_ASSERT(boot[66] == 0x29 && first != 0u, "with the signature and a serial");
+    TEST_ASSERT_EQ(fat32_format(&d, "TWO"), 0, "a second volume is formatted");
+    TEST_ASSERT(le32_at(boot + 67) != first, "with a serial of its own");
+}
+
+/* The VFS answers for a volume whose driver gives no facts: unsupported,
+ * distinct from a failed read, and the reply zeroed. */
+static void test_vfs_volume_info_unsupported(void)
+{
+    static struct vfs_ops none;
+    struct vfs_node n;
+    struct vfs_volume_info vi;
+
+    memset(&n, 0, sizeof(n));
+    n.ops = &none;
+    vi.serial = 7u;
+    TEST_ASSERT_EQ(vfs_volume_info(&n, &vi, VFS_VOLINFO_SIZE), VFS_VOLINFO_UNSUPPORTED,
+                   "a driver with no facts is unsupported");
+    TEST_ASSERT_EQ(vi.serial, 0u, "and the reply is zeroed");
+    TEST_ASSERT_EQ(vfs_volume_info((struct vfs_node *)0, &vi, 0), -1, "no node is a failure");
 }
 
 /* A read-only FAT32 volume refuses, as read-only (-VFS_OPEN_EROFS), every
@@ -12438,6 +12766,13 @@ void test_register_fat32(void)
                             test_ixfs_rename_names_open_file, TEST_CAT_FS);
     test_suite_register_cat("fat32: names in every script through the native calls",
                             test_fat32_native_unicode_names, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: native volume facts from the volume", test_fat32_native_volume_facts,
+                            TEST_CAT_FS);
+    test_suite_register_cat("VFS: a volume with no facts", test_vfs_volume_info_unsupported, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the serial is BS_VolID", test_fat32_volume_id_at_mount, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a broken root chain is no label", test_fat32_root_label_broken_chain,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a format gives a serial of its own", test_fat32_format_serial_own, TEST_CAT_FS);
     test_suite_register_cat("fat32: write reports only recorded bytes",
                             test_fat32_write_reports_only_recorded_bytes, TEST_CAT_FS);
     test_suite_register_cat("fat32: unlinked first cluster fails the write",

@@ -153,6 +153,7 @@ void     bitmap_set(uint8_t *bmap, uint32_t bit);
 void     bitmap_clear(uint8_t *bmap, uint32_t bit);
 int      bitmap_test(const uint8_t *bmap, uint32_t bit);
 void     ixfs_init_groups(struct ixfs_volume *vol);
+int      ixfs_groups_free(const struct ixfs_volume *vol, uint64_t *out);
 uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group);
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);

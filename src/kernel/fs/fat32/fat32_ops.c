@@ -130,6 +130,7 @@ static int fat32_vfs_delete_open(struct vfs_node *node);
 static int fat32_vfs_rename_open(struct vfs_node *node, const char *new_name, uint32_t flags);
 static int fat32_vfs_name(struct vfs_node *node, char *out, uint32_t cap);
 static int fat32_vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap);
+static int fat32_vfs_volume_info(struct vfs_node *node, struct vfs_volume_info *out, uint32_t want);
 
 _Static_assert(VFS_SHORT_NAME_MAX == FAT32_SFN_STR, "a dirent holds the widest 8.3 alias FAT32 renders");
 
@@ -176,6 +177,7 @@ struct vfs_ops fat32_file_ops = {
     .rename_open = fat32_vfs_rename_open,
     .name = fat32_vfs_name,
     .volume_label = fat32_vfs_volume_label,
+    .volume_info  = fat32_vfs_volume_info,
 };
 
 struct vfs_ops fat32_dir_ops = {
@@ -199,6 +201,7 @@ struct vfs_ops fat32_dir_ops = {
     .rename_open = fat32_vfs_rename_open,
     .name = fat32_vfs_name,
     .volume_label = fat32_vfs_volume_label,
+    .volume_info  = fat32_vfs_volume_info,
     .short_names = 1,
 };
 
@@ -1932,6 +1935,29 @@ struct vfs_node *fat32_get_root(struct fat32_volume *vol)
     return &vol->root_file.node;
 }
 
+/* The exact number of free clusters, FSINFO_UNKNOWN when the FAT cannot be
+ * read. A count already taken from the FAT (and kept by every allocation and
+ * release since) is the count: only a hint read from FSInfo is counted, and the
+ * count is kept. Volume lock held. */
+uint32_t fat32_exact_free_locked(struct fat32_volume *vol)
+{
+    uint32_t free_cl;
+
+    if (vol->fsinfo_count_exact && vol->fsinfo_free_count != FSINFO_UNKNOWN)
+        return vol->fsinfo_free_count;
+    free_cl = fat32_count_free_clusters(vol);
+    if (free_cl != FSINFO_UNKNOWN) {
+        /* The corrected hint is written back only to a volume that takes
+         * writes: a query never schedules one behind the clean marker of a
+         * sealed volume, nor on a read-only one. */
+        if (free_cl != vol->fsinfo_free_count && vol->fsinfo_valid && !vol->sealed && !vol->read_only)
+            vol->fsinfo_dirty = 1;
+        vol->fsinfo_free_count = free_cl;   /* corrects a stale hint */
+        vol->fsinfo_count_exact = 1;
+    }
+    return free_cl;
+}
+
 int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
 {
     uint32_t free_cl;
@@ -1973,19 +1999,7 @@ int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out)
         return -1;
     if (fat32_lock(vol) != 0)
         return -1;
-    /* A count already taken from the FAT (and kept by every allocation and
-     * release since) is the count: only a hint read from FSInfo is counted. */
-    if (vol->fsinfo_count_exact && vol->fsinfo_free_count != FSINFO_UNKNOWN) {
-        free_cl = vol->fsinfo_free_count;
-    } else {
-        free_cl = fat32_count_free_clusters(vol);
-        if (free_cl != FSINFO_UNKNOWN) {
-            if (free_cl != vol->fsinfo_free_count && vol->fsinfo_valid)
-                vol->fsinfo_dirty = 1;
-            vol->fsinfo_free_count = free_cl;   /* corrects a stale hint */
-            vol->fsinfo_count_exact = 1;
-        }
-    }
+    free_cl = fat32_exact_free_locked(vol);
     fat32_unlock(vol);
     if (free_cl == FSINFO_UNKNOWN)
         return -1;
@@ -1993,10 +2007,13 @@ int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out)
     return 0;
 }
 
+/* The bytes the volume's data clusters hold, what the free count is out of:
+ * the reserved sectors and the FATs are not space a file can have. */
 uint64_t fat32_get_total_bytes(struct fat32_volume *vol)
 {
     if (!vol) return 0;
-    return (uint64_t)vol->bpb.total_sectors * 512;
+    return (uint64_t)(fat32_last_cluster(vol) - 1u) * vol->bpb.sectors_per_cluster *
+           vol->bpb.bytes_per_sector;
 }
 
 struct fat32_volume *fat32_volume_from_root(struct vfs_node *root)
@@ -2033,16 +2050,98 @@ static int fat32_vfs_name(struct vfs_node *node, char *out, uint32_t cap)
     return rc;
 }
 
-/* The BPB volume label, its OEM bytes as UTF-8, empty when it has none. */
+/* The root directory's volume-label entry, the label Windows reads: 1 with its
+ * 11 bytes in raw[], 0 when the root has none, -1 when the root cannot be read.
+ * A label entry is one whose attributes, archive aside, are the volume-label
+ * bit alone, as the FAT driver of Windows tests it. Volume lock held. */
+static int fat32_root_label(struct fat32_volume *vol, uint8_t raw[11])
+{
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint32_t spc = vol->bpb.sectors_per_cluster;
+    uint32_t cluster = vol->bpb.root_cluster, next, n, max_clusters;
+    int found = 0, decided = 0;
+    uint8_t sec[512];
+
+    if (spc == 0)
+        return -1;
+    /* One walk of the chain to its end, its entries read until the label or
+     * the end entry is met and its links checked all the way: a link that is
+     * free, reserved, out of range or back into the chain is a broken root,
+     * and so is one longer than a directory can be (65536 entries), refused
+     * rather than read sector by sector under the volume lock. What the
+     * entries said stands only once the chain has ended. */
+    max_clusters = (FAT32_DIR_INDEX_NAMES * 32u + spc * 512u - 1u) / (spc * 512u);
+    for (n = 0; cluster < FAT32_EOC; n++) {
+        uint32_t s, off;
+
+        if (cluster < 2 || n >= max_clusters || fat32_chain_visit(vol, cluster, &walk) != 0 ||
+            fat32_next_cluster_checked(vol, cluster, &next) != 0)
+            return -1;
+        for (s = 0; !decided && s < spc; s++) {
+            if (fat32_read_sector(vol, cluster_to_sector(vol, cluster) + s, sec) != 0)
+                return -1;
+            for (off = 0; !decided && off < 512u; off += 32u) {
+                const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&sec[off];
+                int kind = fat32_dirent_kind(de);
+
+                if (kind == FAT32_DE_END) {
+                    decided = 1;
+                } else if (kind == FAT32_DE_LABEL &&
+                           (de->attr & (uint8_t)~FAT32_ATTR_ARCHIVE) == FAT32_ATTR_VOLUME_ID) {
+                    memcpy(raw, de->name, 11);
+                    if (raw[0] == 0x05)   /* a first byte of 0xE5 is stored as 0x05 */
+                        raw[0] = 0xE5;
+                    found = decided = 1;
+                }
+            }
+        }
+        cluster = next;
+    }
+    return found;
+}
+
+/* vol->label made current: the root's label entry read once, BS_VolLab kept
+ * when the root has none. -1, the label unchanged and unread, when the root
+ * cannot be read, so a later query tries again. Volume lock held. */
+static int fat32_label_current(struct fat32_volume *vol)
+{
+    uint8_t raw[11];
+    int rc, i;
+
+    if (vol->label_read)
+        return 0;
+    rc = fat32_root_label(vol, raw);
+    if (rc < 0)
+        return -1;
+    if (rc > 0) {
+        for (i = 0; i < 11; i++)
+            vol->label[i] = (char)raw[i];
+        vol->label[11] = '\0';
+        for (i = 10; i >= 0 && vol->label[i] == ' '; i--)
+            vol->label[i] = '\0';
+    }
+    vol->label_read = 1;
+    return 0;
+}
+
+/* The volume label, its OEM bytes as UTF-8, empty when it has none. */
 static int fat32_vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap)
 {
     struct fat32_volume *vol = vol_from_node(node);
     char label[FAT32_SFN_STR];
     uint32_t i;
+    int rc;
 
     if (!vol || !out || cap == 0)
         return -1;
-    fat32_label_to_str(vol->label, label);
+    if (fat32_lock(vol) != 0)
+        return -1;
+    rc = fat32_label_current(vol);
+    if (rc == 0)
+        fat32_label_to_str(vol->label, label);
+    fat32_unlock(vol);
+    if (rc != 0)
+        return -1;
     for (i = 0; label[i]; i++) {
         if (i + 1 >= cap)
             return -1;
@@ -2052,11 +2151,41 @@ static int fat32_vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap
     return 0;
 }
 
-const char *fat32_get_label(struct fat32_volume *vol)
+/* What the volume says of itself. The free count is exact: a hint read from
+ * FSInfo is counted from the FAT first, as fat32_count_free_bytes does, and
+ * only when the sizes are asked for. */
+static int fat32_vfs_volume_info(struct vfs_node *node, struct vfs_volume_info *out, uint32_t want)
 {
-    if (!vol) return "";
-    return vol->label;
+    static const char name[] = "FAT32";
+    struct fat32_volume *vol = vol_from_node(node);
+    uint32_t free_cl = 0;
+
+    if (!vol || !out)
+        return -1;
+    if (fat32_lock(vol) != 0)
+        return -1;
+    if (want & VFS_VOLINFO_SIZE) {
+        free_cl = fat32_exact_free_locked(vol);
+        if (free_cl == FSINFO_UNKNOWN) {
+            fat32_unlock(vol);
+            return -1;
+        }
+        out->total_units = fat32_last_cluster(vol) - 1u;
+        out->free_units = free_cl;
+        out->sectors_per_unit = vol->bpb.sectors_per_cluster;
+        out->bytes_per_sector = vol->bpb.bytes_per_sector;
+    }
+    out->serial = vol->bpb.volume_id;
+    /* Read-only when sealed too: a volume quiesced for shutdown takes no change
+     * (fat32_lock_mutate) until fat32_mark_dirty opens it again. */
+    out->fs_flags = VFS_FS_CASE_PRESERVED | VFS_FS_UNICODE_ON_DISK |
+                    ((vol->read_only || vol->sealed) ? VFS_FS_READ_ONLY : 0u);
+    fat32_unlock(vol);
+    out->max_component = 255;
+    memcpy(out->fs_name, name, sizeof(name));
+    return 0;
 }
+
 
 int fat32_is_dirty(struct fat32_volume *vol)
 {

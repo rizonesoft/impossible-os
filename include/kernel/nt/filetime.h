@@ -103,6 +103,17 @@ static inline FILETIME filetime_from_unix_seconds(uint64_t unix_sec)
     return (unix_sec + FILETIME_EPOCH_OFFSET_SECONDS) * FILETIME_TICKS_PER_SECOND;
 }
 
+/* The last Unix second a signed FILETIME (what Windows callers read) holds. */
+#define FILETIME_MAX_UNIX_SECONDS \
+    (0x7FFFFFFFFFFFFFFFull / FILETIME_TICKS_PER_SECOND - FILETIME_EPOCH_OFFSET_SECONDS)
+
+/* A recorded Unix time as a FILETIME, 0 (none) for a time not recorded (0) or
+ * one past FILETIME_MAX_UNIX_SECONDS, where the plain scale would wrap. */
+static inline FILETIME filetime_from_unix_seconds_checked(uint64_t unix_sec)
+{
+    return (unix_sec == 0 || unix_sec > FILETIME_MAX_UNIX_SECONDS) ? 0 : filetime_from_unix_seconds(unix_sec);
+}
+
 /* FILETIME -> Unix epoch seconds; returns 0 for pre-Unix-epoch FILETIMEs */
 static inline uint64_t filetime_to_unix_seconds(FILETIME ft)
 {

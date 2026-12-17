@@ -45,6 +45,7 @@ _Static_assert(MBR_ENTRY_SIZE == 16,
 _Static_assert(MBR_ENTRY_OFFSET + MBR_MAX_PARTITIONS * MBR_ENTRY_SIZE == MBR_SIG_OFFSET,
     "4 partition entries (64 bytes) must fill exactly to boot signature");
 #define MBR_MAX_LOGICAL      128  /* Safety cap for EBR chain traversal */
+#define MBR_MAX_EBR_HOPS     (4 * MBR_MAX_LOGICAL)  /* EBRs read, empty ones too */
 
 /* ---- Partition Type IDs ----
  * Comprehensive set for filesystem identification and interoperability. */

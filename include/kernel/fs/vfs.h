@@ -138,6 +138,28 @@ typedef struct {
 } filetime_t;
 
 /* Filesystem driver operations -- implemented by each FS (IXFS, FAT32, etc.) */
+/* What a volume says of itself (vfs_ops.volume_info). */
+#define VFS_VOLINFO_SIZE        0x1u   /* fill the unit counts and geometry */
+#define VFS_VOLINFO_UNSUPPORTED (-2)   /* vfs_volume_info: the volume has no such query */
+#define VFS_FSNAME_MAX          16     /* file system name, ASCII, NUL included */
+/* vfs_volume_info.fs_flags: the values of the Windows FILE_* attribute flags. */
+#define VFS_FS_CASE_SENSITIVE   0x00000001u   /* names are matched exactly */
+#define VFS_FS_CASE_PRESERVED   0x00000002u   /* names keep the case they were made with */
+#define VFS_FS_UNICODE_ON_DISK  0x00000004u   /* names are stored as Unicode */
+#define VFS_FS_READ_ONLY        0x00080000u   /* the volume refuses every change */
+struct vfs_volume_info {
+    uint64_t total_units;          /* allocation units the volume holds */
+    uint64_t free_units;           /* of them free: an exact count, never a hint */
+    uint32_t sectors_per_unit;
+    uint32_t bytes_per_sector;     /* the device's logical sector */
+    uint32_t serial;               /* 0 when the volume records none */
+    uint64_t created_unix;         /* creation time, Unix seconds; 0 when none */
+    uint32_t fs_flags;             /* VFS_FS_* (the Windows FILE_* values) */
+    uint32_t max_component;        /* longest name component, in characters */
+    uint8_t  supports_objects;     /* object identifiers on files */
+    char     fs_name[VFS_FSNAME_MAX];
+};
+
 struct vfs_ops {
     int      (*open)(struct vfs_node *node, uint32_t flags);
     int      (*close)(struct vfs_node *node);
@@ -184,6 +206,12 @@ struct vfs_ops {
     /* The label of the volume this node is on, as UTF-8 in out[cap], empty
      * when the volume has none. Optional: without it the label is empty. */
     int      (*volume_label)(struct vfs_node *node, char *out, uint32_t cap);
+    /* The facts of the volume this node is on, read under the volume's lock.
+     * `want` holds VFS_VOLINFO_* bits: sizes are filled only when
+     * VFS_VOLINFO_SIZE is asked, because they may need a count of the volume.
+     * Optional: without it vfs_volume_info answers VFS_VOLINFO_UNSUPPORTED.
+     * 0, or -1 when the volume cannot be read. */
+    int      (*volume_info)(struct vfs_node *node, struct vfs_volume_info *out, uint32_t want);
     /* Nonzero when readdir_entry fills vfs_dirent.short_name: a listing then
      * matches an expression against the 8.3 alias as well as the long name,
      * so the long name's length is not bounded by the expression. */
@@ -322,6 +350,9 @@ int vfs_node_name(struct vfs_node *node, char *out, uint32_t cap);
 /* The label of the volume `node` is on, as UTF-8 in out[cap] (see the
  * `volume_label` op); empty when it has none. 0, or -1 on a failure. */
 int vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap);
+/* The facts of the volume `node` is on, as vfs_ops.volume_info: 0, -1 when the
+ * volume cannot be read, or VFS_VOLINFO_UNSUPPORTED. `out` is zeroed first. */
+int vfs_volume_info(struct vfs_node *node, struct vfs_volume_info *out, uint32_t want);
 
 /* Write at the end of an open file. Choosing the end and writing there are
  * one step against every other write, append and truncate of the same node
@@ -432,15 +463,6 @@ int vfs_is_mounted(char drive_letter);
 int vfs_check_sharing(struct vfs_node *node, uint32_t access, uint32_t share);
 
 /* --- Win32 feature-spoofing stubs --- */
-
-/* Volume filesystem attribute flags (Win32 FILE_FS_ATTRIBUTE_INFORMATION) */
-#define VFS_VOL_UNICODE_ON_DISK       0x00000004
-#define VFS_VOL_CASE_PRESERVED_NAMES  0x00000002
-#define VFS_VOL_PERSISTENT_ACLS       0x00000008
-
-/* Query volume attributes for a drive letter.
- * Returns filesystem attributes flags, max component length, and FS name. */
-uint32_t vfs_query_volume_flags(char drive_letter, char *fs_name, uint32_t name_max);
 
 /* Query the default stream info for a file (ADS stub).
  * Always returns 1 stream: "::$DATA" with length = file size.

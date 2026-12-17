@@ -17,6 +17,8 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
+#include "kernel/fs/vfs.h"
+#include "libc/string.h"
 
 /* $Bitmap is always inode 6 */
 #define NTFS_INODE_BITMAP  6
@@ -230,6 +232,13 @@ static uint64_t find_contiguous_free(struct ntfs_volume *vol,
     return 0;  /* Not found */
 }
 
+uint64_t ntfs_bitmap_buffer_bytes(uint64_t bitmap_size, uint32_t cluster_size)
+{
+    if (cluster_size == 0 || bitmap_size == 0 || bitmap_size > NTFS_BITMAP_MAX_BYTES)
+        return 0;
+    return (bitmap_size + cluster_size - 1u) / cluster_size * cluster_size;
+}
+
 int ntfs_bitmap_load(struct ntfs_volume *vol)
 {
     uint8_t *mft_buf;
@@ -240,6 +249,7 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
     uint64_t byte_off;
     uint64_t free_count;
     uint64_t total_bytes;
+    int complete;
 
     if (!vol)
         return NTFS_ERR_IO;
@@ -286,8 +296,22 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
      * all bitmap reads come from this authoritative in-memory copy,
      * and writes update both the buffer and the disk (write-through). */
     {
-        uint32_t bm_pages = (uint32_t)((vol->bitmap_size + 4095) / 4096);
-        uintptr_t bm_phys = pmm_alloc_contiguous(bm_pages);
+        /* Each run is read a whole cluster at a time, so the buffer holds whole
+         * clusters: the last read of a bitmap that ends inside a cluster
+         * would otherwise run past the pages. */
+        uint64_t bm_bytes;
+        uint32_t bm_pages;
+        uintptr_t bm_phys;
+
+        bm_bytes = ntfs_bitmap_buffer_bytes(vol->bitmap_size, vol->cluster_size);
+        if (bm_bytes == 0) {
+            klog(LOG_ERROR, "ntfs", "$Bitmap: size %llu out of range", vol->bitmap_size);
+            kfree(vol->bitmap_runs);
+            vol->bitmap_runs = NULL;
+            return NTFS_ERR_BAD_MAGIC;
+        }
+        bm_pages = (uint32_t)((bm_bytes + 4095) / 4096);
+        bm_phys = pmm_alloc_contiguous(bm_pages);
         vol->bitmap_data_pages = bm_pages;
 
         if (!bm_phys) {
@@ -315,11 +339,10 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
                 uint64_t len = vol->bitmap_runs[ri].length;
                 uint64_t ci;
 
-                if (lcn == NTFS_LCN_SPARSE) {
-                    /* Sparse run: leave as zeros */
-                    file_offset += len * vol->cluster_size;
-                    continue;
-                }
+                /* $Bitmap is never sparse: a sparse run ends what was read,
+                 * rather than reading as clusters that are all free. */
+                if (lcn == NTFS_LCN_SPARSE)
+                    break;
 
                 for (ci = 0; ci < len && file_offset < vol->bitmap_size; ci++) {
                     uint64_t disk_lba = (lcn + ci) *
@@ -348,6 +371,15 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
                     file_offset += bytes_this;
                 }
             }
+
+            /* Only the bytes read are the bitmap: past them, lookups,
+             * allocation and the free count find nothing, never zeros that
+             * would read as free clusters. */
+            if (file_offset < vol->bitmap_size) {
+                klog(LOG_WARN, "ntfs", "$Bitmap runs cover %llu of %llu bytes",
+                     file_offset, vol->bitmap_size);
+                vol->bitmap_size = file_offset;
+            }
         }
 
         klog(LOG_DEBUG, "ntfs",
@@ -367,12 +399,15 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
 
     /* Count free clusters by scanning the entire bitmap */
     free_count = 0;
+    complete = 1;
     total_bytes = (vol->total_clusters + 7) / 8;
 
     for (byte_off = 0; byte_off < total_bytes; byte_off++) {
         int val = bitmap_read_byte(vol, byte_off);
-        if (val < 0)
+        if (val < 0) {
+            complete = 0;   /* a $Bitmap shorter than the volume: no count */
             break;
+        }
         /* Count zero bits (free clusters) */
         free_count += 8 - popcount8((uint8_t)val);
     }
@@ -383,6 +418,8 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
         /* The last byte has (8 - tail_bits) padding bits at the top.
          * Those are marked allocated but don't count as real clusters. */
         int last_val = bitmap_read_byte(vol, total_bytes - 1);
+        if (last_val < 0)
+            complete = 0;
         if (last_val >= 0) {
             uint8_t padding_mask = (uint8_t)(0xFF << tail_bits);
             int padding_free = 8 - popcount8((uint8_t)(last_val | padding_mask));
@@ -393,7 +430,7 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
             free_count = 0;
             for (byte_off = 0; byte_off < total_bytes - 1; byte_off++) {
                 int v = bitmap_read_byte(vol, byte_off);
-                if (v < 0) break;
+                if (v < 0) { complete = 0; break; }
                 free_count += 8 - popcount8((uint8_t)v);
             }
             /* Last byte: only count tail_bits worth of bits */
@@ -403,13 +440,20 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
         }
     }
 
-    vol->free_clusters = free_count;
+    /* Only a count over the whole bitmap is a count: a partial one is not
+     * reported as the volume's free space (ntfs_vfs_volume_info). */
+    vol->free_exact = (uint8_t)complete;
+    vol->free_clusters = complete ? free_count : 0;
     vol->bitmap_loaded = 1;
 
-    klog(LOG_INFO, "ntfs",
-         "$Bitmap loaded: %llu total clusters, %llu free (%llu MB free)",
-         vol->total_clusters, vol->free_clusters,
-         (vol->free_clusters * vol->cluster_size) / (1024 * 1024));
+    if (complete)
+        klog(LOG_INFO, "ntfs",
+             "$Bitmap loaded: %llu total clusters, %llu free (%llu MB free)",
+             vol->total_clusters, vol->free_clusters,
+             (vol->free_clusters * vol->cluster_size) / (1024 * 1024));
+    else
+        klog(LOG_WARN, "ntfs", "$Bitmap loaded: %llu total clusters, free count unavailable",
+             vol->total_clusters);
     klog(LOG_INFO, "ntfs",
          "MFT Zone: LCN %llu - %llu (%llu clusters reserved)",
          vol->mft_zone_start, vol->mft_zone_end,
@@ -483,6 +527,7 @@ uint64_t ntfs_get_free_space(struct ntfs_volume *vol)
     uint64_t total_bytes;
     uint64_t free_count = 0;
     uint64_t flags;
+    int complete = 1;
 
     if (!vol || !vol->bitmap_loaded)
         return 0;
@@ -493,8 +538,10 @@ uint64_t ntfs_get_free_space(struct ntfs_volume *vol)
 
     for (byte_off = 0; byte_off < total_bytes; byte_off++) {
         int val = bitmap_read_byte(vol, byte_off);
-        if (val < 0)
+        if (val < 0) {
+            complete = 0;
             break;
+        }
         free_count += 8 - popcount8((uint8_t)val);
     }
 
@@ -502,6 +549,8 @@ uint64_t ntfs_get_free_space(struct ntfs_volume *vol)
     uint8_t tail_bits = (uint8_t)(vol->total_clusters % 8);
     if (tail_bits != 0) {
         int last_val = bitmap_read_byte(vol, total_bytes - 1);
+        if (last_val < 0)
+            complete = 0;
         if (last_val >= 0) {
             /* Remove previously counted free padding bits */
             uint8_t padding_zeros = (uint8_t)(8 - tail_bits);
@@ -515,8 +564,35 @@ uint64_t ntfs_get_free_space(struct ntfs_volume *vol)
         }
     }
 
-    vol->free_clusters = free_count;
+    /* A partial count is not the volume's: the last whole count stands, and
+     * with none there is no count (0, free_exact clear), never the prefix. */
+    if (complete) {
+        vol->free_clusters = free_count;
+        vol->free_exact = 1;
+    } else {
+        free_count = vol->free_exact ? vol->free_clusters : 0;
+    }
 
     spin_unlock_irqrestore(&vol->bitmap_lock, flags);
     return free_count;
+}
+
+/* What the read-only volume says of itself: the serial from the boot sector
+ * (the low half NT reports), its flags and name. Its sizes are not given: the
+ * $Bitmap loader does not yet prove the bitmap it holds is the volume's whole
+ * one (initialized length, runs from VCN 0, runs inside the volume, the MFT
+ * record's fixups), so a free count from it is not a fact about the volume. */
+int ntfs_volume_info(struct ntfs_volume *vol, struct vfs_volume_info *out, uint32_t want)
+{
+    static const char name[] = "NTFS";
+
+    if (!vol || !out)
+        return -1;
+    if (want & VFS_VOLINFO_SIZE)
+        return -1;
+    out->serial = (uint32_t)vol->volume_serial;
+    out->fs_flags = VFS_FS_CASE_PRESERVED | VFS_FS_UNICODE_ON_DISK | VFS_FS_READ_ONLY;
+    out->max_component = 255;
+    memcpy(out->fs_name, name, sizeof(name));
+    return 0;
 }

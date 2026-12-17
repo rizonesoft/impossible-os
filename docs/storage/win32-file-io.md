@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/05-storage-filesystems/TODO-05-win32-file-io-api.md sources=src/kernel/fs/fat32/fat32_ops.c,src/kernel/nt/nt_syscall.c,src/kernel/nt/nt_file.c,include/kernel/nt/nt_file.h,src/kernel/ob/ob_file.c,include/kernel/ob/ob_file.h,user/lib/win32.c,src/kernel/pe.c reviewed=2026-09-28 order=5 -->
+<!-- docs: covers=todo/05-storage-filesystems/TODO-05-win32-file-io-api.md sources=src/kernel/fs/fat32/fat32_ops.c,src/kernel/nt/nt_syscall.c,src/kernel/nt/nt_file.c,include/kernel/nt/nt_file.h,src/kernel/ob/ob_file.c,include/kernel/ob/ob_file.h,user/lib/win32.c,src/kernel/pe.c reviewed=2026-12-17 order=5 -->
 # Win32 File I/O
 
 ## What is it?
@@ -15,7 +15,7 @@ Win32 file I/O is how a program opens, reads, writes and lists files through han
 
 **Metadata and directories.** [`nt_file.c`](../../src/kernel/nt/nt_file.c) answers basic, standard, name, position and network-open information, and sets basic, disposition, position, end-of-file, rename and allocation information. Rename works within one directory and cannot replace. Attributes are reported only as normal or directory. File times are a fixed base plus the filesystem's seconds. The code comment calls the base 2026-01-01, but the constant in `vfs_seconds_to_filetime()` is 2024-12-30 10:40 UTC, so a FAT32 file, whose `stat` returns zero, shows that date. `NtQueryDirectoryFile` supports the legacy, directory, both-directory and ID-both-directory classes.
 
-**What refuses.** `NtDeviceIoControlFile`, `NtFsControlFile` and `NtNotifyChangeDirectoryFile` return `STATUS_INVALID_DEVICE_REQUEST`. `NtQueryVolumeInformationFile` returns the same fixed label, serial, filesystem name and size for every drive ([Volume Management](volume-management.md)).
+**What refuses.** `NtDeviceIoControlFile`, `NtFsControlFile` and `NtNotifyChangeDirectoryFile` return `STATUS_INVALID_DEVICE_REQUEST`. `NtQueryVolumeInformationFile` answers each drive from its own volume; an NTFS drive gives no sizes yet ([Volume Management](volume-management.md)).
 
 **User mode.** The small shim in [`user/lib/win32.c`](../../user/lib/win32.c) offers `CreateFileA` for opening existing files only, `ReadFile` and `CloseHandle`, over an older interrupt-based call. The `kernel32` export table in [`pe.c`](../../src/kernel/pe.c) names the file functions, but the user-mode trampolines behind them are not shipped.
 
@@ -49,7 +49,7 @@ Call the NT functions from a native program; the `NTSTATUS` result is the only d
 - **The `kernel32` calls**: [`CreateFile` / `CloseHandle`](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#4-createfile--closehandle), [`ReadFile` / `WriteFile` / `SetFilePointerEx`](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#5-readfile--writefile--setfilepointerex), [directory APIs](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#6-directory-apis--per-process-cwd), [delete, move and copy](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#7-file-management----delete-move-copy) and [metadata](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#8-file-metadata-apis).
 - **Asynchronous I/O** ([Async I/O + APC](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#9-async-io--apc)) and **a filter manager** ([Filter Manager Stub](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#10-filter-manager-stub)).
 - **Moving kernel callers onto the file API** ([Internal Migration](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#11-internal-migration----vfs_open--createfile)).
-- **Change notifications** ([File Change Notifications](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#12-file-change-notifications)), **real free-space and volume answers** ([`GetDiskFreeSpaceEx` / `GetVolumeInformation`](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#13-getdiskfreespaceex--getvolumeinformation)) and **device control** ([`DeviceIoControl` + FSCTL Dispatch](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#14-deviceiocontrol--fsctl-dispatch--oplock-ioctls)).
+- **Change notifications** ([File Change Notifications](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#12-file-change-notifications)), **the Win32 free-space and volume calls over the native volume replies** ([`GetDiskFreeSpaceEx` / `GetVolumeInformation`](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#13-getdiskfreespaceex--getvolumeinformation)) and **device control** ([`DeviceIoControl` + FSCTL Dispatch](../../todo/05-storage-filesystems/TODO-05-win32-file-io-api.md#14-deviceiocontrol--fsctl-dispatch--oplock-ioctls)).
 
 ## How does it compare with Windows 11 and Linux?
 

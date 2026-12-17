@@ -272,7 +272,11 @@ _Static_assert(sizeof(struct fat32_dir_index) <= 4096u, "the header is one kmall
 
 struct fat32_volume {
     struct fat32_bpb    bpb;
-    char                label[12];  /* BPB BS_VolLab (11 chars + NUL, space-trimmed) */
+    /* The volume label (11 chars + NUL, space-trimmed): BS_VolLab at mount,
+     * replaced by the root directory's label entry once that has been read
+     * (label_read), as Windows reads it. Written under the volume lock. */
+    char                label[12];
+    int                 label_read;
     const struct blkdev *dev;
     int                 read_only;  /* device has no write path: mutations refused */
     /* The volume lock: held across a whole operation (FAT, directories, the
@@ -412,6 +416,7 @@ uint32_t cluster_to_sector(struct fat32_volume *vol, uint32_t cluster);
 /* BPB validation */
 int      fat32_validate_bpb(struct fat32_volume *vol);
 /* fat32_parse.c: decoding of on-disk bytes, no I/O and no volume state. */
+uint32_t fat32_bpb_last_cluster(const struct fat32_bpb *bpb);
 int      fat32_bpb_check(const struct fat32_bpb *bpb, const uint8_t *boot);
 int      fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
                                  struct fat32_bpb *bpb, char label[12]);
@@ -453,6 +458,7 @@ int      fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
                            char out[FAT32_MAX_NAME]);
 /* Highest cluster number that has data, a FAT entry, and a non-reserved value. */
 uint32_t fat32_last_cluster(const struct fat32_volume *vol);
+uint32_t fat32_exact_free_locked(struct fat32_volume *vol);
 /* A change to a directory makes the cached listing stale. dir_cached_cluster
  * stays, so a rebuild of the same directory keeps the live state of its slots. */
 /* The listing no longer matches the disk (a size or a first cluster

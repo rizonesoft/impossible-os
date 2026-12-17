@@ -20,6 +20,8 @@ struct ntfs_mft_cache_entry;
 
 /* Maximum data runs we store per cached non-resident attribute */
 #define NTFS_MAX_BITMAP_RUNS  256
+/* One bit per cluster, and NTFS addresses at most 2^32 clusters. */
+#define NTFS_BITMAP_MAX_BYTES ((1ull << 32) / 8)
 #define NTFS_MAX_FRS_SIZE     4096u    /* file records live in kmalloc buffers (<= 4 KiB) */
 #define NTFS_MAX_INDEX_SIZE   65536u   /* NTFS index record ceiling */
 
@@ -48,6 +50,7 @@ struct ntfs_volume {
     /* ---- Cluster Bitmap (§12.1) ---- */
     uint64_t total_clusters;       /* Total clusters on the volume */
     uint64_t free_clusters;        /* Free clusters (cached count) */
+    uint8_t  free_exact;           /* 1 once free_clusters was counted over the whole bitmap */
     struct ntfs_data_run *bitmap_runs; /* PMM-allocated array of bitmap data runs */
     int      bitmap_run_count;     /* Number of valid bitmap data runs */
     uint64_t bitmap_size;          /* $Bitmap real size in bytes */
@@ -670,6 +673,14 @@ int ntfs_free_clusters(struct ntfs_volume *vol,
 /* Count free clusters in the $Bitmap.
  * Performs a full scan of the bitmap -- O(total_clusters/8). */
 uint64_t ntfs_get_free_space(struct ntfs_volume *vol);
+/* The bytes the in-memory $Bitmap takes: whole clusters, since its runs are
+ * read a cluster at a time; 0 for a size no volume has. */
+uint64_t ntfs_bitmap_buffer_bytes(uint64_t bitmap_size, uint32_t cluster_size);
+
+/* The volume's facts for the VFS volume query: -1 for a size query while the
+ * free count is not a whole-bitmap count. */
+struct vfs_volume_info;
+int ntfs_volume_info(struct ntfs_volume *vol, struct vfs_volume_info *out, uint32_t want);
 
 /* ---- MFT Record Allocator (§12.3) ---- */
 

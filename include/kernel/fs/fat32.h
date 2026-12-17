@@ -30,6 +30,7 @@ struct fat32_bpb {
     uint16_t fs_info_sector;      /* FSInfo sector number (BPB offset 48) */
     uint32_t first_data_sector;   /* computed: first sector of data region */
     uint32_t first_fat_sector;    /* computed: first sector of FAT */
+    uint32_t volume_id;           /* BS_VolID, 0 without the extended boot signature */
 };
 
 /* File stat result */
@@ -79,7 +80,7 @@ uint64_t fat32_get_total_bytes(struct fat32_volume *vol);
 struct fat32_volume *fat32_volume_from_root(struct vfs_node *root);
 
 /* Get the volume label (up to 11 chars, space-trimmed, NUL-terminated). */
-const char *fat32_get_label(struct fat32_volume *vol);
+
 
 /* Returns 1 if the volume is marked in use or has something left to repair
  * (lost clusters a mount's repair kept). The mount itself already ran the

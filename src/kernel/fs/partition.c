@@ -251,6 +251,35 @@ int partition_child_read_only(const struct blkdev *parent, int stale_map)
     return (stale_map || !parent || !blkdev_writable(parent)) ? 1 : 0;
 }
 
+int partition_extent_inside(uint64_t disk_sectors, uint64_t start_lba, uint64_t sector_count)
+{
+    return sector_count != 0 && start_lba < disk_sectors && sector_count <= disk_sectors - start_lba;
+}
+
+int partition_extents_overlap(uint64_t a_start, uint64_t a_count, uint64_t b_start, uint64_t b_count)
+{
+    /* Both inside one disk, so neither end wraps. */
+    return a_start < b_start + b_count && b_start < a_start + a_count;
+}
+
+/* An extent a partition may take: inside its disk and over no partition
+ * already registered there. The scan is the only writer of the table. */
+static int partition_extent_admissible(const struct blkdev *parent, uint64_t start_lba, uint64_t sector_count)
+{
+    int i;
+
+    if (!parent || !partition_extent_inside(parent->sector_count, start_lba, sector_count))
+        return 0;
+    for (i = 0; i < part_count; i++) {
+        const struct partition_info *o = part_at(i);
+
+        if (o->parent == parent &&
+            partition_extents_overlap(start_lba, sector_count, o->start_lba, o->sector_count))
+            return 0;
+    }
+    return 1;
+}
+
 static void register_partition(const struct blkdev *parent,
                                 int disk_idx, int part_num,
                                 uint64_t start_lba, uint64_t sector_count,
@@ -267,6 +296,11 @@ static void register_partition(const struct blkdev *parent,
     char num_buf[8];   /* part_itoa writes up to 7 digits and a NUL */
     int pos;
 
+    if (!partition_extent_admissible(parent, start_lba, sector_count)) {
+        klog(LOG_WARN, "blk", "disk %u partition %u: LBA %llu + %llu runs past the disk or over another; not used",
+             (uint64_t)disk_idx, (uint64_t)part_num, start_lba, sector_count);
+        return;
+    }
     {
         /* The scan is the only writer, so storage is backed in place. */
         struct grow_table_prep prep;
@@ -464,7 +498,10 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
                               mbr_type_name(mtbl.parts[i].type), NULL, -1, 0, NULL, 0);
         }
 
-        /* Walk EBR chain for each extended partition */
+        /* Walk EBR chain for each extended partition. Logical numbers run on
+         * across containers, so a second one never reuses a first's name. */
+        int logical_seen = 0;
+
         for (i = 0; i < mtbl.count; i++) {
             if (!mtbl.parts[i].is_extended)
                 continue;
@@ -477,12 +514,13 @@ static void scan_device_in(const struct blkdev *dev, int disk_idx, uint8_t *sect
                 if (lcount > 0) {
                     int li;
                     for (li = 0; li < lcount; li++) {
-                        register_partition(dev, disk_idx, 5 + li,
+                        register_partition(dev, disk_idx, 5 + logical_seen + li,
                                           (uint64_t)logical[li].start_lba,
                                           (uint64_t)logical[li].sector_count,
                                           mbr_type_name(logical[li].type),
                                           NULL, -1, 0, NULL, 0);
                     }
+                    logical_seen += lcount;
                 }
             }
         }

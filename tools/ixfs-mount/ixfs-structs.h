@@ -61,7 +61,9 @@ struct ixfs_superblock {
     uint32_t s_checksum_start;
     uint32_t s_checksum_blocks;
     uint32_t s_checksum;
-    uint8_t  s_reserved[380];
+    uint32_t s_serial;             /* volume serial number, 0 for none (outside the CRC) */
+    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none (outside the CRC) */
+    uint8_t  s_reserved[368];      /* pad to 512 bytes */
 };
 
 struct ixfs_inode {
@@ -87,6 +89,11 @@ struct ixfs_dir_entry {
 };
 
 #pragma pack(pop)
+
+/* Pinned against the kernel's include/kernel/fs/ixfs.h. */
+_Static_assert(sizeof(struct ixfs_superblock) == 512, "IXFS superblock is 512 bytes, as the kernel");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_serial) == 132, "s_serial at 132, as the kernel");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_create_time) == 136, "s_create_time at 136, as the kernel");
 
 #define IXFS_INODES_PER_BLOCK  (IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode))
 #define IXFS_DIRENTS_PER_BLOCK (IXFS_BLOCK_SIZE / sizeof(struct ixfs_dir_entry))

@@ -293,12 +293,13 @@ Implement `GetDiskFreeSpaceExW`/`GetDiskFreeSpaceW` and the remaining `GetVolume
 **Files:** `src/kernel/win32/volume_info.c` (new or extend createfile.c)
 
 > [!NOTE]
-> `GetDiskFreeSpaceExW(lpDirectory, lpFreeBytesAvailable, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes)`: extract drive letter; call `vfs_get_free_space(letter, &free_clusters, &total_clusters, &bytes_per_cluster)`; compute bytes fields. `GetDiskFreeSpaceW` (legacy): returns sectors-per-cluster, bytes-per-sector, free clusters, total clusters. `GetVolumeInformationW` is partially implemented in TODO-03 §4; this section adds `lpVolumeSerialNumber` (hash of device path), `lpMaximumComponentLength = 255`, and `lpFileSystemFlags` per filesystem type.
+> `GetDiskFreeSpaceExW(lpDirectory, lpFreeBytesAvailable, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes)`: open the directory, `NtQueryVolumeInformationFile` `FileFsFullSizeInformation`, scale units by sectors-per-unit times bytes-per-sector, as kernel32 does. `GetDiskFreeSpaceW` (legacy) returns the same record's geometry and counts from `FileFsSizeInformation`. The volume answers both through `vfs_volume_info` (02-kernel-core/TODO-12 section 49); `GetVolumeInformationW` is TODO-03 section 6's.
 
-- [ ] `vfs_get_free_space(char letter, uint64_t *free_clusters, uint64_t *total_clusters, uint64_t *bytes_per_cluster)`: read Registry `FreeBytes`/`TotalBytes` (populated by probe); also query filesystem live: FAT32 `vol->fsinfo_free_count`, NTFS `$Bitmap` free count, IXFS equivalent
-- [ ] `GetDiskFreeSpaceExW(lpDir, lpFreeAvail, lpTotal, lpTotalFree)`: drive letter from `lpDir`; compute from `vfs_get_free_space()`; all three outputs use `ULARGE_INTEGER`
+- [x] The volume's sizes, live: `vfs_volume_info()` under `NtQueryVolumeInformationFile` (FAT32 from the FAT, IXFS what its allocator gives), shipped in 02-kernel-core/TODO-12 section 49
+  - NTFS sizes wait on 05-storage-filesystems/TODO-02 section 5.
+- [ ] `GetDiskFreeSpaceExW(lpDir, lpFreeAvail, lpTotal, lpTotalFree)`: `FileFsFullSizeInformation` of `lpDir`'s volume, units times unit bytes; all three outputs `ULARGE_INTEGER`
 - [ ] `GetDiskFreeSpaceW(lpRoot, &spc, &bps, &free_c, &total_c)`: return cluster geometry from filesystem BPB + free count
-- [ ] Verify `GetVolumeInformationW` (TODO-03 §4) includes volume serial (CRC32 of device path), max component = 255, correct `FileSystemFlags` per type; extend here if missing
+- [ ] Verify `GetVolumeInformationW` (TODO-03 section 6) returns `FileFsVolumeInformation`'s serial and `FileFsAttributeInformation`'s flags, limit and name unchanged
 - [ ] Commit: `"win32: GetDiskFreeSpaceEx/GetDiskFreeSpace -- VFS free-space query, cluster geometry"`
 
 ---

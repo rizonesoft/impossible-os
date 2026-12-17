@@ -25,6 +25,7 @@
 #include "kernel/ob/ob_file.h"
 #include "kernel/ob/handle_table.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/nt/filetime.h"
 #include "kernel/nt/nt_unicode.h"   /* nt_wname_to_utf8 / nt_utf8_to_wname */
 #include "kernel/nt/nt_rtlstr.h"      /* rtl_upcase_char: the compiled fold file names use */
 #include "kernel/sched/task.h"
@@ -1030,6 +1031,32 @@ static NTSTATUS NtNotifyChangeDirectoryFile_handler(void)
 
 /* ---- NtQueryVolumeInformationFile --------------------------------------- */
 
+/* The smallest buffer each volume class takes, as the I/O manager of Windows
+ * checks it: the size of its structure with a one-character name. A shorter
+ * buffer is STATUS_INFO_LENGTH_MISMATCH and nothing is written. */
+#define FS_VOLUME_INFO_MIN     24u   /* FILE_FS_VOLUME_INFORMATION */
+#define FS_SIZE_INFO_MIN       24u   /* FILE_FS_SIZE_INFORMATION */
+#define FS_ATTRIBUTE_INFO_MIN  16u   /* FILE_FS_ATTRIBUTE_INFORMATION */
+#define FS_FULL_SIZE_INFO_MIN  32u   /* FILE_FS_FULL_SIZE_INFORMATION */
+_Static_assert(sizeof(FILE_FS_SIZE_INFORMATION) == FS_SIZE_INFO_MIN, "FILE_FS_SIZE_INFORMATION is 24 bytes");
+_Static_assert(sizeof(FILE_FS_FULL_SIZE_INFORMATION) == FS_FULL_SIZE_INFO_MIN, "the full size class is 32 bytes");
+_Static_assert(__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName) == 12,
+               "FileSystemName follows three ULONGs");
+_Static_assert(VFS_FS_CASE_SENSITIVE == FILE_CASE_SENSITIVE_SEARCH &&
+               VFS_FS_CASE_PRESERVED == FILE_CASE_PRESERVED_NAMES &&
+               VFS_FS_UNICODE_ON_DISK == FILE_UNICODE_ON_DISK && VFS_FS_READ_ONLY == FILE_READ_ONLY_VOLUME,
+               "the VFS volume flags are the Windows values");
+
+/* The facts of the handle's volume, or the status a failed query is. */
+static NTSTATUS nt_volume_query(struct vfs_node *node, struct vfs_volume_info *vi, uint32_t want)
+{
+    int rc = vfs_volume_info(node, vi, want);
+
+    if (rc == VFS_VOLINFO_UNSUPPORTED)
+        return STATUS_INVALID_DEVICE_REQUEST;
+    return rc == 0 ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
+}
+
 static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                      uint64_t a4, uint64_t a5)
 {
@@ -1038,13 +1065,20 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, u
     void *buf = (void *)a3;
     uint32_t length = (uint32_t)a4;
     uint32_t fs_class = (uint32_t)a5;
+    struct vfs_volume_info info;
+    struct vfs_node *node;
     FILE_OBJECT *fo;
     NTSTATUS ps = nt_file_probe(iosb);
 
     if (!NT_SUCCESS(ps))
         return ps;
     fo = file_from_handle(fh);
-    if (!fo || !fo->vfs_node)
+    /* One read of the node: every class asks the same node, never a second
+     * load of a field the last handle's close may clear. Holding the file
+     * open while it is used is the handle pin of 02-kernel-core/TODO-05
+     * section 3. */
+    node = fo ? __atomic_load_n(&fo->vfs_node, __ATOMIC_ACQUIRE) : (struct vfs_node *)0;
+    if (!node)
         return STATUS_INVALID_HANDLE;
 
     if (!buf)
@@ -1053,29 +1087,49 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, u
     switch (fs_class) {
     case FileFsSizeInformation: {
         FILE_FS_SIZE_INFORMATION si = {0};
-        if (length < sizeof(si))
-            return STATUS_BUFFER_TOO_SMALL;
-        si.TotalAllocationUnits = 256 * 1024;  /* 1 GiB in 4K units */
-        si.AvailableAllocationUnits = 128 * 1024;  /* 512 MiB free */
-        si.SectorsPerAllocationUnit = 8;  /* 4K = 8 * 512 */
-        si.BytesPerSector = 512;
+        if (length < FS_SIZE_INFO_MIN)
+            return STATUS_INFO_LENGTH_MISMATCH;
+        ps = nt_volume_query(node, &info, VFS_VOLINFO_SIZE);
+        if (!NT_SUCCESS(ps))
+            return ps;
+        si.TotalAllocationUnits = info.total_units;
+        si.AvailableAllocationUnits = info.free_units;
+        si.SectorsPerAllocationUnit = info.sectors_per_unit;
+        si.BytesPerSector = info.bytes_per_sector;
         return nt_file_reply(iosb, buf, &si, sizeof(si), sizeof(si), STATUS_SUCCESS);
     }
+    case FileFsFullSizeInformation: {
+        /* No per-user quota exists, so what the caller may use is what is free. */
+        FILE_FS_FULL_SIZE_INFORMATION fi = {0};
+        if (length < FS_FULL_SIZE_INFO_MIN)
+            return STATUS_INFO_LENGTH_MISMATCH;
+        ps = nt_volume_query(node, &info, VFS_VOLINFO_SIZE);
+        if (!NT_SUCCESS(ps))
+            return ps;
+        fi.TotalAllocationUnits = info.total_units;
+        fi.CallerAvailableAllocationUnits = info.free_units;
+        fi.ActualAvailableAllocationUnits = info.free_units;
+        fi.SectorsPerAllocationUnit = info.sectors_per_unit;
+        fi.BytesPerSector = info.bytes_per_sector;
+        return nt_file_reply(iosb, buf, &fi, sizeof(fi), sizeof(fi), STATUS_SUCCESS);
+    }
     case FileFsVolumeInformation: {
-        /* Fixed header ends at VolumeLabel; the label is a variable field. A
-         * buffer that holds the header but not the whole label gets the header
-         * and BUFFER_OVERFLOW with the required size. */
+        /* As the FAT driver of Windows: the label's bytes that fit after the
+         * fixed part are copied, VolumeLabelLength is the whole label's, and
+         * a cut label is STATUS_BUFFER_OVERFLOW with Information the bytes
+         * written. */
         FILE_FS_VOLUME_INFORMATION vi = {0};
         const uint32_t hdr =
             (uint32_t)__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
         char label[VFS_MAX_NAME];
-        uint32_t label_bytes, len;
-        int units, fits;
-        if (length < hdr)
-            return STATUS_BUFFER_TOO_SMALL;
-        /* The label of the volume the handle is on, converted once; empty when
-         * the volume has none. */
-        if (vfs_volume_label(fo->vfs_node, label, sizeof(label)) != 0)
+        uint32_t label_bytes, copy, len;
+        int units;
+        if (length < FS_VOLUME_INFO_MIN)
+            return STATUS_INFO_LENGTH_MISMATCH;
+        ps = nt_volume_query(node, &info, 0);
+        if (!NT_SUCCESS(ps))
+            return ps;
+        if (vfs_volume_label(node, label, sizeof(label)) != 0)
             return STATUS_IO_DEVICE_ERROR;
         for (len = 0; label[len]; len++)
             ;
@@ -1084,31 +1138,35 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, u
         if (units < 0)
             return STATUS_IO_DEVICE_ERROR;
         label_bytes = (uint32_t)units * 2u;
-        fits = length >= hdr + label_bytes;
-        vi.VolumeCreationTime = vfs_seconds_to_filetime(0);
-        vi.VolumeSerialNumber = 0x494D5053;  /* "IMPS" */
-        vi.SupportsObjects = 1;
+        copy = length - hdr >= label_bytes ? label_bytes : length - hdr;
+        vi.VolumeCreationTime = filetime_from_unix_seconds_checked(info.created_unix);
+        vi.VolumeSerialNumber = info.serial;
+        vi.SupportsObjects = info.supports_objects;
         vi.VolumeLabelLength = label_bytes;
-        return nt_file_reply(iosb, buf, &vi, fits ? hdr + label_bytes : hdr, hdr + label_bytes,
-                             fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
+        return nt_file_reply(iosb, buf, &vi, hdr + copy, hdr + copy,
+                             copy == label_bytes ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
     }
     case FileFsAttributeInformation: {
+        /* As the FAT driver of Windows: FileSystemNameLength is the bytes of
+         * the name that fit, and a cut name is STATUS_BUFFER_OVERFLOW. */
         FILE_FS_ATTRIBUTE_INFORMATION ai = {0};
         const uint32_t hdr =
             (uint32_t)__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
-        const uint32_t name_bytes = 4 * 2;  /* "IXFS" in UTF-16 */
-        int fits = length >= hdr + name_bytes;
-        if (length < hdr)
-            return STATUS_BUFFER_TOO_SMALL;
-        ai.FileSystemAttributes = 0x00000003;  /* case sensitive + case preserved */
-        ai.MaximumComponentNameLength = 255;
-        ai.FileSystemNameLength = name_bytes;
-        ai.FileSystemName[0] = 'I';
-        ai.FileSystemName[1] = 'X';
-        ai.FileSystemName[2] = 'F';
-        ai.FileSystemName[3] = 'S';
-        return nt_file_reply(iosb, buf, &ai, fits ? hdr + name_bytes : hdr, hdr + name_bytes,
-                             fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
+        uint32_t name_bytes, copy, i;
+        if (length < FS_ATTRIBUTE_INFO_MIN)
+            return STATUS_INFO_LENGTH_MISMATCH;
+        ps = nt_volume_query(node, &info, 0);
+        if (!NT_SUCCESS(ps))
+            return ps;
+        for (i = 0; i + 1u < VFS_FSNAME_MAX && info.fs_name[i]; i++)
+            ai.FileSystemName[i] = (uint16_t)(uint8_t)info.fs_name[i];
+        name_bytes = i * 2u;
+        copy = length - hdr >= name_bytes ? name_bytes : length - hdr;
+        ai.FileSystemAttributes = info.fs_flags;
+        ai.MaximumComponentNameLength = info.max_component;
+        ai.FileSystemNameLength = copy;
+        return nt_file_reply(iosb, buf, &ai, hdr + copy, hdr + copy,
+                             copy == name_bytes ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
     }
     default:
         return STATUS_INVALID_INFO_CLASS;

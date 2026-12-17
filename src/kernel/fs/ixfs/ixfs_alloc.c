@@ -44,8 +44,9 @@ void ixfs_init_groups(struct ixfs_volume *vol)
         vol->groups[g].bg_free = 0;
         vol->groups[g].bg_next_free = start;
 
-        /* Count free blocks and find the first free block */
-        for (b = start; b < end; b++) {
+        /* Count free blocks and find the first free block: only blocks the
+         * allocator may hand out, never the metadata below s_data_start. */
+        for (b = (start < vol->sb.s_data_start) ? vol->sb.s_data_start : start; b < end; b++) {
             if (!bitmap_test(vol->block_bitmap, b)) {
                 vol->groups[g].bg_free++;
                 if (vol->groups[g].bg_next_free == start ||
@@ -58,6 +59,24 @@ void ixfs_init_groups(struct ixfs_volume *vol)
         if (vol->groups[g].bg_free == 0)
             vol->groups[g].bg_next_free = end;
     }
+}
+
+/* The free blocks the bitmap holds, through the group counts built from it and
+ * kept by allocation and free: 0 with *out, -1 when the groups do not cover the
+ * volume (more than IXFS_MAX_BLOCK_GROUPS of them). */
+int ixfs_groups_free(const struct ixfs_volume *vol, uint64_t *out)
+{
+    uint64_t covered = 0, free_blocks = 0;
+    uint32_t g;
+
+    for (g = 0; g < vol->group_count; g++) {
+        covered += vol->groups[g].bg_count;
+        free_blocks += vol->groups[g].bg_free;
+    }
+    if (covered != vol->sb.s_total_blocks || free_blocks > covered)
+        return -1;
+    *out = free_blocks;
+    return 0;
 }
 
 /* Allocate a block, preferring the given block group index for locality.

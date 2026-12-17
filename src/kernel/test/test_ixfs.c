@@ -73,8 +73,12 @@ static void test_ixfs_superblock_offsets(void)
                    "s_volume_name at offset 60");
     TEST_ASSERT_EQ(__builtin_offsetof(struct ixfs_superblock, s_checksum), 128,
                    "s_checksum at offset 128");
-    TEST_ASSERT_EQ(__builtin_offsetof(struct ixfs_superblock, s_reserved), 132,
-                   "s_reserved at offset 132");
+    TEST_ASSERT_EQ(__builtin_offsetof(struct ixfs_superblock, s_serial), 132,
+                   "s_serial at offset 132, past the checksummed bytes");
+    TEST_ASSERT_EQ(__builtin_offsetof(struct ixfs_superblock, s_create_time), 136,
+                   "s_create_time at offset 136");
+    TEST_ASSERT_EQ(__builtin_offsetof(struct ixfs_superblock, s_reserved), 144,
+                   "s_reserved at offset 144");
 }
 
 static void test_ixfs_inode_size(void)
@@ -385,6 +389,98 @@ static void test_ixfs_read_only_refuses_changing_opens(void)
     TEST_ASSERT_EQ(ixfs_dir_ops.create(&vn->node, "N", VFS_FILE), -VFS_OPEN_EROFS, "and so is a create");
     vol->read_only = 0;
     TEST_ASSERT_EQ(ixfs_file_ops.open(&vn->node, VFS_O_READ | VFS_O_WRITE), 0, "a writable volume opens for writing");
+}
+
+/* What an IXFS volume says of itself comes from its superblock: blocks are its
+ * units in the device's own sectors, so a 4 KiB-sector device reports one
+ * sector a unit; a free count past the volume's size is refused; names keep
+ * their case and match without it; a read-only volume says so. */
+static uint8_t s49_bitmap[16384u / 8u];
+
+static void test_ixfs_volume_facts(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *vn = (struct ixfs_vnode *)vn_mem;
+    struct blkdev d = ixfs_t_dev(16384u * 8u, (blkdev_write_fn)0, (void *)0);
+    struct vfs_volume_info vi;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(vn, 0, sizeof(*vn));
+    vn->vol = vol;
+    vn->node.fs_data = vn;
+    vn->node.type = VFS_DIRECTORY;
+    vn->node.ops = &ixfs_dir_ops;
+    vol->dev = &d;
+    ixfs_t_sb(&vol->sb);
+    /* The bitmap holds 100 blocks in use; the superblock's count, a write
+     * behind it after an interrupted allocation, says 16300 free. */
+    __builtin_memset(s49_bitmap, 0, sizeof(s49_bitmap));
+    __builtin_memset(s49_bitmap, 0xFF, 12);
+    s49_bitmap[12] = 0x0F;
+    vol->block_bitmap = s49_bitmap;
+    ixfs_init_groups(vol);
+    vol->sb.s_free_blocks = 16300u;
+    vol->sb.s_serial = 0x1234ABCDu;
+    vol->sb.s_create_time = 5000000000ull;
+
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "the volume answers");
+    TEST_ASSERT(vi.total_units == 16384u && vi.free_units == 16284u, "its blocks, and the bitmap's free blocks");
+    TEST_ASSERT(vi.sectors_per_unit == 8u && vi.bytes_per_sector == 512u, "eight 512-byte sectors a block");
+    TEST_ASSERT_EQ(vi.serial, 0x1234ABCDu, "the serial from the superblock");
+    TEST_ASSERT_EQ(vi.created_unix, 5000000000ull, "and its creation time, past 32 bits, whole");
+    TEST_ASSERT_EQ(vi.fs_flags, (uint32_t)(VFS_FS_CASE_PRESERVED | VFS_FS_UNICODE_ON_DISK),
+                   "case kept, matched without case, Unicode names");
+    TEST_ASSERT_EQ(vi.max_component, 251u, "a name is 251 bytes at most");
+    TEST_ASSERT(__builtin_memcmp(vi.fs_name, "IXFS", 5) == 0, "and the file system is IXFS");
+
+    d.sector_size = 4096u;
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "a 4 KiB-sector device answers");
+    TEST_ASSERT(vi.sectors_per_unit == 1u && vi.bytes_per_sector == 4096u, "one 4096-byte sector a block");
+    d.sector_size = 512u;
+
+    /* A block taken is one fewer free, and given back, one more. */
+    {
+        uint32_t blk = ixfs_alloc_block(vol);
+
+        TEST_ASSERT(blk >= 100u, "a data block is allocated");
+        TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "the volume answers again");
+        TEST_ASSERT_EQ(vi.free_units, 16283ull, "one block fewer is free");
+        ixfs_free_block(vol, blk);
+        TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "and again");
+        TEST_ASSERT_EQ(vi.free_units, 16284ull, "and it is free again");
+    }
+    /* A superblock count a write behind the bitmap's bounds what the
+     * allocator gives, and so what the volume reports free. */
+    {
+        uint64_t sb_free = vol->sb.s_free_blocks;
+
+        vol->sb.s_free_blocks = 1000u;
+        TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "a count behind a free answers");
+        TEST_ASSERT_EQ(vi.free_units, 1000ull, "with the blocks the allocator will give");
+        vol->sb.s_free_blocks = 0u;
+        TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "a stale count answers");
+        TEST_ASSERT_EQ(vi.free_units, 0ull, "with no free blocks, as the allocator has none to give");
+        TEST_ASSERT_EQ(ixfs_alloc_block(vol), 0u, "which it does not");
+        vol->sb.s_free_blocks = sb_free;
+    }
+    /* Metadata below s_data_start is never counted free, clear in the bitmap or not. */
+    s49_bitmap[12] = 0x00;
+    ixfs_init_groups(vol);
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), 0, "the volume answers");
+    TEST_ASSERT_EQ(vi.free_units, 16284ull, "clear metadata bits are not free blocks");
+    vol->groups[0].bg_count = 8192u;
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, VFS_VOLINFO_SIZE), -1,
+                   "groups that do not cover the volume give no count");
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, 0), 0, "but its name and flags still answer");
+    vol->read_only = 1;
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, 0), 0, "a read-only volume answers");
+    TEST_ASSERT(vi.fs_flags & VFS_FS_READ_ONLY, "and says it is read-only");
+    vol->sb.s_create_time = 0;
+    TEST_ASSERT_EQ(vi.total_units, 0ull, "no sizes were asked for, none are given");
+    TEST_ASSERT_EQ(vfs_volume_info(&vn->node, &vi, 0), 0, "an older volume answers");
+    TEST_ASSERT_EQ(vi.created_unix, 0ull, "with no creation time");
 }
 
 /* A read-only volume takes no write into its cache, and a dirty block whose
@@ -1333,6 +1429,7 @@ static void test_ixfs_promotion_rollback(void)
 
 void test_register_ixfs(void)
 {
+    test_suite_register_cat("IXFS: volume facts from the superblock", test_ixfs_volume_facts, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read-only volume refuses changing opens",
                             test_ixfs_read_only_refuses_changing_opens, TEST_CAT_FS);
     test_suite_register_cat("IXFS: journal head outside its slots refused",

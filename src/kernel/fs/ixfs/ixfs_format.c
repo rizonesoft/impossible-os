@@ -5,6 +5,9 @@
 #include "ixfs_internal.h"
 #include "kernel/mm/pmm.h"
 #include "libc/string.h"
+#include "kernel/csprng.h"
+#include "kernel/nt/filetime.h"
+#include "kernel/time/wall_clock.h"
 
 /* Global volume table. Large (IXFS_MAX_VOLUMES * sizeof(struct ixfs_volume),
  * ~1.4 MB) so it is PMM-backed rather than kernel BSS: a static array this big
@@ -109,6 +112,13 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
     for (i = 0; i < sizeof(struct ixfs_superblock); i++)
         p[i] = 0;
 
+    /* The volume's serial, never 0 (0 reads as none), and its format time
+     * when the clock has a real source. Both lie outside the CRC range. */
+    do {
+        csprng_fill(&vol->sb.s_serial, sizeof(vol->sb.s_serial));
+    } while (vol->sb.s_serial == 0);
+    vol->sb.s_create_time   = wall_clock_time_sourced() ?
+                              filetime_to_unix_seconds(KeQuerySystemTime()) : 0;
     vol->sb.s_magic         = IXFS_MAGIC;
     vol->sb.s_version       = IXFS_VERSION;
     vol->sb.s_block_size    = IXFS_BLOCK_SIZE;

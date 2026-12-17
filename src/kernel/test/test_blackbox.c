@@ -109,7 +109,8 @@ static void test_bb_volume_label(void)
     if (!vol) return;
 
     {
-        const char *label = fat32_get_label(vol);
+        char label[VFS_MAX_NAME];
+        TEST_ASSERT_EQ(vfs_volume_label(root, label, sizeof(label)), 0, "the label is read");
         TEST_ASSERT(label[0] == 'B' && label[1] == 'L' &&
                     label[2] == 'A' && label[3] == 'C' &&
                     label[4] == 'K' && label[5] == 'B' &&

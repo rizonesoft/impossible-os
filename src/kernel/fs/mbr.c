@@ -313,6 +313,7 @@ static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
     uint32_t current_ebr_lba = ext_start_lba;
     int logical_num = 0;  /* index into out[] */
     int part_label = 5;   /* MBR logical numbering starts at 5 */
+    uint32_t hops = 0;    /* EBRs read, empty ones too: bounds a cycle of them */
     int cap;
 
     /* Determine actual cap */
@@ -334,6 +335,12 @@ static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
         uint32_t start2;
         uint16_t sig;
 
+        /* A chain longer than any disk holds is a cycle of EBRs, empty ones
+         * included, which add no logical partition to stop the walk. */
+        if (hops++ >= MBR_MAX_EBR_HOPS) {
+            klog(LOG_WARN, "mbr", "EBR chain past %u links -- aborting", (uint64_t)MBR_MAX_EBR_HOPS);
+            break;
+        }
         /* Bounds check: current EBR must be within disk */
         if ((uint64_t)current_ebr_lba >= disk_sectors) {
             klog(LOG_WARN, "mbr",
@@ -378,7 +385,13 @@ static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
         }
 
         /* Parse logical volume from Entry 1 */
-        if (type1 != MBR_TYPE_EMPTY && sectors1 > 0) {
+        /* Rule 1 in 64 bits: a start that does not fit the 32-bit LBA an
+         * MBR records is no partition, never a wrapped one at another place. */
+        if (type1 != MBR_TYPE_EMPTY && sectors1 > 0 &&
+            (uint64_t)current_ebr_lba + start1 > 0xFFFFFFFFull) {
+            klog(LOG_WARN, "mbr", "EBR at LBA %u: logical start past 32 bits -- skipped",
+                 (uint64_t)current_ebr_lba);
+        } else if (type1 != MBR_TYPE_EMPTY && sectors1 > 0) {
             struct mbr_entry *p = &out[logical_num];
 
             /* Rule 1: volume LBA = current EBR LBA + entry1.start_lba */
@@ -411,7 +424,14 @@ static int mbr_walk_ebr_in(const struct blkdev *dev, uint32_t ext_start_lba,
 
         {
             /* Rule 2: next EBR LBA = first EBR LBA + entry2.start_lba */
-            uint32_t next_ebr_lba = first_ebr_lba + start2;
+            uint64_t next_wide = (uint64_t)first_ebr_lba + start2;
+            uint32_t next_ebr_lba;
+
+            if (next_wide > 0xFFFFFFFFull || next_wide >= disk_sectors) {
+                klog(LOG_WARN, "mbr", "EBR next pointer LBA %llu beyond disk -- aborting", next_wide);
+                break;
+            }
+            next_ebr_lba = (uint32_t)next_wide;
 
             /* Circular link detection */
             if (next_ebr_lba == current_ebr_lba) {

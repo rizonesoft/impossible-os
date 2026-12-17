@@ -13,6 +13,7 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/filetime.h"
 #include "kernel/nt/nt_unicode.h"
 #include "kernel/nt/nls.h"
 #include "kernel/nt/nt_sync.h"
@@ -666,6 +667,58 @@ static int s35_is(const char *a, const char *b)
         b++;
     }
     return *a == *b;
+}
+
+/* C: is IXFS and says so: its name and flags from the volume, its serial and
+ * creation time from its superblock, and sizes that are the volume's own, so
+ * a file written takes its blocks out of the free count. */
+static void test_nt_volume_facts_of_c(void)
+{
+    static uint8_t vb[128];
+    FILE_FS_VOLUME_INFORMATION *vi = (FILE_FS_VOLUME_INFORMATION *)vb;
+    FILE_FS_SIZE_INFORMATION *si = (FILE_FS_SIZE_INFORMATION *)vb;
+    FILE_FS_ATTRIBUTE_INFORMATION *ai = (FILE_FS_ATTRIBUTE_INFORMATION *)vb;
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    struct vfs_volume_info info;
+    IO_STATUS_BLOCK iosb;
+    HANDLE dh;
+
+    dh = ob_create_file_handle("C:\\", VFS_O_READ);
+    if (dh == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("C: is not mounted");
+        return;
+    }
+    TEST_ASSERT_EQ(vfs_volume_info(vfs_get_drive_root('C'), &info, 0), 0, "C: answers");
+
+    TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                           (uint64_t)vb, sizeof(vb), FileFsAttributeInformation, 0),
+                   (uint64_t)STATUS_SUCCESS, "C:'s file system is read");
+    TEST_ASSERT(ai->FileSystemNameLength == 8u && ai->FileSystemName[0] == 'I' && ai->FileSystemName[3] == 'S',
+                "and it is IXFS");
+    TEST_ASSERT_EQ(ai->FileSystemAttributes & ~(uint32_t)FILE_READ_ONLY_VOLUME,
+                   (uint32_t)(FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK),
+                   "names keep their case and match without it");
+    TEST_ASSERT_EQ(ai->MaximumComponentNameLength, 251u, "a name is 251 bytes at most");
+
+    TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                           (uint64_t)vb, sizeof(vb), FileFsVolumeInformation, 0),
+                   (uint64_t)STATUS_SUCCESS, "C: is read");
+    TEST_ASSERT_EQ(vi->VolumeSerialNumber, info.serial, "its serial is the superblock's");
+    TEST_ASSERT_EQ(vi->VolumeCreationTime, filetime_from_unix_seconds_checked(info.created_unix),
+                   "and so is its creation time");
+
+    TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                           (uint64_t)vb, sizeof(vb), FileFsSizeInformation, 0),
+                   (uint64_t)STATUS_SUCCESS, "C:'s sizes are read");
+    TEST_ASSERT(si->SectorsPerAllocationUnit * si->BytesPerSector == 4096u, "a unit is an IXFS block");
+    TEST_ASSERT(si->AvailableAllocationUnits < si->TotalAllocationUnits && si->TotalAllocationUnits > 0,
+                "fewer free blocks than blocks");
+    TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                           (uint64_t)vb, sizeof(FILE_FS_FULL_SIZE_INFORMATION) - 1u,
+                                           FileFsFullSizeInformation, 0),
+                   (uint64_t)STATUS_INFO_LENGTH_MISMATCH, "a full-size buffer a byte short is a length mismatch");
+
+    NtClose(ht, dh);
 }
 
 static void test_nt_query_directory_native(void)
@@ -2695,6 +2748,7 @@ static void test_nt_query_directory_object_native(void)
 void test_register_nt_file_native(void)
 {
     test_suite_register_cat("NT file: the FileName expression", test_nt_name_in_expression, TEST_CAT_FS);
+    test_suite_register_cat("NT file: the volume facts of C:", test_nt_volume_facts_of_c, TEST_CAT_FS);
     test_suite_register_cat("NT file: the FileName of a caller", test_nt_dir_expr_from_user, TEST_CAT_FS);
     test_suite_register_cat("NT file: the Event of a native call", test_nt_io_completion, TEST_CAT_FS);
     test_suite_register_cat("NT file: a listing the caller never received is not consumed",

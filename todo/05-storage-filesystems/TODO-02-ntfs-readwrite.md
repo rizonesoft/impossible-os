@@ -142,6 +142,10 @@ Wire `ntfs_recovery_replay()` (which already exists in `ntfs_recovery.c`) into t
 - [ ] Verify `ntfs_vfs_unmount()` calls `ntfs_journal_checkpoint(vol)` and clears `VOLUME_IS_DIRTY` in `$Volume` before returning (complement of §2 dirty-on-write)
 - [ ] Mount NTFS on 1024-, 2048- and 4096-byte logical sectors: `ntfs_init` refuses anything but 512 today (its boot-sector buffer and reads assume 512)
   - Done when a 4Kn NTFS image mounts and reads through `ntfs_init` with a 4096-byte fixture test. XREF: `01-boot-platform/TODO-03` section 25 round 48 (the 512-only guard).
+- [ ] Prove the loaded `$Bitmap` is the volume's whole one before `free_exact`: boot-sector size within the device, initialized length, runs from VCN 0 inside the volume, raw MFT fixups
+  - Done when loader fixtures for each case leave no count and `NtQueryVolumeInformationFile` sizes are then given for NTFS (`ntfs_volume_info` refuses them until). XREF: 02-kernel-core/TODO-12 section 49.
+- [ ] Keep the `$VOLUME_NAME` label as UTF-16 (not ASCII with '?'), and give NTFS `vfs_ops.volume_label` from it
+  - Done when an NTFS fixture with a non-ASCII label reads it whole through `NtQueryVolumeInformationFile`. XREF: 02-kernel-core/TODO-12 section 49 (the other volume facts NTFS already answers).
 - [ ] Commit: `"fs/ntfs: wire dirty volume recovery -- mount checks VOLUME_IS_DIRTY, ntfs_recovery_replay()"`
 
 ## 6. NTFS Format + Crash + Replay Test

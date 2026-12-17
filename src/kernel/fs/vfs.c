@@ -1054,6 +1054,18 @@ int vfs_volume_label(struct vfs_node *node, char *out, uint32_t cap)
     return 0;
 }
 
+int vfs_volume_info(struct vfs_node *node, struct vfs_volume_info *out, uint32_t want)
+{
+    if (!out)
+        return -1;
+    *out = (struct vfs_volume_info){0};
+    if (!node)
+        return -1;
+    if (!node->ops || !node->ops->volume_info)
+        return VFS_VOLINFO_UNSUPPORTED;
+    return node->ops->volume_info(node, out, want) == 0 ? 0 : -1;
+}
+
 struct vfs_node *vfs_finddir(struct vfs_node *dir_node, const char *name)
 {
     if (!dir_node || !(dir_node->type & VFS_DIRECTORY))
@@ -1444,31 +1456,6 @@ uint32_t vfs_get_path_from_node(const struct vfs_node *node,
 }
 
 /* --- Win32 feature-spoofing stubs --- */
-
-uint32_t vfs_query_volume_flags(char drive_letter, char *fs_name, uint32_t name_max)
-{
-    int idx = drive_index(drive_letter);
-    uint32_t flags = VFS_VOL_UNICODE_ON_DISK | VFS_VOL_CASE_PRESERVED_NAMES;
-    const char *name = "UNKNOWN";
-
-    if (idx < 0 || !mounts[idx].mounted) {
-        if (fs_name && name_max > 0) fs_name[0] = '\0';
-        return 0;
-    }
-
-    if (mounts[idx].driver && mounts[idx].driver->name) {
-        name = mounts[idx].driver->name;
-        /* NTFS and IXFS support persistent ACLs */
-        if ((name[0] == 'N' && name[1] == 'T' && name[2] == 'F' && name[3] == 'S') ||
-            (name[0] == 'I' && name[1] == 'X' && name[2] == 'F' && name[3] == 'S'))
-            flags |= VFS_VOL_PERSISTENT_ACLS;
-    }
-
-    if (fs_name && name_max > 0)
-        str_copy(fs_name, name, name_max);
-
-    return flags;
-}
 
 int vfs_query_streams(struct vfs_node *node, char *stream_name, uint32_t name_max,
                       uint64_t *stream_size)

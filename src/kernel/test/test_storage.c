@@ -26,6 +26,7 @@
 #include "kernel/sched/sched.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/partition.h"
+#include "kernel/fs/mbr.h"
 
 /* ---- AHCI sector 0 read ---- */
 
@@ -1673,8 +1674,97 @@ static void test_ata_no_command_after_the_deadline(void)
     TEST_ASSERT_EQ((uint64_t)s_ata_fake_commands, 0ull, "without starting a command");
 }
 
+/* A partition the table places past its disk, or over another, is not
+ * registered: its file system would count clusters that do not exist, or be
+ * mounted twice with two locks and two caches. */
+static uint8_t s_ebr_disk[64 * 512];
+
+static int ebr_disk_read(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    (void)data;
+    if (lba + count > 64u)
+        return -1;
+    memcpy(buf, s_ebr_disk + lba * 512u, (size_t)count * 512u);
+    return 0;
+}
+
+/* An EBR at `lba`: entry 1 a FAT32 volume at start1/count1 (none when count1
+ * is 0), entry 2 the next EBR at start2 from the first (none when 0). */
+static void ebr_put(uint32_t lba, uint32_t start1, uint32_t count1, uint32_t start2)
+{
+    uint8_t *e = s_ebr_disk + lba * 512u;
+
+    memset(e, 0, 512);
+    if (count1) {
+        e[446 + 4] = 0x0C;
+        memcpy(e + 446 + 8, &start1, 4);
+        memcpy(e + 446 + 12, &count1, 4);
+    }
+    if (start2) {
+        e[462 + 4] = 0x05;
+        memcpy(e + 462 + 8, &start2, 4);
+        e[462 + 12] = 1;
+    }
+    e[510] = 0x55;
+    e[511] = 0xAA;
+}
+
+/* The EBR walk ends on a cycle of empty EBRs, and takes no logical start or
+ * next pointer that wraps past 32 bits to land elsewhere on the disk. */
+static void test_mbr_ebr_walk_bounds(void)
+{
+    static struct blkdev d;
+    struct mbr_entry out[8];
+
+    memset(&d, 0, sizeof(d));
+    d.sector_size = 512u;
+    d.sector_count = 64u;
+    d.read = ebr_disk_read;
+    d.active = 1;
+    memset(s_ebr_disk, 0, sizeof(s_ebr_disk));
+    ebr_put(8u, 0u, 0u, 4u);     /* empty, next at 8 + 4 = 12 */
+    ebr_put(12u, 0u, 0u, 0u);
+    {
+        uint8_t *e = s_ebr_disk + 12u * 512u;   /* empty, next back at 8 + 0 */
+        uint32_t back = 0u;
+
+        e[462 + 4] = 0x05;
+        memcpy(e + 462 + 8, &back, 4);
+        e[462 + 12] = 1;
+    }
+    TEST_ASSERT_EQ(mbr_walk_ebr(&d, 8u, 64u, out, 8), 0, "a cycle of empty EBRs ends, with no logical partition");
+
+    ebr_put(8u, 0xFFFFFFFCu, 8u, 0u);   /* 8 + start1 wraps to 4 in 32 bits */
+    TEST_ASSERT_EQ(mbr_walk_ebr(&d, 8u, 64u, out, 8), 0, "a logical start past 32 bits is no partition");
+
+    ebr_put(8u, 16u, 8u, 0xFFFFFFFCu);   /* next at 8 + 0xFFFFFFFC wraps to 4 */
+    ebr_put(4u, 40u, 8u, 0u);
+    TEST_ASSERT_EQ(mbr_walk_ebr(&d, 8u, 64u, out, 8), 1, "a next pointer past 32 bits ends the chain");
+    TEST_ASSERT_EQ(out[0].start_lba, 24u, "after the one logical partition before it");
+}
+
+static void test_partition_extent_rules(void)
+{
+    const uint64_t disk = 1000u;
+
+    TEST_ASSERT_EQ(partition_extent_inside(disk, 0u, 1000u), 1, "the whole disk fits");
+    TEST_ASSERT_EQ(partition_extent_inside(disk, 999u, 1u), 1, "and its last sector");
+    TEST_ASSERT_EQ(partition_extent_inside(disk, 999u, 2u), 0, "one sector past the end does not");
+    TEST_ASSERT_EQ(partition_extent_inside(disk, 1000u, 1u), 0, "nor a start at the end");
+    TEST_ASSERT_EQ(partition_extent_inside(disk, 10u, 0u), 0, "nor an empty extent");
+    TEST_ASSERT_EQ(partition_extent_inside(disk, 10u, ~0ull), 0, "nor a count that would wrap");
+    TEST_ASSERT_EQ(partition_extents_overlap(0u, 100u, 100u, 100u), 0, "touching extents do not overlap");
+    TEST_ASSERT_EQ(partition_extents_overlap(0u, 101u, 100u, 100u), 1, "one shared sector does");
+    TEST_ASSERT_EQ(partition_extents_overlap(100u, 100u, 100u, 100u), 1, "and one extent twice");
+    TEST_ASSERT_EQ(partition_extents_overlap(150u, 10u, 100u, 100u), 1, "and one inside another");
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("partition: the EBR walk ends on cycles and wrapped pointers",
+                            test_mbr_ebr_walk_bounds, TEST_CAT_STORAGE);
+    test_suite_register_cat("partition: an extent past the disk or over another is refused",
+                            test_partition_extent_rules, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATA channel serializes transactions",
                             test_ata_channel_serializes, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATA channel wait is elapsed time",

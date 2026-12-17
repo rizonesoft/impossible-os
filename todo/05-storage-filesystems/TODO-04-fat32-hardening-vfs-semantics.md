@@ -132,6 +132,8 @@ Validate FSInfo signatures on mount. Fall back to a full FAT scan when `FreeCoun
 - [x] `fat32_free_chain()`: already increments `fsinfo_free_count`, sets dirty (verified)
 - [x] `fat32_fsinfo_flush()`: verified -- writes primary + backup at sector+6; runs from `fat32_flush_disk()` on unmount
 - [x] Commit: `"fs/fat32: FSInfo -- 0xFFFFFFFF full-scan fallback via fat32_count_free_clusters()"`
+- [ ] `fat32_count_free_clusters` reads the FAT in multi-sector runs through the cache-coherent path, not one request per sector
+  - Done when a large-volume fixture counts with one request per run and the count, dirty-cache overlays and failure result are unchanged. XREF: 02-kernel-core/TODO-12 section 49 (round 8).
 
 ---
 
@@ -148,6 +150,8 @@ On mount, compare FAT1 and FAT2 sector by sector. Log any mismatch. Use FAT1 as 
 - [x] Called from `fat32_init()` after dirty marker read; skips when `num_fats < 2`
 - [x] Non-fatal: repairs do not abort mount; summary: `"FAT compare: %u mismatched sectors repaired"`
 - [x] Commit: `"fs/fat32: dual-FAT compare-on-mount -- sector-by-sector compare, FAT2 repair"`
+- [ ] Honour `BPB_ExtFlags`: with mirroring off (bit 7), read and write only the active FAT (bits 0-3) and repair no other copy
+  - Done when a fixture with divergent tables and active FAT 1 counts, walks, allocates and mounts from FAT 1, and the compare-repair leaves FAT 0 alone. XREF: 02-kernel-core/TODO-12 section 49 (round 3).
 
 ---
 

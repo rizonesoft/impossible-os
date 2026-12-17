@@ -23,12 +23,10 @@ int fat32_validate_bpb(struct fat32_volume *vol)
 
 uint32_t fat32_last_cluster(const struct fat32_volume *vol)
 {
-    uint64_t by_data = (uint64_t)((vol->bpb.total_sectors - vol->bpb.first_data_sector) /
-                                  vol->bpb.sectors_per_cluster) + 1u;
     uint64_t by_fat = (uint64_t)vol->bpb.fat_size_sectors * FAT32_ENTRIES_PER_SECTOR - 1u;
-    uint64_t last = (by_data < by_fat) ? by_data : by_fat;
+    uint32_t last = fat32_bpb_last_cluster(&vol->bpb);
 
-    return (last > FAT32_MAX_DATA_CLUSTER) ? FAT32_MAX_DATA_CLUSTER : (uint32_t)last;
+    return ((uint64_t)last < by_fat) ? last : (uint32_t)by_fat;
 }
 
 /* A chain walk about to read `cluster`: 0 when it is a data cluster the walk
@@ -851,7 +849,6 @@ void fat32_rename_record_clear(struct fat32_volume *vol)
  * read: a count that skipped one would be wrong, and FSInfo would keep it. */
 uint32_t fat32_count_free_clusters(struct fat32_volume *vol)
 {
-    uint32_t total_data_clusters;
     uint32_t max_cluster;
     uint32_t cluster;
     uint32_t free_count = 0;
@@ -859,9 +856,7 @@ uint32_t fat32_count_free_clusters(struct fat32_volume *vol)
     uint32_t snap_sector = 0;
     int have = 0;
 
-    total_data_clusters = (vol->bpb.total_sectors - vol->bpb.first_data_sector)
-                        / vol->bpb.sectors_per_cluster;
-    max_cluster = total_data_clusters + 2;
+    max_cluster = fat32_last_cluster(vol) + 1u;   /* one past the last usable cluster */
 
     for (cluster = 2; cluster < max_cluster; cluster++) {
         uint32_t val;
@@ -879,7 +874,6 @@ uint32_t fat32_count_free_clusters(struct fat32_volume *vol)
 
 uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
 {
-    uint32_t total_data_clusters;
     uint32_t max_cluster;
     uint32_t start;
     uint32_t cluster;
@@ -888,9 +882,7 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
     uint32_t snap_sector = 0;
     int have = 0;
 
-    total_data_clusters = (vol->bpb.total_sectors - vol->bpb.first_data_sector)
-                        / vol->bpb.sectors_per_cluster;
-    max_cluster = total_data_clusters + 2;
+    max_cluster = fat32_last_cluster(vol) + 1u;   /* one past the last usable cluster */
 
     /* The in-memory hint is kept by every allocation and free whether or not
      * the volume has a usable FSInfo sector, so it is used either way: without

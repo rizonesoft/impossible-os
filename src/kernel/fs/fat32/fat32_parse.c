@@ -198,6 +198,17 @@ void fat32_validate_set_quiet(int q) { s_validate_quiet = q ? 1 : 0; }
         klog(LOG_ERROR, "fat32", fmt, ##__VA_ARGS__); \
 } while (0)
 
+/* The highest cluster the volume can use: the last data cluster, capped below
+ * the values FAT32 reserves. Every walk, count, allocation and repair is bound
+ * by it, so none of them disagrees on how many clusters there are. The BPB's
+ * first_data_sector must not exceed its total_sectors (fat32_bpb_check). */
+uint32_t fat32_bpb_last_cluster(const struct fat32_bpb *bpb)
+{
+    uint32_t last = (bpb->total_sectors - bpb->first_data_sector) / bpb->sectors_per_cluster + 1u;
+
+    return last > FAT32_MAX_DATA_CLUSTER ? FAT32_MAX_DATA_CLUSTER : last;
+}
+
 int fat32_bpb_check(const struct fat32_bpb *bpb, const uint8_t *boot)
 {
     uint8_t jmp  = boot[0];
@@ -297,9 +308,9 @@ int fat32_bpb_check(const struct fat32_bpb *bpb, const uint8_t *boot)
      * gives the maximum cluster index. FAT32 spec caps the FAT entry
      * value at 0x0FFFFFEF; root_cluster above that is a forged BPB. */
     uint32_t data_sectors = ts - (uint32_t)fds;
-    uint32_t max_cluster  = (data_sectors / spc) + 1u;
-    if (max_cluster > 0x0FFFFFEFu)
-        max_cluster = 0x0FFFFFEFu;
+    uint32_t max_cluster  = (data_sectors / spc) + 1u;   /* as fat32_bpb_last_cluster, from checked values */
+    if (max_cluster > FAT32_MAX_DATA_CLUSTER)
+        max_cluster = FAT32_MAX_DATA_CLUSTER;
     if (rc > max_cluster) {
         FAT32_BPB_FAIL(
              "BPB validation failed: RootClus %u > max_cluster %u",
@@ -490,12 +501,20 @@ int fat32_parse_boot_sector(const uint8_t *boot, uint64_t dev_sectors,
     bpb->first_data_sector = bpb->reserved_sectors +
                              (uint32_t)bpb->num_fats * bpb->fat_size_sectors;
 
-    /* Volume label: BPB offset 71, 11 bytes, space-padded */
-    for (i = 0; i < 11; i++)
-        label[i] = (char)boot[71 + i];
-    label[11] = '\0';
-    for (end = 10; end >= 0 && label[end] == ' '; end--)
-        label[end] = '\0';
+    /* BS_VolID, offset 67, is the volume's serial only where the extended
+     * boot signature (offset 66) says the three fields after it are there. */
+    bpb->volume_id = (boot[66] == 0x29) ? le32_at(boot + 67) : 0u;
+
+    /* BS_VolLab, offset 71, 11 bytes, space-padded: there only with the same
+     * signature, and "NO NAME" is the formatter's word for no label. */
+    label[0] = '\0';
+    if (boot[66] == 0x29 && __builtin_memcmp(boot + 71, "NO NAME    ", 11) != 0) {
+        for (i = 0; i < 11; i++)
+            label[i] = (char)boot[71 + i];
+        label[11] = '\0';
+        for (end = 10; end >= 0 && label[end] == ' '; end--)
+            label[end] = '\0';
+    }
 
     return fat32_bpb_check(bpb, boot);
 }
@@ -515,8 +534,7 @@ int fat32_parse_fsinfo(const uint8_t *fsi, const struct fat32_bpb *bpb,
 
     /* A hint outside the data clusters is ignored, not trusted. bpb has passed
      * fat32_bpb_check, so first_data_sector < total_sectors. */
-    clusters = (bpb->total_sectors - bpb->first_data_sector) /
-               bpb->sectors_per_cluster;
+    clusters = fat32_bpb_last_cluster(bpb) - 1u;
     if (*next_free < 2 || *next_free >= clusters + 2u)
         *next_free = 2;
     /* More free clusters than the volume has is a forged count: unknown, so

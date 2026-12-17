@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
+#include <time.h>
 
 /* ---- IXFS constants (must match kernel ixfs.h) ---- */
 
@@ -79,10 +80,14 @@ struct ixfs_superblock {
     uint32_t s_checksum_start;
     uint32_t s_checksum_blocks;
     uint32_t s_checksum;
-    uint8_t  s_reserved[380];
+    uint32_t s_serial;             /* volume serial number, 0 for none (outside the CRC) */
+    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none (outside the CRC) */
+    uint8_t  s_reserved[368];      /* pad to 512 bytes */
 };
 
 /* Mirror asserts -- must match kernel include/kernel/fs/ixfs.h exactly */
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_serial) == 132, "s_serial at 132, as the kernel");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_create_time) == 136, "s_create_time at 136, as the kernel");
 _Static_assert(sizeof(struct ixfs_superblock) == 512,
     "IXFS superblock must be exactly 512 bytes (matches kernel)");
 _Static_assert(IXFS_MAGIC == 0x49584653,
@@ -558,6 +563,23 @@ int main(int argc, char *argv[])
                         IXFS_REFCOUNT_BLOCKS + IXFS_SNAPSHOT_BLOCKS;
     g_sb.s_root_inode = IXFS_ROOT_INODE;
     strncpy((char *)g_sb.s_volume_name, label, 31);
+    /* The format time and a serial made from it, the label, the size and the
+     * offset: SOURCE_DATE_EPOCH when set, so a build is reproducible, else now. */
+    {
+        const char *sde = getenv("SOURCE_DATE_EPOCH");
+        uint64_t when = (sde && *sde) ? strtoull(sde, NULL, 10) : (uint64_t)time(NULL);
+        uint32_t h = 2166136261u;   /* FNV-1a */
+        const unsigned char *p;
+        uint64_t parts[3] = { when, g_disk_size, offset };
+        size_t k;
+
+        for (p = (const unsigned char *)parts, k = 0; k < sizeof(parts); k++)
+            h = (h ^ p[k]) * 16777619u;
+        for (p = (const unsigned char *)label; *p; p++)
+            h = (h ^ *p) * 16777619u;
+        g_sb.s_create_time = when;
+        g_sb.s_serial = h ? h : 1u;
+    }
     g_sb.s_journal_start = 1 + bitmap_blocks + checksum_blocks +
                            inode_blocks;
     g_sb.s_journal_blocks = IXFS_JOURNAL_BLOCKS;

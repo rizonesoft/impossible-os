@@ -148,7 +148,11 @@ struct ixfs_snapshot_entry {
  *   120       4   s_checksum_start
  *   124       4   s_checksum_blocks
  *   128       4   s_checksum         CRC32C of bytes [0..111]
- *   132     380   s_reserved         Pad to 512 bytes
+ *   132       4   s_serial           Volume serial (0 on volumes older than it)
+ *   136       8   s_create_time      Creation, Unix seconds (0 when unknown)
+ *   144     368   s_reserved         Pad to 512 bytes
+ *
+ * s_serial and s_create_time lie past the checksummed bytes [0..111].
  *
  * WARNING: mkfs-ixfs.c has a mirror copy of this struct.  Both must
  * match exactly.  The _Static_asserts below catch size/magic drift
@@ -179,7 +183,9 @@ struct ixfs_superblock {
     uint32_t s_checksum_start;     /* first block of checksum table */
     uint32_t s_checksum_blocks;    /* number of checksum table blocks */
     uint32_t s_checksum;           /* CRC32C of superblock bytes [0..111] */
-    uint8_t  s_reserved[380];      /* pad to 512 bytes */
+    uint32_t s_serial;             /* volume serial number, 0 for none (outside the CRC) */
+    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none (outside the CRC) */
+    uint8_t  s_reserved[368];      /* pad to 512 bytes */
 } __attribute__((packed));
 
 /* Bulletproofing: superblock layout must not drift between kernel and mkfs-ixfs.
@@ -192,8 +198,12 @@ _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_magic) == 0,
     "s_magic must be at offset 0");
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_checksum) == 128,
     "s_checksum must be at offset 128 (outside CRC32C range [0..111])");
-_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_reserved) == 132,
-    "s_reserved must be at offset 132 (512 - 380 = 132)");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_serial) == 132,
+    "s_serial must be at offset 132, after the checksum");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_create_time) == 136,
+    "s_create_time must be at offset 136");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_reserved) == 144,
+    "s_reserved must be at offset 144 (512 - 368 = 144)");
 
 /* Inode -- 128 bytes each (32 inodes per block) */
 struct ixfs_inode {
