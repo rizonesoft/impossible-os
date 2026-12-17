@@ -1540,6 +1540,12 @@ static void test_ixfs_create_growth_undone(void)
     made = ixfs_dir_ops.create_node(&v->node, "y", VFS_FILE, &err);
     TEST_ASSERT(made == (struct vfs_node *)0, "a full volume refuses a create that must grow");
     TEST_ASSERT(vol->test_block_reads <= 1u, "having read only the listing, not the inode table");
+    /* The same with a superblock count left behind the bitmap's. */
+    vol->sb.s_free_blocks = 5u;
+    vol->test_block_reads = 0;
+    made = ixfs_dir_ops.create_node(&v->node, "y", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0 && vol->test_block_reads <= 1u,
+                "a stale free count in the superblock does not send it to the inode table");
 
     /* One free block: the folder grows by it, the new folder's own block
      * cannot be had, and the growth is taken back. */

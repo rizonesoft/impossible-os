@@ -774,7 +774,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     struct vfs_node *made = (struct vfs_node *)0;
     uint32_t new_ino, dir_block, total_entries, free_slot, slot, child_blk = 0;
     uint8_t *lbuf, *ibuf, *cbuf = (uint8_t *)0;
-    int found, grew = 0;
+    int found, grew = 0, grew_written = 0;
 
     *err = -1;
     if (!pv) return made;
@@ -804,29 +804,16 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     }
     total_entries = (uint32_t)(pv->inode.i_size / sizeof(struct ixfs_dir_entry));
 
-    /* The blocks the create takes (a block the folder grows by, a new
-     * folder's own) are counted before anything is read: a full volume fails
-     * at once. Then a free inode is found before the folder can grow, so a
-     * volume with none adds no listing block (0 = reserved, 1 = root). */
-    {
-        uint32_t need = (type == VFS_DIRECTORY) ? 1u : 0u;
-
-        if (free_slot == IXFS_NO_SLOT && total_entries % IXFS_DIRENTS_PER_BLOCK == 0 &&
-            ixfs_get_block(vol, &pv->inode, total_entries / IXFS_DIRENTS_PER_BLOCK) == 0)
-            need++;
-        if (vol->sb.s_free_blocks < need)
-            goto out;
-    }
-    new_ino = ixfs_find_free_inode(vol, ibuf);
-    if (new_ino == 0)
-        goto out;
-
-    /* The block the entry goes in, ready in lbuf before an inode is taken:
-     * a free slot's block (read again unless the scan read it last), the
-     * part-filled last block the scan read last, or for an append that starts
-     * a block, that block zeroed: one already mapped past the listing, if it
-     * is none of the listing's own, or a new one the folder grows by, written
-     * and recorded first, and undone if the create fails after it. */
+    /* Reserve first, under the volume lock, before anything else is read or
+     * written: a block the folder grows by and a new folder's own block come
+     * from the allocator in memory, so a full volume fails here with nothing
+     * to undo. Then a free inode is found (0 = reserved, 1 = root), and only
+     * then is anything written; every failure gives the blocks back. The
+     * block the entry goes in is ready in lbuf: a free slot's block (read
+     * again unless the scan read it last), the part-filled last block the
+     * scan read last, or for an append that starts a block, that block
+     * zeroed: one already mapped past the listing, if it is none of the
+     * listing's own, or a new one the folder grows by. */
     if (free_slot != IXFS_NO_SLOT) {
         slot = free_slot;
         dir_block = ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK);
@@ -852,21 +839,32 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
                 pv->inode = saved_dir;
                 goto out;
             }
+            grew = 1;
             memset(lbuf, 0, IXFS_BLOCK_SIZE);
             /* Grown at the append position (not after a hole), onto a block
-             * that is none of the listing's own (a bitmap that calls a listing
-             * block free hands it out again), the new block written zeroed,
-             * then the folder's inode that maps it. */
+             * that is none of the listing's own: a bitmap that calls a
+             * listing block free hands it out again. */
             if (ixfs_get_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK) != dir_block ||
-                ixfs_listing_has_block(vol, &saved_dir, slot / IXFS_DIRENTS_PER_BLOCK, dir_block) ||
-                ixfs_write_block(vol, dir_block, lbuf) != 0 ||
-                ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0) {
-                pv->inode = saved_dir;
-                ixfs_free_block(vol, dir_block);
-                goto out;
-            }
-            grew = 1;
+                ixfs_listing_has_block(vol, &saved_dir, slot / IXFS_DIRENTS_PER_BLOCK, dir_block))
+                goto undo_grow;
         }
+    }
+    if (type == VFS_DIRECTORY) {
+        child_blk = ixfs_alloc_block(vol);
+        if (child_blk == 0)
+            goto undo_grow;
+    }
+    new_ino = ixfs_find_free_inode(vol, ibuf);
+    if (new_ino == 0)
+        goto undo_child;
+
+    /* A grown folder: its new block written zeroed, then the inode that
+     * maps it. */
+    if (grew) {
+        if (ixfs_write_block(vol, dir_block, lbuf) != 0 ||
+            ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0)
+            goto undo_child;
+        grew_written = 1;
     }
 
     memset(&new_inode, 0, sizeof(new_inode));
@@ -885,12 +883,8 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         /* Regular files start as inline (no block allocation needed) */
         new_inode.i_extent_flags = IXFS_INLINE;
     } else {
-        /* A folder starts with one block holding . and .. */
-        uint32_t blk = ixfs_alloc_block(vol);
-
-        if (blk == 0)
-            goto undo_grow;
-        new_inode.i_extents[0].e_start = (uint64_t)blk;
+        /* A folder starts with its reserved block holding . and .. */
+        new_inode.i_extents[0].e_start = (uint64_t)child_blk;
         new_inode.i_extents[0].e_count = 1;
         new_inode.i_extent_count = 1;
         new_inode.i_blocks = 1;
@@ -901,8 +895,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         ixfs_strcpy(de[0].d_name, ".", IXFS_MAX_NAME);
         de[1].d_inode = pv->ino;
         ixfs_strcpy(de[1].d_name, "..", IXFS_MAX_NAME);
-        child_blk = blk;
-        if (ixfs_write_block(vol, blk, cbuf) != 0)
+        if (ixfs_write_block(vol, child_blk, cbuf) != 0)
             goto undo_child;
     }
 
@@ -960,7 +953,7 @@ undo_child:
 undo_grow:
     if (grew) {
         pv->inode = saved_dir;
-        if (ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0) {
+        if (grew_written && ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0) {
             vol->read_only = 1;
             klog(LOG_ERROR, "ixfs", "create of '%s' could not be undone; the volume is now read-only", name);
             goto out;
