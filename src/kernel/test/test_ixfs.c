@@ -1188,7 +1188,6 @@ static void test_ixfs_read_failure_is_not_eof(void)
     uint64_t fail_lba = 101ull * IXFS_SECTORS_PER_BLK;
     uint8_t bm[32];
     struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &fail_lba);
-    const char *path = "C:\\Impossible\\test_ixfs_readerr.txt";
     HANDLE fh;
     FILE_OBJECT *fo;
     struct vfs_node *real;
@@ -1208,28 +1207,15 @@ static void test_ixfs_read_failure_is_not_eof(void)
     TEST_ASSERT_EQ(vfs_read(&v->node, 0, sizeof(buf), buf), (int)IXFS_BLOCK_SIZE,
                    "a read across it returns the block before it");
 
-    /* Through NtReadFile, on a handle whose file is this one. A file of the
-     * name that is already there is someone's: left alone, not borrowed. */
-    {
-        struct vfs_stat st;
-
-        if (vfs_stat(path, &st) == 0) {
-            TEST_SKIP("a file of the fixture's name exists on C:");
-            return;
-        }
-    }
-    if (vfs_create(path, VFS_FILE) != 0) {
-        TEST_SKIP("vfs_create failed (C: not mounted?)");
-        return;
-    }
-    fh = ob_create_file_handle(path, VFS_O_READ);
+    /* Through NtReadFile, on a read handle borrowed from C:'s root for this
+     * file's node: no file is made on C:, so none there can be removed. */
+    fh = ob_create_file_handle("C:\\", VFS_O_READ);
     e = fh != INVALID_HANDLE_VALUE ? ObpLookupHandle(&task_current()->handle_table, fh) : (HANDLE_TABLE_ENTRY *)0;
     fo = e ? (FILE_OBJECT *)e->object : (FILE_OBJECT *)0;
     if (!fo) {
         TEST_SKIP("no handle for the native read");
         if (fh != INVALID_HANDLE_VALUE)
             NtClose(&task_current()->handle_table, fh);
-        vfs_unlink(path);
         return;
     }
     real = fo->vfs_node;
@@ -1251,7 +1237,6 @@ static void test_ixfs_read_failure_is_not_eof(void)
     }
     fo->vfs_node = real;
     NtClose(&task_current()->handle_table, fh);
-    vfs_unlink(path);
 }
 
 /* A listing takes no vnode for each child: the entry carries its inode's

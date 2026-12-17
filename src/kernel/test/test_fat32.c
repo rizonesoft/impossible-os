@@ -11846,12 +11846,22 @@ static void test_fat32_native_volume_facts(void)
                    (uint64_t)STATUS_IO_DEVICE_ERROR, "a damaged root label is an I/O error");
     TEST_ASSERT_EQ(vb[vhdr], 0xABu, "with no label written");
     memset(ent + 32, 0, 32);
-    fx.vol->label[0] = '\0';
+    {
+        /* The boot sector's label damaged, as the mount reads it. */
+        struct fat32_bpb b;
+
+        fx_write_boot_sector(&fx);
+        fx.disk[66] = 0x29;
+        memcpy(fx.disk + 71, "BO\0TSECT   ", 11);
+        TEST_ASSERT_EQ(fat32_parse_boot_sector(fx.disk, FX_SECTORS, &b, fx.vol->label), 0,
+                       "the boot sector parses");
+    }
     fx.vol->label_read = FAT32_LABEL_UNREAD;
     fx_cold(&fx);
+    memset(vb, 0xAB, sizeof(vb));
     TEST_ASSERT_EQ((uint64_t)fx_volq(dh, vb, sizeof(vb), FileFsVolumeInformation, &iosb),
-                   (uint64_t)STATUS_SUCCESS, "no root label and no boot label is read");
-    TEST_ASSERT_EQ(vi->VolumeLabelLength, 0u, "as an empty label");
+                   (uint64_t)STATUS_SUCCESS, "no root label and a damaged boot label is read");
+    TEST_ASSERT_EQ(vi->VolumeLabelLength, 0u, "as an empty label, not \"BO\"");
 out:
     if (fh)
         NtClose(&task_current()->handle_table, fh);
