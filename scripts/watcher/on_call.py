@@ -193,8 +193,9 @@ class World:
             lines = (repo / ".git/on-call-start.log").read_text(errors="replace").splitlines()
         except OSError:
             return ""
-        why = [ln.strip() for ln in lines if ln.startswith(("FAIL ", "start: "))]
-        return " ".join(why)[-300:]
+        # Each line keeps its head, where the check names itself: a cut from the end read "L check build" (2026-12-17).
+        why = [ln.strip()[:140] for ln in lines if ln.startswith(("FAIL ", "start: "))]
+        return " ".join(why)[:300]
 
     def note(self, repo, ids):
         """The one start the next window is good for."""

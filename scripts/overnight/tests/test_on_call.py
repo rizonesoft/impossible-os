@@ -601,3 +601,11 @@ def test_a_notice_also_goes_to_telegram_from_oliver_and_counts_when_only_telegra
     assert on_call.World().tell("Screensavers on call", "It did not start (FAIL check build)")
     said = [c for c in calls if "telegram" in c]
     assert said and said[0][1:5] == ["telegram", "say", "--from", "oliver-grant"] and "FAIL check build" in said[0][5]
+
+
+def test_start_said_keeps_the_head_of_a_long_fail_line(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/on-call-start.log").write_text("FAIL check build: exit 1: " + "x" * 500 + "\n"
+                                                     "start: the preflight refused the run\n")
+    said = on_call.World().start_said(tmp_path)
+    assert said.startswith("FAIL check build: exit 1") and said.endswith("start: the preflight refused the run")
