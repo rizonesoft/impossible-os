@@ -7,7 +7,9 @@
 # the run this window started, so the service never takes the operator's own run for its own.
 set -u
 engine=${1:?engine}
-pause() { echo "$1 Press Enter to close."; read -r _ || true; exit 1; }
+# A window waits for Enter without the start lock: one left open after a failed start held it, and every later
+# window refused as "another window is starting" (Screensavers, 2026-12-17, three starts lost).
+pause() { exec 9>&-; echo "$1 Press Enter to close."; read -r _ || true; exit 1; }
 exec 9>.git/on-call.lock
 flock -n 9 || pause "Another window is starting this project."
 [ -f .git/on-call ] && [ ! -f .git/on-call-used ] || pause "This start is over: the on-call service opens a new window for a new request."

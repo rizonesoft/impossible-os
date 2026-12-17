@@ -609,3 +609,24 @@ def test_start_said_keeps_the_head_of_a_long_fail_line(tmp_path):
                                                      "start: the preflight refused the run\n")
     said = on_call.World().start_said(tmp_path)
     assert said.startswith("FAIL check build: exit 1") and said.endswith("start: the preflight refused the run")
+
+
+def test_a_failed_window_waiting_for_enter_does_not_hold_the_start_lock(tmp_path):
+    """2026-12-17: a window left open after a failed start held the lock; every later start was refused."""
+    script = HERE.parents[2] / "watcher/on_call_window.sh"
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/unattended-run.py").write_text("import sys\nprint('refused')\nsys.exit(1)\n")
+    on_call.World().note(tmp_path, ["r1"])
+    win = subprocess.Popen(["bash", str(script), "agy"], cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           text=True, start_new_session=True)
+    try:
+        seen = ""
+        while "Press Enter" not in seen:
+            line = win.stdout.readline()
+            assert line, seen
+            seen += line
+        free = subprocess.run(["flock", "-n", str(tmp_path / ".git/on-call.lock"), "true"], timeout=10)
+        assert free.returncode == 0, "the waiting window still holds the start lock"
+    finally:
+        win.communicate("\n", timeout=30)
