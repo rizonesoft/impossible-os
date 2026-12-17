@@ -575,6 +575,80 @@ static void test_vfs_create_opens_the_node_made(void)
     (void)vfs_unmount(letter);
 }
 
+/* A create on a driver that creates by name walks to the parent folder
+ * once: "D" is looked up by the open's walk, its parent walk and the walk
+ * that finds the new file, and no fourth time. */
+static struct vfs_node test_cp_root, test_cp_dir, test_cp_file;
+static int test_cp_made;
+static uint32_t test_cp_dir_lookups;
+static struct vfs_node *test_cp_parent_seen;
+
+static struct vfs_node *test_cp_finddir(struct vfs_node *dir, const char *name)
+{
+    if (dir == &test_cp_root && name[0] == 'D' && name[1] == '\0') {
+        test_cp_dir_lookups++;
+        return &test_cp_dir;
+    }
+    if (dir == &test_cp_dir && test_cp_made && name[0] == 'N' && name[1] == '\0')
+        return &test_cp_file;
+    return (struct vfs_node *)0;
+}
+
+static int test_cp_create(struct vfs_node *parent, const char *name, uint8_t type)
+{
+    (void)name;
+    (void)type;
+    test_cp_parent_seen = parent;
+    test_cp_made = 1;
+    return 0;
+}
+
+static void test_vfs_legacy_create_walks_parent_once(void)
+{
+    static struct vfs_ops ops, file_ops;
+    static struct vfs_fs_driver drv;
+    char fpath[7] = { 0, ':', '\\', 'D', '\\', 'N', 0 };
+    char letter = 0, c;
+    int slot, created = 0;
+    struct vfs_node *n;
+
+    memset(&ops, 0, sizeof(ops));
+    memset(&file_ops, 0, sizeof(file_ops));
+    ops.finddir = test_cp_finddir;
+    ops.create = test_cp_create;
+    drv.name = "test-cp";
+    drv.ops = &ops;
+    memset(&test_cp_root, 0, sizeof(test_cp_root));
+    memset(&test_cp_dir, 0, sizeof(test_cp_dir));
+    memset(&test_cp_file, 0, sizeof(test_cp_file));
+    test_cp_root.type = VFS_DIRECTORY;
+    test_cp_root.ops = &ops;
+    test_cp_dir.type = VFS_DIRECTORY;
+    test_cp_dir.ops = &ops;
+    test_cp_dir.parent = &test_cp_root;
+    test_cp_file.type = VFS_FILE;
+    test_cp_file.ops = &file_ops;
+    test_cp_file.parent = &test_cp_dir;
+    test_cp_made = 0;
+    test_cp_dir_lookups = 0;
+    test_cp_parent_seen = (struct vfs_node *)0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &test_cp_root) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    fpath[0] = letter;
+    n = vfs_open_node(fpath, VFS_O_CREATE | VFS_O_WRITE, &slot, (int *)0, &created);
+    TEST_ASSERT(n == &test_cp_file && created, "a create in a subfolder opens the new file");
+    TEST_ASSERT(test_cp_parent_seen == &test_cp_dir, "made in that subfolder");
+    TEST_ASSERT_EQ(test_cp_dir_lookups, 3u, "walking to the subfolder three times, not four");
+    if (n)
+        vfs_close_slot(n, slot);
+    (void)vfs_unmount(letter);
+}
+
 static void test_vfs_failed_delete_on_close_open(void)
 {
     static struct vfs_ops ops;
@@ -817,6 +891,8 @@ void test_register_vfs(void)
                             test_vfs_created_file_is_not_truncated, TEST_CAT_FS);
     test_suite_register_cat("VFS: a create-open opens the node the driver made",
                             test_vfs_create_opens_the_node_made, TEST_CAT_FS);
+    test_suite_register_cat("VFS: a create by name walks to its folder once",
+                            test_vfs_legacy_create_walks_parent_once, TEST_CAT_FS);
     test_suite_register_cat("VFS: a truncate publishes the size under its lock",
                             test_vfs_truncate_publishes_size, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",

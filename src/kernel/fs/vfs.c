@@ -703,7 +703,8 @@ static struct vfs_node *open_node_held(const char *path, uint32_t flags, int lis
                 }
                 goto found;
             }
-            crc = vfs_create(path, type);
+            /* The parent already walked, created in by name. */
+            crc = (parent && parent->ops && parent->ops->create) ? parent->ops->create(parent, name, type) : -1;
             if (crc == -VFS_OPEN_EROFS)
                 VFS_OPEN_FAIL(VFS_OPEN_EROFS);
             node = walk_path(mounts[idx].root, rest);

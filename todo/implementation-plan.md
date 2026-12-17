@@ -434,8 +434,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |    39 |
-| [ ]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name                   | none       |     3 |
+| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                                     | none       |    40 |
+| [ ]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name                   | none       |     4 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none       |    10 |

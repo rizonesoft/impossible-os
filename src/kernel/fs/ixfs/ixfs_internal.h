@@ -92,6 +92,7 @@ struct ixfs_volume {
 #ifdef KERNEL_TESTS
     /* Test failpoint: when nonzero, the write this many block writes from now
      * fails (1 = the next); with write_fail_sticky every later one fails too. */
+    uint32_t                 test_block_reads;
     uint32_t                 test_write_fail_in;
     uint8_t                  test_write_fail_sticky;
 #endif
@@ -198,6 +199,8 @@ int  ixfs_read_inode(struct ixfs_volume *vol, uint32_t ino,
                       struct ixfs_inode *inode);
 int  ixfs_write_inode(struct ixfs_volume *vol, uint32_t ino,
                        const struct ixfs_inode *inode);
+/* The lowest free inode, read a table block at a time into the scratch. */
+uint32_t ixfs_find_free_inode(struct ixfs_volume *vol, uint8_t *scratch);
 /* ixfs_write_inode with the caller's block-sized scratch: allocates nothing,
  * so a step that has to be undone can always be. */
 int  ixfs_write_inode_buf(struct ixfs_volume *vol, uint32_t ino,

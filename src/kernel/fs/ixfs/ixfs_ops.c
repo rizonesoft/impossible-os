@@ -839,14 +839,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     }
 
     /* Find a free inode (0 = reserved, 1 = root) */
-    new_ino = 0;
-    for (i = 2; i < vol->sb.s_total_inodes; i++) {
-        struct ixfs_inode tmp;
-        if (ixfs_read_inode(vol, i, &tmp) == 0 && tmp.i_mode == 0) {
-            new_ino = i;
-            break;
-        }
-    }
+    new_ino = ixfs_find_free_inode(vol, ibuf);
     if (new_ino == 0)
         goto out;
 

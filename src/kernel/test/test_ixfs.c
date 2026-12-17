@@ -1416,6 +1416,52 @@ static void test_ixfs_create_node_all_or_nothing(void)
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking no inode");
 }
 
+/* A create finds its inode a table block at a time: 38 used inodes before
+ * the first free one cost two table reads, not one read per inode. */
+static void test_ixfs_create_inode_scan_by_block(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    static struct ixfs_inode used;
+    struct vfs_node *made;
+    uint32_t k, reads;
+    int err;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    vol->sb.s_free_inodes = 24u;
+    __builtin_memset(&used, 0, sizeof(used));
+    used.i_mode = IXFS_S_FILE;
+    used.i_links = 1u;
+    for (k = 2u; k < 40u; k++)
+        TEST_ASSERT_EQ(ixfs_write_inode(vol, k, &used), 0, "inodes 2 to 39 are in use");
+    v->inode.i_mode = IXFS_S_DIR;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 0u, 100u) == 0, "a folder on block 100");
+    v->inode.i_size = 2u * (uint32_t)sizeof(struct ixfs_dir_entry);
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 5u; de[0].d_name[0] = '.';
+    de[1].d_inode = 1u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "holding . and ..");
+
+    vol->test_block_reads = 0;
+    made = ixfs_dir_ops.create_node(&v->node, "n", VFS_FILE, &err);
+    reads = vol->test_block_reads;
+    TEST_ASSERT(made != (struct vfs_node *)0, "the create makes the file");
+    if (!made)
+        return;
+    TEST_ASSERT_EQ(made->inode, 40u, "on the first free inode, 40");
+    TEST_ASSERT(reads <= 8u, "reading each inode-table block once, not each used inode");
+    made->ref_count--;
+}
+
 /* A folder's hash index covers every entry or is not kept: one built past a
  * block it could not reach would call a name in a later block absent. */
 static void test_ixfs_hash_index_covers_every_entry(void)
@@ -1806,6 +1852,8 @@ void test_register_ixfs(void)
                             test_ixfs_create_refuses_existing, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create is all or nothing", test_ixfs_create_node_all_or_nothing,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a create reads the inode table a block at a time",
+                            test_ixfs_create_inode_scan_by_block, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder hash index covers every entry or none",
                             test_ixfs_hash_index_covers_every_entry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,

@@ -2989,6 +2989,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Redesign: the made node is named and parented as a lookup names it; a full node table, an aligned oversized listing and an append block that aliases the listing are refused
 - [x] Redesign: a folder hash index covers every entry or is not kept, so a name past an unreadable block or hole is found once it can be read
 - [x] Redesign, filed in owners: an unlink rechecking open and creation references under the driver lock (05-storage-filesystems TODO-04 section 22); durable IXFS metadata ordering (TODO-06 section 1)
+- [x] Performance 6: a create finds its inode a table block at a time in its own scratch (`ixfs_find_free_inode`), and a create by name walks to its folder once
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
@@ -3031,6 +3032,10 @@ Section 49 (Volume facts from the volume: serial, sizes and file system name) st
 - [ ] EBR traversal escapes the declared extended partition
   - P2, round pass at `46b08bfef`, `src/kernel/fs/partition.c:509-519`
   - Recommendation: Pass the validated extended extent into the walker. Require every EBR sector and entire logical extent to lie within it using subtraction-based bounds checks. Test both a next pointer outside the container and a logical extent crossing its end.
+
+- [ ] First FAT32 size query serializes hundreds of thousands of device reads
+  - P2, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_ops.c:2165-2175`
+  - Recommendation: Batch contiguous FAT sectors using the existing cache-coherent multi-sector read path, preserving exact-count failure semantics and dirty-cache overlays. Add an instrumented large-volume fixture that checks request counts and concurrent operation latency.
 
 ---
 

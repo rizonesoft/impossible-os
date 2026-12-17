@@ -128,6 +128,9 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
     struct ixfs_cache_entry *ce;
     uint32_t i;
 
+#ifdef KERNEL_TESTS
+    vol->test_block_reads++;
+#endif
     /* Cache hit */
     ce = ixfs_cache_find(vol, block);
     if (ce) {
