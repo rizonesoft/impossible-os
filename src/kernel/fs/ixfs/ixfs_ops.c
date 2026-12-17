@@ -852,6 +852,12 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         child_blk = ixfs_alloc_block(vol);
         if (child_blk == 0)
             goto undo_grow;
+        /* Nor may the new folder's block be one of the parent's listing: a
+         * bitmap that calls one free hands it out again. */
+        if (child_blk == dir_block ||
+            ixfs_listing_has_block(vol, &pv->inode,
+                                   (total_entries + IXFS_DIRENTS_PER_BLOCK - 1) / IXFS_DIRENTS_PER_BLOCK, child_blk))
+            goto undo_child;
     }
     new_ino = ixfs_find_free_inode(vol, ibuf);
     if (new_ino == 0 || (reread && ixfs_read_block(vol, dir_block, lbuf) != 0))

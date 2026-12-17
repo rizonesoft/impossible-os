@@ -1532,6 +1532,19 @@ static void test_ixfs_create_growth_undone(void)
                 "nor its map");
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and no inode is taken");
 
+    /* A free slot, and the bitmap calls the listing's own block free: a new
+     * folder does not take it for its own. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, listing_free, 1u);
+    ((struct ixfs_dir_entry *)blk)[5].d_inode = 0;
+    (void)ixfs_write_block(vol, 100u, blk);
+    __builtin_memcpy(copy, blk, IXFS_BLOCK_SIZE);
+    made = ixfs_dir_ops.create_node(&v->node, "c", VFS_DIRECTORY, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "a new folder does not take its parent's listing block");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && __builtin_memcmp(blk, copy, IXFS_BLOCK_SIZE) == 0,
+                "and the parent's listing is unchanged");
+    TEST_ASSERT(vol->sb.s_free_blocks == 1u && vol->sb.s_free_inodes == 57u, "and nothing is taken");
+
     /* No free block: a create that must grow fails before it reads the
      * inode table. */
     ixfs_t_writable(vol, &d, bm, v);
