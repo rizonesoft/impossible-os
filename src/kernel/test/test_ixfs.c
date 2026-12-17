@@ -1532,6 +1532,15 @@ static void test_ixfs_create_growth_undone(void)
                 "nor its map");
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and no inode is taken");
 
+    /* No free block: a create that must grow fails before it reads the
+     * inode table. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, one_free, 0u);
+    vol->test_block_reads = 0;
+    made = ixfs_dir_ops.create_node(&v->node, "y", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "a full volume refuses a create that must grow");
+    TEST_ASSERT(vol->test_block_reads <= 1u, "having read only the listing, not the inode table");
+
     /* One free block: the folder grows by it, the new folder's own block
      * cannot be had, and the growth is taken back. */
     ixfs_t_writable(vol, &d, bm, v);

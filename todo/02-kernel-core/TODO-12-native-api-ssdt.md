@@ -2993,6 +2993,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Completion 2: a folder grows only onto a block that is none of its listing's, even when the bitmap calls one of them free
 - [x] Completion 2: the free inode is found before a full folder grows, and a create that fails after the growth takes it back
 - [x] Completion 2: a superblock whose checksum fails at mount is mounted read-only and gives no sizes (`sb_damaged`)
+- [x] Performance 8: a create counts the blocks it takes against the free count first, so a full volume fails without reading the inode table
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 

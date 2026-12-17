@@ -48,7 +48,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T07 §20` | A Thread Never Starts or Resumes at Another's IRQL                                 | none  |    16 |
 | [x]  | `D05 T04 §25` | FAT32 long names in every script                                                   | none  |    57 |
 | [x]  | `D02 T12 §48` | File names in every script through the native calls                                | none  |    78 |
-| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                   | none  |    43 |
+| [/]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                   | none  |    44 |
 | [ ]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name | none  |     4 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                             | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                          | none  |     7 |
@@ -276,4 +276,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=5b6725c952c621725dea4773b58f8c02356992e0c65e794094be0203595bd74c -->
+<!-- track: end sha256=6318967f14cf88f21eb9ac41259c657ca7186771bd2be6c32842ff8536118706 -->

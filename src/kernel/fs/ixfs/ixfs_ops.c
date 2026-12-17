@@ -804,8 +804,19 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     }
     total_entries = (uint32_t)(pv->inode.i_size / sizeof(struct ixfs_dir_entry));
 
-    /* A free inode is found before the folder can grow, so a volume with
-     * none adds no listing block (0 = reserved, 1 = root). */
+    /* The blocks the create takes (a block the folder grows by, a new
+     * folder's own) are counted before anything is read: a full volume fails
+     * at once. Then a free inode is found before the folder can grow, so a
+     * volume with none adds no listing block (0 = reserved, 1 = root). */
+    {
+        uint32_t need = (type == VFS_DIRECTORY) ? 1u : 0u;
+
+        if (free_slot == IXFS_NO_SLOT && total_entries % IXFS_DIRENTS_PER_BLOCK == 0 &&
+            ixfs_get_block(vol, &pv->inode, total_entries / IXFS_DIRENTS_PER_BLOCK) == 0)
+            need++;
+        if (vol->sb.s_free_blocks < need)
+            goto out;
+    }
     new_ino = ixfs_find_free_inode(vol, ibuf);
     if (new_ino == 0)
         goto out;
