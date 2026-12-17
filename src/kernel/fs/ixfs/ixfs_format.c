@@ -339,6 +339,23 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
  * table cannot be read, is mounted read-only (Q94). */
 void ixfs_mount_tables(struct ixfs_volume *vol)
 {
+    /* A superblock whose stored checksum is wrong is not trusted: the volume
+     * is only read, so no flush writes a fresh checksum over the damage, and
+     * it gives no sizes. A zero checksum is a volume that never set one. */
+    {
+        uint32_t saved = vol->sb.s_checksum;
+        uint32_t computed;
+
+        vol->sb.s_checksum = 0;
+        computed = ixfs_crc32c(&vol->sb, 112);
+        vol->sb.s_checksum = saved;
+        if (saved != 0 && computed != saved) {
+            klog(LOG_WARN, "ixfs", "superblock checksum mismatch (stored=0x%x, computed=0x%x), mounted read-only",
+                 (uint64_t)saved, (uint64_t)computed);
+            vol->sb_damaged = 1;
+            vol->read_only = 1;
+        }
+    }
     if (vol->sb.s_refcount_start != 0)
         ixfs_refcount_load(vol);
     else
@@ -480,19 +497,6 @@ int ixfs_init(const struct blkdev *dev)
 
     ixfs_mount_tables(vol);
 
-
-    /* Verify superblock self-checksum */
-    {
-        uint32_t saved = vol->sb.s_checksum;
-        uint32_t computed;
-        vol->sb.s_checksum = 0;
-        computed = ixfs_crc32c(&vol->sb, 112);
-        vol->sb.s_checksum = saved;
-        if (saved != 0 && computed != saved) {
-            klog(LOG_WARN, "ixfs", "superblock checksum mismatch (stored=0x%x, computed=0x%x)",
-                   (uint64_t)saved, (uint64_t)computed);
-        }
-    }
 
     /* Create root vnode */
     {

@@ -88,11 +88,12 @@ struct ixfs_volume {
     struct ixfs_snapshot_entry snapshots[IXFS_MAX_SNAPSHOTS];
 
     /* Volume state */
+    uint8_t                  sb_damaged;       /* superblock checksum failed at mount */
     uint8_t                  read_only;        /* 1 = v1 volume, writes blocked */
 #ifdef KERNEL_TESTS
+    uint32_t                 test_block_reads;    /* ixfs_read_block calls */
     /* Test failpoint: when nonzero, the write this many block writes from now
      * fails (1 = the next); with write_fail_sticky every later one fails too. */
-    uint32_t                 test_block_reads;
     uint32_t                 test_write_fail_in;
     uint8_t                  test_write_fail_sticky;
 #endif

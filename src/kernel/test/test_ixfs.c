@@ -930,8 +930,10 @@ static void test_ixfs_failed_shrink_and_eof(void)
     TEST_ASSERT_EQ(bitmap_test(bm, third), 0, "and frees the dropped block");
 
     /* Mount policy: an unreadable declared snapshot table keeps the volume
-     * read-only; a readable empty one leaves it writable. */
+     * read-only; a readable empty one leaves it writable. The superblock
+     * changed since the flush that stored its checksum, so it carries none. */
     vol->read_only = 0;
+    vol->sb.s_checksum = 0;
     vol->sb.s_snapshot_start = 10u;
     ixfs_cache_init(vol);
     d.read = ixfs_t_read_fail;
@@ -1462,6 +1464,130 @@ static void test_ixfs_create_inode_scan_by_block(void)
     made->ref_count--;
 }
 
+/* A full folder: inode 5 listed on block 100 with 16 entries (., .., and
+ * 14 names of inode 6), every data block used but those in `free_at`. */
+static void ixfs_t_full_folder(struct ixfs_volume *vol, struct ixfs_vnode *v, uint8_t *bm, uint8_t *blk,
+                               const uint32_t *free_at, uint32_t nfree)
+{
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    static struct ixfs_inode file;
+    uint32_t b, k;
+
+    __builtin_memset(&file, 0, sizeof(file));
+    file.i_mode = IXFS_S_FILE;
+    file.i_links = 1u;
+    (void)ixfs_write_inode(vol, 6u, &file);
+    v->inode.i_mode = IXFS_S_DIR;
+    (void)ixfs_extent_map(&v->inode, 0u, 100u);
+    v->inode.i_blocks = 1u;
+    v->inode.i_size = IXFS_BLOCK_SIZE;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 5u; de[0].d_name[0] = '.';
+    de[1].d_inode = 1u; de[1].d_name[0] = '.'; de[1].d_name[1] = '.';
+    for (k = 2u; k < IXFS_DIRENTS_PER_BLOCK; k++) {
+        de[k].d_inode = 6u;
+        de[k].d_name[0] = 'f';
+        de[k].d_name[1] = (char)('a' + k);
+    }
+    (void)ixfs_write_block(vol, 100u, blk);
+    for (b = 64u; b < 256u; b++)
+        bitmap_set(bm, b);
+    for (k = 0; k < nfree; k++)
+        bitmap_clear(bm, free_at[k]);
+    vol->sb.s_free_blocks = nfree;
+    vol->sb.s_free_inodes = 57u;
+    ixfs_init_groups(vol);
+}
+
+/* A full folder grows by a block that is none of its own, and a create that
+ * fails after the folder grew leaves it as it was. */
+static void test_ixfs_create_growth_undone(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(copy, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    const uint32_t listing_free[1] = { 100u };
+    const uint32_t one_free[1] = { 200u };
+    const uint32_t two_free[2] = { 200u, 201u };
+    struct vfs_node *made;
+    int err;
+
+    /* The bitmap calls the folder's own block free: growth must not take it. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, listing_free, 1u);
+    __builtin_memcpy(copy, blk, IXFS_BLOCK_SIZE);
+    made = ixfs_dir_ops.create_node(&v->node, "z", VFS_FILE, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "a folder does not grow onto its own block");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && __builtin_memcmp(blk, copy, IXFS_BLOCK_SIZE) == 0,
+                "and its listing is unchanged");
+    TEST_ASSERT(ixfs_get_block(vol, &v->inode, 1u) == 0u && v->inode.i_blocks == 1u,
+                "nor its map");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and no inode is taken");
+
+    /* One free block: the folder grows by it, the new folder's own block
+     * cannot be had, and the growth is taken back. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, one_free, 1u);
+    made = ixfs_dir_ops.create_node(&v->node, "d", VFS_DIRECTORY, &err);
+    TEST_ASSERT(made == (struct vfs_node *)0, "a folder create with no block for itself fails");
+    TEST_ASSERT(ixfs_get_block(vol, &v->inode, 1u) == 0u && v->inode.i_blocks == 1u &&
+                    v->inode.i_size == IXFS_BLOCK_SIZE,
+                "and the parent's growth is undone");
+    TEST_ASSERT(bitmap_test(bm, 200u) == 0 && vol->sb.s_free_blocks == 1u, "giving the block back");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking no inode");
+
+    /* Room to grow, but the entry write fails: growth undone again. */
+    ixfs_t_writable(vol, &d, bm, v);
+    ixfs_t_full_folder(vol, v, bm, (uint8_t *)blk, two_free, 2u);
+    vol->test_write_fail_in = 4u;   /* the new block, the parent, the inode, then the entry */
+    made = ixfs_dir_ops.create_node(&v->node, "e", VFS_FILE, &err);
+    vol->test_write_fail_in = 0;
+    TEST_ASSERT(made == (struct vfs_node *)0, "a create whose entry write fails makes nothing");
+    TEST_ASSERT(ixfs_get_block(vol, &v->inode, 1u) == 0u && v->inode.i_blocks == 1u,
+                "and leaves the folder's map as it was");
+    TEST_ASSERT(vol->sb.s_free_blocks == 2u && bitmap_test(bm, 200u) == 0 && bitmap_test(bm, 201u) == 0,
+                "and every block free");
+    TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "and every inode");
+}
+
+/* A superblock whose checksum is wrong mounts read-only and gives no sizes;
+ * its identity is still answered. */
+static void test_ixfs_damaged_superblock_has_no_sizes(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    struct vfs_volume_info info;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    v->node.ops = &ixfs_dir_ops;
+    vol->sb.s_free_blocks = 192u;
+    __builtin_memset(&info, 0, sizeof(info));
+    TEST_ASSERT_EQ(ixfs_dir_ops.volume_info(&v->node, &info, VFS_VOLINFO_SIZE), 0,
+                   "a sound volume gives its sizes");
+
+    vol->sb.s_checksum = 0;
+    vol->sb.s_checksum = ixfs_crc32c(&vol->sb, 112) ^ 0x5A5A5A5Au;
+    ixfs_mount_tables(vol);
+    TEST_ASSERT(vol->read_only == 1u && vol->sb_damaged == 1u, "a wrong superblock checksum mounts read-only");
+    TEST_ASSERT_EQ(ixfs_dir_ops.volume_info(&v->node, &info, VFS_VOLINFO_SIZE), -1, "and gives no sizes");
+    TEST_ASSERT_EQ(ixfs_dir_ops.volume_info(&v->node, &info, 0u), 0, "but still its name and serial");
+    if (vol->refcount_table)
+        kfree(vol->refcount_table);
+}
+
 /* A folder's hash index covers every entry or is not kept: one built past a
  * block it could not reach would call a name in a later block absent. */
 static void test_ixfs_hash_index_covers_every_entry(void)
@@ -1854,6 +1980,10 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create reads the inode table a block at a time",
                             test_ixfs_create_inode_scan_by_block, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a create that fails after the folder grew takes the growth back",
+                            test_ixfs_create_growth_undone, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a damaged superblock mounts read-only with no sizes",
+                            test_ixfs_damaged_superblock_has_no_sizes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder hash index covers every entry or none",
                             test_ixfs_hash_index_covers_every_entry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,

@@ -2990,6 +2990,9 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] Redesign: a folder hash index covers every entry or is not kept, so a name past an unreadable block or hole is found once it can be read
 - [x] Redesign, filed in owners: an unlink rechecking open and creation references under the driver lock (05-storage-filesystems TODO-04 section 22); durable IXFS metadata ordering (TODO-06 section 1)
 - [x] Performance 6: a create finds its inode a table block at a time in its own scratch (`ixfs_find_free_inode`), and a create by name walks to its folder once
+- [x] Completion 2: a folder grows only onto a block that is none of its listing's, even when the bitmap calls one of them free
+- [x] Completion 2: the free inode is found before a full folder grows, and a create that fails after the growth takes it back
+- [x] Completion 2: a superblock whose checksum fails at mount is mounted read-only and gives no sizes (`sb_damaged`)
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
