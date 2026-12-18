@@ -789,6 +789,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A lookup reserves the slot it returns under the volume lock, and the reservation passes to the VFS reference or is dropped on a failed open and after an intermediate path component
   - The native overwrite of 02-kernel-core/TODO-12 section 44 raises the stakes: the reused node is truncated and replaced, so another file loses its contents (plan pass at `310fc4ab8`, P1).
   - P1, plan pass of section 17 at `638251ab0`, `src/kernel/fs/fat32/fat32_ops.c:744-801`, `src/kernel/fs/vfs.c:548-653`
+  - The check for a missing file walks folders the same way, so a recycled folder node can make a whole hive journal look absent (02-kernel-core/TODO-14 §17, round 2, P1); pin each folder there too
   - Test: one recyclable slot, two different names looked up before either open completes, one of them opened for truncate; each caller writes its own file.
 - [ ] Unlink and a replacing rename refuse a target that an open claimed after the VFS checked `ref_count`, rechecked under the volume lock before any cluster is freed
   - P1, round 1 of section 17 at `1517216ea`: `vfs_unlink` (`src/kernel/fs/vfs.c:969-973`) and `vfs_rename_ex` check the reference, then call the driver; a thread preempted between the two lets an open complete, and its handle then reads freed clusters. Predates the volume lock: kernel threads are preempted at any tick.

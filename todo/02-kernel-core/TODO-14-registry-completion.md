@@ -713,6 +713,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [ ] `hive_save`/`hive_load`/`registry_flush`/`registry_save_all`/`registry_load_hives` -- lock only the tree-walk portion, release before PMM+VFS I/O (ISR must not spin behind disk I/O).
 - [ ] `hive_load` reload transactionality: hold lock across validate-to-apply; preflight counts MISSING allocs not total; roll back partial mutations on apply-fail into an existing key. -> XREF: 02-kernel-core/TODO-14 §8
   - Also found by the 02-kernel-core/TODO-12 §51 review (round 13): a child that fails mid-apply (an empty key name) leaves an existing subtree part-overwritten, and NtLoadKey rolls back only a new mountpoint
+  - §17 round 2: the room checked before a load is not reserved, so a notification callback or another CPU can use it up mid-load; reserve it, apply, then notify
 - [ ] Loading a hive fires no change notifications (`hive_apply_value`/`hive_apply_key`; marking none is done, §17). -> XREF: 00-infrastructure/TODO-01 §16
 - [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
