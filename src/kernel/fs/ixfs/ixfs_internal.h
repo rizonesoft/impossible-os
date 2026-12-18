@@ -106,6 +106,7 @@ struct ixfs_volume {
     uint8_t                  writes_lost;      /* ixfs_enter_read_only dropped writes the volume
                                                  * owed: a flush can no longer promise that an
                                                  * acknowledged write is on the device */
+    uint32_t                 free_ino_from;    /* no inode below it can be allocated; 0 = not known */
     uint32_t                 nwithheld;        /* free inodes an entry names (fsck_withhold): */
     uint32_t                 withheld[IXFS_MAX_WITHHELD];  /* never allocated while mounted */
 #ifdef KERNEL_TESTS

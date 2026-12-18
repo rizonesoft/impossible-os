@@ -1256,6 +1256,7 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
     struct ixfs_fsck_report local;
     struct fsck_scan s;
     uint64_t need;
+    uint32_t ino;
     int geo;
     int rc = 0;
 
@@ -1331,6 +1332,11 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
         rc = 1;
         goto out;
     }
+    /* The first create starts at the first inode it can have. */
+    for (ino = IXFS_ROOT_INODE + 1u; ino < s.total_inodes; ino++)
+        if ((s.cls[ino] & FSCK_INO_TYPE) == FSCK_INO_FREE && !ixfs_inode_withheld(vol, ino))
+            break;
+    vol->free_ino_from = ino;
     if (report->blocks_repaired)
         klog(LOG_WARN, "ixfs", "IXFS: mount check marked %u blocks in use", (uint64_t)report->blocks_repaired);
     if (report->bad_dirents)

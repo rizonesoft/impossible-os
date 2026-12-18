@@ -99,6 +99,7 @@ int ixfs_format_volume(struct ixfs_volume *vol, const struct blkdev *dev, const 
     vol->dev = dev;
     vol->read_only = 0;   /* a reused slot may hold a read-only mount's flag */
     vol->nwithheld = 0;
+    vol->free_ino_from = 0;
     vol->tables_incomplete = 0;
     vol->writes_lost = 0;
     ixfs_cache_init(vol);
@@ -463,6 +464,7 @@ int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev)
     vol->tables_incomplete = 0;   /* a reused slot may hold an earlier mount's */
     vol->writes_lost = 0;
     vol->nwithheld = 0;
+    vol->free_ino_from = 0;
     if (vol->sb.s_version == 1) {
         /* v1 volume: mount read-only for backward compatibility */
         vol->read_only = 1;

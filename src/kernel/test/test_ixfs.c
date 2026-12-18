@@ -3355,6 +3355,51 @@ static void test_ixfs_mount_check_torn_append(void)
     ixfs_mc_release(vol);
 }
 
+/* A create does not read the whole inode table to find a free inode: the mount
+ * check leaves the first one, the search moves on from there, and a delete
+ * brings it back. */
+static void test_ixfs_free_inode_search_is_short(void)
+{
+    const uint32_t per_block = (uint32_t)IXFS_INODES_PER_BLOCK, used = 5u * per_block;
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_MC_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(scratch, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_inode in;
+    struct blkdev d;
+    uint32_t writes = 0, ino, bad = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_MC_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
+                "a RAM volume formats and mounts");
+    TEST_ASSERT(used + 1u < vol->sb.s_total_inodes, "with inodes past the fifth table block");
+    __builtin_memset(&in, 0, sizeof(in));
+    in.i_mode = IXFS_S_FILE | IXFS_PERM_FILE;
+    in.i_links = 1;
+    for (ino = 2u; ino < used; ino++)
+        bad += ixfs_write_inode(vol, ino, &in) != 0;
+    TEST_ASSERT(bad == 0u && ixfs_cache_flush(vol) == 0, "five table blocks of inodes in use");
+
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "mounted again");
+    TEST_ASSERT_EQ(vol->read_only, 0, "writable");
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_find_free_inode(vol, (uint8_t *)scratch), used, "the first free inode");
+    TEST_ASSERT_EQ(vol->test_block_reads, 1u, "is found in one read");
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, used, &in), 0, "taken");
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_find_free_inode(vol, (uint8_t *)scratch), used + 1u, "the next one");
+    TEST_ASSERT_EQ(vol->test_block_reads, 1u, "in one more");
+    __builtin_memset(&in, 0, sizeof(in));
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, per_block + 3u, &in), 0, "a lower one freed");
+    TEST_ASSERT_EQ(ixfs_find_free_inode(vol, (uint8_t *)scratch), per_block + 3u, "is the next handed out");
+    ixfs_mc_release(vol);
+}
+
 /* Power lost after any device write of a create or a delete, with a device
  * cache that keeps order and one that does not, leaves a volume that mounts
  * writable: a file and a folder into a full listing, a folder into one with
@@ -4792,6 +4837,8 @@ void test_register_ixfs(void)
                             test_ixfs_flush_writes_changes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save keeps the marks of later changes",
                             test_ixfs_hive_flush_marks, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a create finds a free inode in one read",
+                            test_ixfs_free_inode_search_is_short, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the largest volume passes the mount check", test_ixfs_mount_check_largest_volume,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder change cut short mounts writable",

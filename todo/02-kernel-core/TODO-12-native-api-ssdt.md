@@ -3305,6 +3305,8 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - `test_ixfs_mount_check_largest_volume` runs the check over 8388608 blocks, all in use, and 65536 inodes: scratch inside 16 MiB, the inode table read once
 - [x] The repair-failure record claimed cache eviction the code avoids (completion pass)
   - Both items above now say what `ixfs_enter_read_only` does
+- [x] Every create read the inode table from its start, under the volume lock (performance pass at `60994ab88`)
+  - `free_ino_from` starts each search at the first free inode: set by the mount check, moved on by the search, lowered when an inode is freed; `test_ixfs_free_inode_search_is_short`
 
 ## 52. Review follow-up: The mount check trusts one read, and power off waits for a running hive save
 
