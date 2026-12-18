@@ -163,11 +163,12 @@ uint32_t ixfs_alloc_block(struct ixfs_volume *vol)
     return ixfs_alloc_block_near(vol, data_group);
 }
 
-/* Give a block back to the bitmap and its group. A block that held data
- * has its stored checksum cleared; a reservation cancelled before anything
- * was written to it keeps the checksum it had, which is still the right one
- * when a damaged bitmap handed out a block in use. */
-static void ixfs_release_block(struct ixfs_volume *vol, uint32_t block, int written)
+/* Give a block back to the bitmap and its group. Its stored checksum stays:
+ * the bytes did not change, so it is still the right one, and the next write
+ * replaces it. Clearing it would let a crash put the cleared entry on the
+ * disk before the folder that gave the block up, and a listing with no stored
+ * checksum mounts read-only. */
+void ixfs_free_block(struct ixfs_volume *vol, uint32_t block)
 {
     uint32_t gi;
 
@@ -181,14 +182,6 @@ static void ixfs_release_block(struct ixfs_volume *vol, uint32_t block, int writ
     ixfs_bitmap_touch(vol, block);
     vol->sb.s_free_blocks++;
 
-    /* Clear the stored block checksum so a future read of this block --
-     * before it is re-allocated and re-written -- does not warn with
-     * a stale checksum. ixfs_checksum_verify() short-circuits on
-     * stored == 0 (treat as uninitialized), which matches the
-     * post-format and never-written cases too. */
-    if (written && vol->checksum_table && block < vol->checksum_count)
-        ixfs_checksum_set(vol, block, 0u);
-
     /* Update the owning group */
     gi = block / IXFS_BLOCKS_PER_GROUP;
     if (gi < vol->group_count) {
@@ -197,18 +190,6 @@ static void ixfs_release_block(struct ixfs_volume *vol, uint32_t block, int writ
         if (block < vol->groups[gi].bg_next_free)
             vol->groups[gi].bg_next_free = block;
     }
-}
-
-/* Free a block that held data back to the bitmap and its group. */
-void ixfs_free_block(struct ixfs_volume *vol, uint32_t block)
-{
-    ixfs_release_block(vol, block, 1);
-}
-
-/* Cancel a block allocated but never written. */
-void ixfs_cancel_block(struct ixfs_volume *vol, uint32_t block)
-{
-    ixfs_release_block(vol, block, 0);
 }
 
 /* Every bitmap block is owed to the disk: a format rewrote it. */

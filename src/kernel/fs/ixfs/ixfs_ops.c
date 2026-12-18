@@ -774,7 +774,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     struct vfs_node *made = (struct vfs_node *)0;
     uint32_t new_ino, dir_block, total_entries, free_slot, slot, child_blk = 0;
     uint8_t *lbuf, *ibuf, *cbuf = (uint8_t *)0;
-    int found, grew = 0, grew_written = 0, reread = 0, child_written = 0, dir_written = 0;
+    int found, grew = 0, grew_written = 0, reread = 0;
 
     *err = -1;
     if (!pv) return made;
@@ -866,12 +866,27 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     if (new_ino == 0 || (reread && ixfs_read_block(vol, dir_block, lbuf) != 0))
         goto undo_child;
 
-    /* A grown folder: its new block written zeroed, then the inode that
-     * maps it. */
-    if (grew) {
-        if (ixfs_write_block(vol, dir_block, lbuf) != 0)
+    /* A new listing block (the one a folder grows by, zeroed, and a new
+     * folder's own, holding . and ..) is on the medium with its checksum
+     * before any inode maps it: one mapped with no stored checksum is
+     * evidence the mount check does not have, and C: would mount read-only
+     * after a power cut here. One folder in, or one entry in
+     * IXFS_DIRENTS_PER_BLOCK, pays this flush. */
+    if (grew && ixfs_write_block(vol, dir_block, lbuf) != 0)
+        goto undo_child;
+    if (type == VFS_DIRECTORY) {
+        memset(cbuf, 0, IXFS_BLOCK_SIZE);
+        de = (struct ixfs_dir_entry *)cbuf;
+        de[0].d_inode = new_ino;
+        ixfs_strcpy(de[0].d_name, ".", IXFS_MAX_NAME);
+        de[1].d_inode = pv->ino;
+        ixfs_strcpy(de[1].d_name, "..", IXFS_MAX_NAME);
+        if (ixfs_write_block(vol, child_blk, cbuf) != 0)
             goto undo_child;
-        dir_written = 1;
+    }
+    if ((grew || type == VFS_DIRECTORY) && ixfs_cache_flush_sync(vol) != 0)
+        goto undo_child;
+    if (grew) {
         if (ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0)
             goto undo_child;
         grew_written = 1;
@@ -899,15 +914,6 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         new_inode.i_extent_count = 1;
         new_inode.i_blocks = 1;
         new_inode.i_size = 2 * sizeof(struct ixfs_dir_entry);
-        memset(cbuf, 0, IXFS_BLOCK_SIZE);
-        de = (struct ixfs_dir_entry *)cbuf;
-        de[0].d_inode = new_ino;
-        ixfs_strcpy(de[0].d_name, ".", IXFS_MAX_NAME);
-        de[1].d_inode = pv->ino;
-        ixfs_strcpy(de[1].d_name, "..", IXFS_MAX_NAME);
-        if (ixfs_write_block(vol, child_blk, cbuf) != 0)
-            goto undo_child;
-        child_written = 1;
     }
 
     /* The inode, then its node held, then the name. */
@@ -959,10 +965,8 @@ undo_inode:
     }
     vol->sb.s_free_inodes++;
 undo_child:
-    if (child_blk && child_written)
+    if (child_blk)
         ixfs_free_block(vol, child_blk);
-    else if (child_blk)
-        ixfs_cancel_block(vol, child_blk);
 undo_grow:
     if (grew) {
         pv->inode = saved_dir;
@@ -971,10 +975,7 @@ undo_grow:
             klog(LOG_ERROR, "ixfs", "create of '%s' could not be undone; the volume is now read-only", name);
             goto out;
         }
-        if (dir_written)
-            ixfs_free_block(vol, dir_block);
-        else
-            ixfs_cancel_block(vol, dir_block);
+        ixfs_free_block(vol, dir_block);
     }
 out:
     kfree(cbuf);

@@ -146,6 +146,13 @@ int ixfs_cache_flush(struct ixfs_volume *vol)
     return err;
 }
 
+/* The flush, then the device's own cache: what was written is on the medium,
+ * checksums too, before anything written after it. */
+int ixfs_cache_flush_sync(struct ixfs_volume *vol)
+{
+    return ixfs_cache_flush(vol) == 0 && blkdev_sync(vol->dev) == 0 ? 0 : -1;
+}
+
 /* --- Cached block I/O (used by all ixfs code) --- */
 
 /* Read a block via the cache. Returns 0 on success. */

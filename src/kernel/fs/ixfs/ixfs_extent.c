@@ -82,7 +82,7 @@ uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,
 
     /* Out of inline extents: the block was never written, so the
      * reservation is cancelled with its stored checksum kept. */
-    ixfs_cancel_block(vol, new_blk);
+    ixfs_free_block(vol, new_blk);
     return 0;
 }
 

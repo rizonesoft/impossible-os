@@ -293,11 +293,10 @@ struct ixfs_fsck_report {
     uint32_t orphan_inodes;        /* allocated but unreachable from root */
     uint32_t bad_dirents;          /* d_inode out of range or -> a free inode */
     uint32_t cross_links;          /* a data block claimed by 2+ live inodes (report-only) */
-    uint32_t refcount_mismatches;  /* on-disk refcount_table disagrees with scan */
+    uint32_t refcount_mismatches;  /* a block shared by more or fewer than the table says */
     uint32_t journal_errors;       /* journal header/entry validation failures */
     uint32_t data_checksum_errors; /* data-block CRC32C mismatches (via ixfs_scrub) */
     uint32_t blocks_repaired;      /* blocks in use marked so (fix mode) */
-    uint32_t refcounts_repaired;   /* refcounts raised to the owners found (fix mode) */
     uint32_t unmarked_blocks;      /* blocks in use that the bitmap calls free */
     uint32_t name_errors;          /* an inode named twice, two alike names in a folder,
                                     * a name with no end, a wrong dot entry */
@@ -322,7 +321,7 @@ struct ixfs_fsck_report {
 
 /* Verify (and optionally repair) the active IXFS volume.
  * fix=0: report-only (no writes). fix=1: apply the repairs that only add:
- * mark blocks in use, raise refcounts, recount free space. Orphans, bad
+ * mark blocks in use, recount free space. Orphans, bad
  * entries, blocks marked with no owner and the journal are reported and left.
  * `report` may be NULL. Returns 0 if the volume is consistent (clean, or
  * fully repaired), -1 if errors remain or the state is untrustworthy

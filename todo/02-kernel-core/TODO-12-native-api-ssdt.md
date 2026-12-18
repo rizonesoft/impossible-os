@@ -3054,7 +3054,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - A rename onto a name another entry holds is refused (`ixfs_rename`), so normal use never makes two alike names; a declared refcount table that cannot be read mounts read-only
   - An extent map not covering exactly `i_blocks` blocks is damage; the repair tool reads the journal and the data checksums before any write, and a journal out of contract or not yet replayed stops every repair and is left as it is
   - An inline inode owning an extent or a block is damage; a journal header without its signature is damage unless all zero (`ixfs_journal_header_state`, shared with the mount); the cross-link count saturates
-  - A repair only ever adds: it marks blocks in use, raises refcounts and recounts free space, and clears, frees or lowers nothing, so a wrong read of the table costs space and never a name (Q166); the one known way it can still cost data is section 52
+  - A repair only ever adds: it marks blocks in use and recounts free space, and clears, frees or lowers nothing, so a wrong read of the table costs space and never a name (Q166); the one known way it can still cost data is section 52
   - A folder or snapshot block failing its checksum is counted in the error total (`listing_checksum_errors`); a checksum table shorter than the volume is refused at mount, and one the mount could not load whole leaves the report incomplete (`tables_incomplete`); the scratch the check holds is counted and pinned to the budget formula
   - The error totals are summed in 64 bits (`ixfs_fsck_error_total`, `ixfs_fsck_unrepaired`)
   - Writable only when nothing else is wrong: no cross-link, bad inode, inode named twice, folder reached twice, two names alike in one folder, damaged listing or unfinished walk; otherwise read-only, with a line naming what was found
@@ -3112,7 +3112,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 **Test checkpoint:** RAM-disk volumes mounted through `ixfs_mount_volume`, the path `ixfs_init` takes.
 - A block in use but free in the bitmap is marked, with exact free counts; an entry naming a free inode stays listed, opens nothing, is not reused by a create, can be deleted without a double count, and the next mount is clean.
 - A file's inode read once as free keeps its name, block and contents, through the mount check and through the repair tool.
-- A repair run leaves orphans, names, stray marked blocks and high refcounts, reports them and fails; it raises a refcount that was short.
+- A repair run leaves orphans, names, stray marked blocks and high refcounts, reports them and fails; a refcount of 0 or 1 both mean "not shared".
 - Each damage fixture (shared blocks, an inode named twice, holes, alike or unterminated names, bad inline or overflow inodes, unreadable blocks, a superblock unlike its copy, damaged snapshots) mounts read-only with nothing written; a torn create still mounts writable.
 - A repair whose write fails mounts read-only, the device sees no later write, uncached files still read, and the next mount finishes the repair.
 - The gate test takes away one piece of evidence at a time and sees no repair write and a read-only mount, with a control that does repair.
@@ -3127,7 +3127,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 - [x] Failed repair can leave dirty cache entries writable after read-only fallback
   - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3048`
   - Recommendation: Specify how failed mount repairs discard or reconcile dirty cache entries and pending checksum updates before publication. Inject a transient device failure, force subsequent cache eviction and verify no further writes occur.
-  - Fixed: a failed repair drops the cache, and `ixfs_disk_write` refuses on a read-only volume
+  - Fixed: a failed repair clears every dirty flag and owed checksum block, keeps the cached bytes readable (`ixfs_enter_read_only`, Q166), and `ixfs_disk_write` refuses on a read-only volume
 - [x] The checkpoint requires zero writes after a potentially partial repair
   - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3076`
   - Recommendation: Require zero writes for validation failures. For repair failures, inject first and later device-write failures, require read-only fallback and verify safe recovery from the persisted prefix on remount. Check exact free counts and subsequent allocation on a fresh mount.
@@ -3157,7 +3157,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 - [x] Failed repair can permanently obstruct read-only cache misses
   - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3051`
   - Recommendation: Specify how mount-private dirty repair entries are discarded or reconciled before read-only publication. Exercise cache pressure after an injected write failure and require successful reads of uncached, unaffected files with zero further device writes.
-  - Fixed: the cache is emptied, not left dirty, so reads miss to the disk (tested: an uncached file reads)
+  - Fixed: cached blocks stay, marked clean, so eviction drops one without a write and a read past the cache misses to the disk (tested: an uncached file reads)
 - [x] The checkpoint omits the revised preen and listing-read failure paths
   - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3079`
   - Recommendation: Add an unreadable listing-block mount fixture and separate writable ixfs_fsck_volume repair fixtures for ownership, target and listing read failures and cross-links. Verify unchanged names, allocation state and device-write counts.
@@ -3213,7 +3213,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 - [x] The scratch-budget bypass admits unchecked writable volumes
   - an over-budget volume mounts read-only with a line saying why (Q170)
 - [x] Disconnected directories conceal names from destructive repair
-  - a folder the walk never reached counts as a name error, which the gate denies; only a folder a torn create left is exempt
+  - a folder the walk never reached counts as a name error, which the gate denies; only a folder holding nothing but its own "." and ".." is exempt
 - [x] The superblock reread accepts changed metadata with an unchanged checksum field
   - the reread compares every layout field with the mounted superblock
 - [x] A refused repair is logged as repaired
@@ -3225,7 +3225,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 - [x] Orphan reclamation can overwrite unrelated inode records
   - no orphan is reclaimed any more: it is reported and kept
 - [x] The torn-directory exception never examines the directory contents
-  - `fsck_torn_dir` reads the folder block and accepts only "." and ".."
+  - `fsck_unnamed_dir` reads every block the folder maps and accepts only "." and ".."
 - [x] Two hive saves at once could retire each other's journal, and a change made during a save lost its mark
   - Both from the unfinished performance pass of 2026-12-18: one lock around a save, the mark taken before the tree is read (`hive_flush`)
 - [x] The compositor flushed the registry on every frame that followed a change, and nothing flushed it at power off
@@ -3286,6 +3286,25 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - The repair that could do it is gone: a misread inode is withheld until the next mount, and its name, blocks and contents stay (`test_ixfs_one_bad_inode_read_costs_no_name`)
 - [x] Snapshot scanning still accepts structurally invalid saved inodes
   - The live table and a saved one share one validator (`fsck_inode_shape`); `test_ixfs_fsck_counts_damaged_snapshots` covers zero-mode residue, an inline flag over extents, an overflow block and a span unlike its count
+
+- [x] A sparse directory tail can conceal unchecked names (completion pass at `75a78bdd9`)
+  - `fsck_dir_tail` walks every run a folder maps past its end, in 64 bits, whatever hole lies before it; `test_ixfs_names_past_the_end`
+- [x] The torn-create exception accepts an impossible inode number (completion pass)
+  - A single name past the end whose inode the table does not hold is a name error; same test, mount and repair tool
+- [x] A hive save that grows its parent directory can leave C: read-only (completion pass)
+  - A new listing block, the folder's own or a new folder's, is on the medium with its checksum before an inode maps it (`ixfs_cache_flush_sync` in `ixfs_create_node`)
+  - The hive cut test also starts from a full listing; `test_ixfs_folder_changes_cut_short` cuts file and folder creates and a folder delete at every write
+- [x] A folder create cut before its name lands left C: read-only (found by that test)
+  - A folder no name reaches is judged by its contents (`fsck_unnamed_dir`): holding nothing but "." and ".." it names nothing, so it costs space and not the mount
+- [x] Freeing a block cleared its stored checksum, which a crash could land before the folder let the block go
+  - The bytes do not change, so `ixfs_free_block` keeps the checksum; `ixfs_cancel_block` is gone
+- [x] An all-zero persisted refcount table escapes repair (completion pass)
+  - It was never damage: the allocator sets no count, so 0 and 1 both mean "not shared", as copy-on-write reads them. The check now reads them so too
+  - A sound volume holding one file block used to report a mismatch; it checks clean. The refcount repair could never run (only a snapshot shares a block, and that volume is read-only) and is removed
+- [x] The largest-volume checkpoint measured only the sizing formula (completion pass)
+  - `test_ixfs_mount_check_largest_volume` runs the check over 8388608 blocks, all in use, and 65536 inodes: scratch inside 16 MiB, the inode table read once
+- [x] The repair-failure record claimed cache eviction the code avoids (completion pass)
+  - Both items above now say what `ixfs_enter_read_only` does
 
 ## 52. Review follow-up: The mount check trusts one read, and power off waits for a running hive save
 
