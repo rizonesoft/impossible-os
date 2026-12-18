@@ -844,7 +844,7 @@ static void test_ixfs_write_truncate_bounds(void)
         uint32_t cross = 0, last = ixfs_get_block(vol, &v->inode, 0xFFFFFu);
 
         __builtin_memset(expected, 0, sizeof(expected));
-        TEST_ASSERT_EQ(ixfs_fsck_scan_extents(&v->inode, expected, (uint8_t *)0, 256u, 64u, 0, &cross),
+        TEST_ASSERT_EQ(ixfs_fsck_scan_extents(&v->inode, expected, (uint8_t *)0, 256u, 64u, 0, 0, &cross),
                        0u, "fsck finds no extent error in the sparse file");
         TEST_ASSERT(last >= 64u && last < 256u, "the last logical block is mapped on the volume");
         TEST_ASSERT((expected[last / 8u] >> (last % 8u)) & 1u, "fsck marks the block past the hole used");
@@ -2573,6 +2573,7 @@ static void test_ixfs_hive_flush_marks(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, 16384u);
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
@@ -2613,6 +2614,22 @@ static void test_ixfs_hive_flush_marks(void)
     txns = ixfs_hv_txns(vol, small, 1u);
     TEST_ASSERT(txns != 0u && ixfs_hv_txns(vol, path, IXFS_HV_VALUES) == txns,
                 "a hive of two pages takes no more transactions than one of a page");
+    {
+        char bak[] = "Z:\\A.HIV.bak";
+        struct vfs_node *f;
+        uint8_t one = 1;
+
+        bak[0] = path[0];
+        TEST_ASSERT(ixfs_hv_save(path, 'O') == 0 && ixfs_hv_save(path, 'P') == 0, "two saves leave a backup");
+        f = vfs_open(path, VFS_O_READ | VFS_O_WRITE);
+        TEST_ASSERT(f && vfs_write(f, HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE, 1, &one) == 1,
+                    "the hive grows past the longest a load takes");
+        if (f)
+            vfs_close(f);
+        TEST_ASSERT_EQ(ixfs_hv_save(path, 'Q'), 0, "a save still works");
+        TEST_ASSERT_EQ(ixfs_hv_loads(bak, (uint8_t *)buf, 16384u), 'O',
+                       "and puts no unloadable hive over the good backup");
+    }
     dirty = 1;
     m.failed = 1;
     TEST_ASSERT(hive_flush(ixfs_hv_tree('Q'), path, &dirty) != 0 && dirty == 1u, "and so does a save that failed");
@@ -2791,6 +2808,32 @@ static void test_ixfs_damage_costs_no_more(void)
     vol->read_only = 0;
     TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.cross_links == 1u, "for the shared block");
     TEST_ASSERT_EQ(r.reads, 2u, "after the superblock and the first block of inodes, and nothing more");
+
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 0u, "mounts writable");
+    m.bad_block = vol->sb.s_inode_start;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.incomplete != 0u, "an unreadable inode block stops the check");
+    TEST_ASSERT_EQ(r.reads, 2u, "at that block");
+    m.bad_block = 0;
+
+    /* The root's listing moved to three blocks with no stored checksum. */
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
+    {
+        struct ixfs_inode *in = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
+        uint32_t to = IXFS_HV_BLOCKS - 6u;
+
+        __builtin_memset(m.data + (uint64_t)to * IXFS_BLOCK_SIZE, 0, 3u * IXFS_BLOCK_SIZE);
+        __builtin_memcpy(m.data + (uint64_t)to * IXFS_BLOCK_SIZE,
+                         m.data + (uint64_t)ixfs_mc_root_block(&m) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+        in->i_extents[0].e_start = to;
+        in->i_extents[0].e_count = 3u;
+        in->i_blocks = 3u;
+        in->i_size = 3u * IXFS_BLOCK_SIZE;
+    }
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 1u, "a long damaged listing is refused");
+    vol->read_only = 0;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.unverified_blocks == 1u, "at its first block");
+    TEST_ASSERT_EQ(r.reads, vol->sb.s_inode_blocks + 3u, "and the rest of it is not read");
 
     TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
     for (i = 0; i < 12u; i++)
@@ -4204,8 +4247,15 @@ static void test_ixfs_fsck_cross_link_count_saturates(void)
     in.i_extents[0].e_count = 4u;
     in.i_extent_count = 1u;
     in.i_blocks = 4u;
-    (void)ixfs_fsck_scan_extents(&in, expected, (uint8_t *)0, 64u, 1u, 1, &cross);
+    (void)ixfs_fsck_scan_extents(&in, expected, (uint8_t *)0, 64u, 1u, 1, 0, &cross);
     TEST_ASSERT_EQ(cross, 0xFFFFFFFFu, "a cross-link count at its limit stays there");
+    __builtin_memset(expected, 0, sizeof(expected));
+    in.i_extents[1] = in.i_extents[0];
+    in.i_extent_count = 2u;
+    in.i_blocks = 8u;
+    cross = 0;
+    (void)ixfs_fsck_scan_extents(&in, expected, (uint8_t *)0, 64u, 1u, 1, 1, &cross);
+    TEST_ASSERT_EQ(cross, 1u, "a walk told to stop ends at the first block claimed twice");
     {
         struct ixfs_fsck_report r;
 

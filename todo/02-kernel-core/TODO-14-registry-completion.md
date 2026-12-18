@@ -796,6 +796,8 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
   - A name is absent only when its folder was listed to the end without it (`vfs_name_state`); an older-format copy never replaces a newer one
 - [ ] A hive loaded from a fallback while a better copy could not be read is never saved over that copy
   - P1, plan pass of TODO-12 §51 at `d1de0ec3f`: `hive_best_source` drops the unresolved state after loading, so an older tree is later saved over the newer hive; keep that state per hive until the better copy is read. The draft holds an unbuilt fix (`hive_load_best`, `hive_save_loaded`)
+- [ ] A registry grown past `HIVE_MAX_DATA_SIZE` is saved as a hive no load accepts
+  - Found in TODO-12 §51: `hive_save` checks only its own buffer, so a tree over 1 MiB replaces the last loadable hive; save and load must share one limit, and a tree over it must keep the old copy and say so
 - [ ] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive, its journal or its backup unreadable, no copy is written; a transient read failure, then two saves, keeps the newer values; a version-1 hive still loads.

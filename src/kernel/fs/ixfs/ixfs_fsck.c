@@ -215,12 +215,13 @@ int ixfs_fsck_journal_entry_valid(uint32_t je_type, uint32_t je_target,
 /* Mark every block referenced by an inode's extents in the expected-use
  * bitmap and bump the expected per-block refcount (saturating at 255).
  * When count_cross != 0, a data-region block already claimed by a previously
- * scanned LIVE inode is reported as a cross-link. Returns the number of
- * out-of-range extent references (inode errors). */
+ * scanned LIVE inode is reported as a cross-link. With `stop` the walk ends at
+ * the first error or cross-link. Returns the number of out-of-range extent
+ * references (inode errors). */
 uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode,
                                 uint8_t *expected, uint8_t *refc,
                                 uint64_t nbits, uint32_t data_start,
-                                int count_cross, uint32_t *cross_links)
+                                int count_cross, int stop, uint32_t *cross_links)
 {
     uint32_t errors = 0;
     uint32_t ei, ne;
@@ -245,6 +246,8 @@ uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode,
             continue;                   /* sparse hole */
         if (start < data_start || start >= nbits || n > nbits - start) {
             errors++;                   /* run reaches outside the data region */
+            if (stop)
+                return errors;
             if (start < data_start || start >= nbits)
                 continue;
             n = nbits - start;          /* account the in-range part */
@@ -254,8 +257,12 @@ uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode,
 
             /* Two live owners claim one block. The count saturates: a wrap
              * back to 0 would read as no cross-link at all. */
-            if (count_cross && fsck_bit_test(expected, blk) && *cross_links != 0xFFFFFFFFu)
-                (*cross_links)++;
+            if (count_cross && fsck_bit_test(expected, blk)) {
+                if (*cross_links != 0xFFFFFFFFu)
+                    (*cross_links)++;
+                if (stop)
+                    return errors;
+            }
             fsck_bit_set(expected, blk);
             if (refc && refc[blk] < 255)
                 refc[blk]++;
@@ -360,8 +367,41 @@ uint64_t ixfs_mount_check_scratch(uint64_t total_blocks, uint64_t total_inodes)
            3u * IXFS_BLOCK_SIZE;            /* buf, buf2, and a checksum flush's block during repair */
 }
 
+/* The one gate every writable mount and every repair write passes, in the
+ * mount check and in the repair tool. It denies by default and allows only on
+ * positive evidence: the layout and counts within the superblock's limits,
+ * every read made, the volume's tables loaded whole and no write lost, every
+ * folder and snapshot block read with a stored checksum, every free inode an
+ * entry names withheld, and nothing that decides who owns what found damaged.
+ * A folder block failing its checksum does not deny: a crash between a
+ * flush's block writes and its checksum table leaves exactly that, only the
+ * redo journal can tell it from damage (todo/answers.md Q169), and a repair
+ * takes nothing away. */
+static int fsck_gate(const struct fsck_scan *s)
+{
+    const struct ixfs_fsck_report *r = s->r;
+    const struct ixfs_volume *vol = s->vol;
+
+    if (!vol || !vol->checksum_table || vol->tables_incomplete || vol->writes_lost || vol->read_only)
+        return 0;
+    return !(r->structural_corruption || r->incomplete || r->superblock_errors || r->inode_errors ||
+             r->name_errors || r->cross_links || r->journal_errors || r->snapshot_errors ||
+             r->unverified_blocks || s->withheld_full);
+}
+
+/* The mount check only asks whether the volume may be written, so the first
+ * damage that rules it out ends it: damaged maps can make the rest of a scan
+ * cost many times the volume. Every read asks (fsck_read), so no pass reads
+ * on after it. The repair tool reports everything. */
+static int fsck_decided(const struct fsck_scan *s)
+{
+    return s->mount && !fsck_gate(s);
+}
+
 static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
 {
+    if (fsck_decided(s))
+        return -1;
     s->r->reads++;
     return ixfs_disk_read(s->vol, blk, buf);
 }
@@ -579,36 +619,6 @@ static uint32_t fsck_dir_mapped(const struct fsck_scan *s, const struct ixfs_ino
     return n > s->total_blocks ? (uint32_t)s->total_blocks : (uint32_t)n;
 }
 
-/* The one gate every writable mount and every repair write passes, in the
- * mount check and in the repair tool. It denies by default and allows only on
- * positive evidence: the layout and counts within the superblock's limits,
- * every read made, the volume's tables loaded whole and no write lost, every
- * folder and snapshot block read with a stored checksum, every free inode an
- * entry names withheld, and nothing that decides who owns what found damaged.
- * A folder block failing its checksum does not deny: a crash between a
- * flush's block writes and its checksum table leaves exactly that, only the
- * redo journal can tell it from damage (todo/answers.md Q169), and a repair
- * takes nothing away. */
-static int fsck_gate(const struct fsck_scan *s)
-{
-    const struct ixfs_fsck_report *r = s->r;
-    const struct ixfs_volume *vol = s->vol;
-
-    if (!vol || !vol->checksum_table || vol->tables_incomplete || vol->writes_lost || vol->read_only)
-        return 0;
-    return !(r->structural_corruption || r->incomplete || r->superblock_errors || r->inode_errors ||
-             r->name_errors || r->cross_links || r->journal_errors || r->snapshot_errors ||
-             r->unverified_blocks || s->withheld_full);
-}
-
-/* The mount check only asks whether the volume may be written, so the first
- * damage that rules it out ends it: damaged maps can make the rest of a scan
- * cost many times the volume. The repair tool reports everything. */
-static int fsck_decided(const struct fsck_scan *s)
-{
-    return s->mount && !fsck_gate(s);
-}
-
 /* Names in a listing block past its folder's end, from slot `first` of the
  * folder on. A create writes its entry before the size that publishes it,
  * so a crash leaves at most one, in the first slot past the end, and it
@@ -747,7 +757,7 @@ static void fsck_scan_inodes(struct fsck_scan *s)
     for (bi = 0; bi < s->vol->sb.s_inode_blocks; bi++) {
         uint32_t first = bi * (uint32_t)IXFS_INODES_PER_BLOCK;
 
-        if (first >= s->total_inodes)
+        if (first >= s->total_inodes || fsck_decided(s))
             break;
         if (fsck_read(s, s->vol->sb.s_inode_start + bi, s->buf) != 0) {
             r->incomplete = 1;
@@ -764,6 +774,8 @@ static void fsck_scan_inodes(struct fsck_scan *s)
                 continue;
             }
             r->inode_errors += fsck_inode_shape(&in, &s->cls[ino]);
+            if (fsck_decided(s))
+                return;
             if (ixfs_inode_is_free(&in))
                 continue;
             if (s->cls[ino] == FSCK_INO_DIR) {
@@ -774,9 +786,8 @@ static void fsck_scan_inodes(struct fsck_scan *s)
                     s->max_entries = entries < s->total_inodes ? (uint32_t)entries : s->total_inodes;
             }
             r->inode_errors += ixfs_fsck_scan_extents(&in, s->expected, s->refc, s->total_blocks,
-                                                      s->data_start, 1 /*detect cross-links*/, &r->cross_links);
-            if (fsck_decided(s))
-                return;
+                                                      s->data_start, 1 /*detect cross-links*/, s->mount,
+                                                      &r->cross_links);
         }
     }
 }
@@ -832,9 +843,11 @@ static void fsck_scan_snapshots(struct fsck_scan *s)
                 bad = fsck_inode_shape(&in, &cls);
                 if (!ixfs_inode_is_free(&in))
                     bad += ixfs_fsck_scan_extents(&in, s->expected, s->refc, s->total_blocks,
-                                                  s->data_start, 0 /*no cross-link flag*/, &r->cross_links);
+                                                  s->data_start, 0 /*no cross-link flag*/, s->mount, &r->cross_links);
                 if (bad != 0 && r->snapshot_errors != 0xFFFFFFFFu)
                     r->snapshot_errors++;
+                if (fsck_decided(s))
+                    return;
             }
         }
     }
@@ -1086,6 +1099,8 @@ static void fsck_walk(struct fsck_scan *s)
         }
         if (b == nblocks && (ndot != 1u || ndotdot != 1u))
             r->name_errors++;
+        if (fsck_decided(s))
+            return;
         fsck_alike_names(s, &dir, nnames);
     }
 
@@ -1198,9 +1213,9 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
      * inode count in the millions does: a volume of the largest size with
      * 65536 inodes fits), mounts read-only and says why (todo/answers.md
      * Q170). */
-    s.mount = 1;
     s.buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     geo = s.buf ? fsck_geometry(&s) : -1;
+    s.mount = 1;                        /* the superblock is read and judged whatever else is wrong */
     if (geo == 0 && need > IXFS_MOUNT_CHECK_BUDGET)
         klog(LOG_WARN, "ixfs", "IXFS: mount check cannot run: %u blocks and %u inodes need %u KiB, over %u KiB",
              s.total_blocks, (uint64_t)s.total_inodes, (uint64_t)report->scratch_kib,

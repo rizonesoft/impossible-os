@@ -434,9 +434,9 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name                   | none       |    60 |
+| [/]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name                   | none       |    62 |
 | [ ]  | `D02 T12 §52` | Review follow-up: The mount check trusts one read, and power off waits for a running hive save       | none       |     4 |
-| [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                      | none       |     5 |
+| [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                      | none       |     6 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    13 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |

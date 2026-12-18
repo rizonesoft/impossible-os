@@ -237,7 +237,7 @@ int      ixfs_has_snapshots(const struct ixfs_volume *vol);
 void     ixfs_mount_tables(struct ixfs_volume *vol);
 uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode, uint8_t *expected, uint8_t *refc,
                                 uint64_t nbits, uint32_t data_start, int count_cross,
-                                uint32_t *cross_links);
+                                int stop, uint32_t *cross_links);
 uint32_t ixfs_cow_block(struct ixfs_volume *vol, struct ixfs_inode *inode,
                          uint32_t file_block_idx, uint32_t old_disk_block);
 struct ixfs_volume *ixfs_get_active_volume(void);

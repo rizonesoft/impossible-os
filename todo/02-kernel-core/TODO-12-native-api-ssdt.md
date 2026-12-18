@@ -3246,6 +3246,10 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - `hive_copy_file` copies up to 64 pages a write, one when no such run is free; `test_ixfs_hive_flush_marks`
 - [x] The folder walk held room for every inode, however few folders there were (second performance pass)
   - Its queue and names are sized by the folders in the table and the longest listing (`fsck_alloc_walk`); `ixfs_mount_check_scratch` stays the ceiling
+- [x] The mount check read on after damage inside one folder, inode or unreadable table block (third performance pass)
+  - `fsck_read` refuses every read once writing is ruled out, and the extent walk ends at the first block claimed twice; `test_ixfs_damage_costs_no_more`, `test_ixfs_fsck_cross_link_count_saturates`
+- [x] Copying a hive file of 4 GiB never ended, and any file too long to load replaced the good backup (third performance pass)
+  - `hive_copy_file` refuses a file longer than a load takes before it opens the destination; `test_ixfs_hive_flush_marks`
 - [x] A kept name with no file behind it was not compared with the live names of its folder
 - [x] Repair can certify an unreadable live block as clean
   - Fixed: a repair reads every block it is about to mark before it writes (`test_ixfs_fsck_reads_what_it_marks`)

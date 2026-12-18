@@ -3858,6 +3858,8 @@ static int hive_write_through(struct vfs_node *f, uint32_t len, const uint8_t *b
  * a copy goes in pieces of up to this many pages. */
 #define HIVE_COPY_PAGES 64u
 
+/* Copy a hive, at most the longest a load takes: a longer file is no hive, and
+ * copying it would put an unloadable file over a good backup. */
 static int hive_copy_file(const char *src_path, const char *dst_path)
 {
     struct vfs_node *src, *dst;
@@ -3867,6 +3869,10 @@ static int hive_copy_file(const char *src_path, const char *dst_path)
 
     src = vfs_open(src_path, HIVE_VFS_O_READ);
     if (!src) return -1;
+    if (src->size > (uint64_t)HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE) {
+        vfs_close(src);
+        return -1;
+    }
 
     pages = src->size / PMM_FRAME_SIZE < HIVE_COPY_PAGES ? (uint32_t)(src->size / PMM_FRAME_SIZE) + 1u :
                                                            HIVE_COPY_PAGES;
