@@ -520,26 +520,31 @@ long RegReadKeyValue(HKEY hRootKey, const char *lpPath,
 /* ---- Hive File Format ---- */
 
 #define HIVE_MAGIC         0x48474552U   /* "REGH" in little-endian */
-#define HIVE_VERSION       1
+#define HIVE_VERSION       2             /* what a save writes; 2 added data_crc */
+#define HIVE_VERSION_MIN   1             /* the oldest a load takes */
 #define HIVE_HEADER_SIZE   4096
 #define HIVE_ROOT_NAME_MAX 64
 
 /* On-disk hive file header (4096 bytes, page-aligned) */
 typedef struct __attribute__((packed)) {
     uint32_t magic;                          /* HIVE_MAGIC ("REGH") */
-    uint32_t version;                        /* Format version (1) */
+    uint32_t version;                        /* HIVE_VERSION_MIN..HIVE_VERSION */
     uint32_t checksum;                       /* CRC32 of header (with this field zeroed) */
-    uint32_t reserved0;
+    uint32_t data_crc;                       /* CRC32 of the payload; 0 and unchecked in version 1 */
     uint64_t timestamp;                      /* PIT ticks at save time */
     char     root_name[HIVE_ROOT_NAME_MAX];  /* Root key name (e.g. "SYSTEM") */
     uint32_t total_keys;                     /* Number of keys in file */
     uint32_t total_values;                   /* Number of values in file */
     uint32_t data_offset;                    /* Offset to first key record */
     uint32_t data_size;                      /* Total size of key+value data */
-    uint8_t  padding[HIVE_HEADER_SIZE - 96]; /* Pad to 4096 bytes */
+    uint8_t  padding[HIVE_HEADER_SIZE - 104]; /* Pad to 4096 bytes */
 } hive_header_t;
+_Static_assert(sizeof(hive_header_t) == HIVE_HEADER_SIZE, "the hive header is one page");
+_Static_assert(__builtin_offsetof(hive_header_t, data_crc) == 12 &&
+                   __builtin_offsetof(hive_header_t, data_size) == 100,
+               "the fields stay where version 1 put them");
 
-/* Largest payload a hive may declare (data_size). */
+/* Largest payload a hive may declare (data_size): no save writes a longer one. */
 #define HIVE_MAX_DATA_SIZE (1024u * 1024u)
 
 /* registry_hive_parse.c: the one reader of the on-disk hive layout. */
@@ -573,18 +578,24 @@ int hive_validate_payload(const uint8_t *data, uint32_t size,
 int hive_header_fields_ok(const hive_header_t *hdr);
 
 /* Serialize a root key tree to a hive file on disk.
- * Returns 0 on success, -1 on error. */
+ * Returns 0 on success, -1 on error. Nothing is written when the tree is one
+ * no load accepts, or when the hive or its journal cannot be read: either may
+ * be the only whole copy. A backup that cannot be read is left as it is. */
 int hive_save(reg_key_t *root, const char *filepath);
 
-/* Deserialize a hive file into an existing root key tree.
+/* Deserialize one hive file into an existing root key tree.
  * Returns number of values loaded, or -1 on error.
- * On corrupt file: logs warning, returns -1 (caller uses defaults). */
+ * On corrupt file: logs warning, returns -1 (caller uses defaults).
+ * Marks no hive: the caller knows whether the tree now differs from its file. */
 int hive_load(const char *filepath, reg_key_t *root);
 
-/* The copy of a hive to load: the journal of an interrupted save (copied over
- * the hive, or itself when that copy fails), else the hive, else its backup;
- * NULL when none is valid. log_path and bak_path receive 160-byte paths. */
-const char *hive_best_source(const char *filepath, char *log_path, char *bak_path);
+/* Load the best whole copy of the hive at PATH: the journal of an interrupted
+ * save, else the hive, else its backup. Writes nothing. Returns the number of
+ * values loaded, or -1 when no copy is whole. *HELD is set when the tree may be
+ * older than a copy that could not be read, or is only part of one: saved, it
+ * would replace the better copy. *STALE is set when the tree did not come from
+ * the hive itself, which the next save puts right. */
+int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale);
 
 #ifdef KERNEL_TESTS
 int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
@@ -598,6 +609,14 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
  * Kernel tests run before registry_load_hives() wires it; a test that checks
  * dirty tracking wires it for its own duration and restores the old state. */
 int registry_test_hive_wire(int on);
+/* Exchange hive IDX's held state (see hive_load_best) with VALUE. */
+int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
+/* The copy hive_load_best takes for the hive at PATH, its path in OUT[160]; NULL for none. */
+const char *hive_source_for_test(const char *path, char *out);
+/* Times a hive was marked, and trees read for a save without the lock that
+ * every change is made under, both since the last call. */
+uint32_t registry_test_mark_count(void);
+uint32_t registry_test_unlocked_reads(void);
 /* 1 while a save of the hive at PATH runs. */
 int registry_test_save_locked(const char *path);
 /* Take (HOLD != 0) or release the save lock of the hive at PATH, as a save of

@@ -1054,8 +1054,58 @@ int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dire
         !dir_node->ops || !dir_node->ops->readdir_entry)
         return VFS_DIR_ERROR;
     out->has_stat = 0;
+    out->no_file = 0;
     out->short_name[0] = '\0';
     return dir_node->ops->readdir_entry(dir_node, index, out);
+}
+
+/* What `dir`'s listing says of `name`, by its long or its 8.3 spelling. */
+static int dir_lists(struct vfs_node *dir, const char *name)
+{
+    struct vfs_dirent de;
+    uint32_t i;
+    int rc;
+
+    for (i = 0; (rc = vfs_readdir_entry(dir, i, &de)) == VFS_DIR_ENTRY; i++)
+        if (names_equal(de.name, name) || (de.short_name[0] && names_equal(de.short_name, name)))
+            return de.no_file ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;
+    return rc == VFS_DIR_END ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
+}
+
+int vfs_name_state(const char *path)
+{
+    struct vfs_node *dir, *next;
+    char part[VFS_MAX_NAME];
+    const char *p;
+    uint32_t n;
+    int idx, listed;
+
+    if (!path)
+        return VFS_NAME_UNKNOWN;
+    idx = parse_drive(path, &p);
+    if (idx < 0 || !mounts[idx].mounted || !mounts[idx].root)
+        return VFS_NAME_UNKNOWN;
+    if (!parts_fit(p))
+        return VFS_NAME_ABSENT;         /* longer than any name is */
+    dir = mounts[idx].root;
+    for (;;) {
+        while (*p == '\\' || *p == '/')
+            p++;
+        if (*p == '\0')
+            return VFS_NAME_PRESENT;
+        for (n = 0; *p != '\0' && *p != '\\' && *p != '/'; p++)
+            part[n++] = *p;
+        part[n] = '\0';
+        if (!(dir->type & VFS_DIRECTORY))
+            return VFS_NAME_ABSENT;     /* nothing is inside a file */
+        next = (dir->ops && dir->ops->finddir) ? dir->ops->finddir(dir, part) : (struct vfs_node *)0;
+        if (!next) {
+            listed = dir_lists(dir, part);
+            /* Listed, yet not opened: what is below it was never seen. */
+            return (listed == VFS_NAME_PRESENT && *p != '\0') ? VFS_NAME_UNKNOWN : listed;
+        }
+        dir = next;
+    }
 }
 
 int vfs_node_name(struct vfs_node *node, char *out, uint32_t cap)

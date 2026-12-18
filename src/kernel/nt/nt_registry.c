@@ -1024,11 +1024,14 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
         /* Rollback: if we just created this mountpoint, remove it so the
          * failed load does not leave an orphaned key in the tree. */
         if (disposition == REG_CREATED_NEW_KEY && mount_key->key)
-            RegDeleteKeyDirect(mount_key->key);
+            RegUnloadHive(mount_key->key);      /* with the part of the file it took */
+        else
+            registry_mark_dirty(mount_key->key);
         RegCloseKey(mount_key);
         return STATUS_REGISTRY_CORRUPT;
     }
 
+    registry_mark_dirty(mount_key->key);    /* loaded into a hive, its keys are that hive's to save */
     RegCloseKey(mount_key);
     return STATUS_SUCCESS;
 }

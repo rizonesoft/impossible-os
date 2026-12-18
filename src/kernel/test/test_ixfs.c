@@ -2153,6 +2153,7 @@ struct ixfs_mc_disk {
     uint64_t  zero_lba;          /* the next read of this sector comes back with zero_len bytes zeroed at */
     uint32_t  zero_at, zero_len; /* zero_at, once; zero_len 0 = none */
     uint32_t  zero_skip;         /* after this many whole reads of it */
+    void (*stall)(void);         /* the next write calls it, then fails */
 };
 
 static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
@@ -2178,6 +2179,13 @@ static int ixfs_mc_write(uint64_t lba, uint32_t count, const void *buf, void *da
 {
     struct ixfs_mc_disk *m = (struct ixfs_mc_disk *)data;
 
+    if (m->stall) {
+        void (*stall)(void) = m->stall;
+
+        m->stall = (void (*)(void))0;
+        stall();
+        return -1;
+    }
     if (m->mark && *m->mark == HIVE_MARK_CLEAN)
         m->clean_writes++;
     if (m->touch) {
@@ -2464,8 +2472,8 @@ static int ixfs_hv_save(const char *path, uint8_t fill)
  * no copy is valid or the bytes of two saves are mixed. */
 static uint8_t ixfs_hv_loads(const char *path, uint8_t *buf, uint32_t size)
 {
-    char lp[160], bp[160];
-    const char *src = hive_best_source(path, lp, bp);
+    char from[160];
+    const char *src = hive_source_for_test(path, from);
     struct vfs_node *n = src ? vfs_open(src, VFS_O_READ) : (struct vfs_node *)0;
     uint32_t i, count[3] = {0, 0, 0};
     int got;
@@ -2604,6 +2612,80 @@ static void test_ixfs_hive_save_cut_short(void)
     ixfs_mc_release(vol);
 }
 
+/* A save whose Nth device flush fails leaves copies that read back whole from
+ * the device's cache and may not be on the medium. The save after it, cut at
+ * any write, still leaves a whole hive: it has a journal flushed before it
+ * writes the hive over from it. */
+static void test_ixfs_hive_save_after_failed_flush(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(synced, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, 16384u);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char path[] = "Z:\\A.HIV";
+    uint32_t writes = 0, flush, flushes, cut, bad = 0, refused = 0;
+    int first, second;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    path[0] = ixfs_hv_letter(vol);
+    if (!path[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    TEST_ASSERT_EQ(ixfs_hv_save(path, 'O'), 0, "holds a hive");
+    (void)vfs_unmount(path[0]);
+    __builtin_memcpy(before, disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "which mounts");
+    path[0] = ixfs_hv_letter(vol);
+    flushes = m.syncs;
+    TEST_ASSERT_EQ(ixfs_hv_save(path, 'P'), 0, "and saves");
+    flushes = m.syncs - flushes;
+    TEST_ASSERT(flushes > 2u, "flushing the device");
+    (void)vfs_unmount(path[0]);
+    for (flush = 1u; flush <= flushes; flush++)
+        for (cut = 0, second = -1; second != 0 && cut < 400u; cut++) {
+            __builtin_memcpy(disk, before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+            __builtin_memcpy(synced, before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+            if (ixfs_mc_mount(vol, &d, &m, &writes) != 0)
+                bad++;
+            path[0] = ixfs_hv_letter(vol);
+            m.synced = (uint8_t *)synced;
+            m.unsynced = 0;
+            m.cut = 1;
+            m.cut_after = 1000000u;
+            m.fail_flush_in = flush;
+            first = ixfs_hv_save(path, 'P');
+            m.fail_flush_in = 0;
+            refused += first != 0 ? 1u : 0u;
+            m.cut_after = cut;
+            second = ixfs_hv_save(path, 'Q');
+            m.cut = 0;
+            m.synced = (uint8_t *)0;
+            __builtin_memcpy(disk, synced, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+            (void)vfs_unmount(path[0]);
+            if (ixfs_mc_mount(vol, &d, &m, &writes) != 0)
+                bad++;
+            path[0] = ixfs_hv_letter(vol);
+            if (ixfs_hv_loads(path, (uint8_t *)buf, 16384u) == 0)
+                bad++;
+            (void)vfs_unmount(path[0]);
+        }
+    TEST_ASSERT(refused != 0u, "a save whose flush fails says so");
+    TEST_ASSERT_EQ(bad, 0u, "and the save after it, cut anywhere, leaves a whole hive");
+    ixfs_mc_release(vol);
+}
+
 /* The transactions a second save of a hive of `values` values takes. */
 static uint32_t ixfs_hv_txns(struct ixfs_volume *vol, const char *path, uint32_t values)
 {
@@ -2682,8 +2764,13 @@ static void test_ixfs_hive_flush_marks(void)
         if (f)
             vfs_close(f);
         TEST_ASSERT_EQ(ixfs_hv_save(path, 'Q'), 0, "a save still works");
-        TEST_ASSERT_EQ(ixfs_hv_loads(bak, (uint8_t *)buf, 16384u), 'O',
-                       "and puts no unloadable hive over the good backup");
+        TEST_ASSERT_EQ(ixfs_hv_loads(bak, (uint8_t *)buf, 16384u), 'P', "and backs up the hive");
+        {
+            struct vfs_stat st = {0};
+
+            TEST_ASSERT(vfs_stat(bak, &st) == 0 && st.size < HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE,
+                        "without what followed its payload");
+        }
     }
     dirty = 1;
     m.failed = 1;
@@ -4263,6 +4350,191 @@ static void test_hive_flush_waits_for_save(void)
     ixfs_mc_release(vol);
 }
 
+static const char *s_stall_hive;
+static uint32_t s_stall_waiters;
+static int s_stall_tid;
+
+/* Inside a write of a running save: start power off's flush on another thread
+ * and come back once it waits for this save. */
+static void hive_stall_for_a_waiter(void)
+{
+    uint64_t end = mono_ns() + 2000000000ULL;
+
+    s_stall_tid = kthread_create(hive_flush_worker, (void *)0, 0);
+    while (s_stall_tid >= 0 && registry_test_save_waiters(s_stall_hive) == 0 && mono_ns() < end)
+        yield();
+    s_stall_waiters = registry_test_save_waiters(s_stall_hive);
+}
+
+/* A save stopped inside a device write, with power off's flush waiting for it,
+ * then failed: the mark it leaves has the waiter save the hive. And a hive held because a better
+ * copy could not be read is written by no flush, and keeps its mark, until it
+ * is held no longer. */
+static void test_hive_flush_after_a_save_that_fails(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, 16384u);
+    static reg_key_t hang;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    reg_key_t *hang_at = &hang, **parent = &hang_at;
+    char file[] = "Z:\\A.HIV";
+    const char *path = file;
+    uint8_t marks[REG_HIVE_COUNT];
+    uint32_t writes = 0, i;
+    int was, held;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("registry");
+    TEST_KLOG_SUPPRESS("ixfs");
+    if (!vfs_is_mounted('C')) {
+        TEST_SKIP("C: is not mounted");
+        return;
+    }
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    TEST_KLOG_EXPECT("hive", "Journal write failed");
+    TEST_KLOG_EXPECT("registry", "Flush FAILED for hive");
+    TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "holds a hive");
+    was = registry_test_hive_wire(1);
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
+    held = registry_test_hive_held_swap(0, 0);
+    registry_test_hive_swap(0, &parent, &path);
+    hive_flush_hang(&hang, ixfs_hv_tree('Q'));
+    (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
+    __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
+    s_stall_hive = file;
+    s_stall_waiters = 0;
+    s_stall_tid = -1;
+    m.stall = hive_stall_for_a_waiter;
+    TEST_ASSERT_EQ(registry_flush_checked(), 1, "a save whose write fails is reported");
+    TEST_ASSERT_EQ(s_stall_waiters, 1u, "a second flush waiting for it meanwhile");
+    if (s_stall_tid >= 0)
+        thread_join((uint32_t)s_stall_tid);
+    TEST_ASSERT(__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) == 1u && s_fw_status == 0,
+                "which returns with nothing left to save");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "the mark saying so");
+    TEST_ASSERT_EQ(ixfs_hv_loads(file, (uint8_t *)buf, 16384u), 'Q', "having saved the last values itself");
+
+    hive_flush_hang(&hang, ixfs_hv_tree('O'));
+    (void)registry_test_hive_held_swap(0, 1);
+    (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
+    writes = m.writes;
+    TEST_ASSERT(registry_flush_checked() == 1 && registry_flush_checked() == 1, "a held hive is not saved, nor again");
+    TEST_ASSERT_EQ(RegFlushKey(HKEY_LOCAL_MACHINE), ERROR_REGISTRY_IO_FAILED, "nor by RegFlushKey");
+    registry_save_all();
+    TEST_ASSERT(m.writes == writes && ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'Q',
+                "nothing is written over the newer values");
+    TEST_ASSERT_EQ(registry_test_hive_held_swap(0, 0), 1, "it stays held");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY), HIVE_MARK_DIRTY, "and marked");
+    TEST_ASSERT(registry_flush_checked() == 0 && ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'O',
+                "held no longer, it is saved");
+
+    registry_test_hive_swap(0, &parent, &path);
+    (void)registry_test_hive_held_swap(0, (uint8_t)held);
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        (void)registry_test_hive_dirty_swap(i, marks[i]);
+    (void)registry_test_hive_wire(was);
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A path of several new keys marks its hive once. Loading a file marks nothing by itself; NtLoadKey marks the
+ * hive it loaded into, and unloading a volatile key none. A flush of a lasting
+ * key under a volatile one succeeds and saves nothing. */
+static void test_hive_marks_once(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\A.HIV", target[] = "\\Registry\\Machine\\SYSTEM\\MarkL";
+    uint8_t marks[REG_HIVE_COUNT];
+    uint32_t writes = 0, i;
+    int was;
+    HKEY k = (HKEY)0;
+
+    was = registry_test_hive_wire(1);
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
+    (void)registry_test_mark_count();
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM\\A\\B\\C", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k,
+                                  NULL),
+                   ERROR_SUCCESS, "four new keys in one call");
+    TEST_ASSERT_EQ(registry_test_mark_count(), 1u, "mark their hive once");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "which is marked");
+    if (k)
+        (void)RegCloseKey(k);
+
+    k = (HKEY)0;
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM\\A\\B", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS,
+                   "a lasting key");
+    if (k) {
+        reg_key_t *above = k->key->parent;
+
+        above->flags |= REG_FLAG_VOLATILE;
+        (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
+        TEST_ASSERT_EQ(RegFlushKey(k), ERROR_SUCCESS, "under a volatile one flushes as a key no file holds");
+        TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "with its hive left to the next flush");
+        (void)RegCloseKey(k);
+        TEST_ASSERT_EQ(RegUnloadHive(above), ERROR_SUCCESS, "the volatile key unloads");
+        TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "and marks nothing");
+    }
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM");
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (file[0]) {
+        OBJECT_ATTRIBUTES to = {0}, from = {0};
+        UNICODE_STRING to_name = {0}, from_name = {0};
+
+        to_name.Buffer = (uint16_t *)(uintptr_t)target;         /* the registry services take ASCII here */
+        from_name.Buffer = (uint16_t *)(uintptr_t)file;
+        to.Length = from.Length = sizeof(to);
+        to.ObjectName = &to_name;
+        from.ObjectName = &from_name;
+        TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "holds a hive");
+        k = (HKEY)0;
+        if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+            ERROR_SUCCESS) {
+            (void)registry_test_hive_dirty_swap(0, 0);
+            TEST_ASSERT_EQ(hive_load(file, k->key), (int)IXFS_HV_VALUES, "which loads into a key");
+            TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "marking nothing");
+            (void)RegCloseKey(k);
+        }
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtLoadKey, (uint64_t)(uintptr_t)&to, (uint64_t)(uintptr_t)&from, 0, 0, 0, 0),
+                       STATUS_SUCCESS, "loaded as a program does");
+        TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "the hive it went into is marked");
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
+        (void)vfs_unmount(file[0]);
+    } else {
+        TEST_SKIP("no free drive letter");
+    }
+    ixfs_mc_release(vol);
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        (void)registry_test_hive_dirty_swap(i, marks[i]);
+    (void)registry_test_hive_wire(was);
+}
+
 /* Make HKLM\SYSTEM\MarkT and take SYSTEM's mark. Returns that mark. */
 static int hive_mark_key(HKEY *k)
 {
@@ -5376,6 +5648,11 @@ void test_register_ixfs(void)
                             test_hive_flush_waits_for_save, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive is marked once its key is made or gone",
                             test_hive_mark_follows_the_change, TEST_CAT_FS);
+    test_suite_register_cat("Registry: a flush after a save that fails, and a held hive",
+                            test_hive_flush_after_a_save_that_fails, TEST_CAT_FS);
+    test_suite_register_cat("Registry: one change marks its hive once", test_hive_marks_once, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a hive save after a failed device flush",
+                            test_ixfs_hive_save_after_failed_flush, TEST_CAT_FS);
     test_suite_register_cat("Registry: a volatile key marks no hive", test_hive_volatile_key_marks_nothing,
                             TEST_CAT_FS);
     test_suite_register_cat("Registry: the root of a live hive is not removed", test_hive_root_is_not_removed,

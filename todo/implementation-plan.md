@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                      | none       |    10 |
+| [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                      | none       |    15 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
@@ -1647,7 +1647,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [/]  | `D02 T34 §3`  | Smoke Test Fails on Any `[FAIL]` in Its Own Log                                                   | none       |     4 |
 | [ ]  | `D02 T34 §4`  | Surface the Platform Blind Spots in the Run Summary                                               | none       |     4 |
 | [/]  | `D02 T34 §5`  | Rate-Limit the Repeat-Offender Warnings That Produce 86% of the Volume                            | none       |     4 |
-| [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                             | none       |    16 |
+| [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                             | none       |    17 |
 | [ ]  | `D02 T35 §2`  | Registry Save/Restore Hive Bodies and Transactional Load                                          | none       |     4 |
 | [ ]  | `D02 T35 §3`  | Quota Enforcement and Job Memory Accounting                                                       | none       |     8 |
 | [ ]  | `D02 T35 §4`  | Module Identity and ELF Unwind Registration                                                       | none       |     5 |

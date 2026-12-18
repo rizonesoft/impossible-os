@@ -120,7 +120,7 @@ struct vfs_stat {
 /* One directory entry. A filesystem that reads the entry's metadata while
  * listing it (the inode, the directory record) hands it over in `st` and sets
  * `has_stat`, so a listing needs no node for every child; vfs_readdir_entry
- * clears `has_stat` before asking. `short_name` is the 8.3 alias the disk
+ * clears `has_stat` and `no_file` before asking. `short_name` is the 8.3 alias the disk
  * stores for an entry whose long name differs from it, spelled as stored
  * (UTF-8, case kept), and empty otherwise; vfs_readdir_entry clears it. */
 struct vfs_dirent {
@@ -128,6 +128,7 @@ struct vfs_dirent {
     uint32_t inode;
     uint8_t  type;   /* VFS_FILE or VFS_DIRECTORY */
     uint8_t  has_stat;
+    uint8_t  no_file;    /* nothing is behind the name: a crash kept it and not its file */
     struct vfs_stat st;
     char     short_name[VFS_SHORT_NAME_MAX];
 };
@@ -350,6 +351,15 @@ int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8
  * the last entry, or VFS_DIR_ERROR when the directory could not be read (or
  * dir_node is not a directory with the readdir_entry op). */
 int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dirent *out);
+
+/* Whether a file or folder is at `path`, for a caller about to act on one
+ * being missing: a failed open does not say. ABSENT only when the folder was
+ * listed to its end without the name, or the name has no file behind it;
+ * UNKNOWN when some folder on the way could not be read. */
+#define VFS_NAME_PRESENT  1
+#define VFS_NAME_ABSENT   0
+#define VFS_NAME_UNKNOWN (-1)
+int vfs_name_state(const char *path);
 
 /* The name of the file `node` has open, copied into out[cap] as the filesystem
  * holds it (see the `name` op). 0, or -1 when it does not fit. */

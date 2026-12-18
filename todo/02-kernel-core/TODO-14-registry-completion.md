@@ -786,29 +786,37 @@ From the stamped section 12:
 > **Spawned-by:** section 51 (review) of [TODO-12-native-api-ssdt section 51](TODO-12-native-api-ssdt.md#51-review-follow-up-volume-facts-from-the-volume-serial-sizes-and-file-system-name)
 > **User impact:** a disk error or damage in a hive file can load half-old settings, or replace good settings with an older copy.
 
-Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found these faults in the hive save and load. A hive, its journal and its backup are three copies; a save or a load must never replace a whole copy with one it could not check. A complete draft with tests is on the local branch `work/hive-v2` (`9daaf325f`); take the registry, FAT32-test and `vfs_name_state` parts from it, review them as new code, and delete the branch once its content is on main. The draft does not build as it stands: `test_registry.c` needs `kernel/fs/vfs.h` and `kernel/test/klog_suppress.h`.
+Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found these faults in the hive save and load. A hive, its journal and its backup are three copies; a save or a load must never replace a whole copy with one it could not check.
 
-- [ ] Hive format version 2: `data_crc` under the header CRC covers the payload; version 1 still loads and the next save rewrites it (`todo/answers.md` Q168)
-  - `hive_header_t` is 4104 bytes today (the padding assumes 96 bytes of fields, there are 104); make it one page and pin it with `_Static_assert`
-- [ ] A whole backup is never replaced by a hive that does not validate
-  - Already shipped with TODO-12 §51: the journal reaches the device before the hive is touched and its magic goes last, the hive before its journal is retired, a journal is finished before the next save writes over it, and a save cut after any device write loads whole (`test_ixfs_hive_save_cut_short`)
-- [ ] A hive, journal or backup that cannot be read is never written over, restored over or taken as absent
-  - A name is absent only when its folder was listed to the end without it (`vfs_name_state`); an older-format copy never replaces a newer one
-- [ ] A hive loaded from a fallback while a better copy could not be read is never saved over that copy
-  - P1, plan pass of TODO-12 §51 at `d1de0ec3f`: `hive_best_source` drops the unresolved state after loading, so an older tree is later saved over the newer hive; keep that state per hive until the better copy is read. The draft holds an unbuilt fix (`hive_load_best`, `hive_save_loaded`)
-- [ ] A registry grown past `HIVE_MAX_DATA_SIZE` is saved as a hive no load accepts
-  - Found in TODO-12 §51: `hive_save` checks only its own buffer, so a tree over 1 MiB replaces the last loadable hive; save and load must share one limit, and a tree over it must keep the old copy and say so
-- [ ] Unloading a volatile key marks its parent's hive, so an unchanged hive is written again (TODO-12 §52 performance)
-  - `RegUnloadHive`: ask `hive_mask_of(key)` before the unlink, `hive_mark_mask` after, as the delete paths do; extend `test_hive_volatile_key_marks_nothing`
-- [ ] `RegFlushKey` on a lasting key under a volatile one saves the whole hive, and can fail for a key no file holds (TODO-12 §52 last round)
-  - Ask `hive_mask_of(key)`, which looks at every ancestor, not the key's own flag; test that it succeeds and writes nothing
-- [ ] A test fails a real running save while a checked flush waits for it (TODO-12 §52 completion)
-  - `test_hive_flush_waits_for_save` sets the mark by hand; hold a RAM-disk write open, start the flush, fail the write, and check the flush tries again or fails with the mark kept
-- [ ] A path of several new keys finds its hive again for each one (TODO-12 §52 performance)
-  - `reg_walk_path_ex`: find the hive once and mark once, also when a later component fails
-- [ ] Commit: `"registry: a hive copy is proven whole before another is replaced"`
+- [x] Hive format version 2: `data_crc`, under the header CRC, covers the payload; version 1 loads and the next save rewrites it (`todo/answers.md` Q168)
+  - `hive_header_t` is one page, pinned with its `data_crc` offset by `_Static_assert`
+- [x] A whole backup is never replaced by a hive that does not validate: `hive_back_up` writes only the image `hive_settle_old` proved
+- [x] A hive or journal that cannot be read stops the save with no copy written; an unreadable backup stays as it is and the save goes on
+  - A name is absent only when its folder was listed to the end without it (`vfs_name_state`); a newer format than this system reads counts as unreadable
+  - A version-1 journal or backup source never replaces a version-2 copy (`hive_older_format`)
+- [x] A hive loaded while a better copy could not be read is held: no flush saves it, and its mark stays (`hive_desc_t.held`, `hive_load_best`)
+- [x] Save and load share one limit: a tree over `HIVE_MAX_DATA_SIZE` is refused, the old copy kept and the reason logged (`hive_snapshot`)
+- [x] Unloading a volatile key marks no hive (`RegUnloadHive` asks `hive_mask_of(key)` before the unlink)
+- [x] `RegFlushKey` on a key no file holds succeeds and writes nothing, also under a volatile ancestor and with no `C:` volume
+- [x] A test fails a real running save while a checked flush waits for it, and the waiting flush saves (`test_hive_flush_after_a_save_that_fails`)
+- [x] A path of several new keys finds and marks its hive once (`reg_walk_path_ex`)
+- [x] A whole journal is flushed to the device before replay touches the hive (`hive_settle`; plan pass P1)
+  - Test: each device flush of a save fails in turn, and the next save is cut after every write (`test_ixfs_hive_save_after_failed_flush`)
+- [x] A save reads the tree in one hold of the lock every change is made under, so no value is half old (`hive_snapshot`; plan pass P1)
+- [x] A save measures the tree to the parser's depth limit before it writes it out, so a deep tree cannot overflow the stack (`hive_measure`; plan pass P1)
+- [x] The test checkpoint says what an unreadable backup does (plan pass P2)
+- [x] Loading a file marks no hive by itself; `NtLoadKey` marks the one it loaded into, and a failed load leaves no key behind
+- [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
-**Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive, its journal or its backup unreadable, no copy is written; a transient read failure, then two saves, keeps the newer values; a version-1 hive still loads.
+**Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS (the five FAT32 hive suites, the IXFS hive save suites and the registry flush and mark suites).
+> **Notes:**
+> - Shipped: hive format 2, `hive_snapshot`, `hive_settle_old`, `hive_back_up`, `hive_load_best`, `vfs_name_state`, and the `held` state of a hive.
+> - Integrates: every save and flush, `NtLoadKey`, `RegUnloadHive`, and the boot load once 02-kernel-core/TODO-35 section 1 wires `registry_load_hives()` in.
+> - A load writes nothing to the disk; the next save finishes a journal or replaces a damaged hive, and a load from another copy marks the hive for that save.
+> - Canonical doc: [Registry](../../docs/kernel/registry.md).
+> - Scope boundary: deeper trees are section 16; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
 
 ---
 
@@ -818,7 +826,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 | --- | ------------------------------------- | ---------------------------- | --------------------------------- | ------------------------------------------------------- |
 | 💎  | Hierarchical typed key/value store    | ✅ Full                      | ⚠️ dconf (GNOME), ini files       | ✅ Done -- `reg_key_t` tree                             |
 | 💎  | Win32 `RegXxx` API                    | ✅ Native                    | ❌ N/A                            | ✅ Done -- complete native API                          |
-| 💎  | Persistent hive + crash-safe WAJ      | ✅ `.LOG1`/`.LOG2`           | ⚠️ dconf binary db, no WAJ        | ✅ Done -- `.hive.log` WAJ                              |
+| 💎  | Persistent hive + crash-safe WAJ      | ✅ `.LOG1`/`.LOG2`           | ⚠️ dconf binary db, no WAJ        | ✅ `.hive.log` WAJ, payload checksum (§17)              |
 | 💎  | Key `LastWriteTime` (FILETIME)        | ✅ Every key                 | ❌ N/A                            | ✅ FILETIME read-time (§1)                              |
 | 💎  | KEY_* access rights enforcement       | ✅ Full                      | ❌ N/A                            | 🔄 handle-mask enforced (§1); DACL SeAccessCheck T15 §5 |
 | 💎  | Registry symlinks (REG_LINK)          | ✅ CurrentControlSet, etc.   | ❌ N/A                            | ⚠️ Resolution done; API ⬜ §12                          |

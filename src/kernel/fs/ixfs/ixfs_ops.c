@@ -582,6 +582,7 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
                     return VFS_DIR_ERROR;
                 }
                 out->type = (tmp.i_mode & IXFS_S_DIR) ? VFS_DIRECTORY : VFS_FILE;
+                out->no_file = ixfs_inode_is_free(&tmp) ? 1u : 0u;
                 out->st.size = tmp.i_size;
                 out->st.type = out->type;
                 out->st.ctime = tmp.i_ctime;

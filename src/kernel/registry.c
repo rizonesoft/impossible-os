@@ -1031,13 +1031,16 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses)
 
 /* ---- Path walker ---- */
 
+static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path, int create, uint32_t final_new_flags,
+                                   int *out_created);
+
 /* Walk a backslash-separated path from 'start'.
  * If 'create' is non-zero, create missing keys along the way.
  * Follows REG_LINK keys transparently.
  * Returns the final key, or NULL if not found / alloc failed. */
-static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
-                                   int create, uint32_t final_new_flags,
-                                   int *out_created)
+static reg_key_t *reg_walk_path_made(reg_key_t *start, const char *path,
+                                     int create, uint32_t final_new_flags,
+                                     int *out_created, reg_key_t **first_made)
 {
     reg_key_t *cur = start;
     char component[REG_MAX_KEY_NAME + 1];
@@ -1109,11 +1112,8 @@ static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
                 child = reg_create_child_ex(cur, component, cflags, &last_created);
                 if (!child) return (reg_key_t *)0;
                 reg_kcb_insert(cur, child);
-                /* A key made with no value is a change to save too. Only a
-                 * caller that asks what was made: loading a hive changes
-                 * nothing in it. */
-                if (out_created && last_created)
-                    registry_mark_dirty(child);
+                if (last_created && !*first_made)
+                    *first_made = child;
                 cur = child;
             } else {
                 return (reg_key_t *)0;
@@ -1135,6 +1135,21 @@ static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
     if (out_created)
         *out_created = last_created;
     return cur;
+}
+
+static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
+                                   int create, uint32_t final_new_flags,
+                                   int *out_created)
+{
+    reg_key_t *made = (reg_key_t *)0;
+    reg_key_t *key = reg_walk_path_made(start, path, create, final_new_flags, out_created, &made);
+
+    /* A key made with no value is a change to save too, and every key made is
+     * below the first, in its hive: one mark, also when a later part of the
+     * path failed. Only for a caller that asks what was made. */
+    if (out_created && made)
+        registry_mark_dirty(made);
+    return key;
 }
 
 static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
@@ -2148,11 +2163,12 @@ long RegUnloadHive(reg_key_t *key)
             return ERROR_ACCESS_DENIED;
         }
         int affects = reg_key_affects_panic_policy_locked(key);
+        uint32_t hives = hive_mask_of(key);   /* the hive it was mounted inside, if any */
         reg_remove_child(dparent, key);
         key->name[0] = '\0';
         key->flags = 0;
         reg_free_values_locked(key);
-        registry_mark_dirty(dparent);   /* the hive it was mounted inside, if any */
+        hive_mark_mask(hives);
         if (affects)
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
@@ -3759,41 +3775,47 @@ static int hive_buf_write_u32(hive_buf_t *b, uint32_t v)
 
 static int hive_buf_write_bytes(hive_buf_t *b, const uint8_t *data, uint32_t len)
 {
-    uint32_t i;
     if (!b || (!data && len != 0)) return -1;
     if (b->pos > b->cap || len > b->cap - b->pos) return -1;
-    for (i = 0; i < len; i++)
-        b->buf[b->pos++] = data[i];
+    __builtin_memcpy(b->buf + b->pos, data, len);
+    b->pos += len;
     return 0;
 }
 
 /* ---- Depth-first serialization ---- */
 
-/* Count total keys and values in a subtree */
-static void hive_count(reg_key_t *key, uint32_t *nkeys, uint32_t *nvals)
+/* Add the keys, the values and the payload bytes of a subtree: 0, or -1 when
+ * it nests deeper than a load reads, which also bounds this and the walk that
+ * writes it on the kernel stack. The root is depth 0. */
+static int hive_measure(const reg_key_t *key, uint32_t depth, uint32_t *nkeys, uint32_t *nvals, uint32_t *bytes)
 {
     uint32_t b;
-    reg_value_t *v;
+    const reg_value_t *v;
 
+    if (depth > HIVE_MAX_PARSE_DEPTH)
+        return -1;
     (*nkeys)++;
+    *bytes += 6u + (uint32_t)reg_strlen(key->name);
 
-    for (v = key->values; v; v = v->next)
+    for (v = key->values; v; v = v->next) {
         (*nvals)++;
+        *bytes += 10u + (uint32_t)reg_strlen(v->name) + v->data_size;
+    }
 
     for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = key->children[b];
-        while (c) {
-            /* Volatile subtrees are RAM-only -- exclude from header totals so
-             * they match hive_serialize_key's emitted payload. */
-            if (!(c->flags & REG_FLAG_VOLATILE))
-                hive_count(c, nkeys, nvals);
-            c = c->hash_next;
-        }
+        const reg_key_t *c;
+
+        /* Volatile subtrees are RAM-only: left out here as they are from the
+         * payload hive_serialize_key writes. */
+        for (c = key->children[b]; c; c = c->hash_next)
+            if (!(c->flags & REG_FLAG_VOLATILE) && hive_measure(c, depth + 1u, nkeys, nvals, bytes) != 0)
+                return -1;
     }
+    return 0;
 }
 
 /* Serialize one key and its values, then recurse into children */
-static int hive_serialize_key(hive_buf_t *buf, reg_key_t *key)
+static int hive_serialize_key(hive_buf_t *buf, const reg_key_t *key)
 {
     uint16_t name_len = (uint16_t)reg_strlen(key->name);
     uint16_t val_count = (uint16_t)key->value_count;
@@ -3883,55 +3905,160 @@ static int hive_write_through(struct vfs_node *f, uint32_t len, const uint8_t *b
     return vfs_flush(f) == 0 ? 0 : -1;
 }
 
-/* A write is a transaction of its own on the volume, whatever its length, so
- * a copy goes in pieces of up to this many pages. */
-#define HIVE_COPY_PAGES 64u
+/* ---- One copy of a hive, read and checked ---- */
 
-/* Copy a hive, at most the longest a load takes: a longer file is no hive, and
- * copying it would put an unloadable file over a good backup. */
-static int hive_copy_file(const char *src_path, const char *dst_path)
+/* What reading a copy says. Only a copy read to its end is ever NONE: one the
+ * device, or memory, did not let us look at may be the newest, so it is never
+ * written over and never taken as missing. */
+#define HIVE_WHOLE   0      /* every check passed: the image holds its bytes */
+#define HIVE_NONE   (-1)    /* not there, cut short, or damaged */
+#define HIVE_UNREAD (-2)    /* not known */
+
+typedef struct {
+    uint8_t *buf;           /* the header page, then the payload */
+    uint32_t pages;
+    uint32_t len;           /* header and payload */
+} hive_image_t;
+
+static hive_header_t *hive_image_header(const hive_image_t *img)
 {
-    struct vfs_node *src, *dst;
-    uint8_t *copy_buf;
-    uint32_t offset = 0, pages;
-    int n, rc = 0;
+    return (hive_header_t *)img->buf;
+}
 
-    src = vfs_open(src_path, HIVE_VFS_O_READ);
-    if (!src) return -1;
-    if (src->size > (uint64_t)HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE) {
-        vfs_close(src);
-        return -1;
-    }
+static void hive_image_free(hive_image_t *img)
+{
+    if (img->buf)
+        pmm_free_run(img->buf, img->pages);
+    img->buf = (uint8_t *)0;
+}
 
-    pages = src->size / PMM_FRAME_SIZE < HIVE_COPY_PAGES ? (uint32_t)(src->size / PMM_FRAME_SIZE) + 1u :
-                                                           HIVE_COPY_PAGES;
-    copy_buf = (uint8_t *)pmm_alloc_run(pages);
-    if (!copy_buf && pages > 1u) {
-        pages = 1;                      /* no run that long is free: a page at a time */
-        copy_buf = (uint8_t *)pmm_alloc_run(1);
-    }
-    dst = copy_buf ? hive_open_write(dst_path) : (struct vfs_node *)0;
-    if (!dst) {
-        vfs_close(src);
-        if (copy_buf)
-            pmm_free_run(copy_buf, pages);
-        return -1;
-    }
+/* Read LEN bytes at OFF: a read may stop early, and only one of no bytes is
+ * the file's end. */
+static int hive_read_all(struct vfs_node *f, uint32_t off, uint32_t len, uint8_t *buf)
+{
+    uint32_t done = 0;
 
-    while ((n = vfs_read(src, offset, pages * (uint32_t)PMM_FRAME_SIZE, copy_buf)) > 0) {
-        if (vfs_write(dst, offset, (uint32_t)n, copy_buf) != n) {
-            rc = -1;
-            break;
+    while (done < len) {
+        int n = vfs_read(f, off + done, len - done, buf + done);
+
+        if (n < 0)
+            return HIVE_UNREAD;
+        if (n == 0)
+            return HIVE_NONE;
+        done += (uint32_t)n;
+    }
+    return HIVE_WHOLE;
+}
+
+static int hive_read_header(struct vfs_node *f, const char *path, hive_header_t *hdr)
+{
+    uint32_t saved, computed;
+    int rc = hive_read_all(f, 0, HIVE_HEADER_SIZE, (uint8_t *)hdr);
+
+    if (rc != HIVE_WHOLE)
+        return rc;
+    if (hdr->magic == 0)
+        return HIVE_NONE;       /* a retired journal, or one whose writing was cut short */
+    if (hdr->magic != HIVE_MAGIC) {
+        klog(LOG_WARN, "hive", "Bad magic in '%s': 0x%x (expected REGH)", path, (uint64_t)hdr->magic);
+        return HIVE_NONE;
+    }
+    saved = hdr->checksum;
+    hdr->checksum = 0;
+    computed = hive_crc32((const uint8_t *)hdr, HIVE_HEADER_SIZE);
+    hdr->checksum = saved;
+    if (computed != saved) {
+        klog(LOG_WARN, "hive", "CRC32 mismatch in '%s': file=0x%x computed=0x%x", path, (uint64_t)saved,
+             (uint64_t)computed);
+        return HIVE_NONE;
+    }
+    if (hdr->version > HIVE_VERSION) {
+        klog(LOG_WARN, "hive", "'%s' is of hive version %u, newer than this system reads", path,
+             (uint64_t)hdr->version);
+        return HIVE_UNREAD;
+    }
+    return hive_header_fields_ok(hdr) ? HIVE_WHOLE : HIVE_NONE;
+}
+
+static int hive_check_payload(const hive_image_t *img)
+{
+    const hive_header_t *hdr = hive_image_header(img);
+    const uint8_t *data = img->buf + HIVE_HEADER_SIZE;
+
+    if (hdr->version >= 2u && hive_crc32(data, hdr->data_size) != hdr->data_crc)
+        return HIVE_NONE;
+    return hive_validate_payload(data, hdr->data_size, hdr->total_keys, hdr->total_values, (uint32_t *)0,
+                                 (uint32_t *)0) == 0 ? HIVE_WHOLE : HIVE_NONE;
+}
+
+/* Read the copy at PATH. The image is the caller's to free only when WHOLE. */
+static int hive_read_image(const char *path, hive_image_t *img)
+{
+    struct vfs_node *f = vfs_open(path, HIVE_VFS_O_READ);
+    hive_header_t *hdr;
+    int rc = HIVE_UNREAD;
+
+    img->buf = (uint8_t *)0;
+    if (!f)
+        return vfs_name_state(path) == VFS_NAME_ABSENT ? HIVE_NONE : HIVE_UNREAD;
+    hdr = (hive_header_t *)pmm_alloc_run(1);
+    if (hdr)
+        rc = hive_read_header(f, path, hdr);
+    if (rc == HIVE_WHOLE) {
+        img->len = HIVE_HEADER_SIZE + hdr->data_size;
+        img->pages = (img->len + (uint32_t)PMM_FRAME_SIZE - 1u) / (uint32_t)PMM_FRAME_SIZE;
+        img->buf = (uint8_t *)pmm_alloc_run(img->pages);
+        rc = HIVE_UNREAD;
+        if (img->buf) {
+            __builtin_memcpy(img->buf, hdr, HIVE_HEADER_SIZE);
+            rc = hive_read_all(f, HIVE_HEADER_SIZE, hdr->data_size, img->buf + HIVE_HEADER_SIZE);
         }
-        offset += (uint32_t)n;
+        if (rc == HIVE_WHOLE)
+            rc = hive_check_payload(img);
+        if (rc == HIVE_NONE)
+            klog(LOG_WARN, "hive", "The contents of '%s' are damaged", path);
+        if (rc != HIVE_WHOLE)
+            hive_image_free(img);
     }
-    if (n < 0 || (rc == 0 && vfs_flush(dst) != 0))
-        rc = -1;
-
-    vfs_close(src);
-    vfs_close(dst);
-    pmm_free_run(copy_buf, pages);
+    if (hdr)
+        pmm_free_run(hdr, 1);
+    vfs_close(f);
     return rc;
+}
+
+/* Write an image over the copy at PATH and have the device hold it. */
+static int hive_write_image(const char *path, const hive_image_t *img)
+{
+    struct vfs_node *f = hive_open_write(path);
+    int rc;
+
+    if (!f)
+        return -1;
+    rc = hive_write_through(f, img->len, img->buf);
+    vfs_close(f);
+    return rc;
+}
+
+/* A whole copy read back may still be only in the device's cache, when the
+ * flush after it was written failed: nothing that rests on it is written over
+ * before a flush has succeeded. */
+static int hive_settle(const char *path)
+{
+    struct vfs_node *f = vfs_open(path, HIVE_VFS_O_WRITE);
+    int rc;
+
+    if (!f)
+        return -1;
+    rc = vfs_flush(f);
+    vfs_close(f);
+    return rc == 0 ? 0 : -1;
+}
+
+/* An older format proves less: a version-1 journal beside a whole version-2
+ * hive is a leftover, not the save that hive waits for. */
+static int hive_older_format(const hive_image_t *a, const hive_image_t *b)
+{
+    return hive_image_header(a)->version < 2u && hive_image_header(b)->version >= 2u;
 }
 
 /* ---- Retire a journal by zeroing its magic; the file stays for the next save ---- */
@@ -3947,22 +4074,6 @@ static int hive_invalidate_log(const char *log_path)
     rc = hive_write_through(f, 4, (const uint8_t *)&zero);
     vfs_close(f);
     return rc;
-}
-
-static int hive_validate_file(const char *path);
-
-/* A valid journal is a save that did not finish: copy it over the hive, then
- * retire it. 1 when it did, 0 when there is no valid journal, -1 when the copy
- * failed and the journal is still the copy to load. */
-static int hive_finish_journal(const char *filepath, const char *log_path)
-{
-    if (hive_validate_file(log_path) != 0)
-        return 0;
-    klog(LOG_WARN, "hive", "Recovering from journal: %s", log_path);
-    if (hive_copy_file(log_path, filepath) != 0)
-        return -1;
-    (void)hive_invalidate_log(log_path);   /* still valid: the next load copies the same bytes */
-    return 1;
 }
 
 /* ---- hive_save (journal-safe) ---- */
@@ -3988,154 +4099,205 @@ uint32_t hive_save_lock_of(const char *path)
     return (h ^ (h >> 16)) % HIVE_SAVE_LOCKS;
 }
 
-static int hive_save_locked(reg_key_t *root, const char *filepath)
+#ifdef KERNEL_TESTS
+static uint32_t s_unlocked_reads;
+
+uint32_t registry_test_unlocked_reads(void)
 {
-    uint32_t total_keys = 0, total_values = 0;
-    uint32_t buf_pages, buf_size, total_write;
-    uintptr_t buf_phys;
-    uint8_t *buf_ptr;
+    return __atomic_exchange_n(&s_unlocked_reads, 0u, __ATOMIC_SEQ_CST);
+}
+#endif
+
+/* The tree at ROOT as a hive file, into IMG: 0, or -1 with nothing to free.
+ * Read in one hold of the lock every change is made under, so no value is half
+ * old and half new; the copy is at most HIVE_MAX_DATA_SIZE bytes, and the
+ * memory is found, and the device written, with the lock free. */
+static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image_t *img)
+{
+    uint32_t keys, values, bytes, tries, i;
+    uint64_t lock_flags;
     hive_header_t *hdr;
     hive_buf_t ser;
-    struct vfs_node *f;
+    int rc = -1;
+
+    img->buf = (uint8_t *)0;
+    img->pages = 0;
+    for (tries = 0; tries < 4u; tries++) {
+        keys = values = bytes = 0;
+        ser.pos = 0;
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        rc = hive_measure(root, 0, &keys, &values, &bytes);
+        if (rc == 0 && bytes <= HIVE_MAX_DATA_SIZE && img->buf &&
+            bytes <= img->pages * (uint32_t)PMM_FRAME_SIZE - HIVE_HEADER_SIZE) {
+            ser.buf = img->buf + HIVE_HEADER_SIZE;
+            ser.cap = bytes;
+            rc = hive_serialize_key(&ser, root);
+#ifdef KERNEL_TESTS
+            if (!spin_is_locked(&s_crash_ctrl_sync_lock))
+                s_unlocked_reads++;
+#endif
+        }
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+        if (rc != 0 || bytes > HIVE_MAX_DATA_SIZE) {
+            klog(LOG_ERROR, "hive", "'%s' not saved: %s; the last copy is kept", filepath,
+                 rc != 0 ? "its keys nest deeper than a load reads" : "it is larger than a load reads");
+            hive_image_free(img);
+            return -1;
+        }
+        if (ser.pos != 0)
+            break;
+        /* The first pass only sizes it; a later one found it grown meanwhile. */
+        hive_image_free(img);
+        img->pages = (HIVE_HEADER_SIZE + bytes) / (uint32_t)PMM_FRAME_SIZE + 1u;
+        img->buf = (uint8_t *)pmm_alloc_run(img->pages);
+        if (!img->buf) {
+            klog(LOG_ERROR, "hive", "Failed to alloc %u pages for hive save", (uint64_t)img->pages);
+            return -1;
+        }
+    }
+    if (ser.pos == 0) {
+        hive_image_free(img);
+        return -1;
+    }
+
+    __builtin_memset(img->buf, 0, HIVE_HEADER_SIZE);
+    hdr = hive_image_header(img);
+    hdr->magic        = HIVE_MAGIC;
+    hdr->version      = HIVE_VERSION;
+    hdr->timestamp    = reg_get_uptime_ns();
+    hdr->total_keys   = keys;
+    hdr->total_values = values;
+    hdr->data_offset  = HIVE_HEADER_SIZE;
+    hdr->data_size    = ser.pos;
+    hdr->data_crc     = hive_crc32(img->buf + HIVE_HEADER_SIZE, ser.pos);
+    for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
+        hdr->root_name[i] = root->name[i];
+    hdr->checksum = hive_crc32(img->buf, HIVE_HEADER_SIZE);
+    img->len = HIVE_HEADER_SIZE + ser.pos;
+
+    /* What a load would say of it, before it replaces what one accepts. */
+    if (!hive_header_fields_ok(hdr) || hive_check_payload(img) != HIVE_WHOLE) {
+        klog(LOG_ERROR, "hive", "'%s' not saved: no load would take the tree; the last copy is kept", filepath);
+        hive_image_free(img);
+        return -1;
+    }
+    return 0;
+}
+
+/* Finish or drop the journal at LOG_PATH before a save writes its own there.
+ * OLD is the hive as it is on the disk after it, or empty when that is not
+ * whole. -1, with nothing lost, when the hive or the journal cannot be read,
+ * or a whole journal, then the only such copy, cannot be put in the hive. */
+static int hive_settle_old(const char *filepath, const char *log_path, hive_image_t *old)
+{
+    hive_image_t log;
+    int log_rc, rc = 0;
+    int old_rc = hive_read_image(filepath, old);
+
+    if (old_rc == HIVE_UNREAD) {
+        klog(LOG_ERROR, "hive", "'%s' cannot be read; not saved over", filepath);
+        return -1;
+    }
+    log_rc = hive_read_image(log_path, &log);
+    if (log_rc == HIVE_UNREAD) {
+        klog(LOG_ERROR, "hive", "Journal '%s' cannot be read; not saved", log_path);
+        rc = -1;
+    } else if (log_rc == HIVE_WHOLE) {
+        if (old_rc != HIVE_WHOLE || !hive_older_format(&log, old)) {
+            klog(LOG_WARN, "hive", "Recovering from journal: %s", log_path);
+            hive_image_free(old);
+            *old = log;                 /* what the hive now holds */
+            log.buf = (uint8_t *)0;
+            if (hive_settle(log_path) != 0 || hive_write_image(filepath, old) != 0)
+                rc = -1;
+        }
+        hive_image_free(&log);
+        /* Its header would vouch for a version-1 payload half written over. */
+        if (rc == 0)
+            rc = hive_invalidate_log(log_path);
+        if (rc != 0)
+            klog(LOG_ERROR, "hive", "Journal '%s' cannot be finished; not saved", log_path);
+    }
+    if (rc != 0)
+        hive_image_free(old);
+    return rc;
+}
+
+/* Put the old hive, proven whole, in the backup; not over a backup that cannot
+ * be read, nor over one whose format proves more than the old hive's does. The
+ * save goes on without it: its journal is on the device. */
+static void hive_back_up(const char *bak_path, const hive_image_t *old)
+{
+    hive_image_t bak;
+    int rc = hive_read_image(bak_path, &bak);
+    int keep = rc == HIVE_UNREAD || (rc == HIVE_WHOLE && hive_older_format(old, &bak));
+
+    hive_image_free(&bak);
+    if (keep)
+        klog(LOG_WARN, "hive", "Backup '%s' kept as it is", bak_path);
+    else if (hive_write_image(bak_path, old) != 0)
+        klog(LOG_WARN, "hive", "Backup '%s' could not be written", bak_path);
+}
+
+/* Write the journal: the magic goes last, so one that validates is whole. */
+static int hive_write_log(const char *log_path, hive_image_t *img)
+{
+    struct vfs_node *f = hive_open_write(log_path);
+    int rc;
+
+    if (!f)
+        return -1;
+    hive_image_header(img)->magic = 0;
+    rc = hive_write_through(f, img->len, img->buf);
+    hive_image_header(img)->magic = HIVE_MAGIC;
+    if (rc == 0)
+        rc = hive_write_through(f, HIVE_HEADER_SIZE, img->buf);
+    vfs_close(f);
+    return rc;
+}
+
+/* A copy is written over only when another, proven whole, is on the device:
+ * the journal while the hive holds the last save, the backup and the hive
+ * while the journal holds this one. */
+static int hive_save_locked(reg_key_t *root, const char *filepath)
+{
+    hive_image_t img, old;
     char log_path[160];
     char bak_path[160];
+    int rc;
 
     if (!root || !filepath) return -1;
     if (!vfs_is_mounted(filepath[0])) return -1;
 
-    /* Build journal and backup paths */
     hive_str_append(log_path, sizeof(log_path), filepath, ".log");
     hive_str_append(bak_path, sizeof(bak_path), filepath, ".bak");
 
-    /* Count tree size */
-    hive_count(root, &total_keys, &total_values);
-
-    /* Estimate buffer: header + ~256 bytes per key + ~768 bytes per value */
-    buf_size = HIVE_HEADER_SIZE + total_keys * 256 + total_values * 768;
-    if (buf_size < HIVE_HEADER_SIZE + 4096)
-        buf_size = HIVE_HEADER_SIZE + 4096;
-    buf_pages = (buf_size + 4095) / 4096;
-
-    /* Allocate buffer from PMM (not kmalloc -- can be large) */
-    buf_phys = pmm_alloc_contiguous(buf_pages);
-    if (!buf_phys) {
-        klog(LOG_ERROR, "hive", "Failed to alloc %u pages for hive save", (uint64_t)buf_pages);
+    if (hive_snapshot(root, filepath, &img) != 0)
+        return -1;
+    if (hive_settle_old(filepath, log_path, &old) != 0) {
+        hive_image_free(&img);
         return -1;
     }
-    buf_ptr = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
-    /* Zero the header area */
-    {
-        uint32_t i;
-        for (i = 0; i < HIVE_HEADER_SIZE; i++)
-            buf_ptr[i] = 0;
-    }
-
-    /* Serialize key/value data after header */
-    ser.buf = buf_ptr + HIVE_HEADER_SIZE;
-    ser.pos = 0;
-    ser.cap = buf_pages * 4096 - HIVE_HEADER_SIZE;
-
-    if (hive_serialize_key(&ser, root) < 0) {
-        klog(LOG_ERROR, "hive", "Serialization overflow for '%s'", filepath);
-        goto fail_free;
-    }
-
-    /* Fill header */
-    hdr = (hive_header_t *)buf_ptr;
-    hdr->magic        = HIVE_MAGIC;
-    hdr->version      = HIVE_VERSION;
-    hdr->checksum     = 0;
-    hdr->timestamp    = reg_get_uptime_ns();
-    hdr->total_keys   = total_keys;
-    hdr->total_values = total_values;
-    hdr->data_offset  = HIVE_HEADER_SIZE;
-    hdr->data_size    = ser.pos;
-
-    /* Copy root name */
-    {
-        uint32_t i;
-        const char *n = root->name;
-        for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && n[i]; i++)
-            hdr->root_name[i] = n[i];
-        hdr->root_name[i] = '\0';
-    }
-
-    /* Compute CRC32 */
-    hdr->checksum = hive_crc32(buf_ptr, HIVE_HEADER_SIZE);
-
-    total_write = HIVE_HEADER_SIZE + ser.pos;
-
-    /* === STEP 1: Write new data to .hive.log (journal) ===
-     * A journal a failed save left is finished first: it may be the only whole
-     * copy. The magic goes last, so a journal that validates is whole. */
-    if (hive_finish_journal(filepath, log_path) < 0) {
-        klog(LOG_ERROR, "hive", "Journal '%s' cannot be finished; not saved", log_path);
-        goto fail_free;
-    }
-    f = hive_open_write(log_path);
-    if (!f) {
-        klog(LOG_ERROR, "hive", "Cannot open journal '%s'", log_path);
-        goto fail_free;
-    }
-    {
-        int rc;
-
-        hdr->magic = 0;
-        rc = hive_write_through(f, total_write, buf_ptr);
-        hdr->magic = HIVE_MAGIC;
-        if (rc == 0)
-            rc = hive_write_through(f, HIVE_HEADER_SIZE, buf_ptr);
-        vfs_close(f);
-        if (rc != 0) {
-            klog(LOG_ERROR, "hive", "Journal write failed for '%s'", log_path);
-            goto fail_free;
-        }
-    }
-
-    /* === STEP 2: Backup old .hive -> .hive.bak === */
-    hive_copy_file(filepath, bak_path);
-
-    /* === STEP 3: Rewrite .hive in place; until it is on the device the
-     * journal is the copy a load takes === */
-    f = hive_open_write(filepath);
-    if (!f) {
-        klog(LOG_ERROR, "hive", "Cannot open '%s' for writing", filepath);
-        goto fail_free;
-    }
-    {
-        int rc = hive_write_through(f, total_write, buf_ptr);
-
-        vfs_close(f);
-        if (rc != 0) {
+    rc = hive_write_log(log_path, &img);
+    if (rc != 0) {
+        klog(LOG_ERROR, "hive", "Journal write failed for '%s'", log_path);
+    } else {
+        if (old.buf)
+            hive_back_up(bak_path, &old);
+        rc = hive_write_image(filepath, &img);
+        if (rc != 0)
             klog(LOG_ERROR, "hive", "Write failed for '%s'", filepath);
-            goto fail_free;
-        }
+        else
+            (void)hive_invalidate_log(log_path);   /* still whole: the next load takes the same bytes */
     }
-
-    /* === STEP 4: Retire the journal === */
-    (void)hive_invalidate_log(log_path);   /* still valid: the next load copies the same bytes */
-
-    /* Free PMM buffer */
-    {
-        uint32_t p;
-        for (p = 0; p < buf_pages; p++)
-            pmm_free_frame(buf_phys + p * 4096);
-    }
-
-    klog(LOG_DEBUG, "hive", "Saved '%s': %u keys, %u values (%u bytes)",
-         filepath, (uint64_t)total_keys, (uint64_t)total_values,
-         (uint64_t)total_write);
-
-    return 0;
-
-fail_free:
-    {
-        uint32_t p;
-        for (p = 0; p < buf_pages; p++)
-            pmm_free_frame(buf_phys + p * 4096);
-    }
-    return -1;
+    if (rc == 0)
+        klog(LOG_DEBUG, "hive", "Saved '%s': %u keys, %u values (%u bytes)", filepath,
+             (uint64_t)hive_image_header(&img)->total_keys, (uint64_t)hive_image_header(&img)->total_values,
+             (uint64_t)img.len);
+    hive_image_free(&old);
+    hive_image_free(&img);
+    return rc;
 }
 
 int hive_save(reg_key_t *root, const char *filepath)
@@ -4247,7 +4409,6 @@ static int hive_apply_value(void *ctx, void *keyp, const char *vname,
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     }
     key->last_write_time = reg_get_uptime_ns();
-    registry_mark_dirty(key);
     reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, vname);
     st->loaded_values++;
     return 0;
@@ -4264,240 +4425,124 @@ int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
 }
 #endif
 
-static void hive_free_pages(uintptr_t phys, uint32_t pages)
+/* ---- Which copy to load ---- */
+
+enum hive_copy { HIVE_COPY_LOG, HIVE_COPY_MAIN, HIVE_COPY_BAK };
+
+/* The best whole copy of the hive at FILEPATH, read into IMG, and which it is:
+ * 0, or -1 when none is whole. *UNREAD when a copy that would have come before
+ * it could not be read. Writes nothing: the next save finishes a journal and
+ * replaces a damaged hive. */
+static int hive_pick(const char *filepath, hive_image_t *img, enum hive_copy *which, uint8_t *unread)
 {
-    uint32_t p;
-    if (!phys) return;
-    for (p = 0; p < pages; p++)
-        pmm_free_frame(phys + p * 4096);
-}
+    hive_image_t log;
+    char path[160];
+    int log_rc, rc;
 
-static int hive_read_validated_payload(struct vfs_node *f,
-                                       const char *path,
-                                       const hive_header_t *hdr,
-                                       uint8_t **data_out,
-                                       uintptr_t *phys_out,
-                                       uint32_t *pages_out,
-                                       uint32_t *parsed_keys_out,
-                                       uint32_t *parsed_values_out)
-{
-    uint32_t buf_pages;
-    uintptr_t data_phys;
-    uint8_t *data_ptr;
-    int rc;
-
-    if (!f || !path || !hdr || !data_out || !phys_out || !pages_out)
-        return -1;
-    if (!hive_header_fields_ok(hdr))
-        return -1;
-
-    buf_pages = (hdr->data_size + 4095) / 4096;
-    data_phys = pmm_alloc_contiguous(buf_pages);
-    if (!data_phys)
-        return -1;
-    data_ptr = (uint8_t *)mm_phys_to_hhdm(data_phys);
-
-    rc = vfs_read(f, HIVE_HEADER_SIZE, hdr->data_size, data_ptr);
-    if (rc < (int)hdr->data_size) {
-        klog(LOG_WARN, "hive", "Short data read in '%s': got %d, expected %u",
-             path, rc, (uint64_t)hdr->data_size);
-        hive_free_pages(data_phys, buf_pages);
-        return -1;
+    *unread = 0;
+    hive_str_append(path, sizeof(path), filepath, ".log");
+    log_rc = hive_read_image(path, &log);
+    rc = hive_read_image(filepath, img);
+    if (log_rc == HIVE_UNREAD || rc == HIVE_UNREAD)
+        *unread = 1;
+    if (log_rc == HIVE_WHOLE && !(rc == HIVE_WHOLE && hive_older_format(&log, img))) {
+        klog(LOG_WARN, "hive", "Loading the journal of a save that was cut short: %s", path);
+        hive_image_free(img);
+        *img = log;
+        *which = HIVE_COPY_LOG;
+        return 0;
     }
-
-    if (hive_validate_payload(data_ptr, hdr->data_size, hdr->total_keys,
-                              hdr->total_values, parsed_keys_out,
-                              parsed_values_out) < 0) {
-        klog(LOG_WARN, "hive", "Payload validation failed in '%s'", path);
-        hive_free_pages(data_phys, buf_pages);
-        return -1;
+    hive_image_free(&log);
+    if (rc == HIVE_WHOLE) {
+        *which = HIVE_COPY_MAIN;
+        return 0;
     }
-
-    *data_out = data_ptr;
-    *phys_out = data_phys;
-    *pages_out = buf_pages;
+    hive_str_append(path, sizeof(path), filepath, ".bak");
+    rc = hive_read_image(path, img);
+    if (rc == HIVE_UNREAD)
+        *unread = 1;
+    if (rc != HIVE_WHOLE)
+        return -1;
+    klog(LOG_WARN, "hive", "Main hive missing or damaged, using backup: %s", path);
+    *which = HIVE_COPY_BAK;
     return 0;
 }
 
-static int hive_read_valid_header(struct vfs_node *f, const char *path,
-                                  hive_header_t *hdr)
+#ifdef KERNEL_TESTS
+const char *hive_source_for_test(const char *path, char *out)
 {
-    uint32_t saved_crc, computed_crc;
-    int rc;
+    static const char *const suffix[] = { ".log", "", ".bak" };
+    enum hive_copy which;
+    hive_image_t img;
+    uint8_t unread;
 
-    if (!f || !path || !hdr) return -1;
-
-    rc = vfs_read(f, 0, HIVE_HEADER_SIZE, (uint8_t *)hdr);
-    if (rc < (int)HIVE_HEADER_SIZE) return -1;
-    if (!hive_header_fields_ok(hdr)) return -1;
-
-    saved_crc = hdr->checksum;
-    hdr->checksum = 0;
-    computed_crc = hive_crc32((const uint8_t *)hdr, HIVE_HEADER_SIZE);
-    hdr->checksum = saved_crc;
-    if (computed_crc != saved_crc) return -1;
-
-    return 0;
+    if (hive_pick(path, &img, &which, &unread) != 0)
+        return (const char *)0;
+    hive_image_free(&img);
+    hive_str_append(out, 160, path, suffix[which]);
+    return out;
 }
-
-/* Check if a hive file has a valid header and a fully parseable payload. */
-static int hive_validate_file(const char *path)
-{
-    struct vfs_node *f;
-    hive_header_t *hdr;      /* off-stack: 4 KiB header + recursive parser */
-    uint8_t *data_ptr = (uint8_t *)0;
-    uintptr_t data_phys = 0;
-    uint32_t buf_pages = 0;
-    int rc = -1;
-
-    hdr = (hive_header_t *)pmm_alloc_run(1);
-    if (!hdr) return -1;
-
-    f = vfs_open(path, HIVE_VFS_O_READ);
-    if (!f) {
-        hive_free_pages(mm_hhdm_to_phys(hdr), 1);
-        return -1;
-    }
-
-    if (hive_read_valid_header(f, path, hdr) == 0 &&
-        hive_read_validated_payload(f, path, hdr, &data_ptr, &data_phys,
-                                    &buf_pages, (uint32_t *)0,
-                                    (uint32_t *)0) == 0)
-        rc = 0;
-
-    vfs_close(f);
-    hive_free_pages(data_phys, buf_pages);
-    hive_free_pages(mm_hhdm_to_phys(hdr), 1);
-    return rc;
-}
-
-/* Try to recover from a journal or backup file.
- * Priority: .hive.log (crash during write) -> .hive -> .hive.bak
- * Returns the best path to load from, or NULL if none are valid. */
-const char *hive_best_source(const char *filepath, char *log_path, char *bak_path)
-{
-    int journal;
-
-    hive_str_append(log_path, 160, filepath, ".log");
-    hive_str_append(bak_path, 160, filepath, ".bak");
-
-    /* 1. Check journal -- if fully valid, a crash happened mid-write */
-    journal = hive_finish_journal(filepath, log_path);
-    if (journal != 0)
-        return journal > 0 ? filepath : log_path;
-
-    /* 2. Check main hive */
-    if (hive_validate_file(filepath) == 0)
-        return filepath;
-
-    /* 3. Fall back to backup */
-    if (hive_validate_file(bak_path) == 0) {
-        klog(LOG_WARN, "hive", "Main hive corrupt, using backup: %s", bak_path);
-        return hive_copy_file(bak_path, filepath) == 0 ? filepath : bak_path;
-    }
-
-    /* Nothing usable */
-    return (const char *)0;
-}
+#endif
 
 /* ---- hive_load ---- */
 
+/* Put an image's keys and values in the tree at ROOT: the values, or -1. */
+static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
+{
+    const hive_header_t *hdr = hive_image_header(img);
+    hive_apply_t st = { 0 };
+    hive_visitor_t vis = { hive_apply_key, hive_apply_value, &st };
+    uint32_t keys, values;
+
+    if (hdr->total_keys - 1u > REG_KEY_POOL_SIZE - reg_key_pool_next ||
+        hdr->total_values > REG_VALUE_POOL_SIZE - reg_value_pool_next) {
+        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
+             "registry pools have left; not loaded", filepath,
+             (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
+        return -1;
+    }
+    if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0) {
+        klog(LOG_WARN, "hive", "'%s' validated but could not be applied "
+             "(a key or value could not be allocated)", filepath);
+        return -1;
+    }
+    klog(LOG_DEBUG, "hive", "Loaded '%s': %u keys, %u values",
+         filepath, (uint64_t)hdr->total_keys, (uint64_t)st.loaded_values);
+    return (int)st.loaded_values;
+}
+
 int hive_load(const char *filepath, reg_key_t *root)
 {
-    struct vfs_node *f = (struct vfs_node *)0;
-    hive_header_t *hdr = (hive_header_t *)0;
-    uint32_t saved_crc, computed_crc;
-    uint32_t buf_pages = 0;
-    uintptr_t data_phys = 0;
-    uint8_t *data_ptr = (uint8_t *)0;
-    uint32_t parsed_keys = 0, parsed_values = 0;
-    uint32_t loaded_values = 0;
-    int rc, ret = -1;
+    hive_image_t img;
+    int rc;
 
     if (!filepath || !root) return -1;
     if (!vfs_is_mounted(filepath[0])) return -1;
+    if (hive_read_image(filepath, &img) != HIVE_WHOLE)
+        return -1;
+    rc = hive_apply_image(&img, filepath, root);
+    hive_image_free(&img);
+    return rc;
+}
 
-    /* The 4 KiB hive header must NOT live on the 8 KiB task stack: the
-     * recursive hive parser (walk_key in registry_hive_parse.c) needs that stack. One PMM page
-     * (freed via the single `out:` cleanup below). */
-    hdr = (hive_header_t *)pmm_alloc_run(1);
-    if (!hdr) return -1;
+int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale)
+{
+    enum hive_copy which = HIVE_COPY_MAIN;
+    hive_image_t img;
+    int rc = -1;
 
-    /* Open the hive file */
-    f = vfs_open(filepath, HIVE_VFS_O_READ);
-    if (!f) goto out;  /* File doesn't exist -- not an error, just no saved data */
-
-    /* Read header */
-    rc = vfs_read(f, 0, HIVE_HEADER_SIZE, (uint8_t *)hdr);
-    if (rc < (int)HIVE_HEADER_SIZE) {
-        klog(LOG_WARN, "hive", "Short read on '%s' header (%d bytes)", filepath, rc);
-        goto out;
+    *stale = 0;
+    if (hive_pick(path, &img, &which, held) == 0) {
+        rc = hive_apply_image(&img, path, root);
+        hive_image_free(&img);
+        if (rc < 0)
+            *held = 1;
+        *stale = which != HIVE_COPY_MAIN;
     }
-
-    /* Validate magic */
-    if (hdr->magic != HIVE_MAGIC) {
-        klog(LOG_WARN, "hive", "Bad magic in '%s': 0x%x (expected REGH)", filepath,
-             (uint64_t)hdr->magic);
-        goto out;
-    }
-
-    /* Validate version */
-    if (hdr->version != HIVE_VERSION) {
-        klog(LOG_WARN, "hive", "Unsupported hive version %u in '%s'",
-             (uint64_t)hdr->version, filepath);
-        goto out;
-    }
-
-    if (hive_read_valid_header(f, filepath, hdr) < 0) {
-        saved_crc = hdr->checksum;
-        hdr->checksum = 0;
-        computed_crc = hive_crc32((const uint8_t *)hdr, HIVE_HEADER_SIZE);
-        klog(LOG_WARN, "hive", "CRC32 mismatch in '%s': file=0x%x computed=0x%x",
-             filepath, (uint64_t)saved_crc, (uint64_t)computed_crc);
-        goto out;
-    }
-
-    if (hive_read_validated_payload(f, filepath, hdr, &data_ptr, &data_phys,
-                                    &buf_pages, &parsed_keys,
-                                    &parsed_values) < 0) {
-        klog(LOG_WARN, "hive", "Invalid hive payload in '%s'", filepath);
-        goto out;
-    }
-    vfs_close(f);
-    f = (struct vfs_node *)0;
-
-    if ((parsed_keys > 0 &&
-         parsed_keys - 1 > (REG_KEY_POOL_SIZE - reg_key_pool_next)) ||
-        parsed_values > (REG_VALUE_POOL_SIZE - reg_value_pool_next)) {
-        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
-             "registry pools have left; not loaded", filepath,
-             (uint64_t)parsed_keys, (uint64_t)parsed_values);
-        goto out;
-    }
-
-    /* Deserialize into the tree */
-    {
-        hive_apply_t st = { 0 };
-        hive_visitor_t vis = { hive_apply_key, hive_apply_value, &st };
-
-        if (hive_parse_payload(data_ptr, hdr->data_size, root, &vis,
-                               &parsed_keys, &parsed_values) < 0) {
-            klog(LOG_WARN, "hive", "'%s' validated but could not be applied "
-                 "(a key or value could not be allocated)", filepath);
-            goto out;
-        }
-        loaded_values = st.loaded_values;
-    }
-
-    klog(LOG_DEBUG, "hive", "Loaded '%s': %u keys, %u values",
-         filepath, (uint64_t)hdr->total_keys, (uint64_t)loaded_values);
-    ret = (int)loaded_values;
-
-out:
-    if (f) vfs_close(f);
-    hive_free_pages(data_phys, buf_pages);
-    hive_free_pages(mm_hhdm_to_phys(hdr), 1);
-    return ret;
+    if (*held)
+        klog(LOG_ERROR, "hive", "'%s' was not loaded whole: its changes are not saved until a restart loads it",
+             path);
+    return rc;
 }
 
 /* ============================================================================
@@ -4517,13 +4562,14 @@ typedef struct {
     const char *sub_name;    /* Sub-key name under its parent */
     reg_key_t **parent_ptr;  /* Parent root key pointer */
     uint8_t     dirty;       /* HIVE_MARK_* */
+    uint8_t     held;        /* the tree may be older than a copy on the disk: never saved */
 } hive_desc_t;
 
 static hive_desc_t hive_table[REG_HIVE_COUNT] = {
-    { REG_HIVE_DIR "\\SYSTEM.hive",   (reg_key_t **)0, "SYSTEM",   &reg_root_hklm, 0 },
-    { REG_HIVE_DIR "\\SOFTWARE.hive", (reg_key_t **)0, "SOFTWARE", &reg_root_hklm, 0 },
-    { REG_HIVE_DIR "\\HARDWARE.hive", (reg_key_t **)0, "HARDWARE", &reg_root_hklm, 0 },
-    { REG_HIVE_DIR "\\DEFAULT.hive",  (reg_key_t **)0, "Default",  &reg_root_hku, 0 },
+    { REG_HIVE_DIR "\\SYSTEM.hive",   (reg_key_t **)0, "SYSTEM",   &reg_root_hklm, 0, 0 },
+    { REG_HIVE_DIR "\\SOFTWARE.hive", (reg_key_t **)0, "SOFTWARE", &reg_root_hklm, 0, 0 },
+    { REG_HIVE_DIR "\\HARDWARE.hive", (reg_key_t **)0, "HARDWARE", &reg_root_hklm, 0, 0 },
+    { REG_HIVE_DIR "\\DEFAULT.hive",  (reg_key_t **)0, "Default",  &reg_root_hku, 0, 0 },
 };
 
 /* Set once persistence is on: nothing is marked or saved before. */
@@ -4581,7 +4627,8 @@ enum hive_flush_mode { HIVE_FLUSH_MARKED, HIVE_FLUSH_NOWAIT, HIVE_FLUSH_ALWAYS }
  * hive whose root is gone, which cannot be saved. With no ROOT, it is
  * descriptor H's root key of that moment: one found before the
  * wait, or before the mark was taken, may have been deleted and made anew, and
- * its successor would lose the mark. */
+ * its successor would lose the mark. A held hive is refused and keeps its
+ * mark: the copy it would replace may be the better one. */
 static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *filepath, uint8_t *dirty,
                              enum hive_flush_mode mode)
 {
@@ -4602,7 +4649,7 @@ static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *
     if (!root)
         rc = was || !h ? -1 : 0;
     else if (was || always)
-        rc = hive_save_locked(root, filepath);
+        rc = h && __atomic_load_n(&h->held, __ATOMIC_SEQ_CST) ? -1 : hive_save_locked(root, filepath);
     if (rc != 0)
         __atomic_store_n(dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
     else    /* a change made meanwhile keeps its own mark */
@@ -4626,6 +4673,12 @@ static int hive_flush_index(uint32_t idx, enum hive_flush_mode mode)
 #ifdef KERNEL_TESTS
 static const reg_key_t *s_mark_watch;   /* a key, and the marks made while it still had its name */
 static uint32_t s_mark_early;
+static uint32_t s_mark_count;
+
+uint32_t registry_test_mark_count(void)
+{
+    return __atomic_exchange_n(&s_mark_count, 0u, __ATOMIC_SEQ_CST);
+}
 
 uint32_t registry_test_mark_watch(const reg_key_t *key)
 {
@@ -4667,6 +4720,8 @@ static void hive_mark_mask(uint32_t mask)
     uint32_t i;
 
 #ifdef KERNEL_TESTS
+    if (mask)
+        __atomic_fetch_add(&s_mark_count, 1u, __ATOMIC_SEQ_CST);
     if (mask && s_mark_watch && s_mark_watch->name[0])
         s_mark_early++;
 #endif
@@ -4687,6 +4742,11 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value)
     if (!hive_table_inited || idx >= REG_HIVE_COUNT)
         return -1;
     return (int)__atomic_exchange_n(&hive_table[idx].dirty, value, __ATOMIC_SEQ_CST);
+}
+
+int registry_test_hive_held_swap(uint32_t idx, uint8_t value)
+{
+    return (int)__atomic_exchange_n(&hive_table[idx].held, value, __ATOMIC_SEQ_CST);
 }
 
 void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path)
@@ -4751,8 +4811,8 @@ int registry_flush_checked(void)
 
 long RegFlushKey(HKEY hKey)
 {
-    reg_key_t *key, *cur;
-    uint32_t i;
+    reg_key_t *key;
+    uint32_t i, hives;
 
     key = reg_resolve_key(hKey);
     if (!key)
@@ -4766,45 +4826,33 @@ long RegFlushKey(HKEY hKey)
             return acc;
     }
 
-    /* Volatile keys have no hive backing: flush is a no-op success (Win32). */
-    if (key->flags & REG_FLAG_VOLATILE)
-        return ERROR_SUCCESS;
-
     /* Nothing persisted yet this boot -- nothing to flush. */
     if (!registry_ready || !hive_table_inited)
+        return ERROR_SUCCESS;
+
+    /* A key no file holds (it or a key above it is volatile, or it is under no
+     * hive) is a no-op success, as in Win32. */
+    hives = hive_mask_of(key);
+    if (hives == 0 && key != reg_root_hklm && key != reg_root_hku)
         return ERROR_SUCCESS;
     if (!vfs_is_mounted('C'))
         return ERROR_INVALID_HANDLE;
 
-    /* Walk to the depth-1 child of a root key (the hive root). */
-    cur = key;
-    while (cur && cur->parent && cur->parent->parent)
-        cur = cur->parent;
-
     /* A persisted-root handle (\Registry\Machine, \Registry\User) covers
      * several hives; flush all of them rather than returning a no-op that
      * would silently drop dirty SYSTEM/SOFTWARE/HARDWARE/DEFAULT data.  Only
-     * these two roots back hives -- HKCC and other parentless predefined roots
-     * fall through to the no-matching-hive no-op below. */
-    if (cur == reg_root_hklm || cur == reg_root_hku) {
+     * these two roots back hives. */
+    if (key == reg_root_hklm || key == reg_root_hku) {
         int failures = registry_flush_checked();
         if (failures > 0)
             return ERROR_REGISTRY_IO_FAILED;
         return ERROR_SUCCESS;
     }
 
-    /* Save only the single hive that contains hKey. */
-    for (i = 0; i < REG_HIVE_COUNT; i++) {
-        reg_key_t *sub = hive_get_subkey(i);
-        if (sub && sub == cur) {
-            if (hive_flush_index(i, HIVE_FLUSH_ALWAYS) == 0)
-                return ERROR_SUCCESS;
+    /* Save only the single hive that holds the key. */
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        if ((hives & (1u << i)) && hive_flush_index(i, HIVE_FLUSH_ALWAYS) != 0)
             return ERROR_REGISTRY_IO_FAILED;
-        }
-    }
-
-    /* Key is not under any persisted hive root (predefined-only subtree):
-     * treat as a successful no-op. */
     return ERROR_SUCCESS;
 }
 
@@ -4879,17 +4927,15 @@ void registry_load_hives(void)
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);
-        const char *src;
-        char log_path[160], bak_path[160];
+        uint8_t held = 0, stale = 0;
         int rc;
 
         if (!sub) continue;
 
-        /* Journal recovery: find best valid source */
-        src = hive_best_source(hive_table[i].path, log_path, bak_path);
-        if (!src) continue;  /* No valid hive -- use defaults */
-
-        rc = hive_load(src, sub);
+        rc = hive_load_best(hive_table[i].path, sub, &held, &stale);   /* none whole: the defaults stay */
+        __atomic_store_n(&hive_table[i].held, held, __ATOMIC_SEQ_CST);
+        if (stale)
+            registry_mark_dirty(sub);   /* the next flush puts the hive itself right */
         if (rc > 0) {
             loaded++;
             klog(LOG_DEBUG, "registry", "Loaded hive: %s (%d values)",

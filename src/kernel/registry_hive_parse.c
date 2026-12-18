@@ -172,7 +172,7 @@ int hive_validate_payload(const uint8_t *data, uint32_t size,
 int hive_header_fields_ok(const hive_header_t *hdr)
 {
     if (hdr->magic != HIVE_MAGIC) return 0;
-    if (hdr->version != HIVE_VERSION) return 0;
+    if (hdr->version < HIVE_VERSION_MIN || hdr->version > HIVE_VERSION) return 0;
     if (hdr->data_offset != HIVE_HEADER_SIZE) return 0;
     if (hdr->data_size == 0 || hdr->data_size > HIVE_MAX_DATA_SIZE) return 0;
     return 1;

@@ -79,9 +79,12 @@ The real hazard is different and worse. `grep -c 'spin_lock\|SPINLOCK' src/kerne
 - [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
 - [ ] Journal recovery on mount: check both logs for a valid commit marker, higher sequence number wins, torn write loses.
 - [ ] Crash-while-clearing safety: clearing one journal leaves the other holding prior good state.
-- [ ] Journal replay must not invalidate the log until its copy succeeded: `hive_best_source` calls `hive_copy_file` then `hive_invalidate_log` unchecked (`registry.c:3893-3896`), and `hive_copy_file` ignores `vfs_write` results
-  - Found 2026-09-28 by the TODO-10 section 9 docs review; a failed or short replay write can discard the only valid journal and mount a stale hive.
-- [ ] Fix `registry_load_hives` double-reads -- `hive_best_source` validates the full candidate, then the load re-reads it.
+- [x] A journal is dropped only once its copy into the hive reached the device (`hive_settle_old`, shipped with 02-kernel-core/TODO-14 §17)
+- [x] A hive is read once: the image that was checked is the one loaded (`hive_load_best`, shipped with 02-kernel-core/TODO-14 §17)
+- [ ] A hive or journal no restart can read keeps its hive unsaved for good: set the file aside under another name, save, and tell the user which settings may be older
+  - Since 02-kernel-core/TODO-14 §17 such a hive is held (`hive_desc_t.held`): its changes are lost at each restart, with only a log line
+  - A transient failure must not set a file aside: only one that fails again after a restart
+  - Test: unreadable on one load is held, readable on the next loads; unreadable on both is set aside and saved
 - [ ] Secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb.
 - [ ] Recovery tests: post-consume corruption must not reintroduce a consumed `ExternalEntropy` value.
 - [ ] The persistence gate in the entropy registry (registry_persistence_active) goes once the secure deletion above works
