@@ -468,7 +468,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                                 | none       |     4 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                                                                     | none       |     9 |
 | [ ]  | `D00 T06 §63` | Finished Kernel Code That Nothing Switches On Is Found and Scheduled                                 | none       |     5 |
-| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done                                      | none       |     4 |
+| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done                                      | none       |     5 |
 | [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                              | none       |    11 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none       |    50 |
 | [ ]  | `D06 T03 §6`  | Review follow-up: Key Event Struct + Dispatch Pipeline                                               | none       |     6 |
@@ -1647,7 +1647,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [/]  | `D02 T34 §3`  | Smoke Test Fails on Any `[FAIL]` in Its Own Log                                                   | none       |     4 |
 | [ ]  | `D02 T34 §4`  | Surface the Platform Blind Spots in the Run Summary                                               | none       |     4 |
 | [/]  | `D02 T34 §5`  | Rate-Limit the Repeat-Offender Warnings That Produce 86% of the Volume                            | none       |     4 |
-| [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                             | none       |    14 |
+| [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                             | none       |    16 |
 | [ ]  | `D02 T35 §2`  | Registry Save/Restore Hive Bodies and Transactional Load                                          | none       |     4 |
 | [ ]  | `D02 T35 §3`  | Quota Enforcement and Job Memory Accounting                                                       | none       |     8 |
 | [ ]  | `D02 T35 §4`  | Module Identity and ELF Unwind Registration                                                       | none       |     5 |

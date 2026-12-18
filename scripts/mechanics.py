@@ -49,7 +49,7 @@ DEFAULT_TIMEOUT = 420          # the judge's own API limit is 300 s, its subscri
 EXCERPT_CHARS = 6000           # below the judge's 8000-character excerpt limit
 MAX_EXCERPTS = 40
 USES = ("one-pass", "design-gate", "spiral-detector", "smart-exit", "review-scope", "duplicate-section",
-        "park-matcher", "loop-detect", "narrow-scope")
+        "park-matcher", "loop-detect", "narrow-scope", "item-fate")
 EXIT_OK, EXIT_SWITCHED = 0, 3
 # A use's key and provider order, most preferred first (the judge falls over to the next pair when one fails).
 # Effort is medium on every provider (the judge's own setting). A use listed here acts only on pairs its replay

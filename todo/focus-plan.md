@@ -93,7 +93,7 @@ Two sections the old `0x800000` ceiling held back. Build them fresh from their s
 | [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                 | none  |     4 |
 | [ ]  | `D10 T07 §5`  | Base Relocations                                                     | none  |     9 |
 | [ ]  | `D00 T06 §63` | Finished Kernel Code That Nothing Switches On Is Found and Scheduled | none  |     5 |
-| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done      | none  |     4 |
+| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done      | none  |     5 |
 | [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                              | none  |    11 |
 
 ## 3. What the critics hit first
@@ -282,4 +282,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=851ade9146d0682a3f7588f0663f21e2ab27d2ee6dc77b75dc2f97c7c51b6ca8 -->
+<!-- track: end sha256=0fecb91b35c3b44084027bd0de16df79b305a97d86961d8720f0a4fa0c568b63 -->

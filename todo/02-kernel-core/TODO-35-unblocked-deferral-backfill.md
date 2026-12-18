@@ -84,6 +84,9 @@ The real hazard is different and worse. `grep -c 'spin_lock\|SPINLOCK' src/kerne
 - [ ] Fix `registry_load_hives` double-reads -- `hive_best_source` validates the full candidate, then the load re-reads it.
 - [ ] Secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb.
 - [ ] Recovery tests: post-consume corruption must not reintroduce a consumed `ExternalEntropy` value.
+- [ ] The persistence gate in the entropy registry (registry_persistence_active) goes once the secure deletion above works
+  - Left in, it refuses every administrator entropy offering from the day hives are saved. Handed here on 2026-12-18 and not listed until the item check found it.
+- [ ] Recovery test: a failed save of another hive does not discard a one-shot value that SYSTEM has saved
 - [ ] Lazy writer: a worker thread saves marked hives on a 5 s cadence, and the desktop thread saves none (`registry_flush` in `compositor.c`)
   - Before `registry_load_hives()` is wired in: until then no hive is marked or saved, so the desktop cannot wait on one
   - The save lock is tried, not waited for, but a save of one hive still waits for the volume while another is written (02-kernel-core/TODO-12 §52)
@@ -175,7 +178,7 @@ triage. Grouped because none is large enough to carry a section alone, not becau
 - [ ] Admin external-entropy one-shot (Win11 `ExternalEntropy` parity): wire `entropy_external_consume()` to its registry-backed admin path.
 - [ ] Canary seed sharing: feed `csprng_u64()` into `canary_init()`, which is live in `main.c`.
 - [ ] Mint the klog session key at `klog_disk_enable()` via `csprng_fill()`, gated on `csprng_crypto_ok()` with skip+WARN when degraded.
-- [ ] Wire the LZ4 codec into EIF compressed segments -- `eif_decompress_segment()` shipped at `eif.c:354`, so the item's "unimplemented" text is stale.
+- [x] LZ4-compressed EIF segments load: the EIF loader decompresses each one, tested in the exec suite
 - [ ] Per-provider stack-trace flag for klog: capture frames via `RtlCaptureStackBackTrace` (live at `rtl/unwind.c:1266`) and symbolize.
 - [ ] Complete the `SYSTEM_KERNEL_CONFIG_INFORMATION` set/write contract; the shared ABI struct already exists in `nt/sysconfig_info.h`.
 - [ ] Enforce `SeSystemProfilePrivilege` on config writes using `SeSinglePrivilegeCheck` (live at `security/privileges.c:241`).

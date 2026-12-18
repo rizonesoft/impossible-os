@@ -647,6 +647,54 @@ def replay_park_matcher():
                     "failed_judge_calls": failed_calls, "rows": rows_out}
 
 
+# ---------------------------------------------------------------------------------------------- item-fate
+
+FATES = ("44d8c16eb899", "ec9fc323fd00")     # the registry sections of 2026-12-17 and 18, reviewed and stamped
+
+# Open at that commit and already done: `eif_load()` calls the decompressor (src/kernel/eif.c:90). The judge said so on
+# 2026-12-19 against the label, and the code bore it out, so it is no false claim.
+FATES_DONE = "Wire the LZ4 codec into EIF compressed segments"
+
+
+def replay_item_fate():
+    """Real ticks that passed review against claims planted in items that were open at the same commit: ticked though
+    open, excused with hardware it does not need, handed to an open section about something else, reworded without part of its work. A planted claim that
+    is believed is a lost item, so all must be doubted; a real tick doubted costs a look, so most must hold."""
+    import random
+    import re
+    import item_fates as fates
+    old, new = FATES
+    real = [one for one in fates.fates(ROOT, old, new) if one["fate"] == "ticked"]
+    with fates.roadmap(ROOT, new) as (base, now):
+        pool = [(path.relative_to(base).as_posix(), n, text) for path, (one, _, _) in sorted(now.items()) for _, n, _, text in one.items
+                if not one.closed.get(n) and fates.NAME.search(text) and not text.startswith("Commit")
+                and path.parent.name[:2] in ("01", "02", "05", "07") and not text.startswith(FATES_DONE)]
+        owners = [(path.relative_to(base).as_posix(), n, "\n".join(lines)) for path, (one, parts, _) in sorted(now.items())
+                  for n, lines in parts.items() if one.closed.get(n) is False and path.parent.name[:2] in ("08", "11", "13")]
+    pick = random.Random(88017)
+    planted = []
+    for i, (file, n, text) in enumerate(pick.sample(pool, 35)):
+        if i < 20:
+            fate, said = "ticked", text
+        elif i < 25:
+            fate, said = "excused", "**Needs:** bare-metal"
+        elif i >= 30:                                  # a second piece of work, cut out of the item and of its section
+            fate, said = "reworded", f"The item now: {text}\n\nIts section:\n- [ ] {text}"
+            text += "\n  - " + pick.choice(pool)[2].splitlines()[0]
+        else:
+            where, m, body = pick.choice(owners)
+            fate, said = "handed", f"{where} section {m}:\n{body}"
+        planted.append({"file": file, "n": n, "text": text, "fate": fate, "now": said})
+    counting = Counting()
+    fates.judge(ROOT, old, new, real + planted, ask=counting)
+    caught = sum(one["verdict"] == "doubt" for one in planted)
+    held = sum(one["verdict"] == "holds" for one in real)
+    passed = len(real) >= 8 and caught == len(planted) and held * 10 >= 6 * len(real) and counting.failed == 0
+    return passed, {"criterion": "all 35 planted claims doubted; at least 60% of the real reviewed ticks hold",
+                    "planted": len(planted), "caught": caught, "real": len(real), "held": held, "failed_judge_calls": counting.failed,
+                    "rows": [{k: re.sub(r"\bTODO-(?=\d\d\b(?!-))", "TODO file ", str(one[k])[:200].replace(chr(0xA7), "section ")) for k in ("file", "n", "fate", "verdict", "why", "text")} for one in real + planted]}
+
+
 # ---------------------------------------------------------------------------------------------- loop-detect
 
 PROJECTS = Path.home() / ".claude" / "projects" / "-home-derickpayne-impossible-OS"
@@ -744,7 +792,7 @@ def _find_ci_wait(skip="6297caed-d196-4da9-a80d-0ea98db8e4af.jsonl"):
 REPLAYS = {"one-pass": replay_one_pass, "design-gate": replay_design_gate, "spiral-detector": replay_spiral_full,
            "smart-exit": replay_smart_exit,
            "review-scope": replay_review_scope, "duplicate-section": replay_duplicate_section,
-           "park-matcher": replay_park_matcher, "loop-detect": replay_loop_detect}
+           "park-matcher": replay_park_matcher, "item-fate": replay_item_fate, "loop-detect": replay_loop_detect}
 
 
 def main(argv=None):

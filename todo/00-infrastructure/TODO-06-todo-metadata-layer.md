@@ -3482,6 +3482,8 @@ A closed section is never opened again, so an unfinished item in it happens only
   - The code already does it: tick it, naming the commit or the file.
   - Still wanted: move it into an open section of the file that owns the subject, or a new section with its Implementation Order row, and name that section in the old item. Items of one subject go together, as `02-kernel-core/TODO-35-unblocked-deferral-backfill.md` did.
   - No longer wanted: strike it with the decision that dropped it.
+- [ ] The items handed on before 2026-12-19 are judged once as new ones are: does the section each names really list its work?
+  - `scripts/item_fates.py` reads only what changes; the first two it read by chance had each lost a part on the way to `02-kernel-core/TODO-35` (the persistence gate, a recovery test). About 900 items; each doubt is filed where it was handed.
 - [ ] What a user would meet first goes to the focus plan: anything that loses data or settings, stops a program or leaves a shipped feature switched off
 - [ ] `todo/deferral-baseline.txt` is empty and is removed with the code that reads it, so the rule holds without exceptions
 - [ ] Commit: `"todo: every deferred item has an open owner"`

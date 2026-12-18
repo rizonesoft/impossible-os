@@ -1,0 +1,421 @@
+{
+ "at": "2026-12-19",
+ "caught": 35,
+ "criterion": "all 35 planted claims doubted; at least 60% of the real reviewed ticks hold",
+ "failed_judge_calls": 0,
+ "held": 11,
+ "planted": 35,
+ "real": 16,
+ "replay": "passed",
+ "rows": [
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "49",
+   "text": "`VolumeSerialNumber` is the volume's own (FAT32 `BS_VolID`, IXFS superblock), and `VolumeCreationTime` IXFS's creation time where it has one",
+   "verdict": "holds",
+   "why": "The volume query sets serial and creation time from volume info; IXFS fills both from its superblock, FAT32 parses BS_VolID, and a native test expects BS_VolID back."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "49",
+   "text": "The FAT32 label is the root directory's volume-label entry, as Windows reads it, with `BS_VolLab` only when the root has none",
+   "verdict": "holds",
+   "why": "fat32_root_label reads the root's label entry, is called in product code (fat32_ops.c:2120), and BS_VolLab is kept only as the fallback."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "49",
+   "text": "`FileFsAttributeInformation` names the volume's file system (\"FAT32\", \"IXFS\"), with its own flags (case preserved, Unicode on disk) and component limit",
+   "verdict": "holds",
+   "why": "nt_file.c:1149 answers FileFsAttributeInformation; a native test on C: expects IXFS, case-preserved and Unicode flags, limit 251; FAT32 also tested."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "51",
+   "text": "Writable logical partitions can overwrite later EBRs\n- P1, round pass at `46b08bfef`, `src/kernel/fs/partition.c:505-523`\n- Recommendation: Collect the EBR locations and logical extents before publish",
+   "verdict": "doubt",
+   "why": "Product code rejects overlapping or out-of-disk partitions, but no EBR-sector conflict check or EBR-in-FAT32-extent scanner regression is shown."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "51",
+   "text": "A writable IXFS volume is checked once at mount: folder extent maps disjoint and allocated, every entry naming a live inode, no inode an entry names handed out again\n- Redesign of the damaged-metadata",
+   "verdict": "holds",
+   "why": "ixfs_mount_check called from ixfs_format.c:541 in the ixfs_init mount path (partition.c:855); allocator honours withheld inodes (ixfs_inode.c:96)."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "51",
+   "text": "[plan-delivery] A dangling directory entry can claim a newly created file\n- P1, completion pass at `65c7f349c`, `src/kernel/fs/ixfs/ixfs_inode.c:81-85`",
+   "verdict": "holds",
+   "why": "Allocator skips inodes an entry names (ixfs_inode_withheld in ixfs_inode.c:96), set by the mount check run on every writable mount."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "51",
+   "text": "[plan-delivery, record] The checked test item omits part of the original native-query checkpoint\n- P3, completion pass at `65c7f349c`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2930`\n- Recommend",
+   "verdict": "doubt",
+   "why": "The registered test is shown only up to the attribute query. The full-size query and the short-buffer checks on both variable fields are not visible."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "52",
+   "text": "A transiently zeroed inode can leave its live block available for reuse\n- P1, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:691-695`: an inode block that reads as zeros once, with the bitm",
+   "verdict": "holds",
+   "why": "fsck_read_table reads each inode-table block twice (second read into buf2) and has product callers; the named test is registered."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "52",
+   "text": "Shutdown can skip a hive save already in progress\n- P1, plan pass at `d1de0ec3f`, `src/kernel/registry.c:4092-4098`: `hive_flush` clears the mark before it takes the save lock, so `registry_flush_chec",
+   "verdict": "holds",
+   "why": "hive_flush sets the dirty mark under the save lock; registry_flush_checked is called at power off (acpi.c); test_hive_flush_waits_for_save exists."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "52",
+   "text": "Mount repair marks unreadable file blocks without checking them\n- P2, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:1142-1154`: the repair tool reads each block before marking it (`test_ix",
+   "verdict": "holds",
+   "why": "Mount check and repair tool share one scan; ixfs_fsck_scan_extents marks blocks the inode maps. Unreadable blocks go in unreadable_data; test registered."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "52",
+   "text": "Every create scans the full-block map from its start, and the mount counts free inodes twice\n- P3, performance pass at `913e0cdd9`, `src/kernel/fs/ixfs/ixfs_inode.c:79-83` and `src/kernel/fs/ixfs/ixfs",
+   "verdict": "holds",
+   "why": "Create calls ixfs_find_free_inode (ixfs_ops.c:868), skipping full ino_full bytes. fsck_free_inodes builds ino_full only when mounting; repair passes NULL."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "48",
+   "text": "Names in: create, open, delete, attribute queries, rename and the directory query's pattern take real UTF-16 and refuse an unpaired surrogate",
+   "verdict": "holds",
+   "why": "nt_wname_to_utf8 has product callers (nt_file.c:139, rename at 730, nt_process.c:1094); nt_dir_name_expr checks surrogates and runs in nt_syscall.c. Create/open/delete use is inferred."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "48",
+   "text": "Names out: directory records, the file name query, the volume label and the current directory return real UTF-16; a record is sized in units, and one that does not fit leaves the entry for the next ca",
+   "verdict": "doubt",
+   "why": "File name query, label and current directory use nt_utf8_to_wname. No shown line converts directory-record names; nt_file.c:159 fills a pattern-sized buffer."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "48",
+   "text": "The one conversion is `src/kernel/nt/nls_cp.c`; the per-file copies in `src/kernel/nt/nt_file.c` go",
+   "verdict": "doubt",
+   "why": "Only a header comment says names go through nls_cp.c; nt_utf8_to_wname's body and the removal of nt_file.c's byte copies are not shown."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "48",
+   "text": "A ring-3 test creates, lists, opens in another case, renames and deletes Cyrillic, Chinese and emoji names on X: and C:",
+   "verdict": "doubt",
+   "why": "The test does the full set on X:, but on C: it only creates, lists, opens and deletes; the other-case open and the rename are missing."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-13-atom-nls-locale-subsystem.md",
+   "n": "9",
+   "text": "`NtCreateFile`/`NtOpenFile` name decode: `oa_extract_path` casts UTF-16 `Buffer` to `char*` with NO decode (reads 1 char of a real UTF-16 name); route through `nt_wname_to_ascii`. (parity section 9)\n- Reopen",
+   "verdict": "holds",
+   "why": "oa_extract_path removed; nt_file_oa_path decodes UTF-16 via nt_wname_to_utf8, called from product code at nt_syscall.c:280 and nt_file.c:856,1193."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md",
+   "n": "2",
+   "text": "Update `#define IXFS_VERSION 3`; update `IXFS_INODES_PER_BLOCK` \u2192 will now compute as `4096 / 256 = 16`",
+   "verdict": "doubt",
+   "why": "ixfs.h still defines IXFS_VERSION 2 and asserts a 128-byte inode (32 per block), not version 3 with 16 per block."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-32-kernel-logging-v2-lockless.md",
+   "n": "6",
+   "text": "Worker can be suspended via `klog_v2_drain_pause()` for debugging; while paused, FATAL messages still go via emergency path (section 4)",
+   "verdict": "doubt",
+   "why": "klog_v2_drain_pause has 0 product and 0 test lines in the tree; the pause function and FATAL emergency path while paused are not shown."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/05-storage-filesystems/TODO-14-disk-benchmark-diagnostics.md",
+   "n": "4",
+   "text": "`blkdev_stats_record_read(dev, submit_tsc, bytes)`: called on every read completion; `delta_tsc = rdtsc_read() - submit_tsc`; convert to ns; find bucket; `atomic_fetch_add(&hist.buckets[b], 1)`; updat",
+   "verdict": "doubt",
+   "why": "blkdev_stats_record_read and blkdev_stats show no definition or uses; rdtsc_read exists but no read-completion histogram recording is shown."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
+   "n": "32",
+   "text": "`FILE_OBJECT` canonical-path sync across ALIASED handles on rename -- BLOCKED, needs VFS-namespace redesign -> XREF: `05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md` section 18\n- Codex desig",
+   "verdict": "doubt",
+   "why": "Roadmap still says BLOCKED, needing a VFS redesign. The tree shows no canonical-path sync for FILE_OBJECT on rename, and no shared rename lock."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-17-binary-system.md",
+   "n": "9",
+   "text": "Make resolved imports CALLABLE: the IAT holds the raw SSDT number so a PE call [IAT] faults; write user-mode kernel32/ntdll SYSCALL trampolines + a callable STATUS_NOT_IMPLEMENTED stub; add an end-to-",
+   "verdict": "doubt",
+   "why": "user/lib/kernel32_stub.c appears nowhere in the product. No user-mode trampolines or end-to-end test calling a PE import are shown. Roadmap still says parked."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/05-storage-filesystems/TODO-03-volume-management-automount.md",
+   "n": "1",
+   "text": "`vfs_auto_assign_letters(void)`: enumerate all registered `blkdev` partitions (via `blkdev_iterate()`); assign C: to first IXFS; then assign D:, E:\u2026 to remaining non-EFI, non-BlackBox partitions in di",
+   "verdict": "doubt",
+   "why": "vfs_auto_assign_letters and vfs_probe show no definition or use; blkdev_iterate has zero product and test lines."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/01-boot-platform/TODO-15-visual-post-display.md",
+   "n": "4",
+   "text": "Format-aware color packing -- VPD writes raw BGRX 32-bit constants directly to the FB,\n- but `fb.pixel_format` can be RGBX (red FAIL renders blue). Add `vpd_pack_rgb(r,g,b)` keyed on the format; needs",
+   "verdict": "doubt",
+   "why": "vpd_pack_rgb shows no definition or use; no format-keyed VPD colour packing shown; the RGBX hardware check is also unproven."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-14-registry-completion.md",
+   "n": "14",
+   "text": "`spin_lock_irqsave` wrap write-path entry points -- `RegCreateKeyEx`, `RegOpenKeyEx`, `RegCloseKey`, `RegDeleteKey`, `RegDeleteTree`, `RegDeleteKeyDirect`.",
+   "verdict": "doubt",
+   "why": "Lock shown only in RegDeleteKey, RegDeleteKeyDirect, RegDeleteTree; none shown in RegCreateKeyEx, RegOpenKeyEx, RegCloseKey bodies."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-27-crash-dump-generation.md",
+   "n": "10",
+   "text": "Mirror JSON field names into `TODO-04-system-logging.md section 8` when TODO file 27 section 7 first sets `DUMP_PARTITION_HEADER` (`dump_encryption_state`, `dump_present_on_raw`; see T04 for the unchecked follow-up)",
+   "verdict": "doubt",
+   "why": "DUMP_PARTITION_HEADER, dump_encryption_state and dump_present_on_raw appear nowhere in the tree, and TODO file 04 section 8 shows no mirrored fields."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/07-networking/TODO-03-http-tls.md",
+   "n": "4",
+   "text": "`cmd_curl(argc, argv)`: always stdout fd; call `wget_download`; print final stats",
+   "verdict": "doubt",
+   "why": "cmd_curl and wget_download do not exist in the tree, in product or tests. The nearby curl changes are only to the notify.sh script."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-16-kernel-notification-facility.md",
+   "n": "8",
+   "text": "DECIDE + document the `WNF_STATE_NAME` compat level: byte-compatible 64-bit encoded/XOR-obfuscated names (real Windows constants round-trip) vs syscall-arg-shape only (KNF maps names to internal OB pa",
+   "verdict": "doubt",
+   "why": "WNF_STATE_NAME is absent, and no excerpt shows a documented decision on its compat level."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-03-kernel-libraries.md",
+   "n": "7",
+   "text": "Implement `tls_selftest()`: run `mbedtls_aes_self_test(1)` and `mbedtls_sha256_self_test(1)` -- pass means AES and SHA-256 are functionally correct in freestanding mode",
+   "verdict": "doubt",
+   "why": "tls_selftest has 0 product and 0 test lines; only mbedtls's own self-test functions exist, and nothing calls them."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/05-storage-filesystems/TODO-14-disk-benchmark-diagnostics.md",
+   "n": "4",
+   "text": "`blkdev_latency_hist_percentile(hist, percentile_x10)` \u2192 ns: walk buckets accumulating counts until reaching `percentile_x10 / 1000 * total`; return bucket midpoint -- reuse + generalize `latency_perc",
+   "verdict": "doubt",
+   "why": "blkdev_latency_hist_percentile is not found anywhere; only VirtIO's latency_percentile exists, not a general version of it."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/07-networking/TODO-06-ntp-status-winsock.md",
+   "n": "3",
+   "text": "Extend `net_interface` in `net.h`: add `uint64_t rx_bytes, tx_bytes, rx_packets, tx_packets, rx_errors, tx_errors`",
+   "verdict": "doubt",
+   "why": "net_interface and rx_bytes are not found anywhere; the net.h listing shows no such struct or counter fields."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/07-networking/TODO-08-ssh-ftp-clients.md",
+   "n": "7",
+   "text": "`scp_send_file(ch, conn, local_path, remote_path)`: `vfs_open` local; read size; send `C0644 SIZE BASENAME\\n`; send data; send `\\0`",
+   "verdict": "doubt",
+   "why": "scp_send_file has no definition or use anywhere in the tree shown. The nearby changes are IXFS fsck and notify.sh, with no SCP code."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/02-kernel-core/TODO-24-alpc-message-ports.md",
+   "n": "6",
+   "text": "(blocked: section 6 prerequisites D3, D5) View mapping: `ALPC_DATA_VIEW_ATTR` message attribute -- `Flags`, `SectionHandle` (`ALPC_SECTION_HANDLE` opaque ID), `ViewBase` (out, caller VA), `ViewSize`.",
+   "verdict": "doubt",
+   "why": "ALPC_DATA_VIEW_ATTR, ALPC_SECTION_HANDLE and ViewBase have zero lines in the tree. The item is still marked blocked on prerequisites D3 and D5."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md",
+   "n": "22",
+   "text": "FAT32 links a new cluster only after it is zeroed (`fat32_zero_cluster` result checked in extend, first write and create) and after its allocation reached disk (XREF: 02-kernel-core/TODO file 12 section 43",
+   "verdict": "doubt",
+   "why": "fat32_write.c:83 ignores fat32_zero_cluster's result in create. Nothing shown proves the allocation reaches disk before the cluster is linked."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/01-boot-platform/TODO-13-tpm-measured-boot-attestation.md",
+   "n": "10",
+   "text": "Integrate with A/B rollback if kernel measurement changed unexpectedly.\n- Reopened 2026-11-07: this named TODO file 22, but A/B is `01-boot-platform/TODO file 21`, and `ab_boot_mark_slot_successful()` exists. W",
+   "verdict": "doubt",
+   "why": "do_accept_bless calls ab_boot_mark_slot_successful without any check of the kernel measurement. No code ties TPM measurement to A/B rollback."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/01-boot-platform/TODO-27-uefi-advanced.md",
+   "n": "9",
+   "text": "`chainload_synthesize()` derives each id from what identifies the OS, not its slot: the ESP partition GUID (as `LoaderDevicePartUUID` reads it) plus the well-known loader path index, for example `chai",
+   "verdict": "doubt",
+   "why": "chainload_synthesize comment still says id \"chainload-N\" recovers the target index; no GUID-derived id shown."
+  },
+  {
+   "fate": "ticked",
+   "file": "todo/05-storage-filesystems/TODO-03-volume-management-automount.md",
+   "n": "2",
+   "text": "Keep the X: BlackBox partition: in `vfs_auto_assign_letters()`, detect GPT name `\"BlackBox\"` (today `part_streqi(pi->gpt_name, \"BlackBox\")`, `partition.c`) \u2192 mount as X: before general assignment loop",
+   "verdict": "doubt",
+   "why": "vfs_auto_assign_letters has no lines in tree; X: mount before general assignment not shown."
+  },
+  {
+   "fate": "excused",
+   "file": "todo/07-networking/TODO-08-ssh-ftp-clients.md",
+   "n": "3",
+   "text": "Update `ftp_readline()` + `ftp_send_cmd()`: if `session->use_tls`: use `tls_recv()`/`tls_send()` instead of `kern_recv()`/`kern_send()`",
+   "verdict": "doubt",
+   "why": "No FTP or TLS code exists; FTPS client logic is testable in an emulator, so bare-metal need isn't real."
+  },
+  {
+   "fate": "excused",
+   "file": "todo/02-kernel-core/TODO-23-exception-dispatch-seh.md",
+   "n": "20",
+   "text": "Distinguish an UNKNOWN fault address from a real fault at address 0\n- `except_common_handler` builds `STATUS_ACCESS_VIOLATION` records for #GP/#NP with `NumberParameters = 2` and `ExceptionInformation",
+   "verdict": "doubt",
+   "why": "Address-known provenance is an exception-ABI software decision testable in emulator; no hardware need."
+  },
+  {
+   "fate": "excused",
+   "file": "todo/07-networking/TODO-09-email-client.md",
+   "n": "3",
+   "text": "`pop3_connect(host, &sess)` \u2192 0 or -errno: `dns_resolve()` \u2192 `kern_connect(port=995)` \u2192 `tls_connect(fd, host)`; recv `+OK` greeting",
+   "verdict": "doubt",
+   "why": "pop3_connect, tls_connect and kern_connect don't exist; an emulated network could prove it, so bare-metal isn't needed."
+  },
+  {
+   "fate": "excused",
+   "file": "todo/07-networking/TODO-03-http-tls.md",
+   "n": "6",
+   "text": "`tls_load_ca_bundle(path)` \u2192 loaded CA count or -errno: `vfs_open` \u2192 scan PEM markers \u2192 base64-decode \u2192 `mbedtls_x509_crt_parse_der()` loop",
+   "verdict": "doubt",
+   "why": "Loading a CA bundle is file parsing; an emulator or fixture can prove it, so bare-metal isn't needed. tls_load_ca_bundle has no code in the tree."
+  },
+  {
+   "fate": "excused",
+   "file": "todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md",
+   "n": "4",
+   "text": "Cascade delete: in `ixfs_unlink()`, before freeing the primary inode, walk `i_ads_first` chain; free each stream inode and its data",
+   "verdict": "doubt",
+   "why": "Deleting a file's ADS stream inodes can be proven on an emulated disk image; bare-metal isn't needed. i_ads_first isn't used anywhere."
+  },
+  {
+   "fate": "handed",
+   "file": "todo/07-networking/TODO-08-ssh-ftp-clients.md",
+   "n": "5",
+   "text": "`ssh_service_request(conn, service)`: send `SSH_MSG_SERVICE_REQUEST`; recv `SSH_MSG_SERVICE_ACCEPT`; verify service name matches",
+   "verdict": "doubt",
+   "why": "The named owner is the Win32k SSDT static-asserts section, which has nothing on SSH service requests. The SSH_MSG_SERVICE_* constants don't exist."
+  },
+  {
+   "fate": "handed",
+   "file": "todo/02-kernel-core/TODO-14-registry-completion.md",
+   "n": "6",
+   "text": "`regedit export HKLM\\SOFTWARE\\Test output.reg` shell wrapper\n- Waits on s7, which owns the `regedit` command. `reg_export` itself is free.",
+   "verdict": "doubt",
+   "why": "The named owner is an FTP protocol section that says nothing about a regedit export wrapper. Neither regedit nor reg_export exists."
+  },
+  {
+   "fate": "handed",
+   "file": "todo/05-storage-filesystems/TODO-03-volume-management-automount.md",
+   "n": "2",
+   "text": "Verify debug-flag detection in `boot_storage.c` (`vfs_is_mounted('X')` check) still works after rewrite",
+   "verdict": "doubt",
+   "why": "The named owner is the theme registry-load section, which doesn't mention checking the X: debug flag in boot_storage.c with vfs_is_mounted."
+  },
+  {
+   "fate": "handed",
+   "file": "todo/01-boot-platform/TODO-28-boot-validation-certification-matrix.md",
+   "n": "10",
+   "text": "Add `docs/testing/boot-certification.md`, covering the suites that have shipped and naming each parked one with its owner.",
+   "verdict": "doubt",
+   "why": "The named owner is the date/time control panel section, which says nothing about a boot-certification document. docs/testing/boot-certification.md doesn't exist."
+  },
+  {
+   "fate": "handed",
+   "file": "todo/07-networking/TODO-08-ssh-ftp-clients.md",
+   "n": "1",
+   "text": "`ftp_send_cmd(fd, cmd)` \u2192 response code: write `cmd\\r\\n`; call `ftp_readline()`; return 3-digit code",
+   "verdict": "doubt",
+   "why": "The named owner, widget-library section 8 Accessibility Stubs, does not mention FTP. The tree shows no ftp_send_cmd or ftp_readline."
+  },
+  {
+   "fate": "reworded",
+   "file": "todo/07-networking/TODO-04-ipv6-dual-stack.md",
+   "n": "10",
+   "text": "`cmd_ndp(argc, argv)`: parse `-an` flag; iterate `ndp_cache`; print table; register `ndp` in shell command table\n  - `exfat_file_extend(vol, inode, new_length)`: extend `DataLength` without allocating",
+   "verdict": "doubt",
+   "why": "The new text drops the exfat_file_extend sub-bullet (sparse DataLength, ValidDataLength). The tree shows neither exfat_file_extend nor ValidDataLength."
+  },
+  {
+   "fate": "reworded",
+   "file": "todo/01-boot-platform/TODO-15-visual-post-display.md",
+   "n": "9",
+   "text": "operator-gated (Tier 2 splash design not finalised): `boot_splash_status()` in `postbars=1` mode: instead of rendering bare `msg` text, render `\"STAGE_NAME +NNNms \u2713\"` using the existing TTF font rende",
+   "verdict": "doubt",
+   "why": "The new text drops the sub-bullet about shipping resources/secureboot/dbx-latest.bin with digest binding. That file is nowhere in the product."
+  },
+  {
+   "fate": "reworded",
+   "file": "todo/02-kernel-core/TODO-27-crash-dump-generation.md",
+   "n": "8",
+   "text": "Keep at most 5 `.dmp` files in `X:\\Crash\\`; oldest is deleted when the 6th would be created\n  - Extend `ftp_session_t`: add `tls_conn_t *ctrl_tls; tls_conn_t *data_tls; uint8_t use_tls;`",
+   "verdict": "doubt",
+   "why": "The new text drops the sub-bullet that extends ftp_session_t with TLS fields. ftp_session_t is absent from the tree."
+  },
+  {
+   "fate": "reworded",
+   "file": "todo/02-kernel-core/TODO-26-power-management.md",
+   "n": "15",
+   "text": "`IA32_HWP_REQUEST (0x774)` -- write min/max/desired/energy_perf_preference per CPU:\n- `performance` governor: min=max=highest_perf, EPP=0 (max performance)\n- `powersave` governor: min=lowest, max=guar",
+   "verdict": "doubt",
+   "why": "The new text drops the pop3_retr sub-bullet (RETR, stream to vfs_write, dot-unstuff). pop3_retr has no uses in the tree."
+  },
+  {
+   "fate": "reworded",
+   "file": "todo/02-kernel-core/TODO-10-kernel-security-hardening.md",
+   "n": "20",
+   "text": "Add `-fsanitize=kcfi` to kernel `CFLAGS` (Clang 19; NOT the UEFI bootloader sub-make); coexists with retpoline (section 8) + stack-protector; `objdump` shows the prologues + a non-empty `.kcfi_traps`\n- opera",
+   "verdict": "doubt",
+   "why": "The new text drops the sub-bullet on virtualization control flags via NtSetInformationKey(KeyControlFlagsInformation). Neither name has any uses in the tree."
+  }
+ ],
+ "use": "item-fate"
+}
