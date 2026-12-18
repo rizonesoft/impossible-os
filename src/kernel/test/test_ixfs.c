@@ -4320,6 +4320,44 @@ static void test_hive_mark_follows_the_change(void)
     (void)registry_test_hive_wire(was);
 }
 
+/* The root of a hive in the table is never removed, nor with all its parent
+ * holds: the hive could not be saved again. It is a key of the test's own. */
+static void test_hive_root_is_not_removed(void)
+{
+    static const char *const how[] = {"not by RegDeleteKey", "nor RegDeleteKeyDirect", "nor RegDeleteTree",
+                                      "nor with all its parent holds", "nor by RegUnloadHive"};
+    const char *path = "Z:\\NONE.HIV";
+    reg_key_t *parent, *root, **at = &parent;
+    uint32_t pass;
+    HKEY k = (HKEY)0;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) !=
+        ERROR_SUCCESS) {
+        TEST_ASSERT(0, "a key");
+        return;
+    }
+    parent = k->key;
+    for (pass = 0; pass < sizeof(how) / sizeof(how[0]); pass++) {
+        long rc;
+
+        root = reg_create_child(parent, "SYSTEM");
+        TEST_ASSERT(root != (reg_key_t *)0, "a hive root");
+        if (!root)
+            break;
+        registry_test_hive_swap(0, &at, &path);
+        rc = pass == 0   ? RegDeleteKey(k, "SYSTEM")
+             : pass == 1u ? RegDeleteKeyDirect(root)
+             : pass == 2u ? RegDeleteTree(k, "SYSTEM")
+             : pass == 3u ? RegDeleteTree(k, NULL)
+                          : RegUnloadHive(root);
+        registry_test_hive_swap(0, &at, &path);
+        TEST_ASSERT_EQ(rc, ERROR_ACCESS_DENIED, how[pass]);
+        TEST_ASSERT(reg_find_child(parent, "SYSTEM") == root, "it is still there");
+    }
+    TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT"), ERROR_SUCCESS, "a key like it elsewhere goes");
+    (void)RegCloseKey(k);
+}
+
 /* The gate: no repair write and no writable mount rests on evidence that is
  * not positive. One volume wants one repair (a folder block the bitmap calls
  * free); each kind takes away one piece of evidence, and then the repair tool
@@ -5300,6 +5338,8 @@ void test_register_ixfs(void)
                             test_hive_flush_waits_for_save, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive is marked once its key is made or gone",
                             test_hive_mark_follows_the_change, TEST_CAT_FS);
+    test_suite_register_cat("Registry: the root of a live hive is not removed", test_hive_root_is_not_removed,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: no repair or writable mount without positive evidence",
                             test_ixfs_gate_denies_unproven_evidence, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the whole superblock is compared with the disk",

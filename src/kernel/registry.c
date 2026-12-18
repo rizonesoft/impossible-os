@@ -115,6 +115,11 @@ static uint8_t      registry_ready = 0;
 void registry_mark_dirty(reg_key_t *key);
 static uint32_t hive_mask_of(const reg_key_t *key);
 static void hive_mark_mask(uint32_t mask);
+/* Nonzero when a key is the root of a hive in the table, or the parent of one.
+ * Such a root is never deleted or unloaded: its hive could not be saved again.
+ * A hive loaded elsewhere is not in the table and can be. */
+static int hive_is_root(const reg_key_t *key);
+static int hive_is_parent(const reg_key_t *key);
 
 /* ---- FNV-1a hash (32-bit) ---- */
 
@@ -1932,7 +1937,7 @@ long RegDeleteKey(HKEY hKey, const char *lpSubKey)
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_FILE_NOT_FOUND;
         }
-        if (target->child_count > 0) {
+        if (target->child_count > 0 || hive_is_root(target)) {
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_ACCESS_DENIED;
         }
@@ -1985,7 +1990,7 @@ long RegDeleteKeyDirect(reg_key_t *key)
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_KEY_DELETED;
         }
-        if (key->child_count > 0 || !key->parent) {
+        if (key->child_count > 0 || !key->parent || hive_is_root(key)) {
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_ACCESS_DENIED;
         }
@@ -2138,7 +2143,7 @@ long RegUnloadHive(reg_key_t *key)
             return ERROR_KEY_DELETED;
         }
         dparent = key->parent;
-        if (!dparent || key->name[0] == '\0') {
+        if (!dparent || key->name[0] == '\0' || hive_is_root(key)) {
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_ACCESS_DENIED;
         }
@@ -2262,6 +2267,10 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_KEY_DELETED;
         }
+        if (hive_is_parent(base)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_ACCESS_DENIED;
+        }
         int affects = reg_key_affects_panic_policy_locked(base);
         uint32_t hives = 0;             /* a bare root's children span several */
         for (b = 0; b < REG_CHILD_BUCKETS; b++) {
@@ -2333,6 +2342,10 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
             reg_key_is_detached_locked(target)) {
             spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
             return ERROR_FILE_NOT_FOUND;
+        }
+        if (hive_is_root(target)) {
+            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+            return ERROR_ACCESS_DENIED;
         }
         int affects = reg_key_affects_panic_policy_locked(target);
         uint32_t hives = hive_mask_of(target);
@@ -4507,25 +4520,18 @@ typedef struct {
 } hive_desc_t;
 
 static hive_desc_t hive_table[REG_HIVE_COUNT] = {
-    { REG_HIVE_DIR "\\SYSTEM.hive",   (reg_key_t **)0, "SYSTEM",   (reg_key_t **)0, 0 },
-    { REG_HIVE_DIR "\\SOFTWARE.hive", (reg_key_t **)0, "SOFTWARE", (reg_key_t **)0, 0 },
-    { REG_HIVE_DIR "\\HARDWARE.hive", (reg_key_t **)0, "HARDWARE", (reg_key_t **)0, 0 },
-    { REG_HIVE_DIR "\\DEFAULT.hive",  (reg_key_t **)0, "Default",  (reg_key_t **)0, 0 },
+    { REG_HIVE_DIR "\\SYSTEM.hive",   (reg_key_t **)0, "SYSTEM",   &reg_root_hklm, 0 },
+    { REG_HIVE_DIR "\\SOFTWARE.hive", (reg_key_t **)0, "SOFTWARE", &reg_root_hklm, 0 },
+    { REG_HIVE_DIR "\\HARDWARE.hive", (reg_key_t **)0, "HARDWARE", &reg_root_hklm, 0 },
+    { REG_HIVE_DIR "\\DEFAULT.hive",  (reg_key_t **)0, "Default",  &reg_root_hku, 0 },
 };
 
-/* Late init: wire up hive_table pointers after registry_init() */
+/* Set once persistence is on: nothing is marked or saved before. */
 static uint8_t hive_table_inited = 0;
 
 static void hive_table_init(void)
 {
     if (hive_table_inited) return;
-
-    /* HKLM sub-keys */
-    hive_table[0].parent_ptr = &reg_root_hklm;
-    hive_table[1].parent_ptr = &reg_root_hklm;
-    hive_table[2].parent_ptr = &reg_root_hklm;
-    /* HKU sub-key */
-    hive_table[3].parent_ptr = &reg_root_hku;
 
     hive_table_inited = 1;
 }
@@ -4543,6 +4549,30 @@ static reg_key_t *hive_get_subkey(uint32_t idx)
     return hive_desc_root(&hive_table[idx]);
 }
 
+static int hive_is_root(const reg_key_t *key)
+{
+    uint32_t i;
+
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        if (hive_get_subkey(i) == key)
+            return 1;
+    return 0;
+}
+
+static int hive_is_parent(const reg_key_t *key)
+{
+    uint32_t i;
+
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        if (hive_table[i].parent_ptr && *hive_table[i].parent_ptr == key && hive_get_subkey(i))
+            return 1;
+    return 0;
+}
+
+/* Which hives a flush saves: marked ones; marked ones whose save lock is free,
+ * never waiting; or every one. */
+enum hive_flush_mode { HIVE_FLUSH_MARKED, HIVE_FLUSH_NOWAIT, HIVE_FLUSH_ALWAYS };
+
 /* Save a hive and settle its dirty mark, all under its save lock: a clear mark
  * read with the lock held means the last change is saved, never that a save of
  * it is still running. The mark says "being saved" before the tree is read, so
@@ -4553,13 +4583,17 @@ static reg_key_t *hive_get_subkey(uint32_t idx)
  * wait, or before the mark was taken, may have been deleted and made anew, and
  * its successor would lose the mark. */
 static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *filepath, uint8_t *dirty,
-                             int always)
+                             enum hive_flush_mode mode)
 {
     mutex_t *lock = &s_hive_save_locks[hive_save_lock_of(filepath)];
+    const int always = mode == HIVE_FLUSH_ALWAYS;
     int rc = 0;
     uint8_t was, saving = HIVE_MARK_SAVING;
 
-    mutex_lock(lock);
+    if (mode != HIVE_FLUSH_NOWAIT)
+        mutex_lock(lock);
+    else if (!mutex_trylock(lock))
+        return -1;
     was = __atomic_load_n(dirty, __ATOMIC_SEQ_CST);
     if (was || always)
         __atomic_store_n(dirty, HIVE_MARK_SAVING, __ATOMIC_SEQ_CST);
@@ -4579,13 +4613,12 @@ static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *
 
 int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty)
 {
-    return hive_flush_locked((const hive_desc_t *)0, root, filepath, dirty, 1);
+    return hive_flush_locked((const hive_desc_t *)0, root, filepath, dirty, HIVE_FLUSH_ALWAYS);
 }
 
-/* Hive IDX of the table: saved if marked, or always. */
-static int hive_flush_index(uint32_t idx, int always)
+static int hive_flush_index(uint32_t idx, enum hive_flush_mode mode)
 {
-    return hive_flush_locked(&hive_table[idx], (reg_key_t *)0, hive_table[idx].path, &hive_table[idx].dirty, always);
+    return hive_flush_locked(&hive_table[idx], (reg_key_t *)0, hive_table[idx].path, &hive_table[idx].dirty, mode);
 }
 
 /* ---- Dirty-flag tracking ---- */
@@ -4702,7 +4735,7 @@ int registry_flush_checked(void)
     /* Every hive, marked or not: a save another thread has running may yet
      * fail and mark its hive again, and this returns only once it is done. */
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        if (hive_flush_index(i, 0) != 0) {
+        if (hive_flush_index(i, HIVE_FLUSH_MARKED) != 0) {
             failures++;
             klog(LOG_ERROR, "registry", "Flush FAILED for hive: %s",
                  hive_table[i].path);
@@ -4761,7 +4794,7 @@ long RegFlushKey(HKEY hKey)
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);
         if (sub && sub == cur) {
-            if (hive_flush_index(i, 1) == 0)
+            if (hive_flush_index(i, HIVE_FLUSH_ALWAYS) == 0)
                 return ERROR_SUCCESS;
             return ERROR_REGISTRY_IO_FAILED;
         }
@@ -4796,17 +4829,15 @@ void registry_flush(void)
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         if (__atomic_load_n(&hive_table[i].dirty, __ATOMIC_SEQ_CST) == HIVE_MARK_CLEAN)
             continue;
-        /* Never wait for a save another thread has running, changed since or
-         * not: no frame is drawn meanwhile. A mark it leaves is seen later. */
-        if (mutex_is_locked(&s_hive_save_locks[hive_save_lock_of(hive_table[i].path)]))
-            continue;
         if (!due && !hive_flush_due(mono_ns(), &next_ns))
             return;
         due = 1;
 
         if (!hive_get_subkey(i)) continue;
 
-        if (hive_flush_index(i, 0) == 0)
+        /* Never wait for a save another thread has running: no frame is drawn
+         * meanwhile. A mark it leaves is seen later. */
+        if (hive_flush_index(i, HIVE_FLUSH_NOWAIT) == 0)
             klog(LOG_DEBUG, "registry", "Flushed hive: %s", hive_table[i].path);
     }
 }
@@ -4824,7 +4855,7 @@ void registry_save_all(void)
     hive_ensure_dir();
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        (void)hive_flush_index(i, 1);
+        (void)hive_flush_index(i, HIVE_FLUSH_ALWAYS);
     }
 
     klog(LOG_DEBUG, "registry", "All hives saved to disk");

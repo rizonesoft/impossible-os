@@ -3355,7 +3355,9 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
 - [x] Deletes marked the hive before the unlink, so a save in between settled it clean with the key in it (round 5)
   - `hive_mask_of` before, `hive_mark_mask` after, in all four; the same test
 - [x] The desktop waited for a running save when the hive had changed during it (audit)
-  - `registry_flush` passes any hive whose save lock is held; `test_hive_flush_waits_for_save`
+  - `registry_flush` tries the save lock and passes a hive whose lock is held; `test_hive_flush_waits_for_save`
+- [x] The root of a live hive could be unloaded or deleted, and its hive never saved again (round 6)
+  - `hive_is_root`, `hive_is_parent`: `ERROR_ACCESS_DENIED` from all five paths; `test_hive_root_is_not_removed`
 - [x] The mount check and the repair tool treated an unreadable file block differently
   - One rule: the inode that maps a block proves it in use, so both mark it, and marking only withholds it. The repair tool still reads file data and reports what it cannot read (`unreadable_data`); `test_ixfs_unreadable_file_block_is_marked`
 - [x] Every create scanned the full-block map from its start, and the mount counted free inodes twice
