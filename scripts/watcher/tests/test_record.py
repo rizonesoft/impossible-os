@@ -184,6 +184,26 @@ class ReviewPasses(unittest.TestCase):
                 record.ROOT, record.SESSIONS = orig_root, orig_list
 
 
+    def test_a_refused_or_failed_pass_is_not_counted(self):
+        """2026-12-18: ten rounds the reviewer refused raised a spiral alert the cap did not agree with."""
+        import tempfile
+        rows = []
+        for i in range(25):
+            launch = {"todo": "t.md", "section": "1", "kind": "round", "ts": 10 + i, "prompt_sha256": f"p{i}"}
+            rows += [launch, {**launch, "ts": 20 + i, "jobId": f"direct:{i}", "rc": 0 if i < 3 else 1}]
+        with tempfile.TemporaryDirectory() as d:
+            rev = Path(d) / "x/.claude/overnight/reviews"
+            rev.mkdir(parents=True)
+            rev.joinpath("manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            orig_root, orig_list = record.ROOT, record.SESSIONS
+            try:
+                record.ROOT, record.SESSIONS = Path(d) / "x", []
+                counted = record.review_passes(0)
+                self.assertEqual(counted, {"t.md#1": 3})
+                self.assertEqual(record.spiral_alerts(counted, counted), [])
+            finally:
+                record.ROOT, record.SESSIONS = orig_root, orig_list
+
     def test_an_operator_terminals_passes_are_reported_and_never_judged(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

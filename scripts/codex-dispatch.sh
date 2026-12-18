@@ -924,6 +924,11 @@ print("true" if d.get("generated_only_dirty") else "false")
     # one only costs the broker, not the pass. The limit: CODEX_REVIEW_MAX_SECS when set (as the broker reads it),
     # else PASS_LIMIT_SECS, six times the longest of 247 checked passes on record (280 s on 2026-11-23).
     run_companion "$(cd "$REVIEWS_DIR" && pwd)" "$LOG_RW"
+    # A turn the provider refused read no verdict: name it and say how to reword, so the same prompt is not sent
+    # again (2026-12-17/18: 18 file-system passes refused and re-sent unchanged). Its receipt keeps the failed rc.
+    if [ "$rc" != "0" ] && REFUSAL="$(timeout -k 5 30 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" "$LOG_RW")"; then
+        say "[$SELF_NAME] $REFUSAL"
+    fi
     if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ]; then
         NOW_ID="$(candidate_id)" || NOW_ID="unreadable"
         if [ "$NOW_ID" != "$LAUNCH_ID" ]; then

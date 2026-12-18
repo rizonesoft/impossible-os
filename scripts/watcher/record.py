@@ -141,8 +141,11 @@ def review_passes(since: int, manual: bool = True) -> dict:
     """Review passes per section since SINCE: the run's, and with MANUAL each operator terminal's too. Those are only
     reported: an alert judges the run alone.
 
-    A broker launch and its completion receipt are one pass: they share the prompt digest and kind."""
+    A broker launch and its completion receipt are one pass: they share the prompt digest and kind. A pass whose
+    receipt ended non-zero (the reviewer refused the turn, the pass was incomplete or abandoned) is not counted, as
+    the cap does not count it (2026-12-18: ten refused rounds on one section raised a false spiral alert)."""
     c: collections.Counter = collections.Counter()
+    failed: set = set()
     manifests = [ROOT / ".claude/overnight/reviews/manifest.jsonl"]
     manifests += [(ROOT / e["repository"]).resolve() / ".claude/overnight/reviews/manifest.jsonl"
                   for e in SESSIONS if manual and e["kind"] == "manual"]
@@ -161,9 +164,12 @@ def review_passes(since: int, manual: bool = True) -> dict:
             if type(ts) not in (int, float):
                 continue
             key = tuple(str(r.get(k)) for k in ("todo", "section", "kind")) + (str(r.get("prompt_sha256") or r.get("jobId")),)
+            if "rc" in r and r["rc"] != 0:
+                failed.add(key)
             if ts >= since and r["todo"] and key not in seen:
                 seen.add(key)
-                c[f"{r['todo']}#{r.get('section')}"] += 1
+    for key in seen - failed:
+        c[f"{key[0]}#{key[1]}"] += 1
     return dict(c)
 
 
