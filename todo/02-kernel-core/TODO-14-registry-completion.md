@@ -798,6 +798,10 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
   - P1, plan pass of TODO-12 §51 at `d1de0ec3f`: `hive_best_source` drops the unresolved state after loading, so an older tree is later saved over the newer hive; keep that state per hive until the better copy is read. The draft holds an unbuilt fix (`hive_load_best`, `hive_save_loaded`)
 - [ ] A registry grown past `HIVE_MAX_DATA_SIZE` is saved as a hive no load accepts
   - Found in TODO-12 §51: `hive_save` checks only its own buffer, so a tree over 1 MiB replaces the last loadable hive; save and load must share one limit, and a tree over it must keep the old copy and say so
+- [ ] Unloading a volatile key marks its parent's hive, so an unchanged hive is written again (TODO-12 §52 performance)
+  - `RegUnloadHive`: ask `hive_mask_of(key)` before the unlink, `hive_mark_mask` after, as the delete paths do; extend `test_hive_volatile_key_marks_nothing`
+- [ ] A path of several new keys finds its hive again for each one (TODO-12 §52 performance)
+  - `reg_walk_path_ex`: find the hive once and mark once, also when a later component fails
 - [ ] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive, its journal or its backup unreadable, no copy is written; a transient read failure, then two saves, keeps the newer values; a version-1 hive still loads.
