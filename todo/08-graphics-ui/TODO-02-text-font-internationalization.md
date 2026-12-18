@@ -263,6 +263,7 @@ Not a file swap: Selenium UI has all 348 characters of Selawik, but 326 Semibold
   - Test: the faces in use equal the two tokens, and `python3 scripts/site/build.py --check` exits 0
 - [ ] No shell code assumes the old line height or the old Semibold widths; baselines come from the face
   - Test: every built-in control and window title at 100% and 200% shows its text whole, and the captures are renewed after they are looked at
+  - Title (28 px in a 36 px line) sits at 29 px from the top, not the centred 30, which clips descenders by 1 px; the other roles use the table in `families/selenium-ui/docs/README.md` of ImpossibleFonts (Heliograph 1797506453594180-c3dbb7)
 - [ ] The Selawik, Cascadia Code and Inter files leave `resources/fonts/` with their `CREDITS.md` rows; the FluentSystemIcons files stay until the SDK import retires their code point table
   - Test: a build with the old files absent shows text in every slot, and a search finds no reader of the old file names
 - [ ] Commit: `"font: Selenium UI and Tellurium Mono are the system faces"`

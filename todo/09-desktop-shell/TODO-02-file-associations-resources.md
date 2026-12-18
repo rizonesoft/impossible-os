@@ -87,6 +87,7 @@ Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `n
 - [ ] `void file_assoc_defaults_init(void)`: guard flag check; iterate table; `file_assoc_set()` for each; persist flag
 - [ ] Special-case `.lnk` in `file_assoc_open()`: if `kstrcmp(ext, "lnk") == 0` → `shortcut_execute(filepath)` directly (§3)
 - [ ] `.ttf`, `.otf`, `.ttc` and `.fon` → `fontview.exe` with the path as argument (`11-apps/TODO-13` §10)
+  - These files show the Brand icon `file_font`; the viewer, the Fonts folder and the Fonts page in Settings show `app_fonts` (operator, 2026-12-15, Heliograph 1797366963763233-427612)
 - [ ] `file_assoc_defaults_init()` called from `desktop_init()` after Registry is live
 - [ ] Commit: `"file_assoc: first-boot defaults -- txt/png/zip/lnk/font HKCR entries, FirstBoot guard flag"`
 

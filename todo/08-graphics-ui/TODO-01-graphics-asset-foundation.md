@@ -430,6 +430,7 @@ Impossible Brand publishes the art as a pack pinned by commit ([brand split desi
 
 - [ ] `brand` kind in `scripts/imports.py` and `todo/imports.json`: a source of this kind carries `paths`, an object mapping a top-level path of the pack to one destination under `resources/`
   - The mappings: `icons/src` to `resources/icons/src`, `icons/color` to `resources/icons/color`, `cursors` to `resources/cursors`, `identity/png` to `resources/logo`, `identity/logo.svg`, the wordmarks, `identity/src` and `identity/shortcuts` to `resources/brand`, `wallpapers` to `resources/backgrounds`
+  - `identity/desktop-preview.png` to `resources/brand/desktop-preview.png`; every file and tree pair is compared with `reconcile/paths.json` at the pinned commit (Impossible Brand, 2026-12-13, Heliograph 1797152323206022-41434f)
   - Check 42 refuses a destination outside `resources/`, two mappings that overlap, a destination that holds `resources/fonts` or `resources/boot`, and a copy whose tree differs from the pinned one at any mapped destination
   - `--pull impossible-brand` replaces only the mapped destinations; every other file under `resources/` keeps its bytes
 - [ ] Register `impossible-brand` (repository `ImpossibleBrand`, kind `brand`) with this section as its import section, carrying `**Import:** impossible-brand`
@@ -454,6 +455,8 @@ The art was seeded into Impossible Brand from OS commit `75c468c32` on 2026-11-2
 - [ ] Three-way reconciliation of every art path against the seed (`75c468c32`), recording the reconciled OS commit in `todo/imports.json`
   - Each OS change since the seed, including deletions and renames, is carried into Impossible Brand without overwriting work done there
   - If the OS art changes again before the pull, reconcile again first
+  - Brand's repairs win over the OS copies for the joins that let the background through: both bins, Start, Computer, the removable drive and Network (Impossible Brand, 2026-12-12, Heliograph 1797111923186632-fefbd3 and 1797112027780777-ce3f0b)
+  - Test: at 256 px no pixel between two opaque neighbours in those icons has alpha below 250
 - [ ] Pull the pack (`--pull impossible-brand`, §12) so the mapped destinations become the imported copies
   - A hand edit of OS art then fails Check 42 and is made in Impossible Brand instead
   - `resources/logo.svg` and `gh-pages/logo.svg` are derived from the imported logo by the site build, never copied by hand
@@ -666,6 +669,7 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 ## 21. Fonts Import Kind
 
 > **Spawned-by:** root
+> **Requested-by:** impossible/fonts 1797595130555277-36c29d (adopt v2.016: Iodine 1.002 with the approved SDK symbols)
 
 **Design:** n/a -- imports files, it designs nothing
 
@@ -676,13 +680,13 @@ Impossible Fonts is the system font pack: 262 static files, 35 families, one fla
   - Test: a destination outside `resources/fonts/`, one that overlaps another mapping and one that holds the FluentSystemIcons files are each refused
 - [ ] Check 42 refuses a copy whose git tree differs from the pin, and `--pull impossible-fonts` restores it
   - Test: one changed byte, one added file and one removed file each fail the check; after the pull it passes and every other file under `resources/` is unchanged
-- [ ] Register and pull `impossible-fonts` at tag v2.001, with this section as its import section (`**Import:** impossible-fonts`)
-  - Repository `ImpossibleFonts`, commit `1c3264326a434188d129ec0851652012d170bb7e`, `system/` tree `56aac7da1ced73721b0d1620e2f84f2e6a46f478`
+- [ ] Register and pull `impossible-fonts` at tag v2.016, with this section as its import section (`**Import:** impossible-fonts`)
+  - Repository `ImpossibleFonts`, commit `120ab7dc63279b1e92de626e97f97a92879cbb56`, `system/` tree `41fe3b1ee4f62d0892f3284792f671b4d103c75a`
   - Test: `python3 scripts/imports.py --check` exits 0, and the sha256 of every imported font equals its value in `manifest.json`
 - [ ] `CREDITS.md` row for each licence of the pack: OFL 1.1, MIT, LPPL 1.3c (GUST), Bitstream Vera, and Argon Narrow as separate data (`todo/answers.md` Q159)
   - Test: a check fails when a family in `manifest.json` has no `licences/` folder or its licence has no row
 - [ ] Write down how the pack stays in step: releases arrive by Heliograph, the copy is never edited, a change is proposed on an `impossible-os/` branch of ImpossibleFonts
-  - The lane `impossible/fonts` is named beside the SDK and Brand lanes in `CLAUDE.md`, `docs/infrastructure/parallel-lanes.md` and the lane prompts; no work waits for its answer
+  - The lane `impossible/fonts` is named beside the SDK and Brand lanes in `CLAUDE.md` and `docs/infrastructure/sessions.md`; no work waits for its answer
   - Test: the fixture for a moved pin reports the old and new commit, and `python3 scripts/site/build.py --check` exits 0
 - [ ] Commit: `"imports: fonts kind, Impossible Fonts pinned"`
 
