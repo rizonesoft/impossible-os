@@ -802,6 +802,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A rename while a handle asks for the file's name gives the handle the old name or the new one, never a mix or the wrong length
   - P3, audit of section 24: the driver rewrites an open node's name under the volume lock (`src/kernel/fs/fat32/fat32_write.c:264`), and `NtQueryInformationFile` measures and then copies it unlocked (`src/kernel/nt/nt_file.c:478-490`); both are bounded, so only the answer is wrong.
   - Done when: the query reads one copy taken under a lock the rename takes too, and a test renames between the two steps.
+- [ ] `vfs_name_state` treats a path with a trailing separator as the same path without it: one pass over the folder, and the same answer when the lookup fails
+  - P3, round 4 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/vfs.c:1103`; no hive path ends in a separator
 - [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.
