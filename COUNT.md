@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     728 |     188758 |
+| **Markdown** (`.md`)        |     728 |     188760 |
 | **JSON** (`.json`)          |      94 |      31866 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **865** | **227253** |
+| **Subtotal**                | **865** | **227255** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1712** |  **975700** |
-| **Supporting text + metadata**                       |  **865** |  **227253** |
-| **Written here**                                     | **2577** | **1202953** |
+| **Supporting text + metadata**                       |  **865** |  **227255** |
+| **Written here**                                     | **2577** | **1202955** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3192** | **1693473** |
+| **All lines in tree**                                | **3192** | **1693475** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,693,473 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,693,475 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 17 day(s) |
 
