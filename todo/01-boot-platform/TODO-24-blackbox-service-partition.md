@@ -14,7 +14,7 @@ title: "TODO-24 -- BlackBox Service Partition"
 > **Goal:** Add a 128 MiB FAT32 "BlackBox" partition to the GPT disk layout, mounted as `X:\`. All kernel logs, crash dumps, boot timelines, diagnostic snapshots, and portable tools live here -- separate from the IXFS system volume. FAT32 gives crash resilience (survives IXFS corruption), cross-platform readability (Windows/Linux/macOS mount it natively), and clean separation of OS files from diagnostic data.
 
 > [!IMPORTANT]
-> **Current state:** 3-partition GPT (64 MiB EFI + 128 MiB BlackBox FAT32 + ~316 MiB IXFS). All logs, crash reports, boot timelines, and diagnostics write to `X:\` (BlackBox). Falls back to `C:\Impossible\System\Logs\` if BlackBox is absent. A/B dual-slot layout supported via `--ab` flag (6 partitions: EFI + BlackBox + ABMeta + IXFS A + IXFS B + Recovery).
+> **Current state:** 3-partition GPT (64 MiB EFI + 128 MiB BlackBox FAT32 + ~316 MiB IXFS). All logs, user-mode crash reports, boot timelines, and diagnostics write to `X:\` (BlackBox); the crash screen still saves its own report to `C:\` (§17). Falls back to `C:\Impossible\System\Logs\` if BlackBox is absent. A/B dual-slot layout supported via `--ab` flag (6 partitions: EFI + BlackBox + ABMeta + IXFS A + IXFS B + Recovery).
 
 ## Inputs
 
@@ -27,7 +27,7 @@ title: "TODO-24 -- BlackBox Service Partition"
 - -> XREF: `01-boot-platform/TODO-05-boot-device-discovery.md` -- partition GUID validation
 - -> XREF: `02-kernel-core/TODO-04-system-logging.md` -- klog output paths, log rotation policy
 - -> XREF: `02-kernel-core/TODO-27-crash-dump-generation.md` -- MEMORY.DMP + minidump writer targets X:\Crash\
-- -> XREF: `14-host-tools/TODO-08-blackbox-log-extractor.md` -- host-side CLI to extract/view logs from disk images
+- -> XREF: `14-host-tools/TODO-08-blackbox-log-extractor.md` -- the host-side script that extracts the volume from disk images and drives
 - -> XREF: `05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md` §8 -- FAT32 fsck validates BlackBox integrity
 - -> XREF: `01-boot-platform/TODO-21-ab-boot-rollback.md` -- A/B dual-slot layout adds 2 more partitions; BlackBox must coexist
 
@@ -64,6 +64,7 @@ title: "TODO-24 -- BlackBox Service Partition"
 | 💎  |  14   | A/B layout compatibility -- 4+ partition coexistence           | §1         |  [x]   |
 | 💎  |  15   | Boot platform TODO updates -- XREFs and domain sync            | §1-§14     |  [/]   |
 | 💎  |  16   | Crash/WER report retention in partition cleanup                | §10, §13   |  [x]   |
+| ⭐  |  17   | The crash screen writes its report to X: itself                | §3, §4     |  [ ]   |
 
 > 💎 = parity -- Windows has a recovery/diagnostic partition; Linux has /var/log separation.
 > S = scope -- internal project hygiene.
@@ -200,6 +201,9 @@ Redirect all kernel log output from `C:\Impossible\System\Logs\` to `X:\Logs\`.
 - [x] Commit: `"kernel: migrate klog output from C:\\ to X:\\Logs\\"`
 - [ ] The live serial log buffer (`klog_disk_append`, `fat32_pos` and `fat32_buf` in `src/kernel/klog_disk.c`) is filled only by the serialized drain, so an AP or ISR append cannot interleave with the BSP's
   - Found by the plan passes of 05-storage-filesystems/TODO-04 section 17, which left it unchanged (XREF).
+- [ ] No empty serial logs: `Serial_YYMMDDNN.log` is created at its first write, not at `klog_disk_init()`
+  - Seen 2026-12-18 on three boots of the built image with `debug=0`: each left two 0-byte files in `X:\Logs\Serial\`. The live buffer only fills in live mode, while `Logs\kernel.log` already holds the whole boot.
+  - Done when: a boot without live logging leaves no file there, one with it leaves exactly one that holds the boot's lines, and the `writing to` line names a file only when one is written, with its real path.
 
 **Test checkpoint:** Serial shows `"klog: writing to X:\Logs\Serial_YYMMDDN.log"`. All subsystem logs appear under `X:\Logs\`. On a disk without BlackBox, fallback message: `"klog: BlackBox not mounted, using C:\\"`. Verify on QEMU WHPX, TCG, VirtualBox, bare metal.
 
@@ -513,6 +517,28 @@ Update cross-references across affected TODOs.
 
 ---
 
+## 17. The Crash Screen Writes Its Report to X: Itself
+
+> **Spawned-by:** root
+
+**Design:** n/a -- only the file name in the crash screen's existing "saved to" line changes; the screen's look belongs to 02-kernel-core/TODO-28
+
+A kernel crash followed by a power-off leaves nothing about it on BlackBox. Measured 2026-12-18 on copies of the built image with `crash_test=1`: the crash screen saves `C:\Impossible\System\crashdump.log` through the VFS, `X:\Logs\kernel.log` stops just before the crash, and only a reset that keeps memory lets the next boot write `X:\Crash\crash_recovery.log`. So a crash caused by a bad `C:`, or a frozen machine someone switches off, loses its evidence. Windows solves this with a dump file whose disk position is worked out at boot; this section does the same with a small text file on `X:`. Large dumps stay in 02-kernel-core/TODO-27 §7.
+
+- [ ] A fixed report file, `X:\Crash\last-crash.txt`: 64 KiB, contiguous, made at mount when it is missing or not contiguous; its disk and sector range are kept in memory for the crash path
+- [ ] FAT32 refuses to delete, rename, resize or move that file while its range is registered, and cleanup and the checker leave it in place, so the crash path can never write over another file
+- [ ] One crash-time write for block drivers: polled, with no lock, allocation or interrupt and a time limit; AHCI, NVMe and ATA provide it, and boot logs one line when the BlackBox disk's driver does not
+- [ ] The crash path writes the report there first: STOP code, description, registers, stack trace, build and the last kernel log lines, as plain text that any computer opens
+  - It writes only after reading the file's signature back from the first sector, and writes that sector last with the length and CRC, so a write cut short never reads as a whole report.
+- [ ] The VFS write to `C:` runs only when the report did not reach `X:`, since it can wait for ever on a lock the crash interrupted; the screen names the file that was saved, or says that none was
+- [ ] The next boot keeps a new report as `X:\Crash\crash-YYMMDDNN.txt` (newest 10) and marks the fixed file read, once for each crash
+- [ ] Tests: the record format and the refusals in `test_blackbox.c`, and two smoke matrix legs that crash and then power off, one with `C:` sound and one with its root destroyed; each finds the report on `X:` both before and after the next boot
+- [ ] Commit: `"panic: the crash screen writes its report to X: itself"`
+
+**Test checkpoint:** `crash_test=1`, power off (not reset), then `bash scripts/tools/read-blackbox.sh`: `Crash/last-crash.txt` names the STOP code and the crashing function. The same with the active slot's IXFS superblock zeroed.
+
+---
+
 ## OS Comparison
 
 | ⭐  | Feature                    | 🪟 Win11                   | 🐧 Linux                 | 🚀 Impossible OS                    |
@@ -528,6 +554,7 @@ Update cross-references across affected TODOs.
 | 💎  | Structured diagnostics dir | ⚠️ Scattered in C:\Windows | ⚠️ /var/log + /sys       | ✅ §4+§8 -- Logs/Boot/Crash/Diag    |
 | 💎  | Log space management       | ✅ CBS.log 20 MB cap       | ✅ logrotate + journald  | ✅ §10 -- aging + quota + cleanup   |
 | 💎  | Crash-report retention     | ✅ WER age-out + size cap  | ✅ apport / coredumpctl  | ✅ §16 -- WER JSON + log prune      |
+| ⭐  | Crash report off C:        | ⚠️ Dedicated dump file     | ⚠️ kdump, set up by hand | ⬜ §17 -- plain text on X:          |
 | 💎  | Dirty-bit / fsck on mount  | ✅ chkdsk on dirty FAT32   | ✅ fsck.fat on mount     | ✅ §12 -- dirty+fsck on mount       |
 | ⭐  | Cross-platform WER staging | ⚠️ WER on NTFS only        | ⚠️ apport on ext4 only   | ✅ §13 -- FAT32 WER JSON reports    |
 | 💎  | A/B + diagnostic coexist   | ❌ Recovery only           | ⚠️ A/B without diag part | ✅ §14 -- 4-partition --ab layout   |

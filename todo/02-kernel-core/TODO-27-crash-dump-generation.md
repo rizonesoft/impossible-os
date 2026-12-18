@@ -65,18 +65,18 @@ title: "TODO-27 -- Crash Dump Generation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                    | Depends On     | Status |
-| --- | :---: | ---------------------------------------------- | -------------- | :----: |
-| 💎  |   1   | Bugcheck codes & `KeBugCheckEx`                | --             |  [x]   |
-| 💎  |   2   | FPU/XMM/XSAVE state capture                    | §1             |  [/]   |
-| 💎  |   3   | Module registry (wire `exec_register_module`)  | T17 §6         |  [x]   |
-| 💎  |   4   | MDMP binary format: header, directory, streams | §1, §2, §3     |  [x]   |
-| 💎  |   5   | Minidump writer (crashing thread + memory)     | §4             |  [ ]   |
-| 💎  |   6   | Kernel dump & full dump variants               | §5             |  [ ]   |
-| 💎  |   7   | Raw-partition dump sink (VFS bypass)           | §5, T26 §4     |  [ ]   |
-| 💎  |   8   | Post-boot crash recovery + shutdown dialog     | §7, T01 §4     |  [ ]   |
-| ⭐  |   9   | `dmpanalyze.exe` crash analyzer                | §4, §8         |  [ ]   |
-| ⭐  |  10   | Dump policy, WinDbg interop, confidentiality   | §4, §6, T04 §6 |  [ ]   |
+| ⭐  | Order | Deliverable                                    | Depends On                               | Status |
+| --- | :---: | ---------------------------------------------- | ---------------------------------------- | :----: |
+| 💎  |   1   | Bugcheck codes & `KeBugCheckEx`                | --                                       |  [x]   |
+| 💎  |   2   | FPU/XMM/XSAVE state capture                    | §1                                       |  [/]   |
+| 💎  |   3   | Module registry (wire `exec_register_module`)  | T17 §6                                   |  [x]   |
+| 💎  |   4   | MDMP binary format: header, directory, streams | §1, §2, §3                               |  [x]   |
+| 💎  |   5   | Minidump writer (crashing thread + memory)     | §4                                       |  [ ]   |
+| 💎  |   6   | Kernel dump & full dump variants               | §5                                       |  [ ]   |
+| 💎  |   7   | Raw-partition dump sink (VFS bypass)           | §5, T26 §4, 01-boot-platform/TODO-24 §17 |  [ ]   |
+| 💎  |   8   | Post-boot crash recovery + shutdown dialog     | §7, T01 §4                               |  [ ]   |
+| ⭐  |   9   | `dmpanalyze.exe` crash analyzer                | §4, §8                                   |  [ ]   |
+| ⭐  |  10   | Dump policy, WinDbg interop, confidentiality   | §4, §6, T04 §6                           |  [ ]   |
 
 > 💎 = parity work: matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work: Impossible OS is superior or first.
@@ -233,6 +233,8 @@ Define the WinDbg-compatible MDMP binary format structures for writing crash dum
 
 ## 7. Raw-Partition Dump Sink (VFS Bypass)
 
+This partition is for the kernel and full dumps of §6, which are too large for the 128 MiB BlackBox volume. The small text report of every crash goes straight to `X:` without it -> XREF: 01-boot-platform/TODO-24 §17 (item: "The crash path writes the report there first"), whose crash-time driver write this section uses (operator, 2026-12-18).
+
 - [ ] **Prerequisite:** no `blkdev_open_by_gpt_type` exists in tree today; implement `dump_sink_probe()` using `gpt_*` plus existing `blkdev_*` (new helper name or inline GPT scan) before calling a nonexistent API
 - [ ] Dedicated GPT partition identified by type GUID `{IMPOSSIBLE-DUMP-GUID}`: the same raw-block mechanism used by S4 hibernate (→ XREF `TODO-26-power-management.md §4`); if that GUID is present the partition doubles as the dump sink; if absent, fall back to the VFS text path
 - [ ] At kernel init (Phase 1 -- before VFS): call `dump_sink_probe()` to scan GPT for the dump type GUID and open the raw block device (use the §7 prerequisite helper, not a nonexistent `blkdev_open_by_gpt_type`); cache the handle in static `g_dump_blkdev`; must work before any filesystem driver is mounted
@@ -240,7 +242,7 @@ Define the WinDbg-compatible MDMP binary format structures for writing crash dum
 - [ ] `dump_sink_write(buf, size)` -- streaming write engine:
   - Maintains a 512-byte sector-aligned write position `g_dump_offset`
   - Pads the buffer to the next 512-byte boundary with zeros
-  - Issues synchronous sector writes via `blkdev_write()` from `include/kernel/drivers/blkdev.h` (there is no `blkdev_write_raw` in tree; map `g_dump_offset` to LBA and sector count); must not use IRQs or wait queues in panic context; busy-poll or driver-specific synchronous completion as required
+  - Issues synchronous sector writes via `blkdev_write()` from `include/kernel/drivers/blkdev.h` (there is no `blkdev_write_raw` in tree; map `g_dump_offset` to LBA and sector count); in panic context it goes through the crash-time driver write of 01-boot-platform/TODO-24 §17, never IRQs or wait queues
   - If `g_dump_blkdev` is NULL (no dump partition): fall back to the existing VFS text-dump path from `panic.c`
 
 - [ ] `DUMP_PARTITION_HEADER` at physical sector 0 of the dump partition:

@@ -58,7 +58,7 @@ To add a tool, create `tools/<name>/Makefile` with an `all` target that writes `
 
 - **A skipped tool is reported as built.** The output above says `OK` and `1 tools built` although the Makefile skipped `ixfs-mount` and `build/host-tools/` is still empty, because the script trusts `make`'s exit status. Tracked in [Host Tools in CI and Honest Skip Reporting](../../todo/14-host-tools/TODO-01-host-tools-build.md#4-host-tools-in-ci-and-honest-skip-reporting).
 - **Nothing builds or tests the host tools automatically.** No workflow in `.github/workflows/`, no lint check and no tooling suite runs `tools/build-host.sh`, which is how the IXFS mount tool drifted out of step with the kernel's on-disk format unnoticed (see [IXFS Mount](ixfs-mount.md)). Tracked in the same section.
-- **Linux only.** There is no Windows build path; the BlackBox extractor roadmap plans a MinGW cross-compile for its own tool in [section 8](../../todo/14-host-tools/TODO-08-blackbox-log-extractor.md#8-windows-build).
+- **Linux only.** There is no Windows build path.
 - **Only one tool exists.** The other six roadmap tools in this folder are planned, not built.
 
 ## How does it compare with Windows 11 and Linux?

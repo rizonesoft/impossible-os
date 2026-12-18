@@ -94,7 +94,7 @@ Two sections the old `0x800000` ceiling held back. Build them fresh from their s
 
 ## 3. What the critics hit first
 
-The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons, smooth mouse movement and window dragging (reported 2026-12-10) and the demo-image gate. The operator added two promises the same day: a frozen application never freezes anything else, and the window in use comes first without slowing background work; the scheduler sections are what the second one needs. Programs run on every processor from here on (operator, 2026-12-10): until then only the first one runs them, and the others handle small background jobs. The demo-image gate closes the visible fixes before that work starts.
+The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons, smooth mouse movement and window dragging (reported 2026-12-10) and the demo-image gate. The operator added two promises the same day: a frozen application never freezes anything else, and the window in use comes first without slowing background work; the scheduler sections are what the second one needs. Programs run on every processor from here on (operator, 2026-12-10): until then only the first one runs them, and the others handle small background jobs. The crash screen's own report goes just before the demo-image gate (operator, 2026-12-18), so a crash on a tester's machine leaves evidence. The demo-image gate closes the visible fixes before that work starts.
 
 | Done | Section       | Deliverable                                                                              | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
@@ -109,6 +109,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D08 T08 §8`  | Compositor Performance                                                                   | none  |    13 |
 | [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                                                   | none  |     4 |
 | [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                                                   | none  |     6 |
+| [ ]  | `D01 T24 §17` | The Crash Screen Writes Its Report to X: Itself                                          | none  |     8 |
 | [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                        | none  |     5 |
 | [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                                           | none  |   356 |
 | [/]  | `D03 T06 §17` | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue                         | none  |     9 |
@@ -277,4 +278,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=b33faa398a69c94ce79c6b2ad11e105c36b563640360753cb760644c406475f4 -->
+<!-- track: end sha256=649583a27f21d479796d15330886454b0d3068f96b4e29ddbec3d3741cf5c41b -->

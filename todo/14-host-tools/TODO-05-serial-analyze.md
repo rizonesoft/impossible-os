@@ -76,7 +76,7 @@ Extract and categorize all warnings and errors.
 Compare two serial logs and detect regressions.
 
 - [ ] `serial-analyze --compare old.log new.log`
-- [ ] Share one comparison engine with `blackbox boot --compare`, which compares the same boot steps from `boot-timeline.json` -> XREF: `14-host-tools/TODO-08-blackbox-log-extractor.md` §6 (item: "`--compare`")
+- [ ] Also compare two extracted `boot-timeline.json` files with the same engine, reusing the parser in `tools/boot-timeline/boot_timeline.py` (taken over from `14-host-tools/TODO-08`, whose own command was dropped 2026-12-18)
 - [ ] Per-phase delta: show time increase/decrease
 - [ ] Per-subsystem delta: flag significant slowdowns (>20%)
 - [ ] New warnings: show warnings in new log that weren't in old

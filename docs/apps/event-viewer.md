@@ -44,7 +44,7 @@ flowchart LR
 
 ## How do I use it?
 
-The viewer does not exist yet. To read the log today, open `events.jsonl` from the log directory with `type` in the shell, or pull it off a disk image on the host. The host-side BlackBox extractor roadmap plans a `blackbox events` command for that.
+The viewer does not exist yet. To read the log today, open `events.jsonl` from the log directory with `type` in the shell, or pull it off a disk image on the host. There, `jq` filters it: [BlackBox Log Extractor](../host-tools/blackbox-extractor.md) shows how.
 
 ## What is not implemented yet?
 
