@@ -65,6 +65,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -832,6 +833,30 @@ def cmd_blockers(cache, root):
     return 0
 
 
+def open_requests(root, timeout=5):
+    """{"requests": [...]}: the jobs other sessions sent this checkout's lane and nobody has closed, oldest first; {} when
+    there are none, or no lane or helio here. Read from the full log: the inbox view fills up with stale notes and then
+    leaves open requests out (2026-12-18: one waited unseen behind 130 of them). A log that cannot be read says so in
+    `requests_unread` and never holds the queue up."""
+    try:
+        with open(os.path.join(root, "helio.conf"), encoding="utf-8") as fh:
+            conf = dict(line.split(":", 1) for line in fh if ":" in line)
+        lane = f"{conf['project'].strip()}/{conf['lane'].strip()}"
+    except (OSError, KeyError):
+        return {}  # fail-direction: no lane is named here, so nobody can have sent it anything
+    if not shutil.which("helio"):
+        return {}
+    try:
+        out = subprocess.run(["helio", "log", "--as", lane, "--json"], cwd=root, capture_output=True, text=True,
+                             timeout=timeout, check=True).stdout
+        jobs = [m for m in json.loads(out)["messages"] if m.get("to") == lane
+                and m.get("kind") in ("request", "handoff") and m.get("state") in ("open", "taken")]
+        found = [{k: m.get(k) for k in ("id", "from", "state", "subject")} for m in jobs]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        return {"requests_unread": f"helio log --as {lane} failed ({type(exc).__name__}); read it by hand"}
+    return {"requests": found} if found else {}
+
+
 def cmd_next(cache, root):
     blockers = []
     entry, cls, waiting, ready, per = pick_next(cache, root, want_ready=True, blockers=blockers)
@@ -842,9 +867,9 @@ def cmd_next(cache, root):
     if entry is None:
         if cls == BLOCKED:
             print(json.dumps({"status": BLOCKED, "file": None,
-                              "blockers": blockers}))
+                              "blockers": blockers, **open_requests(root)}))
             return 0
-        print(json.dumps({"status": "DONE", "file": None}))
+        print(json.dumps({"status": "DONE", "file": None, **open_requests(root)}))
         return 0
     lc = file_lifecycle(os.path.join(root, entry["file_path"]), root, entry["file_path"])
     print(json.dumps({
@@ -859,6 +884,7 @@ def cmd_next(cache, root):
         # The chosen file's sections from the same plan snapshot, so a caller
         # needs no second `--classify` (and no second plan computation).
         "sections": section_list(entry, per, ready, owed_reviews(root)),
+        **open_requests(root),
     }))
     return 0
 
