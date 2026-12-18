@@ -794,6 +794,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - P1, round 1 of section 17 at `1517216ea`: `vfs_unlink` (`src/kernel/fs/vfs.c:969-973`) and `vfs_rename_ex` check the reference, then call the driver; a thread preempted between the two lets an open complete, and its handle then reads freed clusters. Predates the volume lock: kernel threads are preempted at any tick.
   - Test: an open completed between the VFS check and the driver call; the unlink fails and the handle still reads its own bytes.
   - Section 24 put the recheck in the driver (`fat32_entry_in_use`, `src/kernel/fs/fat32/fat32_write.c`), for an open that has its reference; the window before the reference is what is left (plan pass of section 24, P1).
+  - IXFS has the same window and no recheck in its driver at all (`ixfs_unlink`, `src/kernel/fs/ixfs/ixfs_ops.c`): a retired node slot can be reused while the open still holds it, so its writes reach another file. Cover both file systems, each with the test.
 - [ ] The last close of a node is elected once, so two closes of a delete-pending file cannot both see another open and skip the delete
   - P2, round 1 of section 17: `vfs_release` (`src/kernel/fs/vfs.c:739-756`) reads `ref_count` before the driver close and decrements after it, unlocked; a close now waits on the volume lock, which widens the window.
   - Test: two opens of a delete-pending file closed together against an occupied volume lock; the file is gone and new opens are not refused as delete-pending.

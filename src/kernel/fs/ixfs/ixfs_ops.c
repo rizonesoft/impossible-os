@@ -830,6 +830,9 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
             if (dir_block == 0 ||
                 ixfs_listing_has_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK, dir_block))
                 goto out;
+            /* The size is about to cover the rest of it. */
+            memset(lbuf + (slot % IXFS_DIRENTS_PER_BLOCK) * sizeof(struct ixfs_dir_entry), 0,
+                   IXFS_BLOCK_SIZE - (slot % IXFS_DIRENTS_PER_BLOCK) * sizeof(struct ixfs_dir_entry));
         } else if (dir_block != 0) {
             if (ixfs_listing_has_block(vol, &pv->inode, slot / IXFS_DIRENTS_PER_BLOCK, dir_block))
                 goto out;   /* the append block is a listing block too */
@@ -870,9 +873,11 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
      * folder's own, holding . and ..) is on the medium with its checksum
      * before any inode maps it: one mapped with no stored checksum is
      * evidence the mount check does not have, and C: would mount read-only
-     * after a power cut here. One folder in, or one entry in
-     * IXFS_DIRENTS_PER_BLOCK, pays this flush. */
-    if (grew && ixfs_write_block(vol, dir_block, lbuf) != 0)
+     * after a power cut here. The folder's size then covers the whole block,
+     * before a name goes in it: a name is only ever written inside the size,
+     * so no order of the later writes leaves one past the folder's end. One
+     * folder in, or one entry in IXFS_DIRENTS_PER_BLOCK, pays the flush. */
+    if (slot == total_entries && ixfs_write_block(vol, dir_block, lbuf) != 0)
         goto undo_child;
     if (type == VFS_DIRECTORY) {
         memset(cbuf, 0, IXFS_BLOCK_SIZE);
@@ -884,12 +889,22 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         if (ixfs_write_block(vol, child_blk, cbuf) != 0)
             goto undo_child;
     }
-    if ((grew || type == VFS_DIRECTORY) && ixfs_cache_flush_sync(vol) != 0)
+    if ((slot == total_entries || type == VFS_DIRECTORY) && ixfs_cache_flush_sync(vol) != 0)
         goto undo_child;
-    if (grew) {
-        if (ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0)
+    if (slot == total_entries) {
+        uint64_t old_size = pv->inode.i_size;
+
+        pv->inode.i_size = ((uint64_t)slot / IXFS_DIRENTS_PER_BLOCK + 1u) * IXFS_BLOCK_SIZE;
+        if (ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0) {
+            pv->inode.i_size = old_size;
             goto undo_child;
-        grew_written = 1;
+        }
+        grew_written = grew;
+        /* A new block is mapped by the same write that covers it. One mapped
+         * before (a listing made with its size at its last name) is not: its
+         * size is on the medium before the name is. */
+        if (!grew && ixfs_cache_flush_sync(vol) != 0)
+            goto undo_child;
     }
 
     memset(&new_inode, 0, sizeof(new_inode));
@@ -913,7 +928,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         new_inode.i_extents[0].e_count = 1;
         new_inode.i_extent_count = 1;
         new_inode.i_blocks = 1;
-        new_inode.i_size = 2 * sizeof(struct ixfs_dir_entry);
+        new_inode.i_size = IXFS_BLOCK_SIZE;     /* the whole block, the free slots too */
     }
 
     /* The inode, then its node held, then the name. */
@@ -929,21 +944,9 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     de = (struct ixfs_dir_entry *)lbuf + slot % IXFS_DIRENTS_PER_BLOCK;
     de->d_inode = new_ino;
     ixfs_strcpy(de->d_name, name, IXFS_MAX_NAME);
-    /* Into a free slot the entry write publishes the name; an appended entry
-     * lies past the folder's size, where no lookup or listing reads, until
-     * the size write publishes it. Nothing after publication can fail. */
+    /* The entry write publishes the name; nothing after it can fail. */
     if (ixfs_write_block(vol, dir_block, lbuf) != 0)
         goto undo_node;
-    if (slot == total_entries) {
-        pv->inode.i_size += sizeof(struct ixfs_dir_entry);
-        if (ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0) {
-            pv->inode.i_size -= sizeof(struct ixfs_dir_entry);
-            memset(de, 0, sizeof(*de));
-            (void)ixfs_write_block(vol, dir_block, lbuf);
-            goto undo_node;
-        }
-    }
-    pv->node.size = pv->inode.i_size;
     ixfs_flush_bitmap(vol);
     ixfs_flush_superblock(vol);
 
@@ -978,6 +981,7 @@ undo_grow:
         ixfs_free_block(vol, dir_block);
     }
 out:
+    pv->node.size = pv->inode.i_size;
     kfree(cbuf);
     kfree(ibuf);
     kfree(lbuf);

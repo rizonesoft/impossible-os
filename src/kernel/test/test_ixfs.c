@@ -1307,8 +1307,7 @@ static void test_ixfs_create_refuses_existing(void)
     vol->sb.s_free_blocks = 190u;
     ixfs_init_groups(vol);
     TEST_ASSERT_EQ(ixfs_dir_ops.create(&v->node, "h", VFS_FILE), 0, "a full folder with room grows");
-    TEST_ASSERT_EQ(v->inode.i_size, (uint32_t)IXFS_BLOCK_SIZE + (uint32_t)sizeof(struct ixfs_dir_entry),
-                   "by one entry");
+    TEST_ASSERT_EQ(v->inode.i_size, 2u * (uint32_t)IXFS_BLOCK_SIZE, "by one block");
     k = ixfs_get_block(vol, &v->inode, 1u);
     TEST_ASSERT(k != 0u && ixfs_read_block(vol, k, blk) == 0 && de[0].d_name[0] == 'h' && de[1].d_inode == 0u &&
                     de[IXFS_DIRENTS_PER_BLOCK - 1].d_inode == 0u,
@@ -1361,18 +1360,20 @@ static void test_ixfs_create_node_all_or_nothing(void)
         }
     TEST_ASSERT(first != 0u && second != 0u, "two free inodes");
 
-    /* Each write of an append failing in turn: the inode, the entry past
-     * the folder's size, the size that publishes it. */
-    for (step = 1u; step <= 3u; step++) {
+    /* Each write of a first name failing in turn: the listing block, the
+     * size covering all of it, the inode, the entry. */
+    for (step = 1u; step <= 4u; step++) {
+        v->inode.i_size = two;
         vol->test_write_fail_in = step;
         made = ixfs_dir_ops.create_node(&v->node, "n", VFS_FILE, &err);
         vol->test_write_fail_in = 0;
         TEST_ASSERT(made == (struct vfs_node *)0 && err == -1, "a create whose write fails makes nothing");
         TEST_ASSERT_EQ(vol->sb.s_free_inodes, 58u, "takes no inode");
         TEST_ASSERT(ixfs_read_inode(vol, first, &tmp) == 0 && tmp.i_mode == 0u, "leaves the inode free");
-        TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)two, "keeps the folder's size");
+        TEST_ASSERT_EQ(v->inode.i_size, step <= 2u ? (uint64_t)two : (uint64_t)IXFS_BLOCK_SIZE,
+                       "the size as before, or covering free slots");
         TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[2].d_inode == 0u && de[2].d_name[0] == '\0',
-                    "and leaves no entry past it");
+                    "and leaves no entry");
         for (k = 0; k < vol->vnode_count; k++)
             TEST_ASSERT(vol->vnodes[k].ino != first, "nor a node for the inode");
     }
@@ -1404,7 +1405,7 @@ static void test_ixfs_create_node_all_or_nothing(void)
     named = made->parent == &v->node && made->name[0] == 'n' && made->name[1] == '\0';
     TEST_ASSERT(named, "named and parented as a lookup names it");
     TEST_ASSERT_EQ(made->inode, first, "on the inode it took");
-    TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)three, "the folder counting the entry");
+    TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)IXFS_BLOCK_SIZE, "the folder's size covering its block");
     TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "N") == made, "and a lookup finds that same node");
     made->ref_count--;
 
@@ -1417,7 +1418,7 @@ static void test_ixfs_create_node_all_or_nothing(void)
     TEST_ASSERT(made == (struct vfs_node *)0, "a full node table refuses the create");
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, 57u, "taking no inode");
     TEST_ASSERT(ixfs_read_inode(vol, second, &tmp) == 0 && tmp.i_mode == 0u, "leaving the next one free");
-    TEST_ASSERT_EQ(v->inode.i_size, (uint64_t)three, "and naming nothing");
+    TEST_ASSERT(ixfs_read_block(vol, 100u, blk) == 0 && de[3].d_inode == 0u, "and naming nothing");
     for (k = saved_count; k < IXFS_MAX_OPEN_NODES; k++)
         vol->vnodes[k].ino = 0;
     vol->vnode_count = saved_count;
@@ -2261,6 +2262,19 @@ static struct vfs_node *ixfs_mc_root(struct ixfs_volume *vol)
     return &ixfs_get_vnode(vol, IXFS_ROOT_INODE)->node;
 }
 
+/* End a folder's size at its last name, as it was before a create made the
+ * size cover the whole block, and as the host tools still write it. */
+static void ixfs_mc_trim(struct ixfs_mc_disk *m, uint32_t ino)
+{
+    const struct ixfs_superblock *sb = (const struct ixfs_superblock *)m->data;
+    struct ixfs_inode *dir = (struct ixfs_inode *)(m->data + (uint64_t)sb->s_inode_start * IXFS_BLOCK_SIZE) + ino;
+    const struct ixfs_dir_entry *de =
+        (const struct ixfs_dir_entry *)(m->data + dir->i_extents[0].e_start * IXFS_BLOCK_SIZE);
+
+    while (dir->i_size != 0 && de[dir->i_size / sizeof(*de) - 1u].d_inode == 0)
+        dir->i_size -= sizeof(*de);
+}
+
 /* Format, then create the files "a" and "b" in the root and flush. */
 static int ixfs_mc_fresh(struct ixfs_volume *vol, const struct blkdev *d, struct ixfs_mc_disk *m,
                          int with_files)
@@ -2284,6 +2298,7 @@ static int ixfs_mc_fresh(struct ixfs_volume *vol, const struct blkdev *d, struct
         if (!ixfs_dir_ops.create_node(root, "a", VFS_FILE, &err) ||
             !ixfs_dir_ops.create_node(root, "b", VFS_FILE, &err) || ixfs_cache_flush(vol) != 0)
             return -1;
+        ixfs_mc_trim(m, IXFS_ROOT_INODE);
     }
     ixfs_mc_release(vol);
     return 0;
@@ -2367,7 +2382,7 @@ static int ixfs_mc_fill_root(struct ixfs_volume *vol)
     int err = 0;
     uint32_t k;
 
-    for (k = 0; root->inode.i_size < IXFS_BLOCK_SIZE && k < IXFS_DIRENTS_PER_BLOCK; k++) {
+    for (k = 0; k < IXFS_DIRENTS_PER_BLOCK - 2u; k++) {     /* beside "." and ".." */
         struct vfs_node *n;
 
         name[1] = (char)('a' + k);
@@ -3279,6 +3294,8 @@ static void test_ixfs_mount_check_damage_read_only(void)
             if (!made || ixfs_mc_slot(&m, "d") < 0)
                 break;
             d_ino = ixfs_mc_dirent(&m, (uint32_t)ixfs_mc_slot(&m, "d"))->d_inode;
+            ixfs_mc_trim(&m, IXFS_ROOT_INODE);
+            ixfs_mc_trim(&m, d_ino);
             root->i_size -= (uint32_t)sizeof(struct ixfs_dir_entry);   /* d, the last, past the end */
             /* and d's size as a create leaves it, over its child's name */
             ixfs_mc_inode(&m, d_ino)->i_size -= (uint32_t)sizeof(struct ixfs_dir_entry);
@@ -3315,9 +3332,9 @@ static void test_ixfs_mount_check_damage_read_only(void)
     ixfs_mc_release(vol);
 }
 
-/* A create writes its entry before the size that publishes it, so a crash
- * can leave one name in the first slot past a folder's end: that is a crash
- * leftover, and the volume mounts writable. */
+/* A create used to write its entry before the size that published it, so a
+ * volume from before can hold one name in the first slot past a folder's end:
+ * that is a crash leftover, and the volume mounts writable. */
 static void test_ixfs_mount_check_torn_append(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -3325,7 +3342,7 @@ static void test_ixfs_mount_check_torn_append(void)
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
-    uint32_t writes = 0;
+    uint32_t writes = 0, b_ino;
     int err = 0;
 
     __builtin_memset(vol, 0, sizeof(*vol));
@@ -3341,6 +3358,17 @@ static void test_ixfs_mount_check_torn_append(void)
                 "and the next create works");
     ixfs_mc_release(vol);
 
+    /* The name landed and its inode did not: the inode is withheld, or the
+     * next file made would share it with a name no lookup sees. */
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a volume with two files");
+    b_ino = ixfs_mc_dirent(&m, (uint32_t)ixfs_mc_slot(&m, "b"))->d_inode;
+    ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_size -= (uint32_t)sizeof(struct ixfs_dir_entry);
+    __builtin_memset(ixfs_mc_inode(&m, b_ino), 0, sizeof(struct ixfs_inode));
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "a name past the end with a free inode");
+    TEST_ASSERT(vol->read_only == 0u && vol->nwithheld == 1u && vol->withheld[0] == b_ino,
+                "mounts writable, that inode withheld");
+    ixfs_mc_release(vol);
+
     /* The same for a folder: its block holds "." and ".." already, and the
      * walk never reaches it, yet it names nothing that could be lost. */
     TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a volume with two files");
@@ -3349,6 +3377,8 @@ static void test_ixfs_mount_check_torn_append(void)
                     ixfs_cache_flush(vol) == 0 && ixfs_checksum_flush(vol) == 0,
                 "a folder d, last in the root");
     ixfs_mc_release(vol);
+    ixfs_mc_trim(&m, ixfs_mc_dirent(&m, (uint32_t)ixfs_mc_slot(&m, "d"))->d_inode);
+    ixfs_mc_trim(&m, IXFS_ROOT_INODE);
     ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_size -= (uint32_t)sizeof(struct ixfs_dir_entry);   /* d unpublished */
     TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "a folder create torn before its size");
     TEST_ASSERT_EQ(vol->read_only, 0u, "mounts writable");
@@ -3400,10 +3430,37 @@ static void test_ixfs_free_inode_search_is_short(void)
     ixfs_mc_release(vol);
 }
 
+/* Put inodes 2 to `end` - 1 in use, as files no folder names. */
+static int ixfs_mc_use_inodes(struct ixfs_volume *vol, uint32_t end)
+{
+    struct ixfs_inode in;
+    uint32_t ino;
+
+    __builtin_memset(&in, 0, sizeof(in));
+    in.i_mode = IXFS_S_FILE | IXFS_PERM_FILE;
+    in.i_links = 1;
+    for (ino = 2u; ino < end; ino++)
+        if (ixfs_write_inode(vol, ino, &in) != 0)
+            return -1;
+    return ixfs_cache_flush(vol);
+}
+
+/* Create `name` in the root, and write bytes into it when asked. */
+static int ixfs_mc_new(struct ixfs_volume *vol, const char *name, uint8_t type, int write)
+{
+    int err = 0;
+    struct vfs_node *n = ixfs_dir_ops.create_node(ixfs_mc_root(vol), name, type, &err);
+
+    if (!n)
+        return -1;
+    return !write || n->ops->write(n, 0, 5u, (uint8_t *)"bytes") == 5 ? 0 : -1;
+}
+
 /* Power lost after any device write of a create or a delete, with a device
  * cache that keeps order and one that does not, leaves a volume that mounts
  * writable: a file and a folder into a full listing, a folder into one with
- * room, and that folder deleted. */
+ * room, that folder deleted, and a file made and written whose inode lies in
+ * another table block than its folder's, so that the two land apart. */
 static void test_ixfs_folder_changes_cut_short(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -3414,14 +3471,13 @@ static void test_ixfs_folder_changes_cut_short(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     uint32_t op, step, total, writes = 0;
-    int err = 0;
 
     __builtin_memset(vol, 0, sizeof(*vol));
     m.data = (uint8_t *)disk;
     m.blocks = IXFS_HV_BLOCKS;
     d = ixfs_mc_dev(&m);
     TEST_KLOG_SUPPRESS("ixfs");
-    for (op = 0; op < 4u; op++) {
+    for (op = 0; op < 6u; op++) {
         uint32_t bad = 0;
         int rc = 0;
 
@@ -3431,27 +3487,30 @@ static void test_ixfs_folder_changes_cut_short(void)
             rc = ixfs_mc_fill_root(vol);
         else if (op == 3u)
             rc = ixfs_dir_ops.create(ixfs_mc_root(vol), "n", VFS_DIRECTORY) != 0 ? -1 : ixfs_cache_flush(vol);
+        else if (op >= 4u)
+            rc = ixfs_mc_use_inodes(vol, (uint32_t)IXFS_INODES_PER_BLOCK + 2u);
+        if (rc == 0 && op == 5u)
+            rc = ixfs_dir_ops.create(ixfs_mc_root(vol), "m", VFS_FILE) != 0 ? -1 : ixfs_cache_flush(vol);
         TEST_ASSERT_EQ(rc, 0, "with what the change starts from");
         __builtin_memcpy(before, disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
         total = 1u;
-        for (step = 0; step <= 2u * total; step++) {
+        for (step = 0; step <= 3u * total; step++) {
             __builtin_memcpy(disk, before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
             TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts");
             writes = m.writes;
             if (step != 0) {
                 m.cut = 1;
-                m.cut_after = step > total ? step - total : step;
+                m.cut_after = (step - 1u) % total + 1u;
                 if (step > total) {
                     m.synced = (uint8_t *)synced;
-                    m.unsynced = 0;
+                    m.unsynced = (step - 1u) / total;   /* the odd writes land, then the even */
                     __builtin_memcpy(synced, before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
                 }
             }
             if (op == 3u)
                 rc = ixfs_dir_ops.unlink(ixfs_mc_root(vol), "n");
             else
-                rc = ixfs_dir_ops.create_node(ixfs_mc_root(vol), "n", op == 0 ? VFS_FILE : VFS_DIRECTORY, &err) ?
-                     0 : -1;
+                rc = ixfs_mc_new(vol, "n", op == 1u || op == 2u ? VFS_DIRECTORY : VFS_FILE, op >= 4u);
             (void)ixfs_cache_flush(vol);
             m.cut = 0;
             if (step == 0) {
@@ -3466,7 +3525,10 @@ static void test_ixfs_folder_changes_cut_short(void)
         }
         TEST_ASSERT_EQ(bad, 0u, op == 0 ? "a file that grows its folder" :
                                 op == 1u ? "a folder that grows its parent" :
-                                op == 2u ? "a folder made" : "a folder deleted");
+                                op == 2u ? "a folder made" :
+                                op == 3u ? "a folder deleted" :
+                                op == 4u ? "a file made and written, the first since its folder was formatted" :
+                                           "a file made and written");
     }
     ixfs_mc_release(vol);
 }

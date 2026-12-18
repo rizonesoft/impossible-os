@@ -1141,8 +1141,9 @@ static void fsck_walk(struct fsck_scan *s)
             fsck_dir_tail(s, &dir, nblocks, entries, &trail, &torn);
             if (trail == 1u && torn >= s->total_inodes) {
                 r->name_errors++;       /* no inode it could be: no create left it */
-            } else if (trail == 1u &&
-                (s->cls[torn] & FSCK_INO_TYPE) != FSCK_INO_FREE) {
+            } else if (trail == 1u && (s->cls[torn] & FSCK_INO_TYPE) == FSCK_INO_FREE) {
+                fsck_withhold(s, torn);     /* a file given this inode would have two names */
+            } else if (trail == 1u) {
                 struct ixfs_inode t;
 
                 if (fsck_read_inode(s, torn, &t) != 0)
