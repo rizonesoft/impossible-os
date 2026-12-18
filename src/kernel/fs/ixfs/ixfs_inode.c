@@ -69,7 +69,8 @@ static int ixfs_ino_in_table(const struct ixfs_volume *vol, uint32_t ino)
  * 0 when there is none. The table is read a block at a time into the caller's
  * scratch, so a create allocates nothing. A block found to hold none is marked
  * in ino_full and not read again until ixfs_write_inode_buf frees one of its
- * inodes; one that cannot be read is passed over and not marked. */
+ * inodes, and eight of them together are passed in one step; one that cannot
+ * be read is passed over and not marked. */
 uint32_t ixfs_find_free_inode(struct ixfs_volume *vol, uint8_t *scratch)
 {
     const uint32_t per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode);
@@ -79,6 +80,13 @@ uint32_t ixfs_find_free_inode(struct ixfs_volume *vol, uint8_t *scratch)
     for (tb = 0; ixfs_ino_in_table(vol, tb == 0 ? 2u : tb * per_block); tb++) {
         const int tracked = tb / 8u < IXFS_INO_FULL_BYTES;
 
+#ifdef KERNEL_TESTS
+        vol->test_map_steps++;
+#endif
+        if (tracked && tb % 8u == 0 && vol->ino_full[tb / 8u] == 0xFFu) {
+            tb += 7u;
+            continue;
+        }
         if (tracked && (vol->ino_full[tb / 8u] & (1u << (tb % 8u))))
             continue;
         if (ixfs_read_block(vol, vol->sb.s_inode_start + tb, scratch) != 0)

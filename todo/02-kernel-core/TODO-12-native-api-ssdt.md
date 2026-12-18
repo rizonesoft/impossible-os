@@ -114,7 +114,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  49   | Volume facts from the volume: serial, sizes and file system name                                                           | §48                                     |  [x]   |
 | 💎  |  50   | Native file paths the Windows way: NtDeleteFile and handle-relative names                                                  | §48                                     |  [ ]   |
 | 💎  |  51   | Review follow-up: Volume facts from the volume: serial, sizes and file system name -- 3 left when its review chain stopped | §49                                     |  [x]   |
-| 💎  |  52   | Review follow-up: The mount check trusts one read, and power off waits for a running hive save                             | §51                                     |  [ ]   |
+| 💎  |  52   | Review follow-up: The mount check trusts one read, and power off waits for a running hive save                             | §51                                     |  [x]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -3257,7 +3257,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - `hive_copy_file` refuses a file longer than a load takes before it opens the destination; `test_ixfs_hive_flush_marks`
 - [x] A kept name with no file behind it was not compared with the live names of its folder
 - [x] Repair can certify an unreadable live block as clean
-  - Fixed: a repair reads every block it is about to mark before it writes (`test_ixfs_fsck_reads_what_it_marks`)
+  - Fixed, then superseded by section 52: the repair tool reads every file block and reports one it cannot read, and marks it, since the inode that maps it proves it in use
 - [x] A read failure authorizes legacy journal promotion
   - Gone with its mechanism: no second hive format ships here, so no older journal can meet a newer hive; unreadable hive copies are 02-kernel-core/TODO-14 §17
 - [x] Failed live scrub can make a subsequent durability flush lie
@@ -3271,7 +3271,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - `snapshot_errors` counts a saved table out of bounds, empty or too long, a saved inode with a bad extent, and a count unlike the table; the gate denies on it
 
 - [x] Preen skips allocated blocks with missing checksum evidence
-  - `ixfs_scrub_blocks` reads every block in use; an unreadable one stops the repair, one with no stored checksum counts as `unverified_data`
+  - `ixfs_scrub_blocks` reads every block in use; an unreadable one is reported (since section 52 it no longer stops the repair), one with no stored checksum counts as `unverified_data`
 - [x] A superblock whose stored checksum is 0 mounts read-only: every formatter and flush writes one, so a 0 was lost
   - Found by listing every destructive write after the third plan pass; a block whose CRC32C is 0 now stores 1 (`ixfs_block_checksum`), so a 0 entry always means none was stored
 
@@ -3327,21 +3327,44 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 
 Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), which ended that section's plan chain. Not covered again here: the hive copies themselves ([the registry roadmap](TODO-14-registry-completion.md) section 17) and the journal that makes metadata writes atomic (05-storage-filesystems/TODO-06 section 1).
 
-- [ ] A transiently zeroed inode can leave its live block available for reuse
-  - P1, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:691-695`: an inode block that reads as zeros once, with the bitmap bit of the file's block also clear, mounts writable, and the allocator can hand that block out
-  - Read a free inode that an entry names a second time from the device before the gate; when the two reads differ, mount read-only. The test clears the bitmap bit too, which `test_ixfs_one_bad_inode_read_costs_no_name` does not
-- [ ] Shutdown can skip a hive save already in progress
-  - P1, plan pass at `d1de0ec3f`, `src/kernel/registry.c:4092-4098`: `hive_flush` clears the mark before it takes the save lock, so `registry_flush_checked` at power off sees a clean hive and does not wait
-  - Take the mark inside the lock, and have the checked flush take the lock even when no hive is marked; a two-thread test holds a save open while the flush runs
-- [ ] Mount repair marks unreadable file blocks without checking them
-  - P2, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:1142-1154`: the repair tool reads each block before marking it (`test_ixfs_fsck_reads_what_it_marks`), the mount check does not
-  - Marking only withholds a block, so nothing is lost; make both follow one rule, and test the mount as well
-- [ ] Every create scans the full-block map from its start, and the mount counts free inodes twice
-  - P3, performance pass at `913e0cdd9`, `src/kernel/fs/ixfs/ixfs_inode.c:79-83` and `src/kernel/fs/ixfs/ixfs_fsck.c:1343-1350`: no device read, but up to 1,876 bit tests a create on a nearly full table, and one more pass over the inode bytes at mount
-  - Skip whole map bytes that are full, and build the map in the pass that counts free inodes; the repair tool keeps its own count
-- [ ] Commit: `"fs: the mount check reads a free inode twice, and power off waits for a hive save"`
+> [!IMPORTANT]
+> **Fault model (`todo/answers.md` Q171).** A device may fail a read with an error, and may lose, tear or reorder writes at a power cut. Wrong data returned with success is caught only by a stored checksum, never by reading again in the everyday path. The inode table and the checksum table have none until the redo journal writes a block and its checksum as one record (05-storage-filesystems/TODO-06 section 1).
 
-**Test checkpoint:** an inode that reads as zeros once, with its block unmarked, mounts read-only and writes nothing; a checked flush started during a save returns only after that save; an unreadable unmarked block is treated alike by the mount and the repair tool.
+- [x] A transiently zeroed inode can leave its live block available for reuse
+  - The mount check, which runs once, reads every inode-table block twice (`fsck_read_table`); two reads that differ leave it incomplete, so the mount is read-only and the repair tool writes nothing. `test_ixfs_one_bad_inode_read_costs_no_name`, with the block's bitmap bit clear
+- [x] An unnamed allocated inode escaped a second read of named inodes only
+  - The two reads cover whole table blocks, so a file no name leads to is covered too; the same test, passes 2 and 3
+- [x] The folder walk read a folder's inode from the table once more, after the double scan
+  - Every inode-table read of the check goes through `fsck_read_table`; `test_ixfs_one_bad_folder_inode_read`
+- [x] A listing read wrong once by the mount check hid a name whose inode is free (round 3)
+  - `fsck_read_checked` reads a block again when its stored checksum fails; two unlike reads mount read-only, two alike keep `todo/answers.md` Q169. `test_ixfs_one_bad_listing_read`
+- [x] A single zero read during allocation, and an inode block with the checksum of an empty one
+  - Wrong data with success, outside the fault model until the inode table has checksums: filed in 05-storage-filesystems/TODO-06 section 1 (item: "Inode-table and checksum-table blocks carry a checksum")
+- [x] A stale directory checksum that matches zeros, and a file block with no stored checksum
+  - Both are what a power cut between a block and its checksum leaves; the same item there writes the two as one record. A second read in every cache miss was built and taken out: it slows each miss and answers one read at a time
+- [x] Shutdown could skip a hive save already in progress
+  - The mark is taken with the save lock held, and `registry_flush_checked` takes each hive's lock, marked or not; `test_hive_flush_waits_for_save`, passes 0 and 1
+- [x] A waiting flush could clear the mark of a hive deleted and made anew, and save the old one
+  - `hive_flush_locked` finds the hive's root after it has the lock and the mark; the same test, pass 2
+- [x] A marked hive whose root is gone counted as saved, and `hive_flush` with no root read a NULL descriptor (round 3)
+  - Both fail and keep the mark; the same test, its direct calls
+- [x] A save whose thread ended early left its hive marked clean, and no test had the running save fail (round 4)
+  - The mark reads `HIVE_MARK_SAVING` until the save's last write; `test_ixfs_hive_flush_marks`, and passes 3 and 4 of the same test
+- [x] The mount check and the repair tool treated an unreadable file block differently
+  - One rule: the inode that maps a block proves it in use, so both mark it, and marking only withholds it. The repair tool still reads file data and reports what it cannot read (`unreadable_data`); `test_ixfs_unreadable_file_block_is_marked`
+- [x] Every create scanned the full-block map from its start, and the mount counted free inodes twice
+  - Eight full table blocks are passed in one step, and the map is built in the pass that counts free inodes; `test_ixfs_mount_check_largest_volume`
+- [x] Commit: `"fs: the mount check reads the inode table twice, and power off waits for a hive save"`
+
+**Test checkpoint:** an inode that reads as zeros once during the mount check, with its block unmarked, mounts read-only and writes nothing; a checked flush started during a save returns only after that save, and saves the hive that is there then; an unreadable unmarked block is treated alike by the mount and the repair tool.
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS (the IXFS bad-inode-read, folder-walk and unreadable-block suites, and the running-save suite).
+> **Notes:**
+> - Shipped: `fsck_read_table`, `unreadable_data`, `hive_flush_locked` and `hive_flush_index`, the eight-block step in `ixfs_find_free_inode`.
+> - Integrates: the mount check and the repair tool; power off, restart, `RegFlushKey` and the periodic flush.
+> - Cost: the mount check reads the inode table twice (8 blocks more on the system volume); the everyday read path is unchanged.
+> - Canonical doc: [IXFS core](../../docs/storage/ixfs-core.md).
+> - Scope boundary: metadata checksums and atomic metadata writes are 05-storage-filesystems/TODO-06 section 1; damaged hive files are TODO-14 section 17.
 
 ## OS Comparison
 

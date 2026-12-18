@@ -649,8 +649,7 @@ int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
 
 /* Read every data block of `vol` in use and hold it to its stored CRC32C.
  * In use is what the bitmap marks and, when `in_use` is given, what the check
- * found some file or folder owns: a repair is about to mark those, and never
- * marks a block no one could read. Every such block is read, one with no
+ * found some file or folder owns, marked or not. Every such block is read, one with no
  * stored checksum too: it counts as unverified when something owns it, and as
  * unreadable when it cannot be read. -1 when the scan cannot run; with no
  * checksum table nothing can be verified. Callers hold the volume quiet (the

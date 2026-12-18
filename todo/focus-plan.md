@@ -50,9 +50,9 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §48` | File names in every script through the native calls                                            | none  |    78 |
 | [x]  | `D02 T12 §49` | Volume facts from the volume: serial, sizes and file system name                               | none  |    49 |
 | [x]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name             | none  |    75 |
-| [ ]  | `D02 T12 §52` | Review follow-up: The mount check trusts one read, and power off waits for a running hive save | none  |     5 |
+| [/]  | `D02 T12 §52` | Review follow-up: The mount check trusts one read, and power off waits for a running hive save | none  |    13 |
 | [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |     6 |
-| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    13 |
+| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    14 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none  |     7 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none  |   103 |
@@ -280,4 +280,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=34952a92b38b31afc9e8f05cde8c1eabfa01d5f15ce9c8d50e949aaa73259119 -->
+<!-- track: end sha256=dbd5307b79e3526ae3c175bd73bf6a42c45dfde30c3bf738e30d8df9354fe80d -->

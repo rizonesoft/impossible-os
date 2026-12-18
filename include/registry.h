@@ -600,6 +600,13 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
 int registry_test_hive_wire(int on);
 /* 1 while a save of the hive at PATH runs. */
 int registry_test_save_locked(const char *path);
+/* Take (HOLD != 0) or release the save lock of the hive at PATH, as a save of
+ * it would, and the threads waiting for it. */
+void registry_test_save_hold(const char *path, int hold);
+uint32_t registry_test_save_waiters(const char *path);
+/* Exchange where hive IDX hangs (the variable holding its parent key) and its
+ * file with the caller's: a test flushes a tree of its own to a RAM volume. */
+void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path);
 #endif
 
 /* ---- Hive Disk Layout ---- */
@@ -611,7 +618,14 @@ int registry_test_save_locked(const char *path);
  * parent chain to find the hive root and sets its dirty flag. */
 void registry_mark_dirty(reg_key_t *key);
 
-/* Save one hive and settle its dirty mark: 0, or -1 with the mark set again.
+/* A hive's dirty mark: saved, changed since, or being saved. The last stays if
+ * the saving thread ends before its save does, so it too means unsaved. */
+#define HIVE_MARK_CLEAN   0u
+#define HIVE_MARK_DIRTY   1u
+#define HIVE_MARK_SAVING  2u
+
+/* Save one hive and settle its dirty mark, under its save lock: 0, or -1 with
+ * the mark set again.
  * hive_flush_due() spaces the periodic flush HIVE_FLUSH_PERIOD_NS apart. */
 #define HIVE_FLUSH_PERIOD_NS 2000000000ULL
 #define HIVE_SAVE_LOCKS      16u
@@ -624,7 +638,8 @@ int hive_flush_due(uint64_t now_ns, uint64_t *next_ns);
  * Only writes hives whose dirty flag is set. */
 void registry_flush(void);
 
-/* Flush dirty hives with status reporting.  Returns 0 on success, or the
+/* Flush dirty hives with status reporting, after any save of a hive already
+ * running: power off and restart rest on it.  Returns 0 on success, or the
  * number of hives whose save failed (>0), or -1 if the registry is not
  * ready to flush (no mount, not initialized).  Used by NtFlushKey to
  * propagate I/O errors to user mode. */

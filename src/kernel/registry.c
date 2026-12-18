@@ -4120,18 +4120,6 @@ int hive_save(reg_key_t *root, const char *filepath)
     return rc;
 }
 
-/* Save a hive and settle its dirty mark. The mark is taken before the tree is
- * read, so a change made during the save marks it again; a failed save puts
- * it back. */
-int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty)
-{
-    __atomic_store_n(dirty, 0, __ATOMIC_SEQ_CST);
-    if (hive_save(root, filepath) == 0)
-        return 0;
-    __atomic_store_n(dirty, 1, __ATOMIC_SEQ_CST);
-    return -1;
-}
-
 /* 1 when the periodic flush may write again, and sets when the one after may:
  * each save waits for the device several times on the caller's thread. */
 int hive_flush_due(uint64_t now_ns, uint64_t *next_ns)
@@ -4146,6 +4134,21 @@ int hive_flush_due(uint64_t now_ns, uint64_t *next_ns)
 int registry_test_save_locked(const char *path)
 {
     return mutex_is_locked(&s_hive_save_locks[hive_save_lock_of(path)]);
+}
+
+void registry_test_save_hold(const char *path, int hold)
+{
+    mutex_t *lock = &s_hive_save_locks[hive_save_lock_of(path)];
+
+    if (hold)
+        mutex_lock(lock);
+    else
+        mutex_unlock(lock);
+}
+
+uint32_t registry_test_save_waiters(const char *path)
+{
+    return __atomic_load_n(&s_hive_save_locks[hive_save_lock_of(path)].num_waiters, __ATOMIC_SEQ_CST);
 }
 #endif
 
@@ -4484,7 +4487,7 @@ typedef struct {
     reg_key_t **root_ptr;    /* Pointer to the root sub-key pointer */
     const char *sub_name;    /* Sub-key name under its parent */
     reg_key_t **parent_ptr;  /* Parent root key pointer */
-    uint8_t     dirty;       /* 1 = needs flush */
+    uint8_t     dirty;       /* HIVE_MARK_* */
 } hive_desc_t;
 
 static hive_desc_t hive_table[REG_HIVE_COUNT] = {
@@ -4512,11 +4515,61 @@ static void hive_table_init(void)
 }
 
 /* Find the sub-key pointer for a hive descriptor */
+static reg_key_t *hive_desc_root(const hive_desc_t *h)
+{
+    if (!h->parent_ptr || !*h->parent_ptr)
+        return (reg_key_t *)0;
+    return reg_find_child(*h->parent_ptr, h->sub_name);
+}
+
 static reg_key_t *hive_get_subkey(uint32_t idx)
 {
-    if (!hive_table[idx].parent_ptr || !*hive_table[idx].parent_ptr)
-        return (reg_key_t *)0;
-    return reg_find_child(*hive_table[idx].parent_ptr, hive_table[idx].sub_name);
+    return hive_desc_root(&hive_table[idx]);
+}
+
+/* Save a hive and settle its dirty mark, all under its save lock: a clear mark
+ * read with the lock held means the last change is saved, never that a save of
+ * it is still running. The mark says "being saved" before the tree is read, so
+ * a change made during the save marks it again, and a saving thread that ends
+ * early leaves it unsaved. A failed save puts it back, and so does a marked
+ * hive whose root is gone, which cannot be saved. With no ROOT, it is
+ * descriptor H's root key of that moment: one found before the
+ * wait, or before the mark was taken, may have been deleted and made anew, and
+ * its successor would lose the mark. */
+static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *filepath, uint8_t *dirty,
+                             int always)
+{
+    mutex_t *lock = &s_hive_save_locks[hive_save_lock_of(filepath)];
+    int rc = 0;
+    uint8_t was, saving = HIVE_MARK_SAVING;
+
+    mutex_lock(lock);
+    was = __atomic_load_n(dirty, __ATOMIC_SEQ_CST);
+    if (was || always)
+        __atomic_store_n(dirty, HIVE_MARK_SAVING, __ATOMIC_SEQ_CST);
+    if (!root && h)
+        root = hive_desc_root(h);
+    if (!root)
+        rc = was || !h ? -1 : 0;
+    else if (was || always)
+        rc = hive_save_locked(root, filepath);
+    if (rc != 0)
+        __atomic_store_n(dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
+    else    /* a change made meanwhile keeps its own mark */
+        (void)__atomic_compare_exchange_n(dirty, &saving, HIVE_MARK_CLEAN, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    mutex_unlock(lock);
+    return rc;
+}
+
+int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty)
+{
+    return hive_flush_locked((const hive_desc_t *)0, root, filepath, dirty, 1);
+}
+
+/* Hive IDX of the table: saved if marked, or always. */
+static int hive_flush_index(uint32_t idx, int always)
+{
+    return hive_flush_locked(&hive_table[idx], (reg_key_t *)0, hive_table[idx].path, &hive_table[idx].dirty, always);
 }
 
 /* ---- Dirty-flag tracking ---- */
@@ -4538,7 +4591,7 @@ void registry_mark_dirty(reg_key_t *key)
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);
         if (sub && sub == cur) {
-            hive_table[i].dirty = 1;
+            __atomic_store_n(&hive_table[i].dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
             return;
         }
     }
@@ -4550,6 +4603,17 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value)
     if (!hive_table_inited || idx >= REG_HIVE_COUNT)
         return -1;
     return (int)__atomic_exchange_n(&hive_table[idx].dirty, value, __ATOMIC_SEQ_CST);
+}
+
+void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path)
+{
+    reg_key_t **p = hive_table[idx].parent_ptr;
+    const char *f = hive_table[idx].path;
+
+    hive_table[idx].parent_ptr = *parent;
+    hive_table[idx].path = *path;
+    *parent = p;
+    *path = f;
 }
 
 int registry_test_hive_wire(int on)
@@ -4587,15 +4651,10 @@ int registry_flush_checked(void)
     if (!vfs_is_mounted('C'))
         return -1;
 
+    /* Every hive, marked or not: a save another thread has running cleared the
+     * mark when it began, and this returns only once that save is done. */
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        if (!hive_table[i].dirty) continue;
-
-        reg_key_t *sub = hive_get_subkey(i);
-        if (!sub) continue;
-
-        if (hive_flush(sub, hive_table[i].path, &hive_table[i].dirty) == 0) {
-            klog(LOG_DEBUG, "registry", "Flushed hive: %s", hive_table[i].path);
-        } else {
+        if (hive_flush_index(i, 0) != 0) {
             failures++;
             klog(LOG_ERROR, "registry", "Flush FAILED for hive: %s",
                  hive_table[i].path);
@@ -4654,7 +4713,7 @@ long RegFlushKey(HKEY hKey)
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);
         if (sub && sub == cur) {
-            if (hive_flush(sub, hive_table[i].path, &hive_table[i].dirty) == 0)
+            if (hive_flush_index(i, 1) == 0)
                 return ERROR_SUCCESS;
             return ERROR_REGISTRY_IO_FAILED;
         }
@@ -4687,15 +4746,19 @@ void registry_flush(void)
     if (!vfs_is_mounted('C')) return;
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        if (!hive_table[i].dirty) continue;
+        uint8_t mark = __atomic_load_n(&hive_table[i].dirty, __ATOMIC_SEQ_CST);
+
+        /* One being saved is left to that save, unless its thread has ended. */
+        if (mark == HIVE_MARK_CLEAN ||
+            (mark == HIVE_MARK_SAVING && mutex_is_locked(&s_hive_save_locks[hive_save_lock_of(hive_table[i].path)])))
+            continue;
         if (!due && !hive_flush_due(mono_ns(), &next_ns))
             return;
         due = 1;
 
-        reg_key_t *sub = hive_get_subkey(i);
-        if (!sub) continue;
+        if (!hive_get_subkey(i)) continue;
 
-        if (hive_flush(sub, hive_table[i].path, &hive_table[i].dirty) == 0)
+        if (hive_flush_index(i, 0) == 0)
             klog(LOG_DEBUG, "registry", "Flushed hive: %s", hive_table[i].path);
     }
 }
@@ -4713,10 +4776,7 @@ void registry_save_all(void)
     hive_ensure_dir();
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        reg_key_t *sub = hive_get_subkey(i);
-        if (!sub) continue;
-
-        (void)hive_flush(sub, hive_table[i].path, &hive_table[i].dirty);
+        (void)hive_flush_index(i, 1);
     }
 
     klog(LOG_DEBUG, "registry", "All hives saved to disk");

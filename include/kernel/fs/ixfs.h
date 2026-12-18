@@ -305,6 +305,8 @@ struct ixfs_fsck_report {
                                     * not positive evidence, so no write rests on them */
     uint32_t unverified_data;      /* other blocks in use with no stored checksum: file data nothing
                                     * can vouch for, which no repair rests on */
+    uint32_t unreadable_data;      /* blocks in use the data pass could not read: reported, and no bar to
+                                    * marking them, since the inode that maps a block proves it in use */
     uint32_t snapshot_errors;      /* a snapshot whose saved table or extents cannot all be followed,
                                     * or a count unlike the table's active entries */
     uint32_t reads;                /* device reads the check made */

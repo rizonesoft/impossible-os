@@ -76,6 +76,7 @@ struct ixfs_volume {
     uint32_t                 bitmap_dirty[(IXFS_MAX_BLOCK_GROUPS + 31u) / 32u];
     struct ixfs_superblock   sb_written;
     uint8_t                  blk_buf[IXFS_BLOCK_SIZE];
+    uint8_t                  confirm_buf[IXFS_BLOCK_SIZE];   /* fsck_read_table's second read */
     struct ixfs_block_group  groups[IXFS_MAX_BLOCK_GROUPS];
     uint32_t                 group_count;
     struct ixfs_cache_entry  cache[IXFS_CACHE_SIZE];
@@ -113,6 +114,7 @@ struct ixfs_volume {
     uint32_t                 withheld[IXFS_MAX_WITHHELD];  /* never allocated while mounted */
 #ifdef KERNEL_TESTS
     uint32_t                 test_block_reads;    /* ixfs_read_block calls */
+    uint32_t                 test_map_steps;      /* turns of ixfs_find_free_inode's loop */
     uint32_t                 test_block_lookups;  /* ixfs_get_block calls */
     uint64_t                 test_work_max;       /* the mount check's work budget; 0 = its own */
     /* Test failpoint: when nonzero, the write this many block writes from now
