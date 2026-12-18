@@ -2140,7 +2140,10 @@ struct ixfs_mc_disk {
                                   * write since the last flush, and the one the cut follows; NULL = all */
     uint32_t  unsynced;          /* writes since the last flush */
     uint8_t  *touch;             /* every write sets it: a change made while a save runs */
-    uint32_t  unlocked;          /* writes while `touch` is set and no hive save holds its lock */
+    const char *hive, *other;    /* with `touch`: the hive being saved, and one that is not */
+    uint32_t  unlocked;          /* writes while `touch` is set and that save's lock is not held */
+    uint32_t  other_held;        /* writes while `touch` is set and the other hive's lock is */
+    uint32_t  syncs;             /* times the device was asked to write its cache out */
     uint32_t  bad_block;         /* reads of this block fail; 0 = none */
     uint64_t  zero_lba;          /* the next read of this sector comes back with zero_len bytes zeroed at */
     uint32_t  zero_at, zero_len; /* zero_at, once; zero_len 0 = none */
@@ -2169,7 +2172,8 @@ static int ixfs_mc_write(uint64_t lba, uint32_t count, const void *buf, void *da
 
     if (m->touch) {
         *m->touch = 1;
-        m->unlocked += registry_test_save_locked() ? 0u : 1u;
+        m->unlocked += registry_test_save_locked(m->hive) ? 0u : 1u;
+        m->other_held += registry_test_save_locked(m->other) ? 1u : 0u;
     }
     if (m->failed) {
         m->tried_after_fail++;
@@ -2197,6 +2201,7 @@ static int ixfs_mc_flush(void *data)
 {
     struct ixfs_mc_disk *m = (struct ixfs_mc_disk *)data;
 
+    m->syncs++;
     if (m->synced && m->cut && m->cut_after != 0) {
         __builtin_memcpy(m->synced, m->data, (uint64_t)m->blocks * IXFS_BLOCK_SIZE);
         m->unsynced = 0;
@@ -2557,8 +2562,12 @@ static void test_ixfs_hive_flush_marks(void)
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
-    char path[] = "Z:\\A.HIV";
-    uint32_t writes = 0;
+    static const char *const hives[REG_HIVE_COUNT] = {
+        REG_HIVE_DIR "\\SYSTEM.hive", REG_HIVE_DIR "\\SOFTWARE.hive",
+        REG_HIVE_DIR "\\HARDWARE.hive", REG_HIVE_DIR "\\DEFAULT.hive",
+    };
+    char path[] = "Z:\\A.HIV", other[] = "Z:\\B.HIV";
+    uint32_t writes = 0, i, j;
     uint64_t next = 0;
     uint8_t dirty = 1;
 
@@ -2577,9 +2586,13 @@ static void test_ixfs_hive_flush_marks(void)
         return;
     }
     TEST_ASSERT(hive_flush(ixfs_hv_tree('O'), path, &dirty) == 0 && dirty == 0u, "a save clears the mark");
+    other[0] = path[0];
+    m.hive = path;
+    m.other = other;
     m.touch = &dirty;
     TEST_ASSERT(hive_flush(ixfs_hv_tree('P'), path, &dirty) == 0 && dirty == 1u, "a change during a save keeps it");
     TEST_ASSERT_EQ(m.unlocked, 0u, "every write was made under the save lock");
+    TEST_ASSERT_EQ(m.other_held, 0u, "which holds up no other hive");
     m.touch = (uint8_t *)0;
     dirty = 1;
     m.failed = 1;
@@ -2588,8 +2601,123 @@ static void test_ixfs_hive_flush_marks(void)
     (void)vfs_unmount(path[0]);
     ixfs_mc_release(vol);
 
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        for (j = i + 1u; j < REG_HIVE_COUNT; j++)
+            TEST_ASSERT(hive_save_lock_of(hives[i]) != hive_save_lock_of(hives[j]), "two hives never share a lock");
+    TEST_ASSERT_EQ(hive_save_lock_of("C:\\a.hive"), hive_save_lock_of("c:\\A.HIVE"), "one file in two cases does");
+
     TEST_ASSERT(hive_flush_due(5u, &next) == 1 && next == 5u + HIVE_FLUSH_PERIOD_NS, "the first flush is due at once");
     TEST_ASSERT(hive_flush_due(next - 1u, &next) == 0 && hive_flush_due(next, &next) == 1, "the next a period later");
+}
+
+/* A flush writes what changed and no more: nothing at all when nothing is
+ * owed, though the device's cache is still written out; one bitmap block when
+ * the blocks of one group changed. A removal reads each listing block once,
+ * wherever the name is in it, and the mount check one inode-table block once
+ * for all the folders in it. */
+static void test_ixfs_flush_writes_changes(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(bm, 3u * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_fsck_report r;
+    struct blkdev d;
+    struct vfs_node *root, *f;
+    uint8_t expected[24] = {0}, actual[24] = {0};
+    char name[2] = "p";
+    uint32_t writes = 0, before, syncs, i, reads_b, blk;
+    int err = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume with two files");
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "mounts");
+    root = ixfs_mc_root(vol);
+    before = m.writes;
+    syncs = m.syncs;
+    TEST_ASSERT_EQ(ixfs_dir_ops.flush ? ixfs_dir_ops.flush(root) : ixfs_file_ops.flush(root), 0, "a flush");
+    TEST_ASSERT_EQ(m.writes, before, "with nothing changed writes no block");
+    TEST_ASSERT_EQ(m.syncs, syncs + 1u, "and still has the device write its cache out");
+
+    __builtin_memset((void *)bm, 'x', IXFS_BLOCK_SIZE);
+    f = ixfs_dir_ops.create_node(root, "f", VFS_FILE, &err);
+    TEST_ASSERT(f != (struct vfs_node *)0 && ixfs_file_ops.write(f, 0u, IXFS_BLOCK_SIZE, (uint8_t *)bm) ==
+                                                 (int)IXFS_BLOCK_SIZE, "a file is written");
+    if (f) {
+        TEST_ASSERT_EQ(ixfs_file_ops.flush(f), 0, "and flushed");
+        blk = (uint32_t)ixfs_mc_inode(&m, ixfs_mc_dirent(&m, (uint32_t)ixfs_mc_slot(&m, "f"))->d_inode)
+                  ->i_extents[0].e_start;
+        TEST_ASSERT(ixfs_mc_marked(&m, blk) == 1 && m.data[(uint64_t)blk * IXFS_BLOCK_SIZE] == 'x',
+                    "its block and the bitmap reach the disk");
+        TEST_ASSERT(ixfs_mc_sb(&m)->s_free_blocks == vol->sb.s_free_blocks, "with the free count");
+        f->ref_count--;
+    }
+
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.unlink(root, "b"), 0, "the later of two empty files goes");
+    reads_b = vol->test_block_reads;
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.unlink(root, "a"), 0, "and the earlier");
+    TEST_ASSERT_EQ(vol->test_block_reads, reads_b, "for the same reads: the listing is read once, not once a name");
+
+    for (i = 0; i < 4u; i++) {
+        name[0] = (char)('p' + i);
+        f = ixfs_dir_ops.create_node(root, name, VFS_DIRECTORY, &err);
+        TEST_ASSERT(f != (struct vfs_node *)0, "a folder is made");
+        if (f)
+            f->ref_count--;
+    }
+    TEST_ASSERT_EQ(ixfs_cache_flush(vol), 0, "four in all");
+    TEST_ASSERT_EQ(ixfs_mount_check(vol, &r), 0, "the mount check runs");
+    TEST_ASSERT_EQ(r.reads, vol->sb.s_inode_blocks + 3u + 4u, "a folder costs it the listing, not its inode again");
+    ixfs_mc_release(vol);
+
+    /* Three groups: an allocation in the second writes that bitmap block. */
+    __builtin_memset(m.data, 0, 8u * IXFS_BLOCK_SIZE);
+    __builtin_memset((void *)bm, 0, 3u * IXFS_BLOCK_SIZE);
+    vol->dev = &d;
+    ixfs_cache_init(vol);
+    vol->block_bitmap = (uint8_t *)bm;
+    vol->bitmap_bytes = 3u * IXFS_BLOCK_SIZE;
+    vol->sb.s_total_blocks = 3u * IXFS_BLOCKS_PER_GROUP;
+    vol->sb.s_free_blocks = vol->sb.s_total_blocks;
+    vol->sb.s_bitmap_start = 1u;
+    vol->sb.s_bitmap_blocks = 3u;
+    vol->sb.s_data_start = 8u;
+    vol->sb_written = vol->sb;
+    ixfs_init_groups(vol);
+    TEST_ASSERT_EQ(ixfs_owes_writes(vol), 0, "a volume as loaded owes nothing");
+    blk = ixfs_alloc_block_near(vol, 1u);
+    TEST_ASSERT_EQ(blk, (uint32_t)IXFS_BLOCKS_PER_GROUP, "a block of the second group is taken");
+    TEST_ASSERT_EQ(ixfs_owes_writes(vol), 1, "which is owed to the disk");
+    before = m.writes;
+    TEST_ASSERT_EQ(ixfs_flush_bitmap(vol), 0, "the bitmap is flushed");
+    TEST_ASSERT_EQ(m.writes, before + 1u, "by the one block that changed");
+    TEST_ASSERT_EQ(m.data[2u * IXFS_BLOCK_SIZE], 1u, "which is the second");
+    ixfs_free_block(vol, blk);
+    m.fail_write_in = 1;
+    TEST_ASSERT(ixfs_flush_bitmap(vol) != 0 && ixfs_owes_writes(vol) == 1, "a failed write stays owed");
+    m.failed = 0;
+    TEST_ASSERT(ixfs_flush_bitmap(vol) == 0 && m.data[2u * IXFS_BLOCK_SIZE] == 0u, "and the next flush makes it");
+    ixfs_bitmap_touch_all(vol);
+    before = m.writes;
+    TEST_ASSERT(ixfs_flush_bitmap(vol) == 0 && m.writes == before + 3u, "a repair writes them all");
+    vol->block_bitmap = (uint8_t *)0;   /* the scratch buffer's, not the volume's */
+    ixfs_mc_release(vol);
+
+    expected[0] = 0x81u;                /* 0, 7, 63, 64 and 129 are in use */
+    expected[7] = 0x80u;
+    expected[8] = 0x01u;
+    expected[16] = 0x02u;
+    actual[7] = 0x80u;
+    TEST_ASSERT_EQ(ixfs_fsck_count_unmarked(expected, actual, 130u), 4u, "blocks in use and called free are counted");
+    TEST_ASSERT_EQ(ixfs_fsck_count_unmarked(expected, actual, 129u), 3u, "up to the last block and not past it");
+    TEST_ASSERT_EQ(ixfs_fsck_count_unmarked(expected, actual, 64u), 2u, "and on a whole word");
 }
 
 /* A clean volume mounts writable and writes nothing; its free counts are the
@@ -4184,6 +4312,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save cut short still loads whole",
                             test_ixfs_hive_save_cut_short, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a flush writes only what changed",
+                            test_ixfs_flush_writes_changes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save keeps the marks of later changes",
                             test_ixfs_hive_flush_marks, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create torn before its size mounts writable", test_ixfs_mount_check_torn_append,

@@ -3230,6 +3230,14 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - Both from the unfinished performance pass of 2026-12-18: one lock around a save, the mark taken before the tree is read (`hive_flush`)
 - [x] The compositor flushed the registry on every frame that followed a change, and nothing flushed it at power off
   - At most one periodic save every 2 s (`hive_flush_due`), and `acpi_storage_quiesce` saves what is left
+- [x] One lock over every hive made a save of one wait for the device writes of another (performance pass)
+  - Each hive has a lock of its own (`hive_save_lock_of`); `test_ixfs_hive_flush_marks` proves a save leaves the others free and that the four hives never share one
+- [x] Every flush wrote the whole bitmap, the superblock and the journal again, about 5 MiB a hive save on a 32 GiB volume (performance pass)
+  - Only bitmap blocks that changed are written, and a flush that owes nothing only has the device write its cache out (`ixfs_owes_writes`); `test_ixfs_flush_writes_changes`
+- [x] The mount check and a removal read the same blocks again and again (performance pass)
+  - Folders share one read of their inode-table block, unlink reads a listing block once, the walk's two name arrays are not cleared, and bitmaps are counted 64 blocks at a time; same test
+- [x] A block group's first free block was passed over: the hint built at mount pointed one past it
+  - `ixfs_init_groups` starts the hint at the group's end and lowers it; `test_ixfs_flush_writes_changes` allocates the first block of the second group
 - [x] A kept name with no file behind it was not compared with the live names of its folder
 - [x] Repair can certify an unreadable live block as clean
   - Fixed: a repair reads every block it is about to mark before it writes (`test_ixfs_fsck_reads_what_it_marks`)

@@ -70,6 +70,10 @@ struct ixfs_volume {
     struct ixfs_superblock   sb;
     uint8_t                 *block_bitmap;
     uint32_t                 bitmap_bytes;
+    /* One bit per bitmap block changed since its last write (one bitmap
+     * block covers one group), and the superblock as last written. */
+    uint32_t                 bitmap_dirty[(IXFS_MAX_BLOCK_GROUPS + 31u) / 32u];
+    struct ixfs_superblock   sb_written;
     uint8_t                  blk_buf[IXFS_BLOCK_SIZE];
     struct ixfs_block_group  groups[IXFS_MAX_BLOCK_GROUPS];
     uint32_t                 group_count;
@@ -210,6 +214,8 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_cancel_block(struct ixfs_volume *vol, uint32_t block);
+void     ixfs_bitmap_touch_all(struct ixfs_volume *vol);
+int      ixfs_owes_writes(const struct ixfs_volume *vol);
 int      ixfs_flush_bitmap(struct ixfs_volume *vol);
 int      ixfs_flush_superblock(struct ixfs_volume *vol);
 

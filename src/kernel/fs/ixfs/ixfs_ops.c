@@ -999,7 +999,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
     struct ixfs_vnode *pv = (struct ixfs_vnode *)parent->fs_data;
     struct ixfs_volume *vol = pv->vol;
     uint32_t total_entries;
-    uint32_t i;
+    uint32_t i, dir_block = 0;
     uint8_t *data_buf;
 
     if (!pv) return -1;
@@ -1014,13 +1014,13 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
         uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
         uint32_t bi = byte_off / IXFS_BLOCK_SIZE;
         uint32_t bo = byte_off % IXFS_BLOCK_SIZE;
-        uint32_t dir_block;
         struct ixfs_dir_entry *de;
 
-        dir_block = ixfs_get_block(vol, &pv->inode, bi);
-        if (dir_block == 0) break;
-
-        if (ixfs_read_block(vol, dir_block, data_buf) != 0) break;
+        if (bo == 0) {                  /* each listing block is read once */
+            dir_block = ixfs_get_block(vol, &pv->inode, bi);
+            if (dir_block == 0 || ixfs_read_block(vol, dir_block, data_buf) != 0)
+                break;
+        }
 
         de = (struct ixfs_dir_entry *)(data_buf + bo);
 
@@ -1485,6 +1485,10 @@ static int ixfs_vfs_flush(struct vfs_node *node)
         return -1;  /* a write this mount acknowledged was dropped when it went read-only */
     if (v->vol->read_only)
         return 0;   /* nothing can be dirty on a read-only mount */
+    /* With nothing changed since the last write, only the device's own cache
+     * is left: no bitmap, superblock or journal block is written again. */
+    if (!ixfs_owes_writes(v->vol))
+        return blkdev_sync(v->vol->dev) == 0 ? 0 : -1;
     {
         int rc;
 

@@ -59,7 +59,8 @@ static inline void fsck_copy(void *dst, const void *src, uint32_t n)
 /* Zeroed scratch allocation: kmalloc for <= 4 KiB, pmm_alloc_contiguous
  * otherwise (CLAUDE.md sizing rule -- fsck scratch buffers routinely exceed
  * one page on real volumes). *out_pages = pmm page count (0 = kmalloc). */
-static void *fsck_alloc(uint32_t bytes, uint32_t *out_pages)
+/* Memory the caller writes before it reads: not cleared. */
+static void *fsck_alloc_raw(uint32_t bytes, uint32_t *out_pages)
 {
     void *p;
 
@@ -74,10 +75,15 @@ static void *fsck_alloc(uint32_t bytes, uint32_t *out_pages)
         *out_pages = pages;
         p = (void *)pmm_alloc_run(pages);
     }
-    if (p) {
-        uint32_t n = (*out_pages) ? (*out_pages * 4096u) : bytes;
-        fsck_zero(p, n);
-    }
+    return p;
+}
+
+static void *fsck_alloc(uint32_t bytes, uint32_t *out_pages)
+{
+    void *p = fsck_alloc_raw(bytes, out_pages);
+
+    if (p)
+        fsck_zero(p, *out_pages ? *out_pages * 4096u : (bytes ? bytes : 1u));
     return p;
 }
 
@@ -258,30 +264,39 @@ uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode,
     return errors;
 }
 
-/* Blocks set in a bitmap of nbits. */
-static uint64_t fsck_popcount(const uint8_t *bits, uint64_t nbits)
+/* Bits set in `bits` and clear in `without` (NULL: none are), of the first
+ * nbits: 64 at a time, then the tail. */
+static uint64_t fsck_count_bits(const uint8_t *bits, const uint8_t *without, uint64_t nbits)
 {
     uint64_t i, n = 0;
 
-    for (i = 0; i < nbits; i++)
-        if (fsck_bit_test(bits, i))
+    for (i = 0; nbits - i >= 64u; i += 64u) {
+        uint64_t w, x = 0;
+
+        __builtin_memcpy(&w, bits + i / 8u, sizeof(w));
+        if (without)
+            __builtin_memcpy(&x, without + i / 8u, sizeof(x));
+        n += (uint64_t)__builtin_popcountll(w & ~x);
+    }
+    for (; i < nbits; i++)
+        if (fsck_bit_test(bits, i) && !(without && fsck_bit_test(without, i)))
             n++;
     return n;
+}
+
+/* Blocks set in a bitmap of nbits. */
+static uint64_t fsck_popcount(const uint8_t *bits, uint64_t nbits)
+{
+    return fsck_count_bits(bits, (const uint8_t *)0, nbits);
 }
 
 /* Blocks set in `expected` and clear in `actual`: in use, yet free to the
  * allocator, which would hand them out again. */
 uint32_t ixfs_fsck_count_unmarked(const uint8_t *expected, const uint8_t *actual, uint64_t nbits)
 {
-    uint32_t n = 0;
-    uint64_t i;
-
     if (!expected || !actual)
         return 0;
-    for (i = 0; i < nbits; i++)
-        if (fsck_bit_test(expected, i) && !fsck_bit_test(actual, i))
-            n++;
-    return n;
+    return (uint32_t)fsck_count_bits(expected, actual, nbits);
 }
 
 /* ============================================================================
@@ -315,6 +330,7 @@ struct fsck_scan {
     uint64_t                *names;         /* one folder's name hashes and entry indexes */
     uint8_t                 *buf;
     uint8_t                 *buf2;
+    uint32_t                 buf2_ino_blk;  /* the inode-table block buf2 holds, 0 for none */
     uint32_t                 exp_pages, refc_pages, cls_pages, q_pages, names_pages;
     int                      withheld_full; /* more free inodes named than the volume can withhold */
 };
@@ -362,8 +378,15 @@ static int fsck_read_checked(struct fsck_scan *s, uint32_t blk, void *buf)
 /* One inode from the table, through s->buf2. */
 static int fsck_read_inode(struct fsck_scan *s, uint32_t ino, struct ixfs_inode *out)
 {
-    if (fsck_read(s, s->vol->sb.s_inode_start + ino / IXFS_INODES_PER_BLOCK, s->buf2) != 0)
-        return -1;
+    uint32_t blk = s->vol->sb.s_inode_start + ino / IXFS_INODES_PER_BLOCK;
+
+    /* Folders made together sit together: one read serves a block's worth. */
+    if (s->buf2_ino_blk != blk) {
+        s->buf2_ino_blk = 0;
+        if (fsck_read(s, blk, s->buf2) != 0)
+            return -1;
+        s->buf2_ino_blk = blk;
+    }
     fsck_copy(out, s->buf2 + (ino % IXFS_INODES_PER_BLOCK) * sizeof(*out), (uint32_t)sizeof(*out));
     return 0;
 }
@@ -477,8 +500,8 @@ static int fsck_alloc_scan(struct fsck_scan *s, int with_refc)
     }
     s->expected = (uint8_t *)fsck_alloc((uint32_t)((s->total_blocks + 7u) / 8u), &s->exp_pages);
     s->cls      = (uint8_t *)fsck_alloc(s->total_inodes, &s->cls_pages);
-    s->queue    = (uint64_t *)fsck_alloc(s->total_inodes * (uint32_t)sizeof(uint64_t), &s->q_pages);
-    s->names    = (uint64_t *)fsck_alloc(s->total_inodes * (uint32_t)sizeof(uint64_t), &s->names_pages);
+    s->queue    = (uint64_t *)fsck_alloc_raw(s->total_inodes * (uint32_t)sizeof(uint64_t), &s->q_pages);
+    s->names    = (uint64_t *)fsck_alloc_raw(s->total_inodes * (uint32_t)sizeof(uint64_t), &s->names_pages);
     if (!s->buf)
         s->buf  = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     s->buf2     = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
@@ -845,6 +868,7 @@ static void fsck_alike_names(struct fsck_scan *s, const struct ixfs_inode *dir, 
                 uint32_t ea = (uint32_t)s->names[i], eb = (uint32_t)s->names[j];
                 const struct ixfs_dir_entry *da, *db;
 
+                s->buf2_ino_blk = 0;
                 if (fsck_read_checked(s, ixfs_get_block(s->vol, dir, ea / per), s->buf) != 0 ||
                     fsck_read_checked(s, ixfs_get_block(s->vol, dir, eb / per), s->buf2) != 0) {
                     s->r->incomplete = 1;
@@ -1060,6 +1084,7 @@ static int fsck_mark_and_recount(struct fsck_scan *s)
 
     if (unmarked != 0) {
         (void)ixfs_fsck_reconcile_bitmap(s->expected, vol->block_bitmap, (uint32_t)s->total_blocks, 1);
+        ixfs_bitmap_touch_all(vol);
         ixfs_init_groups(vol);
     }
     free_blocks = s->total_blocks - fsck_popcount(vol->block_bitmap, s->total_blocks);
@@ -1207,6 +1232,7 @@ static void fsck_check_journal(struct fsck_scan *s)
         r->journal_errors++;            /* every volume has one, below its data */
         return;
     }
+    s->buf2_ino_blk = 0;
     if (fsck_read(s, jbase, s->buf2) != 0) {
         r->incomplete = 1;
         return;

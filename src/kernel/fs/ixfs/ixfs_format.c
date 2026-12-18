@@ -204,6 +204,7 @@ int ixfs_format_volume(struct ixfs_volume *vol, const struct blkdev *dev, const 
         bitmap_set(vol->block_bitmap, i);
 
     /* Flush bitmap to disk */
+    ixfs_bitmap_touch_all(vol);
     if (ixfs_flush_bitmap(vol) != 0)
         return -1;
 
@@ -514,6 +515,9 @@ int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev)
         for (j = 0; j < remaining; j++)
             vol->block_bitmap[offset + j] = vol->blk_buf[j];
     }
+
+    __builtin_memset(vol->bitmap_dirty, 0, sizeof(vol->bitmap_dirty));   /* memory is the disk's copy */
+    vol->sb_written = vol->sb;
 
     /* Initialize block group descriptors from bitmap */
     ixfs_init_groups(vol);

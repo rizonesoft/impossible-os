@@ -3922,9 +3922,26 @@ static int hive_finish_journal(const char *filepath, const char *log_path)
 
 /* ---- hive_save (journal-safe) ---- */
 
-/* One save at a time: two saves of a hive share its journal, and one would
- * retire it while the other is part way through the hive. */
-static mutex_t s_hive_save_lock = MUTEX_INIT("hive_save");
+/* One save of a hive at a time: two would share its journal, and one would
+ * retire it while the other is part way through the hive. Each of the hives
+ * has a lock of its own, so a save waiting for the device holds up no other. */
+static mutex_t s_hive_save_locks[HIVE_SAVE_LOCKS] = { [0 ... HIVE_SAVE_LOCKS - 1u] = MUTEX_INIT("hive_save") };
+
+/* The lock of the hive at `path`: names are equal whatever their case, so
+ * one file always takes one lock. */
+uint32_t hive_save_lock_of(const char *path)
+{
+    uint32_t h = 0x811C9DC5u;
+
+    for (; *path; path++) {
+        uint8_t c = (uint8_t)*path;
+
+        if (c >= 'A' && c <= 'Z')
+            c = (uint8_t)(c + 32u);
+        h = (h ^ c) * 0x01000193u;
+    }
+    return (h ^ (h >> 16)) % HIVE_SAVE_LOCKS;
+}
 
 static int hive_save_locked(reg_key_t *root, const char *filepath)
 {
@@ -4078,11 +4095,12 @@ fail_free:
 
 int hive_save(reg_key_t *root, const char *filepath)
 {
+    mutex_t *lock = &s_hive_save_locks[hive_save_lock_of(filepath)];
     int rc;
 
-    mutex_lock(&s_hive_save_lock);
+    mutex_lock(lock);
     rc = hive_save_locked(root, filepath);
-    mutex_unlock(&s_hive_save_lock);
+    mutex_unlock(lock);
     return rc;
 }
 
@@ -4109,9 +4127,9 @@ int hive_flush_due(uint64_t now_ns, uint64_t *next_ns)
 }
 
 #ifdef KERNEL_TESTS
-int registry_test_save_locked(void)
+int registry_test_save_locked(const char *path)
 {
-    return mutex_is_locked(&s_hive_save_lock);
+    return mutex_is_locked(&s_hive_save_locks[hive_save_lock_of(path)]);
 }
 #endif
 

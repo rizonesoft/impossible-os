@@ -598,8 +598,8 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
  * Kernel tests run before registry_load_hives() wires it; a test that checks
  * dirty tracking wires it for its own duration and restores the old state. */
 int registry_test_hive_wire(int on);
-/* 1 while a hive save runs. */
-int registry_test_save_locked(void);
+/* 1 while a save of the hive at PATH runs. */
+int registry_test_save_locked(const char *path);
 #endif
 
 /* ---- Hive Disk Layout ---- */
@@ -614,6 +614,8 @@ void registry_mark_dirty(reg_key_t *key);
 /* Save one hive and settle its dirty mark: 0, or -1 with the mark set again.
  * hive_flush_due() spaces the periodic flush HIVE_FLUSH_PERIOD_NS apart. */
 #define HIVE_FLUSH_PERIOD_NS 2000000000ULL
+#define HIVE_SAVE_LOCKS      16u
+uint32_t hive_save_lock_of(const char *path);
 int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty);
 int hive_flush_due(uint64_t now_ns, uint64_t *next_ns);
 
