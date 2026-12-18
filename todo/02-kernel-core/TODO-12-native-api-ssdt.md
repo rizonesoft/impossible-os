@@ -3235,7 +3235,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 - [x] Every flush wrote the whole bitmap, the superblock and the journal again, about 5 MiB a hive save on a 32 GiB volume (performance pass)
   - Only bitmap blocks that changed are written, and a flush that owes nothing only has the device write its cache out (`ixfs_owes_writes`); `test_ixfs_flush_writes_changes`
 - [x] The mount check and a removal read the same blocks again and again (performance pass)
-  - Folders share one read of their inode-table block, unlink reads a listing block once, the walk's two name arrays are not cleared, and bitmaps are counted 64 blocks at a time; same test
+  - Folders share one read of their inode-table block (a pair of reads since section 52), unlink reads a listing block once, the walk's two name arrays are not cleared, and bitmaps are counted 64 blocks at a time; same test
 - [x] A block group's first free block was passed over: the hint built at mount pointed one past it
   - `ixfs_init_groups` starts the hint at the group's end and lowers it; `test_ixfs_flush_writes_changes` allocates the first block of the second group
 - [x] Damaged maps could make the mount check cost many times the volume (second performance pass)
@@ -3302,7 +3302,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - It was never damage: the allocator sets no count, so 0 and 1 both mean "not shared", as copy-on-write reads them. The check now reads them so too
   - A sound volume holding one file block used to report a mismatch; it checks clean. The refcount repair could never run (only a snapshot shares a block, and that volume is read-only) and is removed
 - [x] The largest-volume checkpoint measured only the sizing formula (completion pass)
-  - `test_ixfs_mount_check_largest_volume` runs the check over 8388608 blocks, all in use, and 65536 inodes: scratch inside 16 MiB, the inode table read once
+  - `test_ixfs_mount_check_largest_volume` runs the check over 8388608 blocks, all in use, and 65536 inodes: scratch inside 16 MiB, the inode table read once (twice since section 52)
 - [x] The repair-failure record claimed cache eviction the code avoids (completion pass)
   - Both items above now say what `ixfs_enter_read_only` does
 - [x] Every create read the inode table from its start, under the volume lock (performance pass at `60994ab88`)
@@ -3317,7 +3317,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - Each level of the folder walk goes in inode order, so a level reads each block once; `test_ixfs_mount_check_reads_levels_in_order`
 
 > **Verified:** 2026-12-18 | commit `913e0cdd9` | 75/75 items | build OK | tests 95253 kernel PASS, CI parity 95221 PASS | boot matrix 50/50 legs PASS
-> **Accepted:** [L] Every create scans the full-block map from its start, and the mount counts free inodes twice (reason: CPU only, no device read) -> XREF: 02-kernel-core/TODO-12 §52 (item: "Every create scans the full-block map from its start, and the mount counts free inodes twice" at line 3339)
+> **Accepted:** [L] Every create scans the full-block map from its start, and the mount counts free inodes twice (reason: CPU only, no device read) -> XREF: 02-kernel-core/TODO-12 §52 (item: "Every create scanned the full-block map from its start, and the mount counted free inodes twice" at line 3368)
 > **Quality reviewed:** 2026-12-18 | Astra, 31 passes (15 plan, 6 round, 8 performance, 1 completion, 1 reconciliation) | reconciliation clean and performance P3 at `913e0cdd9`; the six rounds read earlier designs, and the spiral detector refused a round on this one, its open findings in section 52 | scope: kernel-code-quality
 
 ## 52. Review follow-up: The mount check trusts one read, and power off waits for a running hive save
@@ -3361,6 +3361,8 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
 - [x] Making, changing or deleting a volatile key had its whole hive written to disk again (performance)
   - `hive_mask_of` finds no hive for it, `reg_walk_path_ex` marks each lasting key made; `test_hive_volatile_key_marks_nothing`
   - The save itself still runs on the desktop thread: the lazy writer item of 02-kernel-core/TODO-35 §1 moves it
+- [x] Section 51 still described single reads, its stamp named a moved item, and the hive claims left out that saving is not on yet (completion)
+  - The test that fails a real running save under a waiting flush goes with the hive tests of 02-kernel-core/TODO-14 §17
 - [x] The mount check and the repair tool treated an unreadable file block differently
   - One rule: the inode that maps a block proves it in use, so both mark it, and marking only withholds it. The repair tool still reads file data and reports what it cannot read (`unreadable_data`); `test_ixfs_unreadable_file_block_is_marked`
 - [x] Every create scanned the full-block map from its start, and the mount counted free inodes twice
@@ -3372,51 +3374,57 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
 > **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS (the IXFS bad-inode-read, folder-walk and unreadable-block suites, and the running-save suite).
 > **Notes:**
 > - Shipped: `fsck_read_table`, `unreadable_data`, `hive_flush_locked` and `hive_flush_index`, the eight-block step in `ixfs_find_free_inode`.
-> - Integrates: the mount check and the repair tool; power off, restart, `RegFlushKey` and the periodic flush.
+> - Integrates: the mount check and the repair tool; power off, restart, `RegFlushKey` and the periodic flush, which save once TODO-35 section 1 wires `registry_load_hives()` into boot (the tests turn saving on).
 > - Cost: the mount check reads the inode table twice (8 blocks more on the system volume); the everyday read path is unchanged.
 > - Canonical doc: [IXFS core](../../docs/storage/ixfs-core.md).
 > - Scope boundary: metadata checksums and atomic metadata writes are 05-storage-filesystems/TODO-06 section 1; damaged hive files are TODO-14 section 17.
+> **Verified:** 2026-12-18 | commit `9df606f27` | 18/18 items | build OK | tests 95387 kernel PASS, CI parity 95355 PASS | boot matrix 50/50 legs PASS
+> **Accepted:** [L] Unloading a volatile key, and a path of several new keys, do more hive work than needed (reason: hive saving is not on yet) -> XREF: 02-kernel-core/TODO-14 §17 (item: "Unloading a volatile key marks its parent's hive, so an unchanged hive is written again (TODO-12 §52 performance)" at line 801)
+> **Accepted:** [L] A flush of a lasting key under a volatile one saves the whole hive (reason: hive saving is not on yet) -> XREF: 02-kernel-core/TODO-14 §17 (item: "`RegFlushKey` on a lasting key under a volatile one saves the whole hive, and can fail for a key no file holds (TODO-12 §52 last round)" at line 803)
+> **Accepted:** [L] No test fails a real running save under a waiting flush (reason: hive saving is not on yet) -> XREF: 02-kernel-core/TODO-14 §17 (item: "A test fails a real running save while a checked flush waits for it (TODO-12 §52 completion)" at line 805)
+> **Accepted:** [M] The periodic hive save runs on the desktop thread and can wait for the volume (reason: older than this section, hive saving is not on yet) -> XREF: 02-kernel-core/TODO-35 §1 (item: "Lazy writer: a worker thread saves marked hives on a 5 s cadence" at line 87)
+> **Quality reviewed:** 2026-12-18 | Astra, 11 passes (2 plan, 6 round, 2 performance, 1 completion) | round, performance and completion P3 at `9df606f27`, their open findings in TODO-14 section 17 | scope: kernel-code-quality
 
 ## OS Comparison
 
-| ⭐  | Feature                    | 🪟 Win11                          | 🐧 Linux                                 | 🚀 Impossible OS                                                             |
-| --- | -------------------------- | --------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------- |
-| 💎  | SYSCALL/SYSRET fast path   | ✅ KiSystemCall64+LSTAR           | ✅ entry_SYSCALL_64                      | ✅ §2 LSTAR + SYSRET enabled                                                 |
-| 💎  | Typed failure return       | ✅ NTSTATUS on all NtXxx          | ✅ -ERRNO signed                         | ✅ §1 NTSTATUS + 66 codes                                                    |
-| 💎  | Service descriptor table   | ✅ SSDT + shadow SSDT             | ✅ sys_call_table[]                      | ✅ §4 SSDT 477 + shadow stub                                                 |
-| 💎  | SW-interrupt compat path   | ✅ INT 0x2E (legacy)              | ✅ INT 0x80 (32-bit)                     | ✅ §3 INT 0x2E + 0x80                                                        |
-| 💎  | IO_STATUS_BLOCK async I/O  | ✅ IOSB on all file Nt            | ⚠️ io_uring only                         | ⬜ §11                                                                       |
-| 💎  | File metadata syscalls     | ✅ NtQuery/SetInfoFile            | ✅ stat/fstat/utimensat                  | ⬜ §13                                                                       |
-| 💎  | Volume information         | ✅ NtQueryVolumeInformationFile   | ✅ statfs/statvfs                        | ✅ §49 -- four classes on FAT32 and IXFS, two on NTFS, FastFAT replies       |
-| 💎  | Volume check at mount      | ✅ dirty bit, then chkdsk offline | ✅ journal replay, fsck on an error flag | ✅ §51 -- every inode and folder read at each mount; damage mounts read-only |
-| 💎  | Device I/O control         | ✅ NtDeviceIoControlFile          | ✅ ioctl()                               | ⬜ §13                                                                       |
-| 💎  | I/O completion ports       | ✅ NtCreateIoCompletion           | ✅ epoll/io_uring                        | ⬜ §13                                                                       |
-| 💎  | Process/thread create API  | ✅ NtCreate{Process,Thread}       | ✅ clone/execve                          | ✅ §7 23 handlers wired                                                      |
-| 💎  | Thread context get/set     | ✅ NtGet/SetContextThread         | ✅ ptrace GETREGS                        | 🔄 §7 stubs (needs TODO-23)                                                  |
-| 💎  | Named sync objects         | ✅ NtCreate{Event,Mutant}         | ✅ POSIX sem + futex                     | ✅ §8 Event+Mutant+Semaphore                                                 |
-| 💎  | Multi-object wait          | ✅ NtWaitForMultipleObj           | ⚠️ No direct equivalent                  | ✅ §8 all-or-none WaitAll, 64 max                                            |
-| 💎  | Keyed events (futex)       | ✅ NtWaitForKeyedEvent            | ✅ futex()                               | 🔄 §8 stubs (T08-mem §10)                                                    |
-| 💎  | Virtual memory syscalls    | ✅ NtAllocate/Free/Protect        | ✅ mmap/mprotect/munmap                  | ✅ §9 Alloc+Free+Protect+Query                                               |
-| 💎  | Cross-process memory       | ✅ NtRead/WriteVirtualMem         | ✅ process_vm_readv                      | ✅ §9 Read+Write (identity)                                                  |
-| 💎  | OS info query syscall      | ✅ NtQuerySystemInfo              | ✅ sysinfo + /proc                       | 🔄 §10 5 classes + defaults                                                  |
-| 💎  | LastError per-thread       | ✅ TEB→LastErrorValue             | ✅ errno via TLS                         | ⬜ §11 + TODO-11 §1                                                          |
-| 💎  | Registry syscalls          | ✅ NtCreate/Open/QueryKey         | ❌ No equivalent                         | ⬜ §14 + TODO-14                                                             |
-| 💎  | Token/access control       | ✅ NtAccessCheck + tokens         | ✅ capabilities + DAC/MAC                | ⬜ §16 + TODO-15                                                             |
-| 💎  | Namespace dir/symlink      | ✅ NtCreateDirectoryObj           | ❌ No kernel namespace                   | ⬜ §17                                                                       |
-| 💎  | Memory-mapped sections     | ✅ NtCreateSection/MapView        | ✅ mmap with MAP_SHARED                  | 🟡 §18 SSDT 0x005C-0x0062; unmap-after-close + protection deferred           |
-| 💎  | Timer objects              | ✅ NtSetTimer periodic            | ✅ timerfd_create                        | 🟡 §19 6 SSDT 0x007E-0x0083; absolute-time + SetTimerEx + tick-ISR deferred  |
-| 💎  | ALPC message ports         | ✅ NtAlpcSendWaitReceive          | ❌ No equivalent                         | 🟡 §20 (LPC stub) + §31 (ALPC stub), engine in TODO-24                       |
-| 💎  | Debug API                  | ✅ NtDebugActiveProcess           | ✅ ptrace                                | ⬜ §21 + TODO-29                                                             |
-| 💎  | Power management           | ✅ NtSetSystemPowerState          | ✅ sys_reboot + ACPI                     | 🔄 §5 NtShutdownSystem wired                                                 |
-| 💎  | Atom table                 | ✅ NtAddAtom/FindAtom             | ❌ No equivalent                         | ✅ §23 refcounted global atoms                                               |
-| ⭐  | Syscall audit/tracing hook | ⚠️ ETW (heavyweight)              | ⚠️ seccomp-bpf / ptrace                  | ✅ §24 pre/post SSDT hook, deny + zero-overhead-when-off                     |
-| 💎  | Default locale / UI lang   | ✅ NtQuery/SetDefaultLocale       | ✅ setlocale + LANG                      | 🟡 §23 query returns en-US; set fails-closed (priv, TODO-13 §6)              |
-| ⭐  | ZwXxx CPL-gated aliases    | ✅ Internal, undocumented         | ❌ No equivalent                         | ✅ §12 zw.h + ProbeFor*                                                      |
-| ⭐  | Stable native API contract | ⚠️ Undocumented                   | ❌ No stable native API                  | ⬜ §4+§12 -- numbered+public                                                 |
-| ⭐  | Syscall audit hook         | ⚠️ ETW, heavyweight               | ⚠️ seccomp-bpf, complex                  | ⬜ §24 -- first-class API                                                    |
-| 💎  | Per-process syscall filter | ✅ SystemCallDisablePolicy        | ✅ seccomp-bpf + Landlock                | ⬜ §25 -- bitmap + BPF                                                       |
-| 💎  | Kernel→user callbacks      | ✅ KeUserModeCallback             | ⚠️ Signals only                          | ⬜ §26                                                                       |
-| ⭐  | SSDT integrity protection  | ⚠️ PatchGuard (periodic)          | ❌ No protection                         | ⬜ §27 -- HW write-protect                                                   |
+| ⭐  | Feature                    | 🪟 Win11                          | 🐧 Linux                                 | 🚀 Impossible OS                                                            |
+| --- | -------------------------- | --------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------- |
+| 💎  | SYSCALL/SYSRET fast path   | ✅ KiSystemCall64+LSTAR           | ✅ entry_SYSCALL_64                      | ✅ §2 LSTAR + SYSRET enabled                                                |
+| 💎  | Typed failure return       | ✅ NTSTATUS on all NtXxx          | ✅ -ERRNO signed                         | ✅ §1 NTSTATUS + 66 codes                                                   |
+| 💎  | Service descriptor table   | ✅ SSDT + shadow SSDT             | ✅ sys_call_table[]                      | ✅ §4 SSDT 477 + shadow stub                                                |
+| 💎  | SW-interrupt compat path   | ✅ INT 0x2E (legacy)              | ✅ INT 0x80 (32-bit)                     | ✅ §3 INT 0x2E + 0x80                                                       |
+| 💎  | IO_STATUS_BLOCK async I/O  | ✅ IOSB on all file Nt            | ⚠️ io_uring only                         | ⬜ §11                                                                      |
+| 💎  | File metadata syscalls     | ✅ NtQuery/SetInfoFile            | ✅ stat/fstat/utimensat                  | ⬜ §13                                                                      |
+| 💎  | Volume information         | ✅ NtQueryVolumeInformationFile   | ✅ statfs/statvfs                        | ✅ §49 -- four classes on FAT32 and IXFS, two on NTFS, FastFAT replies      |
+| 💎  | Volume check at mount      | ✅ dirty bit, then chkdsk offline | ✅ journal replay, fsck on an error flag | ✅ §51 §52 -- inodes read twice at each mount; damage mounts read-only      |
+| 💎  | Device I/O control         | ✅ NtDeviceIoControlFile          | ✅ ioctl()                               | ⬜ §13                                                                      |
+| 💎  | I/O completion ports       | ✅ NtCreateIoCompletion           | ✅ epoll/io_uring                        | ⬜ §13                                                                      |
+| 💎  | Process/thread create API  | ✅ NtCreate{Process,Thread}       | ✅ clone/execve                          | ✅ §7 23 handlers wired                                                     |
+| 💎  | Thread context get/set     | ✅ NtGet/SetContextThread         | ✅ ptrace GETREGS                        | 🔄 §7 stubs (needs TODO-23)                                                 |
+| 💎  | Named sync objects         | ✅ NtCreate{Event,Mutant}         | ✅ POSIX sem + futex                     | ✅ §8 Event+Mutant+Semaphore                                                |
+| 💎  | Multi-object wait          | ✅ NtWaitForMultipleObj           | ⚠️ No direct equivalent                  | ✅ §8 all-or-none WaitAll, 64 max                                           |
+| 💎  | Keyed events (futex)       | ✅ NtWaitForKeyedEvent            | ✅ futex()                               | 🔄 §8 stubs (T08-mem §10)                                                   |
+| 💎  | Virtual memory syscalls    | ✅ NtAllocate/Free/Protect        | ✅ mmap/mprotect/munmap                  | ✅ §9 Alloc+Free+Protect+Query                                              |
+| 💎  | Cross-process memory       | ✅ NtRead/WriteVirtualMem         | ✅ process_vm_readv                      | ✅ §9 Read+Write (identity)                                                 |
+| 💎  | OS info query syscall      | ✅ NtQuerySystemInfo              | ✅ sysinfo + /proc                       | 🔄 §10 5 classes + defaults                                                 |
+| 💎  | LastError per-thread       | ✅ TEB→LastErrorValue             | ✅ errno via TLS                         | ⬜ §11 + TODO-11 §1                                                         |
+| 💎  | Registry syscalls          | ✅ NtCreate/Open/QueryKey         | ❌ No equivalent                         | ⬜ §14 + TODO-14                                                            |
+| 💎  | Token/access control       | ✅ NtAccessCheck + tokens         | ✅ capabilities + DAC/MAC                | ⬜ §16 + TODO-15                                                            |
+| 💎  | Namespace dir/symlink      | ✅ NtCreateDirectoryObj           | ❌ No kernel namespace                   | ⬜ §17                                                                      |
+| 💎  | Memory-mapped sections     | ✅ NtCreateSection/MapView        | ✅ mmap with MAP_SHARED                  | 🟡 §18 SSDT 0x005C-0x0062; unmap-after-close + protection deferred          |
+| 💎  | Timer objects              | ✅ NtSetTimer periodic            | ✅ timerfd_create                        | 🟡 §19 6 SSDT 0x007E-0x0083; absolute-time + SetTimerEx + tick-ISR deferred |
+| 💎  | ALPC message ports         | ✅ NtAlpcSendWaitReceive          | ❌ No equivalent                         | 🟡 §20 (LPC stub) + §31 (ALPC stub), engine in TODO-24                      |
+| 💎  | Debug API                  | ✅ NtDebugActiveProcess           | ✅ ptrace                                | ⬜ §21 + TODO-29                                                            |
+| 💎  | Power management           | ✅ NtSetSystemPowerState          | ✅ sys_reboot + ACPI                     | 🔄 §5 NtShutdownSystem wired                                                |
+| 💎  | Atom table                 | ✅ NtAddAtom/FindAtom             | ❌ No equivalent                         | ✅ §23 refcounted global atoms                                              |
+| ⭐  | Syscall audit/tracing hook | ⚠️ ETW (heavyweight)              | ⚠️ seccomp-bpf / ptrace                  | ✅ §24 pre/post SSDT hook, deny + zero-overhead-when-off                    |
+| 💎  | Default locale / UI lang   | ✅ NtQuery/SetDefaultLocale       | ✅ setlocale + LANG                      | 🟡 §23 query returns en-US; set fails-closed (priv, TODO-13 §6)             |
+| ⭐  | ZwXxx CPL-gated aliases    | ✅ Internal, undocumented         | ❌ No equivalent                         | ✅ §12 zw.h + ProbeFor*                                                     |
+| ⭐  | Stable native API contract | ⚠️ Undocumented                   | ❌ No stable native API                  | ⬜ §4+§12 -- numbered+public                                                |
+| ⭐  | Syscall audit hook         | ⚠️ ETW, heavyweight               | ⚠️ seccomp-bpf, complex                  | ⬜ §24 -- first-class API                                                   |
+| 💎  | Per-process syscall filter | ✅ SystemCallDisablePolicy        | ✅ seccomp-bpf + Landlock                | ⬜ §25 -- bitmap + BPF                                                      |
+| 💎  | Kernel→user callbacks      | ✅ KeUserModeCallback             | ⚠️ Signals only                          | ⬜ §26                                                                      |
+| ⭐  | SSDT integrity protection  | ⚠️ PatchGuard (periodic)          | ❌ No protection                         | ⬜ §27 -- HW write-protect                                                  |
 
 > **Target after §1–§23 completion:** Impossible OS reaches complete NT native API coverage across 477 syscall endpoints. Current state is partial; many domain and deferred sections remain open.
 > **§12** makes the `ZwXxx` layer an explicit, documented public contract -- Windows keeps it internal/undocumented and Linux has no equivalent.

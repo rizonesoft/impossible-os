@@ -800,8 +800,10 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
   - Found in TODO-12 §51: `hive_save` checks only its own buffer, so a tree over 1 MiB replaces the last loadable hive; save and load must share one limit, and a tree over it must keep the old copy and say so
 - [ ] Unloading a volatile key marks its parent's hive, so an unchanged hive is written again (TODO-12 §52 performance)
   - `RegUnloadHive`: ask `hive_mask_of(key)` before the unlink, `hive_mark_mask` after, as the delete paths do; extend `test_hive_volatile_key_marks_nothing`
-- [ ] `RegFlushKey` on a lasting key under a volatile one saves the whole hive, and can fail for a key no file holds (TODO-12 §52 round 8)
+- [ ] `RegFlushKey` on a lasting key under a volatile one saves the whole hive, and can fail for a key no file holds (TODO-12 §52 last round)
   - Ask `hive_mask_of(key)`, which looks at every ancestor, not the key's own flag; test that it succeeds and writes nothing
+- [ ] A test fails a real running save while a checked flush waits for it (TODO-12 §52 completion)
+  - `test_hive_flush_waits_for_save` sets the mark by hand; hold a RAM-disk write open, start the flush, fail the write, and check the flush tries again or fails with the mark kept
 - [ ] A path of several new keys finds its hive again for each one (TODO-12 §52 performance)
   - `reg_walk_path_ex`: find the hive once and mark once, also when a later component fails
 - [ ] Commit: `"registry: a hive copy is proven whole before another is replaced"`
