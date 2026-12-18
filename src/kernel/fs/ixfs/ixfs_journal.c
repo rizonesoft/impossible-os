@@ -65,6 +65,22 @@ int ixfs_journal_init(struct ixfs_volume *vol)
  * journal is left exactly as found and mount goes read-only (the caller's
  * fallback on -1). Redo records that can rebuild a block, and a writer that
  * publishes the interval before home writes, are 05-storage TODO-06's. */
+/* What a journal header says, read the same way at mount and by the repair
+ * tool. Every formatter writes the signature, so only an all-zero header is a
+ * journal never written; a header without the signature and with anything
+ * else set is damage, never read as empty. */
+int ixfs_journal_header_state(const struct ixfs_journal_header *jh, uint32_t jsize)
+{
+    if (jh->jh_magic != IXFS_JOURNAL_MAGIC) {
+        if (jh->jh_magic == 0 && jh->jh_head == 0 && jh->jh_tail == 0 && jh->jh_seq == 0)
+            return IXFS_JH_NONE;
+        return IXFS_JH_BAD;
+    }
+    if (jsize < 2 || jh->jh_head == 0 || jh->jh_head >= jsize || jh->jh_tail == 0 || jh->jh_tail >= jsize)
+        return IXFS_JH_BAD;
+    return jh->jh_tail == jh->jh_head ? IXFS_JH_EMPTY : IXFS_JH_PENDING;
+}
+
 int ixfs_journal_recover(struct ixfs_volume *vol)
 {
     uint8_t *hdr_buf;
@@ -81,20 +97,25 @@ int ixfs_journal_recover(struct ixfs_volume *vol)
     }
     jh = (struct ixfs_journal_header *)hdr_buf;
 
-    if (jh->jh_magic != IXFS_JOURNAL_MAGIC) {
+    switch (ixfs_journal_header_state(jh, journal_size)) {
+    case IXFS_JH_NONE:
         /* No journal written yet: the first commit creates it. */
         vol->j_head = 1;
         vol->txn.active = 0;
         vol->txn.count = 0;
         kfree(hdr_buf);
         return 0;
-    }
-    if (journal_size < 2 || jh->jh_head == 0 || jh->jh_head >= journal_size ||
-        jh->jh_tail == 0 || jh->jh_tail >= journal_size) {
-        klog(LOG_ERROR, "ixfs", "IXFS journal: head %u / tail %u outside %u slots",
-             (uint64_t)jh->jh_head, (uint64_t)jh->jh_tail, (uint64_t)journal_size);
+    case IXFS_JH_BAD:
+        if (jh->jh_magic != IXFS_JOURNAL_MAGIC)
+            klog(LOG_ERROR, "ixfs", "IXFS journal: header without its signature (head %u / tail %u)",
+                 (uint64_t)jh->jh_head, (uint64_t)jh->jh_tail);
+        else
+            klog(LOG_ERROR, "ixfs", "IXFS journal: head %u / tail %u outside %u slots",
+                 (uint64_t)jh->jh_head, (uint64_t)jh->jh_tail, (uint64_t)journal_size);
         kfree(hdr_buf);
         return -1;
+    default:
+        break;
     }
     if (jh->jh_tail != jh->jh_head) {
         klog(LOG_ERROR, "ixfs", "IXFS journal: unreplayed interval %u..%u kept, mounting read-only",

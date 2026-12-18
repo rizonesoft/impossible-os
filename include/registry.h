@@ -581,6 +581,11 @@ int hive_save(reg_key_t *root, const char *filepath);
  * On corrupt file: logs warning, returns -1 (caller uses defaults). */
 int hive_load(const char *filepath, reg_key_t *root);
 
+/* The copy of a hive to load: the journal of an interrupted save (copied over
+ * the hive, or itself when that copy fails), else the hive, else its backup;
+ * NULL when none is valid. log_path and bak_path receive 160-byte paths. */
+const char *hive_best_source(const char *filepath, char *log_path, char *bak_path);
+
 #ifdef KERNEL_TESTS
 int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
                                    uint32_t expected_keys,
@@ -593,6 +598,8 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
  * Kernel tests run before registry_load_hives() wires it; a test that checks
  * dirty tracking wires it for its own duration and restores the old state. */
 int registry_test_hive_wire(int on);
+/* 1 while a hive save runs. */
+int registry_test_save_locked(void);
 #endif
 
 /* ---- Hive Disk Layout ---- */
@@ -604,7 +611,14 @@ int registry_test_hive_wire(int on);
  * parent chain to find the hive root and sets its dirty flag. */
 void registry_mark_dirty(reg_key_t *key);
 
-/* Flush dirty hives to disk (called periodically from compositor loop).
+/* Save one hive and settle its dirty mark: 0, or -1 with the mark set again.
+ * hive_flush_due() spaces the periodic flush HIVE_FLUSH_PERIOD_NS apart. */
+#define HIVE_FLUSH_PERIOD_NS 2000000000ULL
+int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty);
+int hive_flush_due(uint64_t now_ns, uint64_t *next_ns);
+
+/* Flush dirty hives to disk (called every frame from the compositor loop, and
+ * writing at most once every HIVE_FLUSH_PERIOD_NS).
  * Only writes hives whose dirty flag is set. */
 void registry_flush(void);
 

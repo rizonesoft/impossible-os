@@ -119,6 +119,7 @@ Add a per-process `HANDLE`→`FILE_OBJECT*` table to the process struct. Impleme
 - [ ] `vfs_open()` status: report not-found apart from lookup, sharing, handle-table and device errors, through `walk_path()` and each backend's `finddir`
   - Today every failure is NULL, so `NtCreateFile` cannot return `STATUS_OBJECT_NAME_NOT_FOUND` vs `STATUS_IO_DEVICE_ERROR`, and a caller cannot tell a missing file from an unreadable directory.
   - Waiter: <- XREF: 01-boot-platform/TODO-07 §17 (item: "Audit dual-write-failure dedup harness"). `audit_vfs_read()` must read a failed open as ABSENT, so a transient directory-read failure on both boot_seq files restarts the counter at 1.
+  - Waiter: <- XREF: 02-kernel-core/TODO-14 §17. The hive recovery (`hive_validate_file` in `src/kernel/registry.c`) reads a failed open as absent only when `vfs_stat` also fails; a folder that cannot be read still looks absent until `finddir` reports why.
 - [ ] `NtClose(handle)`: `ObReferenceObjectByHandle` to get `FILE_OBJECT`; call `file_object_release()`; `handle_free()`
 - [ ] Inherit handles: `handle_duplicate(src_task, dst_task, handle)` for `OBJ_INHERIT` during `CreateProcess`
 - [ ] Register `NtCreateFile`/`NtClose` in `syscall.c` dispatch table

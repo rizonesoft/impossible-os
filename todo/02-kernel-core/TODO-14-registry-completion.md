@@ -83,6 +83,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  14   | Registry SMP synchronization                      | TODO-12 §14               |  [ ]   |
 | 💎  |  15   | Value size expansion (16 KiB names, 1 MiB data)   | §1, §14                   |  [/]   |
 | 💎  |  16   | Post-ship follow-up backfill (2026-07-31 cohort)  | --                        |  [ ]   |
+| 💎  |  17   | Hive recovery proves each copy before it writes   | TODO-12 §51               |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -712,6 +713,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [ ] `reg_dispatch_notify` -> deferred dispatch (snapshot payload under lock, fire lock-free) + watcher refcount/epoch (RegUnregisterNotify frees = UAF) + per-CPU depth. -> XREF: 02-kernel-core/TODO-14 §3
 - [ ] `hive_save`/`hive_load`/`registry_flush`/`registry_save_all`/`registry_load_hives` -- lock only the tree-walk portion, release before PMM+VFS I/O (ISR must not spin behind disk I/O).
 - [ ] `hive_load` reload transactionality: hold lock across validate-to-apply; preflight counts MISSING allocs not total; roll back partial mutations on apply-fail into an existing key. -> XREF: 02-kernel-core/TODO-14 §8
+  - Also found by the 02-kernel-core/TODO-12 §51 review (round 13): a child that fails mid-apply (an empty key name) leaves an existing subtree part-overwritten, and NtLoadKey rolls back only a new mountpoint
 - [ ] Loading a hive is not a mutation: `hive_apply_value`/`hive_apply_key` (`registry.c`) stop marking keys dirty and firing notifications, so a clean boot rewrites no hive. -> XREF: 00-infrastructure/TODO-01 §16
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
 - [/] Upgrade to rwlock if profiling shows read contention (spinlock is v1). Waits on: the lock, then a profile.
@@ -776,6 +778,27 @@ From the stamped section 12:
 
 **Test checkpoint:** per moved item; each carries its original acceptance text.
 
+
+---
+
+## 17. Hive Recovery Proves Each Copy Before It Writes
+
+> **Spawned-by:** section 51 (review) of [TODO-12-native-api-ssdt section 51](TODO-12-native-api-ssdt.md#51-review-follow-up-volume-facts-from-the-volume-serial-sizes-and-file-system-name)
+> **User impact:** a disk error or damage in a hive file can load half-old settings, or replace good settings with an older copy.
+
+Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found these faults in the hive save and load. A hive, its journal and its backup are three copies; a save or a load must never replace a whole copy with one it could not check. A complete draft with tests is on the local branch `work/hive-v2` (`9daaf325f`); take the registry, FAT32-test and `vfs_name_state` parts from it, review them as new code, and delete the branch once its content is on main. The draft does not build as it stands: `test_registry.c` needs `kernel/fs/vfs.h` and `kernel/test/klog_suppress.h`.
+
+- [ ] Hive format version 2: `data_crc` under the header CRC covers the payload; version 1 still loads and the next save rewrites it (`todo/answers.md` Q168)
+  - `hive_header_t` is 4104 bytes today (the padding assumes 96 bytes of fields, there are 104); make it one page and pin it with `_Static_assert`
+- [ ] A whole backup is never replaced by a hive that does not validate
+  - Already shipped with TODO-12 §51: the journal reaches the device before the hive is touched and its magic goes last, the hive before its journal is retired, a journal is finished before the next save writes over it, and a save cut after any device write loads whole (`test_ixfs_hive_save_cut_short`)
+- [ ] A hive, journal or backup that cannot be read is never written over, restored over or taken as absent
+  - A name is absent only when its folder was listed to the end without it (`vfs_name_state`); an older-format copy never replaces a newer one
+- [ ] A hive loaded from a fallback while a better copy could not be read is never saved over that copy
+  - P1, plan pass of TODO-12 §51 at `d1de0ec3f`: `hive_best_source` drops the unresolved state after loading, so an older tree is later saved over the newer hive; keep that state per hive until the better copy is read. The draft holds an unbuilt fix (`hive_load_best`, `hive_save_loaded`)
+- [ ] Commit: `"registry: a hive copy is proven whole before another is replaced"`
+
+**Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive, its journal or its backup unreadable, no copy is written; a transient read failure, then two saves, keeps the newer values; a version-1 hive still loads.
 
 ---
 

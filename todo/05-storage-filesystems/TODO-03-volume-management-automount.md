@@ -211,6 +211,14 @@ Shipped on 2026-12-03: X: is the single partition named BlackBox on the disk the
 
 - [ ] The A/B root and ABMeta selection refuse a boot disk identified while another disk failed its scan, as X: does.
 - [ ] Discovery fixture with two disks, the boot disk unreadable and a clone carrying its ESP GUID: neither C: nor X: binds to the clone.
+- [ ] Writable logical partitions can overwrite later EBRs
+  - P1, round pass at `46b08bfef`, `src/kernel/fs/partition.c:505-523`
+  - Recommendation: Collect the EBR locations and logical extents before publishing writable devices. Reject conflicting extents, including primary partitions covering EBR sectors. Add an end-to-end scanner regression with an EBR inside a FAT32 data extent.
+  - From the review of 02-kernel-core/TODO-12-native-api-ssdt.md §49 (moved from its follow-up §51 2026-12-18) <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
+- [ ] EBR traversal escapes the declared extended partition
+  - P2, round pass at `46b08bfef`, `src/kernel/fs/partition.c:509-519`
+  - Recommendation: Pass the validated extended extent into the walker. Require every EBR sector and entire logical extent to lie within it using subtraction-based bounds checks. Test both a next pointer outside the container and a logical extent crossing its end.
+  - From the review of 02-kernel-core/TODO-12-native-api-ssdt.md §49 (moved from its follow-up §51 2026-12-18) <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
 - [ ] Commit: `"partition: boot-disk identity holds when a disk cannot be scanned"`
 
 **Test checkpoint:** `make test-boot` passes with the two-disk fixture; the serial log shows `BlackBox: a disk could not be scanned, X: not mounted` only in that fixture.

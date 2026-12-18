@@ -61,6 +61,10 @@ int ixfs_refcount_load(struct ixfs_volume *vol)
 
     for (i = 0; i < IXFS_REFCOUNT_BLOCKS; i++) {
         if (ixfs_read_block(vol, base + i, tmp) != 0) {
+            /* No partial table: nothing reads one. */
+            kfree(vol->refcount_table);
+            vol->refcount_table = (uint8_t *)0;
+            vol->refcount_bytes = 0;
             kfree(tmp);
             return -1;
         }

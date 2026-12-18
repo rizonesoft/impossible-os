@@ -684,10 +684,9 @@ static void test_nt_volume_facts_of_c(void)
     HANDLE dh;
 
     dh = ob_create_file_handle("C:\\", VFS_O_READ);
-    if (dh == INVALID_HANDLE_VALUE) {
-        TEST_SKIP("C: is not mounted");
+    TEST_ASSERT(dh != INVALID_HANDLE_VALUE, "C: is mounted");
+    if (dh == INVALID_HANDLE_VALUE)
         return;
-    }
     TEST_ASSERT_EQ(vfs_volume_info(vfs_get_drive_root('C'), &info, 0), 0, "C: answers");
 
     TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
@@ -699,6 +698,20 @@ static void test_nt_volume_facts_of_c(void)
                    (uint32_t)(FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK),
                    "names keep their case and match without it");
     TEST_ASSERT_EQ(ai->MaximumComponentNameLength, 251u, "a name is 251 bytes at most");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName) + 8u),
+                   "the reply is the header and the name");
+    __builtin_memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                           (uint64_t)vb,
+                                           __builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName) + 4u,
+                                           FileFsAttributeInformation, 0),
+                   (uint64_t)STATUS_BUFFER_OVERFLOW, "a buffer short of the name is an overflow");
+    TEST_ASSERT(ai->FileSystemNameLength == 4u && ai->FileSystemName[0] == 'I' && ai->FileSystemName[1] == 'X',
+                "that names the part it wrote");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName) + 4u),
+                   "and replies with what fit");
+    TEST_ASSERT_EQ(vb[__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName) + 4u], 0xABu,
+                   "and nothing past the buffer");
 
     TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
                                            (uint64_t)vb, sizeof(vb), FileFsVolumeInformation, 0),
@@ -706,6 +719,21 @@ static void test_nt_volume_facts_of_c(void)
     TEST_ASSERT_EQ(vi->VolumeSerialNumber, info.serial, "its serial is the superblock's");
     TEST_ASSERT_EQ(vi->VolumeCreationTime, filetime_from_unix_seconds_checked(info.created_unix),
                    "and so is its creation time");
+    TEST_ASSERT(vi->VolumeLabelLength == 26u && vi->VolumeLabel[0] == 'I' && vi->VolumeLabel[12] == 'S',
+                "its label is the one mkfs gave it");
+    __builtin_memset(vb, 0xAB, sizeof(vb));
+    TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                           (uint64_t)vb,
+                                           __builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel) + 6u,
+                                           FileFsVolumeInformation, 0),
+                   (uint64_t)STATUS_BUFFER_OVERFLOW, "a buffer short of the label is an overflow");
+    TEST_ASSERT(vi->VolumeLabelLength == 26u && vi->VolumeLabel[0] == 'I' && vi->VolumeLabel[1] == 'm' &&
+                    vi->VolumeLabel[2] == 'p',
+                "that names the whole label's length, and writes its first three letters");
+    TEST_ASSERT_EQ(iosb.Information, (uint64_t)(__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel) + 6u),
+                   "and replies with what fit");
+    TEST_ASSERT_EQ(vb[__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel) + 6u], 0xABu,
+                   "and nothing past the buffer");
 
     TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
                                            (uint64_t)vb, sizeof(vb), FileFsSizeInformation, 0),
@@ -717,6 +745,18 @@ static void test_nt_volume_facts_of_c(void)
                                            (uint64_t)vb, sizeof(FILE_FS_FULL_SIZE_INFORMATION) - 1u,
                                            FileFsFullSizeInformation, 0),
                    (uint64_t)STATUS_INFO_LENGTH_MISMATCH, "a full-size buffer a byte short is a length mismatch");
+    {
+        FILE_FS_FULL_SIZE_INFORMATION *fi = (FILE_FS_FULL_SIZE_INFORMATION *)vb;
+        uint64_t total = si->TotalAllocationUnits, avail = si->AvailableAllocationUnits;
+
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryVolumeInformationFile, (uint64_t)dh, (uint64_t)&iosb,
+                                               (uint64_t)vb, sizeof(vb), FileFsFullSizeInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "C:'s full sizes are read");
+        TEST_ASSERT(fi->TotalAllocationUnits == total && fi->ActualAvailableAllocationUnits == avail &&
+                        fi->CallerAvailableAllocationUnits == avail,
+                    "and agree with its sizes");
+        TEST_ASSERT_EQ(iosb.Information, (uint64_t)sizeof(FILE_FS_FULL_SIZE_INFORMATION), "the whole record");
+    }
 
     NtClose(ht, dh);
 }

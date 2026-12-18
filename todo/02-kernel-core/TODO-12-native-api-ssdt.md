@@ -113,7 +113,8 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  48   | File names in every script through the native calls                                                                        | 05-storage-filesystems/TODO-04 §25      |  [x]   |
 | 💎  |  49   | Volume facts from the volume: serial, sizes and file system name                                                           | §48                                     |  [x]   |
 | 💎  |  50   | Native file paths the Windows way: NtDeleteFile and handle-relative names                                                  | §48                                     |  [ ]   |
-| 💎  |  51   | Review follow-up: Volume facts from the volume: serial, sizes and file system name -- 3 left when its review chain stopped | §49                                     |  [ ]   |
+| 💎  |  51   | Review follow-up: Volume facts from the volume: serial, sizes and file system name -- 3 left when its review chain stopped | §49                                     |  [x]   |
+| 💎  |  52   | Review follow-up: The mount check trusts one read, and power off waits for a running hive save                             | §51                                     |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -3031,32 +3032,255 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 
 > **Spawned-by:** section 49 (review)
 
-> **User impact:** Writable logical partitions can overwrite later EBRs, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** a damaged or crash-torn C: can hand a new file an inode or a folder block that something else still names, so a create overwrites another file's name or contents.
 
 Section 49 (Volume facts from the volume: serial, sizes and file system name) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Writable logical partitions can overwrite later EBRs
-  - P1, round pass at `46b08bfef`, `src/kernel/fs/partition.c:505-523`
-  - Recommendation: Collect the EBR locations and logical extents before publishing writable devices. Reject conflicting extents, including primary partitions covering EBR sectors. Add an end-to-end scanner regression with an EBR inside a FAT32 data extent.
-- [ ] FAT32 counts and reallocates a root cluster marked free
-  - P1, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_core.c:859-867`
-  - Recommendation: Validate the root chain before admitting a writable mount or publishing an exact free count. Refuse a root containing a free link. Test a clean-marked fixture with FAT[2] free, an existing empty file and an allocation hint of 2, asserting that no root sector is overwritten.
-- [ ] EBR traversal escapes the declared extended partition
-  - P2, round pass at `46b08bfef`, `src/kernel/fs/partition.c:509-519`
-  - Recommendation: Pass the validated extended extent into the walker. Require every EBR sector and entire logical extent to lie within it using subtraction-based bounds checks. Test both a next pointer outside the container and a logical extent crossing its end.
+The partition findings moved to 05-storage-filesystems/TODO-03-volume-management-automount.md §9 and the FAT32 ones to 05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md §6, the components that own them (2026-12-18).
 
-- [ ] First FAT32 size query serializes hundreds of thousands of device reads
-  - P2, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_ops.c:2165-2175`
-  - Recommendation: Batch contiguous FAT sectors using the existing cache-coherent multi-sector read path, preserving exact-count failure semantics and dirty-cache overlays. Add an instrumented large-volume fixture that checks request counts and concurrent operation latency.
-- [ ] A writable IXFS volume is checked once at mount: folder extent maps disjoint and allocated, every entry naming a live inode, no inode an entry names handed out again
-  - Redesign of the damaged-metadata class completion passes 2 to 5 of section 49 each found in a new shape; the per-create checks of section 49 stay as defence until it lands
-- [ ] [plan-delivery] A dangling directory entry can claim a newly created file
+- [x] A writable IXFS volume is checked once at mount: folder extent maps disjoint and allocated, every entry naming a live inode, no inode an entry names handed out again
+  - Redesign of the damaged-metadata class completion passes 2 to 5 of section 49 each found in a new shape; the per-create checks of section 49 stay as defence
+  - `ixfs_mount_check()` in `ixfs_fsck.c`, run by `ixfs_mount_volume` (the mount `ixfs_init` publishes) after `ixfs_mount_tables`, on a writable volume only; it shares the layout guards and `ixfs_fsck_scan_extents` with `ixfs_fsck_volume`
+  - Its scratch (block bitmap, inode byte table, folder queue) is sized with checked arithmetic against a 16 MiB budget; a volume past it mounts read-only with a line saying so (Q170)
+  - Free inodes are counted from inode 2, as the allocator and `mkfs-ixfs` count them (0 is reserved, 1 is the root), in the mount check and in `ixfs_fsck_volume`
+  - The shared guard bounds the inode count by the inode table's capacity (`s_inode_blocks` x inodes a block, 64-bit), not by the block count, so a small volume (`mkfs-ixfs` gives 64 blocks 128 inodes, the kernel format 256) stays writable
+  - One pass over the inode table a block at a time records each inode in one byte (free, file, folder, bad, and a named bit) and marks extents in a block bitmap (no refcount buffer); the folder queue is sized by the folders that pass counted
+  - One free-inode rule, the allocator's (`i_mode == 0`), for `ixfs_find_free_inode`, the mount check and every fsck pass (`ixfs_inode_is_free`)
+  - The folder walk reads the blocks lookup reads: `i_size` entries, every listing block mapped inside the data region; a hole, a short entry or a block outside it is damage
+  - The walk only reads; an inode block, listing block or target it cannot read stops the check, read-only, nothing written
+  - A stored name is used only when a NUL ends it inside `d_name` (`ixfs_dirent_name_ok`): the mount check calls one without it damage, and the hash index, lookup and readdir skip it
+  - Within a folder every name is unique as lookup folds it (`ixfs_fnv1a` and `ixfs_strcmp`): the folded hashes are sorted and every pair in a run of equal hashes compared by name (a run past 64 is incomplete)
+  - Each folder has one "." naming itself and one ".." naming the folder that named it; an entry naming an inode past the table, a listing past `i_blocks` and an inline folder or over-long inline file are damage
+  - A rename onto a name another entry holds is refused (`ixfs_rename`), so normal use never makes two alike names; a declared refcount table that cannot be read mounts read-only
+  - An extent map not covering exactly `i_blocks` blocks is damage; the repair tool reads the journal and the data checksums before any write, and a journal out of contract or not yet replayed stops every repair and is left as it is
+  - An inline inode owning an extent or a block is damage; a journal header without its signature is damage unless all zero (`ixfs_journal_header_state`, shared with the mount); the cross-link count saturates
+  - A repair only ever adds: it marks blocks in use, raises refcounts and recounts free space, and clears, frees or lowers nothing, so a wrong read of the table costs space and never a name (Q166); the one known way it can still cost data is section 52
+  - A folder or snapshot block failing its checksum is counted in the error total (`listing_checksum_errors`); a checksum table shorter than the volume is refused at mount, and one the mount could not load whole leaves the report incomplete (`tables_incomplete`); the scratch the check holds is counted and pinned to the budget formula
+  - The error totals are summed in 64 bits (`ixfs_fsck_error_total`, `ixfs_fsck_unrepaired`)
+  - Writable only when nothing else is wrong: no cross-link, bad inode, inode named twice, folder reached twice, two names alike in one folder, damaged listing or unfinished walk; otherwise read-only, with a line naming what was found
+  - Then blocks in use are set in the bitmap, the groups rebuilt and both free counts taken from the bitmap and the table (`fsck_mark_and_recount`, shared with the repair tool)
+  - A read-only volume writes nothing: `ixfs_disk_write` refuses as `ixfs_write_block` does; a failed repair or undo write calls `ixfs_enter_read_only`, which marks the cache clean and clears the checksum dirty map, so reads go on and nothing more is written; what landed is a prefix the next mount finishes
+  - An inode with an overflow extent block is damage (nothing writes one), and a zero superblock checksum is sound, as the mount reads it
+  - An entry naming a free inode is kept: it opens nothing, can be deleted, and its inode is withheld from the allocator in memory until the next mount (`ixfs_inode_withheld`, at most 512, more mounts read-only)
+  - Orphans and blocks marked but unused are reported and left; giving that space back, and a name left by a crash between an unlink and a reuse, wait for the redo journal -> XREF: 05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §1 (item: "WAL journal")
+  - `ixfs_fsck_volume` and the mount check repair only on complete evidence: a failed first flush (the scan would read stale listings), one unreadable inode, listing block or target, or one cross-link, and they report without writing anything
+  - A flush stops at its first failed write (`ixfs_cache_flush`, `ixfs_checksum_flush`), so a repair that fails leaves a prefix of its writes and nothing after
+  - A zero mode over any other non-zero field is damage, not a free inode (every free path zeroes the whole inode)
+  - A name past a folder's end is damage unless it is the only one and sits in the first slot past the end, where a create torn before its size leaves it; that one mounts writable
+  - A failed write latches `tables_incomplete` with read-only (`ixfs_enter_read_only`): until the next mount a check is incomplete and `ixfs_scrub_volume` refuses, as it does for a table not loaded whole
+  - A name in the first slot past a folder's end is a torn create only when its inode is as a create leaves it (an empty inline file, or a folder holding only its first block); any other target is damage (round 14)
+  - A volume that declares no checksum table mounts read-only and a scrub reports it unverifiable, not clean; `ixfs_scrub` runs under the volume lock after a flush (`ixfs_scrub_live`) (round 14)
+  - A folder in the first slot past the end counts as a torn create only when its block holds just "." and ".."; the layout and inode count are checked before the mount check's budget lets a large volume skip it (round 15)
+  - The repair reads every block it is about to mark in use; a flush after a volume turned read-only on a failed write reports failure (`writes_lost`); `ixfs_fsck` runs under the volume lock (round 15)
+  - One default-deny gate (`fsck_gate`) decides every writable mount and every repair write: it allows only on positive evidence (every read made, tables whole, no write lost, every folder block read with a stored checksum, every folder reached from the root, the on-disk superblock equal byte for byte, every snapshot followed whole, no ownership damage); a block with no stored checksum counts as `unverified_blocks` (round 15 redesign)
+  - A listing that fails its checksum still mounts writable: a torn flush and damage look the same until the redo journal (Q169) -> XREF: 05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §1 (item: "Once a listing and its checksum commit as one record")
+  - A hive save rewrites its file in place now that a rename onto it is refused: each copy reaches the device before the next is touched, so a save cut after any write still loads the old hive or the new one whole (`hive_save`, `hive_finish_journal`)
+  - The rest of the registry hive recovery written here (format 2, unreadable copies) left for its owner before this shipped -> XREF: 02-kernel-core/TODO-14-registry-completion.md §17
+- [x] [plan-delivery] A dangling directory entry can claim a newly created file
   - P1, completion pass at `65c7f349c`, `src/kernel/fs/ixfs/ixfs_inode.c:81-85`
-- [ ] [plan-delivery, record] The checked test item omits part of the original native-query checkpoint
+  - Fixed: the mount check withholds the inode an entry names from every create (`test_ixfs_mount_check_repairs`)
+- [x] [plan-delivery, record] The checked test item omits part of the original native-query checkpoint
   - P3, completion pass at `65c7f349c`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2930`
   - Recommendation: Add a successful read-only C: full-size query and short-buffer assertions for both variable fields, checking status, lengths and returned prefixes. Restore the explicit coverage commitment in the section record.
+  - Fixed: `test_nt_volume_facts_of_c` runs on C: with no skip: full-size query and both short-buffer replies, lengths and prefixes
+- [x] A crash can leave two names for one live inode
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3042-3045`
+  - Recommendation: Count non-dot directory references independently of traversal visitation. Refuse writable mounting on ambiguous multiple ownership under IXFS's current unlink semantics. Add a crash fixture with two parents naming the same live inode and address durable unlink ordering before allowing reuse.
+  - Fixed: an inode named twice is damage: the volume mounts read-only
+- [x] The directory walk can miss entries visible to lookup
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3042-3045`
+  - Recommendation: Validate directory size, extent coverage and block counts together before repair. Require every block visible to namespace operations to be checked, reject holes and inconsistent coverage, and test a dangling entry in an underreported second block.
+  - Fixed: the walk reads `i_size` entries; a hole or block outside the data region stops it, read-only
+- [x] Existing preen logic deletes names on read failure or ambiguous block ownership
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3044-3045`
+  - Recommendation: Complete structural and ownership validation before issuing any repair. Distinguish unreadable targets from proven-free targets. Use a second repair walk or a bounded repair list and verify that injected read failures and cross-links produce zero repair writes.
+  - Fixed: no repair clears a name or frees a block any more
+- [x] Bitmap repair leaves allocation and volume-query counts inconsistent
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3042-3045`
+  - Recommendation: Rebuild group descriptors from the final bitmap and reconcile the allocator's free count from that bitmap, preserving allocated-but-unclaimed blocks. Test exact native free counts and subsequent allocation after repair and remount.
+  - Fixed: groups rebuilt and both free counts taken from the final bitmap and the inode table
+- [x] Mount mode lacks a bounded boot-memory design
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3042`
+  - Recommendation: Omit the refcount buffer in mount mode, bound queue and bitmap memory against validated geometry, and specify a maximum-volume measurement of peak allocation and device reads. Reuse compact inode classification data during the directory walk.
+  - Fixed: scratch is one byte an inode plus a block bitmap, capped at 16 MiB (`ixfs_mount_check_scratch`)
+- [x] The checkpoint does not exercise the principal recovery failures
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3053`
+  - Recommendation: Require negative controls for damaged fixtures, retain the clean mount as a compatibility control, and add repair-failure and remount checks. Require an executed C: test with successful full-size information and both truncated variable fields, including status, lengths and prefixes, then restore the explicit §49 coverage record.
+  - Fixed: RAM-disk tests mount through `ixfs_mount_volume` for each repair, damage and failure case
+- [x] Commit: `"fs: an IXFS volume is checked at mount, and a crash costs space, never a name"`
+
+**Test checkpoint:** RAM-disk volumes mounted through `ixfs_mount_volume`, the path `ixfs_init` takes.
+- A block in use but free in the bitmap is marked, with exact free counts; an entry naming a free inode stays listed, opens nothing, is not reused by a create, can be deleted without a double count, and the next mount is clean.
+- A file's inode read once as free keeps its name, block and contents, through the mount check and through the repair tool.
+- A repair run leaves orphans, names, stray marked blocks and high refcounts, reports them and fails; it raises a refcount that was short.
+- Each damage fixture (shared blocks, an inode named twice, holes, alike or unterminated names, bad inline or overflow inodes, unreadable blocks, a superblock unlike its copy, damaged snapshots) mounts read-only with nothing written; a torn create still mounts writable.
+- A repair whose write fails mounts read-only, the device sees no later write, uncached files still read, and the next mount finishes the repair.
+- The gate test takes away one piece of evidence at a time and sees no repair write and a read-only mount, with a control that does repair.
+- A clean volume mounts writable with no write and 254 free inodes, 253 after a create; a volume past the scratch budget mounts read-only with its line.
+- A hive save cut after each device write in turn loads whole, old or new, on a volume that mounts writable, and saves again.
+- C:'s full-size query and both short-buffer queries pass, with no skip.
+
+- [x] Duplicate names can make lookup and unlink select different inodes
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3043-3047`
+  - Recommendation: Require per-directory name uniqueness using IXFS lookup's case folding. Refuse writable mounting on collisions and add a fixture above the hash threshold with two case-equivalent names targeting distinct live inodes.
+  - Fixed: two names alike as lookup folds them in one folder are damage: read-only
+- [x] Failed repair can leave dirty cache entries writable after read-only fallback
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3048`
+  - Recommendation: Specify how failed mount repairs discard or reconcile dirty cache entries and pending checksum updates before publication. Inject a transient device failure, force subsequent cache eviction and verify no further writes occur.
+  - Fixed: a failed repair drops the cache, and `ixfs_disk_write` refuses on a read-only volume
+- [x] The checkpoint requires zero writes after a potentially partial repair
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3076`
+  - Recommendation: Require zero writes for validation failures. For repair failures, inject first and later device-write failures, require read-only fallback and verify safe recovery from the persisted prefix on remount. Check exact free counts and subsequent allocation on a fresh mount.
+  - Fixed: the test counts device writes after the failed one, for each write a repair makes
+
+- [x] Folded-name validation can read beyond a damaged directory block
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3045-3048`
+  - Recommendation: Require bounded termination validation before hashing or comparing any stored name, including during read-only lookup. Add an unterminated final-slot fixture and verify safe fallback.
+  - Fixed: a name is hashed or compared only when `ixfs_dirent_name_ok` finds its NUL
+- [x] Dropping the block cache does not discard pending checksum repairs
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3049-3050`
+  - Fixed: the checksum dirty map is cleared too, and a read-only volume writes no checksum block
+
+- [x] Preen can free live blocks after an inode-table read failure
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3053`
+  - Recommendation: Require preen to abort all destructive repairs when ownership or reachability evidence is incomplete. Inject an inode-table read failure during the ownership pass and verify that no repair writes occur and the live blocks remain allocated.
+  - Fixed: an unreadable inode block makes the evidence incomplete: nothing is repaired or freed
+- [x] Reloading checksums does not guarantee a write-free read-only fallback
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3051`
+  - Recommendation: Specify that failed recovery disables checksum writeback independently of reload success and dirty-map availability. Discard incomplete reloads and test a failed repair followed by reload failure, dirty-map allocation failure and check-only fsck with zero subsequent device writes.
+  - Fixed: replaced by the device-layer refusal: `ixfs_disk_write` writes nothing on a read-only volume
+
+- [x] An unreadable owner can conceal a cross-link from preen
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3053`
+  - Recommendation: Require complete ownership and traversal evidence before any destructive preen repair, including directory-entry clearing. Add a fixture with an unreadable owner sharing a directory block and verify zero repair writes.
+  - Fixed: any unreadable inode block stops the repair; inodes are classified from the table, never guessed
+- [x] Failed repair can permanently obstruct read-only cache misses
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3051`
+  - Recommendation: Specify how mount-private dirty repair entries are discarded or reconciled before read-only publication. Exercise cache pressure after an injected write failure and require successful reads of uncached, unaffected files with zero further device writes.
+  - Fixed: the cache is emptied, not left dirty, so reads miss to the disk (tested: an uncached file reads)
+- [x] The checkpoint omits the revised preen and listing-read failure paths
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3079`
+  - Recommendation: Add an unreadable listing-block mount fixture and separate writable ixfs_fsck_volume repair fixtures for ownership, target and listing read failures and cross-links. Verify unchanged names, allocation state and device-write counts.
+  - Fixed: tests cover an unreadable listing in both the mount check and `ixfs_fsck_volume`
+
+- [x] Preen can scan stale directory evidence after a failed initial flush
+  - P1, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3053`
+  - Recommendation: Require preen to abort before destructive repair on any failed initial coherence flush. Add a fixture with a dirty listing containing a live name, fail its flush, and verify that the inode and its blocks remain allocated.
+  - Fixed: a failed first flush marks the evidence incomplete; the repair tool then writes nothing
+- [x] Existing flush loops continue writing after the first repair failure
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3050-3051`
+  - Recommendation: Specify fail-fast mount-repair writeback inside both loops, including eviction and nested bitmap or superblock flushes. Require the fixture to count device attempts from the first failed write, including attempts before the outer flush returns.
+  - Fixed: `ixfs_cache_flush` and `ixfs_checksum_flush` stop at their first failed write
+- [x] The unterminated-name checkpoint does not exercise read-only enumeration
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3079`
+  - Recommendation: Exercise readdir on the unterminated final-slot fixture after fallback and require bounded name validation before copying, with a defined error or skip result.
+  - Fixed: the damaged folder lists its other entry on the read-only volume and skips the bad one
+
+- [x] Shared fsck geometry guard rejects valid small volumes
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3042`
+  - Recommendation: Specify a shared inode-count bound against validated inode-table capacity using checked arithmetic, retaining independent allocation limits. Add a clean 256 KiB formatter-compatible fixture that mounts writable without repair writes and supports creation.
+  - Fixed: the inode count is bounded by the inode table capacity; a 64-block volume with 256 inodes mounts writable
+
+- [x] Free-inode reconciliation counts reserved inode zero
+  - P2, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3045-3050`
+  - Recommendation: Count allocatable free inodes from inode 2 in both checks. Assert 126 before creation and 125 afterward on the formatter fixture, including a clean preen and remount.
+  - Fixed: free inodes are counted from inode 2 in both modes (`fsck_free_inodes`)
+- [x] Inode-table capacity does not establish the promised boot-memory budget
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3043-3044`
+  - Recommendation: Specify an independent scratch-memory budget, checked queue sizing and read-only fallback before excessive allocation. Add the maximum-volume peak-memory and device-read checkpoint.
+  - Fixed: the budget is computed from the counts in 64 bits before anything is allocated
+
+- [x] Free-inode checkpoint misses preen and remount
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3083`
+  - Recommendation: Run clean preen before and after creation, remount, and assert the persisted counts remain 126 and 125 respectively.
+  - Fixed: the clean test checks the count through a create, two repair runs and a remount
+- [x] Scratch-budget checkpoint proves only the bypass
+  - P3, plan pass at `d1de0ec3f`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:3043-3051`
+  - Recommendation: Account for all simultaneously live scratch allocations and add a largest-checked-volume checkpoint measuring peak allocation and device reads, alongside the existing over-budget fixture.
+  - Fixed: the budget test also checks the largest volume with 65536 inodes fits the budget
 
 ---
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS (six new IXFS mount-check suites and the C: volume facts).
+
+> **Notes:**
+> - Shipped: `ixfs_mount_check()`, one read-only scan (inode table a block at a time, then every folder) shared with `ixfs_fsck_volume` through `struct fsck_scan`.
+> - A crash costs space, never a name: blocks in use are marked, a name with no file behind it is kept and its inode withheld; other damage or an unfinished scan mounts read-only, writing nothing (Q166).
+> - `fsck_gate()` alone allows a writable mount or a repair write, on positive evidence only (Q170); flushes stop at their first failed write, and a read-only volume writes nothing at the device layer.
+> - Lookup, readdir, the hash index, create, unlink and rename skip a stored name with no end; free inodes count from inode 2 everywhere.
+> - Not here: crash ordering and reclaiming leaked space (05-storage-filesystems/TODO-06 section 1), and registry hive recovery (TODO-14 section 17).
+
+- [x] The scratch-budget bypass admits unchecked writable volumes
+  - an over-budget volume mounts read-only with a line saying why (Q170)
+- [x] Disconnected directories conceal names from destructive repair
+  - a folder the walk never reached counts as a name error, which the gate denies; only a folder a torn create left is exempt
+- [x] The superblock reread accepts changed metadata with an unchanged checksum field
+  - the reread compares every layout field with the mounted superblock
+- [x] A refused repair is logged as repaired
+  - the report carries `repair_refused` and the log says the repair was refused
+- [x] An impossible inode count bypasses mount validation
+  - the layout and superblock are checked before the budget, and a check that cannot run mounts read-only (Q170)
+- [x] A zero listing checksum still permits destructive repair
+  - a block with no stored checksum is `unverified_blocks`, which `fsck_gate` denies
+- [x] Orphan reclamation can overwrite unrelated inode records
+  - no orphan is reclaimed any more: it is reported and kept
+- [x] The torn-directory exception never examines the directory contents
+  - `fsck_torn_dir` reads the folder block and accepts only "." and ".."
+- [x] Two hive saves at once could retire each other's journal, and a change made during a save lost its mark
+  - Both from the unfinished performance pass of 2026-12-18: one lock around a save, the mark taken before the tree is read (`hive_flush`)
+- [x] The compositor flushed the registry on every frame that followed a change, and nothing flushed it at power off
+  - At most one periodic save every 2 s (`hive_flush_due`), and `acpi_storage_quiesce` saves what is left
+- [x] A kept name with no file behind it was not compared with the live names of its folder
+- [x] Repair can certify an unreadable live block as clean
+  - Fixed: a repair reads every block it is about to mark before it writes (`test_ixfs_fsck_reads_what_it_marks`)
+- [x] A read failure authorizes legacy journal promotion
+  - Gone with its mechanism: no second hive format ships here, so no older journal can meet a newer hive; unreadable hive copies are 02-kernel-core/TODO-14 §17
+- [x] Failed live scrub can make a subsequent durability flush lie
+  - `writes_lost` makes `ixfs_vfs_flush` fail after any dropped write
+
+- [x] Superblock reread omits metadata locations that govern repair writes
+  - the disk copy must be sound in itself and equal the mounted superblock byte for byte, the in-memory free counts and journal sequence aside
+- [x] The accepted writable-mount exception incorrectly reports checksum damage as clean
+  - `ixfs_mount_check_status` says "degraded" and a warning names the count, whatever else was repaired
+- [x] Snapshot scan silently discards invalid ownership evidence
+  - `snapshot_errors` counts a saved table out of bounds, empty or too long, a saved inode with a bad extent, and a count unlike the table; the gate denies on it
+
+- [x] Preen skips allocated blocks with missing checksum evidence
+  - `ixfs_scrub_blocks` reads every block in use; an unreadable one stops the repair, one with no stored checksum counts as `unverified_data`
+- [x] A superblock whose stored checksum is 0 mounts read-only: every formatter and flush writes one, so a 0 was lost
+  - Found by listing every destructive write after the third plan pass; a block whose CRC32C is 0 now stores 1 (`ixfs_block_checksum`), so a 0 entry always means none was stored
+
+- [x] Orphan reclamation can still overwrite unrelated inode records
+  - No orphan is reclaimed any more: it is reported and kept (Q167)
+- [x] A zero superblock checksum still passes when the computed CRC is zero
+  - Rejected: the stored value must equal the computed CRC32C, so a checksum that was lost fails; one that matches is positive evidence whatever its value, and no other encoding is needed
+- [x] Live scrub reports clean when allocated blocks lack checksums
+  - `ixfs_scrub` returns -1 when a block in use cannot be read or has no stored checksum (`unproven`)
+
+- [x] A transient inode-table read can authorize deletion of a live filename
+  - The repair that could do it is gone: a misread inode is withheld until the next mount, and its name, blocks and contents stay (`test_ixfs_one_bad_inode_read_costs_no_name`)
+- [x] Snapshot scanning still accepts structurally invalid saved inodes
+  - The live table and a saved one share one validator (`fsck_inode_shape`); `test_ixfs_fsck_counts_damaged_snapshots` covers zero-mode residue, an inline flag over extents, an overflow block and a span unlike its count
+
+## 52. Review follow-up: The mount check trusts one read, and power off waits for a running hive save
+
+> **Spawned-by:** section 51 (review)
+> **User impact:** a disk that once returns zeros for an inode can let a new file overwrite an old one, and settings changed just before power off can be lost.
+
+Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), which ended that section's plan chain. Not covered again here: the hive copies themselves ([the registry roadmap](TODO-14-registry-completion.md) section 17) and the journal that makes metadata writes atomic (05-storage-filesystems/TODO-06 section 1).
+
+- [ ] A transiently zeroed inode can leave its live block available for reuse
+  - P1, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:691-695`: an inode block that reads as zeros once, with the bitmap bit of the file's block also clear, mounts writable, and the allocator can hand that block out
+  - Read a free inode that an entry names a second time from the device before the gate; when the two reads differ, mount read-only. The test clears the bitmap bit too, which `test_ixfs_one_bad_inode_read_costs_no_name` does not
+- [ ] Shutdown can skip a hive save already in progress
+  - P1, plan pass at `d1de0ec3f`, `src/kernel/registry.c:4092-4098`: `hive_flush` clears the mark before it takes the save lock, so `registry_flush_checked` at power off sees a clean hive and does not wait
+  - Take the mark inside the lock, and have the checked flush take the lock even when no hive is marked; a two-thread test holds a save open while the flush runs
+- [ ] Mount repair marks unreadable file blocks without checking them
+  - P2, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:1142-1154`: the repair tool reads each block before marking it (`test_ixfs_fsck_reads_what_it_marks`), the mount check does not
+  - Marking only withholds a block, so nothing is lost; make both follow one rule, and test the mount as well
+- [ ] Commit: `"fs: the mount check reads a free inode twice, and power off waits for a hive save"`
+
+**Test checkpoint:** an inode that reads as zeros once, with its block unmarked, mounts read-only and writes nothing; a checked flush started during a save returns only after that save; an unreadable unmarked block is treated alike by the mount and the repair tool.
 
 ## OS Comparison
 

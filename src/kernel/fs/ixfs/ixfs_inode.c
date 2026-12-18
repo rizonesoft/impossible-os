@@ -65,10 +65,11 @@ static int ixfs_ino_in_table(const struct ixfs_volume *vol, uint32_t ino)
     return block64 < 0xFFFFFFFFULL;
 }
 
-/* The lowest free inode from 2 on, 0 when there is none. The table is read a
- * block at a time into the caller's scratch, so a create allocates nothing
- * and reads each inode-table block once; a block that cannot be read is
- * passed over, as a single inode that cannot be read always was. */
+/* The lowest free inode from 2 on that no entry names (ixfs_inode_withheld),
+ * 0 when there is none. The table is read a block at a time into the caller's
+ * scratch, so a create allocates nothing and reads each inode-table block
+ * once; a block that cannot be read is passed over, as a single inode that
+ * cannot be read always was. */
 uint32_t ixfs_find_free_inode(struct ixfs_volume *vol, uint8_t *scratch)
 {
     const uint32_t per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode);
@@ -81,7 +82,7 @@ uint32_t ixfs_find_free_inode(struct ixfs_volume *vol, uint8_t *scratch)
         if (ixfs_read_block(vol, vol->sb.s_inode_start + ino / per_block, scratch) == 0) {
             for (k = ino - first; k < per_block && ixfs_ino_in_table(vol, first + k); k++) {
                 __builtin_memcpy(&rec, scratch + k * sizeof(struct ixfs_inode), sizeof(rec));
-                if (rec.i_mode == 0)
+                if (ixfs_inode_is_free(&rec) && !ixfs_inode_withheld(vol, first + k))
                     return first + k;
             }
         }
@@ -252,7 +253,8 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
         }
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_off);
-        if (de->d_inode == 0) continue;  /* skip deleted */
+        if (de->d_inode == 0 || !ixfs_dirent_name_ok(de))
+            continue;  /* deleted, or a damaged name lookup never matches */
 
         /* Insert into hash table */
         bucket_idx = ixfs_fnv1a(de->d_name) % IXFS_HASH_BUCKETS;
@@ -295,7 +297,7 @@ uint32_t ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const c
             break;
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_off);
-        if (de->d_inode != 0 && ixfs_strcmp(de->d_name, name))
+        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name))
             return ei;  /* found it */
 
         ni = dh->nodes[ni].next;
@@ -361,6 +363,10 @@ struct ixfs_vnode *ixfs_get_vnode(struct ixfs_volume *vol, uint32_t ino)
     if (reuse == IXFS_MAX_OPEN_NODES && vol->vnode_count >= IXFS_MAX_OPEN_NODES)
         return (struct ixfs_vnode *)0;
     if (ixfs_read_inode(vol, ino, &inode) != 0)
+        return (struct ixfs_vnode *)0;
+    /* A name with a free inode behind it has no file to open, and nothing may
+     * be written onto that inode. The root still mounts, read-only. */
+    if (ino != IXFS_ROOT_INODE && ixfs_inode_is_free(&inode))
         return (struct ixfs_vnode *)0;
 
     if (reuse != IXFS_MAX_OPEN_NODES) {

@@ -2459,6 +2459,9 @@ static void acpi_storage_quiesce(void)
     extern struct vfs_node *vfs_get_drive_root(char letter);
     extern int blkdev_shutdown_all(void);
 
+    /* Settings changed since the periodic flush, before the volumes close. */
+    if (registry_flush_checked() > 0)
+        printk("[ACPI] WARNING: a registry hive could not be saved\n");
     if (fat32_seal_mounted(vfs_get_drive_root) != 0)
         printk("[ACPI] WARNING: a volume's cache flush failed -- its clean bit may not be durable\n");
     if (blkdev_shutdown_all() != 0)

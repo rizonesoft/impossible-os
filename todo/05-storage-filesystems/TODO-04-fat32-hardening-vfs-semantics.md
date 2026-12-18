@@ -233,6 +233,14 @@ Implement `fat32_fsck(vol, fix)` to validate BPB, compare FAT1/FAT2, detect cros
   - The mark is one checked full-word read-modify-write per FAT copy: today a failed first read writes `FAT32_EOC` into FAT[1] of every copy.
   - The mark holds `vol->lock`: it uses the volume's shared `sector_buf`, which a writer on another CPU can replace between its read and its write.
   - All four arrived 2026-08-29 from `01-boot-platform/TODO-24` §12, which is a Deferred section in a file the oracle classes DONE, so they were unreachable where they sat. This section owns fsck and the dirty-bit path it depends on; the TODO-24 copies are now `- [/]` parks pointing here.
+- [ ] FAT32 counts and reallocates a root cluster marked free
+  - P1, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_core.c:859-867`
+  - Recommendation: Validate the root chain before admitting a writable mount or publishing an exact free count. Refuse a root containing a free link. Test a clean-marked fixture with FAT[2] free, an existing empty file and an allocation hint of 2, asserting that no root sector is overwritten.
+  - From the review of 02-kernel-core/TODO-12-native-api-ssdt.md §49 (moved from its follow-up §51 2026-12-18) <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
+- [ ] First FAT32 size query serializes hundreds of thousands of device reads
+  - P2, round pass at `46b08bfef`, `src/kernel/fs/fat32/fat32_ops.c:2165-2175`
+  - Recommendation: Batch contiguous FAT sectors using the existing cache-coherent multi-sector read path, preserving exact-count failure semantics and dirty-cache overlays. Add an instrumented large-volume fixture that checks request counts and concurrent operation latency.
+  - From the review of 02-kernel-core/TODO-12-native-api-ssdt.md §49 (moved from its follow-up §51 2026-12-18) <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
 - [x] Commit: `"fs/fat32: fsck -- BPB check, FAT1/2 compare, cross-link, lost cluster detection"`
 
 ---

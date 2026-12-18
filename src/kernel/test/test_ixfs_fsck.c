@@ -211,7 +211,7 @@ static void test_fsck_bitmap_repair(void)
     TEST_ASSERT_EQ(ixfs_fsck_reconcile_bitmap(exp, act, 64, 1), 2,
                    "two bitmap mismatches detected");
     TEST_ASSERT_EQ(act[0], 0x20, "repair set the missing used bit");
-    TEST_ASSERT_EQ(act[3], 0x00, "repair cleared the spurious used bit");
+    TEST_ASSERT_EQ(act[3], 0x01, "repair left the block nothing owns marked");
 }
 
 static void test_fsck_journal_valid_data(void)

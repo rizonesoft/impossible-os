@@ -557,8 +557,8 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_offset);
 
-        /* Skip free/deleted entries */
-        if (de->d_inode == 0)
+        /* Skip free/deleted entries, and a damaged one whose name has no end */
+        if (de->d_inode == 0 || !ixfs_dirent_name_ok(de))
             continue;
 
         /* Skip . and .. */
@@ -690,7 +690,7 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_offset);
 
-        if (de->d_inode != 0 && ixfs_strcmp(de->d_name, name)) {
+        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
             struct ixfs_vnode *found;
             /* Same aliasing rule as the hash branch above: read before free. */
             uint32_t d_ino = de->d_inode;
@@ -735,7 +735,7 @@ static int ixfs_create_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, cons
         if (de->d_inode == 0) {
             if (*free_slot == IXFS_NO_SLOT)
                 *free_slot = i;
-        } else if (ixfs_strcmp(de->d_name, name)) {
+        } else if (ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
             return 1;
         }
     }
@@ -953,7 +953,7 @@ undo_node:
 undo_inode:
     memset(&new_inode, 0, sizeof(new_inode));
     if (ixfs_write_inode_buf(vol, new_ino, &new_inode, ibuf) != 0) {
-        vol->read_only = 1;
+        ixfs_enter_read_only(vol);
         klog(LOG_ERROR, "ixfs", "create of '%s' could not be undone; the volume is now read-only", name);
         goto out;
     }
@@ -967,7 +967,7 @@ undo_grow:
     if (grew) {
         pv->inode = saved_dir;
         if (grew_written && ixfs_write_inode_buf(vol, pv->ino, &pv->inode, ibuf) != 0) {
-            vol->read_only = 1;
+            ixfs_enter_read_only(vol);
             klog(LOG_ERROR, "ixfs", "create of '%s' could not be undone; the volume is now read-only", name);
             goto out;
         }
@@ -1024,7 +1024,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
 
         de = (struct ixfs_dir_entry *)(data_buf + bo);
 
-        if (de->d_inode != 0 && ixfs_strcmp(de->d_name, name)) {
+        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
             struct ixfs_inode target;
             uint32_t target_ino = de->d_inode;
             uint32_t j;
@@ -1084,17 +1084,20 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
                 }
             }
 
-            /* Free all data blocks via extents */
-            ixfs_free_all_extents(vol, &target);
-
-            /* Zero the inode on disk */
-            {
+            /* A name with a free inode behind it (kept by the mount check)
+             * has nothing to free: only the entry goes. */
+            if (!ixfs_inode_is_free(&target)) {
                 uint8_t *p = (uint8_t *)&target;
+
+                /* Free all data blocks via extents */
+                ixfs_free_all_extents(vol, &target);
+
+                /* Zero the inode on disk */
                 for (j = 0; j < sizeof(struct ixfs_inode); j++)
                     p[j] = 0;
+                ixfs_write_inode(vol, target_ino, &target);
+                vol->sb.s_free_inodes++;
             }
-            ixfs_write_inode(vol, target_ino, &target);
-            vol->sb.s_free_inodes++;
 
             /* Clear the directory entry */
             de->d_inode = 0;
@@ -1126,10 +1129,9 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
     return -1;  /* file not found */
 }
 
-/* Rename a file or directory within the same parent directory.
- * IXFS rejects VFS_RENAME_REPLACE_EXISTING until ixfs_rename grows
- * destination-collision handling (current impl rewrites d_name without
- * checking dst, which would create duplicate dirents). */
+/* Rename a file or directory within the same parent directory. A name
+ * another entry holds is refused, and so is VFS_RENAME_REPLACE_EXISTING,
+ * which IXFS does not offer yet. */
 int ixfs_rename(struct vfs_node *parent, const char *old_name,
                const char *new_name, uint32_t flags)
 {
@@ -1155,6 +1157,29 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) return -1;
 
+    /* The new name may not be another entry's, as lookup folds names: two
+     * entries alike would let lookup answer one and unlink remove the other,
+     * and the mount check would refuse the volume for writing. A change of
+     * case to the entry itself is a rename like any other. A listing that
+     * cannot be read may hold the name, so nothing is renamed. */
+    if (!ixfs_strcmp(old_name, new_name)) {
+        for (i = 0; i < total_entries; i++) {
+            uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
+            uint32_t dir_block = ixfs_get_block(vol, &pv->inode, byte_off / IXFS_BLOCK_SIZE);
+            const struct ixfs_dir_entry *de;
+
+            if (dir_block == 0 || ixfs_read_block(vol, dir_block, data_buf) != 0) {
+                kfree(data_buf);
+                return -1;
+            }
+            de = (const struct ixfs_dir_entry *)(data_buf + byte_off % IXFS_BLOCK_SIZE);
+            if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, new_name)) {
+                kfree(data_buf);
+                return -1;      /* the name is taken */
+            }
+        }
+    }
+
     for (i = 0; i < total_entries; i++) {
         uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
         uint32_t bi = byte_off / IXFS_BLOCK_SIZE;
@@ -1169,7 +1194,7 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
 
         de = (struct ixfs_dir_entry *)(data_buf + bo);
 
-        if (de->d_inode != 0 && ixfs_strcmp(de->d_name, old_name)) {
+        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, old_name)) {
             uint32_t d_ino = de->d_inode;
             uint32_t k;
 
@@ -1456,6 +1481,8 @@ static int ixfs_vfs_flush(struct vfs_node *node)
         return -1;
 
     v = (struct ixfs_vnode *)node->fs_data;
+    if (v->vol->writes_lost)
+        return -1;  /* a write this mount acknowledged was dropped when it went read-only */
     if (v->vol->read_only)
         return 0;   /* nothing can be dirty on a read-only mount */
     {

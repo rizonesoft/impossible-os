@@ -45,9 +45,32 @@ int ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf)
 {
     uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
 
-    if (spb == 0)
+    /* A read-only volume writes nothing, from the cache or from a repair:
+     * one made read-only by a failed mount repair must not finish it later
+     * from a dirty block or checksum. */
+    if (spb == 0 || vol->read_only)
         return -1;
     return blkdev_write(vol->dev, (uint64_t)block * spb, spb, buf);
+}
+
+/* The volume stops writing, after a write that failed: read-only first, so
+ * nothing owed is written later, then every cached block is marked clean and
+ * the checksum table owes nothing. What the cache holds still reads (the
+ * volume as it was acknowledged); an evicted block is dropped, never written,
+ * so a read past the cache misses to the disk and never waits on a block that
+ * can no longer be written. What already landed is a prefix the next mount
+ * checks (Q166), as a journal abort leaves it on other systems. */
+void ixfs_enter_read_only(struct ixfs_volume *vol)
+{
+    uint32_t i;
+
+    vol->read_only = 1;
+    vol->tables_incomplete = 1;   /* memory holds what the failed write meant to store */
+    vol->writes_lost = 1;         /* and a later flush must not report it stored */
+    for (i = 0; i < IXFS_CACHE_SIZE; i++)
+        vol->cache[i].dirty = 0;
+    if (vol->checksum_dirty)
+        __builtin_memset(vol->checksum_dirty, 0, (vol->sb.s_checksum_blocks + 7u) / 8u);
 }
 
 /* --- Buffer cache (LRU, write-back) --- */
@@ -105,12 +128,15 @@ int ixfs_cache_flush(struct ixfs_volume *vol)
 {
     uint32_t i;
     int err = 0;
+    /* The flush stops at its first failed write: what reached the disk is a
+     * prefix of what was owed, and nothing written after a failure (a later
+     * block, or the checksums of blocks that did not land) can make a
+     * half-done change look done. The rest stays dirty for the next flush. */
     for (i = 0; i < IXFS_CACHE_SIZE; i++) {
         if (vol->cache[i].block != 0xFFFFFFFF && vol->cache[i].dirty) {
             if (ixfs_disk_write(vol, vol->cache[i].block, vol->cache[i].data) != 0)
-                err = -1;
-            else
-                vol->cache[i].dirty = 0;
+                return -1;
+            vol->cache[i].dirty = 0;
         }
     }
     /* Then the checksum-table blocks those writes changed; a failure there
@@ -317,8 +343,9 @@ void ixfs_checksum_set(struct ixfs_volume *vol, uint32_t block, uint32_t crc)
 }
 
 /* Write the checksum-table blocks changed since their last write (all of
- * them without a dirty map). A block whose write fails stays dirty for the
- * next flush, and the flush reports the failure. */
+ * them without a dirty map). The first block whose write fails stops the
+ * flush: it and the rest stay dirty for the next one, and the flush reports
+ * the failure. */
 int ixfs_checksum_flush(struct ixfs_volume *vol)
 {
     uint32_t start = vol->sb.s_checksum_start;
@@ -345,9 +372,11 @@ int ixfs_checksum_flush(struct ixfs_volume *vol)
         entries = (uint32_t *)buf;
         for (i = 0; i < IXFS_CSUMS_PER_BLOCK; i++)
             entries[i] = (base + i) < total ? vol->checksum_table[base + i] : 0u;
-        if (ixfs_disk_write(vol, start + bi, buf) != 0)
+        if (ixfs_disk_write(vol, start + bi, buf) != 0) {
             err = -1;
-        else if (vol->checksum_dirty)
+            break;
+        }
+        if (vol->checksum_dirty)
             vol->checksum_dirty[bi / 8u] &= (uint8_t)~(1u << (bi % 8u));
     }
     if (buf)
@@ -360,7 +389,7 @@ void ixfs_checksum_update(struct ixfs_volume *vol, uint32_t block,
                            const void *data)
 {
     if (vol->checksum_table && block < vol->checksum_count)
-        ixfs_checksum_set(vol, block, ixfs_crc32c(data, IXFS_BLOCK_SIZE));
+        ixfs_checksum_set(vol, block, ixfs_block_checksum(data));
 }
 
 /* Verify the checksum for a single block (called on read from disk).
@@ -383,7 +412,7 @@ int ixfs_checksum_verify(struct ixfs_volume *vol, uint32_t block,
     if (stored == 0)
         return 0;  /* uninitialized entry -- skip */
 
-    computed = ixfs_crc32c(data, IXFS_BLOCK_SIZE);
+    computed = ixfs_block_checksum(data);
     if (computed != stored) {
         klog(LOG_WARN, "ixfs",
              "checksum mismatch on block %u (stored=0x%x, computed=0x%x)",

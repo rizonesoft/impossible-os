@@ -59,6 +59,10 @@ struct ixfs_vnode {
     struct ixfs_volume *vol;      /* back-pointer to owning volume */
 };
 
+/* Free inodes a volume withholds because an entry names them. More than this
+ * is not what a crash leaves, and the volume mounts read-only. */
+#define IXFS_MAX_WITHHELD 512u
+
 /* Per-volume state -- one for each mounted IXFS partition */
 struct ixfs_volume {
     int                      in_use;
@@ -90,6 +94,16 @@ struct ixfs_volume {
     /* Volume state */
     uint8_t                  sb_damaged;       /* superblock checksum failed at mount */
     uint8_t                  read_only;        /* 1 = v1 volume, writes blocked */
+    uint8_t                  tables_incomplete; /* a declared refcount, snapshot or checksum
+                                                 * table did not load whole, or a write
+                                                 * failed (ixfs_enter_read_only): memory is
+                                                 * not the disk, so no check may call the
+                                                 * volume clean or repair it */
+    uint8_t                  writes_lost;      /* ixfs_enter_read_only dropped writes the volume
+                                                 * owed: a flush can no longer promise that an
+                                                 * acknowledged write is on the device */
+    uint32_t                 nwithheld;        /* free inodes an entry names (fsck_withhold): */
+    uint32_t                 withheld[IXFS_MAX_WITHHELD];  /* never allocated while mounted */
 #ifdef KERNEL_TESTS
     uint32_t                 test_block_reads;    /* ixfs_read_block calls */
     /* Test failpoint: when nonzero, the write this many block writes from now
@@ -140,6 +154,26 @@ int  ixfs_strcmp(const char *a, const char *b);
 int  ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, void *buf);
 int  ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf);
 void ixfs_cache_init(struct ixfs_volume *vol);
+void ixfs_enter_read_only(struct ixfs_volume *vol);
+/* What a scrub found, by block. */
+struct ixfs_scrub_result {
+    uint32_t checked;      /* read, with a stored checksum */
+    uint32_t corrupted;    /* of those, unlike it */
+    uint32_t unreadable;   /* could not be read */
+    uint32_t unverified;   /* read, with no stored checksum to hold it to */
+};
+int  ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixfs_scrub_result *res);
+int  ixfs_scrub_volume(struct ixfs_volume *vol, uint32_t *unproven);   /* volume held quiet */
+int  ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven);     /* locks and flushes first */
+
+/* What a journal header says (ixfs_journal_header_state). */
+#define IXFS_JH_BAD     (-1)    /* out of contract: damage */
+#define IXFS_JH_NONE    0       /* all zero: never written */
+#define IXFS_JH_EMPTY   1       /* signed, nothing to replay */
+#define IXFS_JH_PENDING 2       /* signed, an interval not yet replayed */
+int  ixfs_journal_header_state(const struct ixfs_journal_header *jh, uint32_t jsize);
+uint64_t ixfs_fsck_error_total(const struct ixfs_fsck_report *r);
+uint64_t ixfs_fsck_unrepaired(const struct ixfs_fsck_report *r);
 struct ixfs_cache_entry *ixfs_cache_find(struct ixfs_volume *vol, uint32_t block);
 struct ixfs_cache_entry *ixfs_cache_lru(struct ixfs_volume *vol);
 int  ixfs_cache_flush(struct ixfs_volume *vol);
@@ -147,6 +181,16 @@ int  ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf);
 int  ixfs_write_block(struct ixfs_volume *vol, uint32_t block, const void *buf);
 int  ixfs_zero_block(struct ixfs_volume *vol, uint32_t block);
 uint32_t ixfs_crc32c(const void *data, uint32_t len);
+
+/* A block's entry in the checksum table: its CRC32C, with 0 stored as 1. An
+ * entry of 0 means no checksum was ever stored, so a block whose CRC happens
+ * to be 0 would otherwise read as never verified. */
+static inline uint32_t ixfs_block_checksum(const void *data)
+{
+    uint32_t crc = ixfs_crc32c(data, IXFS_BLOCK_SIZE);
+
+    return crc != 0 ? crc : 1u;
+}
 int  ixfs_checksum_load(struct ixfs_volume *vol);
 int  ixfs_checksum_flush(struct ixfs_volume *vol);
 void ixfs_checksum_update(struct ixfs_volume *vol, uint32_t block,
@@ -195,6 +239,65 @@ struct ixfs_volume *ixfs_get_active_volume(void);
 /* --- ixfs_fsck.c: Filesystem integrity check + repair --- */
 int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
                      struct ixfs_fsck_report *report);
+
+/* The mount check's scratch may not exceed this; a larger volume mounts
+ * unchecked, with a line saying so. */
+#define IXFS_MOUNT_CHECK_BUDGET (16u * 1024u * 1024u)
+
+/* Bytes of scratch the mount check holds at once for this geometry: the
+ * block bitmap, one byte an inode, the folder queue, the name hashes of one
+ * folder, two block buffers and the block a checksum flush takes. */
+uint64_t ixfs_mount_check_scratch(uint64_t total_blocks, uint64_t total_inodes);
+
+/* Check a writable volume once at mount, before it is published. Blocks in
+ * use that the bitmap calls free are marked and drifted free counts taken
+ * again; an entry naming a free inode is kept and that inode withheld.
+ * Nothing is cleared or freed. Anything else, or a check that cannot finish,
+ * makes the volume read-only. Returns 0 when it stays writable, 1 when it was
+ * made read-only. `report` may be NULL. */
+int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report);
+const char *ixfs_mount_check_status(const struct ixfs_fsck_report *report, int rc);
+
+/* Blocks set in `expected` and clear in `actual`: in use, yet free to the
+ * allocator. */
+uint32_t ixfs_fsck_count_unmarked(const uint8_t *expected, const uint8_t *actual, uint64_t nbits);
+
+/* The free-inode rule: the allocator hands out an inode whose mode is 0,
+ * so that, and only that, is a free inode everywhere. */
+static inline int ixfs_inode_is_free(const struct ixfs_inode *in)
+{
+    return in->i_mode == 0;
+}
+
+/* Whether `ino`, free in the table, is kept from the allocator because an
+ * entry names it. */
+static inline int ixfs_inode_withheld(const struct ixfs_volume *vol, uint32_t ino)
+{
+    uint32_t i;
+
+    for (i = 0; i < vol->nwithheld; i++)
+        if (vol->withheld[i] == ino)
+            return 1;
+    return 0;
+}
+
+/* A stored name is used only when a NUL ends it inside d_name and it is not
+ * empty; a damaged entry without one is skipped, never read past. */
+static inline int ixfs_dirent_name_ok(const struct ixfs_dir_entry *de)
+{
+    uint32_t i;
+
+    if (de->d_name[0] == '\0')
+        return 0;
+    for (i = 1; i < IXFS_MAX_NAME; i++)
+        if (de->d_name[i] == '\0')
+            return 1;
+    return 0;
+}
+
+/* --- ixfs_format.c: format and mount into a caller's volume --- */
+int ixfs_format_volume(struct ixfs_volume *vol, const struct blkdev *dev, const char *volume_name);
+int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev);
 
 /* --- ixfs_inode.c: Inode I/O, vnodes, dir hash index --- */
 int  ixfs_read_inode(struct ixfs_volume *vol, uint32_t ino,

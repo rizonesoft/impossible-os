@@ -635,9 +635,13 @@ int main(int argc, char *argv[])
     g_checksum_table = (uint32_t *)calloc(total_blocks, sizeof(uint32_t));
     if (g_checksum_table) {
         for (i = g_sb.s_data_start; i < total_blocks; i++) {
-            if (bitmap_test(i))
+            if (bitmap_test(i)) {
                 g_checksum_table[i] = crc32c(block_ptr(i),
                                              IXFS_BLOCK_SIZE);
+                /* 0 means none was stored (the kernel's ixfs_block_checksum) */
+                if (g_checksum_table[i] == 0)
+                    g_checksum_table[i] = 1u;
+            }
         }
         /* Write checksum table to disk */
         memcpy(block_ptr(g_sb.s_checksum_start), g_checksum_table,

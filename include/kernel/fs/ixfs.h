@@ -277,7 +277,8 @@ int ixfs_snapshot_delete(const char *name);
 int ixfs_stat(struct vfs_node *node, uint64_t *logical_size,
               uint32_t *actual_blocks);
 
-/* Scrub: full-volume integrity scan (verify all block checksums) */
+/* Scrub: full-volume integrity scan (verify all block checksums). Blocks
+ * corrupted, or -1 when it could not run or a block could not be verified. */
 int ixfs_scrub(void);
 
 /* --- Filesystem integrity check (fsck) --- */
@@ -295,27 +296,41 @@ struct ixfs_fsck_report {
     uint32_t refcount_mismatches;  /* on-disk refcount_table disagrees with scan */
     uint32_t journal_errors;       /* journal header/entry validation failures */
     uint32_t data_checksum_errors; /* data-block CRC32C mismatches (via ixfs_scrub) */
-    uint32_t blocks_repaired;      /* bitmap bits corrected (fix mode) */
-    uint32_t inodes_repaired;      /* orphan inodes freed (fix mode) */
-    uint32_t dirents_repaired;     /* bad dir entries cleared (fix mode) */
+    uint32_t blocks_repaired;      /* blocks in use marked so (fix mode) */
+    uint32_t refcounts_repaired;   /* refcounts raised to the owners found (fix mode) */
+    uint32_t unmarked_blocks;      /* blocks in use that the bitmap calls free */
+    uint32_t name_errors;          /* an inode named twice, two alike names in a folder,
+                                    * a name with no end, a wrong dot entry */
+    uint32_t listing_checksum_errors; /* folder or snapshot blocks whose checksum did not match */
+    uint32_t unverified_blocks;    /* folder or snapshot blocks read with no stored checksum:
+                                    * not positive evidence, so no write rests on them */
+    uint32_t unverified_data;      /* other blocks in use with no stored checksum: file data nothing
+                                    * can vouch for, which no repair rests on */
+    uint32_t snapshot_errors;      /* a snapshot whose saved table or extents cannot all be followed,
+                                    * or a count unlike the table's active entries */
+    uint32_t reads;                /* device reads the check made */
+    uint32_t scratch_kib;          /* scratch its geometry needs (ixfs_mount_check_scratch) */
+    uint64_t scratch_bytes;        /* scratch it held at once, counted from its allocations */
+    int      incomplete;           /* 1 = a read failed or a listing had a hole: repair refused */
     int      structural_corruption;/* 1 = layout broken; repair refused */
     int      read_only;            /* 1 = volume read-only; repair skipped */
     int      repaired;             /* 1 = at least one repair was applied */
+    int      repair_refused;       /* 1 = fix asked, errors found, evidence not proven: nothing written */
 };
 
 /* Verify (and optionally repair) the active IXFS volume.
- * fix=0: report-only (no writes). fix=1: apply the SAFE repair subset
- * (bitmap reconcile, free-count fix, orphan free when single-owner +
- * no snapshots, bad-dirent clear, clean-journal replay). `report` may be
- * NULL. Returns 0 if the volume is consistent (clean, or fully repaired),
- * -1 if state is untrustworthy (structural corruption, partial walk, torn
- * repair, or report-only mode that found errors). Mirrors fat32_fsck(). */
+ * fix=0: report-only (no writes). fix=1: apply the repairs that only add:
+ * mark blocks in use, raise refcounts, recount free space. Orphans, bad
+ * entries, blocks marked with no owner and the journal are reported and left.
+ * `report` may be NULL. Returns 0 if the volume is consistent (clean, or
+ * fully repaired), -1 if errors remain or the state is untrustworthy
+ * (structural corruption, partial walk, torn repair). */
 int ixfs_fsck(int fix, struct ixfs_fsck_report *report);
 
 /* Pure validators (no I/O) -- exposed for unit testing on crafted structs.
  * ixfs_fsck_check_superblock: returns count of structural problems (0=ok).
- * ixfs_fsck_reconcile_bitmap: returns mismatch count; if fix!=0, copies the
- *   expected bits into `actual`. nbits = total blocks.
+ * ixfs_fsck_reconcile_bitmap: returns mismatch count; if fix!=0, sets in
+ *   `actual` the bits `expected` has, and clears none. nbits = total blocks.
  * ixfs_fsck_journal_entry_valid: 1 if the entry is well-formed, else 0. */
 int      ixfs_fsck_check_superblock(const struct ixfs_superblock *sb);
 uint32_t ixfs_fsck_reconcile_bitmap(const uint8_t *expected, uint8_t *actual,

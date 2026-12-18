@@ -46,27 +46,41 @@ static struct vfs_fs_driver ixfs_driver = {
     .priv_data = (void *)0,
 };
 
-int ixfs_format(const struct blkdev *dev, const char *volume_name)
+/* A free slot of the volume table, or NULL. */
+static struct ixfs_volume *ixfs_free_slot(void)
 {
-    struct ixfs_volume *vol;
     uint32_t vi;
 
     if (ixfs_volumes_ensure() != 0)
-        return -1;
+        return (struct ixfs_volume *)0;
+    for (vi = 0; vi < IXFS_MAX_VOLUMES; vi++)
+        if (!volumes[vi].in_use)
+            return &volumes[vi];
+    klog(LOG_ERROR, "ixfs", "IXFS: no free volume slot");
+    return (struct ixfs_volume *)0;
+}
 
-    /* Find a free volume slot */
-    vol = (struct ixfs_volume *)0;
-    for (vi = 0; vi < IXFS_MAX_VOLUMES; vi++) {
-        if (!volumes[vi].in_use) {
-            vol = &volumes[vi];
-            break;
-        }
-    }
-    if (!vol) {
-        klog(LOG_ERROR, "ixfs", "IXFS: no free volume slot");
-        return -1;
-    }
+/* Publish a formatted or mounted volume: from here the VFS may use it. */
+static void ixfs_publish(struct ixfs_volume *vol)
+{
+    vol->in_use = 1;
+    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
+}
 
+int ixfs_format(const struct blkdev *dev, const char *volume_name)
+{
+    struct ixfs_volume *vol = ixfs_free_slot();
+
+    if (!vol || ixfs_format_volume(vol, dev, volume_name) != 0)
+        return -1;
+    ixfs_publish(vol);
+    return 0;
+}
+
+/* Format `dev` as IXFS, building the volume in `vol`, which is not
+ * published: the tests format a RAM disk into a volume of their own. */
+int ixfs_format_volume(struct ixfs_volume *vol, const struct blkdev *dev, const char *volume_name)
+{
     uint32_t total_blocks;
     uint32_t bitmap_blocks_needed;
     uint32_t inode_blocks;
@@ -84,6 +98,9 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
     }
     vol->dev = dev;
     vol->read_only = 0;   /* a reused slot may hold a read-only mount's flag */
+    vol->nwithheld = 0;
+    vol->tables_incomplete = 0;
+    vol->writes_lost = 0;
     ixfs_cache_init(vol);
     if (IXFS_DEV_SECTORS_PER_BLK(dev) == 0)
         return -1;
@@ -264,9 +281,6 @@ int ixfs_format(const struct blkdev *dev, const char *volume_name)
            (uint64_t)total_blocks,
            (uint64_t)IXFS_DEFAULT_INODES,
            vol->sb.s_volume_name);
-
-    vol->in_use = 1;
-    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -301,6 +315,11 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
     /* The refcount table is read and written as IXFS_REFCOUNT_BLOCKS blocks
      * whatever the superblock says, so that is the length checked. */
     if (sb->s_refcount_start != 0 && sb->s_refcount_blocks != IXFS_REFCOUNT_BLOCKS)
+        return 0;
+    /* A checksum table covers every block: a shorter one would leave the
+     * blocks past its end with no checksum, read as never checked. */
+    if (sb->s_checksum_start != 0 &&
+        sb->s_checksum_blocks != (total * sizeof(uint32_t) + IXFS_BLOCK_SIZE - 1u) / IXFS_BLOCK_SIZE)
         return 0;
     {
         /* The superblock, the bitmap and every other metadata extent, at the
@@ -341,7 +360,8 @@ void ixfs_mount_tables(struct ixfs_volume *vol)
 {
     /* A superblock whose stored checksum is wrong is not trusted: the volume
      * is only read, so no flush writes a fresh checksum over the damage, and
-     * it gives no sizes. A zero checksum is a volume that never set one. */
+     * it gives no sizes. Every formatter and flush writes the checksum, so a
+     * zero is one that was lost. */
     {
         uint32_t saved = vol->sb.s_checksum;
         uint32_t computed;
@@ -349,22 +369,33 @@ void ixfs_mount_tables(struct ixfs_volume *vol)
         vol->sb.s_checksum = 0;
         computed = ixfs_crc32c(&vol->sb, 112);
         vol->sb.s_checksum = saved;
-        if (saved != 0 && computed != saved) {
+        if (computed != saved) {
             klog(LOG_WARN, "ixfs", "superblock checksum mismatch (stored=0x%x, computed=0x%x), mounted read-only",
                  (uint64_t)saved, (uint64_t)computed);
             vol->sb_damaged = 1;
             vol->read_only = 1;
         }
     }
-    if (vol->sb.s_refcount_start != 0)
-        ixfs_refcount_load(vol);
-    else
+    /* A declared refcount table that cannot be read would steer copy-on-
+     * write from a partial table; the volume is then only read. */
+    if (vol->sb.s_refcount_start != 0) {
+        if (ixfs_refcount_load(vol) != 0) {
+            vol->tables_incomplete = 1;
+            if (!vol->read_only) {
+                klog(LOG_WARN, "ixfs", "IXFS: refcount table unreadable, volume mounted read-only");
+                vol->read_only = 1;
+            }
+        }
+    } else
         ixfs_refcount_init(vol);
     /* A declared snapshot table that cannot be read may hold a snapshot the
      * superblock count missed; the volume is then only read. */
-    if (vol->sb.s_snapshot_start != 0 && ixfs_snapshot_load(vol) != 0 && !vol->read_only) {
-        klog(LOG_WARN, "ixfs", "IXFS: snapshot table unreadable, volume mounted read-only");
-        vol->read_only = 1;
+    if (vol->sb.s_snapshot_start != 0 && ixfs_snapshot_load(vol) != 0) {
+        vol->tables_incomplete = 1;
+        if (!vol->read_only) {
+            klog(LOG_WARN, "ixfs", "IXFS: snapshot table unreadable, volume mounted read-only");
+            vol->read_only = 1;
+        }
     }
     /* A snapshot shares blocks with the live tree, and nothing here yet
      * keeps a truncate or unlink from freeing a block a snapshot still owns,
@@ -377,34 +408,32 @@ void ixfs_mount_tables(struct ixfs_volume *vol)
     /* A checksum table that cannot be read whole keeps the volume read-only:
      * its unread entries would be flushed back as zeros over the stored
      * checksums of every block they cover. */
-    if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0 &&
-        ixfs_checksum_load(vol) != 0 && !vol->read_only) {
-        klog(LOG_WARN, "ixfs", "IXFS: checksum table unreadable, volume mounted read-only");
-        vol->read_only = 1;
+    /* Every formatter writes one, so a volume declaring none has lost it
+     * (its position lies outside the superblock CRC): nothing it holds can be
+     * verified, and it mounts read-only too. */
+    if (vol->sb.s_checksum_start == 0 || vol->sb.s_checksum_blocks == 0 || ixfs_checksum_load(vol) != 0) {
+        vol->tables_incomplete = 1;
+        if (!vol->read_only) {
+            klog(LOG_WARN, "ixfs", "IXFS: checksum table missing or unreadable, volume mounted read-only");
+            vol->read_only = 1;
+        }
     }
 }
 
 int ixfs_init(const struct blkdev *dev)
 {
-    struct ixfs_volume *vol;
-    uint32_t vi;
+    struct ixfs_volume *vol = ixfs_free_slot();
 
-    if (ixfs_volumes_ensure() != 0)
+    if (!vol || ixfs_mount_volume(vol, dev) != 0)
         return -1;
+    ixfs_publish(vol);
+    return 0;
+}
 
-    /* Find a free volume slot */
-    vol = (struct ixfs_volume *)0;
-    for (vi = 0; vi < IXFS_MAX_VOLUMES; vi++) {
-        if (!volumes[vi].in_use) {
-            vol = &volumes[vi];
-            break;
-        }
-    }
-    if (!vol) {
-        klog(LOG_ERROR, "ixfs", "IXFS: no free volume slot");
-        return -1;
-    }
-
+/* Mount `dev` into `vol`, which is not published: the tests mount a RAM disk
+ * into a volume of their own through the same path C: takes. */
+int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev)
+{
     uint32_t i;
     uint8_t *p;
 
@@ -430,6 +459,9 @@ int ixfs_init(const struct blkdev *dev)
         return -1;
     }
 
+    vol->tables_incomplete = 0;   /* a reused slot may hold an earlier mount's */
+    vol->writes_lost = 0;
+    vol->nwithheld = 0;
     if (vol->sb.s_version == 1) {
         /* v1 volume: mount read-only for backward compatibility */
         vol->read_only = 1;
@@ -497,6 +529,10 @@ int ixfs_init(const struct blkdev *dev)
 
     ixfs_mount_tables(vol);
 
+    /* A writable volume is checked once, before anything can use it: what a
+     * crash leaves is put right, anything else makes it read-only. */
+    if (!vol->read_only)
+        (void)ixfs_mount_check(vol, (struct ixfs_fsck_report *)0);
 
     /* Create root vnode */
     {
@@ -521,9 +557,6 @@ int ixfs_init(const struct blkdev *dev)
                (uint64_t)vol->sb.s_total_blocks,
                (uint64_t)vol->sb.s_total_inodes);
     }
-
-    vol->in_use = 1;
-    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -577,16 +610,55 @@ int ixfs_check_perm(const struct ixfs_inode *inode, uint16_t uid,
     }
 }
 
-/* Full-volume integrity scan: verify CRC32C checksums on all allocated blocks.
- * Returns the number of corrupted blocks found (0 = clean). */
+/* Full-volume integrity scan of the active volume. Returns the number of
+ * corrupted blocks found (0 = clean), or -1 when the scan could not run, a
+ * block could not be read, or one in use has no checksum to hold it to. */
 int ixfs_scrub(void)
 {
     struct ixfs_volume *vol = ixfs_get_active_volume();
-    uint32_t corrupted = 0;
-    uint32_t checked = 0;
-    uint32_t i;
+    uint32_t unproven = 0;
+    int rc;
+
+    if (!vol)
+        return -1;
+    rc = ixfs_scrub_live(vol, &unproven);
+    return (rc >= 0 && unproven != 0) ? -1 : rc;
+}
+
+/* Scrub a mounted volume that may be in use. Under the volume lock no write
+ * moves a block or its checksum during the scan, and what is cached is put
+ * on disk first, so the disk and the table describe the same blocks. A
+ * failed flush latches the volume and the scan refuses. */
+int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
+{
+    int rc;
+
+    ixfs_vol_lock(vol);
+    if (!vol->read_only && (ixfs_cache_flush(vol) != 0 || ixfs_checksum_flush(vol) != 0))
+        ixfs_enter_read_only(vol);
+    rc = ixfs_scrub_volume(vol, unproven);
+    ixfs_vol_unlock(vol);
+    return rc;
+}
+
+/* Read every data block of `vol` in use and hold it to its stored CRC32C.
+ * In use is what the bitmap marks and, when `in_use` is given, what the check
+ * found some file or folder owns: a repair is about to mark those, and never
+ * marks a block no one could read. Every such block is read, one with no
+ * stored checksum too: it counts as unverified when something owns it, and as
+ * unreadable when it cannot be read. -1 when the scan cannot run; with no
+ * checksum table nothing can be verified. Callers hold the volume quiet (the
+ * repair tool, ixfs_scrub_live). */
+int ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixfs_scrub_result *res)
+{
+    uint64_t i;
     uint8_t *buf;
 
+    __builtin_memset(res, 0, sizeof(*res));
+    if (vol && vol->tables_incomplete) {
+        klog(LOG_WARN, "ixfs", "scrub: the volume's tables are not the disk's (a load or a write failed)");
+        return -1;
+    }
     if (!vol || !vol->checksum_table) {
         klog(LOG_INFO, "ixfs", "scrub: no checksum table");
         return -1;
@@ -595,37 +667,49 @@ int ixfs_scrub(void)
     buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!buf) return -1;
 
-    for (i = 0; i < vol->sb.s_total_blocks; i++) {
+    /* The metadata below s_data_start is managed by subsystems that use
+     * direct I/O and keep no checksum here. */
+    for (i = vol->sb.s_data_start; i < vol->sb.s_total_blocks; i++) {
+        int owned = in_use && (in_use[i / 8u] & (1u << (i % 8u)));
         uint32_t stored, computed;
 
-        /* Skip metadata blocks (superblock, bitmap, checksum table,
-         * inode table, journal, refcount, snapshot) -- these are managed
-         * by subsystems that use direct I/O and bypass checksums */
-        if (i < vol->sb.s_data_start)
-            continue;
-
-        /* Only check allocated blocks with nonzero checksums */
-        if (!bitmap_test(vol->block_bitmap, i))
-            continue;
-        stored = vol->checksum_table[i];
-        if (stored == 0)
+        if (!owned && !bitmap_test(vol->block_bitmap, (uint32_t)i))
             continue;
 
         /* Read directly from disk (bypass cache for integrity) */
-        if (ixfs_disk_read(vol, i, buf) != 0)
+        if (ixfs_disk_read(vol, (uint32_t)i, buf) != 0) {
+            res->unreadable++;
             continue;
-
-        computed = ixfs_crc32c(buf, IXFS_BLOCK_SIZE);
+        }
+        stored = vol->checksum_table[i];
+        if (stored == 0) {
+            if (owned || !in_use)
+                res->unverified++;
+            continue;
+        }
+        computed = ixfs_block_checksum(buf);
         if (computed != stored) {
             klog(LOG_WARN, "ixfs", "scrub: block %u corrupted (stored=0x%x, computed=0x%x)",
-                   (uint64_t)i, (uint64_t)stored, (uint64_t)computed);
-            corrupted++;
+                   i, (uint64_t)stored, (uint64_t)computed);
+            res->corrupted++;
         }
-        checked++;
+        res->checked++;
     }
 
     kfree(buf);
-    klog(LOG_INFO, "ixfs", "scrub: %u blocks checked, %u corrupted",
-           (uint64_t)checked, (uint64_t)corrupted);
-    return (int)corrupted;
+    klog(LOG_INFO, "ixfs", "scrub: %u blocks checked, %u corrupted, %u unreadable, %u with no checksum",
+           (uint64_t)res->checked, (uint64_t)res->corrupted, (uint64_t)res->unreadable, (uint64_t)res->unverified);
+    return 0;
+}
+
+/* The number of blocks unlike their checksum, or -1 when the scan cannot run;
+ * a block that cannot be read, or has no stored checksum, is counted in
+ * *unproven: nobody can call it clean. */
+int ixfs_scrub_volume(struct ixfs_volume *vol, uint32_t *unproven)
+{
+    struct ixfs_scrub_result res;
+    int rc = ixfs_scrub_blocks(vol, (const uint8_t *)0, &res);
+
+    *unproven = res.unreadable + res.unverified;
+    return rc != 0 ? rc : (int)res.corrupted;
 }

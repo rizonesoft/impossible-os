@@ -27,6 +27,8 @@
 #include "registry.h"
 #include "kernel/mm/heap.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/mutex.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/mm/pmm.h"          /* frame-backed key/value pools via the HHDM */
 #include "kernel/nt/nls_cp.h"
 #include "kernel/nt/nls_locale.h"
@@ -3826,47 +3828,105 @@ static void hive_str_append(char *dst, uint32_t cap,
     dst[i] = '\0';
 }
 
-/* ---- File copy helper (for .hive -> .hive.bak backup) ---- */
+/* ---- Hive file helpers: each copy is on the device before another is touched ---- */
+
+/* Open PATH for writing, making it when it is not there. A crash can leave a
+ * name with no file behind it, which opens nothing and refuses a create: it is
+ * deleted first. Only called while another whole copy of PATH's data exists. */
+static struct vfs_node *hive_open_write(const char *path)
+{
+    struct vfs_node *f;
+
+    vfs_create(path, 1);
+    f = vfs_open(path, HIVE_VFS_O_WRITE);
+    if (!f && vfs_unlink(path) == 0) {
+        vfs_create(path, 1);
+        f = vfs_open(path, HIVE_VFS_O_WRITE);
+    }
+    return f;
+}
+
+/* Write LEN bytes at the start of F and have the device hold them: 0, or -1. */
+static int hive_write_through(struct vfs_node *f, uint32_t len, const uint8_t *buf)
+{
+    if (vfs_write(f, 0, len, buf) != (int)len)
+        return -1;
+    return vfs_flush(f) == 0 ? 0 : -1;
+}
 
 static int hive_copy_file(const char *src_path, const char *dst_path)
 {
     struct vfs_node *src, *dst;
-    uint8_t copy_buf[512];
+    uint8_t *copy_buf;       /* a page: too large for the kernel stack */
     uint32_t offset = 0;
-    int n;
+    int n, rc = 0;
 
     src = vfs_open(src_path, HIVE_VFS_O_READ);
     if (!src) return -1;
 
-    vfs_create(dst_path, 1);
-    dst = vfs_open(dst_path, HIVE_VFS_O_WRITE);
-    if (!dst) { vfs_close(src); return -1; }
+    copy_buf = (uint8_t *)pmm_alloc_run(1);
+    dst = copy_buf ? hive_open_write(dst_path) : (struct vfs_node *)0;
+    if (!dst) {
+        vfs_close(src);
+        if (copy_buf)
+            pmm_free_run(copy_buf, 1);
+        return -1;
+    }
 
-    while ((n = vfs_read(src, offset, sizeof(copy_buf), copy_buf)) > 0) {
-        vfs_write(dst, offset, (uint32_t)n, copy_buf);
+    while ((n = vfs_read(src, offset, PMM_FRAME_SIZE, copy_buf)) > 0) {
+        if (vfs_write(dst, offset, (uint32_t)n, copy_buf) != n) {
+            rc = -1;
+            break;
+        }
         offset += (uint32_t)n;
     }
+    if (n < 0 || (rc == 0 && vfs_flush(dst) != 0))
+        rc = -1;
 
     vfs_close(src);
     vfs_close(dst);
-    return 0;
+    pmm_free_run(copy_buf, 1);
+    return rc;
 }
 
-/* ---- Invalidate a journal file by zeroing its magic ---- */
+/* ---- Retire a journal by zeroing its magic; the file stays for the next save ---- */
 
-static void hive_invalidate_log(const char *log_path)
+static int hive_invalidate_log(const char *log_path)
 {
+    uint32_t zero = 0;
     struct vfs_node *f = vfs_open(log_path, HIVE_VFS_O_WRITE);
-    if (f) {
-        uint32_t zero = 0;
-        vfs_write(f, 0, 4, (const uint8_t *)&zero);
-        vfs_close(f);
-    }
+    int rc;
+
+    if (!f)
+        return -1;
+    rc = hive_write_through(f, 4, (const uint8_t *)&zero);
+    vfs_close(f);
+    return rc;
+}
+
+static int hive_validate_file(const char *path);
+
+/* A valid journal is a save that did not finish: copy it over the hive, then
+ * retire it. 1 when it did, 0 when there is no valid journal, -1 when the copy
+ * failed and the journal is still the copy to load. */
+static int hive_finish_journal(const char *filepath, const char *log_path)
+{
+    if (hive_validate_file(log_path) != 0)
+        return 0;
+    klog(LOG_WARN, "hive", "Recovering from journal: %s", log_path);
+    if (hive_copy_file(log_path, filepath) != 0)
+        return -1;
+    (void)hive_invalidate_log(log_path);   /* still valid: the next load copies the same bytes */
+    return 1;
 }
 
 /* ---- hive_save (journal-safe) ---- */
 
-int hive_save(reg_key_t *root, const char *filepath)
+/* One save at a time: two saves of a hive share its journal, and one would
+ * retire it while the other is part way through the hive. */
+static mutex_t s_hive_save_lock = MUTEX_INIT("hive_save");
+
+static int hive_save_locked(reg_key_t *root, const char *filepath)
 {
     uint32_t total_keys = 0, total_values = 0;
     uint32_t buf_pages, buf_size, total_write;
@@ -3944,17 +4004,28 @@ int hive_save(reg_key_t *root, const char *filepath)
 
     total_write = HIVE_HEADER_SIZE + ser.pos;
 
-    /* === STEP 1: Write new data to .hive.log (journal) === */
-    vfs_create(log_path, 1);
-    f = vfs_open(log_path, HIVE_VFS_O_WRITE);
+    /* === STEP 1: Write new data to .hive.log (journal) ===
+     * A journal a failed save left is finished first: it may be the only whole
+     * copy. The magic goes last, so a journal that validates is whole. */
+    if (hive_finish_journal(filepath, log_path) < 0) {
+        klog(LOG_ERROR, "hive", "Journal '%s' cannot be finished; not saved", log_path);
+        goto fail_free;
+    }
+    f = hive_open_write(log_path);
     if (!f) {
         klog(LOG_ERROR, "hive", "Cannot open journal '%s'", log_path);
         goto fail_free;
     }
     {
-        int rc = vfs_write(f, 0, total_write, buf_ptr);
+        int rc;
+
+        hdr->magic = 0;
+        rc = hive_write_through(f, total_write, buf_ptr);
+        hdr->magic = HIVE_MAGIC;
+        if (rc == 0)
+            rc = hive_write_through(f, HIVE_HEADER_SIZE, buf_ptr);
         vfs_close(f);
-        if (rc < 0) {
+        if (rc != 0) {
             klog(LOG_ERROR, "hive", "Journal write failed for '%s'", log_path);
             goto fail_free;
         }
@@ -3963,28 +4034,25 @@ int hive_save(reg_key_t *root, const char *filepath)
     /* === STEP 2: Backup old .hive -> .hive.bak === */
     hive_copy_file(filepath, bak_path);
 
-    /* === STEP 3: Atomic rename .hive.log -> .hive === */
-    if (vfs_rename(log_path, filepath) != 0) {
-        klog(LOG_ERROR, "hive", "Rename '%s' -> '%s' failed, falling back to copy",
-             log_path, filepath);
-        /* Fallback: overwrite .hive with new data (pre-vfs_rename behaviour) */
-        vfs_create(filepath, 1);
-        f = vfs_open(filepath, HIVE_VFS_O_WRITE);
-        if (!f) {
-            klog(LOG_ERROR, "hive", "Cannot open '%s' for writing", filepath);
+    /* === STEP 3: Rewrite .hive in place; until it is on the device the
+     * journal is the copy a load takes === */
+    f = hive_open_write(filepath);
+    if (!f) {
+        klog(LOG_ERROR, "hive", "Cannot open '%s' for writing", filepath);
+        goto fail_free;
+    }
+    {
+        int rc = hive_write_through(f, total_write, buf_ptr);
+
+        vfs_close(f);
+        if (rc != 0) {
+            klog(LOG_ERROR, "hive", "Write failed for '%s'", filepath);
             goto fail_free;
         }
-        {
-            int rc = vfs_write(f, 0, total_write, buf_ptr);
-            vfs_close(f);
-            if (rc < 0) {
-                klog(LOG_ERROR, "hive", "Write failed for '%s'", filepath);
-                goto fail_free;
-            }
-        }
-        hive_invalidate_log(log_path);
-        vfs_unlink(log_path);   /* clean up stale journal */
     }
+
+    /* === STEP 4: Retire the journal === */
+    (void)hive_invalidate_log(log_path);   /* still valid: the next load copies the same bytes */
 
     /* Free PMM buffer */
     {
@@ -4007,6 +4075,45 @@ fail_free:
     }
     return -1;
 }
+
+int hive_save(reg_key_t *root, const char *filepath)
+{
+    int rc;
+
+    mutex_lock(&s_hive_save_lock);
+    rc = hive_save_locked(root, filepath);
+    mutex_unlock(&s_hive_save_lock);
+    return rc;
+}
+
+/* Save a hive and settle its dirty mark. The mark is taken before the tree is
+ * read, so a change made during the save marks it again; a failed save puts
+ * it back. */
+int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty)
+{
+    __atomic_store_n(dirty, 0, __ATOMIC_SEQ_CST);
+    if (hive_save(root, filepath) == 0)
+        return 0;
+    __atomic_store_n(dirty, 1, __ATOMIC_SEQ_CST);
+    return -1;
+}
+
+/* 1 when the periodic flush may write again, and sets when the one after may:
+ * each save waits for the device several times on the caller's thread. */
+int hive_flush_due(uint64_t now_ns, uint64_t *next_ns)
+{
+    if (now_ns < *next_ns)
+        return 0;
+    *next_ns = now_ns + HIVE_FLUSH_PERIOD_NS;
+    return 1;
+}
+
+#ifdef KERNEL_TESTS
+int registry_test_save_locked(void)
+{
+    return mutex_is_locked(&s_hive_save_lock);
+}
+#endif
 
 /* ---- Journal recovery ---- */
 
@@ -4201,20 +4308,17 @@ static int hive_validate_file(const char *path)
 /* Try to recover from a journal or backup file.
  * Priority: .hive.log (crash during write) -> .hive -> .hive.bak
  * Returns the best path to load from, or NULL if none are valid. */
-static const char *hive_best_source(const char *filepath,
-                                     char *log_path, char *bak_path)
+const char *hive_best_source(const char *filepath, char *log_path, char *bak_path)
 {
+    int journal;
+
     hive_str_append(log_path, 160, filepath, ".log");
     hive_str_append(bak_path, 160, filepath, ".bak");
 
     /* 1. Check journal -- if fully valid, a crash happened mid-write */
-    if (hive_validate_file(log_path) == 0) {
-        klog(LOG_WARN, "hive", "Recovering from journal: %s", log_path);
-        /* Copy journal to main hive to complete the interrupted write */
-        hive_copy_file(log_path, filepath);
-        hive_invalidate_log(log_path);
-        return filepath;
-    }
+    journal = hive_finish_journal(filepath, log_path);
+    if (journal != 0)
+        return journal > 0 ? filepath : log_path;
 
     /* 2. Check main hive */
     if (hive_validate_file(filepath) == 0)
@@ -4223,8 +4327,7 @@ static const char *hive_best_source(const char *filepath,
     /* 3. Fall back to backup */
     if (hive_validate_file(bak_path) == 0) {
         klog(LOG_WARN, "hive", "Main hive corrupt, using backup: %s", bak_path);
-        hive_copy_file(bak_path, filepath);
-        return filepath;
+        return hive_copy_file(bak_path, filepath) == 0 ? filepath : bak_path;
     }
 
     /* Nothing usable */
@@ -4456,8 +4559,7 @@ int registry_flush_checked(void)
         reg_key_t *sub = hive_get_subkey(i);
         if (!sub) continue;
 
-        if (hive_save(sub, hive_table[i].path) == 0) {
-            hive_table[i].dirty = 0;
+        if (hive_flush(sub, hive_table[i].path, &hive_table[i].dirty) == 0) {
             klog(LOG_DEBUG, "registry", "Flushed hive: %s", hive_table[i].path);
         } else {
             failures++;
@@ -4518,10 +4620,8 @@ long RegFlushKey(HKEY hKey)
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);
         if (sub && sub == cur) {
-            if (hive_save(sub, hive_table[i].path) == 0) {
-                hive_table[i].dirty = 0;
+            if (hive_flush(sub, hive_table[i].path, &hive_table[i].dirty) == 0)
                 return ERROR_SUCCESS;
-            }
             return ERROR_REGISTRY_IO_FAILED;
         }
     }
@@ -4546,21 +4646,23 @@ int registry_persistence_active(void)
 
 void registry_flush(void)
 {
-    uint32_t i;
+    static uint64_t next_ns;     /* the compositor thread's alone */
+    uint32_t i, due = 0;
 
     if (!registry_ready || !hive_table_inited) return;
     if (!vfs_is_mounted('C')) return;
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         if (!hive_table[i].dirty) continue;
+        if (!due && !hive_flush_due(mono_ns(), &next_ns))
+            return;
+        due = 1;
 
         reg_key_t *sub = hive_get_subkey(i);
         if (!sub) continue;
 
-        if (hive_save(sub, hive_table[i].path) == 0) {
-            hive_table[i].dirty = 0;
+        if (hive_flush(sub, hive_table[i].path, &hive_table[i].dirty) == 0)
             klog(LOG_DEBUG, "registry", "Flushed hive: %s", hive_table[i].path);
-        }
     }
 }
 
@@ -4580,9 +4682,7 @@ void registry_save_all(void)
         reg_key_t *sub = hive_get_subkey(i);
         if (!sub) continue;
 
-        if (hive_save(sub, hive_table[i].path) == 0) {
-            hive_table[i].dirty = 0;
-        }
+        (void)hive_flush(sub, hive_table[i].path, &hive_table[i].dirty);
     }
 
     klog(LOG_DEBUG, "registry", "All hives saved to disk");

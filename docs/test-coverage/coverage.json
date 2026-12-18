@@ -1,6 +1,6 @@
 {
-  "total_suites": 4428,
-  "total_assertions": 26024,
+  "total_suites": 4450,
+  "total_assertions": 26326,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -61,7 +61,7 @@
     {"file": "test_idt.c", "suites": 4, "assertions": 19},
     {"file": "test_ipc.c", "suites": 9, "assertions": 34},
     {"file": "test_irq_timer.c", "suites": 29, "assertions": 134},
-    {"file": "test_ixfs.c", "suites": 43, "assertions": 386},
+    {"file": "test_ixfs.c", "suites": 65, "assertions": 674},
     {"file": "test_ixfs_fsck.c", "suites": 26, "assertions": 34},
     {"file": "test_json_builder.c", "suites": 10, "assertions": 23},
     {"file": "test_kernel_config.c", "suites": 49, "assertions": 309},
@@ -75,7 +75,7 @@
     {"file": "test_mmap.c", "suites": 1, "assertions": 2},
     {"file": "test_nls.c", "suites": 96, "assertions": 343},
     {"file": "test_nt_audit.c", "suites": 9, "assertions": 34},
-    {"file": "test_nt_file_native.c", "suites": 20, "assertions": 384},
+    {"file": "test_nt_file_native.c", "suites": 20, "assertions": 398},
     {"file": "test_nt_misc.c", "suites": 10, "assertions": 40},
     {"file": "test_nt_sync.c", "suites": 14, "assertions": 89},
     {"file": "test_nt_types.c", "suites": 52, "assertions": 215},
