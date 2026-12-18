@@ -1109,6 +1109,11 @@ static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
                 child = reg_create_child_ex(cur, component, cflags, &last_created);
                 if (!child) return (reg_key_t *)0;
                 reg_kcb_insert(cur, child);
+                /* A key made with no value is a change to save too. Only a
+                 * caller that asks what was made: loading a hive changes
+                 * nothing in it. */
+                if (out_created && last_created)
+                    registry_mark_dirty(child);
                 cur = child;
             } else {
                 return (reg_key_t *)0;
@@ -1652,11 +1657,6 @@ long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
             RegCloseKey(handle);
             return ERROR_OUTOFMEMORY;
         }
-
-        /* A key made with no value is a change to save too. Marked here, not
-         * where any key is made: loading a hive changes nothing in it. */
-        if (created_new)
-            registry_mark_dirty(target);
 
         /* Update parent's last-write time */
         if (target->parent)
@@ -4647,8 +4647,11 @@ static uint32_t hive_mask_of(const reg_key_t *key)
     if (!hive_table_inited) return 0;
 
     /* Walk to depth-1 child of a root key */
-    while (cur && cur->parent && cur->parent->parent)
+    while (cur && cur->parent && cur->parent->parent) {
+        if (cur->flags & REG_FLAG_VOLATILE)
+            return 0;   /* nothing in a volatile subtree is ever saved */
         cur = cur->parent;
+    }
 
     /* cur is now a direct child of a root key -- match it to a hive */
     for (i = 0; i < REG_HIVE_COUNT; i++) {

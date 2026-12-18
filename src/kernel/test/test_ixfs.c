@@ -4320,6 +4320,44 @@ static void test_hive_mark_follows_the_change(void)
     (void)registry_test_hive_wire(was);
 }
 
+/* A volatile key is never saved, so making, changing or deleting one leaves its
+ * hive clean: no save is written for it. A lasting key made on the way to it
+ * still marks the hive. */
+static void test_hive_volatile_key_marks_nothing(void)
+{
+    uint8_t marks[REG_HIVE_COUNT];
+    uint32_t i, value = 1;
+    int was = registry_test_hive_wire(1);
+    HKEY k = (HKEY)0;
+
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkV", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
+                                  NULL, &k, NULL),
+                   ERROR_SUCCESS, "a volatile key");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "making it marks nothing");
+    if (k) {
+        TEST_ASSERT_EQ(RegSetValueEx(k, "V", 0, REG_DWORD, (const uint8_t *)&value, sizeof(value)), ERROR_SUCCESS,
+                       "a value in it");
+        TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "nor does its value");
+        (void)RegCloseKey(k);
+    }
+    TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkV"), ERROR_SUCCESS, "it goes");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "nor does deleting it");
+
+    k = (HKEY)0;
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkP\\Vol", 0, NULL, REG_OPTION_VOLATILE,
+                                  KEY_ALL_ACCESS, NULL, &k, NULL),
+                   ERROR_SUCCESS, "a volatile key under a new lasting one");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "the lasting one marks its hive");
+    if (k)
+        (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkP");
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        (void)registry_test_hive_dirty_swap(i, marks[i]);
+    (void)registry_test_hive_wire(was);
+}
+
 /* The root of a hive in the table is never removed, nor with all its parent
  * holds: the hive could not be saved again. It is a key of the test's own. */
 static void test_hive_root_is_not_removed(void)
@@ -5338,6 +5376,8 @@ void test_register_ixfs(void)
                             test_hive_flush_waits_for_save, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive is marked once its key is made or gone",
                             test_hive_mark_follows_the_change, TEST_CAT_FS);
+    test_suite_register_cat("Registry: a volatile key marks no hive", test_hive_volatile_key_marks_nothing,
+                            TEST_CAT_FS);
     test_suite_register_cat("Registry: the root of a live hive is not removed", test_hive_root_is_not_removed,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: no repair or writable mount without positive evidence",

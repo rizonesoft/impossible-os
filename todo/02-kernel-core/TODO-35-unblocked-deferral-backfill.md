@@ -84,7 +84,10 @@ The real hazard is different and worse. `grep -c 'spin_lock\|SPINLOCK' src/kerne
 - [ ] Fix `registry_load_hives` double-reads -- `hive_best_source` validates the full candidate, then the load re-reads it.
 - [ ] Secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb.
 - [ ] Recovery tests: post-consume corruption must not reintroduce a consumed `ExternalEntropy` value.
-- [ ] Lazy writer: call `hive_flush_incremental` from a timer DPC on a 5 s cadence, plus an explicit `RegFlushKey` path.
+- [ ] Lazy writer: a worker thread saves marked hives on a 5 s cadence, and the desktop thread saves none (`registry_flush` in `compositor.c`)
+  - Before `registry_load_hives()` is wired in: until then no hive is marked or saved, so the desktop cannot wait on one
+  - The save lock is tried, not waited for, but a save of one hive still waits for the volume while another is written (02-kernel-core/TODO-12 §52)
+  - Test: two marked hives, one save held in device I/O; the desktop's call returns before the device is released
 - [ ] Commit: `"registry: SMP-lock the tree and land hive durability"`
 
 **Test checkpoint:** concurrent key/value mutation from two CPUs leaves the tree consistent under the new lock; a hive survives a simulated crash mid-journal-write and recovers to the last committed state; a torn commit marker is rejected in favour of the other log; the lazy writer flushes without holding the lock across I/O. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
