@@ -4554,12 +4554,24 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey)
     HKEY mount;
     long rc;
 
-    if (!filepath || !subkey || !subkey[0])
-        return ERROR_INVALID_PARAMETER;     /* a root key holds several hives, none of them this one */
+    if (!filepath || !subkey)
+        return ERROR_INVALID_PARAMETER;
+    /* Every part of the path has a name. A walk ends at an empty one, at a key
+     * above the one asked for, and a root key is not one hive's to load over. */
+    for (p = subkey; *p; p++)
+        if (*p == '\\') {
+            if (p == subkey || p[1] == '\\' || p[1] == '\0')
+                return ERROR_INVALID_PARAMETER;
+            depth++;
+        }
+    if (p == subkey)
+        return ERROR_INVALID_PARAMETER;
     if (!vfs_is_mounted(filepath[0]) || hive_read_image(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
-    for (p = subkey; *p; p++)
-        depth += *p == '\\' ? 1u : 0u;
+    if (RegOpenKeyEx(root, subkey, 0, KEY_READ, &mount) == ERROR_SUCCESS) {
+        depth = 0;                          /* no key of the path is to be made */
+        RegCloseKey(mount);
+    }
     if (!hive_image_has_room(&img, filepath, depth)) {
         hive_image_free(&img);
         return ERROR_OUTOFMEMORY;
@@ -4801,6 +4813,11 @@ int registry_test_hive_held_swap(uint32_t idx, uint8_t value)
     return (int)__atomic_exchange_n(&hive_table[idx].held, value, __ATOMIC_SEQ_CST);
 }
 
+uint32_t registry_test_key_pool_swap(uint32_t next)
+{
+    return __atomic_exchange_n(&reg_key_pool_next, next, __ATOMIC_SEQ_CST);
+}
+
 void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path)
 {
     reg_key_t **p = hive_table[idx].parent_ptr;
@@ -4836,7 +4853,9 @@ static void hive_ensure_dirs(void)
         for (j = 0; hive_table[i].path[j] && j < sizeof(dir); j++) {
             if (j > 2u && hive_table[i].path[j] == '\\') {
                 dir[j] = '\0';
-                if (vfs_name_state(dir) == VFS_NAME_ABSENT && vfs_create(dir, VFS_DIRECTORY) != 0)
+                /* A name a crash left with no folder behind it goes first, as a file's does. */
+                if (vfs_name_state(dir) == VFS_NAME_ABSENT && vfs_create(dir, VFS_DIRECTORY) != 0 &&
+                    (vfs_unlink(dir) != 0 || vfs_create(dir, VFS_DIRECTORY) != 0))
                     klog(LOG_WARN, "registry", "Folder '%s' could not be made", dir);
             }
             dir[j] = hive_table[i].path[j];
@@ -4957,7 +4976,7 @@ void registry_flush(void)
 
 void registry_save_all(void)
 {
-    uint32_t i;
+    uint32_t i, failed = 0;
 
     if (!registry_ready) return;
     if (!vfs_is_mounted('C')) return;
@@ -4965,11 +4984,11 @@ void registry_save_all(void)
     hive_table_init();
     hive_ensure_dirs();
 
-    for (i = 0; i < REG_HIVE_COUNT; i++) {
-        (void)hive_flush_index(i, HIVE_FLUSH_ALWAYS);
-    }
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        failed += hive_flush_index(i, HIVE_FLUSH_ALWAYS) != 0 ? 1u : 0u;
 
-    klog(LOG_DEBUG, "registry", "All hives saved to disk");
+    if (failed == 0)
+        klog(LOG_DEBUG, "registry", "All hives saved to disk");
 }
 
 /* ---- registry_load_hives ---- */

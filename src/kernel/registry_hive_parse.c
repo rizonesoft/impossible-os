@@ -103,6 +103,8 @@ static int walk_key(hive_walk_t *w, void *parent, uint32_t depth)
     if (depth == 0 || depth > HIVE_MAX_PARSE_DEPTH)
         return -1;
     if (rd_name(&w->rd, REG_MAX_KEY_NAME, name) < 0 || name[0] == '\0') return -1;
+    for (i = 0; name[i]; i++)
+        if (name[i] == '\\') return -1;     /* a path never reaches such a key */
     if (rd_u16(&w->rd, &val_count) < 0) return -1;
     if (rd_u16(&w->rd, &child_count) < 0) return -1;
     w->keys++;

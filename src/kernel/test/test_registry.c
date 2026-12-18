@@ -1599,7 +1599,7 @@ static void test_registry_hive_payload_bad_name(void)
     static uint8_t buf[128];
     uint32_t pass;
 
-    for (pass = 0; pass < 4u; pass++) {
+    for (pass = 0; pass < 5u; pass++) {
         const uint32_t values = pass == 3u ? 1u : 0u;
         uint32_t pos = 0, at;
         int rc;
@@ -1608,18 +1608,19 @@ static void test_registry_hive_payload_bad_name(void)
         hive_test_put_u16(buf, &pos, 0);
         hive_test_put_u16(buf, &pos, 1);
         at = pos + 2u;
-        hive_test_put_name(buf, &pos, pass == 1u ? "" : "Child");
+        hive_test_put_name(buf, &pos, pass == 1u ? "" : pass == 4u ? "Ch\\ld" : "Child");
         hive_test_put_u16(buf, &pos, (uint16_t)values);
         hive_test_put_u16(buf, &pos, 0);
         if (values) {
             at = pos + 2u;
             hive_test_put_dword_value(buf, &pos, "Value", 7u);
         }
-        if (pass >= 2u)
+        if (pass == 2u || pass == 3u)
             buf[at + 2u] = 0;
         rc = hive_validate_payload_for_test(buf, pos, 2, values);
         TEST_ASSERT_EQ(rc == 0, pass == 0, pass == 0 ? "a named key loads" : pass == 1u ? "one with no name does not"
-                       : pass == 2u ? "nor one cut by a zero byte" : "nor a value whose name is");
+                       : pass == 2u ? "nor one cut by a zero byte" : pass == 3u ? "nor a value whose name is"
+                       : "nor one with a separator in its name");
     }
 }
 
