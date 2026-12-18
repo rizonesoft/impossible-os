@@ -40,6 +40,7 @@ struct ixfs_cache_entry {
 
 /* Hash index for large directories (per-vnode, in-memory) */
 struct ixfs_hash_node {
+    uint32_t hash;               /* of the whole name: only an equal one is worth a read */
     uint32_t entry_index;
     uint32_t next;
 };

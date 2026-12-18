@@ -824,6 +824,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Round 3: a load works on its own copy of the key path, counts only the keys that are missing, and applies the key-name rule to the root record too
 - [x] Round 3: a file looked for by name is found or missing after one read of its folder; a hive folder is removed only while its name still has nothing behind it
 - [x] Performance pass 2: in a large folder the index an open has just built proves a name missing, so the folder is not read a second time
+- [x] Performance pass 3: the index keeps each name's whole hash, so a lookup reads a block only for a name that matches
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.

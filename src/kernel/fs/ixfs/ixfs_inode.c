@@ -269,8 +269,9 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
             continue;  /* deleted, or a damaged name lookup never matches */
 
         /* Insert into hash table */
-        bucket_idx = ixfs_fnv1a(de->d_name) % IXFS_HASH_BUCKETS;
         ni = dh->node_count++;
+        dh->nodes[ni].hash = ixfs_fnv1a(de->d_name);
+        bucket_idx = dh->nodes[ni].hash % IXFS_HASH_BUCKETS;
         dh->nodes[ni].entry_index = i;
         dh->nodes[ni].next = dh->bucket[bucket_idx];
         dh->bucket[bucket_idx] = ni;
@@ -288,13 +289,12 @@ int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *
                      uint8_t *data_buf, uint32_t *slot)
 {
     struct ixfs_dir_hash *dh = v->dir_hash;
-    uint32_t bucket_idx;
+    uint32_t hash = ixfs_fnv1a(name);
     uint32_t ni;
 
     if (!dh) return -1;
 
-    bucket_idx = ixfs_fnv1a(name) % IXFS_HASH_BUCKETS;
-    ni = dh->bucket[bucket_idx];
+    ni = dh->bucket[hash % IXFS_HASH_BUCKETS];
 
     while (ni != IXFS_HASH_CHAIN_END) {
         uint32_t ei = dh->nodes[ni].entry_index;
@@ -304,6 +304,10 @@ int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *
         uint32_t disk_block;
         struct ixfs_dir_entry *de;
 
+        if (dh->nodes[ni].hash != hash) {
+            ni = dh->nodes[ni].next;
+            continue;
+        }
         disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
         if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0)
             return -1;

@@ -1810,8 +1810,13 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     TEST_ASSERT(ixfs_extent_map(&v->inode, 3u, 103u) == 0, "the hole is mapped");
     TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") != (struct vfs_node *)0, "and zz, past it, is found");
     vol->test_block_reads = 0;
-    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "gone"), VFS_NAME_ABSENT, "the index proves a name missing");
-    TEST_ASSERT(vol->test_block_reads < 5u, "without reading the folder again");
+    for (k = 0; k < 26u; k++) {
+        char gone[] = "gone?";
+
+        gone[4] = (char)('a' + k);
+        TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, gone), VFS_NAME_ABSENT, "the index proves a name missing");
+    }
+    TEST_ASSERT_EQ(vol->test_block_reads, 0u, "without reading the folder again, also where names share a bucket");
     TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_PRESENT, "and zz there");
     extents = v->inode.i_extent_count;
     v->inode.i_extent_count = 0;
