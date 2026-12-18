@@ -12,6 +12,10 @@ uint32_t ixfs_get_block(struct ixfs_volume *vol, const struct ixfs_inode *inode,
     uint32_t file_offset = 0;
     uint32_t ec;
 
+#ifdef KERNEL_TESTS
+    if (vol)
+        vol->test_block_lookups++;
+#endif
     (void)vol;  /* not needed for inline extents */
 
     /* Inline files have no disk blocks -- data lives in i_extents[] */

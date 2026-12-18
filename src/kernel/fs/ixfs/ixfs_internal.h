@@ -110,6 +110,8 @@ struct ixfs_volume {
     uint32_t                 withheld[IXFS_MAX_WITHHELD];  /* never allocated while mounted */
 #ifdef KERNEL_TESTS
     uint32_t                 test_block_reads;    /* ixfs_read_block calls */
+    uint32_t                 test_block_lookups;  /* ixfs_get_block calls */
+    uint64_t                 test_work_max;       /* the mount check's work budget; 0 = its own */
     /* Test failpoint: when nonzero, the write this many block writes from now
      * fails (1 = the next); with write_fail_sticky every later one fails too. */
     uint32_t                 test_write_fail_in;
@@ -214,6 +216,7 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_cancel_block(struct ixfs_volume *vol, uint32_t block);
+void     ixfs_bitmap_touch(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_bitmap_touch_all(struct ixfs_volume *vol);
 int      ixfs_owes_writes(const struct ixfs_volume *vol);
 int      ixfs_flush_bitmap(struct ixfs_volume *vol);
@@ -254,6 +257,7 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
  * block bitmap, one byte an inode, the folder queue, the name hashes of one
  * folder, two block buffers and the block a checksum flush takes. */
 uint64_t ixfs_mount_check_scratch(uint64_t total_blocks, uint64_t total_inodes);
+uint64_t ixfs_mount_check_work(uint64_t total_blocks, uint64_t total_inodes);
 
 /* Check a writable volume once at mount, before it is published. Blocks in
  * use that the bitmap calls free are marked and drifted free counts taken
@@ -267,6 +271,7 @@ const char *ixfs_mount_check_status(const struct ixfs_fsck_report *report, int r
 /* Blocks set in `expected` and clear in `actual`: in use, yet free to the
  * allocator. */
 uint32_t ixfs_fsck_count_unmarked(const uint8_t *expected, const uint8_t *actual, uint64_t nbits);
+void     ixfs_fsck_mark_blocks(struct ixfs_volume *vol, const uint8_t *expected);
 
 /* The free-inode rule: the allocator hands out an inode whose mode is 0,
  * so that, and only that, is a free inode everywhere. */

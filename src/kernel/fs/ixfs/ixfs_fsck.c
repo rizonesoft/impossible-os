@@ -344,6 +344,7 @@ struct fsck_scan {
     uint32_t                 buf2_ino_blk;  /* the inode-table block buf2 holds, 0 for none */
     uint32_t                 exp_pages, refc_pages, cls_pages, q_pages, names_pages, alike_pages;
     int                      mount;         /* the mount check: stop once writing is ruled out */
+    uint64_t                 work_max;      /* and at the work a sound volume can need (fsck_spend) */
     int                      withheld_full; /* more free inodes named than the volume can withhold */
 };
 
@@ -386,21 +387,45 @@ static int fsck_gate(const struct fsck_scan *s)
         return 0;
     return !(r->structural_corruption || r->incomplete || r->superblock_errors || r->inode_errors ||
              r->name_errors || r->cross_links || r->journal_errors || r->snapshot_errors ||
-             r->unverified_blocks || s->withheld_full);
+             r->unverified_blocks || r->over_budget || s->withheld_full);
 }
 
 /* The mount check only asks whether the volume may be written, so the first
- * damage that rules it out ends it: damaged maps can make the rest of a scan
- * cost many times the volume. Every read asks (fsck_read), so no pass reads
- * on after it. The repair tool reports everything. */
+ * damage that rules it out ends it. Every read asks (fsck_read), so no pass
+ * reads on after it. The repair tool reports everything. */
 static int fsck_decided(const struct fsck_scan *s)
 {
     return s->mount && !fsck_gate(s);
 }
 
+/* The most work the check of a sound volume takes, in blocks read and blocks
+ * claimed by extents: each block is read once and claimed once, and an inode
+ * costs at most four reads more (a folder's own inode again, the two a torn
+ * create at its end takes, a name read back to compare). A volume with
+ * snapshots, whose blocks are shared, is already read-only. */
+uint64_t ixfs_mount_check_work(uint64_t total_blocks, uint64_t total_inodes)
+{
+    return 2u * total_blocks + 4u * total_inodes;
+}
+
+/* Charge `n` to the mount check's budget: 1 while it lasts. A volume that asks
+ * for more than a sound one can is damaged, whatever the damage, so this one
+ * bound holds where no pass saw anything wrong. */
+static int fsck_spend(struct fsck_scan *s, uint64_t n)
+{
+    if (!s->mount)
+        return 1;
+    if (n > s->work_max - s->r->work) {
+        s->r->over_budget = 1;
+        return 0;
+    }
+    s->r->work += n;
+    return 1;
+}
+
 static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
 {
-    if (fsck_decided(s))
+    if (fsck_decided(s) || !fsck_spend(s, 1u))
         return -1;
     s->r->reads++;
     return ixfs_disk_read(s->vol, blk, buf);
@@ -608,17 +633,6 @@ static int fsck_all_zero(const void *p, uint32_t n)
     return 1;
 }
 
-/* The blocks a folder's extents map, at most the volume's. */
-static uint32_t fsck_dir_mapped(const struct fsck_scan *s, const struct ixfs_inode *dir)
-{
-    uint32_t i, nx = ixfs_extent_count_clamped(dir);
-    uint64_t n = 0;
-
-    for (i = 0; i < nx; i++)
-        n += dir->i_extents[i].e_count;
-    return n > s->total_blocks ? (uint32_t)s->total_blocks : (uint32_t)n;
-}
-
 /* Names in a listing block past its folder's end, from slot `first` of the
  * folder on. A create writes its entry before the size that publishes it,
  * so a crash leaves at most one, in the first slot past the end, and it
@@ -748,6 +762,21 @@ static uint32_t fsck_inode_shape(const struct ixfs_inode *in, uint8_t *cls)
     return errors;
 }
 
+/* Claim an inode's blocks, charged before they are walked. */
+static uint32_t fsck_claim(struct fsck_scan *s, const struct ixfs_inode *in, int count_cross)
+{
+    uint32_t ei, ne = (in->i_extent_flags & IXFS_INLINE) ? 0 : ixfs_extent_count_clamped(in);
+    uint64_t n = 0;
+
+    for (ei = 0; ei < ne; ei++)
+        if (in->i_extents[ei].e_start != 0)
+            n += in->i_extents[ei].e_count;
+    if (!fsck_spend(s, n))
+        return 0;
+    return ixfs_fsck_scan_extents(in, s->expected, s->refc, s->total_blocks, s->data_start, count_cross,
+                                  s->mount, &s->r->cross_links);
+}
+
 /* Pass 3: the inode table, a block at a time. Each inode is classified once
  * here, so the folder walk never reads an inode it names; a table block that
  * cannot be read leaves its inodes unknown (BAD) and the evidence incomplete. */
@@ -788,9 +817,7 @@ static void fsck_scan_inodes(struct fsck_scan *s)
                 if (entries > s->max_entries)
                     s->max_entries = entries < s->total_inodes ? (uint32_t)entries : s->total_inodes;
             }
-            r->inode_errors += ixfs_fsck_scan_extents(&in, s->expected, s->refc, s->total_blocks,
-                                                      s->data_start, 1 /*detect cross-links*/, s->mount,
-                                                      &r->cross_links);
+            r->inode_errors += fsck_claim(s, &in, 1 /*detect cross-links*/);
         }
     }
 }
@@ -845,8 +872,7 @@ static void fsck_scan_snapshots(struct fsck_scan *s)
                     continue;       /* inode 0 is reserved */
                 bad = fsck_inode_shape(&in, &cls);
                 if (!ixfs_inode_is_free(&in))
-                    bad += ixfs_fsck_scan_extents(&in, s->expected, s->refc, s->total_blocks,
-                                                  s->data_start, 0 /*no cross-link flag*/, s->mount, &r->cross_links);
+                    bad += fsck_claim(s, &in, 0 /*no cross-link flag*/);
                 if (bad != 0 && r->snapshot_errors != 0xFFFFFFFFu)
                     r->snapshot_errors++;
                 if (fsck_decided(s))
@@ -965,6 +991,34 @@ static void fsck_alike_names(struct fsck_scan *s, const struct ixfs_inode *dir, 
     }
 }
 
+/* Blocks a folder maps past its end (listing block `from` on) hold no names
+ * either. Run by run: a hole, however long, costs one step. */
+static void fsck_dir_tail(struct fsck_scan *s, const struct ixfs_inode *dir, uint32_t from, uint32_t entries,
+                          uint32_t *trail, uint32_t *torn)
+{
+    const uint32_t per = (uint32_t)IXFS_DIRENTS_PER_BLOCK;
+    uint32_t i, nx = ixfs_extent_count_clamped(dir);
+    uint64_t at = 0, m, end;
+
+    for (i = 0; i < nx && at < s->total_blocks; i++, at = end) {
+        uint64_t start = dir->i_extents[i].e_start;
+
+        end = at + dir->i_extents[i].e_count;
+        if (start == 0)
+            continue;
+        for (m = at > from ? at : from; m < end && m < s->total_blocks; m++) {
+            uint64_t blk = start + (m - at);
+
+            if (blk < s->data_start || blk >= s->total_blocks ||
+                fsck_read_checked(s, (uint32_t)blk, s->buf) != 0) {
+                s->r->incomplete = 1;
+                return;
+            }
+            fsck_trailing(s, s->buf, (uint32_t)m * per, entries, trail, torn);
+        }
+    }
+}
+
 /* Pass 5: the folders, from the root, reading the blocks lookup reads: the
  * listing is i_size bytes, and every block of it must be mapped inside the
  * data region and readable, or the walk is incomplete. Each inode may be
@@ -1069,23 +1123,9 @@ static void fsck_walk(struct fsck_scan *s)
                 fsck_trailing(s, s->buf, b * per, entries, &trail, &torn);
         }
         if (b == nblocks) {
-            uint32_t mapped = fsck_dir_mapped(s, &dir), m;
-
-            /* Blocks the folder maps past its end hold no names either. */
-            for (m = nblocks; m < mapped; m++) {
-                uint32_t blk = ixfs_get_block(s->vol, &dir, m);
-
-                if (blk == 0)
-                    continue;
-                if (blk < s->data_start || (uint64_t)blk >= s->total_blocks ||
-                    fsck_read_checked(s, blk, s->buf) != 0) {
-                    r->incomplete = 1;
-                    break;
-                }
-                fsck_trailing(s, s->buf, m * per, entries, &trail, &torn);
-            }
+            fsck_dir_tail(s, &dir, nblocks, entries, &trail, &torn);
             if (trail == 1u && torn < s->total_inodes &&
-                       (s->cls[torn] & FSCK_INO_TYPE) != FSCK_INO_FREE) {
+                (s->cls[torn] & FSCK_INO_TYPE) != FSCK_INO_FREE) {
                 struct ixfs_inode t;
 
                 if (fsck_read_inode(s, torn, &t) != 0)
@@ -1128,6 +1168,22 @@ static uint32_t fsck_free_inodes(const struct fsck_scan *s)
     return n;
 }
 
+/* Mark in the volume's bitmap every block set in `expected`; only a bitmap
+ * block that gains a mark is owed to the disk. */
+void ixfs_fsck_mark_blocks(struct ixfs_volume *vol, const uint8_t *expected)
+{
+    uint64_t at, n, total = vol->sb.s_total_blocks;
+
+    for (at = 0; at < total; at += n) {
+        n = total - at < IXFS_BLOCKS_PER_GROUP ? total - at : IXFS_BLOCKS_PER_GROUP;
+        if (ixfs_fsck_count_unmarked(expected + at / 8u, vol->block_bitmap + at / 8u, n) == 0)
+            continue;
+        (void)ixfs_fsck_reconcile_bitmap(expected + at / 8u, vol->block_bitmap + at / 8u, (uint32_t)n, 1);
+        ixfs_bitmap_touch(vol, (uint32_t)at);
+    }
+    ixfs_init_groups(vol);
+}
+
 /* Mark every block in use that the bitmap calls free, then take both free
  * counts from the bitmap and the table: blocks marked with no owner stay
  * counted as used. 0 when nothing was due or it reached the disk; -1 when a
@@ -1140,11 +1196,8 @@ static int fsck_mark_and_recount(struct fsck_scan *s)
     uint32_t unmarked = s->r->unmarked_blocks;
     uint64_t free_blocks;
 
-    if (unmarked != 0) {
-        (void)ixfs_fsck_reconcile_bitmap(s->expected, vol->block_bitmap, (uint32_t)s->total_blocks, 1);
-        ixfs_bitmap_touch_all(vol);
-        ixfs_init_groups(vol);
-    }
+    if (unmarked != 0)
+        ixfs_fsck_mark_blocks(vol, s->expected);
     free_blocks = s->total_blocks - fsck_popcount(vol->block_bitmap, s->total_blocks);
     if (unmarked == 0 && vol->sb.s_free_blocks == free_blocks && vol->sb.s_free_inodes == free_inodes)
         return 0;
@@ -1214,6 +1267,11 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
      * Q170). */
     s.buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     geo = s.buf ? fsck_geometry(&s) : -1;
+    s.work_max = ixfs_mount_check_work(s.total_blocks, s.total_inodes);
+#ifdef KERNEL_TESTS
+    if (vol->test_work_max)
+        s.work_max = vol->test_work_max;
+#endif
     s.mount = 1;                        /* the superblock is read and judged whatever else is wrong */
     if (geo == 0 && need > IXFS_MOUNT_CHECK_BUDGET)
         klog(LOG_WARN, "ixfs", "IXFS: mount check cannot run: %u blocks and %u inodes need %u KiB, over %u KiB",
@@ -1245,12 +1303,13 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
         vol->read_only = 1;
         klog(LOG_WARN, "ixfs",
              "IXFS: mount check found damage (inodes %u, shared blocks %u, names %u, bad entries %u, "
-             "folder blocks failing or without a checksum %u/%u, snapshots %u%s%s): mounted read-only",
+             "folder blocks failing or without a checksum %u/%u, snapshots %u%s%s%s): mounted read-only",
              (uint64_t)report->inode_errors, (uint64_t)report->cross_links, (uint64_t)report->name_errors,
              (uint64_t)report->bad_dirents, (uint64_t)report->listing_checksum_errors,
              (uint64_t)report->unverified_blocks, (uint64_t)report->snapshot_errors,
              report->incomplete ? ", unreadable or incomplete" : "",
-             report->structural_corruption ? ", layout" : "");
+             report->structural_corruption ? ", layout" : "",
+             report->over_budget ? ", more work than a sound volume" : "");
         rc = 1;
         goto out;
     }

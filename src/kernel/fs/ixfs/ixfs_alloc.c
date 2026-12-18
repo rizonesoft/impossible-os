@@ -22,7 +22,7 @@ int bitmap_test(const uint8_t *bmap, uint32_t bit)
 }
 
 /* The bitmap block covering `block` is owed to the disk. */
-static void ixfs_bitmap_touch(struct ixfs_volume *vol, uint32_t block)
+void ixfs_bitmap_touch(struct ixfs_volume *vol, uint32_t block)
 {
     uint32_t bi = block / IXFS_BLOCKS_PER_GROUP;
 
@@ -211,7 +211,7 @@ void ixfs_cancel_block(struct ixfs_volume *vol, uint32_t block)
     ixfs_release_block(vol, block, 0);
 }
 
-/* Every bitmap block is owed to the disk: a format or a repair rewrote it. */
+/* Every bitmap block is owed to the disk: a format rewrote it. */
 void ixfs_bitmap_touch_all(struct ixfs_volume *vol)
 {
     __builtin_memset(vol->bitmap_dirty, 0xFF, sizeof(vol->bitmap_dirty));

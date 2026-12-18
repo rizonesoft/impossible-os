@@ -2656,6 +2656,7 @@ static void test_ixfs_flush_writes_changes(void)
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
     TEST_SCRATCH_KBUF(bm, 3u * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(used, 3u * IXFS_BLOCK_SIZE);
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct ixfs_fsck_report r;
@@ -2733,6 +2734,7 @@ static void test_ixfs_flush_writes_changes(void)
     /* Three groups: an allocation in the second writes that bitmap block. */
     __builtin_memset(m.data, 0, 8u * IXFS_BLOCK_SIZE);
     __builtin_memset((void *)bm, 0, 3u * IXFS_BLOCK_SIZE);
+    __builtin_memset((void *)used, 0, 3u * IXFS_BLOCK_SIZE);
     vol->dev = &d;
     ixfs_cache_init(vol);
     vol->block_bitmap = (uint8_t *)bm;
@@ -2759,7 +2761,12 @@ static void test_ixfs_flush_writes_changes(void)
     TEST_ASSERT(ixfs_flush_bitmap(vol) == 0 && m.data[2u * IXFS_BLOCK_SIZE] == 0u, "and the next flush makes it");
     ixfs_bitmap_touch_all(vol);
     before = m.writes;
-    TEST_ASSERT(ixfs_flush_bitmap(vol) == 0 && m.writes == before + 3u, "a repair writes them all");
+    TEST_ASSERT(ixfs_flush_bitmap(vol) == 0 && m.writes == before + 3u, "a format writes them all");
+    ((uint8_t *)used)[IXFS_BLOCK_SIZE + 1u] = 0x10u;
+    ixfs_fsck_mark_blocks(vol, (const uint8_t *)used);
+    before = m.writes;
+    TEST_ASSERT(ixfs_flush_bitmap(vol) == 0 && m.writes == before + 1u, "a repair of one mark writes its block");
+    TEST_ASSERT_EQ(m.data[2u * IXFS_BLOCK_SIZE + 1u], 0x10u, "with the mark");
     vol->block_bitmap = (uint8_t *)0;   /* the scratch buffer's, not the volume's */
     ixfs_mc_release(vol);
 
@@ -2788,6 +2795,7 @@ static void test_ixfs_damage_costs_no_more(void)
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct ixfs_fsck_report r;
+    uint32_t lookups;
     struct blkdev d;
     uint32_t writes = 0, i;
 
@@ -2820,6 +2828,34 @@ static void test_ixfs_damage_costs_no_more(void)
     TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.incomplete != 0u, "an unreadable inode block stops the check");
     TEST_ASSERT_EQ(r.reads, 2u, "at that block");
     m.bad_block = 0;
+
+    /* A hole after the listing costs the check nothing. */
+    vol->read_only = 0;
+    vol->test_block_lookups = 0;
+    TEST_ASSERT_EQ(ixfs_mount_check(vol, &r), 0, "a sound volume is checked");
+    lookups = vol->test_block_lookups;
+    ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_extents[1].e_start = 0;
+    ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_extents[1].e_count = 40u;
+    ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_extent_count = 2u;
+    ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_blocks += 40u;
+    vol->test_block_lookups = 0;
+    TEST_ASSERT_EQ(ixfs_mount_check(vol, &r), 0, "and so is one whose root maps a hole past its end");
+    TEST_ASSERT_EQ(vol->test_block_lookups, lookups, "with no look at each block of the hole");
+
+    /* One bound, whatever the damage: the work a sound volume can need. */
+    TEST_ASSERT(r.work != 0u && r.work <= ixfs_mount_check_work(vol->sb.s_total_blocks, vol->sb.s_total_inodes),
+                "a sound volume is within the budget");
+    vol->test_work_max = r.work;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 0 && vol->read_only == 0u, "and passes on exactly what it needs");
+    vol->test_work_max--;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && vol->read_only == 1u && r.over_budget == 1,
+                "a volume that asks for more mounts read-only");
+    TEST_ASSERT_EQ(r.work, vol->test_work_max, "once the budget is spent");
+    vol->read_only = 0;
+    vol->test_work_max = 1u;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.reads == 2u && r.inode_errors == 0u,
+                "and reads nothing after it, with no damage seen");
+    vol->test_work_max = 0;
 
     /* The root's listing moved to three blocks: with no stored checksum,
      * with a second "." in the first, with two names past its end there. */

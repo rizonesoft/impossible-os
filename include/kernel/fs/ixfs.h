@@ -309,6 +309,8 @@ struct ixfs_fsck_report {
     uint32_t snapshot_errors;      /* a snapshot whose saved table or extents cannot all be followed,
                                     * or a count unlike the table's active entries */
     uint32_t reads;                /* device reads the check made */
+    uint64_t work;                 /* blocks the mount check read and claimed */
+    int      over_budget;          /* 1 = it asked for more than a sound volume needs, and stopped */
     uint32_t scratch_kib;          /* scratch its geometry needs (ixfs_mount_check_scratch) */
     uint64_t scratch_bytes;        /* scratch it held at once, counted from its allocations */
     int      incomplete;           /* 1 = a read failed or a listing had a hole: repair refused */
