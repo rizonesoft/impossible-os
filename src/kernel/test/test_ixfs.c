@@ -2139,6 +2139,7 @@ struct ixfs_mc_disk {
     uint32_t  cut_after;
     uint8_t  *synced;            /* what a device cache that reorders has put on the medium: every second
                                   * write since the last flush, and the one the cut follows; NULL = all */
+    uint32_t  fail_flush_in;     /* the device flush this many from now fails */
     uint32_t  unsynced;          /* writes since the last flush */
     uint8_t  *touch;             /* every write sets it: a change made while a save runs */
     const char *hive, *other;    /* with `touch`: the hive being saved, and one that is not */
@@ -2202,6 +2203,8 @@ static int ixfs_mc_flush(void *data)
 {
     struct ixfs_mc_disk *m = (struct ixfs_mc_disk *)data;
 
+    if (m->fail_flush_in != 0 && --m->fail_flush_in == 0)
+        return -1;
     m->syncs++;
     if (m->synced && m->cut && m->cut_after != 0) {
         __builtin_memcpy(m->synced, m->data, (uint64_t)m->blocks * IXFS_BLOCK_SIZE);
@@ -3454,6 +3457,37 @@ static int ixfs_mc_new(struct ixfs_volume *vol, const char *name, uint8_t type, 
     if (!n)
         return -1;
     return !write || n->ops->write(n, 0, 5u, (uint8_t *)"bytes") == 5 ? 0 : -1;
+}
+
+/* The flush that puts a folder's new size on the medium fails: no name is
+ * written, and the next create flushes the size again before its name. */
+static void test_ixfs_folder_size_flush_fails(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0, left;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
+                "a RAM volume formats and mounts");
+    m.fail_flush_in = 2u;       /* the listing block's flush, then the size's */
+    TEST_ASSERT_EQ(ixfs_mc_new(vol, "n", VFS_FILE, 0), -1, "a create whose size flush fails");
+    TEST_ASSERT_EQ(m.fail_flush_in, 0u, "(it failed)");
+    TEST_ASSERT_EQ(ixfs_get_vnode(vol, IXFS_ROOT_INODE)->inode.i_size,
+                   2u * (uint32_t)sizeof(struct ixfs_dir_entry), "leaves the size as it was");
+    m.fail_flush_in = 100u;
+    TEST_ASSERT_EQ(ixfs_mc_new(vol, "n", VFS_FILE, 0), 0, "the next one is made");
+    left = m.fail_flush_in;
+    TEST_ASSERT_EQ(left, 98u, "after both flushes again");
+    m.fail_flush_in = 0;
+    ixfs_mc_release(vol);
 }
 
 /* Power lost after any device write of a create or a delete, with a device
@@ -4903,6 +4937,8 @@ void test_register_ixfs(void)
                             test_ixfs_free_inode_search_is_short, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the largest volume passes the mount check", test_ixfs_mount_check_largest_volume,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a folder size whose flush fails is flushed again",
+                            test_ixfs_folder_size_flush_fails, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder change cut short mounts writable",
                             test_ixfs_folder_changes_cut_short, TEST_CAT_FS);
     test_suite_register_cat("IXFS: names past a folder's end no create left",

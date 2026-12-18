@@ -903,8 +903,10 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         /* A new block is mapped by the same write that covers it. One mapped
          * before (a listing made with its size at its last name) is not: its
          * size is on the medium before the name is. */
-        if (!grew && ixfs_cache_flush_sync(vol) != 0)
+        if (!grew && ixfs_cache_flush_sync(vol) != 0) {
+            pv->inode.i_size = old_size;    /* the next name flushes it again */
             goto undo_child;
+        }
     }
 
     memset(&new_inode, 0, sizeof(new_inode));

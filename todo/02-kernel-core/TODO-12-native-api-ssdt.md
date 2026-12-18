@@ -3311,6 +3311,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - A folder's size now covers its whole last block before a name goes in it, so no order of later writes leaves a name past the end (`ixfs_create_node`); the size used to be written after the name
   - `test_ixfs_folder_changes_cut_short` cuts a file made and written whose inode lies in another table block, with both halves of a reordering cache
   - A name an older kernel left past the end, naming a free inode, has that inode withheld; `test_ixfs_mount_check_torn_append`
+  - When the flush of that size fails, the next create flushes it again before its name; `test_ixfs_folder_size_flush_fails`
 
 ## 52. Review follow-up: The mount check trusts one read, and power off waits for a running hive save
 
