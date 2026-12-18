@@ -410,6 +410,15 @@ def test_a_long_steer_folded_into_a_paste_chip_is_still_delivered(tmp_path, serv
     assert r.returncode == 0 and "delivered to mechanics" in r.stdout, r.stderr + r.stdout
 
 
+def test_a_section_sign_in_a_steer_is_typed_as_a_word(tmp_path, servers):
+    """2026-12-18: a wrapped steer naming a roadmap section by its sign could not be proven whole and stayed unsubmitted."""
+    sock = servers("steers")
+    root = _fake_claude(tmp_path, sock, FAKE_BOX_STUCK)             # Enter never clears the box, so the text stays visible
+    _steer(tmp_path, root, message="build T14 \u00a717 next")
+    screen = subprocess.run(["tmux", "-S", sock, "capture-pane", "-p", "-t", "=w10:"], capture_output=True, text=True, timeout=20).stdout
+    assert "build T14 section 17 next" in screen, screen
+
+
 def test_steer_into_a_claude_selection_menu_types_nothing(tmp_path, servers):
     root = _fake_claude(tmp_path, servers("steerm"), FAKE_MENU)
     r = _steer(tmp_path, root)

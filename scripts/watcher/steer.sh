@@ -26,6 +26,9 @@ ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROO
 ROOT=${WATCHER_ROOT:-$ROOT}                          # a test's private primary checkout (panes.py honours it too)
 D=$ROOT/.claude/overnight/watcher
 MSG=${MSG//$'\n'/ }
+# A wrapped row with any non-ASCII character can never be proven to hold the steer (panes.py _wrapped_equal), so the one
+# such sign roadmap addresses carry is spelled out (2026-12-18: a steer naming a section by its sign was left unsubmitted).
+MSG=${MSG//$'\u00a7'/section }
 # Types MSG into the writer's pane exactly: tmux reads a trailing ";" of an argument as a command separator (and "\;"
 # as an escape that also eats a backslash), so trailing semicolons go as hex keys, which tmux never parses.
 type_text() {
