@@ -1635,6 +1635,11 @@ static void test_ixfs_create_growth_undone(void)
     made = ixfs_dir_ops.create_node(&v->node, "w", VFS_DIRECTORY, &err);
     TEST_ASSERT(made == (struct vfs_node *)0 && vol->test_block_reads <= 2u,
                 "a full volume reads only the listing, not the free slot's block again");
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "w"), VFS_NAME_ABSENT, "a name in neither block is absent");
+    TEST_ASSERT(vol->test_block_reads <= 2u, "each block read once, not once for every entry");
+    v->inode.i_size = (2u * IXFS_DIRENTS_PER_BLOCK + 1u) * sizeof(struct ixfs_dir_entry);
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "w"), VFS_NAME_UNKNOWN, "unless a block has no place");
 
     /* One free block: the folder grows by it, the new folder's own block
      * cannot be had, and the growth is taken back. */
@@ -2605,6 +2610,19 @@ static void test_ixfs_hive_save_cut_short(void)
         __builtin_memset(ixfs_mc_inode(&m, ino), 0, sizeof(struct ixfs_inode));
         TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->nwithheld == 1u, "such a name mounts, withheld");
         path[0] = ixfs_hv_letter(vol);
+        {
+            char top[] = "Z:\\";
+            struct vfs_node *root;
+
+            top[0] = path[0];
+            root = vfs_open(top, VFS_O_READ);
+            TEST_ASSERT(root != (struct vfs_node *)0, "with its folder open");
+            if (root) {
+                TEST_ASSERT_EQ(root->ops->name_state(root, "a.hiv.LOG"), VFS_NAME_ABSENT, "it names no file");
+                TEST_ASSERT_EQ(root->ops->name_state(root, "a.hiv"), VFS_NAME_PRESENT, "and the hive is one");
+                (void)vfs_close(root);
+            }
+        }
         TEST_ASSERT_EQ(ixfs_hv_save(path, 'O'), 0, "and the hive still saves");
         TEST_ASSERT_EQ(ixfs_hv_loads(path, (uint8_t *)buf, 16384u), 'O', "and loads");
         (void)vfs_unmount(path[0]);

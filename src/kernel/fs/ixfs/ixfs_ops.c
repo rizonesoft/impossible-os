@@ -708,20 +708,21 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
     return (struct vfs_node *)0;
 }
 
-/* One pass over a folder's listing for a create, each block read once. The
+/* One pass over a folder's listing, each block read once. The
  * name has to be proven absent, as FAT32's create proves it
  * (fat32_create_file_vol): 0 when it is, 1 for a name found (in any case),
- * -1 for a block that cannot be read or a hole the folder's size covers. The
- * first free slot is noted in *free_slot, IXFS_NO_SLOT when there is none. */
+ * -1 for a block that cannot be read or a hole the folder's size covers. *slot
+ * is the first free slot, IXFS_NO_SLOT when there is none, or the slot the
+ * name was found in, whose block is then in `buf`. */
 #define IXFS_NO_SLOT 0xFFFFFFFFu
 
-static int ixfs_create_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const char *name,
-                            uint8_t *buf, uint32_t *free_slot)
+static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const char *name,
+                          uint8_t *buf, uint32_t *slot)
 {
     uint32_t total = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
     uint32_t i;
 
-    *free_slot = IXFS_NO_SLOT;
+    *slot = IXFS_NO_SLOT;
     for (i = 0; i < total; i++) {
         const struct ixfs_dir_entry *de;
         uint32_t in_blk = i % IXFS_DIRENTS_PER_BLOCK;
@@ -734,13 +735,39 @@ static int ixfs_create_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, cons
         }
         de = (const struct ixfs_dir_entry *)buf + in_blk;
         if (de->d_inode == 0) {
-            if (*free_slot == IXFS_NO_SLOT)
-                *free_slot = i;
+            if (*slot == IXFS_NO_SLOT)
+                *slot = i;
         } else if (ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
+            *slot = i;
             return 1;
         }
     }
     return 0;
+}
+
+/* VFS_NAME_* for `name` in `node`. A name whose inode is free has no file
+ * behind it, so it is absent. Under the volume lock. */
+static int ixfs_name_state(struct vfs_node *node, const char *name)
+{
+    struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
+    struct ixfs_inode inode;
+    uint32_t slot;
+    int found, rc = VFS_NAME_UNKNOWN;
+    uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+
+    if (!buf)
+        return VFS_NAME_UNKNOWN;
+    found = ixfs_name_scan(v->vol, v, name, buf, &slot);
+    if (found == 0) {
+        rc = VFS_NAME_ABSENT;
+    } else if (found > 0) {
+        const struct ixfs_dir_entry *de = (const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK;
+
+        if (ixfs_read_inode(v->vol, de->d_inode, &inode) == 0)
+            rc = ixfs_inode_is_free(&inode) ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;
+    }
+    kfree(buf);
+    return rc;
 }
 
 /* Make `name` in the folder `parent` and return its node holding one
@@ -797,7 +824,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
     if (!lbuf || !ibuf || (type == VFS_DIRECTORY && !cbuf))
         goto out;
 
-    found = ixfs_create_scan(vol, pv, name, lbuf, &free_slot);
+    found = ixfs_name_scan(vol, pv, name, lbuf, &free_slot);
     if (found != 0) {
         if (found > 0)
             *err = -VFS_OPEN_EEXIST;
@@ -1515,6 +1542,13 @@ static int ixfs_l_readdir_entry(struct vfs_node *n, uint32_t i, struct vfs_diren
     return rc;
 }
 
+static int ixfs_l_name_state(struct vfs_node *n, const char *name)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_name_state(n, name));
+    return rc;
+}
+
 static struct vfs_node *ixfs_l_finddir(struct vfs_node *n, const char *name)
 {
     struct vfs_node *r;
@@ -1595,6 +1629,7 @@ struct vfs_ops ixfs_dir_ops = {
     .write   = (void *)0,
     .readdir_entry = ixfs_l_readdir_entry,
     .finddir = ixfs_l_finddir,
+    .name_state = ixfs_l_name_state,
     .create  = ixfs_l_create,
     .create_node = ixfs_l_create_node,
     .unlink  = ixfs_l_unlink,

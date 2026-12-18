@@ -109,6 +109,7 @@ static int fat32_grow_zero(struct fat32_volume *vol, struct fat32_file *f, struc
 static int fat32_readdir_into(struct vfs_node *node, uint32_t index,
                               struct vfs_dirent *out);
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name);
+static int fat32_name_state(struct vfs_node *node, const char *name);
 static int fat32_vfs_create(struct vfs_node *parent, const char *name,
                             uint8_t type);
 static int fat32_vfs_unlink(struct vfs_node *parent, const char *name);
@@ -187,6 +188,7 @@ struct vfs_ops fat32_dir_ops = {
     .write   = (void *)0,
     .readdir_entry = fat32_readdir_into,
     .finddir = fat32_finddir,
+    .name_state = fat32_name_state,
     .create  = fat32_vfs_create,
     .unlink  = fat32_vfs_unlink,
     .rename  = fat32_vfs_rename,
@@ -1129,6 +1131,29 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
         found = fat32_open_node_locked(vol, dir_cluster, slot, node);
     fat32_unlock(vol);
     return found;
+}
+
+/* VFS_NAME_* for `name` in `node`, by its long or its 8.3 spelling: every
+ * window of the listing is read under one hold of the volume lock, so a name
+ * deleted meanwhile cannot move another past the walk. */
+static int fat32_name_state(struct vfs_node *node, const char *name)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    uint32_t dir_cluster = vol ? dir_cluster_from_node(node) : 0;
+    struct fat32_file *slot = (struct fat32_file *)0;
+    char shown[FAT32_SFN_STR];
+    uint32_t i;
+    int rc;
+
+    if (!dir_cluster || fat32_lock(vol) != 0)
+        return VFS_NAME_UNKNOWN;
+    for (i = 0; (rc = fat32_dir_listing_at(vol, dir_cluster, i, &slot)) == 0; i++) {
+        fat32_short_name_to_str(slot->sfn, shown);
+        if (fat32_strcasecmp(slot->node.name, name) || fat32_strcasecmp(shown, name))
+            break;
+    }
+    fat32_unlock(vol);
+    return rc == 0 ? VFS_NAME_PRESENT : rc > 0 ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
 }
 
 /* ---- VFS wrapper functions ---- */

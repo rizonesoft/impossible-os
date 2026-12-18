@@ -225,6 +225,10 @@ struct vfs_ops {
      * made, and no other create or unlink can take it in between. Optional:
      * without it an open creates by name and looks the name up again. */
     struct vfs_node *(*create_node)(struct vfs_node *parent, const char *name, uint8_t type, int *err);
+    /* VFS_NAME_* for `name` in the directory `dir`: one pass over its listing
+     * under one hold of the driver's lock. Optional: without it the entries
+     * are asked for one at a time. */
+    int      (*name_state)(struct vfs_node *dir, const char *name);
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */

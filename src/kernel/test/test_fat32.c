@@ -12736,6 +12736,7 @@ static void test_fat32_unread_folder_is_not_a_missing_name(void)
     char sub[] = "Z:\\Sub\\H.HIV", dir[] = "Z:\\Sub", below[] = "Z:\\A.HIV\\X", none[] = "Z:\\Gone\\H.HIV";
     char top[] = "Z:\\";
     uint8_t held = 9, stale = 9;
+    struct vfs_node *root;
 
     if (hx_open(&h) != 0)
         return;
@@ -12745,6 +12746,13 @@ static void test_fat32_unread_folder_is_not_a_missing_name(void)
     TEST_ASSERT(hx_save(&h, 'O') == 0 && vfs_create(dir, VFS_DIRECTORY) == 0, "a hive and a folder");
     TEST_ASSERT_EQ(vfs_name_state(h.hive), VFS_NAME_PRESENT, "it is there");
     TEST_ASSERT_EQ(vfs_name_state(top), VFS_NAME_PRESENT, "and so is the root");
+    root = vfs_open(top, VFS_O_READ);
+    TEST_ASSERT(root != NULL, "which opens");
+    if (root) {
+        TEST_ASSERT_EQ(root->ops->name_state(root, "sub"), VFS_NAME_PRESENT, "and lists the folder");
+        TEST_ASSERT_EQ(root->ops->name_state(root, "gone"), VFS_NAME_ABSENT, "and not another name");
+        (void)vfs_close(root);
+    }
     TEST_ASSERT_EQ(vfs_name_state(sub), VFS_NAME_ABSENT, "nothing is in the folder");
     TEST_ASSERT_EQ(vfs_name_state(none), VFS_NAME_ABSENT, "nor in a folder that is not there");
     TEST_ASSERT_EQ(vfs_name_state(below), VFS_NAME_ABSENT, "nor inside a file");

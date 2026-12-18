@@ -817,6 +817,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Round 1: a hive loaded by a program is proven, file and room, before its key is made, so an `NtLoadKey` that fails changes nothing; a load over `\Registry\Machine` itself is refused
 - [x] Round 1: a hive with an unnamed key, or a zero byte in a name, is refused whole; a value name over 255 characters is refused instead of cut to another's name
 - [x] Round 1: the folders of a hive are made as folders, and a path with no room for `.log` is refused; the flush test keeps every hive off `C:`
+- [x] Performance pass: whether a name is missing is one pass over its folder under one hold of the volume lock (the `name_state` operation of IXFS and FAT32), not a fresh listing for each entry
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.

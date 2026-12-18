@@ -1066,6 +1066,8 @@ static int dir_lists(struct vfs_node *dir, const char *name)
     uint32_t i;
     int rc;
 
+    if (dir->ops && dir->ops->name_state)
+        return dir->ops->name_state(dir, name);
     for (i = 0; (rc = vfs_readdir_entry(dir, i, &de)) == VFS_DIR_ENTRY; i++)
         if (names_equal(de.name, name) || (de.short_name[0] && names_equal(de.short_name, name)))
             return de.no_file ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;

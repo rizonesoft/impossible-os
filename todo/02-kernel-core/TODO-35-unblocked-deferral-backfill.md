@@ -75,8 +75,6 @@ No registry setting survives a restart until this section ships: `registry_load_
 - [ ] Wire `registry_load_hives()` into boot after `registry_populate_defaults()`; diagnose the GPF the original attempt hit rather than re-deferring on it.
 - [ ] A two-boot leg of the boot matrix: a setting written in the first boot is there in the second, after a clean restart and after a power cut
   - It also loads the backup while the hive cannot be read, and proves the two flushes after the fault clears leave the newer copy alone
-- [ ] The check for a missing file (`vfs.c`) rests on one listing of its folder, which takes the volume lock per name: a name deleted meanwhile can hide the journal
-  - From the review of 02-kernel-core/TODO-14 §17; one filesystem operation that looks for the name under one hold of the lock, with a test that deletes an earlier name between two steps
 - [ ] Per-hive flush status via `registry_flush_hive_checked()` so one dirty hive failing does not silently mask the others.
 - [ ] Two alternating journal files `SYSTEM.hive.log1`/`log2` with sequence numbers, matching the Windows NT dual-log scheme.
 - [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
