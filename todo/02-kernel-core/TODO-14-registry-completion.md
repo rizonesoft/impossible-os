@@ -821,6 +821,8 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Performance pass: whether a name is missing is one pass over its folder under one hold of the volume lock (the `name_state` operation of IXFS and FAT32), not a fresh listing for each entry
 - [x] Round 2: a load names its key with no empty part, and needs no new-key room when the key is there; a key name holding a separator is refused in a hive file
 - [x] Round 2: a hive folder whose making was cut short is made again, and "All hives saved" is logged only when they were
+- [x] Round 3: a load works on its own copy of the key path, counts only the keys that are missing, and applies the key-name rule to the root record too
+- [x] Round 3: a file looked for by name is found or missing after one read of its folder; a hive folder is removed only while its name still has nothing behind it
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.

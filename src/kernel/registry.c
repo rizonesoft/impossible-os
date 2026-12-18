@@ -4258,6 +4258,7 @@ static int hive_write_log(const char *log_path, hive_image_t *img)
     return rc;
 }
 
+#define HIVE_KEY_PATH_MAX 2048u  /* the path of a key a hive is loaded into */
 #define HIVE_PATH_MAX 160u      /* a hive's path with ".log" or ".bak" on its end */
 
 /* Cut short, the journal's path would be the hive's own. */
@@ -4546,37 +4547,27 @@ int hive_load(const char *filepath, reg_key_t *root)
     return rc;
 }
 
-long hive_load_key(const char *filepath, HKEY root, const char *subkey)
+static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
 {
     hive_image_t img;
-    uint32_t depth = 1u;
     const char *p;
     HKEY mount;
     long rc;
 
-    if (!filepath || !subkey)
-        return ERROR_INVALID_PARAMETER;
     /* Every part of the path has a name. A walk ends at an empty one, at a key
      * above the one asked for, and a root key is not one hive's to load over. */
-    for (p = subkey; *p; p++)
-        if (*p == '\\') {
-            if (p == subkey || p[1] == '\\' || p[1] == '\0')
-                return ERROR_INVALID_PARAMETER;
-            depth++;
-        }
-    if (p == subkey)
+    for (p = path; *p; p++)
+        if (*p == '\\' && (p == path || p[1] == '\\' || p[1] == '\0'))
+            return ERROR_INVALID_PARAMETER;
+    if (p == path)
         return ERROR_INVALID_PARAMETER;
     if (!vfs_is_mounted(filepath[0]) || hive_read_image(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
-    if (RegOpenKeyEx(root, subkey, 0, KEY_READ, &mount) == ERROR_SUCCESS) {
-        depth = 0;                          /* no key of the path is to be made */
-        RegCloseKey(mount);
-    }
-    if (!hive_image_has_room(&img, filepath, depth)) {
+    if (!hive_image_has_room(&img, filepath, reg_count_missing_components(reg_resolve_key(root), path))) {
         hive_image_free(&img);
         return ERROR_OUTOFMEMORY;
     }
-    rc = RegCreateKeyEx(root, subkey, 0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0, &mount, (uint32_t *)0);
+    rc = RegCreateKeyEx(root, path, 0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0, &mount, (uint32_t *)0);
     if (rc == ERROR_SUCCESS) {
         /* Only a pool another CPU filled since stops this now. What is there
          * then stays: the key may hold that CPU's changes too. */
@@ -4586,6 +4577,27 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey)
         RegCloseKey(mount);
     }
     hive_image_free(&img);
+    return rc;
+}
+
+long hive_load_key(const char *filepath, HKEY root, const char *subkey)
+{
+    char *path;
+    uint32_t i = 0;
+    long rc = ERROR_INVALID_PARAMETER;
+
+    if (!filepath || !subkey)
+        return ERROR_INVALID_PARAMETER;
+    /* A copy: the caller's may change while the file is read, and the path
+     * checked is the one loaded into. */
+    path = (char *)kmalloc(HIVE_KEY_PATH_MAX);
+    if (!path)
+        return ERROR_OUTOFMEMORY;
+    while (i < HIVE_KEY_PATH_MAX && (path[i] = subkey[i]) != '\0')
+        i++;
+    if (i < HIVE_KEY_PATH_MAX)
+        rc = hive_load_key_at(filepath, root, path);
+    kfree(path);
     return rc;
 }
 
@@ -4855,7 +4867,8 @@ static void hive_ensure_dirs(void)
                 dir[j] = '\0';
                 /* A name a crash left with no folder behind it goes first, as a file's does. */
                 if (vfs_name_state(dir) == VFS_NAME_ABSENT && vfs_create(dir, VFS_DIRECTORY) != 0 &&
-                    (vfs_unlink(dir) != 0 || vfs_create(dir, VFS_DIRECTORY) != 0))
+                    (vfs_name_state(dir) != VFS_NAME_ABSENT || vfs_unlink(dir) != 0 ||
+                     vfs_create(dir, VFS_DIRECTORY) != 0))
                     klog(LOG_WARN, "registry", "Folder '%s' could not be made", dir);
             }
             dir[j] = hive_table[i].path[j];

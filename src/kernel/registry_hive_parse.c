@@ -68,6 +68,20 @@ static int rd_name(hive_rd_t *r, uint32_t max, char *out)
     return 0;
 }
 
+/* A key's name, one the registry could hold: not empty, and with no separator,
+ * since a path never reaches a key that has one. */
+static int rd_key_name(hive_rd_t *r, char *out)
+{
+    uint32_t i;
+
+    if (rd_name(r, REG_MAX_KEY_NAME, out) < 0 || out[0] == '\0')
+        return -1;
+    for (i = 0; out[i]; i++)
+        if (out[i] == '\\')
+            return -1;
+    return 0;
+}
+
 typedef struct {
     hive_rd_t              rd;
     const hive_visitor_t  *vis;
@@ -102,9 +116,7 @@ static int walk_key(hive_walk_t *w, void *parent, uint32_t depth)
 
     if (depth == 0 || depth > HIVE_MAX_PARSE_DEPTH)
         return -1;
-    if (rd_name(&w->rd, REG_MAX_KEY_NAME, name) < 0 || name[0] == '\0') return -1;
-    for (i = 0; name[i]; i++)
-        if (name[i] == '\\') return -1;     /* a path never reaches such a key */
+    if (rd_key_name(&w->rd, name) < 0) return -1;
     if (rd_u16(&w->rd, &val_count) < 0) return -1;
     if (rd_u16(&w->rd, &child_count) < 0) return -1;
     w->keys++;
@@ -141,7 +153,7 @@ int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
      * holds: its name is read and bounded but not looked up. It carries the
      * full key name (hive_serialize_key emits up to REG_MAX_KEY_NAME); the
      * header's root_name[64] is a separate truncated quick-id field. */
-    if (rd_name(&w.rd, REG_MAX_KEY_NAME, root_name) < 0) return -1;
+    if (rd_key_name(&w.rd, root_name) < 0) return -1;
     if (rd_u16(&w.rd, &root_vals) < 0) return -1;
     if (rd_u16(&w.rd, &root_children) < 0) return -1;
     w.keys++;

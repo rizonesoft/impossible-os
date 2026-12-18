@@ -2158,6 +2158,7 @@ struct ixfs_mc_disk {
     uint64_t  zero_lba;          /* the next read of this sector comes back with zero_len bytes zeroed at */
     uint32_t  zero_at, zero_len; /* zero_at, once; zero_len 0 = none */
     uint32_t  zero_skip;         /* after this many whole reads of it */
+    char     *clear;             /* every read makes this string empty */
     void (*stall)(void);         /* the next write calls it, then fails */
 };
 
@@ -2170,6 +2171,8 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
         return -1;
     if (m->bad_block != 0 && first <= m->bad_block && m->bad_block <= last)
         return -1;
+    if (m->clear)
+        m->clear[0] = '\0';
     __builtin_memcpy(buf, m->data + lba * 512u, (uint64_t)count * 512u);
     if (m->zero_len != 0 && lba <= m->zero_lba && m->zero_lba < lba + count && m->zero_skip != 0) {
         m->zero_skip--;
@@ -2636,7 +2639,7 @@ static void test_ixfs_hive_save_cut_short(void)
             }
             vol->test_block_reads = 0;
             TEST_ASSERT_EQ(vfs_name_state(gone), VFS_NAME_ABSENT, "a name among a dozen others is missing");
-            TEST_ASSERT(vol->test_block_reads < 40u, "found by one pass, not one for each of them");
+            TEST_ASSERT(vol->test_block_reads <= 2u, "found by one read of each block of the folder");
         }
         (void)vfs_unmount(path[0]);
     }
@@ -4526,6 +4529,7 @@ static void test_hive_marks_once(void)
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
+    char fickle[] = "SYSTEM\\MarkC";
     char file[] = "Z:\\A.HIV", target[] = "\\Registry\\Machine\\SYSTEM\\MarkL";
     char none[] = "Z:\\NONE.HIV", fresh[] = "\\Registry\\Machine\\SYSTEM\\MarkN\\A\\B";
     char machine[] = "\\Registry\\Machine";
@@ -4593,11 +4597,15 @@ static void test_hive_marks_once(void)
                        STATUS_SUCCESS, "loaded as a program does");
         TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "the hive it went into is marked");
         {
-            uint32_t used = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
+            uint32_t used = registry_test_key_pool_swap(REG_KEY_POOL_SIZE - 1u);
+            long last = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkO");
+            uint32_t left = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
             long full = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
             long more = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM");
 
             (void)registry_test_key_pool_swap(used);
+            (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkO");
+            TEST_ASSERT(last == ERROR_SUCCESS && left == REG_KEY_POOL_SIZE, "the last free key is enough for one");
             TEST_ASSERT_EQ(full, ERROR_SUCCESS, "with no key left to make, a key that is there is loaded over");
             TEST_ASSERT_EQ(more, ERROR_OUTOFMEMORY, "and one that is not is refused");
         }
@@ -4639,6 +4647,19 @@ static void test_hive_marks_once(void)
         TEST_ASSERT(ixfs_hv_save(lng, 'P') != 0, "a path with no room for its journal's is not saved to");
         lng[sizeof(lng) - 5u] = '\0';
         TEST_ASSERT_EQ(ixfs_hv_save(lng, 'P'), 0, "one with just enough is");
+        (void)vfs_unmount(file[0]);
+        TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "and the volume mounts again");
+        file[0] = ixfs_hv_letter(vol);
+        m.clear = fickle;
+        TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, fickle), ERROR_SUCCESS, "a hive is loaded");
+        m.clear = (char *)0;
+        TEST_ASSERT_EQ(fickle[0], '\0', "with the name of its key changed while it is read");
+        k = (HKEY)0;
+        TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkC", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS,
+                       "into the key first named");
+        if (k)
+            (void)RegCloseKey(k);
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkC");
         (void)vfs_unmount(file[0]);
     } else {
         TEST_SKIP("no free drive letter");

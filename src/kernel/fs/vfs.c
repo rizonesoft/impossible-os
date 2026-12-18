@@ -1100,6 +1100,8 @@ int vfs_name_state(const char *path)
         part[n] = '\0';
         if (!(dir->type & VFS_DIRECTORY))
             return VFS_NAME_ABSENT;     /* nothing is inside a file */
+        if (*p == '\0' && dir->ops && dir->ops->name_state)
+            return dir->ops->name_state(dir, part);
         next = (dir->ops && dir->ops->finddir) ? dir->ops->finddir(dir, part) : (struct vfs_node *)0;
         if (!next) {
             listed = dir_lists(dir, part);

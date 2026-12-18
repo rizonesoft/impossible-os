@@ -1599,12 +1599,12 @@ static void test_registry_hive_payload_bad_name(void)
     static uint8_t buf[128];
     uint32_t pass;
 
-    for (pass = 0; pass < 5u; pass++) {
+    for (pass = 0; pass < 7u; pass++) {
         const uint32_t values = pass == 3u ? 1u : 0u;
         uint32_t pos = 0, at;
         int rc;
 
-        hive_test_put_name(buf, &pos, "SYSTEM");
+        hive_test_put_name(buf, &pos, pass == 5u ? "" : pass == 6u ? "SYS\\EM" : "SYSTEM");
         hive_test_put_u16(buf, &pos, 0);
         hive_test_put_u16(buf, &pos, 1);
         at = pos + 2u;
@@ -1620,7 +1620,8 @@ static void test_registry_hive_payload_bad_name(void)
         rc = hive_validate_payload_for_test(buf, pos, 2, values);
         TEST_ASSERT_EQ(rc == 0, pass == 0, pass == 0 ? "a named key loads" : pass == 1u ? "one with no name does not"
                        : pass == 2u ? "nor one cut by a zero byte" : pass == 3u ? "nor a value whose name is"
-                       : "nor one with a separator in its name");
+                       : pass == 4u ? "nor one with a separator in its name"
+                       : "nor a root key with such a name");
     }
 }
 
