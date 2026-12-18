@@ -3854,26 +3854,36 @@ static int hive_write_through(struct vfs_node *f, uint32_t len, const uint8_t *b
     return vfs_flush(f) == 0 ? 0 : -1;
 }
 
+/* A write is a transaction of its own on the volume, whatever its length, so
+ * a copy goes in pieces of up to this many pages. */
+#define HIVE_COPY_PAGES 64u
+
 static int hive_copy_file(const char *src_path, const char *dst_path)
 {
     struct vfs_node *src, *dst;
-    uint8_t *copy_buf;       /* a page: too large for the kernel stack */
-    uint32_t offset = 0;
+    uint8_t *copy_buf;
+    uint32_t offset = 0, pages;
     int n, rc = 0;
 
     src = vfs_open(src_path, HIVE_VFS_O_READ);
     if (!src) return -1;
 
-    copy_buf = (uint8_t *)pmm_alloc_run(1);
+    pages = src->size / PMM_FRAME_SIZE < HIVE_COPY_PAGES ? (uint32_t)(src->size / PMM_FRAME_SIZE) + 1u :
+                                                           HIVE_COPY_PAGES;
+    copy_buf = (uint8_t *)pmm_alloc_run(pages);
+    if (!copy_buf && pages > 1u) {
+        pages = 1;                      /* no run that long is free: a page at a time */
+        copy_buf = (uint8_t *)pmm_alloc_run(1);
+    }
     dst = copy_buf ? hive_open_write(dst_path) : (struct vfs_node *)0;
     if (!dst) {
         vfs_close(src);
         if (copy_buf)
-            pmm_free_run(copy_buf, 1);
+            pmm_free_run(copy_buf, pages);
         return -1;
     }
 
-    while ((n = vfs_read(src, offset, PMM_FRAME_SIZE, copy_buf)) > 0) {
+    while ((n = vfs_read(src, offset, pages * (uint32_t)PMM_FRAME_SIZE, copy_buf)) > 0) {
         if (vfs_write(dst, offset, (uint32_t)n, copy_buf) != n) {
             rc = -1;
             break;
@@ -3885,7 +3895,7 @@ static int hive_copy_file(const char *src_path, const char *dst_path)
 
     vfs_close(src);
     vfs_close(dst);
-    pmm_free_run(copy_buf, 1);
+    pmm_free_run(copy_buf, pages);
     return rc;
 }
 

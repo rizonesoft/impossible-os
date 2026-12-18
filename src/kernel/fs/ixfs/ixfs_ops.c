@@ -1137,8 +1137,9 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
 {
     struct ixfs_vnode *pv = (struct ixfs_vnode *)parent->fs_data;
     struct ixfs_volume *vol = pv->vol;
-    uint32_t total_entries;
-    uint32_t i;
+    uint32_t total_entries, i;
+    uint32_t have = 0, src_block = 0, src_slot = 0;
+    int same = 0;
     uint8_t *data_buf;
 
     if (!pv || !old_name || !new_name || !ixfs_name_storable(new_name))
@@ -1161,71 +1162,59 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
      * entries alike would let lookup answer one and unlink remove the other,
      * and the mount check would refuse the volume for writing. A change of
      * case to the entry itself is a rename like any other. A listing that
-     * cannot be read may hold the name, so nothing is renamed. */
-    if (!ixfs_strcmp(old_name, new_name)) {
-        for (i = 0; i < total_entries; i++) {
-            uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-            uint32_t dir_block = ixfs_get_block(vol, &pv->inode, byte_off / IXFS_BLOCK_SIZE);
-            const struct ixfs_dir_entry *de;
+     * cannot be read may hold the name, so nothing is renamed. Both names are
+     * looked for in one pass that reads each listing block once. */
+    same = ixfs_strcmp(old_name, new_name);
+    for (i = 0; i < total_entries && !(same && src_block != 0); i++) {
+        uint32_t slot = i % IXFS_DIRENTS_PER_BLOCK;
+        const struct ixfs_dir_entry *de = (const struct ixfs_dir_entry *)data_buf + slot;
 
-            if (dir_block == 0 || ixfs_read_block(vol, dir_block, data_buf) != 0) {
-                kfree(data_buf);
-                return -1;
-            }
-            de = (const struct ixfs_dir_entry *)(data_buf + byte_off % IXFS_BLOCK_SIZE);
-            if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, new_name)) {
-                kfree(data_buf);
-                return -1;      /* the name is taken */
-            }
+        if (slot == 0) {
+            have = ixfs_get_block(vol, &pv->inode, i / IXFS_DIRENTS_PER_BLOCK);
+            if (have == 0 || ixfs_read_block(vol, have, data_buf) != 0)
+                goto fail;
+        }
+        if (de->d_inode == 0 || !ixfs_dirent_name_ok(de))
+            continue;
+        if (!same && ixfs_strcmp(de->d_name, new_name))
+            goto fail;          /* the name is taken */
+        if (src_block == 0 && ixfs_strcmp(de->d_name, old_name)) {
+            src_block = have;
+            src_slot = slot;
         }
     }
+    if (src_block == 0 || (src_block != have && ixfs_read_block(vol, src_block, data_buf) != 0))
+        goto fail;              /* not found */
 
-    for (i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t bi = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t bo = byte_off % IXFS_BLOCK_SIZE;
-        uint32_t dir_block;
-        struct ixfs_dir_entry *de;
+    {
+        struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)data_buf + src_slot;
+        uint32_t d_ino = de->d_inode;
+        uint32_t k;
 
-        dir_block = ixfs_get_block(vol, &pv->inode, bi);
-        if (dir_block == 0) break;
+        ixfs_strcpy(de->d_name, new_name, IXFS_MAX_NAME);
+        if (ixfs_write_block(vol, src_block, data_buf) != 0)
+            goto fail;
 
-        if (ixfs_read_block(vol, dir_block, data_buf) != 0) break;
-
-        de = (struct ixfs_dir_entry *)(data_buf + bo);
-
-        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, old_name)) {
-            uint32_t d_ino = de->d_inode;
-            uint32_t k;
-
-            /* Found -- update the name */
-            ixfs_strcpy(de->d_name, new_name, IXFS_MAX_NAME);
-            if (ixfs_write_block(vol, dir_block, data_buf) != 0) {
-                kfree(data_buf);
-                return -1;
-            }
-
-            /* The node a handle holds open is named by the new entry from
-             * now on, and the directory's hash index, keyed on the old name,
-             * is rebuilt on the next lookup. Both under the volume lock the
-             * caller holds, as a lookup writes them. */
-            for (k = 0; k < vol->vnode_count; k++) {
-                if (vol->vnodes[k].ino == d_ino)
-                    ixfs_strcpy(vol->vnodes[k].node.name, new_name, VFS_MAX_NAME);
-            }
-            ixfs_hash_free(pv);
-
-            /* Update parent timestamps */
-            pv->inode.i_mtime = (uint32_t)uptime();
-            ixfs_write_inode(vol, pv->ino, &pv->inode);
-
-            kfree(data_buf);
-            return 0;
+        /* The node a handle holds open is named by the new entry from now
+         * on, and the directory's hash index, keyed on the old name, is
+         * rebuilt on the next lookup. Both under the volume lock the caller
+         * holds, as a lookup writes them. */
+        for (k = 0; k < vol->vnode_count; k++) {
+            if (vol->vnodes[k].ino == d_ino)
+                ixfs_strcpy(vol->vnodes[k].node.name, new_name, VFS_MAX_NAME);
         }
-    }
+        ixfs_hash_free(pv);
 
+        /* Update parent timestamps */
+        pv->inode.i_mtime = (uint32_t)uptime();
+        ixfs_write_inode(vol, pv->ino, &pv->inode);
+    }
     kfree(data_buf);
-    return -1;  /* not found */
+    return 0;
+
+fail:
+    kfree(data_buf);
+    return -1;
 }
 
 /* VFS-compatible stat: called by vfs_stat() */

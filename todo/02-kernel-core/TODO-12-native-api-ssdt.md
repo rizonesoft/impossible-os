@@ -3238,6 +3238,14 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - Folders share one read of their inode-table block, unlink reads a listing block once, the walk's two name arrays are not cleared, and bitmaps are counted 64 blocks at a time; same test
 - [x] A block group's first free block was passed over: the hint built at mount pointed one past it
   - `ixfs_init_groups` starts the hint at the group's end and lowers it; `test_ixfs_flush_writes_changes` allocates the first block of the second group
+- [x] Damaged maps could make the mount check cost many times the volume (second performance pass)
+  - The check stops at the first damage that rules out writing (`fsck_decided`), and a saved table no snapshot can have is not read; the repair tool still reports everything; `test_ixfs_damage_costs_no_more`
+- [x] Names alike were read back a pair at a time, and rename read a listing block for every name in it, twice (second performance pass)
+  - Both read a listing block once; `test_ixfs_damage_costs_no_more`, `test_ixfs_flush_writes_changes`
+- [x] A hive was copied a page at a time, each page a transaction of its own (second performance pass)
+  - `hive_copy_file` copies up to 64 pages a write, one when no such run is free; `test_ixfs_hive_flush_marks`
+- [x] The folder walk held room for every inode, however few folders there were (second performance pass)
+  - Its queue and names are sized by the folders in the table and the longest listing (`fsck_alloc_walk`); `ixfs_mount_check_scratch` stays the ceiling
 - [x] A kept name with no file behind it was not compared with the live names of its folder
 - [x] Repair can certify an unreadable live block as clean
   - Fixed: a repair reads every block it is about to mark before it writes (`test_ixfs_fsck_reads_what_it_marks`)

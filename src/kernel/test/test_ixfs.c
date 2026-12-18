@@ -2552,6 +2552,20 @@ static void test_ixfs_hive_save_cut_short(void)
     ixfs_mc_release(vol);
 }
 
+/* The transactions a second save of a hive of `values` values takes. */
+static uint32_t ixfs_hv_txns(struct ixfs_volume *vol, const char *path, uint32_t values)
+{
+    reg_key_t *key = ixfs_hv_tree('T');
+    uint32_t before;
+
+    key->values[values - 1u].next = (reg_value_t *)0;
+    key->value_count = values;
+    if (hive_save(key, path) != 0)
+        return 0;
+    before = vol->sb.s_journal_seq;
+    return hive_save(key, path) == 0 ? vol->sb.s_journal_seq - before : 0;
+}
+
 /* A save holds one lock over every write, so no second save retires its
  * journal; a change made while it runs, or a save that fails, leaves the hive
  * marked; and the periodic flush waits out its period. */
@@ -2566,7 +2580,8 @@ static void test_ixfs_hive_flush_marks(void)
         REG_HIVE_DIR "\\SYSTEM.hive", REG_HIVE_DIR "\\SOFTWARE.hive",
         REG_HIVE_DIR "\\HARDWARE.hive", REG_HIVE_DIR "\\DEFAULT.hive",
     };
-    char path[] = "Z:\\A.HIV", other[] = "Z:\\B.HIV";
+    char path[] = "Z:\\A.HIV", other[] = "Z:\\B.HIV", small[] = "Z:\\C.HIV";
+    uint32_t txns;
     uint32_t writes = 0, i, j;
     uint64_t next = 0;
     uint8_t dirty = 1;
@@ -2594,6 +2609,10 @@ static void test_ixfs_hive_flush_marks(void)
     TEST_ASSERT_EQ(m.unlocked, 0u, "every write was made under the save lock");
     TEST_ASSERT_EQ(m.other_held, 0u, "which holds up no other hive");
     m.touch = (uint8_t *)0;
+    small[0] = path[0];
+    txns = ixfs_hv_txns(vol, small, 1u);
+    TEST_ASSERT(txns != 0u && ixfs_hv_txns(vol, path, IXFS_HV_VALUES) == txns,
+                "a hive of two pages takes no more transactions than one of a page");
     dirty = 1;
     m.failed = 1;
     TEST_ASSERT(hive_flush(ixfs_hv_tree('Q'), path, &dirty) != 0 && dirty == 1u, "and so does a save that failed");
@@ -2665,6 +2684,23 @@ static void test_ixfs_flush_writes_changes(void)
     TEST_ASSERT_EQ(ixfs_dir_ops.unlink(root, "a"), 0, "and the earlier");
     TEST_ASSERT_EQ(vol->test_block_reads, reads_b, "for the same reads: the listing is read once, not once a name");
 
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 0u, "the volume mounts again");
+    root = ixfs_mc_root(vol);
+    for (i = 0; i < 2u; i++) {
+        name[0] = (char)('a' + i);
+        f = ixfs_dir_ops.create_node(root, name, VFS_FILE, &err);
+        TEST_ASSERT(f != (struct vfs_node *)0, "two files are made");
+        if (f)
+            f->ref_count--;
+    }
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_rename(root, "a", "y", 0), 0, "the earlier is renamed");
+    reads_b = vol->test_block_reads;
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_rename(root, "f", "z", 0), 0, "and one further on");
+    TEST_ASSERT_EQ(vol->test_block_reads, reads_b, "for the same reads");
+    TEST_ASSERT(reads_b <= 3u, "the listing once and the inode, not a block a name");
+
     for (i = 0; i < 4u; i++) {
         name[0] = (char)('p' + i);
         f = ixfs_dir_ops.create_node(root, name, VFS_DIRECTORY, &err);
@@ -2720,6 +2756,56 @@ static void test_ixfs_flush_writes_changes(void)
     TEST_ASSERT_EQ(ixfs_fsck_count_unmarked(expected, actual, 64u), 2u, "and on a whole word");
 }
 
+/* Damage ends the mount check once it rules out writing, so a map many
+ * inodes claim is not walked for each of them; the repair tool still reports
+ * all of it, and reads a block of names alike once, not once a pair. */
+static void test_ixfs_damage_costs_no_more(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_fsck_report r;
+    struct blkdev d;
+    uint32_t writes = 0, i;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume with two files");
+    for (i = 0; i < 2u; i++) {
+        struct ixfs_inode *in = ixfs_mc_inode(&m, ixfs_mc_dirent(&m, 2u + i)->d_inode);
+
+        in->i_extent_flags &= (uint16_t)~IXFS_INLINE;
+        in->i_size = 16u;
+        in->i_blocks = 1u;
+        in->i_extent_count = 1u;
+        in->i_extents[0].e_start = IXFS_HV_BLOCKS - 2u;
+        in->i_extents[0].e_count = 1u;
+    }
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 1u,
+                "that share a block mounts read-only");
+    vol->read_only = 0;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.cross_links == 1u, "for the shared block");
+    TEST_ASSERT_EQ(r.reads, 2u, "after the superblock and the first block of inodes, and nothing more");
+
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
+    for (i = 0; i < 12u; i++)
+        ixfs_mc_add_entry(&m, 10u + i, "k");
+    ixfs_mc_rechecksum(&m, ixfs_mc_root_block(&m));
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 1u,
+                "with 12 names alike mounts read-only");
+    vol->read_only = 0;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.name_errors == 1u, "at the first pair");
+    vol->in_use = 1;
+    TEST_ASSERT(ixfs_fsck_volume(vol, 0, &r) != 0 && r.name_errors == 66u, "the repair tool counts every pair");
+    TEST_ASSERT_EQ(r.reads, vol->sb.s_inode_blocks + 5u, "from one more read of the listing");
+    ixfs_mc_release(vol);
+}
+
 /* A clean volume mounts writable and writes nothing; its free counts are the
  * allocator's (from inode 2), and a clean repair keeps them. A volume with
  * more inodes than blocks is still sound. */
@@ -2742,12 +2828,13 @@ static void test_ixfs_mount_check_clean(void)
     TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "and mounts");
     TEST_ASSERT(vol->read_only == 0 && writes == 0u, "writable, with nothing written");
     TEST_ASSERT_EQ(vol->sb.s_free_inodes, (uint32_t)IXFS_DEFAULT_INODES - 2u, "every inode but 0 and the root free");
-    /* The budget is what the check holds, measured: everything it allocates
-     * plus the block a repair's checksum flush takes. */
+    /* The budget is the most the check can hold: everything it allocates,
+     * plus the block a repair's checksum flush takes, with a queue and names
+     * of one slot an inode. It takes one a folder and one an entry. */
     TEST_ASSERT_EQ(ixfs_mount_check(vol, &r), 0, "the check runs again");
-    TEST_ASSERT_EQ(r.scratch_bytes + IXFS_BLOCK_SIZE,
-                   ixfs_mount_check_scratch(vol->sb.s_total_blocks, vol->sb.s_total_inodes),
-                   "its scratch is the budget's own figure");
+    TEST_ASSERT_EQ(r.scratch_bytes + IXFS_BLOCK_SIZE + 2u * 8u * vol->sb.s_total_inodes,
+                   ixfs_mount_check_scratch(vol->sb.s_total_blocks, vol->sb.s_total_inodes) + 8u + 2u * 8u,
+                   "its scratch is the budget's figure, sized by the one folder and its two entries");
     TEST_ASSERT_EQ(r.reads, vol->sb.s_inode_blocks + 3u,
                    "reading the superblock, the inode table, the root's inode and its listing once each");
 
@@ -3665,7 +3752,7 @@ static void test_ixfs_fsck_counts_damaged_snapshots(void)
     struct ixfs_fsck_report r;
     struct ixfs_snapshot_entry *se = &vol->snapshots[2];
     struct blkdev d;
-    uint32_t writes = 0, kind, root, b;
+    uint32_t writes = 0, kind, root, b, whole = 0;
     static const char *const what[] = {
         "a whole snapshot is no error", "a saved table outside the volume", "a saved table past its end",
         "a saved table of no blocks", "a saved inode with an extent outside the volume",
@@ -3736,6 +3823,10 @@ static void test_ixfs_fsck_counts_damaged_snapshots(void)
         vol->read_only = 1;                         /* as a volume with snapshots mounts */
         (void)ixfs_fsck_volume(vol, 0, &r);
         TEST_ASSERT((r.snapshot_errors != 0u) == (kind != 0), what[kind]);
+        if (kind == 0)
+            whole = r.reads;
+        else if (kind <= 3u || kind == 6u)
+            TEST_ASSERT_EQ(r.reads, whole - 1u, "and a table no snapshot can have is not read");
         if (kind != 0)
             TEST_ASSERT(ixfs_fsck_error_total(&r) >= r.snapshot_errors && ixfs_fsck_unrepaired(&r) != 0u,
                         "and counted among the errors left");
@@ -4312,6 +4403,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save cut short still loads whole",
                             test_ixfs_hive_save_cut_short, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: damage costs a check no more reads",
+                            test_ixfs_damage_costs_no_more, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a flush writes only what changed",
                             test_ixfs_flush_writes_changes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save keeps the marks of later changes",
