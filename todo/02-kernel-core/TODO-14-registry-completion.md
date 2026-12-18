@@ -492,18 +492,18 @@ title: "TODO-14 -- Registry System Completion"
 - [/] DEFERRED (with load trio): secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb; then drop the `registry_persistence_active()` gate. -> XREF: `02-kernel-core/TODO-35 §1`
 - [/] DEFERRED (with load trio): per-hive flush status (`registry_flush_hive_checked()`) so an unrelated dirty hive failing can't discard a persisted SYSTEM one-shot. -> XREF: `02-kernel-core/TODO-35 §1`
 - [/] DEFERRED (needs secure-delete above): recovery tests -- post-consume corruption must NOT reintroduce `ExternalEntropy`; unrelated-hive flush failure must NOT discard a one-shot. -> XREF: `02-kernel-core/TODO-35 §1`
-- [/] DEFERRED (with boot-wiring): registry_load_hives double-reads -- hive_best_source validates the full candidate, then hive_load re-reads/re-parses; reuse the validated buffer. -> XREF: `02-kernel-core/TODO-35 §1`
+- [x] `registry_load_hives` reads each hive once: the image that was checked is the one loaded (`hive_load_best`, shipped with §17)
 - [/] DEFERRED (recovery path needs the boot-mount wiring above): two alternating journal files `SYSTEM.hive.log1`/`log2`; active log tracked in hive header `active_log` byte (0=log1, 1=log2). -> XREF: `02-kernel-core/TODO-35 §1`
 - [/] DEFERRED (dual-log): write cycle -- dirty pages + header to active log, fsync, commit marker, fsync, copy into main hive, clear journal, switch active log. -> XREF: `02-kernel-core/TODO-35 §1`
 - [/] DEFERRED (dual-log): recovery -- on mount check both logs for a valid commit marker; higher sequence number wins; neither marker = hive clean. -> XREF: `02-kernel-core/TODO-35 §1`
 - [/] DEFERRED (dual-log): crash while clearing journal leaves the other log with prior good state; matches Windows NT `.LOG1`/`.LOG2` exactly. -> XREF: `02-kernel-core/TODO-35 §1`
 
-- [/] DEFERRED (dirty_bitmap is cross-CPU shared state; needs §14 registry SMP lock first): `uint8_t dirty_bitmap[HIVE_MAX_PAGES / 8]` on the hive struct, bit per 4 KiB page, set on every mutation. -> XREF: 02-kernel-core/TODO-14 §14
-- [/] DEFERRED (needs §14 lock + dirty_bitmap): `hive_flush_incremental()` writes only dirty pages (seek+write each dirty 4 KiB page), clears bitmap; vs current full-rewrite `hive_flush()`. -> XREF: 02-kernel-core/TODO-14 §14
-- [/] DEFERRED (with delta-flush): speedup -- a single `RegSetValueEx` on a 10 MiB hive flushes 4 KiB not 10 MiB; critical for fast boot. -> XREF: 02-kernel-core/TODO-14 §14
-- [/] DEFERRED (with delta-flush): lazy writer -- call `hive_flush_incremental` every 5 s from a timer DPC, plus `RegFlushKey`/shutdown paths (DPC infra ready). -> XREF: `02-kernel-core/TODO-07 §4`
+- [/] DEFERRED (shared between CPUs; needs the §14 lock first): `uint8_t dirty_bitmap[HIVE_MAX_PAGES / 8]` on the hive struct, bit per 4 KiB page, set on every mutation. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
+- [/] DEFERRED (needs §14 lock + dirty_bitmap): `hive_flush_incremental()` writes only dirty pages (seek+write each dirty 4 KiB page), clears bitmap. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
+- [/] DEFERRED (with delta-flush): speedup -- a single `RegSetValueEx` on a 10 MiB hive flushes 4 KiB not 10 MiB; critical for fast boot. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
+- [/] DEFERRED (with delta-flush): lazy writer -- call `hive_flush_incremental` every 5 s from a timer DPC, plus `RegFlushKey`/shutdown paths (DPC infra ready). -> XREF: 02-kernel-core/TODO-35 §1 (item: "Lazy writer")
 
-- [/] DEFERRED (user-mode shell has no registry/hive parse surface; same block as §7 regedit -- needs advapi32 trampoline / user-mode hive parser) -> XREF: 02-kernel-core/TODO-14 §7 -- `chkregistry <hive_path>` shell command:
+- [/] DEFERRED (user-mode shell has no registry/hive parse surface; same block as §7 regedit -- needs advapi32 trampoline / user-mode hive parser) -> XREF: 02-kernel-core/TODO-14 §16 (item: "`chkregistry`") -- `chkregistry <hive_path>` shell command:
   - Open hive file directly (not via the live registry)
   - Validate header CRC32; check `magic`, `version`, `key_count`, `value_count` fields
   - Walk all `reg_key_t` entries: verify parent pointers are valid, verify child-list linkage is consistent (no cycles, no dangling pointers)
@@ -511,8 +511,8 @@ title: "TODO-14 -- Registry System Completion"
   - Report: total keys, total values, errors found, estimated bytes wasted (deleted pool slots that could be compacted)
   - `--fix` flag: calls `hive_compact` (§8) on a copy and replaces the original if compact succeeds
 
-- [/] DEFERRED (pairs with compaction) **Format versioning**: hive header `version`; `registry_init` reads it; version > supported -> read-only mount; version < supported -> auto-migrate. -> XREF: 02-kernel-core/TODO-14 §10
-- [/] DEFERRED (pool is monotonic bump-only, no live-count; slot reclaim + util<60% trigger need a non-monotonic allocator first) **Compaction** ⭐ -- `hive_compact(hive)`:
+- [x] Format versioning: an older hive loads and the next save rewrites it; a newer one is never written over, and what loads instead is not saved (shipped with §17)
+- [/] DEFERRED (pool is monotonic bump-only, no live-count; slot reclaim + util<60% trigger need a non-monotonic allocator first) -> XREF: 02-kernel-core/TODO-14 §16 (item: "Registry pool slots are reused") **Compaction** ⭐ -- `hive_compact(hive)`:
   - Allocate new hive buffer
   - Walk all live (non-deleted) `reg_key_t` and `reg_value_t` entries in BFS order; pack them tightly into the new buffer
   - Write new hive atomically: write to `.hive.tmp` → fsync → rename over old file (atomic on IXFS/NTFS)
@@ -533,7 +533,6 @@ title: "TODO-14 -- Registry System Completion"
 > **Verified:** 2026-07-04 | commit `dd29fad8` | 3/21 items | build OK | abi 1149/0 PASS + smoke PASS 3.1s
 > **Deferred:** [H] hive_load apply pass mutates the live tree with no rollback + load-capacity preflight counts total records not missing allocations -> XREF: 02-kernel-core/TODO-14 §14 (item: "reload transactionality" at the §14 checklist)
 > **Deferred:** [H] hive_parse_key recursion capped at HIVE_MAX_PARSE_DEPTH (12) for 8 KiB stack safety; full depth needs an iterative parser -> XREF: 02-kernel-core/TODO-14 §16 (item: "Iterative/heap-backed hive parser")
-> **Deferred:** [M] registry_load_hives double-reads (best_source validates then hive_load re-parses) -> XREF: 02-kernel-core/TODO-35 §1 (item: "Fix `registry_load_hives` double-reads")
 > **Quality reviewed:** 2026-07-04 | Codex 9x (design, adversarial, consistency, perf, re-adversarial) | 3H+2M fixed, 2H+1M deferred | scope: kernel-code-quality
 
 ---
@@ -714,7 +713,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [ ] `hive_save`/`hive_load`/`registry_flush`/`registry_save_all`/`registry_load_hives` -- lock only the tree-walk portion, release before PMM+VFS I/O (ISR must not spin behind disk I/O).
 - [ ] `hive_load` reload transactionality: hold lock across validate-to-apply; preflight counts MISSING allocs not total; roll back partial mutations on apply-fail into an existing key. -> XREF: 02-kernel-core/TODO-14 §8
   - Also found by the 02-kernel-core/TODO-12 §51 review (round 13): a child that fails mid-apply (an empty key name) leaves an existing subtree part-overwritten, and NtLoadKey rolls back only a new mountpoint
-- [ ] Loading a hive is not a mutation: `hive_apply_value`/`hive_apply_key` (`registry.c`) stop marking keys dirty and firing notifications, so a clean boot rewrites no hive. -> XREF: 00-infrastructure/TODO-01 §16
+- [ ] Loading a hive fires no change notifications (`hive_apply_value`/`hive_apply_key`; marking none is done, §17). -> XREF: 00-infrastructure/TODO-01 §16
+- [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
 - [/] Upgrade to rwlock if profiling shows read contention (spinlock is v1). Waits on: the lock, then a profile.
 - [ ] KCB cache globals (`reg_kcb_cache`/`reg_kcb_clock`/counters, §2) written on every `reg_walk_path` hop -- covered by `reg_lock` above. -> XREF: 02-kernel-core/TODO-14 §2
@@ -775,6 +775,14 @@ From the stamped section 12:
 - [ ] Built-in symlinks created during `registry_populate_defaults()`:
   - `\Registry\Machine\System\CurrentControlSet` → `\Registry\Machine\System\ControlSet001` (selected by `Select` / `Current` value)
   - `\Registry\Machine\Software\Classes` → `\Registry\Machine\Software\Classes` (physical; HKCR overlay is handled by §5 merge logic, not a symlink)
+
+From the stamped section 8 (2026-12-19: these parks pointed at sections that hold no item for them):
+- [ ] Incremental hive flush: a change of one value writes the pages it touched, not the whole hive
+  - A dirty bitmap per hive, one bit per 4 KiB page, set under the lock of section 14; after 02-kernel-core/TODO-35 §1 has switched saving on
+  - Test: one value changed in a 1 MiB hive writes one page of data beside the journal's own
+- [ ] `chkregistry <hive>`: check a hive file from the shell, and with `--fix` write a compacted copy that replaces it only once it validates
+  - The full design is the parked item of section 8; it needs the user-mode registry surface of section 4
+- [ ] Registry pool slots are reused: 10,000 keys made and 8,000 deleted leave room for 8,000 more (the pools only grow today)
 
 **Test checkpoint:** per moved item; each carries its original acceptance text.
 

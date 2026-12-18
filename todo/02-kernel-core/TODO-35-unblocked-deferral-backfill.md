@@ -51,14 +51,14 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                              | Depends On | Status |
-| --- | :---: | -------------------------------------------------------- | ---------- | :----: |
-| ⭐  |   1   | Registry tree SMP synchronization and hive durability    | --         |  [ ]   |
-| 💎  |   2   | Registry save/restore hive bodies and transactional load | §1         |  [ ]   |
-| 💎  |   3   | Quota enforcement and job memory accounting              | --         |  [ ]   |
-| 💎  |   4   | Module identity and ELF unwind registration              | --         |  [ ]   |
-| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy      | --         |  [ ]   |
-| 💎  |   6   | Boot, entropy, config and SRM leftovers                  | --         |  [ ]   |
+| ⭐  | Order | Deliverable                                              | Depends On       | Status |
+| --- | :---: | -------------------------------------------------------- | ---------------- | :----: |
+| ⭐  |   1   | Registry tree SMP synchronization and hive durability    | TODO-14 §14, §17 |  [ ]   |
+| 💎  |   2   | Registry save/restore hive bodies and transactional load | §1               |  [ ]   |
+| 💎  |   3   | Quota enforcement and job memory accounting              | --               |  [ ]   |
+| 💎  |   4   | Module identity and ELF unwind registration              | --               |  [ ]   |
+| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy      | --               |  [ ]   |
+| 💎  |   6   | Boot, entropy, config and SRM leftovers                  | --               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -69,11 +69,11 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 `registry_load_hives()` exists at `registry.c:4245` with **zero callers**. Its parked items say the blocker is "needs C:", but the boot order disproves that: `vfs_init()` (line 390) then `partition_mount_filesystems()` (line 403) both run before `registry_init()` (line 866), and the registry block hard-fails if VFS is not ready. The volume has been mounted at that point for a long time; the item text is stale.
 
-The real hazard is different and worse. `grep -c 'spin_lock\|SPINLOCK' src/kernel/registry.c` returns **0** -- the registry tree has no SMP synchronization at all. `boot_storage.c:858` names this: readiness is deliberately withheld until after population because the tree "has no SMP lock yet" and is mutated "while APs are already running". That mitigation covers a short population window. Hive load, journal writes, and a 5-second lazy-writer DPC extend that window enormously on a kernel that is SMP-from-day-one. Locking is therefore the first item, not an afterthought.
+No registry setting survives a restart until this section ships: `registry_load_hives()` is what switches saving on. The hazard is the tree's locking: a load, the journal and a periodic writer run while other CPUs change keys. The lock is built in one place, [Registry SMP Synchronization](TODO-14-registry-completion.md#14-registry-smp-synchronization), and this section starts after it. The save path itself is proven by [Hive Recovery Proves Each Copy Before It Writes](TODO-14-registry-completion.md#17-hive-recovery-proves-each-copy-before-it-writes).
 
-- [ ] Add SMP synchronization to the registry tree: a lock discipline covering key create/delete/enumerate and value set/query, with the lock order documented against the VFS and object-manager locks it nests with.
 - [ ] Remove the `boot_storage.c` readiness-withholding workaround once the tree is locked, and publish `SUBSYS_REGISTRY` at its natural point; keep the panic-path gate honest.
 - [ ] Wire `registry_load_hives()` into boot after `registry_populate_defaults()`; diagnose the GPF the original attempt hit rather than re-deferring on it.
+- [ ] A two-boot leg of the boot matrix: a setting written in the first boot is there in the second, after a clean restart and after a power cut
 - [ ] Per-hive flush status via `registry_flush_hive_checked()` so one dirty hive failing does not silently mask the others.
 - [ ] Two alternating journal files `SYSTEM.hive.log1`/`log2` with sequence numbers, matching the Windows NT dual-log scheme.
 - [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
@@ -94,9 +94,9 @@ The real hazard is different and worse. `grep -c 'spin_lock\|SPINLOCK' src/kerne
   - Before `registry_load_hives()` is wired in: until then no hive is marked or saved, so the desktop cannot wait on one
   - The save lock is tried, not waited for, but a save of one hive still waits for the volume while another is written (02-kernel-core/TODO-12 §52)
   - Test: two marked hives, one save held in device I/O; the desktop's call returns before the device is released
-- [ ] Commit: `"registry: SMP-lock the tree and land hive durability"`
+- [ ] Commit: `"registry: settings survive a restart"`
 
-**Test checkpoint:** concurrent key/value mutation from two CPUs leaves the tree consistent under the new lock; a hive survives a simulated crash mid-journal-write and recovers to the last committed state; a torn commit marker is rejected in favour of the other log; the lazy writer flushes without holding the lock across I/O. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
+**Test checkpoint:** a setting written before a restart is read after it; a hive survives a simulated crash mid-journal-write and recovers to the last committed state; a torn commit marker is rejected in favour of the other log; the lazy writer flushes without holding the lock across I/O. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
 
 ---
 
