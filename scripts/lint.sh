@@ -3416,6 +3416,27 @@ else
 fi
 
 # ============================================================================
+# Check 47: an unfinished item in a closed section names an open owner
+# ============================================================================
+# A closed section is never opened again, so what it leaves unfinished happens
+# only when something open owns it. Read again at every commit, so closing an
+# owner brings up what waited for it. Old debt is listed in
+# todo/deferral-baseline.txt, which only shrinks (2026-12-19).
+if [ "${SKIP_LINT_DEFERRAL_OWNERS:-0}" = "1" ]; then
+    echo -e "${YELLOW}warn${NC}: Check 47 (deferral owners) skipped via SKIP_LINT_DEFERRAL_OWNERS=1"
+    WARNINGS=$((WARNINGS + 1))
+elif [ -f "$REPO_ROOT/scripts/deferral_owners.py" ]; then
+    DFO_RC=0; DFO_SCOPE=()
+    [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && DFO_SCOPE=(--staged)
+    DFO_OUT=$(python3 "$REPO_ROOT/scripts/deferral_owners.py" "${DFO_SCOPE[@]}" --root "$REPO_ROOT" 2>&1) || DFO_RC=$?
+    if [ "$DFO_RC" -ne 0 ]; then
+        printf '%s\n' "$DFO_OUT" | tail -21 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 47 (deferral owners) -- unfinished work in a closed section with no open owner"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

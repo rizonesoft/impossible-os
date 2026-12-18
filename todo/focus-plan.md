@@ -88,11 +88,13 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 
 Two sections the old `0x800000` ceiling held back. Build them fresh from their section text: the versions the worker lanes wrote on 2026-12-08 were dropped (operator, 2026-12-16, Q160), and so was the terminal (`D09 T08 §1`, phase 3). Section 11 then unparks the rest of the kernel queue the ceiling stalled.
 
-| Done | Section       | Deliverable                             | Needs | Items |
-| :--: | ------------- | --------------------------------------- | ----- | ----: |
-| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries    | none  |     4 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                        | none  |     9 |
-| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue | none  |    11 |
+| Done | Section       | Deliverable                                                          | Needs | Items |
+| :--: | ------------- | -------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                 | none  |     4 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                                                     | none  |     9 |
+| [ ]  | `D00 T06 §63` | Finished Kernel Code That Nothing Switches On Is Found and Scheduled | none  |     5 |
+| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done      | none  |     4 |
+| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                              | none  |    11 |
 
 ## 3. What the critics hit first
 
@@ -280,4 +282,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=4de9baa7d8f0722c8add1a0baf0149d11baac4dde2e03c73b7d0a675f4fba9a5 -->
+<!-- track: end sha256=851ade9146d0682a3f7588f0663f21e2ab27d2ee6dc77b75dc2f97c7c51b6ca8 -->

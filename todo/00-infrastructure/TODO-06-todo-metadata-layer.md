@@ -110,6 +110,8 @@ title: "TODO-06 -- TODO Metadata Layer and Derived Graph"
 | ⭐  |  59   |   §59   | The identity-gate fixture group pays for a whole repository and proves less than it claims | §54, §55, §56 |  [x]   |
 | 💎  |  60   |   §60   | Every name-resolved use of TMP_DIR is still a name                                         | §55, §56      |  [x]   |
 | 💎  |  61   |   §61   | The resolver finds a body's closing brace however long the function is                     | §10, §16      |  [ ]   |
+| 💎  |  62   |   §62   | Every deferred item found without an owner gets one, or is done                            | --            |  [ ]   |
+| 💎  |  63   |   §63   | Finished kernel code that nothing switches on is found and scheduled                       | --            |  [ ]   |
 
 > 💎 = parity work -- Linux kernel has MAINTAINERS + get_maintainer.pl (person-ownership mapping without a dep graph); Windows has no public equivalent. §1 (frontmatter), §2 (generator), §5 (migration) bring us to partial Linux parity plus graph metadata neither OS ships.
 > ⭐ = competitive edge -- neither Win11 nor mainline Linux ships a first-class TODO dependency graph. §3 (validator), §4 (query CLI), §6 (CI gate), §7 (visualization), §8 (MCP server) are new ground; the surface has direct value for any contributor scanning "what can I work on next?".
@@ -3469,6 +3471,36 @@ The obvious fix is not available as a substitution. Resolving through `/proc/sel
 -> XREF: [the higher-half kernel relocation, section 3](../02-kernel-core/TODO-33-higher-half-kernel-relocation.md#3-linker-vmalma-split--higher-half-jump) -- its ship recorded the Check 7 floor at 545 as a workaround for this cap.
 
 ---
+
+## 62. Every Deferred Item Found Without an Owner Gets One, or Is Done
+
+> **Spawned-by:** root
+
+A closed section is never opened again, so an unfinished item in it happens only when an open section owns it. `scripts/deferral_owners.py` (lint Check 47, 2026-12-19) refuses a new one and one whose owner closes. When it began, 406 of the 1,313 unfinished items in closed sections had no open owner: 245 in `02-kernel-core`, 110 in `01-boot-platform`, 41 in `00-infrastructure`, 10 elsewhere. They are listed in `todo/deferral-baseline.txt`.
+
+- [ ] Settle the list, kernel core first, then boot platform, then the rest: read each item against the code and take one of three ways
+  - The code already does it: tick it, naming the commit or the file.
+  - Still wanted: move it into an open section of the file that owns the subject, or a new section with its Implementation Order row, and name that section in the old item. Items of one subject go together, as `02-kernel-core/TODO-35-unblocked-deferral-backfill.md` did.
+  - No longer wanted: strike it with the decision that dropped it.
+- [ ] What a user would meet first goes to the focus plan: anything that loses data or settings, stops a program or leaves a shipped feature switched off
+- [ ] `todo/deferral-baseline.txt` is empty and is removed with the code that reads it, so the rule holds without exceptions
+- [ ] Commit: `"todo: every deferred item has an open owner"`
+
+**Test checkpoint:** `python3 scripts/deferral_owners.py --list` prints nothing; `bash scripts/lint.sh` passes with no baseline file.
+
+## 63. Finished Kernel Code That Nothing Switches On Is Found and Scheduled
+
+> **Spawned-by:** root
+
+`registry_load_hives()` was finished, tested and closed, and had no caller, so no registry setting survived a restart while three later sections hardened the saving (found 2026-12-19). A first count over the built objects gives 1,341 global functions of 5,299 that the kernel itself never uses, 953 of them used only by tests. Many are right: interfaces for programs, and parts a later section calls.
+
+- [ ] A script lists them from the built objects, without the vendored libraries, assembly entry points and functions used through a table, grouped by the section that shipped them
+- [ ] Each is judged once: part of the Win32 or native interface; called by an open section, which is named; or forgotten
+- [ ] A forgotten one is switched on in a section of the owning file, or removed. One a user would notice goes to the focus plan
+- [ ] The completion review's prompt asks, for each new function, what calls it in the running system, and a feature that only its tests reach is a gap (`.claude/skills/three-pass-review.md`)
+- [ ] Commit: `"kernel: nothing finished is left switched off"`
+
+**Test checkpoint:** run on the commit before `02-kernel-core/TODO-35` §1 ships, the list names `registry_load_hives`.
 
 ## OS Comparison
 
