@@ -2773,6 +2773,11 @@ static void test_ixfs_flush_writes_changes(void)
     TEST_ASSERT_EQ(ixfs_fsck_count_unmarked(expected, actual, 64u), 2u, "and on a whole word");
 }
 
+static struct ixfs_dir_entry *ixfs_mc_at(struct ixfs_mc_disk *m, uint32_t blk)
+{
+    return (struct ixfs_dir_entry *)(m->data + (uint64_t)blk * IXFS_BLOCK_SIZE);
+}
+
 /* Damage ends the mount check once it rules out writing, so a map many
  * inodes claim is not walked for each of them; the repair tool still reports
  * all of it, and reads a block of names alike once, not once a pair. */
@@ -2816,11 +2821,13 @@ static void test_ixfs_damage_costs_no_more(void)
     TEST_ASSERT_EQ(r.reads, 2u, "at that block");
     m.bad_block = 0;
 
-    /* The root's listing moved to three blocks with no stored checksum. */
-    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
-    {
+    /* The root's listing moved to three blocks: with no stored checksum,
+     * with a second "." in the first, with two names past its end there. */
+    for (i = 0; i < 3u; i++) {
         struct ixfs_inode *in = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
-        uint32_t to = IXFS_HV_BLOCKS - 6u;
+        uint32_t to = IXFS_HV_BLOCKS - 6u, *sums, b;
+
+        TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
 
         __builtin_memset(m.data + (uint64_t)to * IXFS_BLOCK_SIZE, 0, 3u * IXFS_BLOCK_SIZE);
         __builtin_memcpy(m.data + (uint64_t)to * IXFS_BLOCK_SIZE,
@@ -2828,12 +2835,22 @@ static void test_ixfs_damage_costs_no_more(void)
         in->i_extents[0].e_start = to;
         in->i_extents[0].e_count = 3u;
         in->i_blocks = 3u;
-        in->i_size = 3u * IXFS_BLOCK_SIZE;
+        if (i != 2u)
+            in->i_size = 3u * IXFS_BLOCK_SIZE;
+        if (i != 0)
+            ixfs_mc_at(&m, to)[i == 1u ? 5u : 6u] = ixfs_mc_at(&m, to)[i == 1u ? 0u : 2u];
+        if (i == 2u)
+            ixfs_mc_at(&m, to)[7] = ixfs_mc_at(&m, to)[3];
+        sums = (uint32_t *)(m.data + (uint64_t)ixfs_mc_sb(&m)->s_checksum_start * IXFS_BLOCK_SIZE);
+        for (b = 0; i != 0 && b < 3u; b++)
+            sums[to + b] = ixfs_crc32c(m.data + (uint64_t)(to + b) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+        TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 1u,
+                    "a long damaged listing is refused");
+        vol->read_only = 0;
+        TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.unverified_blocks + r.name_errors == 1u,
+                    "for one fault in its first block");
+        TEST_ASSERT_EQ(r.reads, vol->sb.s_inode_blocks + 3u, "and the rest of it is not read");
     }
-    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 1u, "a long damaged listing is refused");
-    vol->read_only = 0;
-    TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && r.unverified_blocks == 1u, "at its first block");
-    TEST_ASSERT_EQ(r.reads, vol->sb.s_inode_blocks + 3u, "and the rest of it is not read");
 
     TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a RAM volume");
     for (i = 0; i < 12u; i++)
@@ -4256,6 +4273,11 @@ static void test_ixfs_fsck_cross_link_count_saturates(void)
     cross = 0;
     (void)ixfs_fsck_scan_extents(&in, expected, (uint8_t *)0, 64u, 1u, 1, 1, &cross);
     TEST_ASSERT_EQ(cross, 1u, "a walk told to stop ends at the first block claimed twice");
+    __builtin_memset(expected, 0, sizeof(expected));
+    in.i_extent_count = IXFS_INLINE_EXTENTS + 1u;
+    TEST_ASSERT_EQ(ixfs_fsck_scan_extents(&in, expected, (uint8_t *)0, 64u, 1u, 1, 1, &cross), 1u,
+                   "more extents than an inode holds is an error");
+    TEST_ASSERT_EQ(expected[0], 0u, "and none of them is walked");
     {
         struct ixfs_fsck_report r;
 

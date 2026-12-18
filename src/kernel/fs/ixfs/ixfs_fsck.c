@@ -230,7 +230,7 @@ uint32_t ixfs_fsck_scan_extents(const struct ixfs_inode *inode,
      * below is clamped to the array either way. */
     if (inode->i_extent_count > IXFS_INLINE_EXTENTS)
         errors++;
-    if (inode->i_extent_flags & IXFS_INLINE)
+    if ((stop && errors != 0) || (inode->i_extent_flags & IXFS_INLINE))
         return errors;                  /* the bytes live in the inode */
 
     /* Walk the physical runs, not the logical span: a sparse file's span
@@ -623,11 +623,12 @@ static uint32_t fsck_dir_mapped(const struct fsck_scan *s, const struct ixfs_ino
  * folder on. A create writes its entry before the size that publishes it,
  * so a crash leaves at most one, in the first slot past the end, and it
  * adds 1 (its inode in *torn); any other adds 2: a shortened size, damage,
- * whose names an append would write over. */
-static void fsck_trailing(const uint8_t *blk, uint32_t first, uint32_t entries, uint32_t *trail,
+ * whose names an append would write over, counted once a folder, here, so a
+ * mount check reads no more of it. */
+static void fsck_trailing(struct fsck_scan *s, const uint8_t *blk, uint32_t first, uint32_t entries, uint32_t *trail,
                           uint32_t *torn)
 {
-    uint32_t e;
+    uint32_t e, before = *trail;
 
     for (e = entries > first ? entries - first : 0u; e < (uint32_t)IXFS_DIRENTS_PER_BLOCK; e++) {
         uint32_t tino = ((const struct ixfs_dir_entry *)blk + e)->d_inode;
@@ -641,6 +642,8 @@ static void fsck_trailing(const uint8_t *blk, uint32_t first, uint32_t entries, 
             *trail += 2u;
         }
     }
+    if (before <= 1u && *trail > 1u)
+        s->r->name_errors++;
 }
 
 /* A folder a torn create left: its one block holds "." naming itself, ".."
@@ -1030,12 +1033,10 @@ static void fsck_walk(struct fsck_scan *s)
                 if (fsck_dot_name(de)) {
                     /* "." names the folder, ".." the folder that named it. */
                     if (de->d_name[1] == '\0') {
-                        ndot++;
-                        if (tino != dino)
+                        if (ndot++ != 0 || tino != dino)
                             r->name_errors++;
                     } else {
-                        ndotdot++;
-                        if (tino != parent)
+                        if (ndotdot++ != 0 || tino != parent)
                             r->name_errors++;
                     }
                     continue;
@@ -1065,7 +1066,7 @@ static void fsck_walk(struct fsck_scan *s)
                     s->queue[tail++] = ((uint64_t)dino << 32) | tino;
             }
             if (b + 1u == nblocks)
-                fsck_trailing(s->buf, b * per, entries, &trail, &torn);
+                fsck_trailing(s, s->buf, b * per, entries, &trail, &torn);
         }
         if (b == nblocks) {
             uint32_t mapped = fsck_dir_mapped(s, &dir), m;
@@ -1081,11 +1082,9 @@ static void fsck_walk(struct fsck_scan *s)
                     r->incomplete = 1;
                     break;
                 }
-                fsck_trailing(s->buf, m * per, entries, &trail, &torn);
+                fsck_trailing(s, s->buf, m * per, entries, &trail, &torn);
             }
-            if (trail > 1u) {
-                r->name_errors++;
-            } else if (trail == 1u && torn < s->total_inodes &&
+            if (trail == 1u && torn < s->total_inodes &&
                        (s->cls[torn] & FSCK_INO_TYPE) != FSCK_INO_FREE) {
                 struct ixfs_inode t;
 
@@ -1097,7 +1096,7 @@ static void fsck_walk(struct fsck_scan *s)
                     fsck_torn_dir(s, torn, dino, (uint32_t)t.i_extents[0].e_start);
             }
         }
-        if (b == nblocks && (ndot != 1u || ndotdot != 1u))
+        if (b == nblocks && (ndot == 0 || ndotdot == 0))
             r->name_errors++;
         if (fsck_decided(s))
             return;

@@ -3248,6 +3248,8 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - Its queue and names are sized by the folders in the table and the longest listing (`fsck_alloc_walk`); `ixfs_mount_check_scratch` stays the ceiling
 - [x] The mount check read on after damage inside one folder, inode or unreadable table block (third performance pass)
   - `fsck_read` refuses every read once writing is ruled out, and the extent walk ends at the first block claimed twice; `test_ixfs_damage_costs_no_more`, `test_ixfs_fsck_cross_link_count_saturates`
+- [x] Some damage was recorded only at the end of a folder or inode, so the mount check read on to it (fourth performance pass)
+  - A second "." or "..", names past a folder's end and an impossible extent count are recorded where they are seen; same two tests
 - [x] Copying a hive file of 4 GiB never ended, and any file too long to load replaced the good backup (third performance pass)
   - `hive_copy_file` refuses a file longer than a load takes before it opens the destination; `test_ixfs_hive_flush_marks`
 - [x] A kept name with no file behind it was not compared with the live names of its folder
