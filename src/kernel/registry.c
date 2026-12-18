@@ -2436,6 +2436,8 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
 
     /* NULL or empty = default value (stored with empty name) */
     vname = (lpValueName && lpValueName[0] != '\0') ? lpValueName : "";
+    if (reg_strlen(vname) > REG_MAX_VALUE_NAME)
+        return ERROR_INVALID_PARAMETER;     /* cut short, it would be a second value of another's name */
 
     {
         uint64_t lock_flags;
@@ -4256,17 +4258,25 @@ static int hive_write_log(const char *log_path, hive_image_t *img)
     return rc;
 }
 
+#define HIVE_PATH_MAX 160u      /* a hive's path with ".log" or ".bak" on its end */
+
+/* Cut short, the journal's path would be the hive's own. */
+static int hive_path_fits(const char *filepath)
+{
+    return reg_strlen(filepath) + sizeof(".log") <= HIVE_PATH_MAX;
+}
+
 /* A copy is written over only when another, proven whole, is on the device:
  * the journal while the hive holds the last save, the backup and the hive
  * while the journal holds this one. */
 static int hive_save_locked(reg_key_t *root, const char *filepath)
 {
     hive_image_t img, old;
-    char log_path[160];
-    char bak_path[160];
+    char log_path[HIVE_PATH_MAX];
+    char bak_path[HIVE_PATH_MAX];
     int rc;
 
-    if (!root || !filepath) return -1;
+    if (!root || !filepath || !hive_path_fits(filepath)) return -1;
     if (!vfs_is_mounted(filepath[0])) return -1;
 
     hive_str_append(log_path, sizeof(log_path), filepath, ".log");
@@ -4436,10 +4446,12 @@ enum hive_copy { HIVE_COPY_LOG, HIVE_COPY_MAIN, HIVE_COPY_BAK };
 static int hive_pick(const char *filepath, hive_image_t *img, enum hive_copy *which, uint8_t *unread)
 {
     hive_image_t log;
-    char path[160];
+    char path[HIVE_PATH_MAX];
     int log_rc, rc;
 
     *unread = 0;
+    if (!hive_path_fits(filepath))
+        return -1;
     hive_str_append(path, sizeof(path), filepath, ".log");
     log_rc = hive_read_image(path, &log);
     rc = hive_read_image(filepath, img);
@@ -4486,6 +4498,20 @@ const char *hive_source_for_test(const char *path, char *out)
 
 /* ---- hive_load ---- */
 
+/* Whether the pools hold an image's keys and values, and MORE keys. */
+static int hive_image_has_room(const hive_image_t *img, const char *filepath, uint32_t more)
+{
+    const hive_header_t *hdr = hive_image_header(img);
+
+    if (hdr->total_keys - 1u + more <= REG_KEY_POOL_SIZE - reg_key_pool_next &&
+        hdr->total_values <= REG_VALUE_POOL_SIZE - reg_value_pool_next)
+        return 1;
+    klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
+         "registry pools have left; not loaded", filepath,
+         (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
+    return 0;
+}
+
 /* Put an image's keys and values in the tree at ROOT: the values, or -1. */
 static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
 {
@@ -4494,13 +4520,8 @@ static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_k
     hive_visitor_t vis = { hive_apply_key, hive_apply_value, &st };
     uint32_t keys, values;
 
-    if (hdr->total_keys - 1u > REG_KEY_POOL_SIZE - reg_key_pool_next ||
-        hdr->total_values > REG_VALUE_POOL_SIZE - reg_value_pool_next) {
-        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
-             "registry pools have left; not loaded", filepath,
-             (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
+    if (!hive_image_has_room(img, filepath, 0))
         return -1;
-    }
     if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0) {
         klog(LOG_WARN, "hive", "'%s' validated but could not be applied "
              "(a key or value could not be allocated)", filepath);
@@ -4521,6 +4542,37 @@ int hive_load(const char *filepath, reg_key_t *root)
     if (hive_read_image(filepath, &img) != HIVE_WHOLE)
         return -1;
     rc = hive_apply_image(&img, filepath, root);
+    hive_image_free(&img);
+    return rc;
+}
+
+long hive_load_key(const char *filepath, HKEY root, const char *subkey)
+{
+    hive_image_t img;
+    uint32_t depth = 1u;
+    const char *p;
+    HKEY mount;
+    long rc;
+
+    if (!filepath || !subkey || !subkey[0])
+        return ERROR_INVALID_PARAMETER;     /* a root key holds several hives, none of them this one */
+    if (!vfs_is_mounted(filepath[0]) || hive_read_image(filepath, &img) != HIVE_WHOLE)
+        return ERROR_BADDB;
+    for (p = subkey; *p; p++)
+        depth += *p == '\\' ? 1u : 0u;
+    if (!hive_image_has_room(&img, filepath, depth)) {
+        hive_image_free(&img);
+        return ERROR_OUTOFMEMORY;
+    }
+    rc = RegCreateKeyEx(root, subkey, 0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0, &mount, (uint32_t *)0);
+    if (rc == ERROR_SUCCESS) {
+        /* Only a pool another CPU filled since stops this now. What is there
+         * then stays: the key may hold that CPU's changes too. */
+        if (hive_apply_image(&img, filepath, mount->key) < 0)
+            rc = ERROR_OUTOFMEMORY;
+        registry_mark_dirty(mount->key);    /* loaded into a hive, its keys are that hive's to save */
+        RegCloseKey(mount);
+    }
     hive_image_free(&img);
     return rc;
 }
@@ -4774,13 +4826,21 @@ int registry_test_hive_wire(int on)
 
 /* ---- Directory creation helper ---- */
 
-static void hive_ensure_dir(void)
+/* Make the folders the hives are in, where they are missing. */
+static void hive_ensure_dirs(void)
 {
-    /* Create each path component if needed */
-    vfs_create("C:\\Impossible", 0);                          /* directory */
-    vfs_create("C:\\Impossible\\System", 0);
-    vfs_create("C:\\Impossible\\System\\Config", 0);
-    vfs_create("C:\\Impossible\\System\\Config\\Registry", 0);
+    char dir[HIVE_PATH_MAX];
+    uint32_t i, j;
+
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        for (j = 0; hive_table[i].path[j] && j < sizeof(dir); j++) {
+            if (j > 2u && hive_table[i].path[j] == '\\') {
+                dir[j] = '\0';
+                if (vfs_name_state(dir) == VFS_NAME_ABSENT && vfs_create(dir, VFS_DIRECTORY) != 0)
+                    klog(LOG_WARN, "registry", "Folder '%s' could not be made", dir);
+            }
+            dir[j] = hive_table[i].path[j];
+        }
 }
 
 /* ---- registry_flush / registry_flush_checked ---- */
@@ -4903,7 +4963,7 @@ void registry_save_all(void)
     if (!vfs_is_mounted('C')) return;
 
     hive_table_init();
-    hive_ensure_dir();
+    hive_ensure_dirs();
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         (void)hive_flush_index(i, HIVE_FLUSH_ALWAYS);
@@ -4923,7 +4983,7 @@ void registry_load_hives(void)
     if (!vfs_is_mounted('C')) return;
 
     hive_table_init();
-    hive_ensure_dir();
+    hive_ensure_dirs();
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);

@@ -54,6 +54,7 @@
 #define ERROR_MORE_DATA        234
 #define ERROR_NO_MORE_ITEMS    259
 #define ERROR_KEY_DELETED     1018
+#define ERROR_BADDB 1009               /* a hive file is missing or damaged */
 #define ERROR_REGISTRY_IO_FAILED 1016  /* hive flush/save I/O failure */
 #define ERROR_ALREADY_EXISTS   183   /* RegRenameKey: target name in use */
 #define ERROR_PRIVILEGE_NOT_HELD 1314 /* RegSaveKey/RestoreKey: SeBackup/SeRestore not held */
@@ -588,6 +589,11 @@ int hive_save(reg_key_t *root, const char *filepath);
  * On corrupt file: logs warning, returns -1 (caller uses defaults).
  * Marks no hive: the caller knows whether the tree now differs from its file. */
 int hive_load(const char *filepath, reg_key_t *root);
+
+/* Load a hive file into the key SUBKEY of ROOT, made when missing. The file is
+ * read and proven first, so one that cannot be loaded (ERROR_BADDB, or
+ * ERROR_OUTOFMEMORY when the pools cannot hold it) changes nothing. */
+long hive_load_key(const char *filepath, HKEY root, const char *subkey);
 
 /* Load the best whole copy of the hive at PATH: the journal of an interrupted
  * save, else the hive, else its backup. Writes nothing. Returns the number of

@@ -2627,8 +2627,9 @@ static void test_ixfs_hive_save_after_failed_flush(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     char path[] = "Z:\\A.HIV";
-    uint32_t writes = 0, flush, flushes, cut, bad = 0, refused = 0;
+    uint32_t writes = 0, flush, flushes, cut, bad = 0, refused = 0, lost = 0, uncut = 0;
     int first, second;
+    uint8_t got;
 
     __builtin_memset(vol, 0, sizeof(*vol));
     m.data = (uint8_t *)disk;
@@ -2677,11 +2678,18 @@ static void test_ixfs_hive_save_after_failed_flush(void)
             if (ixfs_mc_mount(vol, &d, &m, &writes) != 0)
                 bad++;
             path[0] = ixfs_hv_letter(vol);
-            if (ixfs_hv_loads(path, (uint8_t *)buf, 16384u) == 0)
+            got = ixfs_hv_loads(path, (uint8_t *)buf, 16384u);
+            if (got == 0)
                 bad++;
+            if ((got == 'O' && first == 0) || (got != 'Q' && second == 0))
+                lost++;
             (void)vfs_unmount(path[0]);
+            if (second != 0 && cut == 399u)
+                uncut++;
         }
     TEST_ASSERT(refused != 0u, "a save whose flush fails says so");
+    TEST_ASSERT_EQ(lost, 0u, "a save that says it is done is not lost");
+    TEST_ASSERT_EQ(uncut, 0u, "each run goes on until no cut is left");
     TEST_ASSERT_EQ(bad, 0u, "and the save after it, cut anywhere, leaves a whole hive");
     ixfs_mc_release(vol);
 }
@@ -4379,9 +4387,11 @@ static void test_hive_flush_after_a_save_that_fails(void)
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
-    reg_key_t *hang_at = &hang, **parent = &hang_at;
-    char file[] = "Z:\\A.HIV";
-    const char *path = file;
+    static reg_key_t bare;                      /* the other hives: no root, and paths on the RAM volume */
+    reg_key_t *hang_at = &hang, *bare_at = &bare, **parent[REG_HIVE_COUNT];
+    char file[] = "Z:\\A.HIV", other[] = "Z:\\Config\\Registry\\B.HIV";
+    const char *path[REG_HIVE_COUNT];
+    struct vfs_node *made;
     uint8_t marks[REG_HIVE_COUNT];
     uint32_t writes = 0, i;
     int was, held;
@@ -4411,7 +4421,12 @@ static void test_hive_flush_after_a_save_that_fails(void)
     for (i = 0; i < REG_HIVE_COUNT; i++)
         marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
     held = registry_test_hive_held_swap(0, 0);
-    registry_test_hive_swap(0, &parent, &path);
+    other[0] = file[0];
+    for (i = 0; i < REG_HIVE_COUNT; i++) {
+        parent[i] = i == 0 ? &hang_at : &bare_at;
+        path[i] = i == 0 ? file : other;
+        registry_test_hive_swap(i, &parent[i], &path[i]);
+    }
     hive_flush_hang(&hang, ixfs_hv_tree('Q'));
     (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
     __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
@@ -4434,15 +4449,23 @@ static void test_hive_flush_after_a_save_that_fails(void)
     writes = m.writes;
     TEST_ASSERT(registry_flush_checked() == 1 && registry_flush_checked() == 1, "a held hive is not saved, nor again");
     TEST_ASSERT_EQ(RegFlushKey(HKEY_LOCAL_MACHINE), ERROR_REGISTRY_IO_FAILED, "nor by RegFlushKey");
+    TEST_ASSERT(m.writes == writes, "nothing is written");
     registry_save_all();
-    TEST_ASSERT(m.writes == writes && ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'Q',
-                "nothing is written over the newer values");
+    TEST_ASSERT_EQ(ixfs_hv_loads(file, (uint8_t *)buf, 16384u), 'Q', "nor do the older values replace the newer");
+    other[sizeof("Z:\\Config\\Registry") - 1u] = '\0';
+    made = vfs_open(other, VFS_O_READ);
+    TEST_ASSERT(made && made->type == VFS_DIRECTORY, "a missing folder of a hive is made, as a folder");
+    if (made)
+        vfs_close(made);
+    other[sizeof("Z:\\Config\\Registry") - 1u] = '\\';
     TEST_ASSERT_EQ(registry_test_hive_held_swap(0, 0), 1, "it stays held");
     TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY), HIVE_MARK_DIRTY, "and marked");
     TEST_ASSERT(registry_flush_checked() == 0 && ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'O',
                 "held no longer, it is saved");
+    TEST_ASSERT_EQ(ixfs_hv_save(other, 'O'), 0, "and the folder that was made holds a hive");
 
-    registry_test_hive_swap(0, &parent, &path);
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        registry_test_hive_swap(i, &parent[i], &path[i]);
     (void)registry_test_hive_held_swap(0, (uint8_t)held);
     for (i = 0; i < REG_HIVE_COUNT; i++)
         (void)registry_test_hive_dirty_swap(i, marks[i]);
@@ -4462,6 +4485,9 @@ static void test_hive_marks_once(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     char file[] = "Z:\\A.HIV", target[] = "\\Registry\\Machine\\SYSTEM\\MarkL";
+    char none[] = "Z:\\NONE.HIV", fresh[] = "\\Registry\\Machine\\SYSTEM\\MarkN\\A\\B";
+    char machine[] = "\\Registry\\Machine";
+    char lng[160];
     uint8_t marks[REG_HIVE_COUNT];
     uint32_t writes = 0, i;
     int was;
@@ -4524,7 +4550,38 @@ static void test_hive_marks_once(void)
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtLoadKey, (uint64_t)(uintptr_t)&to, (uint64_t)(uintptr_t)&from, 0, 0, 0, 0),
                        STATUS_SUCCESS, "loaded as a program does");
         TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "the hive it went into is marked");
+        (void)registry_test_hive_dirty_swap(0, 0);
+        from_name.Buffer = (uint16_t *)(uintptr_t)none;
+        none[0] = file[0];
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtLoadKey, (uint64_t)(uintptr_t)&to, (uint64_t)(uintptr_t)&from, 0, 0, 0, 0),
+                       STATUS_REGISTRY_CORRUPT, "a file that is not there is refused");
+        k = (HKEY)0;
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL", 0, KEY_ALL_ACCESS, &k) == ERROR_SUCCESS) {
+            TEST_ASSERT_EQ(k->key->value_count, IXFS_HV_VALUES, "the key keeping its values");
+            (void)RegCloseKey(k);
+        } else {
+            TEST_ASSERT(0, "the key stays");
+        }
+        to_name.Buffer = (uint16_t *)(uintptr_t)fresh;
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtLoadKey, (uint64_t)(uintptr_t)&to, (uint64_t)(uintptr_t)&from, 0, 0, 0, 0),
+                       STATUS_REGISTRY_CORRUPT, "nor is it loaded into a new key");
+        TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkN", 0, KEY_ALL_ACCESS, &k), ERROR_FILE_NOT_FOUND,
+                       "of whose path nothing is made");
+        TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "and no hive is marked");
+        from_name.Buffer = (uint16_t *)(uintptr_t)file;
+        to_name.Buffer = (uint16_t *)(uintptr_t)machine;
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtLoadKey, (uint64_t)(uintptr_t)&to, (uint64_t)(uintptr_t)&from, 0, 0, 0, 0),
+                       STATUS_INVALID_PARAMETER, "a hive is not loaded over all of them");
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkN");
+        lng[0] = file[0];
+        lng[1] = ':';
+        lng[2] = '\\';
+        __builtin_memset(lng + 3, 'L', sizeof(lng) - 4u);
+        lng[sizeof(lng) - 1u] = '\0';
+        TEST_ASSERT(ixfs_hv_save(lng, 'P') != 0, "a path with no room for its journal's is not saved to");
+        lng[sizeof(lng) - 5u] = '\0';
+        TEST_ASSERT_EQ(ixfs_hv_save(lng, 'P'), 0, "one with just enough is");
         (void)vfs_unmount(file[0]);
     } else {
         TEST_SKIP("no free drive letter");

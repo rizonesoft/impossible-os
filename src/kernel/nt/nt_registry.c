@@ -168,6 +168,7 @@ static NTSTATUS reg_win32_to_nt(long err)
     case ERROR_MORE_DATA:        return STATUS_BUFFER_TOO_SMALL;
     case ERROR_NO_MORE_ITEMS:    return STATUS_NO_MORE_ENTRIES;
     case ERROR_KEY_DELETED:      return STATUS_KEY_DELETED;
+    case ERROR_BADDB:            return STATUS_REGISTRY_CORRUPT;
     case ERROR_REGISTRY_IO_FAILED: return STATUS_REGISTRY_IO_FAILED;
     case ERROR_ALREADY_EXISTS:   return STATUS_OBJECT_NAME_COLLISION;
     case ERROR_PRIVILEGE_NOT_HELD: return STATUS_PRIVILEGE_NOT_HELD;
@@ -988,10 +989,7 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
     const char *target_path;
     const char *source_path;
     const char *subpath;
-    HKEY root, mount_key;
-    uint32_t disposition = 0;
-    long rc;
-    int values_loaded;
+    HKEY root;
 
     if (!target_oa || !target_oa->ObjectName || !target_oa->ObjectName->Buffer)
         return STATUS_INVALID_PARAMETER;
@@ -1011,29 +1009,7 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
     if (!root)
         return STATUS_OBJECT_NAME_NOT_FOUND;
 
-    /* Create (or open) the mountpoint key.  Capture disposition so we can
-     * roll back a newly-created key if hive_load subsequently fails. */
-    rc = RegCreateKeyEx(root, subpath, 0, (const char *)0, 0,
-                        KEY_ALL_ACCESS, (void *)0, &mount_key, &disposition);
-    if (rc != ERROR_SUCCESS)
-        return reg_win32_to_nt(rc);
-
-    /* Load the hive file into the mountpoint */
-    values_loaded = hive_load(source_path, mount_key->key);
-    if (values_loaded < 0) {
-        /* Rollback: if we just created this mountpoint, remove it so the
-         * failed load does not leave an orphaned key in the tree. */
-        if (disposition == REG_CREATED_NEW_KEY && mount_key->key)
-            RegUnloadHive(mount_key->key);      /* with the part of the file it took */
-        else
-            registry_mark_dirty(mount_key->key);
-        RegCloseKey(mount_key);
-        return STATUS_REGISTRY_CORRUPT;
-    }
-
-    registry_mark_dirty(mount_key->key);    /* loaded into a hive, its keys are that hive's to save */
-    RegCloseKey(mount_key);
-    return STATUS_SUCCESS;
+    return reg_win32_to_nt(hive_load_key(source_path, root, subpath));
 }
 
 /* ======================================================================== */

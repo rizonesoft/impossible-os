@@ -1592,6 +1592,63 @@ static void test_registry_hive_payload_max_name(void)
     TEST_ASSERT(rc == 0, "hive validator accepts a 255-char root key name");
 }
 
+/* A key with no name, or a name with a zero byte in it, is one the registry
+ * cannot hold: the file is refused before any of it is in the tree. */
+static void test_registry_hive_payload_bad_name(void)
+{
+    static uint8_t buf[128];
+    uint32_t pass;
+
+    for (pass = 0; pass < 4u; pass++) {
+        const uint32_t values = pass == 3u ? 1u : 0u;
+        uint32_t pos = 0, at;
+        int rc;
+
+        hive_test_put_name(buf, &pos, "SYSTEM");
+        hive_test_put_u16(buf, &pos, 0);
+        hive_test_put_u16(buf, &pos, 1);
+        at = pos + 2u;
+        hive_test_put_name(buf, &pos, pass == 1u ? "" : "Child");
+        hive_test_put_u16(buf, &pos, (uint16_t)values);
+        hive_test_put_u16(buf, &pos, 0);
+        if (values) {
+            at = pos + 2u;
+            hive_test_put_dword_value(buf, &pos, "Value", 7u);
+        }
+        if (pass >= 2u)
+            buf[at + 2u] = 0;
+        rc = hive_validate_payload_for_test(buf, pos, 2, values);
+        TEST_ASSERT_EQ(rc == 0, pass == 0, pass == 0 ? "a named key loads" : pass == 1u ? "one with no name does not"
+                       : pass == 2u ? "nor one cut by a zero byte" : "nor a value whose name is");
+    }
+}
+
+/* A value name longer than the registry holds is refused: cut to fit, it would
+ * become a second value under another's name. */
+static void test_registry_value_name_too_long(void)
+{
+    char name[REG_MAX_VALUE_NAME + 2];
+    uint32_t data = 1u, count = 0, i;
+    HKEY k = (HKEY)0;
+
+    for (i = 0; i <= REG_MAX_VALUE_NAME; i++)
+        name[i] = 'V';
+    name[REG_MAX_VALUE_NAME + 1u] = '\0';
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SOFTWARE\\LongName", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) !=
+        ERROR_SUCCESS) {
+        TEST_ASSERT(0, "a key is made");
+        return;
+    }
+    TEST_ASSERT_EQ(RegSetValueEx(k, name + 1, 0, REG_DWORD, (const uint8_t *)&data, 4u), ERROR_SUCCESS,
+                   "255 characters fit");
+    TEST_ASSERT_EQ(RegSetValueEx(k, name, 0, REG_DWORD, (const uint8_t *)&data, 4u), ERROR_INVALID_PARAMETER,
+                   "256 do not");
+    count = k->key->value_count;
+    TEST_ASSERT_EQ(count, 1u, "and make no second value");
+    (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SOFTWARE\\LongName");
+}
+
 /* hive_parse_payload with a visitor: a key the visitor cannot create or a
  * value it cannot store fails the load and stops the walk there, so a hive
  * is never reported loaded with part of it missing. Pure: no live registry. */
@@ -1755,6 +1812,10 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: hive max-length names",
                             test_registry_hive_payload_max_name,
                             TEST_CAT_ABI);
+    test_suite_register_cat("Hive: key names the registry cannot hold",
+                            test_registry_hive_payload_bad_name, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: value name too long",
+                            test_registry_value_name_too_long, TEST_CAT_ABI);
     test_suite_register_cat("Registry: a delete marks its hive dirty",
                             test_registry_delete_marks_hive_dirty,
                             TEST_CAT_ABI);

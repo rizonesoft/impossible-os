@@ -49,7 +49,8 @@ static int rd_span(hive_rd_t *r, uint32_t len, const uint8_t **out)
     return 0;
 }
 
-/* A name record: bounded length, copied out and terminated. */
+/* A name record: bounded length, copied out and terminated. One with a zero
+ * byte in it would be stored shortened, under another name: refused. */
 static int rd_name(hive_rd_t *r, uint32_t max, char *out)
 {
     uint16_t len;
@@ -58,8 +59,11 @@ static int rd_name(hive_rd_t *r, uint32_t max, char *out)
 
     if (rd_u16(r, &len) < 0 || len > max || rd_span(r, len, &p) < 0)
         return -1;
-    for (i = 0; i < len; i++)
+    for (i = 0; i < len; i++) {
+        if (p[i] == 0)
+            return -1;
         out[i] = (char)p[i];
+    }
     out[len] = '\0';
     return 0;
 }
@@ -98,7 +102,7 @@ static int walk_key(hive_walk_t *w, void *parent, uint32_t depth)
 
     if (depth == 0 || depth > HIVE_MAX_PARSE_DEPTH)
         return -1;
-    if (rd_name(&w->rd, REG_MAX_KEY_NAME, name) < 0) return -1;
+    if (rd_name(&w->rd, REG_MAX_KEY_NAME, name) < 0 || name[0] == '\0') return -1;
     if (rd_u16(&w->rd, &val_count) < 0) return -1;
     if (rd_u16(&w->rd, &child_count) < 0) return -1;
     w->keys++;
