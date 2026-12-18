@@ -64,7 +64,7 @@ class World:
         return rl.ledger(self.base, "2026-12-16")[0]["stage"]
 
     def stale(self):
-        return list(rl.stale(rl.ledger(self.base, "2026-12-16"), NOW))
+        return list(rl.stale(rl.ledger(self.base, "2026-12-16"), NOW, lambda lane: ID))
 
 
 @pytest.fixture
@@ -130,9 +130,54 @@ def test_a_program_that_never_moves_its_pin_is_named(world):
 
 
 def test_older_requests_and_other_projects_are_left_out(world):
+    world.step("done", "13:00")
     assert rl.ledger(world.base, "2026-12-17") == []
     world.post("1797448269313113-bbbbbb", "impossible/main", "conclave-sdk/main", "request", "12:00")
     assert len(rl.ledger(world.base, "2026-12-16")) == 1
+
+
+def test_an_open_request_is_followed_whatever_its_age(world):
+    """2026-12-18: eleven requests taken since November were never closed, and the start date hid them all."""
+    assert len(rl.ledger(world.base, "2027-01-01")) == 1
+    world.step("taken", "13:00")
+    assert len(rl.ledger(world.base, "2027-01-01")) == 1
+
+
+def test_a_taken_request_with_a_row_is_planned_and_named_once_the_row_ships(world):
+    world.step("taken", "11:00")
+    world.row("SDK", " ")
+    assert (world.stage(), world.stale()) == ("planned", [])
+    world.row("SDK", "x")
+    assert world.stale() == [f"its row shipped and it was never closed: impossible/apps: a symbol ({ID})"]
+
+
+def test_an_unread_request_its_inbox_leaves_out_is_named_so(world):
+    """2026-12-18: 130 stale notes filled impossible/main's inbox, and an open request never appeared in it."""
+    reqs = rl.ledger(world.base, "2026-12-16")
+    assert "does not show it" in list(rl.stale(reqs, NOW, lambda lane: "| old notes only"))[0]
+    assert "does not show it" not in list(rl.stale(reqs, NOW, lambda lane: f"| {ID} ..."))[0]
+    assert "does not show it" not in list(rl.stale(reqs, NOW, lambda lane: None))[0]   # helio cannot say: no claim
+
+
+def test_a_request_to_a_lane_nobody_has_is_named(world):
+    world.step("done", "13:00")
+    world.post("1797448269313114-cccccc", "impossible/main", "impossible/lane-10", "handoff", "12:00")
+    assert [a for a in world.stale() if "nobody will read it: impossible/lane-10" in a]
+
+
+def test_a_finding_its_lane_never_opened_is_named_once_for_each_sender(world):
+    for n, sender in ((1, "impossible/fonts"), (2, "impossible/fonts"), (3, "cadence/ryan-cooper"), (4, "impossible/apps")):
+        world.post(f"179744826931312{n}-dddddd", sender, "impossible/apps", "finding", "11:00")
+
+    def found(now=NOW):
+        return list(rl.unread_findings(world.store, "2026-12-16", now))
+    assert len(found()) == 1 and found()[0].startswith("2 finding(s) from impossible/fonts not opened: impossible/apps")
+    assert found(NOW - datetime.timedelta(hours=20)) == []                                # a day to read it
+    (world.store / "1797448269313121-dddddd.seen.impossible+main+s").write_text("")       # another lane's look is not a read
+    assert found()[0].startswith("2 ")
+    for n in (1, 2):
+        (world.store / f"179744826931312{n}-dddddd.seen.impossible+apps+s").write_text("")
+    assert found() == []
 
 
 def test_a_message_id_shown_in_an_example_owns_nothing(world):

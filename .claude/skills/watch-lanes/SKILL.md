@@ -22,7 +22,7 @@ The watcher keeps the runner on `main` productive, and the sessions of the SDK, 
 | The run idle with ready work, or the same pane line for 2 h+ | Steer it to the next row (`python3 scripts/todo-plan.py --next 5`): the focus plan first, then the main plan. |
 | The run taking `00-infrastructure` work that repairs nothing that stopped a product section (Operating Mandate, product first) | Steer it to the next product row. |
 | `ALERT reviewer pin`: the pin and `~/.codex/config.toml` name different models, so every review pass is refused | Steer the runner to move the pin to the configured model (the operator moved the config), with the CLAUDE.md mentions, in one commit. |
-| `ALERT request ...`: a request between the projects is unread, left taken, shipped without an answer, or published and not used yet (`scripts/watcher/request_ledger.py` shows every stage) | Remind the side that owes the step, once, by `helio --as impossible/watcher` naming the message id; a stopped runner is the on-call timer's. Never send the request again. |
+| `ALERT request ...` or `ALERT message ...`: something between the Impossible projects is unread, left taken, shipped without an answer, hidden, or sent where nobody reads | Act on it at this check, as "Messages between the projects" below says. |
 | A review bypass, red CI on `main`, a dead session | Steer the owner; for red CI the runner fixes it with a test. |
 | Broken machinery (a script, hook or gate) | Fix it at its owning layer in a throwaway worktree (`git worktree add --detach ../impossible-os-watch-fix origin/main`), with a test, pushed to `main`; then remove the worktree. Never edit the primary tree. |
 
@@ -33,6 +33,21 @@ Deliver a steer with `bash scripts/watcher/steer.sh <main|listed name> '<one-lin
 After each steer add a line to `.claude/overnight/watcher/steering-classes.md`: time, target, issue class, whether smart mechanics (`scripts/mechanics.py`) covers that class and fired, and the outcome. That record decides what smart mechanics keeps.
 
 **Messages are signed as the watcher.** Its Heliograph address is `impossible/watcher`, never the run's `impossible/main` (operator, 2026-12-18). `watcher.sh start` sets it (`HELIO_AS`), and the inbox follows it. When `echo $HELIO_AS` prints nothing, pass `--as impossible/watcher` on every `helio` command. A question through Cadence takes `--reply-to impossible/watcher`. Leave messages addressed to `impossible/main` to the run.
+
+## Messages between the projects (operator, 2026-12-18)
+
+Keeping the Impossible projects' Heliograph messages moving is the watcher's job: whatever looks wrong, skipped, stale or not picked up is acted on, not only reported. `check.sh` names each case; `python3 scripts/watcher/request_ledger.py` shows where every request stands.
+
+| The alert says | Act |
+|---|---|
+| unread, with a session live in that project | Type it into that session with `steer.sh`, naming the message id and what is asked. A stopped runner is the on-call timer's; when it has not started one within 2 hours, find out why. |
+| its inbox does not show it behind old notes | The same, and have that session read `helio --all` once and mark the old notes seen. |
+| taken and not closed, or its row shipped and it was never closed | Look for the work first (the roadmap, the commits). Done: ask the owner to close it and answer the sender. Not planned: ask it to file the row. |
+| its row shipped and the sender was not told | Ask the owner to answer, and to send an adopt request when the sender has something to do. |
+| no repository has the lane | Find who owns that work now and send it there; when the work is gone, close it with a note that says why. |
+| finding(s) not opened | Judge whether it still matters. If so, pass the point on to the session; if it is out of date, leave it. |
+
+One reminder for each case; the second time, type it; the third time, find the mechanism that keeps dropping it and fix it. Never send the request again, never answer in another project's name, and never decide the request itself: that is its owner's.
 
 ## Operating Mandate (operator, restated 2026-12-08)
 

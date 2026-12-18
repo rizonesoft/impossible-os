@@ -6,13 +6,15 @@ Nothing is recorded here: Heliograph's store has who asked whom, when it was tak
 request says only that somebody dealt with it, so the stage is read from the work:
 
   delivered      open, nobody took it
-  acknowledged   taken
+  acknowledged   taken, and no roadmap row owns it
   refused
   closed         done, with no row and no commit to show for it
-  planned        done, and an open roadmap row owns it
+  planned        taken or done, and an open roadmap row owns it
   implemented    its row is ticked, or a commit was named, that is not on the owner's main yet
   published      the commit is on the owner's main
   adopted        every program that tracks it pins an SDK that has the commit
+
+A request that is still open or taken is followed whatever its age; --since leaves out older closed ones only.
 
   request_ledger.py [--since YYYY-MM-DD] [--json]     the table
   request_ledger.py --stale                           what needs a follow-up, one line each, nothing when all is well
@@ -32,7 +34,7 @@ import todo_fence  # noqa: E402
 
 BASE = pathlib.Path(os.environ.get("REQUEST_LEDGER_BASE") or ROOT.parent)
 START = "2026-12-16"                                   # the rule that a large request becomes a row began here
-OPEN_H, TAKEN_H, ADOPT_H = 4, 24, 72
+OPEN_H, TAKEN_H, ADOPT_H, FINDING_H = 1, 24, 72, 24              # one hour unread: on 2026-12-18 one waited nearly three unnoticed
 ID = re.compile(r"\b\d{16}-[0-9a-f]{6}\b")
 
 
@@ -51,7 +53,7 @@ def requests(store, since):
     found = {}
     for post in sorted(store.glob("*.post")):
         h = head(post)
-        if h.get("kind") == "request" and h.get("time", "") >= since and h.get("to", "").startswith("impossible/"):
+        if h.get("kind") in ("request", "handoff") and h.get("to", "").startswith("impossible/"):
             found[h["id"]] = {"id": h["id"], "from": h["from"], "to": h["to"], "subject": h["subject"], "sent": h["time"],
                               "acknowledged": None, "closed": None, "state": "open", "commits": [], "answered": False}
     for link in sorted(store.glob("*.link.*")):
@@ -71,7 +73,32 @@ def requests(store, since):
         r = found.get(h.get("re", ""))
         if r and h.get("from") == r["to"] and r["closed"] and h["time"] > r["closed"]:
             r["answered"] = True
-    return list(found.values())
+    return [r for r in found.values() if r["sent"] >= since or r["state"] in ("open", "taken")]
+
+
+def inbox(lane):
+    """What LANE's own inbox view prints, or None when helio cannot say. Listing marks nothing as seen."""
+    try:
+        done = subprocess.run(["helio", "--as", lane], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def unread_findings(store, since, now):
+    """One line for each project that has not opened what another Impossible project found in its work, a day on. CI notes
+    are left out: they come from outside, and a red build is followed where it runs."""
+    left = {}
+    for post in sorted(store.glob("*.post")):
+        h = head(post)
+        if h.get("kind") != "finding" or h.get("time", "") < since or not h.get("from", "").startswith("impossible/") \
+                or not h.get("to", "").startswith("impossible/") or h["from"] == h["to"]:
+            continue
+        sent = datetime.datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
+        if (now - sent).total_seconds() > FINDING_H * 3600 and not any(store.glob(f"{h['id']}.seen.{h['to'].replace('/', '+')}*")):
+            left.setdefault((h["to"], h["from"]), []).append(h)
+    for (to, sender), notes in left.items():
+        yield f"{len(notes)} finding(s) from {sender} not opened: {to}: {notes[0]['subject'][:70]} ({notes[0]['id']})"
 
 
 def git(repo, *args):
@@ -124,8 +151,11 @@ def ledger(base, since, store=None):
         r["row"] = "; ".join(f"{f} section {n}" for f, n, _ in rows)
         users = {lane for lane, ids in notes.items() if lane != r["to"] and r["id"] in ids}
         r["consumers"] = {}
+        r["served"] = r["to"] in lanes
         if r["state"] in ("open", "taken", "refused"):
             r["stage"] = {"open": "delivered", "taken": "acknowledged"}.get(r["state"], "refused")
+            if r["state"] == "taken" and rows:
+                r["stage"] = "shipped" if all(ticked for _, _, ticked in rows) else "planned"
             continue
         done = bool(rows) and all(ticked for _, _, ticked in rows)
         r["stage"] = "implemented" if r["commits"] or done else "planned" if rows else "closed"
@@ -145,13 +175,25 @@ def ledger(base, since, store=None):
     return reqs
 
 
-def stale(reqs, now):
+def stale(reqs, now, view=inbox):
+    views = {}
+
+    def hidden(r):
+        """Whether the lane's own inbox leaves the request out: old notes fill the view, and its session never sees it."""
+        if r["to"] not in views:
+            views[r["to"]] = view(r["to"])
+        return views[r["to"]] is not None and r["id"] not in views[r["to"]]
+
     def hours(stamp):
         return (now - datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() / 3600
     for r in reqs:
         what = f"{r['to']}: {r['subject'][:70]} ({r['id']})"
-        if r["stage"] == "delivered" and hours(r["sent"]) > OPEN_H:
-            yield f"unread {hours(r['sent']):.0f} h: {what}"
+        if r["state"] in ("open", "taken") and not r["served"]:
+            yield f"no repository has the lane it was sent to, so nobody will read it: {what}"
+        elif r["stage"] == "delivered" and hours(r["sent"]) > OPEN_H:
+            yield f"unread {hours(r['sent']):.0f} h{', and its inbox does not show it behind old notes' if hidden(r) else ''}: {what}"
+        elif r["stage"] == "shipped":
+            yield f"its row shipped and it was never closed: {what}"
         elif r["stage"] == "acknowledged" and hours(r["acknowledged"] or r["sent"]) > TAKEN_H:
             yield f"taken {hours(r['acknowledged'] or r['sent']):.0f} h and not closed: {what}"
         elif r["stage"] == "implemented" and r["row"] and not r["answered"]:
@@ -170,8 +212,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
     reqs = ledger(BASE, args.since)
     if args.stale:
-        for line in stale(reqs, datetime.datetime.now(datetime.timezone.utc)):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for line in stale(reqs, now):
             print(f"ALERT request {line}")
+        for line in unread_findings(BASE / "Heliograph-signals/messages", args.since, now):
+            print(f"ALERT message {line}")
     elif args.json:
         print(json.dumps(reqs, indent=1))
     else:
