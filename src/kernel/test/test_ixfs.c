@@ -3430,6 +3430,70 @@ static void test_ixfs_free_inode_search_is_short(void)
     __builtin_memset(&in, 0, sizeof(in));
     TEST_ASSERT_EQ(ixfs_write_inode(vol, per_block + 3u, &in), 0, "a lower one freed");
     TEST_ASSERT_EQ(ixfs_find_free_inode(vol, (uint8_t *)scratch), per_block + 3u, "is the next handed out");
+    in.i_mode = IXFS_S_FILE | IXFS_PERM_FILE;
+    in.i_links = 1;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, per_block + 3u, &in), 0, "taken too");
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_find_free_inode(vol, (uint8_t *)scratch), used + 1u, "the search is back where it was");
+    TEST_ASSERT_EQ(vol->test_block_reads, 2u, "past the one block, not the whole table");
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_find_free_inode(vol, (uint8_t *)scratch), used + 1u, "and again");
+    TEST_ASSERT_EQ(vol->test_block_reads, 1u, "in one read");
+    ixfs_mc_release(vol);
+}
+
+/* Folders made in rounds, one under each parent at a time, have inodes in as
+ * many table blocks as there were rounds. The mount check reads each of those
+ * blocks once for the level, not once for each folder. */
+static void test_ixfs_mount_check_reads_levels_in_order(void)
+{
+    const uint32_t per_block = (uint32_t)IXFS_INODES_PER_BLOCK;
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_MC_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct vfs_node *parent[4], *c;
+    struct ixfs_fsck_report r;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_inode in;
+    struct blkdev d;
+    uint32_t writes = 0, round, p, bad = 0, ino, table;
+    char name[2] = "p";
+    int err = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_MC_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
+                "a RAM volume formats and mounts");
+    table = vol->sb.s_inode_blocks;
+    for (p = 0; p < 4u; p++) {
+        name[0] = (char)('p' + p);
+        parent[p] = ixfs_dir_ops.create_node(ixfs_mc_root(vol), name, VFS_DIRECTORY, &err);
+        TEST_ASSERT(parent[p] != (struct vfs_node *)0, "four folders");
+        if (!parent[p])
+            return;
+    }
+    __builtin_memset(&in, 0, sizeof(in));
+    in.i_mode = IXFS_S_FILE | IXFS_PERM_FILE;
+    in.i_links = 1;
+    for (round = 0; round < 3u; round++) {
+        ino = round == 0 ? 6u : round * per_block + 4u;         /* the rest of that table block */
+        for (; ino < (round + 1u) * per_block; ino++)
+            bad += ixfs_write_inode(vol, ino, &in) != 0;
+        name[0] = (char)('a' + round);
+        for (p = 0; p < 4u; p++) {
+            c = ixfs_dir_ops.create_node(parent[p], name, VFS_DIRECTORY, &err);
+            bad += !c || c->inode != (round + 1u) * per_block + p;
+        }
+    }
+    TEST_ASSERT(bad == 0u && ixfs_cache_flush(vol) == 0, "each with a folder in each of three table blocks");
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 0u, "the volume mounts writable");
+    TEST_ASSERT_EQ(ixfs_mount_check(vol, &r), 0, "and checks sound");
+    /* The table, seventeen listings, and the table blocks again: one for the
+     * root and the four, three for the twelve. */
+    TEST_ASSERT(r.reads <= table + 17u + 4u + 2u, "reading each level's table blocks once");
     ixfs_mc_release(vol);
 }
 
@@ -4935,6 +4999,8 @@ void test_register_ixfs(void)
                             test_ixfs_hive_flush_marks, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create finds a free inode in one read",
                             test_ixfs_free_inode_search_is_short, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: the mount check reads a level's inodes in order",
+                            test_ixfs_mount_check_reads_levels_in_order, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the largest volume passes the mount check", test_ixfs_mount_check_largest_volume,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder size whose flush fails is flushed again",

@@ -67,38 +67,29 @@ static int ixfs_ino_in_table(const struct ixfs_volume *vol, uint32_t ino)
 
 /* The lowest free inode from 2 on that no entry names (ixfs_inode_withheld),
  * 0 when there is none. The table is read a block at a time into the caller's
- * scratch, so a create allocates nothing and reads each inode-table block
- * once; a block that cannot be read is passed over, as a single inode that
- * cannot be read always was. The search starts where the last one ended
- * (free_ino_from, lowered by ixfs_write_inode_buf when an inode is freed), and
- * never moves that start past a block it could not read. */
+ * scratch, so a create allocates nothing. A block found to hold none is marked
+ * in ino_full and not read again until ixfs_write_inode_buf frees one of its
+ * inodes; one that cannot be read is passed over and not marked. */
 uint32_t ixfs_find_free_inode(struct ixfs_volume *vol, uint8_t *scratch)
 {
     const uint32_t per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode);
-    uint32_t ino = vol->free_ino_from > 2u ? vol->free_ino_from : 2u, k;
-    int all_read = 1;
+    uint32_t tb, k;
     struct ixfs_inode rec;
 
-    while (ixfs_ino_in_table(vol, ino)) {
-        uint32_t first = ino - ino % per_block;
+    for (tb = 0; ixfs_ino_in_table(vol, tb == 0 ? 2u : tb * per_block); tb++) {
+        const int tracked = tb / 8u < IXFS_INO_FULL_BYTES;
 
-        if (ixfs_read_block(vol, vol->sb.s_inode_start + ino / per_block, scratch) == 0) {
-            for (k = ino - first; k < per_block && ixfs_ino_in_table(vol, first + k); k++) {
-                __builtin_memcpy(&rec, scratch + k * sizeof(struct ixfs_inode), sizeof(rec));
-                if (ixfs_inode_is_free(&rec) && !ixfs_inode_withheld(vol, first + k)) {
-                    if (all_read)
-                        vol->free_ino_from = first + k;
-                    return first + k;
-                }
-            }
-        } else {
-            all_read = 0;
+        if (tracked && (vol->ino_full[tb / 8u] & (1u << (tb % 8u))))
+            continue;
+        if (ixfs_read_block(vol, vol->sb.s_inode_start + tb, scratch) != 0)
+            continue;
+        for (k = tb == 0 ? 2u : 0; k < per_block && ixfs_ino_in_table(vol, tb * per_block + k); k++) {
+            __builtin_memcpy(&rec, scratch + k * sizeof(struct ixfs_inode), sizeof(rec));
+            if (ixfs_inode_is_free(&rec) && !ixfs_inode_withheld(vol, tb * per_block + k))
+                return tb * per_block + k;
         }
-        if (first + per_block < first)
-            break;
-        ino = first + per_block;
-        if (all_read)
-            vol->free_ino_from = ino;
+        if (tracked)
+            vol->ino_full[tb / 8u] |= (uint8_t)(1u << (tb % 8u));
     }
     return 0;
 }
@@ -161,8 +152,8 @@ int ixfs_write_inode_buf(struct ixfs_volume *vol, uint32_t ino, const struct ixf
         scratch[offset + i] = src[i];
 
     /* Before the write: one that fails may still have reached the cache. */
-    if (ino < vol->free_ino_from && ixfs_inode_is_free(inode))
-        vol->free_ino_from = ino;
+    if (ixfs_inode_is_free(inode) && ino / inodes_per_block / 8u < IXFS_INO_FULL_BYTES)
+        vol->ino_full[ino / inodes_per_block / 8u] &= (uint8_t)~(1u << (ino / inodes_per_block % 8u));
     return ixfs_write_block(vol, block, scratch);
 }
 

@@ -333,7 +333,7 @@ struct fsck_scan {
     uint8_t                 *expected;      /* blocks the inodes and metadata use */
     uint8_t                 *refc;          /* per-block owners: the repair tool only */
     uint8_t                 *cls;           /* FSCK_INO_* per inode */
-    uint64_t                *queue;         /* folders still to walk: parent << 32 | folder */
+    uint64_t                *queue;         /* folders still to walk: folder << 32 | parent */
     uint64_t                *names;         /* one folder's name hashes and entry indexes */
     char                    *alike;         /* FSCK_MAX_ALIKE names, IXFS_MAX_NAME apart */
     uint32_t                 ndirs;         /* folders in the table: what the queue can hold */
@@ -1048,7 +1048,7 @@ static void fsck_walk(struct fsck_scan *s)
     const uint32_t per = (uint32_t)IXFS_DIRENTS_PER_BLOCK;
     struct ixfs_fsck_report *r = s->r;
     struct ixfs_inode dir;
-    uint32_t head = 0, tail = 0;
+    uint32_t head = 0, tail = 0, level = 0;
 
     if ((s->cls[IXFS_ROOT_INODE] & FSCK_INO_TYPE) != FSCK_INO_DIR) {
         r->incomplete = 1;              /* no root folder to walk from */
@@ -1058,11 +1058,18 @@ static void fsck_walk(struct fsck_scan *s)
     s->queue[tail++] = ((uint64_t)IXFS_ROOT_INODE << 32) | IXFS_ROOT_INODE;
 
     while (head < tail && !fsck_decided(s)) {
-        uint32_t dino = (uint32_t)s->queue[head];
-        uint32_t parent = (uint32_t)(s->queue[head] >> 32);
+        uint32_t dino, parent;
         uint64_t entries64;
         uint32_t entries, nblocks, b, nnames = 0, ndot = 0, ndotdot = 0, trail = 0, torn = 0;
 
+        /* Each level in inode order, so each inode-table block is read once
+         * for all the folders of the level that it holds. */
+        if (head == level) {
+            fsck_sort_u64(s->queue + head, tail - head);
+            level = tail;
+        }
+        dino = (uint32_t)(s->queue[head] >> 32);
+        parent = (uint32_t)s->queue[head];
         head++;
         if (fsck_read_inode(s, dino, &dir) != 0) {
             r->incomplete = 1;
@@ -1132,7 +1139,7 @@ static void fsck_walk(struct fsck_scan *s)
                 }
                 s->cls[tino] |= FSCK_INO_NAMED;
                 if (c == FSCK_INO_DIR)
-                    s->queue[tail++] = ((uint64_t)dino << 32) | tino;
+                    s->queue[tail++] = ((uint64_t)tino << 32) | dino;
             }
             if (b + 1u == nblocks)
                 fsck_trailing(s, s->buf, b * per, entries, &trail, &torn);
@@ -1333,11 +1340,14 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
         rc = 1;
         goto out;
     }
-    /* The first create starts at the first inode it can have. */
-    for (ino = IXFS_ROOT_INODE + 1u; ino < s.total_inodes; ino++)
-        if ((s.cls[ino] & FSCK_INO_TYPE) == FSCK_INO_FREE && !ixfs_inode_withheld(vol, ino))
-            break;
-    vol->free_ino_from = ino;
+    /* A create reads only the inode-table blocks that hold a free inode. */
+    __builtin_memset(vol->ino_full, 0xFF, sizeof(vol->ino_full));
+    for (ino = IXFS_ROOT_INODE + 1u; ino < s.total_inodes; ino++) {
+        uint32_t tb = ino / (uint32_t)IXFS_INODES_PER_BLOCK;
+
+        if (tb / 8u < IXFS_INO_FULL_BYTES && (s.cls[ino] & FSCK_INO_TYPE) == FSCK_INO_FREE)
+            vol->ino_full[tb / 8u] &= (uint8_t)~(1u << (tb % 8u));
+    }
     if (report->blocks_repaired)
         klog(LOG_WARN, "ixfs", "IXFS: mount check marked %u blocks in use", (uint64_t)report->blocks_repaired);
     if (report->bad_dirents)

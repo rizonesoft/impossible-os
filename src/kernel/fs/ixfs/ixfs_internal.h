@@ -22,6 +22,7 @@
 
 #define IXFS_MAX_VOLUMES     4
 #define IXFS_CACHE_SIZE      64   /* cached blocks per volume */
+#define IXFS_INO_FULL_BYTES  4096 /* inode-table blocks remembered as full: 32768, 1048576 inodes */
 #define IXFS_MAX_OPEN_NODES  128  /* open vnodes per volume */
 
 /* Directory hash index constants */
@@ -106,7 +107,8 @@ struct ixfs_volume {
     uint8_t                  writes_lost;      /* ixfs_enter_read_only dropped writes the volume
                                                  * owed: a flush can no longer promise that an
                                                  * acknowledged write is on the device */
-    uint32_t                 free_ino_from;    /* no inode below it can be allocated; 0 = not known */
+    uint8_t                  ino_full[IXFS_INO_FULL_BYTES];  /* a bit per inode-table block known to hold
+                                                              * no inode that can be allocated */
     uint32_t                 nwithheld;        /* free inodes an entry names (fsck_withhold): */
     uint32_t                 withheld[IXFS_MAX_WITHHELD];  /* never allocated while mounted */
 #ifdef KERNEL_TESTS

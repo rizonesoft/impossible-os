@@ -3306,12 +3306,15 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 - [x] The repair-failure record claimed cache eviction the code avoids (completion pass)
   - Both items above now say what `ixfs_enter_read_only` does
 - [x] Every create read the inode table from its start, under the volume lock (performance pass at `60994ab88`)
-  - `free_ino_from` starts each search at the first free inode: set by the mount check, moved on by the search, lowered when an inode is freed; `test_ixfs_free_inode_search_is_short`
+  - `ino_full` remembers the inode-table blocks that hold no free inode: set by the mount check and by each search, cleared when an inode in the block is freed; `test_ixfs_free_inode_search_is_short`
+  - It replaced a single start position, which went back to a reused low inode and read the table again (performance pass at `f40c69b95`)
 - [x] A file made and written, then power lost, could leave C: read-only (lead from the reconciliation attempt at `a02af9e4b`, which returned no verdict)
   - A folder's size now covers its whole last block before a name goes in it, so no order of later writes leaves a name past the end (`ixfs_create_node`); the size used to be written after the name
   - `test_ixfs_folder_changes_cut_short` cuts a file made and written whose inode lies in another table block, with both halves of a reordering cache
   - A name an older kernel left past the end, naming a free inode, has that inode withheld; `test_ixfs_mount_check_torn_append`
   - When the flush of that size fails, the next create flushes it again before its name; `test_ixfs_folder_size_flush_fails`
+- [x] The mount check read an inode-table block once for each folder when folders were made in turn under many parents (performance pass at `f40c69b95`)
+  - Each level of the folder walk goes in inode order, so a level reads each block once; `test_ixfs_mount_check_reads_levels_in_order`
 
 ## 52. Review follow-up: The mount check trusts one read, and power off waits for a running hive save
 
