@@ -643,32 +643,22 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
         if (!v->dir_hash)
             ixfs_hash_build(vol, v);
 
-        ei = ixfs_hash_lookup(vol, v, name, data_buf);
-        if (ei != IXFS_HASH_CHAIN_END) {
-            uint32_t byte_off = ei * sizeof(struct ixfs_dir_entry);
-            uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-            uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
-            uint32_t disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
-            struct ixfs_dir_entry *de;
+        if (ixfs_hash_lookup(vol, v, name, data_buf, &ei) == 1) {
+            struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)data_buf + ei % IXFS_DIRENTS_PER_BLOCK;
             struct ixfs_vnode *found;
-            uint32_t d_ino;
+            /* `de` aliases data_buf, so the inode number must be read
+             * BEFORE the free -- reading it after is a use-after-free
+             * whose value is deterministically 0 under
+             * HEAP_ZERO_ON_FREE (heap.c scrubs the whole payload), and
+             * ixfs_get_vnode(vol, 0) then fabricates a zero-size inode-0
+             * vnode that is returned as if it were the file. */
+            uint32_t d_ino = de->d_inode;
 
-            if (disk_block != 0 &&
-                ixfs_read_block(vol, disk_block, data_buf) == 0) {
-                de = (struct ixfs_dir_entry *)(data_buf + blk_off);
-                /* `de` aliases data_buf, so the inode number must be read
-                 * BEFORE the free -- reading it after is a use-after-free
-                 * whose value is deterministically 0 under
-                 * HEAP_ZERO_ON_FREE (heap.c scrubs the whole payload), and
-                 * ixfs_get_vnode(vol, 0) then fabricates a zero-size inode-0
-                 * vnode that is returned as if it were the file. */
-                d_ino = de->d_inode;
-                ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
-                kfree(data_buf);
-                found = ixfs_get_vnode(vol, d_ino);
-                if (!found) return (struct vfs_node *)0;
-                return ixfs_named_node(node, found, stored);
-            }
+            ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
+            kfree(data_buf);
+            found = ixfs_get_vnode(vol, d_ino);
+            if (!found) return (struct vfs_node *)0;
+            return ixfs_named_node(node, found, stored);
         }
 
         kfree(data_buf);
@@ -745,7 +735,8 @@ static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const 
     return 0;
 }
 
-/* VFS_NAME_* for `name` in `node`. A name whose inode is free has no file
+/* VFS_NAME_* for `name` in `node`, from the folder's index when it has one,
+ * which an open of the same name has just built for a large folder. A name whose inode is free has no file
  * behind it, so it is absent. Under the volume lock. */
 static int ixfs_name_state(struct vfs_node *node, const char *name)
 {
@@ -757,7 +748,8 @@ static int ixfs_name_state(struct vfs_node *node, const char *name)
 
     if (!buf)
         return VFS_NAME_UNKNOWN;
-    found = ixfs_name_scan(v->vol, v, name, buf, &slot);
+    found = v->dir_hash ? ixfs_hash_lookup(v->vol, v, name, buf, &slot)
+                        : ixfs_name_scan(v->vol, v, name, buf, &slot);
     if (found == 0) {
         rc = VFS_NAME_ABSENT;
     } else if (found > 0) {

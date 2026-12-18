@@ -329,8 +329,8 @@ int  ixfs_write_inode_buf(struct ixfs_volume *vol, uint32_t ino,
 uint32_t ixfs_fnv1a(const char *name);
 void     ixfs_hash_free(struct ixfs_vnode *v);
 void     ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v);
-uint32_t ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v,
-                           const char *name, uint8_t *data_buf);
+int      ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v,
+                          const char *name, uint8_t *data_buf, uint32_t *slot);
 struct ixfs_vnode *ixfs_get_vnode(struct ixfs_volume *vol, uint32_t ino);
 
 /* --- ixfs_extent.c: Extent-based block lookup --- */

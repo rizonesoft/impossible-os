@@ -280,16 +280,18 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
     v->dir_hash = dh;
 }
 
-/* Lookup a name in the hash index. Returns the entry index or 0xFFFFFFFF.
- * The caller must still read the block and verify the name (for collision). */
-uint32_t ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *name,
-                                 uint8_t *data_buf)
+/* Look a name up in the hash index: 1 when the folder has it, with its entry's
+ * index in *slot and that entry's block in data_buf; 0 when it has not, which
+ * an index proves because it covers every entry; -1 with no index, or when an
+ * entry that may be it cannot be read. */
+int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *name,
+                     uint8_t *data_buf, uint32_t *slot)
 {
     struct ixfs_dir_hash *dh = v->dir_hash;
     uint32_t bucket_idx;
     uint32_t ni;
 
-    if (!dh) return IXFS_HASH_CHAIN_END;
+    if (!dh) return -1;
 
     bucket_idx = ixfs_fnv1a(name) % IXFS_HASH_BUCKETS;
     ni = dh->bucket[bucket_idx];
@@ -303,19 +305,19 @@ uint32_t ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const c
         struct ixfs_dir_entry *de;
 
         disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
-        if (disk_block == 0) break;
-
-        if (ixfs_read_block(vol, disk_block, data_buf) != 0)
-            break;
+        if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0)
+            return -1;
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_off);
-        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name))
-            return ei;  /* found it */
+        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
+            *slot = ei;
+            return 1;
+        }
 
         ni = dh->nodes[ni].next;
     }
 
-    return IXFS_HASH_CHAIN_END;
+    return 0;
 }
 
 /* Whether a retired slot (`ixfs_unlink` set its ino to 0) can take another

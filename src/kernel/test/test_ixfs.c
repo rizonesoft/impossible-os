@@ -1771,6 +1771,7 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     uint8_t bm[32];
     struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
     static struct ixfs_inode file;
+    uint8_t extents;
     uint32_t b, k;
 
     ixfs_t_writable(vol, &d, bm, v);
@@ -1808,6 +1809,14 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     TEST_ASSERT(v->dir_hash == (struct ixfs_dir_hash *)0, "and no partial index is kept");
     TEST_ASSERT(ixfs_extent_map(&v->inode, 3u, 103u) == 0, "the hole is mapped");
     TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") != (struct vfs_node *)0, "and zz, past it, is found");
+    vol->test_block_reads = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "gone"), VFS_NAME_ABSENT, "the index proves a name missing");
+    TEST_ASSERT(vol->test_block_reads < 5u, "without reading the folder again");
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_PRESENT, "and zz there");
+    extents = v->inode.i_extent_count;
+    v->inode.i_extent_count = 0;
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_UNKNOWN, "but not when its block is not read");
+    v->inode.i_extent_count = extents;
     ixfs_hash_free(v);
 }
 
