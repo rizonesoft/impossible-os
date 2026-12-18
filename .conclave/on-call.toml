@@ -115,6 +115,7 @@ enabled = false
 name = "Heliograph"
 lane = "impossible/heliograph"
 repository = "../Heliograph"
+enabled = true
 
 [[project]]
 name = "IconEditor"
