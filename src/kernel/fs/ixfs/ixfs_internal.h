@@ -76,7 +76,7 @@ struct ixfs_volume {
     uint32_t                 bitmap_dirty[(IXFS_MAX_BLOCK_GROUPS + 31u) / 32u];
     struct ixfs_superblock   sb_written;
     uint8_t                  blk_buf[IXFS_BLOCK_SIZE];
-    uint8_t                  confirm_buf[IXFS_BLOCK_SIZE];   /* fsck_read_table's second read */
+    uint8_t                  confirm_buf[IXFS_BLOCK_SIZE];   /* a second read, to compare */
     struct ixfs_block_group  groups[IXFS_MAX_BLOCK_GROUPS];
     uint32_t                 group_count;
     struct ixfs_cache_entry  cache[IXFS_CACHE_SIZE];
@@ -254,8 +254,8 @@ struct ixfs_volume *ixfs_get_active_volume(void);
 int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
                      struct ixfs_fsck_report *report);
 
-/* The mount check's scratch may not exceed this; a larger volume mounts
- * unchecked, with a line saying so. */
+/* The mount check's scratch may not exceed this; a larger volume is not
+ * checked and mounts read-only, with a line saying so. */
 #define IXFS_MOUNT_CHECK_BUDGET (16u * 1024u * 1024u)
 
 /* Bytes of scratch the mount check holds at once for this geometry: the

@@ -4132,11 +4132,13 @@ static void test_ixfs_one_bad_listing_read(void)
 static uint32_t s_fw_returned;
 static int s_fw_status;
 
-/* Power off's flush of every hive. */
+/* Power off's flush of every hive, or with an argument the desktop's periodic one. */
 static void hive_flush_worker(void *arg)
 {
-    (void)arg;
-    s_fw_status = registry_flush_checked();
+    if (arg)
+        registry_flush();
+    else
+        s_fw_status = registry_flush_checked();
     __atomic_store_n(&s_fw_returned, 1u, __ATOMIC_SEQ_CST);
 }
 
@@ -4157,6 +4159,7 @@ static void hive_flush_hang(reg_key_t *parent, reg_key_t *root)
  * A clear mark that the running save puts back, having failed, is seen by the
  * waiter (3), and one left by a save whose thread ended is a hive to save (4).
  * A marked hive deleted for good is a failure that keeps its mark.
+ * The desktop's flush waits for no save, though the hive changed during it.
  * The running save is this thread holding the lock; the hive is a tree of the
  * test's own on a RAM volume. */
 static void test_hive_flush_waits_for_save(void)
@@ -4233,6 +4236,19 @@ static void test_hive_flush_waits_for_save(void)
         TEST_ASSERT_EQ(ixfs_hv_loads(file, (uint8_t *)buf, 16384u), (uint8_t)("OPQPQ"[pass]),
                        "and its last values saved");
     }
+    (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
+    __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
+    registry_test_save_hold(file, 1);
+    tid = kthread_create(hive_flush_worker, &hang, 0);
+    end = mono_ns() + 2000000000ULL;
+    while (tid >= 0 && registry_test_save_waiters(file) == 0 && mono_ns() < end &&
+           !__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST))
+        yield();
+    TEST_ASSERT_EQ(__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST), 1u, "the desktop's flush waits for no save");
+    registry_test_save_hold(file, 0);
+    if (tid >= 0)
+        thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "and leaves the mark for later");
     __builtin_memset(&hang, 0, sizeof(hang));
     (void)registry_test_hive_dirty_swap(0, 1);
     TEST_KLOG_EXPECT("registry", "Flush FAILED for hive");
@@ -4245,6 +4261,63 @@ static void test_hive_flush_waits_for_save(void)
     (void)registry_test_hive_wire(was);
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
+}
+
+/* Make HKLM\SYSTEM\MarkT and take SYSTEM's mark. Returns that mark. */
+static int hive_mark_key(HKEY *k)
+{
+    (void)registry_test_hive_dirty_swap(0, 0);
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT", 0, NULL, 0, KEY_ALL_ACCESS, NULL, k, NULL) !=
+        ERROR_SUCCESS)
+        return -1;
+    return registry_test_hive_dirty_swap(0, 0);
+}
+
+/* Every key made or removed leaves its hive marked, an empty one too, and a
+ * removal only once the key is gone: a save between an early mark and the
+ * unlink would write the key and settle the hive clean. */
+static void test_hive_mark_follows_the_change(void)
+{
+    static const char *const how[] = {"RegDeleteKey", "RegDeleteKeyDirect", "RegDeleteTree", "RegDeleteTree of all",
+                                      "RegUnloadHive"};
+    uint8_t marks[REG_HIVE_COUNT];
+    uint32_t i, pass;
+    int was = registry_test_hive_wire(1);
+
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
+    for (pass = 0; pass < sizeof(how) / sizeof(how[0]); pass++) {
+        reg_key_t *key, *sub = (reg_key_t *)0;
+        HKEY k = (HKEY)0;
+        long rc = ERROR_SUCCESS;
+
+        TEST_ASSERT_EQ(hive_mark_key(&k), HIVE_MARK_DIRTY, "an empty key made marks its hive");
+        if (!k)
+            break;
+        key = k->key;
+        if (pass == 3u)
+            sub = reg_create_child(key, "Sub");
+        (void)registry_test_mark_watch(sub ? sub : key);
+        if (pass == 0)
+            rc = RegDeleteKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT");
+        else if (pass == 1u)
+            rc = RegDeleteKeyDirect(key);
+        else if (pass == 2u)
+            rc = RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT");
+        else if (pass == 3u)
+            rc = RegDeleteTree(k, NULL);
+        else
+            rc = RegUnloadHive(key);
+        TEST_ASSERT_EQ(rc, ERROR_SUCCESS, how[pass]);
+        TEST_ASSERT_EQ(registry_test_mark_watch((const reg_key_t *)0), 0u, "marks only once the key is gone");
+        TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "and marks its hive");
+        if (sub)
+            (void)RegDeleteKeyDirect(key);
+        (void)RegCloseKey(k);
+    }
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        (void)registry_test_hive_dirty_swap(i, marks[i]);
+    (void)registry_test_hive_wire(was);
 }
 
 /* The gate: no repair write and no writable mount rests on evidence that is
@@ -5225,6 +5298,8 @@ void test_register_ixfs(void)
                             test_ixfs_one_bad_listing_read, TEST_CAT_FS);
     test_suite_register_cat("Registry: a checked flush waits for a running save",
                             test_hive_flush_waits_for_save, TEST_CAT_FS);
+    test_suite_register_cat("Registry: a hive is marked once its key is made or gone",
+                            test_hive_mark_follows_the_change, TEST_CAT_FS);
     test_suite_register_cat("IXFS: no repair or writable mount without positive evidence",
                             test_ixfs_gate_denies_unproven_evidence, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the whole superblock is compared with the disk",

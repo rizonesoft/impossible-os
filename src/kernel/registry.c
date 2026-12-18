@@ -108,8 +108,13 @@ static spinlock_t s_crash_ctrl_sync_lock = SPINLOCK_INIT;
 
 static uint8_t      registry_ready = 0;
 
-/* Forward declaration (defined in.2) */
+/* Dirty marks (defined with the hive table). A change is marked once it is
+ * made: a save that took the mark first and read the tree as it was would
+ * settle the hive clean without it. A delete asks which hives hold the key
+ * before the unlink, and marks them after it. */
 void registry_mark_dirty(reg_key_t *key);
+static uint32_t hive_mask_of(const reg_key_t *key);
+static void hive_mark_mask(uint32_t mask);
 
 /* ---- FNV-1a hash (32-bit) ---- */
 
@@ -1643,6 +1648,11 @@ long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
             return ERROR_OUTOFMEMORY;
         }
 
+        /* A key made with no value is a change to save too. Marked here, not
+         * where any key is made: loading a hive changes nothing in it. */
+        if (created_new)
+            registry_mark_dirty(target);
+
         /* Update parent's last-write time */
         if (target->parent)
             target->parent->last_write_time = reg_get_uptime_ns();
@@ -1927,12 +1937,13 @@ long RegDeleteKey(HKEY hKey, const char *lpSubKey)
             return ERROR_ACCESS_DENIED;
         }
         int affects = reg_key_affects_panic_policy_locked(target);
+        uint32_t hives = hive_mask_of(target);
         dparent = target->parent;
-        registry_mark_dirty(target);
         reg_free_values_locked(target);
         reg_remove_child(dparent, target);
         target->name[0] = '\0';
         target->flags = 0;
+        hive_mark_mask(hives);
         if (affects)
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
@@ -1979,12 +1990,13 @@ long RegDeleteKeyDirect(reg_key_t *key)
             return ERROR_ACCESS_DENIED;
         }
         int affects = reg_key_affects_panic_policy_locked(key);
+        uint32_t hives = hive_mask_of(key);
         dparent = key->parent;
-        registry_mark_dirty(key);
         reg_free_values_locked(key);
         reg_remove_child(dparent, key);
         key->name[0] = '\0';
         key->flags = 0;
+        hive_mark_mask(hives);
         if (affects)
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
@@ -2135,6 +2147,7 @@ long RegUnloadHive(reg_key_t *key)
         key->name[0] = '\0';
         key->flags = 0;
         reg_free_values_locked(key);
+        registry_mark_dirty(dparent);   /* the hive it was mounted inside, if any */
         if (affects)
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
@@ -2250,13 +2263,14 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
             return ERROR_KEY_DELETED;
         }
         int affects = reg_key_affects_panic_policy_locked(base);
+        uint32_t hives = 0;             /* a bare root's children span several */
         for (b = 0; b < REG_CHILD_BUCKETS; b++) {
             reg_key_t *c = base->children[b];
             while (c) {
                 reg_key_t *next = c->hash_next;
                 if (reg_key_affects_panic_policy_locked(c))
                     affects = 1;
-                registry_mark_dirty(c);
+                hives |= hive_mask_of(c);
                 c->parent = (reg_key_t *)0;
                 c->name[0] = '\0';
                 c->hash_next = detached_head;
@@ -2270,11 +2284,12 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
         if (base->values) {
             had_values = (base->value_count > 0);
             if (had_values)
-                registry_mark_dirty(base);
+                hives |= hive_mask_of(base);
             detached_vals = base->values;
             base->values = (reg_value_t *)0;
             base->value_count = 0;
         }
+        hive_mark_mask(hives);
         if ((deleted_any || had_values) && affects)
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
@@ -2320,11 +2335,12 @@ long RegDeleteTree(HKEY hKey, const char *lpSubKey)
             return ERROR_FILE_NOT_FOUND;
         }
         int affects = reg_key_affects_panic_policy_locked(target);
+        uint32_t hives = hive_mask_of(target);
         dparent = target->parent;
-        registry_mark_dirty(target);
         reg_remove_child(dparent, target);
         target->name[0] = '\0';
         target->flags = 0;
+        hive_mark_mask(hives);
         if (affects)
             reg_publish_panic_policy_locked();
         spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
@@ -4574,14 +4590,28 @@ static int hive_flush_index(uint32_t idx, int always)
 
 /* ---- Dirty-flag tracking ---- */
 
-/* Mark the hive containing a key as dirty.
- * Walks up the parent chain to find which root sub-key the key belongs to. */
-void registry_mark_dirty(reg_key_t *key)
+#ifdef KERNEL_TESTS
+static const reg_key_t *s_mark_watch;   /* a key, and the marks made while it still had its name */
+static uint32_t s_mark_early;
+
+uint32_t registry_test_mark_watch(const reg_key_t *key)
 {
-    reg_key_t *cur = key;
+    uint32_t early = s_mark_early;
+
+    s_mark_watch = key;
+    s_mark_early = 0;
+    return early;
+}
+#endif
+
+/* The hives holding a key, a bit each: none or one.
+ * Walks up the parent chain to find which root sub-key the key belongs to. */
+static uint32_t hive_mask_of(const reg_key_t *key)
+{
+    const reg_key_t *cur = key;
     uint32_t i;
 
-    if (!hive_table_inited) return;
+    if (!hive_table_inited) return 0;
 
     /* Walk to depth-1 child of a root key */
     while (cur && cur->parent && cur->parent->parent)
@@ -4590,11 +4620,29 @@ void registry_mark_dirty(reg_key_t *key)
     /* cur is now a direct child of a root key -- match it to a hive */
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_get_subkey(i);
-        if (sub && sub == cur) {
-            __atomic_store_n(&hive_table[i].dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
-            return;
-        }
+        if (sub && sub == cur)
+            return 1u << i;
     }
+    return 0;
+}
+
+static void hive_mark_mask(uint32_t mask)
+{
+    uint32_t i;
+
+#ifdef KERNEL_TESTS
+    if (mask && s_mark_watch && s_mark_watch->name[0])
+        s_mark_early++;
+#endif
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        if (mask & (1u << i))
+            __atomic_store_n(&hive_table[i].dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
+}
+
+/* Mark the hive containing a key as dirty. */
+void registry_mark_dirty(reg_key_t *key)
+{
+    hive_mark_mask(hive_mask_of(key));
 }
 
 #ifdef KERNEL_TESTS
@@ -4651,8 +4699,8 @@ int registry_flush_checked(void)
     if (!vfs_is_mounted('C'))
         return -1;
 
-    /* Every hive, marked or not: a save another thread has running cleared the
-     * mark when it began, and this returns only once that save is done. */
+    /* Every hive, marked or not: a save another thread has running may yet
+     * fail and mark its hive again, and this returns only once it is done. */
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         if (hive_flush_index(i, 0) != 0) {
             failures++;
@@ -4746,11 +4794,11 @@ void registry_flush(void)
     if (!vfs_is_mounted('C')) return;
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        uint8_t mark = __atomic_load_n(&hive_table[i].dirty, __ATOMIC_SEQ_CST);
-
-        /* One being saved is left to that save, unless its thread has ended. */
-        if (mark == HIVE_MARK_CLEAN ||
-            (mark == HIVE_MARK_SAVING && mutex_is_locked(&s_hive_save_locks[hive_save_lock_of(hive_table[i].path)])))
+        if (__atomic_load_n(&hive_table[i].dirty, __ATOMIC_SEQ_CST) == HIVE_MARK_CLEAN)
+            continue;
+        /* Never wait for a save another thread has running, changed since or
+         * not: no frame is drawn meanwhile. A mark it leaves is seen later. */
+        if (mutex_is_locked(&s_hive_save_locks[hive_save_lock_of(hive_table[i].path)]))
             continue;
         if (!due && !hive_flush_due(mono_ns(), &next_ns))
             return;

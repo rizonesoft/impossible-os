@@ -607,6 +607,8 @@ uint32_t registry_test_save_waiters(const char *path);
 /* Exchange where hive IDX hangs (the variable holding its parent key) and its
  * file with the caller's: a test flushes a tree of its own to a RAM volume. */
 void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path);
+/* Watch a key: returns the marks made while the one watched before was still linked. */
+uint32_t registry_test_mark_watch(const reg_key_t *key);
 #endif
 
 /* ---- Hive Disk Layout ---- */

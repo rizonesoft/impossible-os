@@ -3350,6 +3350,12 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
   - Both fail and keep the mark; the same test, its direct calls
 - [x] A save whose thread ended early left its hive marked clean, and no test had the running save fail (round 4)
   - The mark reads `HIVE_MARK_SAVING` until the save's last write; `test_ixfs_hive_flush_marks`, and passes 3 and 4 of the same test
+- [x] A key created with no value never marked its hive, so it was gone after power off; an unloaded subtree came back (audit)
+  - `RegCreateKeyEx` and `RegUnloadHive` mark; `test_hive_mark_follows_the_change`
+- [x] Deletes marked the hive before the unlink, so a save in between settled it clean with the key in it (round 5)
+  - `hive_mask_of` before, `hive_mark_mask` after, in all four; the same test
+- [x] The desktop waited for a running save when the hive had changed during it (audit)
+  - `registry_flush` passes any hive whose save lock is held; `test_hive_flush_waits_for_save`
 - [x] The mount check and the repair tool treated an unreadable file block differently
   - One rule: the inode that maps a block proves it in use, so both mark it, and marking only withholds it. The repair tool still reads file data and reports what it cannot read (`unreadable_data`); `test_ixfs_unreadable_file_block_is_marked`
 - [x] Every create scanned the full-block map from its start, and the mount counted free inodes twice
