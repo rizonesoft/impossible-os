@@ -166,7 +166,7 @@ def test_a_request_to_a_lane_nobody_has_is_named(world):
 
 
 def test_a_finding_its_lane_never_opened_is_named_once_for_each_sender(world):
-    for n, sender in ((1, "impossible/fonts"), (2, "impossible/fonts"), (3, "cadence/ryan-cooper"), (4, "impossible/apps")):
+    for n, sender in ((1, "impossible/fonts"), (2, "impossible/fonts"), (3, "cadence/ryan-cooper"), (4, "conclave-sdk/main")):
         world.post(f"179744826931312{n}-dddddd", sender, "impossible/apps", "finding", "11:00")
 
     def found(now=NOW):
@@ -178,6 +178,14 @@ def test_a_finding_its_lane_never_opened_is_named_once_for_each_sender(world):
     for n in (1, 2):
         (world.store / f"179744826931312{n}-dddddd.seen.impossible+apps+s").write_text("")
     assert found() == []
+
+
+def test_a_finding_a_lane_sent_to_itself_is_named_within_the_hour(world):
+    world.post("1797448269313131-eeeeee", "impossible/apps", "impossible/apps", "finding", "11:00")
+    sent = datetime.datetime(2026, 12, 16, 11, 0, tzinfo=datetime.timezone.utc)
+    assert list(rl.unread_findings(world.store, "2026-12-16", sent + datetime.timedelta(minutes=50))) == []
+    assert "from impossible/apps not opened: impossible/apps" in \
+        list(rl.unread_findings(world.store, "2026-12-16", sent + datetime.timedelta(minutes=70)))[0]
 
 
 def test_a_message_id_shown_in_an_example_owns_nothing(world):

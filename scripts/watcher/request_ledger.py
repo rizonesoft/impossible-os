@@ -92,10 +92,13 @@ def unread_findings(store, since, now):
     for post in sorted(store.glob("*.post")):
         h = head(post)
         if h.get("kind") != "finding" or h.get("time", "") < since or not h.get("from", "").startswith("impossible/") \
-                or not h.get("to", "").startswith("impossible/") or h["from"] == h["to"]:
+                or not h.get("to", "").startswith("impossible/"):
             continue
         sent = datetime.datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
-        if (now - sent).total_seconds() > FINDING_H * 3600 and not any(store.glob(f"{h['id']}.seen.{h['to'].replace('/', '+')}*")):
+        # One sent to its own lane wakes nobody else, so it is named within the hour (2026-12-18: a runner reported a fault
+        # in a gate it may not touch to itself, and its section would have waited for ever).
+        wait = OPEN_H if h["from"] == h["to"] else FINDING_H
+        if (now - sent).total_seconds() > wait * 3600 and not any(store.glob(f"{h['id']}.seen.{h['to'].replace('/', '+')}*")):
             left.setdefault((h["to"], h["from"]), []).append(h)
     for (to, sender), notes in left.items():
         yield f"{len(notes)} finding(s) from {sender} not opened: {to}: {notes[0]['subject'][:70]} ({notes[0]['id']})"
