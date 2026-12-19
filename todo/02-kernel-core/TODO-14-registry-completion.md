@@ -75,12 +75,12 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |   6   | Registry virtualization & .reg import/export                                                                 | §5                        |  [ ]   |
 | 💎  |   7   | `regedit` shell tool                                                                                         | §4                        |  [/]   |
 | ⭐  |   8   | Advanced hive features (dual-log, delta, compact)                                                            | §4                        |  [/]   |
-| ⭐  |   9   | Transactions, search API & snapshot/diff                                                                     | §2, §3, §8                |  [/]   |
-| ⭐  |  10   | Performance (mmap hive, B-tree cell format)                                                                  | §9                        |  [/]   |
+| ⭐  |   9   | Transactions, search API & snapshot/diff                                                                     | §2, §3, §8                |  [ ]   |
+| ⭐  |  10   | Performance (mmap hive, B-tree cell format)                                                                  | §9                        |  [ ]   |
 | 💎  |  11   | KTM Transaction syscalls wired to SSDT                                                                       | §9, TODO-12 §14, §15      |  [/]   |
 | 💎  |  12   | Registry symlink completion (create, open-link)                                                              | §2, §4                    |  [/]   |
 | ⭐  |  13   | Schema-validated registry keys                                                                               | §3, §4                    |  [/]   |
-| 💎  |  14   | Registry SMP synchronization                                                                                 | TODO-12 §14               |  [ ]   |
+| 💎  |  14   | Registry SMP synchronization                                                                                 | TODO-12 §14               |  [x]   |
 | 💎  |  15   | Value size expansion (16 KiB names, 1 MiB data)                                                              | §1, §14                   |  [/]   |
 | 💎  |  16   | Post-ship follow-up backfill (2026-07-31 cohort)                                                             | --                        |  [ ]   |
 | 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [x]   |
@@ -502,8 +502,8 @@ title: "TODO-14 -- Registry System Completion"
 - [/] DEFERRED (dual-log): recovery -- on mount check both logs for a valid commit marker; higher sequence number wins; neither marker = hive clean. -> XREF: `02-kernel-core/TODO-35 §1`
 - [/] DEFERRED (dual-log): crash while clearing journal leaves the other log with prior good state; matches Windows NT `.LOG1`/`.LOG2` exactly. -> XREF: `02-kernel-core/TODO-35 §1`
 
-- [/] DEFERRED (shared between CPUs; needs the §14 lock first): `uint8_t dirty_bitmap[HIVE_MAX_PAGES / 8]` on the hive struct, bit per 4 KiB page, set on every mutation. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
-- [/] DEFERRED (needs §14 lock + dirty_bitmap): `hive_flush_incremental()` writes only dirty pages (seek+write each dirty 4 KiB page), clears bitmap. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
+- [/] DEFERRED (with the delta flush): `uint8_t dirty_bitmap[HIVE_MAX_PAGES / 8]` on the hive struct, bit per 4 KiB page, set on every mutation. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
+- [/] DEFERRED (needs dirty_bitmap): `hive_flush_incremental()` writes only dirty pages (seek+write each dirty 4 KiB page), clears bitmap. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
 - [/] DEFERRED (with delta-flush): speedup -- a single `RegSetValueEx` on a 10 MiB hive flushes 4 KiB not 10 MiB; critical for fast boot. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
 - [/] DEFERRED (with delta-flush): lazy writer -- call `hive_flush_incremental` every 5 s from a timer DPC, plus `RegFlushKey`/shutdown paths (DPC infra ready). -> XREF: 02-kernel-core/TODO-35 §1 (item: "Lazy writer")
 
@@ -535,9 +535,9 @@ title: "TODO-14 -- Registry System Completion"
 > - Shipped: `registry_init()` `void`->`boot_result_t` (registry.c:296) -- BOOT_FATAL on root-key alloc failure; boot_storage.c wires it to the recovery branch. Hardening items shipped a prior pass.
 > - Integrates: mirrors the OB/EX gate pattern (`kernel_subsystem_set_ready` + `boot_recovery_show` + `boot_halt`); registry.h gains `kernel/boot_init.h`; default-population stays best-effort.
 > - Downstream: closes the TODO-01 §4/§8 typed-registry_init items; 2 of 3 hive_load hardening items (bounds, full-validate) swept TODO-12 §15's crafted-hive stamps; the transactional one is [/] partial, its stamp re-linked to §14.
-> - Scope boundary: durability DEFERRED -- delta-flush needs §14 SMP lock; dual-log/load-wiring/secure-delete need boot TODO-12 §9; chkregistry needs user-mode surface (§7); compaction needs a non-monotonic allocator.
+> - Scope boundary: durability DEFERRED -- delta-flush is §16; dual-log/load-wiring/secure-delete need boot TODO-12 §9; chkregistry needs user-mode surface (§7); compaction needs a non-monotonic allocator.
 > **Verified:** 2026-07-04 | commit `dd29fad8` | 3/21 items | build OK | abi 1149/0 PASS + smoke PASS 3.1s
-> **Deferred:** [H] hive_load apply pass mutates the live tree with no rollback + load-capacity preflight counts total records not missing allocations -> XREF: 02-kernel-core/TODO-14 §14 (item: "reload transactionality" at the §14 checklist)
+> **Accepted:** [H] hive_load apply pass mutates the live tree with no rollback (closed by §14: a load counts its room first, in the hold that fills the tree) -> XREF: 02-kernel-core/TODO-14 §14 (item: "A hive load is one hold from looking up its path to its last value")
 > **Deferred:** [H] hive_parse_key recursion capped at HIVE_MAX_PARSE_DEPTH (12) for 8 KiB stack safety; full depth needs an iterative parser -> XREF: 02-kernel-core/TODO-14 §16 (item: "Iterative/heap-backed hive parser")
 > **Quality reviewed:** 2026-07-04 | Codex 9x (design, adversarial, consistency, perf, re-adversarial) | 3H+2M fixed, 2H+1M deferred | scope: kernel-code-quality
 
@@ -545,71 +545,61 @@ title: "TODO-14 -- Registry System Completion"
 
 ## 9. Transactions, Search API & Snapshot/Diff
 
-- [/] DEFERRED (transactions need the §14 lock + KTM §11): `RegBeginTransaction(hKey)` → `HREG_TXN`: `reg_txn_t` copy-on-write journal -- each mutation writes to the journal, not the live tree.
-- [/] DEFERRED: `RegCommitTransaction(hTxn)` -- apply journalled mutations under the §14 registry lock; atomically visible after release; flush hive after commit.
-- [/] DEFERRED: `RegAbortTransaction(hTxn)` -- discard the journal; live tree unchanged; free `reg_txn_t`.
-- [/] DEFERRED: conflict detection -- key modified by another writer since `RegBeginTransaction` -> `STATUS_REGISTRY_TRANSACTION_CONFLICT`; caller retries/aborts.
-- [/] DEFERRED: `NtCreateTransaction`/`NtCommitTransaction`/`NtRollbackTransaction` SSDT wrappers (KTM `RtlSetCurrentTransaction`) -> XREF: 02-kernel-core/TODO-14 §11
-- [/] DEFERRED (concurrent tree read needs the §14 read lock): `RegFindKey(hRoot, lpPattern, dwFlags, phKey)` -- glob (`*`/`?`, case-insensitive) over key names under `hRoot`; `RegFindNextKey` iterates.
-- [/] DEFERRED: `RegFindValue(hRoot, lpKeyPattern, lpValuePattern, dwType, phKey, lpValueName)` -- key+value name pattern search, optional `dwType` filter.
-- [/] DEFERRED: `reg_find_state_t` -- DFS traversal stack so `RegFindNextKey` resumes without rescanning from the root.
-- [/] DEFERRED (deep-copy allocates pool slots -- needs the §14 lock): `RegTakeSnapshot(hRoot, phSnapshot)` -- deep-copy the sub-tree into a new in-memory tree; opaque `HREG_SNAPSHOT`.
-- [/] DEFERRED: `RegDiffSnapshots(hSnapshot1, hSnapshot2, callback, ctx)` -- compare two snapshots (or snapshot vs live via `NULL`):
+> **Reopened 2026-12-19:** parked until the registry had a lock; [section 14](#14-registry-smp-synchronization) built it.
+
+- [ ] `RegBeginTransaction(hKey)` → `HREG_TXN`: `reg_txn_t` copy-on-write journal -- each mutation writes to the journal, not the live tree.
+- [ ] `RegCommitTransaction(hTxn)` -- apply journalled mutations under the §14 registry lock; atomically visible after release; flush hive after commit.
+- [ ] `RegAbortTransaction(hTxn)` -- discard the journal; live tree unchanged; free `reg_txn_t`.
+- [ ] conflict detection -- key modified by another writer since `RegBeginTransaction` -> `STATUS_REGISTRY_TRANSACTION_CONFLICT`; caller retries/aborts.
+- [ ] `NtCreateTransaction`/`NtCommitTransaction`/`NtRollbackTransaction` SSDT wrappers (KTM `RtlSetCurrentTransaction`) -> XREF: 02-kernel-core/TODO-14 §11
+- [ ] `RegFindKey(hRoot, lpPattern, dwFlags, phKey)` -- glob (`*`/`?`, case-insensitive) over key names under `hRoot`; `RegFindNextKey` iterates.
+- [ ] `RegFindValue(hRoot, lpKeyPattern, lpValuePattern, dwType, phKey, lpValueName)` -- key+value name pattern search, optional `dwType` filter.
+- [ ] `reg_find_state_t` -- DFS traversal stack so `RegFindNextKey` resumes without rescanning from the root.
+- [ ] `RegTakeSnapshot(hRoot, phSnapshot)` -- deep-copy the sub-tree into a new in-memory tree; opaque `HREG_SNAPSHOT`.
+- [ ] `RegDiffSnapshots(hSnapshot1, hSnapshot2, callback, ctx)` -- compare two snapshots (or snapshot vs live via `NULL`):
   - For each key/value added: callback with `REG_DIFF_ADDED`
   - For each key/value deleted: callback with `REG_DIFF_DELETED`
   - For each value that changed type or data: callback with `REG_DIFF_MODIFIED` including old and new values
-- [/] DEFERRED: `RegFreeSnapshot(hSnapshot)` -- free the deep-copy tree.
-- [/] DEFERRED (needs §7 regedit, deferred): `regedit diff <f1> <f2>` -- `RegTakeSnapshot` two `.reg` exports, unified diff (`+`/`-`/`~`). -> XREF: 02-kernel-core/TODO-14 §7
-- [/] DEFERRED (frees shared pool slots -- needs the §14 lock): **Orphan GC** ⭐ `reg_gc_orphans()` -- free pool slots for `active` keys unreachable from any root; auto-run on `registry_flush` if orphan count > 10.
-- [/] DEFERRED (per-task tracking + NtSetValueKey hook -- needs §14 lock): **Per-PID quota** ⭐ track per-task registry bytes in `struct task`; > `QuotaBytes` (50 MiB) -> `STATUS_QUOTA_EXCEEDED`; reset on exit.
+- [ ] `RegFreeSnapshot(hSnapshot)` -- free the deep-copy tree.
+- [ ] `regedit diff <f1> <f2>` -- `RegTakeSnapshot` two `.reg` exports, unified diff (`+`/`-`/`~`). -> XREF: 02-kernel-core/TODO-14 §7
+- [ ] **Orphan GC** ⭐ `reg_gc_orphans()` -- free pool slots for `active` keys unreachable from any root; auto-run on `registry_flush` if orphan count > 10.
+- [ ] **Per-PID quota** ⭐ track per-task registry bytes in `struct task`; > `QuotaBytes` (50 MiB) -> `STATUS_QUOTA_EXCEEDED`; reset on exit.
 
-- [/] Commit: `"kernel/registry: transactions, search API, snapshot/diff, orphan GC, per-PID quota"` Waits on: the items above.
+- [ ] Commit: `"kernel/registry: transactions, search API, snapshot/diff, orphan GC, per-PID quota"`
 
 **Test checkpoint:** `RegBeginTransaction` + `RegSetValueEx` + `RegCommitTransaction` → value visible. `RegAbortTransaction` → value absent. Conflict: two concurrent txns modify same key → second commit → `STATUS_REGISTRY_TRANSACTION_CONFLICT`. `RegFindKey(HKLM, "Disp*")` → finds `Display`. `RegTakeSnapshot` + modify + `RegDiffSnapshots` → `REG_DIFF_MODIFIED`. Per-PID quota at 50 MiB → exceed → `STATUS_QUOTA_EXCEEDED`. Serial log: `"[REG] Transaction commit: %u mutations applied"`. Test on: QEMU WHPX + TCG.
 
-> **Test runner:** N/A (deferred, no code) | validation: on implementation, `scripts\debug\kernel\run-abi-tests.bat`
-> **Deferred:** [M] Transactions/search/snapshot/GC/quota deferred -- all add registry operations (pool alloc/free, tree walk under concurrent mutation, per-task writes) that must be SMP-safe under the §14 lock (deferred); transactions also need KTM (§11) and `regedit diff` needs §7 -> XREF: 02-kernel-core/TODO-14 §14 (item: "reg_dispatch_notify" at the §14 checklist)
+> **Test runner:** `scripts\debug\kernel\run-abi-tests.bat`
 
 ---
 
 ## 10. Performance Optimisations
 
-- [/] Replace the linked-list `reg_key_t.children` with a fixed-size FNV-1a hash map; `REG_CHILD_BUCKETS = 16` (already defined in `registry.h`); each bucket is a pointer to a chain of children with the same hash bucket
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] `reg_child_lookup(parent, name)` → O(1) average vs. O(n) linear scan
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] Load factor tracking: if any bucket chain length > 8, double the bucket count (re-hash into `pmm_alloc_contiguous` if > pool threshold)
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] `RegQueryInfoKey` reports the new `MaxSubKeyNameLen` correctly after the hash expansion
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
+> **Reopened 2026-12-19:** parked until the registry had a lock; [section 14](#14-registry-smp-synchronization) built it.
 
-- [/] `hive_open_mmap(path)` -- map the hive file directly into kernel address space via `NtMapViewOfSection` (→ XREF `TODO-05-object-manager.md §7`); keys/values reference offsets into the mapped region instead of the static pool
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] Zero-copy reads: `RegQueryValueEx` for a mapped hive reads directly from the mapped page; no `memcpy` for read-only queries
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] Dirty page tracking: maintain `dirty_bitmap` (§8) over the mapped region; on flush, only `msync` dirty pages to disk
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] Prerequisite: `NtMapViewOfSection` must be stable (→ XREF `TODO-05-object-manager.md §7`); implement after that TODO
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
+- [ ] Replace the linked-list `reg_key_t.children` with a fixed-size FNV-1a hash map; `REG_CHILD_BUCKETS = 16` (already defined in `registry.h`); each bucket is a pointer to a chain of children with the same hash bucket
+- [ ] `reg_child_lookup(parent, name)` → O(1) average vs. O(n) linear scan
+- [ ] Load factor tracking: if any bucket chain length > 8, double the bucket count (re-hash into `pmm_alloc_contiguous` if > pool threshold)
+- [ ] `RegQueryInfoKey` reports the new `MaxSubKeyNameLen` correctly after the hash expansion
 
-- [/] Redesign the on-disk hive format to use variable-size "cells" in a B-tree structure matching NT hive internals (`regf` format):
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
+- [ ] `hive_open_mmap(path)` -- map the hive file directly into kernel address space via `NtMapViewOfSection` (→ XREF `TODO-05-object-manager.md §7`); keys/values reference offsets into the mapped region instead of the static pool
+- [ ] Zero-copy reads: `RegQueryValueEx` for a mapped hive reads directly from the mapped page; no `memcpy` for read-only queries
+- [ ] Dirty page tracking: maintain `dirty_bitmap` (§8) over the mapped region; on flush, only `msync` dirty pages to disk
+- [ ] Prerequisite: `NtMapViewOfSection` must be stable (→ XREF `TODO-05-object-manager.md §7`); implement after that TODO
+
+- [ ] Redesign the on-disk hive format to use variable-size "cells" in a B-tree structure matching NT hive internals (`regf` format):
   - `HIVE_BLOCK` header (`regf` signature, sequence numbers, checksum)
   - Allocated cells: `NK_RECORD` (named key), `VK_RECORD` (value key), `SK_RECORD` (security key), `LF_RECORD` / `LH_RECORD` (sub-key lists)
   - Free cells: linked list of free space blocks
-- [/] Benefit: random-access reads without loading the entire hive into RAM; a 20 MiB hive can be queried for a single value by reading only 3--4 disk sectors (header + NK record + VK record)
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] Compatibility: the B-tree format is compatible with Windows NT hive internals; external `chntpw` and `python-registry` tools can read it
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
-- [/] Prerequisite: §10 (mmap) and §8 (compaction) should be stable first
-  - Waits on s14: this adds registry state that needs the SMP lock and deferred dispatch.
+- [ ] Benefit: random-access reads without loading the entire hive into RAM; a 20 MiB hive can be queried for a single value by reading only 3--4 disk sectors (header + NK record + VK record)
+- [ ] Compatibility: the B-tree format is compatible with Windows NT hive internals; external `chntpw` and `python-registry` tools can read it
+- [ ] Prerequisite: §10 (mmap) and §8 (compaction) should be stable first
 
-- [/] Commit: `"kernel/registry: hash map child lookup, mmap hive, B-tree cell format"` Waits on: the items above.
+- [ ] Commit: `"kernel/registry: hash map child lookup, mmap hive, B-tree cell format"`
 
 **Test checkpoint:** Hash map: create 100 children under one key → `reg_child_lookup` finds each by name. Load factor: bucket chain > 8 triggers rehash. Mmap hive: `hive_open_mmap` → `RegQueryValueEx` reads directly from mapped page (zero-copy). B-tree: write hive in `regf` format → external `python-registry` tool parses it. Serial log: `"[REG] Hash map: bucket_count=%u max_chain=%u"`. Test on: QEMU WHPX + TCG.
 
-> **Test runner:** N/A (deferred, no code) | validation: on implementation, `scripts\debug\kernel\run-abi-tests.bat`
-> **Deferred:** [M] Performance (hash-map child lookup, mmap hive, B-tree cell format) deferred -- mmap needs `NtMapViewOfSection` (05-storage/TODO-05 §7) + §9; all add registry surface needing the §14 SMP lock (deferred) -> XREF: 02-kernel-core/TODO-14 §14 (item: "reg_dispatch_notify" at the §14 checklist)
+> **Test runner:** `scripts\debug\kernel\run-abi-tests.bat`
 
 ---
 
@@ -618,23 +608,23 @@ title: "TODO-14 -- Registry System Completion"
 Register the full Kernel Transaction Manager (KTM) syscall surface in the SSDT for transactional registry, file, and resource management. (→ XREF `TODO-12-native-api-ssdt.md §14, §15`)
 
 - [/] Implement KTM Transaction Manager syscalls: `NtCreateTransactionManager` (0x01A0), `NtOpenTransactionManager` (0x01A1)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Implement Transaction syscalls: `NtCreateTransaction` (0x01A2), `NtOpenTransaction` (0x01A3), `NtCommitTransaction` (0x01A4), `NtRollbackTransaction` (0x01A5), `NtQueryInformationTransaction` (0x01A6),
   - `NtSetInformationTransaction` (0x01A7)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Implement Resource Manager syscalls: `NtCreateResourceManager` (0x01A8), `NtOpenResourceManager` (0x01A9), `NtQueryInformationResourceManager` (0x01AA), `NtSetInformationResourceManager` (0x01AB)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Implement Enlistment syscalls: `NtCreateEnlistment` (0x01AC), `NtOpenEnlistment` (0x01AD), `NtQueryInformationEnlistment` (0x01AE), `NtSetInformationEnlistment` (0x01AF), `NtPrepareEnlistment` (0x01B0),
   - `NtPrePrepareEnlistment` (0x01B1), `NtCommitEnlistment` (0x01B2), `NtRollbackEnlistment` (0x01B3)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Implement Recovery syscalls: `NtRecoverTransactionManager` (0x01B4), `NtRecoverResourceManager` (0x01B5), `NtRecoverEnlistment` (0x01B6)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Implement misc KTM: `NtPropagationComplete` (0x01B7), `NtPropagationFailed` (0x01B8), `NtFreezeTransactions` (0x01B9), `NtThawTransactions` (0x01BA)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Implement Registry Transaction syscalls: `NtCreateRegistryTransaction` (0x01BB), `NtOpenRegistryTransaction` (0x01BC), `NtCommitRegistryTransaction` (0x01BD), `NtRollbackRegistryTransaction` (0x01BE)
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] All functions return `NTSTATUS`
-  - Waits on s9 (item: "RegBeginTransaction"), which waits on s14.
+  - Waits on s9 (item: "RegBeginTransaction").
 - [/] Commit: `"kernel/registry: wire KTM transaction syscalls to SSDT (0x01A0--0x01BE)"` Waits on: the items above.
 
 **Test checkpoint:** `NtCreateTransactionManager` + `NtCreateTransaction` + `NtCommitTransaction` round-trip succeeds. `NtRollbackTransaction` reverts changes. `NtCreateRegistryTransaction` + `NtCommitRegistryTransaction` atomically applies registry mutations. Test on: QEMU WHPX, QEMU TCG, VirtualBox, and bare metal.
@@ -671,7 +661,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > Neither Windows 11 nor Linux provides built-in type-schema enforcement for their configuration stores. Win11 registry accepts any type for any value -- a `REG_DWORD` can be overwritten with `REG_SZ` without warning. Linux dconf has external XML schema files validated by GSettings, but the dconf binary store itself enforces nothing. Impossible OS embeds optional per-key type schemas directly in the registry, catching mistyped writes at the kernel level before they corrupt configuration state.
 
 - [/] Define schema storage convention: `HKLM\SYSTEM\Schema\<relative_key_path>` contains metadata values describing the schema for `HKLM\<relative_key_path>`:
-  - Waits on s14 and s4: this hooks the write path.
+  - Waits on s4: this hooks the write path.
   - `_AllowedTypes` (REG_MULTI_SZ): list of allowed `REG_*` type names, e.g., `"REG_DWORD\0REG_QWORD\0"`
   - `_MinValue` (REG_QWORD): minimum value for `REG_DWORD` / `REG_QWORD` writes
   - `_MaxValue` (REG_QWORD): maximum value for `REG_DWORD` / `REG_QWORD` writes
@@ -680,12 +670,12 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - `_ReadOnly` (REG_DWORD): if 1, all values under this key are immutable after first write (boot-time lock)
 - [/] `reg_validate_schema(key_path, value_name, type, data, data_size)` → `NTSTATUS`: called from `RegSetValueEx` / `NtSetValueKey` before mutation;
   - returns `STATUS_OBJECT_TYPE_MISMATCH` for type violations, `STATUS_INTEGER_OVERFLOW` for range violations, `STATUS_BUFFER_OVERFLOW` for size violations
-  - Waits on s14 and s4: this hooks the write path.
+  - Waits on s4: this hooks the write path.
 - [/] Schema lookup: `reg_find_schema(key_path)` → looks up `HKLM\SYSTEM\Schema\<key_path>`; result is cached in `reg_key_t.cached_schema` pointer (invalidated on schema key change via §3 watcher);
   - if no schema key exists, validation is skipped (opt-in, not opt-out)
-  - Waits on s14 and s4: this hooks the write path.
+  - Waits on s4: this hooks the write path.
 - [/] Pre-populate schemas for critical system keys:
-  - Waits on s14 and s4: this hooks the write path.
+  - Waits on s4: this hooks the write path.
   - `HKLM\SYSTEM\Display`: `Width`/`Height` = `REG_DWORD`, range `[640, 7680]`; `Depth` = `REG_DWORD`, range `[8, 32]`
   - `HKLM\SYSTEM\Registry\*`: `AuditEnabled`/`TraceEnabled`/`QuotaEnabled` = `REG_DWORD`, range `[0, 1]`
 - [/] `regedit schema <path>` -- show the schema for a key (types, ranges, required values); print `(no schema)` if none defined
@@ -705,7 +695,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > The registry engine (`registry.c`) was designed as a single-threaded subsystem used only during boot. TODO-12 §14 exposed it to concurrent SSDT dispatch from user-mode tasks, making three unsynchronized shared resources vulnerable to SMP races: pool allocators, handle pool, and tree structure. This section puts all of it under one lock.
 
 > [!NOTE]
-> **Why one lock and not a reader and writer one.** A disk's hot-plug interrupt writes registry values, so the lock is taken with interrupts off and nothing under it may wait for a disk; and a watcher's callback may write the key it watches, so callbacks run after the lock is let go.
+> **Why one lock and not a reader and writer one.** A stop or an interrupt can come at any moment on the CPU that holds it, so the lock is taken with interrupts off and nothing under it may wait for a disk; and a watcher's callback may write the key it watches, so callbacks run after the lock is let go.
 
 > **Plan (2026-12-19):** one irqsave spinlock, `reg_lock`, for the tree, both pools, the handles, the KCB cache, the watchers and the hive table's roots. It replaces `s_crash_ctrl_sync_lock`, `handle_lock` and `s_del_walk_lock`.
 > - **Entry points lock, internals never do.** Every public function takes the lock once for its whole body, from resolving the handle to the last change. Helpers are static, named `_locked` where a public twin exists, and run lock-held. Nothing under the lock allocates pages, reads a file, logs or calls out; a pool warning is noted and printed after release.
@@ -715,18 +705,18 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - **Rounds (changed after the performance pass):** a change made inside a callback joins the call that is telling, and goes into the call of a watcher whose turn in the round is still to come, and is told to the others in the next: once to each watcher for each kind of change, in four rounds at most. Callbacks never nest, so 64 watchers that each write a value all watch cost 256 calls at most; nested four deep they cost 17 million. The record of a change is on one list from the hold that makes it to its last callback; a watcher taken off takes its bits out of every record.
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
 > - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold. The parent of the topmost key made is reported, and a load whose key a callback then removed returns `ERROR_KEY_DELETED`.
-> - **The NT handlers hold no key pointer.** Delete, rename and unload work by handle or path in one hold, rights included, and a query copies the name and the counts together.
+> - **The NT handlers hold no key pointer.** Delete and rename work by handle or path in one hold, rights included; an unload finds and removes its key in one (its rights: §4); and a query copies the name and the counts together.
 > - **Value index:** a hash of key and folded name, 1,024 buckets of 16-bit slots, chained through the values, which keep their hash. The per-key list stays for enumeration.
 > - **A stop screen** writes its record to the registry before the other CPUs halt. It skips that write when this CPU holds the lock, or the lock stays taken for a bounded wait, and it runs no callback.
 > - **The current user's key** is made when the user is set. A lookup that finds it gone makes it again in its own hold and tells nobody; no read reports a change.
 > - **Lock order:** hive save mutex, then `reg_lock`, then the heap's policy lock. VFS, object-manager and PMM locks are never taken under it, and none of their holders may wait for a callback.
 
 - [x] One irqsave spinlock, `reg_lock`, guards the tree, both pools, the handles, the path cache, the watchers and the hive marks
-  - Every public call holds it once for all its work; inner functions end in `_locked` and never take it
+  - What one call changes, it changes in one hold; a look before it, the telling after it and a last look at the target take the lock again. Inner functions end in `_locked` and never take it
 - [x] A key two calls make at once is made by one of them, and is volatile only if that one asked for it
   - Test: `test_registry_smp.c`, "two CPUs want one key"
 - [x] `RegRenameKey`, `RegCopyTree`, `RegDeleteTree` and an unload are one hold each, so a reader sees all of the change or none
-- [x] Watchers are noted under the lock and called after it, newest first, once for each kind of change a call made. -> XREF: 02-kernel-core/TODO-14 §3
+- [x] Watchers are noted under the lock and called after it, newest first, once for each kind of change a call made, within its coalescing window if it has one. -> XREF: 02-kernel-core/TODO-14 §3
   - A watcher of a key below a copy, and watchers of names and of values at a clear, each hear of it (plan finding)
 - [x] `RegUnregisterNotify` waits for a callback running elsewhere, also when the key's deletion took the watcher off (plan finding)
   - Inside a callback or at raised IRQL it returns `ERROR_IO_PENDING`, and asking again waits
@@ -736,7 +726,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - Test: a value swapped between two patterns while its hive is saved; each file holds one whole value
 - [x] A hive load is one hold from looking up its path to its last value, with its room counted in the same hold. -> XREF: 02-kernel-core/TODO-14 §8
   - Test: another CPU unloads the key and looks into it meanwhile; it never sees part of a hive
-- [x] A hive load tells a watcher once of names and once of values, not once for each. -> XREF: 00-infrastructure/TODO-01 §16
+- [x] A hive load tells a watcher once of names and once of values (one call, with a coalescing window), not once for each. -> XREF: 00-infrastructure/TODO-01 §16
 - [x] A load whose key, or a key above it, is unloaded by a callback returns `ERROR_KEY_DELETED` (plan finding)
 - [x] A value is found through an index of key and name: one name compared for a lookup, where it was every name in the key
 - [x] NT delete and rename check access and change the key in one hold; an unload finds and removes its key in one, its rights are an open item of §4 (plan finding)
@@ -759,7 +749,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] `RegGetValue` keeps the Win32 contract: a list gets both its ends, an expanded value is a `REG_SZ`, a buffer needs a size (round 3)
 - [x] `RegGetString` and an expanded `RegGetValue` give a string whole or `ERROR_MORE_DATA`; a size asked for is the expansion's (round 1)
 - [x] The lock order is documented in `docs/kernel/registry.md`, and this is the tree's only lock. -> XREF: 02-kernel-core/TODO-35 §1
-- [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`
+- [x] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`
 
 **Test checkpoint:** Two CPUs each make, fill, list and delete keys under `HKLM\Software\SmpTest`, 1,000 rounds: every call does what it says, each key made takes one slot of the pool, and none is left. The kernel suites pass on one and two CPUs, and the boot matrix on TCG and KVM.
 
@@ -769,7 +759,12 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - Integrates: the NT handlers hold no key pointer; the stop screen writes through `registry_record_stop()`.
 > - Downstream: hive saving can be switched on (02-kernel-core/TODO-35 §1), and writes that belong together build on this lock (§20).
 > - Canonical doc: [Registry](../../docs/kernel/registry.md), "How is it shared between CPUs?".
-> - Scope boundary: no reader and writer lock; a spinlock held for a lookup is short, and an interrupt may write.
+> - Scope boundary: no reader and writer lock; a spinlock held for a lookup is short, and no interrupt writes. A worker that cannot start at boot is §21.
+> **Verified:** 2026-12-19 | commit `305727d88` | 56/56 items | build OK | tests 96198 kernel PASS, CI parity 96166 PASS | boot matrix 50/50 legs PASS
+> **Accepted:** [M] A worker thread that could not be made at boot is not made later, so the disks write nothing to the registry (reason: infra) -> XREF: 02-kernel-core/TODO-14 §21 (item: "AHCI registry publication can stop permanently at boot" at line 1049)
+> **Accepted:** [L] Five costs under the lock that could be saved (reason: scope) -> XREF: 02-kernel-core/TODO-14 §20 (item: "Less work while the lock is held" at line 1029)
+> **Accepted:** [L] A save walks its tree three times (reason: scope) -> XREF: 02-kernel-core/TODO-14 §18 (item: "A save walks the tree once, not three times" at line 989)
+> **Quality reviewed:** 2026-12-19 | Astra, 30 passes (14 plan, 11 round, 3 performance, 2 completion) | round 11 clean at `22b3848c3`, performance clean and completion P3 (records, corrected) at `305727d88`; the spiral detector stopped the chain, its findings are ticked above or §21 | scope: kernel-code-quality
 
 - [x] The environment takes a value whole that another CPU makes longer meanwhile (redesign plan pass)
 - [x] One rule ends every string that is read, by its last bytes; a table of stored forms holds each reader to it (redesign plan pass)
@@ -1029,6 +1024,7 @@ A program may store a value name of 16,383 characters and 1 MiB of data, as on W
 A program that registers itself writes several values that only make sense as a set; a reader on another CPU can see the first without the second. This needs the registry lock (§14) and nothing else of it.
 
 - [ ] Batched atomic multi-value write under one `reg_lock` hold (default + `Path` pair) so `app_paths_register`/`app_paths_lookup` (TODO-22 §17) get an atomic write + consistent read snapshot -> XREF: 02-kernel-core/TODO-22 §17
+- [ ] An environment block for no token and without inheritance is read from the registry in one hold, at any time, not only at boot -> XREF: 02-kernel-core/TODO-22 §13
 - [ ] Extract the `registry_init` two-pool allocation into a pure transaction helper with injectable alloc/free, so the partial-rollback branch (value pool fails after key pool succeeds) gets coverage -> XREF: `02-kernel-core/TODO-33 §10`
 - [ ] Less work while the lock is held (five P3 costs, second performance pass of section 14):
   - `RegGetValue` expands a string once: the second pass uses the lengths and the environment key of the first
