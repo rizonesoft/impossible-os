@@ -834,7 +834,8 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Round 8: a folder whose size ends inside an entry proves no name missing, by the check that already kept anything from being written into it
 - [x] Completion pass: a load needs room only for the keys and values its tree lacks, so one over a tree that is there works with the pools full
 - [x] Round 9: a damaged folder size also leaves a name with no file behind it unproven, and an entry more than 4 GiB into a folder is read where it is
-- [x] Round 10: an IXFS delete frees a file's blocks only after its inode and name are written, and a failed write leaves the file whole
+- [x] Round 10: an IXFS delete frees a file's blocks only after its inode and name are written, and a write refused on the way leaves the file whole
+  - The cache holds these writes until a flush; what a device error or a power loss during that flush leaves is 05-storage-filesystems/TODO-06 section 1
 - [x] Performance pass 7: the room check of a hive load stops at the first key or value with no room, and runs once for a load
 - [x] Performance passes 8 to 10: a load of a hive file that is not there looks for its name once, and one its target alone refuses reads nothing
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
