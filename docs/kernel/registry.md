@@ -48,7 +48,7 @@ Kernel code reads and writes through the `RegXxx` functions directly (`RegGetDwo
 
 ## How is it shared between CPUs?
 
-One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards the key tree, the values, the handles, the path cache, the watchers and the marks that say a hive needs saving. Every public function takes it once, does all its work, and lets go, so a rename, a tree copy, a delete or a hive load is seen whole or not at all. It is taken with interrupts off, because a disk's hot-plug interrupt writes a value. Nothing waits while it is held: files are read and written, log lines printed and callbacks run before or after.
+One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards the key tree, the values, the handles, the path cache, the watchers and the marks that say a hive needs saving. Every public function takes it once, does all its work, and lets go, so a rename, a tree copy, a delete or a hive load is seen whole or not at all. It is taken with interrupts off, because an interrupt may read a setting. Only a thread changes the registry, since a change calls watchers: a disk's hot-plug interrupt leaves its write to a threaded DPC. Nothing waits while it is held: files are read and written, log lines printed and callbacks run before or after.
 
 | Order | Lock | Held for |
 |---|---|---|

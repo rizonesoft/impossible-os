@@ -113,11 +113,11 @@ static reg_key_t   *reg_root_hkcc;    /* HKEY_CURRENT_CONFIG */
  * function takes it once, does all its work in a static _locked body, and lets
  * go; a _locked body never takes it again.
  *
- * Taken with interrupts off, because a device interrupt (an AHCI hot-plug) may
- * write a value. So nothing is done under it that waits: no file or disk access,
- * no page allocation, no log line, no callback. Only the heap's own lock is ever
- * taken inside it (heap_set_max_mib_gen). A save lock (s_hive_save_locks) is
- * taken before it, never after.
+ * Taken with interrupts off, because an interrupt may read a setting. A change is
+ * made by a thread, never in an interrupt: it calls watchers. Nothing is done under
+ * the lock that waits: no file or disk access, no page allocation, no log line, no
+ * callback. Only the heap's own lock is ever taken inside it (heap_set_max_mib_gen).
+ * A save lock (s_hive_save_locks) is taken before it, never after.
  *
  * The panic policy is published under it too; the readers in panic.c take no
  * lock and load it atomically. */
@@ -1207,10 +1207,8 @@ static int reg_can_sleep(void)
            smp_this_cpu()->isr_depth == 0 && thread_current() != (struct thread *)0;
 }
 
-/* Whose kernel stack this is: the thread's, also in an interrupt or a deferred call
- * that runs on top of it, or the CPU's own where it runs no threads (thread_current()
- * is the boot CPU's). Called with the lock held, so it asks nothing of the IRQL, which
- * the lock has raised. */
+/* Who makes a change and calls its watchers: the thread, or the CPU where it runs no
+ * threads (thread_current() is the boot CPU's). */
 static const void *reg_runner(void)
 {
     const struct thread *t = smp_cpu_id() == 0 ? thread_current() : (const struct thread *)0;
@@ -2257,7 +2255,7 @@ void registry_record_stop(uint32_t code, const uint64_t params[4], uint64_t now_
     static const char *const names[] = { "Param1", "Param2", "Param3", "Param4" };
     reg_key_t *key, *made;
     uint32_t tries = 0;
-    /* Off for the whole hold: an interrupt here may write the registry, and would wait
+    /* Off for the whole hold: an interrupt here may use the registry, and would wait
      * for this lock for ever. */
     uint64_t flags = local_irq_save();
 

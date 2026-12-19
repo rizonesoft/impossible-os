@@ -24,6 +24,8 @@
 #include "kernel/drivers/blkdev.h"
 #include "kernel/drivers/ata.h"
 #include "kernel/sched/sched.h"
+#include "kernel/sched/dpc.h"
+#include "registry.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/partition.h"
 #include "kernel/fs/mbr.h"
@@ -1789,8 +1791,55 @@ static void test_partition_extent_rules(void)
     TEST_ASSERT_EQ(partition_extents_overlap(150u, 10u, 100u, 100u), 1, "and one inside another");
 }
 
+/* An interrupt that sees a drive come or go leaves the registry to a thread. */
+static void test_ahci_hotplug_registry(void)
+{
+    static const char path[] = "HARDWARE\\AHCI\\Port31\\HotPlug";
+    struct ahci_port *p = &ports[AHCI_MAX_PORTS - 1];
+    uint32_t size = 0, port_num = p->port_num;
+    char text[41] = "";
+    uint64_t flags;
+    int early;
+    HKEY k = (HKEY)0;
+
+    if (p->active || p->regs) {
+        TEST_SKIP("port 31 has a drive");
+        return;
+    }
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port31");
+    p->port_num = AHCI_MAX_PORTS - 1;
+    p->sectors = 4096;
+    __builtin_memcpy(p->model, "PLUGGED", 8);
+    __builtin_memcpy(p->serial, "S1", 3);
+    p->active = 1;
+    flags = local_irq_save();
+    ahci_hotplug_publish(AHCI_MAX_PORTS - 1);
+    early = RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k) == ERROR_SUCCESS;
+    local_irq_restore(flags);
+    TEST_ASSERT(!early, "nothing is written where the interrupt is");
+    KeFlushQueuedDpcs();
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k), ERROR_SUCCESS, "a thread writes it");
+    (void)RegGetString(k, "Model", text, sizeof(text));
+    TEST_ASSERT(strcmp(text, "PLUGGED") == 0, "the drive is named");
+    (void)RegGetDword(k, "SizeMB", &size);
+    TEST_ASSERT_EQ(size, 2u, "with its size");
+    (void)RegGetString(k, "Event", text, sizeof(text));
+    TEST_ASSERT(strcmp(text, "Inserted") == 0, "it came");
+    p->active = 0;
+    ahci_hotplug_publish(AHCI_MAX_PORTS - 1);
+    KeFlushQueuedDpcs();
+    (void)RegGetString(k, "Event", text, sizeof(text));
+    TEST_ASSERT(strcmp(text, "Removed") == 0, "and went");
+    (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port31");
+    p->port_num = port_num;
+    p->sectors = 0;
+    p->model[0] = p->serial[0] = '\0';
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("AHCI: a hot-plug event in the registry", test_ahci_hotplug_registry, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: one extended container is walked once",
                             test_mbr_duplicate_extended, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: the EBR walk ends on cycles and wrapped pointers",

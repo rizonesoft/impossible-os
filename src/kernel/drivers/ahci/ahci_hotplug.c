@@ -12,12 +12,63 @@
  * ============================================================================ */
 
 #include "kernel/drivers/ahci_internal.h"
+#include "kernel/sched/dpc.h"
 #include "registry.h"
 
 /* Hot-plug statistics */
 static uint32_t hotplug_insertions;
 static uint32_t hotplug_removals;
 static uint32_t hotplug_errors;
+
+/* ---- What the registry says of a port ----
+ *
+ * The events are seen in the interrupt, and a change to the registry calls whoever
+ * watches the key, which is work for a thread: the DPC worker writes what the port
+ * holds by then. Two events before it runs are one write, of the later one. */
+static void hotplug_write_port(KDPC *dpc, void *context, void *arg1, void *arg2);
+static KDPC hotplug_dpc[AHCI_MAX_PORTS];
+
+void ahci_hotplug_publish(int port_idx)
+{
+    KDPC *dpc = &hotplug_dpc[port_idx];
+
+    if (!dpc->routine)
+        KeInitializeThreadedDpc(dpc, hotplug_write_port, &ports[port_idx]);
+    (void)KeInsertQueueDpc(dpc, (void *)0, (void *)0);
+}
+
+static void hotplug_write_port(KDPC *dpc, void *context, void *arg1, void *arg2)
+{
+    const struct ahci_port *p = context;
+    HKEY hAhci, hHp;
+    char port_path[32];
+    int n = (int)p->port_num;
+    char *pp = port_path;
+
+    (void)dpc; (void)arg1; (void)arg2;
+    *pp++ = 'P'; *pp++ = 'o'; *pp++ = 'r'; *pp++ = 't';
+    if (n >= 10) { *pp++ = (char)('0' + n / 10); }
+    *pp++ = (char)('0' + n % 10);
+    *pp++ = '\\'; *pp++ = 'H'; *pp++ = 'o'; *pp++ = 't';
+    *pp++ = 'P'; *pp++ = 'l'; *pp++ = 'u'; *pp++ = 'g';
+    *pp = '\0';
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
+                       &hAhci, (uint32_t *)0) != 0)
+        return;
+    if (RegCreateKeyEx(hAhci, port_path, 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
+                       &hHp, (uint32_t *)0) == 0) {
+        if (p->active) {
+            RegSetString(hHp, "Model", p->model);
+            RegSetString(hHp, "Serial", p->serial);
+            RegSetDword(hHp, "SizeMB", (uint32_t)(p->sectors / 2048));
+            RegSetString(hHp, "Type", p->is_atapi ? "ATAPI" : "SATA");
+        }
+        RegSetString(hHp, "Event", p->active ? "Inserted" : "Removed");
+        RegCloseKey(hHp);
+    }
+    RegCloseKey(hAhci);
+}
 
 /* ---- Hot-plug insertion handler ---- */
 
@@ -132,38 +183,7 @@ void ahci_hotplug_insert(int port_idx)
     hotplug_insertions++;
 
     /* Step 7: Expose to Registry */
-    {
-        HKEY hAhci, hHp;
-        long rc;
-        char port_path[32];
-        int n = (int)p->port_num;
-        char *pp = port_path;
-
-        *pp++ = 'P'; *pp++ = 'o'; *pp++ = 'r'; *pp++ = 't';
-        if (n >= 10) { *pp++ = (char)('0' + n / 10); }
-        *pp++ = (char)('0' + n % 10);
-        *pp++ = '\\'; *pp++ = 'H'; *pp++ = 'o'; *pp++ = 't';
-        *pp++ = 'P'; *pp++ = 'l'; *pp++ = 'u'; *pp++ = 'g';
-        *pp = '\0';
-
-        rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0,
-                            (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                            &hAhci, (uint32_t *)0);
-        if (rc == 0) {
-            rc = RegCreateKeyEx(hAhci, port_path, 0,
-                                (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                                &hHp, (uint32_t *)0);
-            if (rc == 0) {
-                RegSetString(hHp, "Model", p->model);
-                RegSetString(hHp, "Serial", p->serial);
-                RegSetDword(hHp, "SizeMB", (uint32_t)(p->sectors / 2048));
-                RegSetString(hHp, "Type", p->is_atapi ? "ATAPI" : "SATA");
-                RegSetString(hHp, "Event", "Inserted");
-                RegCloseKey(hHp);
-            }
-            RegCloseKey(hAhci);
-        }
-    }
+    ahci_hotplug_publish(port_idx);
 
     /* Step 8: Attempt partition probe (if GPT/MBR probing is available)
      * This would call into the block device layer to enumerate partitions.
@@ -271,34 +291,7 @@ void ahci_hotplug_remove(int port_idx)
     hotplug_removals++;
 
     /* Step 7: Update Registry */
-    {
-        HKEY hAhci, hHp;
-        long rc;
-        char port_path[32];
-        int n = (int)p->port_num;
-        char *pp = port_path;
-
-        *pp++ = 'P'; *pp++ = 'o'; *pp++ = 'r'; *pp++ = 't';
-        if (n >= 10) { *pp++ = (char)('0' + n / 10); }
-        *pp++ = (char)('0' + n % 10);
-        *pp++ = '\\'; *pp++ = 'H'; *pp++ = 'o'; *pp++ = 't';
-        *pp++ = 'P'; *pp++ = 'l'; *pp++ = 'u'; *pp++ = 'g';
-        *pp = '\0';
-
-        rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0,
-                            (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                            &hAhci, (uint32_t *)0);
-        if (rc == 0) {
-            rc = RegCreateKeyEx(hAhci, port_path, 0,
-                                (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                                &hHp, (uint32_t *)0);
-            if (rc == 0) {
-                RegSetString(hHp, "Event", "Removed");
-                RegCloseKey(hHp);
-            }
-            RegCloseKey(hAhci);
-        }
-    }
+    ahci_hotplug_publish(port_idx);
 
     klog(LOG_INFO, "ahci",
            "Port %u: removal complete -- resources released",

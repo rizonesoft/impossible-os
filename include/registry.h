@@ -346,6 +346,7 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses);
  * once per kind of change, when the change is complete.  What callbacks change is
  * told when they have returned, all of it together and with no value name, in up to
  * three more rounds.  A callback has to return: it must not end its thread.
+ * So only a thread changes the registry: an interrupt leaves it to a threaded DPC.
  * Kernel-internal: no KEY_NOTIFY check (the Win32 hKey path
  * enforces access). */
 uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,

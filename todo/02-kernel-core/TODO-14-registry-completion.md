@@ -782,6 +782,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] Shorter holds: the watchers in order in one pass, a clear tells its key once, a new key's path is walked once (performance pass)
   - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 
+- [x] Only a thread changes the registry: a disk's hot-plug interrupt leaves its write to a threaded DPC (redesign plan pass 4)
+
 ---
 
 ## 15. Registry Value Size Expansion (16 KiB Names, 1 MiB Data)
