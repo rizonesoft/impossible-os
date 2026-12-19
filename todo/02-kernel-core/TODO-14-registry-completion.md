@@ -83,7 +83,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  14   | Registry SMP synchronization                                                                                 | TODO-12 §14               |  [ ]   |
 | 💎  |  15   | Value size expansion (16 KiB names, 1 MiB data)                                                              | §1, §14                   |  [/]   |
 | 💎  |  16   | Post-ship follow-up backfill (2026-07-31 cohort)                                                             | --                        |  [ ]   |
-| 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [ ]   |
+| 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [x]   |
 | 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, 05/TODO-06 §1        |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
@@ -879,6 +879,14 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] The recovery record promises more than the load path guarantees
   - Fixed: the notes and the registry guide say a load leaves the hive, journal and backup as they are, not that nothing is written
 
+> **Verified:** 2026-12-19 | commit `aeeacc2a5` | 41/41 items | build OK | tests 95887 kernel PASS, CI parity 95855 PASS | boot matrix 50/50 legs PASS
+> **Accepted:** [H] Deleting a file trusts a folder block whose checksum did not match (reason: infra) -> XREF: 02-kernel-core/TODO-14 §18 (item: "Unlink trusts directory entries that failed checksum verification" at line 900)
+> **Accepted:** [M] A hive load can run beside an unload of its key (reason: infra) -> XREF: 02-kernel-core/TODO-14 §14 (item: "A hive load and an unload of its key on another CPU" at line 721)
+> **Accepted:** [M] A value is found by a walk of its key's whole list (reason: scope) -> XREF: 02-kernel-core/TODO-14 §14 (item: "A value is found by name through an index in its key" at line 726)
+> **Accepted:** [L] Two hive tests can pass for another reason than the one they name -> XREF: 02-kernel-core/TODO-14 §18 (item: "The version 1 test keeps a right payload checksum" at line 907)
+> **Accepted:** [L] A save reads the backup, the folder and its own checksum more than it needs -> XREF: 02-kernel-core/TODO-14 §18 (item: "Before a save writes over the backup" at line 911)
+> **Quality reviewed:** 2026-12-19 | Astra, 35 passes (1 plan, 11 round, 14 performance, 1 completion, 8 reconciliation) | rounds stopped by the spiral detector, their findings fixed or in section 18; reconciliation clean and performance P3 at `cc6ed6564`, both over the final source | scope: kernel-code-quality
+
 ---
 
 ## 18. Review follow-up: Hive Recovery Proves Each Copy Before It Writes
@@ -906,6 +914,8 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
   - P3, performance pass 13 of section 17, `src/kernel/registry.c` `hive_open_write`, which asks for a create first
 - [ ] A save computes the checksum of its own copy once
   - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`, whose check of the finished image computes it again
+- [ ] The folder that holds all four hives is looked for once in a save or a load, not once for each hive
+  - P3, performance pass 14 of section 17, `src/kernel/registry.c` `hive_ensure_dirs`
 
 ---
 
