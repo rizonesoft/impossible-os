@@ -1970,6 +1970,11 @@ def test_the_manifest_is_read_from_its_end_without_rescanning_a_long_record(tmp_
     assert sum(added) <= m.stat().st_size                   # and never copied onto a growing record
 
 
+# The limit for a test of a LATE step: the steps before it must fit in it on a loaded host (2026-12-19: at 2 s reading the
+# candidate used it up, and a push was refused). A step that is not held to it runs into the 20 s timeout.
+LATE_LIMIT = "8"
+
+
 def _broker(repo, env, timeout=60):
     import subprocess
     return subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
@@ -2106,12 +2111,12 @@ def test_a_slow_outage_check_is_held_to_the_callers_limit(tmp_path):
                                     f'exec {real} "$@"\n')
     (bindir / "python3").chmod(0o755)
     env = {**os.environ, "CODEX_COMPANION_PATH": str(tmp_path / "c.js"), "REVIEW_BASE": "HEAD",
-           "CODEX_REVIEW_MAX_SECS": "2", "PATH": f"{bindir}:{os.environ['PATH']}"}
+           "CODEX_REVIEW_MAX_SECS": LATE_LIMIT, "PATH": f"{bindir}:{os.environ['PATH']}"}
     env.pop("CODEX_OUTAGE_OVERRIDE", None)
     (tmp_path / "c.js").write_text("\n")
     began = time.monotonic()
     done = _broker(repo, env, timeout=20)
-    assert done.returncode == 2 and time.monotonic() - began < 2 + 1.2, done.stderr
+    assert done.returncode == 2 and time.monotonic() - began < int(LATE_LIMIT) + 4, done.stderr
     assert "outage check took the whole CODEX_REVIEW_MAX_SECS" in done.stderr, done.stderr
 
 
@@ -2146,7 +2151,7 @@ def test_registration_is_held_to_the_callers_limit(tmp_path):
     fifo = reviews / "manifest.jsonl"
     os.mkfifo(fifo)                                    # opening it to append waits for a reader that never comes
     env = {**os.environ, "CODEX_COMPANION_PATH": str(tmp_path / "c.js"), "REVIEW_BASE": "HEAD",
-           "CODEX_OUTAGE_OVERRIDE": "1", "CODEX_REVIEW_MAX_SECS": "2"}
+           "CODEX_OUTAGE_OVERRIDE": "1", "CODEX_REVIEW_MAX_SECS": LATE_LIMIT}
     (tmp_path / "c.js").write_text("\n")
     began = time.monotonic()
     try:
@@ -2156,7 +2161,7 @@ def test_registration_is_held_to_the_callers_limit(tmp_path):
             os.close(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK))
         except OSError:                                # fail-direction: no writer is left to release
             pass
-    assert done.returncode == 2 and time.monotonic() - began < 2 + 1.2, done.stderr
+    assert done.returncode == 2 and time.monotonic() - began < int(LATE_LIMIT) + 4, done.stderr
     assert "registering the dispatch took the whole CODEX_REVIEW_MAX_SECS" in done.stderr, done.stderr
     assert not list(reviews.glob(".prompt.*"))
     # The broker owned the result before the append (it says `owns` first), so the attempt it never
@@ -2403,11 +2408,11 @@ def test_making_the_answer_is_held_to_the_callers_limit(tmp_path):
     (bindir / "systemd-run").chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "PYTHONPATH": str(site),
            "CODEX_COMPANION_PATH": str(tmp_path / "c.js"), "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD",
-           "CODEX_REVIEW_MAX_SECS": "3"}
+           "CODEX_REVIEW_MAX_SECS": LATE_LIMIT}
     (tmp_path / "c.js").write_text("\n")
     began = time.monotonic()
     done = _broker(repo, env, timeout=20)
-    assert done.returncode == 2 and time.monotonic() - began < 3 + 1.2, done.stderr
+    assert done.returncode == 2 and time.monotonic() - began < int(LATE_LIMIT) + 4, done.stderr
     assert "making the answer took the whole CODEX_REVIEW_MAX_SECS" in done.stderr, done.stderr
 
 
