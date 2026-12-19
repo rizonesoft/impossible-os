@@ -36,6 +36,7 @@ extern void *memset(void *dst, int c, size_t n);  /* freestanding: no <string.h>
 #include "kernel/mm/pmm.h"     /* pmm_alloc_contiguous + PMM_FRAME_SIZE */
 #include "kernel/mm/vmm.h"     /* vmm_hhdm_maps for s24 HHDM Source regression */
 #include "kernel/boot_init.h" /* kernel_subsystem_ready() for the overlay test */
+#include "test_two_cpus.h"
 #include "registry.h"         /* HKCU PATH-append test injects a user value */
 #include "kernel/env_apppaths.h" /* s17 App Paths lookup/register */
 #include "kernel/types.h"
@@ -614,6 +615,83 @@ static void test_env_defaults_unterminated_value(void)
                     "no uninitialized buffer tail leaks into the value");
     }
     env_free(&s_env_fixture);
+}
+
+/* The computer's name, stored with no end, and one that does not fit. */
+static void test_env_computer_name_read(void)
+{
+    const char *const at = "SYSTEM\\ComputerName\\ActiveComputerName";
+    static char was[REG_MAX_VALUE_SIZE + 1u], longer[ENV_NAME_MAX];
+    uint32_t size = sizeof(was), type = 0;
+    char out[64];
+    HKEY hk = (HKEY)0;
+    int had;
+
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, at, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL);
+    had = RegQueryValueEx(hk, "ComputerName", NULL, &type, (uint8_t *)was, &size) == ERROR_SUCCESS;
+    (void)RegSetValueEx(hk, "ComputerName", 0, REG_SZ, (const uint8_t *)"BOX", 3);
+    env_fixture_reset();
+    env_init_defaults(&s_env_fixture);
+    TEST_ASSERT(env_get_copy(&s_env_fixture, "COMPUTERNAME", out, sizeof(out)) == 3 && env_streq(out, "BOX"),
+                "a name stored with no end is the computer's");
+    env_free(&s_env_fixture);
+    __builtin_memset(longer, 'n', sizeof(longer));
+    (void)RegSetValueEx(hk, "ComputerName", 0, REG_SZ, (const uint8_t *)longer, sizeof(longer));
+    env_fixture_reset();
+    env_init_defaults(&s_env_fixture);
+    TEST_ASSERT(env_get_copy(&s_env_fixture, "COMPUTERNAME", out, sizeof(out)) > 0 && out[0] != 'n',
+                "one that does not fit is not cut to size");
+    env_free(&s_env_fixture);
+    if (had)
+        (void)RegSetValueEx(hk, "ComputerName", 0, type, (const uint8_t *)was, size);
+    else
+        (void)RegDeleteValue(hk, "ComputerName");
+    (void)RegCloseKey(hk);
+}
+
+static HKEY     s_env_race_key;
+static uint32_t s_env_race_long;        /* longer than what the key holds, by two */
+static char     s_env_race_value[REG_MAX_VALUE_SIZE];
+
+static void env_race_side(void)
+{
+    uint32_t n = 0;
+
+    while (test_other_cpu_wanted())
+        (void)RegSetValueEx(s_env_race_key, "EnvRace", 0, REG_SZ, (const uint8_t *)s_env_race_value,
+                            n++ & 1u ? s_env_race_long : 4u);
+}
+
+/* A value another CPU makes longer while the environment is made is in it as it was
+ * before or as it is after, and never cut. */
+static void test_env_value_grows_meanwhile(void)
+{
+    static char out[REG_MAX_VALUE_SIZE + 1u];
+    uint32_t i, cut = 0, seen = 0, longest = 0;
+
+    s_env_race_key = (HKEY)0;
+    (void)RegCreateKeyEx(HKEY_CURRENT_USER, "Environment", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &s_env_race_key, NULL);
+    __builtin_memset(s_env_race_value, 'r', sizeof(s_env_race_value));
+    (void)RegSetValueEx(s_env_race_key, "EnvRace", 0, REG_SZ, (const uint8_t *)s_env_race_value, 4);
+    (void)RegQueryInfoKey(s_env_race_key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &longest, NULL, NULL);
+    s_env_race_long = longest + 2u;
+    if (s_env_race_long <= REG_MAX_VALUE_SIZE && test_other_cpu_start(env_race_side)) {
+        for (i = 0; i < 400u; i++) {
+            int n;
+
+            env_fixture_reset();
+            env_init_defaults(&s_env_fixture);
+            n = env_get_copy(&s_env_fixture, "EnvRace", out, sizeof(out));
+            seen += n > 0;
+            cut += n > 0 && n != 4 && (uint32_t)n != s_env_race_long;
+            env_free(&s_env_fixture);
+        }
+        (void)test_other_cpu_finish();
+        TEST_ASSERT(seen > 0, "the value is in the environment");
+        TEST_ASSERT_EQ(cut, 0u, "and never a part of it");
+    }
+    (void)RegDeleteValue(s_env_race_key, "EnvRace");
+    (void)RegCloseKey(s_env_race_key);
 }
 
 /* ============================ %VAR% expansion (section 3) ================== */
@@ -5164,6 +5242,21 @@ static void test_app_paths_lookup_roundtrip(void)
                 "Path value returned in out_additional");
     TEST_ASSERT_EQ(anp, ap_slen(add) + 1u, "out_add_needed = Path bytes incl NUL");
 
+    /* A path stored with no end: the size asked for is the size it takes. */
+    {
+        HKEY hk = (HKEY)0;
+
+        (void)RegOpenKeyEx(HKEY_CURRENT_USER, APP_PATHS_BASE "\\iotestapp.exe", 0, KEY_ALL_ACCESS, &hk);
+        (void)RegSetValueEx(hk, (const char *)0, 0, REG_SZ, (const uint8_t *)"C:\\A.exe", 8);
+        (void)RegCloseKey(hk);
+        rc = app_paths_lookup(&s_env_fixture, "iotestapp", (char *)0, 0, &need, (char *)0, 0, (uint32_t *)0);
+        TEST_ASSERT(rc == ERROR_MORE_DATA && need == 9u, "asked for with no room, a path tells its size");
+        rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, 8, &need, (char *)0, 0, (uint32_t *)0);
+        TEST_ASSERT(rc == ERROR_MORE_DATA && need == 9u, "a byte less is too small");
+        rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, 9, &need, (char *)0, 0, (uint32_t *)0);
+        TEST_ASSERT(rc == ERROR_SUCCESS && need == 9u && env_streq(path, "C:\\A.exe"), "and that much is enough");
+    }
+
     s_env_fixture.token = NULL;
     app_paths_test_cleanup(HKEY_CURRENT_USER, "iotestapp.exe");
     env_free(&s_env_fixture);
@@ -6823,6 +6916,10 @@ void test_register_env(void)
                             test_env_defaults_skips_non_string, TEST_CAT_ABI);
     test_suite_register_cat("Env: init_defaults unterminated REG_SZ",
                             test_env_defaults_unterminated_value, TEST_CAT_ABI);
+    test_suite_register_cat("Env: the name of the computer",
+                            test_env_computer_name_read, TEST_CAT_ABI);
+    test_suite_register_cat("Env: a value grows while it is read",
+                            test_env_value_grows_meanwhile, TEST_CAT_ABI);
     test_suite_register_cat("Env: expand %VAR% substitution",
                             test_env_expand_basic, TEST_CAT_ABI);
     test_suite_register_cat("Env: expand %% preserved (Win32, not cmd escape)",

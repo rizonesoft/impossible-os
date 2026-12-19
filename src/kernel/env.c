@@ -3321,31 +3321,15 @@ static void env_str_append(char *dst, uint32_t dst_size, uint32_t *pos,
     *pos = p;
 }
 
-/* Read a single REG_SZ/REG_EXPAND_SZ value into out[] (always NUL-terminated).
- * Returns 1 on a non-empty string result, 0 if absent / wrong type / empty /
- * larger than out[] (RegQueryValueEx returns ERROR_MORE_DATA -> treated absent).
- * Used only for the SMALL single-value computed-var reads (ComputerName). */
+/* Read one string value into out[]. 1: there is one, and it is not empty. 0: none, or
+ * it does not fit, and out[] is empty. */
 static int env_reg_read_sz(HKEY hkey, const char *valname,
                            char *out, uint32_t out_size)
 {
-    uint32_t type = 0;
-    uint32_t size = out_size;
     if (out_size == 0)
         return 0;
     out[0] = '\0';
-    if (RegQueryValueEx(hkey, valname, (uint32_t *)0, &type,
-                        (uint8_t *)out, &size) != ERROR_SUCCESS)
-        return 0;
-    if (type != REG_SZ && type != REG_EXPAND_SZ)
-        return 0;
-    /* Terminate at the RETURNED byte count, not the buffer end: a REG_SZ value
-     * stored without a trailing NUL must not leave env_strlen scanning the
-     * uninitialized tail of `out` (kernel-memory disclosure). On ERROR_SUCCESS
-     * RegQueryValueEx guarantees size <= out_size; clamp the exact-fit edge. */
-    if (size >= out_size)
-        size = out_size - 1u;
-    out[size] = '\0';
-    return out[0] ? 1 : 0;
+    return RegGetString(hkey, valname, out, out_size) == ERROR_SUCCESS && out[0];
 }
 
 /* Record the first negative env_set result into *err (best-effort accumulator). */
@@ -3559,37 +3543,20 @@ static void env_expand_list_free(struct env_expand_list *l)
  * env_set. When path_append is set, a "PATH" value is appended to the base
  * instead of replacing it. REG_EXPAND_SZ values are stored RAW and their name
  * recorded in `exlist` for the deterministic post-overlay expansion pass.
- * Buffers are heap/PMM-sized from the key metadata (never a 32 KiB stack buffer).
+ * Buffers hold the longest name and value there can be: one sized from what the key
+ * held a moment ago would cut a value another CPU has made longer since.
  * A missing key is a silent no-op. */
 static void env_overlay_key(struct task *t, HKEY root, const char *subkey,
                             int path_append, int *err,
                             struct env_expand_list *exlist)
 {
     HKEY hk;
-    uint32_t nvals = 0, max_name = 0, max_val = 0;
-    uint32_t namecap, valcap, idx;
+    const uint32_t namecap = REG_MAX_VALUE_NAME + 1u, valcap = REG_MAX_VALUE_SIZE + 1u;
+    uint32_t idx;
     char *namebuf, *valbuf;
 
     if (RegOpenKeyEx(root, subkey, 0, KEY_READ, &hk) != ERROR_SUCCESS)
         return;                                   /* key absent -> nothing to overlay */
-
-    if (RegQueryInfoKey(hk, (char *)0, (uint32_t *)0, (uint32_t *)0,
-                        (uint32_t *)0, (uint32_t *)0, (uint32_t *)0,
-                        &nvals, &max_name, &max_val,
-                        (uint32_t *)0, (uint64_t *)0) != ERROR_SUCCESS ||
-        nvals == 0) {
-        RegCloseKey(hk);
-        return;
-    }
-
-    /* RegEnumValue name/data lengths exclude the NUL; add room and cap at the
-     * env limits (a longer value cannot be stored anyway and is skipped). */
-    namecap = max_name + 2u;
-    if (namecap > ENV_NAME_MAX + 1u)  namecap = ENV_NAME_MAX + 1u;
-    if (namecap < 2u)                 namecap = 2u;
-    valcap = max_val + 2u;
-    if (valcap > ENV_VALUE_MAX + 1u)  valcap = ENV_VALUE_MAX + 1u;
-    if (valcap < 2u)                  valcap = 2u;
 
     namebuf = env_str_alloc(namecap);
     valbuf = env_str_alloc(valcap);
@@ -3603,7 +3570,7 @@ static void env_overlay_key(struct task *t, HKEY root, const char *subkey,
     }
 
     for (idx = 0; ; idx++) {
-        uint32_t nlen = namecap, vlen = valcap, type = 0;
+        uint32_t nlen = namecap, vlen = REG_MAX_VALUE_SIZE, type = 0;
         long rc = RegEnumValue(hk, idx, namebuf, &nlen, (uint32_t *)0, &type,
                                (uint8_t *)valbuf, &vlen);
         if (rc == ERROR_NO_MORE_ITEMS)
@@ -3619,9 +3586,6 @@ static void env_overlay_key(struct task *t, HKEY root, const char *subkey,
          * NUL would otherwise make env_set scan (and persist) the allocator bytes
          * between the value end and a capacity-terminator -- a kernel-memory
          * disclosure into the environment. */
-        if (nlen >= namecap) nlen = namecap - 1u;
-        if (vlen >= valcap)  vlen = valcap - 1u;
-        namebuf[nlen] = '\0';
         valbuf[vlen] = '\0';
         if (!namebuf[0])
             continue;                             /* skip the unnamed default value */

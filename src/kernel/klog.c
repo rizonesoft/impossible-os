@@ -9,6 +9,7 @@
  * ============================================================================ */
 
 #include "kernel/klog.h"
+#include "registry.h"
 #include "kernel/panic.h"
 #include "kernel/cache.h"
 #include "kernel/fs/vfs.h"
@@ -1708,22 +1709,13 @@ void klog_load_levels_from_registry(void)
     uint32_t i;
     uint32_t tag_count = sizeof(tags) / sizeof(tags[0]);
 
-    /* Use RegReadKeyValue to check HKLM\SYSTEM\Logs\Levels\<tag> */
-    extern long RegReadKeyValue(void *hRootKey, const char *lpPath,
-                                const char *lpValueName, uint32_t *lpType,
-                                uint8_t *lpData, uint32_t *lpcbData);
-
+    /* HKLM\SYSTEM\Logs\Levels\<tag> */
     for (i = 0; i < tag_count; i++) {
         char val[16];
-        uint32_t val_type = 0;
-        uint32_t val_size = sizeof(val);
-        long rc;
+        uint32_t size = sizeof(val);
 
-        rc = RegReadKeyValue((void *)(uintptr_t)0x80000002,  /* HKEY_LOCAL_MACHINE */
-                             "SYSTEM\\Logs\\Levels",
-                             tags[i], &val_type, (uint8_t *)val, &val_size);
-        if (rc == 0 && val_type == 1 && val_size > 0) {  /* REG_SZ = 1 */
-            val[val_size < sizeof(val) ? val_size : sizeof(val) - 1] = '\0';
+        if (RegGetValue(HKEY_LOCAL_MACHINE, "SYSTEM\\Logs\\Levels", tags[i], RRF_RT_REG_SZ | RRF_NOEXPAND,
+                        (uint32_t *)0, val, &size) == ERROR_SUCCESS && val[0]) {
             log_level_t lvl = LOG_DEBUG;
             if (str_eq(val, "INFO"))       lvl = LOG_INFO;
             else if (str_eq(val, "WARN"))  lvl = LOG_WARN;
@@ -1741,7 +1733,7 @@ void klog_load_levels_from_registry(void)
      * uses klog_set_level, which is independently seqlock-synchronized.) */
     for (i = 0; i < tag_count; i++) {
         uint32_t val = 0, val_type = 0, val_size = sizeof(val);
-        if (RegReadKeyValue((void *)(uintptr_t)0x80000002,
+        if (RegReadKeyValue(HKEY_LOCAL_MACHINE,
                             "SYSTEM\\Logs\\RateLimit",
                             tags[i], &val_type, (uint8_t *)&val, &val_size) == 0 &&
             val_type == 4 && val_size == sizeof(uint32_t) && val > 0) {  /* REG_DWORD */

@@ -770,6 +770,10 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - Canonical doc: [Registry](../../docs/kernel/registry.md), "How is it shared between CPUs?".
 > - Scope boundary: no reader and writer lock; a spinlock held for a lookup is short, and an interrupt may write.
 
+- [x] The environment takes a value whole that another CPU makes longer meanwhile (redesign plan pass)
+- [x] One rule ends every string that is read, by its last bytes; a table of stored forms holds each reader to it (redesign plan pass)
+- [x] Log levels, the computer name, program paths and `RegGetString` read through `RegGetValue` (redesign plan pass)
+
 ---
 
 ## 15. Registry Value Size Expansion (16 KiB Names, 1 MiB Data)

@@ -8,6 +8,7 @@
 #include "registry.h"
 #include "kernel/types.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/klog.h"
 
 /* Test: set and get a REG_DWORD value */
 static void test_registry_dword(void)
@@ -1512,6 +1513,84 @@ static void test_registry_value_index(void)
     (void)registry_test_value_pool_swap(mark);
 }
 
+/* A string is given with its end, or both of a list's, however it was stored: what is
+ * stored, and the size it is given with as a string and as a list. */
+static void test_registry_string_ends(void)
+{
+    static const struct { const char *data; uint32_t len, string, list; } form[] = {
+        { "", 0, 1, 2 },           { "\0", 1, 1, 2 },       { "\0\0", 2, 2, 2 },
+        { "A", 1, 2, 3 },          { "A\0", 2, 2, 3 },      { "A\0\0", 3, 3, 3 },
+        { "A\0B", 3, 4, 5 },       { "A\0B\0", 4, 4, 5 },   { "A\0B\0\0", 5, 5, 5 },
+        { (const char *)0, REG_MAX_VALUE_SIZE, REG_MAX_VALUE_SIZE + 1u, REG_MAX_VALUE_SIZE + 2u },
+    };
+    static const uint32_t types[] = { REG_SZ, REG_EXPAND_SZ, REG_MULTI_SZ };
+    static char full[REG_MAX_VALUE_SIZE], want[REG_MAX_VALUE_SIZE + 8u], got[REG_MAX_VALUE_SIZE + 8u];
+    HKEY k = (HKEY)0;
+    uint32_t f, t, room;
+
+    __builtin_memset(full, 'f', sizeof(full));
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\Ends", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    for (f = 0; f < sizeof(form) / sizeof(form[0]); f++) {
+        const char *data = form[f].data ? form[f].data : full;
+
+        for (t = 0; t < 3u; t++) {
+            uint32_t need = types[t] == REG_MULTI_SZ ? form[f].list : form[f].string, size = 0, type = 0, wrong = 0;
+
+            (void)RegSetValueEx(k, "V", 0, types[t], (const uint8_t *)data, form[f].len);
+            wrong += RegGetValue(k, NULL, "V", RRF_NOEXPAND, &type, NULL, &size) != ERROR_SUCCESS || size != need ||
+                     type != types[t];
+            for (room = need - 1u; room <= need + 1u; room++) {
+                int fits = room >= need;
+
+                /* What it must hold after: the value and its ends, or what it held. */
+                __builtin_memset(want, 'x', sizeof(want));
+                __builtin_memset(got, 'x', sizeof(got));
+                if (fits) {
+                    __builtin_memset(want, 0, need);
+                    __builtin_memcpy(want, data, form[f].len);
+                }
+                size = room;
+                wrong += RegGetValue(k, NULL, "V", RRF_NOEXPAND, &type, got, &size) !=
+                             (fits ? ERROR_SUCCESS : ERROR_MORE_DATA) ||
+                         size != need || __builtin_memcmp(got, want, sizeof(got)) != 0;
+                if (types[t] == REG_MULTI_SZ || room == 0)
+                    continue;
+                __builtin_memset(got, 'x', sizeof(got));
+                if (!fits)
+                    want[0] = '\0';
+                wrong += RegGetString(k, "V", got, room) != (fits ? ERROR_SUCCESS : ERROR_MORE_DATA) ||
+                         __builtin_memcmp(got, want, sizeof(got)) != 0;
+            }
+            TEST_ASSERT_EQ(wrong, 0u, "given whole with its ends, or not at all");
+        }
+    }
+    (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\Ends");
+}
+
+/* A level for a log source is read whole, or not taken. */
+static void test_registry_log_levels(void)
+{
+    const char *const levels = "SYSTEM\\Logs\\Levels";
+    HKEY k = (HKEY)0;
+
+    if (klog_has_override("blk")) {
+        TEST_SKIP("a level is set for this source");
+        return;
+    }
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, levels, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    (void)RegSetValueEx(k, "blk", 0, REG_SZ, (const uint8_t *)"ERROR", 5);
+    klog_load_levels_from_registry();
+    TEST_ASSERT(klog_has_override("blk") && klog_get_level("blk") == LOG_ERROR, "a level stored with no end is taken");
+    klog_remove_override("blk");
+    (void)RegSetValueEx(k, "blk", 0, REG_SZ, (const uint8_t *)"ERRORERRORERRORE", 16);
+    klog_load_levels_from_registry();
+    TEST_ASSERT(!klog_has_override("blk"), "one that does not fit is not");
+    klog_remove_override("blk");
+    (void)RegDeleteValue(k, "blk");
+    (void)RegCloseKey(k);
+}
+
 /* A string is given whole or not at all. */
 static void test_registry_whole_strings(void)
 {
@@ -1589,18 +1668,6 @@ static void test_registry_whole_strings(void)
     TEST_ASSERT_EQ(type, REG_SZ, "which is the one it would be given as");
     TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_ANY, &type, big, NULL), ERROR_INVALID_PARAMETER,
                    "a buffer of no size is refused");
-    for (n = 3; n <= 5u; n++) {         /* A, NUL, B and none, one or two NULs */
-        (void)RegSetValueEx(k, "List", 0, REG_MULTI_SZ, (const uint8_t *)"A\0B\0\0", n);
-        size = 0;
-        TEST_ASSERT(RegGetValue(k, NULL, "List", RRF_RT_ANY, &type, NULL, &size) == ERROR_SUCCESS && size == 5u,
-                    "a list has both its ends");
-        size = 4u;
-        TEST_ASSERT(RegGetValue(k, NULL, "List", RRF_RT_ANY, &type, big, &size) == ERROR_MORE_DATA && size == 5u,
-                    "room for one is too small");
-        __builtin_memset(big, 'x', 6);
-        TEST_ASSERT(RegGetValue(k, NULL, "List", RRF_RT_ANY, &type, big, &size) == ERROR_SUCCESS &&
-                        __builtin_memcmp(big, "A\0B\0\0x", 6) == 0, "and it is given with them, and no more");
-    }
     size = sizeof(big);
     TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_SZ | RRF_NOEXPAND, &type, NULL, &size),
                    ERROR_FILE_NOT_FOUND, "but is no plain string unless it is expanded");
@@ -2072,6 +2139,8 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: notify deletetree values", test_registry_notify_deletetree_values, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify every change", test_registry_notify_every_change, TEST_CAT_ABI);
     test_suite_register_cat("Registry: a string is given whole", test_registry_whole_strings, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a string is given with its ends", test_registry_string_ends, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: levels for log sources", test_registry_log_levels, TEST_CAT_ABI);
     test_suite_register_cat("Registry: values are found by an index", test_registry_value_index, TEST_CAT_ABI);
     test_suite_register_cat("Registry: the stop screen's record", test_registry_stop_record, TEST_CAT_ABI);
     test_suite_register_cat("Registry: NT services by handle", test_nt_key_by_handle, TEST_CAT_ABI);

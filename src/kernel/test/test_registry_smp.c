@@ -19,7 +19,6 @@
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
 #include "kernel/smp.h"
-#include "kernel/nt/ssdt.h"
 #include "registry.h"
 #include "test_two_cpus.h"
 

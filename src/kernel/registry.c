@@ -2431,15 +2431,12 @@ static int reg_type_wanted(uint32_t type, uint32_t flags)
 /* How many NULs a string value lacks at its end: a string needs one, a list two. */
 static uint32_t reg_missing_ends(const reg_value_t *v)
 {
+    uint32_t need = v->type == REG_MULTI_SZ ? 2u : v->type == REG_SZ || v->type == REG_EXPAND_SZ;
     uint32_t n = 0;
 
-    if (v->type == REG_SZ || v->type == REG_EXPAND_SZ)
-        return reg_text_len(v) == v->data_size;
-    if (v->type != REG_MULTI_SZ)
-        return 0;
-    while (n < 2u && n < v->data_size && v->data[v->data_size - 1u - n] == '\0')
+    while (n < need && n < v->data_size && v->data[v->data_size - 1u - n] == '\0')
         n++;
-    return 2u - n;
+    return need - n;
 }
 
 long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
@@ -2780,26 +2777,15 @@ long RegSetDword(HKEY hKey, const char *lpValueName, uint32_t dwValue)
 long RegGetString(HKEY hKey, const char *lpValueName,
                   char *lpBuf, uint32_t cbBuf)
 {
-    uint32_t type = 0;
     uint32_t size = cbBuf;
     long rc;
 
     if (!lpBuf || cbBuf == 0)
         return ERROR_INVALID_PARAMETER;
-
-    rc = RegQueryValueEx(hKey, lpValueName, (uint32_t *)0, &type,
-                         (uint8_t *)lpBuf, &size);
-    if (rc != ERROR_SUCCESS)
-        return rc;
-    if (type != REG_SZ && type != REG_EXPAND_SZ)
-        return ERROR_FILE_NOT_FOUND;
-    if (size < cbBuf) {
-        lpBuf[size] = '\0';
-    } else if (lpBuf[size - 1] != '\0') {
+    rc = RegGetValue(hKey, (const char *)0, lpValueName, RRF_RT_STRING, (uint32_t *)0, lpBuf, &size);
+    if (rc == ERROR_MORE_DATA)
         lpBuf[0] = '\0';
-        return ERROR_MORE_DATA;
-    }
-    return ERROR_SUCCESS;
+    return rc;
 }
 
 long RegSetString(HKEY hKey, const char *lpValueName, const char *lpString)

@@ -368,6 +368,8 @@ int RegIsPredefinedKey(HKEY hKey);
 #define RRF_RT_REG_QWORD     0x00000040   /* Accept REG_QWORD              */
 #define RRF_RT_ANY           0x0000FFFF   /* Accept any type               */
 #define RRF_NOEXPAND         0x10000000   /* Don't expand REG_EXPAND_SZ    */
+/* One string, as it is stored, expanded or not. */
+#define RRF_RT_STRING           (RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)
 
 /* ---- Win32-Compatible Value Operations ---- */
 

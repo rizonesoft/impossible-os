@@ -85,71 +85,19 @@ static long ap_build_subkey(const char *name, char *out, uint32_t out_size)
     return ERROR_SUCCESS;
 }
 
-/* Read a REG_SZ / REG_EXPAND_SZ value (default value when value_name is NULL)
- * from root\subkey into `out`. Guarantees NUL-termination on success even for a
- * malformed non-terminated stored value. Reports the required size incl NUL via
- * *out_needed. A value present but not a string type is reported as
- * ERROR_FILE_NOT_FOUND (App Paths values are strings). */
+/* Read a string value (the default value when value_name is NULL) from root\subkey into
+ * `out`, with its NUL. *out_needed: the size it takes. With no room at all that size is
+ * all there is to tell: ERROR_MORE_DATA. A value of another type is not there. */
 static long ap_read_str(HKEY root, const char *subkey, const char *value_name,
                         char *out, uint32_t out_size, uint32_t *out_needed)
 {
-    uint32_t type = 0;
-    uint32_t cb;
-    long rc;
+    uint32_t cb = out ? out_size : 0;
+    int room = cb != 0;
+    long rc = RegGetValue(root, subkey, value_name, RRF_RT_STRING, (uint32_t *)0, room ? out : (char *)0, &cb);
 
     if (out_needed)
-        *out_needed = 0;
-
-    /* No output buffer: probe existence + size only. RegQueryValueEx returns the
-     * raw stored size in cb (ERROR_SUCCESS when lpData is NULL) but cannot report
-     * whether the value is NUL-terminated. Report cb+1 so the size ALWAYS fits the
-     * follow-up read: a malformed non-terminated value needs room for the
-     * terminator this layer appends (matching the exact-fit read branch below); a
-     * well-formed value already includes its NUL, so the extra byte is harmless
-     * upper-bound slack. */
-    if (!out || out_size == 0) {
-        cb = 0;
-        rc = RegReadKeyValue(root, subkey, value_name, &type, (uint8_t *)0, &cb);
-        if (rc != ERROR_SUCCESS)
-            return rc;
-        if (type != REG_SZ && type != REG_EXPAND_SZ)
-            return ERROR_FILE_NOT_FOUND;
-        if (out_needed)
-            *out_needed = cb + 1u;
-        return ERROR_MORE_DATA;
-    }
-
-    cb = out_size;
-    rc = RegReadKeyValue(root, subkey, value_name, &type, (uint8_t *)out, &cb);
-    if (rc == ERROR_MORE_DATA) {
-        if (out_needed)
-            *out_needed = cb;                 /* required size incl NUL */
-        return ERROR_MORE_DATA;
-    }
-    if (rc != ERROR_SUCCESS)
-        return rc;
-    if (type != REG_SZ && type != REG_EXPAND_SZ)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* Guarantee NUL-termination against a malformed non-terminated value. When
-     * such a value exactly fills the buffer it cannot be terminated in place, so
-     * report MORE_DATA with room for the terminator rather than truncating a
-     * different path and falsely claiming success. */
-    if (cb == 0) {
-        out[0] = '\0';
-        cb = 1;
-    } else if (out[cb - 1] != '\0') {
-        if (cb < out_size) {
-            out[cb++] = '\0';
-        } else {
-            if (out_needed)
-                *out_needed = cb + 1u;
-            return ERROR_MORE_DATA;
-        }
-    }
-    if (out_needed)
-        *out_needed = cb;
-    return ERROR_SUCCESS;
+        *out_needed = rc == ERROR_SUCCESS || rc == ERROR_MORE_DATA ? cb : 0;
+    return rc == ERROR_SUCCESS && !room ? ERROR_MORE_DATA : rc;
 }
 
 long app_paths_lookup(struct task *caller, const char *name,
