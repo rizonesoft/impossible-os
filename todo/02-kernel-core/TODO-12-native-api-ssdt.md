@@ -76,7 +76,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | ⭐  |  11   | Extended error information (IOSB + TEB LastError)                                                                          | §5, TODO-11 §1                          |  [x]   |
 | ⭐  |  12   | ZwXxx kernel-mode alias layer with privilege assertion                                                                     | §4, §5                                  |  [x]   |
 | 💎  |  13   | File metadata and device control                                                                                           | §6                                      |  [x]   |
-| 💎  |  14   | Registry syscalls (core CRUD)                                                                                              | §5                                      |  [ ]   |
+| 💎  |  14   | Registry syscalls (core CRUD)                                                                                              | §5                                      |  [x]   |
 | 💎  |  15   | Registry syscalls (advanced: flush/notify/save/hive)                                                                       | §14, TODO-14 §4                         |  [ ]   |
 | 💎  |  16   | Token open/query/adjust syscalls                                                                                           | §5, TODO-15 §7                          |  [ ]   |
 | 💎  |  17   | Directory and symbolic link object syscalls                                                                                | §5, TODO-05 §3                          |  [ ]   |
@@ -744,12 +744,11 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 > - Shipped: 10 NtXxx core-CRUD registry handlers in nt_registry.c wired to SSDT 0x0090-0x009B via registry.c Win32 helpers.
 > - Integrates: paths resolve via nt_reg_resolve_path (\Registry\Machine|User|CurrentConfig); handles are HKEY pseudo-handles, not OB table.
 > - Hardened this review: root-name exact-match boundary (no MachineXYZ->HKLM aliasing), sizeof-1->__builtin_offsetof header math across 12 sites (details in commit).
-> - Scope boundary: 5+arg syscalls need §3 stack-arg support for real ring-3; HKEY-not-OB (TODO-14 §5), registry SMP locking (TODO-31 §14), UTF-16 decode (TODO-14 §5) stay deferred.
-> - Test gap: STATUS_KEY_HAS_CHILDREN + ring-3 5+arg paths untested (direct-dispatch tests cover handler logic).
-> **Verified:** 2026-07-02 | commit `1d898565` | 10/13 items | build OK | abi 426/426 PASS
-> **Notes:** Reopened 2026-11-07, was Deferred: [H] registry syscalls needing args 5/6 (Data/DataSize, Length/ResultLength) drop them on real ring-3 calls until the entry paths load user-stack args
-> **Notes:** Reopened 2026-11-07, was Deferred: [M] NtEnumerateKey(KeyFullInformation) opens a transient child HKEY per entry (128-slot pool, fails under handle pressure)
-> **Accepted:** [M] exact-root match + resolver treat UNICODE_STRING as NUL-terminated ASCII (counted contract) -> XREF: 02-kernel-core/TODO-14 §5 (item: "UTF-16 decode for `UNICODE_STRING` inputs (kernel-wide)" at line 273)
+> - Scope boundary: HKEY-not-OB and UTF-16 decode stay with TODO-14 §4, registry SMP locking with TODO-14 §14.
+> - Test gap: STATUS_KEY_HAS_CHILDREN has no test; the ring-3 checks of a wide call are section 39's.
+> **Verified:** 2026-07-02 | commit `1d898565` | 13/13 items (10 at this commit) | build OK | abi 426/426 PASS
+> **Notes:** Reopened 2026-11-07 for two items, both built since: arguments 5 and up arrive (section 34, reviewed there), and a full key record is read without a handle (02-kernel-core/TODO-14 §1, reviewed there). Closed 2026-12-19.
+> **Accepted:** [M] exact-root match + resolver treat UNICODE_STRING as NUL-terminated ASCII (counted contract) -> XREF: 02-kernel-core/TODO-14 §4 (item: "UTF-16 decode for `UNICODE_STRING` inputs (kernel-wide)")
 > **Quality reviewed:** 2026-07-02 | Codex 4x (adversarial, consistency, perf, re-adversarial) | 1H+1M fixed, 1H+2M deferred/accepted-XREF | scope: kernel-code-quality
 
 
