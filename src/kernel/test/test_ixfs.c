@@ -5374,6 +5374,7 @@ static void test_hive_marks_once(void)
              * not, so a hive with room for one key more takes it, and no depth is asked. */
             {
                 static const char boot[] = "SYSTEM\\Boot";
+                static reg_key_t in;
                 uint32_t way;
 
                 (void)RegCreateKeyEx(HKEY_USERS, "BootKept", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
@@ -5407,7 +5408,42 @@ static void test_hive_marks_once(void)
                     (void)RegCloseKey(to);
                     TEST_ASSERT_EQ(rc, ERROR_SUCCESS, way == 0 ? "made in one call" : way == 1u ? "copied" : "loaded");
                 }
+                /* A start's own load makes the fact, and puts nothing in it. */
+                for (way = 0; way < 2u; way++) {
+                    uint32_t keys = REG_KEYS_UNSAVED - 1u, values = REG_VALUES_UNSAVED;
+                    int rc = -1;
+
+                    k = (HKEY)0;
+                    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, boot);
+                    if (way == 0)
+                        (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, boot, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+                    else
+                        (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k);
+                    if (way == 1u) {
+                        t->children[0] = &in;
+                        __builtin_memcpy(in.name, "Boot", 5);
+                        in.children[0] = &kid;
+                        in.child_count = 1;
+                        TEST_ASSERT_EQ(hive_save(t, with), 0, "a hive with a fact further in");
+                    }
+                    registry_test_room_swap(REG_HIVE_COUNT, &keys, &values);
+                    if (k)
+                        rc = hive_load(with, k->key);
+                    registry_test_room_swap(REG_HIVE_COUNT, &keys, &values);
+                    if (k)
+                        (void)RegCloseKey(k);
+                    TEST_ASSERT_EQ(rc, (int)IXFS_HV_VALUES, "room for its key is all a fact left empty needs");
+                }
+                t->children[0] = &kid;
                 (void)RegDeleteTree(HKEY_LOCAL_MACHINE, boot);
+                k = (HKEY)0;
+                (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k);
+                for (way = 0; way < IXFS_HV_VALUES; way++) {
+                    char name[2] = { (char)('a' + way), '\0' };
+
+                    (void)RegDeleteValue(k, name);
+                }
+                (void)RegCloseKey(k);
                 k = (HKEY)0;
                 (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, boot, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
                 TEST_ASSERT_EQ(RegCopyTree(HKEY_USERS, "BootKept", k), ERROR_SUCCESS, "and put back");

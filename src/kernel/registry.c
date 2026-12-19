@@ -4306,6 +4306,7 @@ typedef struct {
     int         facts;                      /* as in hive_applied_t */
     int         deep;                       /* stopped for the depth */
     uint8_t     missing[REG_STATES][HIVE_MAX_PARSE_DEPTH + 1u];
+    uint8_t     left_out;                   /* stands for a missing key hive_leaves_out() is true of */
 } hive_room_t;
 
 static int hive_is_missing(const hive_room_t *room, const void *key)
@@ -4345,7 +4346,7 @@ static void *hive_count_key(void *ctx, void *parent, const char *name)
     reg_key_t *have;
     uint32_t state;
 
-    if (!missing && hive_leaves_out(room->facts, (reg_key_t *)parent))
+    if (parent == &room->left_out || (!missing && hive_leaves_out(room->facts, (reg_key_t *)parent)))
         return parent;
     have = missing ? (reg_key_t *)0 : reg_find_child((reg_key_t *)parent, name);
 
@@ -4358,7 +4359,12 @@ static void *hive_count_key(void *ctx, void *parent, const char *name)
                     : reg_new_state_locked((reg_key_t *)parent, name);
     depth = missing ? (int)(((uintptr_t)parent - (uintptr_t)room->missing) % sizeof(room->missing[0]))
                     : hive_depth_of((reg_key_t *)parent);
-    return reg_take_room(room->left.keys, state, 1u) ? hive_missing_key(room, state, depth + 1) : (void *)0;
+    if (!reg_take_room(room->left.keys, state, 1u))
+        return (void *)0;
+    if (!room->facts && (missing ? state != hive_state_of(room, parent) && state == REG_ROOM_UNSAVED
+                                 : reg_is_fact_locked((reg_key_t *)parent, name)))
+        return &room->left_out;             /* made volatile, and nothing put in it */
+    return hive_missing_key(room, state, depth + 1);
 }
 
 static int hive_count_value(void *ctx, void *key, const char *vname,
@@ -4372,6 +4378,8 @@ static int hive_count_value(void *ctx, void *key, const char *vname,
 #ifdef KERNEL_TESTS
     (void)__atomic_fetch_add(&hive_test_compared, 1u, __ATOMIC_RELAXED);
 #endif
+    if (key == &room->left_out)
+        return 0;
     if (!hive_is_missing(room, key) &&
         (hive_leaves_out(room->facts, (const reg_key_t *)key) || reg_find_value((const reg_key_t *)key, vname)))
         return 0;
