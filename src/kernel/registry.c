@@ -3967,7 +3967,7 @@ static int hive_check_payload(const hive_image_t *img)
     const hive_header_t *hdr = hive_image_header(img);
     const uint8_t *data = img->buf + HIVE_HEADER_SIZE;
 
-    if (hdr->version >= 2u && hive_crc32(data, hdr->data_size) != hdr->data_crc)
+    if (hive_crc32(data, hdr->data_size) != hdr->data_crc)
         return HIVE_NONE;
     return hive_validate_payload(data, hdr->data_size, hdr->total_keys, hdr->total_values, (uint32_t *)0,
                                  (uint32_t *)0) == 0 ? HIVE_WHOLE : HIVE_NONE;
@@ -4020,15 +4020,10 @@ static int hive_read_image(const char *path, hive_image_t *img)
 
 /* Open PATH to be written over, making it when it is not there. A crash can
  * leave a name with no file behind it, which opens nothing and refuses a create:
- * it is deleted first. A version-1 header vouches for whatever payload is under
- * it, and the device may keep it after the new payload lands, so it goes first.
- * Only called while another whole copy of PATH's data exists. */
+ * it is deleted first. Only called while another whole copy of PATH's data exists. */
 static struct vfs_node *hive_open_write(const char *path)
 {
-    static const uint32_t none;
-    uint32_t head[2] = { 0, 0 };        /* magic, version */
     struct vfs_node *f;
-    int rc;
 
     vfs_create(path, 1);
     f = vfs_open(path, HIVE_VFS_O_WRITE);
@@ -4036,16 +4031,7 @@ static struct vfs_node *hive_open_write(const char *path)
         vfs_create(path, 1);
         f = vfs_open(path, HIVE_VFS_O_WRITE);
     }
-    if (!f)
-        return f;
-    rc = hive_read_all(f, 0, sizeof(head), (uint8_t *)head);
-    if (rc == HIVE_WHOLE && head[0] == HIVE_MAGIC && head[1] < 2u &&
-        hive_write_through(f, sizeof(none), (const uint8_t *)&none) != 0)
-        rc = HIVE_UNREAD;
-    if (rc != HIVE_UNREAD)
-        return f;
-    vfs_close(f);
-    return (struct vfs_node *)0;
+    return f;
 }
 
 /* Write an image over the copy at PATH and have the device hold it. */
@@ -4074,13 +4060,6 @@ static int hive_settle(const char *path)
     rc = vfs_flush(f);
     vfs_close(f);
     return rc == 0 ? 0 : -1;
-}
-
-/* An older format proves less: a version-1 journal beside a whole version-2
- * hive is a leftover, not the save that hive waits for. */
-static int hive_older_format(const hive_image_t *a, const hive_image_t *b)
-{
-    return hive_image_header(a)->version < 2u && hive_image_header(b)->version >= 2u;
 }
 
 /* ---- Retire a journal by zeroing its magic; the file stays for the next save ---- */
@@ -4129,18 +4108,6 @@ uint32_t registry_test_unlocked_reads(void)
     return __atomic_exchange_n(&s_unlocked_reads, 0u, __ATOMIC_SEQ_CST);
 }
 #endif
-
-/* Give a hive file in memory the current format's header: its checksums prove
- * all of it, so a write cut short leaves a file no load takes. */
-static void hive_seal(hive_image_t *img)
-{
-    hive_header_t *hdr = hive_image_header(img);
-
-    hdr->version  = HIVE_VERSION;
-    hdr->data_crc = hive_crc32(img->buf + HIVE_HEADER_SIZE, hdr->data_size);
-    hdr->checksum = 0;
-    hdr->checksum = hive_crc32(img->buf, HIVE_HEADER_SIZE);
-}
 
 /* The tree at ROOT as a hive file, into IMG: 0, or -1 with nothing to free.
  * Read in one hold of the lock every change is made under, so no value is half
@@ -4197,14 +4164,16 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     __builtin_memset(img->buf, 0, HIVE_HEADER_SIZE);
     hdr = hive_image_header(img);
     hdr->magic        = HIVE_MAGIC;
+    hdr->version      = HIVE_VERSION;
     hdr->timestamp    = reg_get_uptime_ns();
     hdr->total_keys   = keys;
     hdr->total_values = values;
     hdr->data_offset  = HIVE_HEADER_SIZE;
     hdr->data_size    = ser.pos;
+    hdr->data_crc     = hive_crc32(img->buf + HIVE_HEADER_SIZE, ser.pos);
     for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
         hdr->root_name[i] = root->name[i];
-    hive_seal(img);
+    hdr->checksum = hive_crc32(img->buf, HIVE_HEADER_SIZE);
     img->len = HIVE_HEADER_SIZE + ser.pos;
 
     /* What a load would say of it, before it replaces what one accepts. */
@@ -4235,20 +4204,13 @@ static int hive_settle_old(const char *filepath, const char *log_path, hive_imag
         klog(LOG_ERROR, "hive", "Journal '%s' cannot be read; not saved", log_path);
         rc = -1;
     } else if (log_rc == HIVE_WHOLE) {
-        if (old_rc != HIVE_WHOLE || !hive_older_format(&log, old)) {
-            klog(LOG_WARN, "hive", "Recovering from journal: %s", log_path);
-            hive_image_free(old);
-            *old = log;                 /* what the hive now holds */
-            log.buf = (uint8_t *)0;
-            if (hive_settle(log_path) != 0 || hive_write_image(filepath, old) != 0)
-                rc = -1;
-        }
-        hive_image_free(&log);
-        /* Its header would vouch for a version-1 payload half written over. */
-        if (rc == 0)
-            rc = hive_invalidate_log(log_path);
-        if (rc != 0)
+        klog(LOG_WARN, "hive", "Recovering from journal: %s", log_path);
+        hive_image_free(old);
+        *old = log;                     /* what the hive now holds */
+        if (hive_settle(log_path) != 0 || hive_write_image(filepath, old) != 0) {
             klog(LOG_ERROR, "hive", "Journal '%s' cannot be finished; not saved", log_path);
+            rc = -1;
+        }
     }
     if (rc != 0)
         hive_image_free(old);
@@ -4256,22 +4218,16 @@ static int hive_settle_old(const char *filepath, const char *log_path, hive_imag
 }
 
 /* Put the old hive, proven whole, in the backup; not over a backup that cannot
- * be read, nor over one whose format proves more than the old hive's does. The
- * save goes on without it: its journal is on the device. Nothing covers the
- * backup while it is written, so it is sealed first, whatever format it had. */
-static void hive_back_up(const char *bak_path, hive_image_t *old)
+ * be read. The save goes on without it: its journal is on the device. */
+static void hive_back_up(const char *bak_path, const hive_image_t *old)
 {
     hive_image_t bak;
     int rc = hive_read_image(bak_path, &bak);
-    int keep = rc == HIVE_UNREAD || (rc == HIVE_WHOLE && hive_older_format(old, &bak));
 
     hive_image_free(&bak);
-    if (keep) {
+    if (rc == HIVE_UNREAD)
         klog(LOG_WARN, "hive", "Backup '%s' kept as it is", bak_path);
-        return;
-    }
-    hive_seal(old);
-    if (hive_write_image(bak_path, old) != 0)
+    else if (hive_write_image(bak_path, old) != 0)
         klog(LOG_WARN, "hive", "Backup '%s' could not be written", bak_path);
 }
 
@@ -4492,7 +4448,7 @@ static int hive_pick(const char *filepath, hive_image_t *img, enum hive_copy *wh
     rc = hive_read_image(filepath, img);
     if (log_rc == HIVE_UNREAD || rc == HIVE_UNREAD)
         *unread = 1;
-    if (log_rc == HIVE_WHOLE && !(rc == HIVE_WHOLE && hive_older_format(&log, img))) {
+    if (log_rc == HIVE_WHOLE) {
         klog(LOG_WARN, "hive", "Loading the journal of a save that was cut short: %s", path);
         hive_image_free(img);
         *img = log;

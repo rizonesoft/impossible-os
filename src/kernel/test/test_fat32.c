@@ -12665,24 +12665,19 @@ static void test_fat32_hive_format_versions(void)
     TEST_KLOG_SUPPRESS("hive");
     TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
     hx_set_version(h.hive, 1u);
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0 && stale == 0, "a version-1 hive loads");
-    TEST_ASSERT_EQ(hx_save(&h, 'Q'), 0, "a save over it");
-    TEST_ASSERT(hx_read(h.hive, 4u, 4u, &version) == 4 && version == HIVE_VERSION && hx_at(h.hive) == 'Q',
-                "writes the current format");
-    TEST_ASSERT_EQ(hx_at(h.bak), 'O', "and keeps the version-2 backup");
-
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 0 && stale == 1,
+                "a hive with no payload checksum is damaged");
+    hx_set_version(h.bak, 1u);
+    TEST_ASSERT_EQ(hx_load(&h, &held, &stale), 0, "so is its backup");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_at(h.hive) == 'Q' && hx_at(h.bak) == 'O', "a save takes nothing from it");
+    TEST_ASSERT(hx_read(h.hive, 4u, 4u, &version) == 4 && version == HIVE_VERSION, "writes the one format");
     TEST_ASSERT_EQ(hx_read(h.hive, 0, HX_FILE, file), (int)HX_FILE, "the hive's bytes");
     file[HX_VALUE_AT] = 'z';
     TEST_ASSERT_EQ(hx_write(h.log, 0, HX_FILE, file), (int)HX_FILE, "left as a journal");
     hx_set_version(h.log, 1u);
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0, "of version 1 is not taken for a version-2 hive");
-    TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_at(h.hive) == 'R' && hx_at(h.bak) == 'Q', "nor saved over it");
-
-    hx_set_version(h.hive, 1u);
-    hx_set_version(h.bak, 1u);
-    TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_at(h.bak) == 'R', "a version-1 hive goes over a version-1 backup");
-    TEST_ASSERT(hx_read(h.bak, 4u, 4u, &version) == 4 && version == HIVE_VERSION, "with its payload checksummed");
-    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0 && hx_at(h.bak) == 'Q', "as every save after it");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0, "of version 1 is not taken");
+    TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_at(h.hive) == 'R' && hx_at(h.bak) == 'Q', "nor saved over the hive");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0 && hx_at(h.bak) == 'Q', "two more saves");
 
     hx_set_version(h.hive, HIVE_VERSION + 1u);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 1, "with a newer format the backup loads, held");

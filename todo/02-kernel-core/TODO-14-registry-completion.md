@@ -806,12 +806,11 @@ From the stamped section 8 (2026-12-19: these parks pointed at sections that hol
 
 Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found these faults in the hive save and load. A hive, its journal and its backup are three copies; a save or a load must never replace a whole copy with one it could not check.
 
-- [x] Hive format version 2: `data_crc`, under the header CRC, covers the payload; version 1 loads and the next save rewrites it (`todo/answers.md` Q168)
+- [x] Hive format version 2: `data_crc`, under the header CRC, covers the payload; a version 1 file, which has none, is damaged (`todo/answers.md` Q168)
   - `hive_header_t` is one page, pinned with its `data_crc` offset by `_Static_assert`
 - [x] A whole backup is never replaced by a hive that does not validate: `hive_back_up` writes only the image `hive_settle_old` proved
 - [x] A hive or journal that cannot be read stops the save with no copy written; an unreadable backup stays as it is and the save goes on
   - A name is absent only when its folder was listed to the end without it (`vfs_name_state`); a newer format than this system reads counts as unreadable
-  - A version-1 journal or backup source never replaces a version-2 copy (`hive_older_format`)
 - [x] A hive loaded while a better copy could not be read is held: no flush saves it, and its mark stays (`hive_desc_t.held`, `hive_load_best`)
 - [x] Save and load share one limit: a tree over `HIVE_MAX_DATA_SIZE` is refused, the old copy kept and the reason logged (`hive_snapshot`)
 - [x] Unloading a volatile key marks no hive (`RegUnloadHive` asks `hive_mask_of(key)` before the unlink)
@@ -863,12 +862,16 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
   - Fixed: the insert of a key stamps its parent's write time under the lock; nothing reads the parent afterwards
 
 - [x] A short legacy backup write leaves mixed values that pass validation
-  - Fixed: a backup is written in the current format, its payload under a checksum, whatever format the old hive had
-  - Before any copy is written over, a version-1 header on it is cleared and flushed, so it cannot vouch for the new bytes
+  - Fixed: version 1 is no longer read, so no header can stand over a payload it does not check
 - [x] Immediate unload produces inconsistent load results
   - Fixed: a load whose key is unloaded meanwhile returns `ERROR_KEY_DELETED`, with or without values in the hive
 - [x] The IXFS recovery checkpoint lacks the promised copy-failure coverage
   - Fixed: the checkpoint says what is proven on which file system
+
+- [x] A failed legacy header flush defeats invalidation on retry
+  - Fixed: there is no legacy header to invalidate
+- [x] Legacy journal replay republishes an unchecked main header before its payload is complete
+  - Fixed: a version 1 journal is not replayed
 
 ---
 

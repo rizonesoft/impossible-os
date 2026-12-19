@@ -521,17 +521,16 @@ long RegReadKeyValue(HKEY hRootKey, const char *lpPath,
 /* ---- Hive File Format ---- */
 
 #define HIVE_MAGIC         0x48474552U   /* "REGH" in little-endian */
-#define HIVE_VERSION       2             /* what a save writes; 2 added data_crc */
-#define HIVE_VERSION_MIN   1             /* the oldest a load takes */
+#define HIVE_VERSION       2             /* the one format; version 1 had no data_crc */
 #define HIVE_HEADER_SIZE   4096
 #define HIVE_ROOT_NAME_MAX 64
 
 /* On-disk hive file header (4096 bytes, page-aligned) */
 typedef struct __attribute__((packed)) {
     uint32_t magic;                          /* HIVE_MAGIC ("REGH") */
-    uint32_t version;                        /* HIVE_VERSION_MIN..HIVE_VERSION */
+    uint32_t version;                        /* HIVE_VERSION */
     uint32_t checksum;                       /* CRC32 of header (with this field zeroed) */
-    uint32_t data_crc;                       /* CRC32 of the payload; 0 and unchecked in version 1 */
+    uint32_t data_crc;                       /* CRC32 of the payload */
     uint64_t timestamp;                      /* PIT ticks at save time */
     char     root_name[HIVE_ROOT_NAME_MAX];  /* Root key name (e.g. "SYSTEM") */
     uint32_t total_keys;                     /* Number of keys in file */
@@ -543,7 +542,7 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(hive_header_t) == HIVE_HEADER_SIZE, "the hive header is one page");
 _Static_assert(__builtin_offsetof(hive_header_t, data_crc) == 12 &&
                    __builtin_offsetof(hive_header_t, data_size) == 100,
-               "the fields stay where version 1 put them");
+               "the fields stay where they are on disk");
 
 /* Largest payload a hive may declare (data_size): no save writes a longer one. */
 #define HIVE_MAX_DATA_SIZE (1024u * 1024u)

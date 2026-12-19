@@ -1229,6 +1229,8 @@ The code is on the local branch `work/hive-v2`, not on main: it left 02-kernel-c
 
 A: (run decision, 2026-12-18) Hive format version 2 stores a CRC32 of the payload in the header's former `reserved0` field (`data_crc`, under the header CRC). Readers check it for version 2 and still accept version 1 unchecked, so hives written by earlier builds load, and the next save rewrites them as version 2. Reversal: version 1 files keep loading either way; dropping the check is one condition in `hive_read_validated_payload`, but version-2 files would then need a reader that ignores the field.
 
+A: (run decision, 2026-12-19, replaces the part about version 1) Version 1 is refused as damaged. Three review passes in a row found another way for its unchecked payload to be taken half written, and only development builds (March 2026, and one of 14 December) could have written such a file; no build loads hives at boot today, so refusing it loses no setting anyone uses. Reversal: accept version 1 again in `hive_header_fields_ok` and skip its payload check, which brings that fault back.
+
 ## Q169 (02-kernel-core/TODO-12 section 51): does an IXFS listing that fails its checksum mount read-only?
 
 Round 14 asked for read-only on any listing checksum failure, since entries swapped by damage parse as well as the real listing. A flush writes a listing block before the checksum table, so a crash between the two leaves the same mismatch over a sound listing, and no repair can tell the two apart today: read-only there would leave a volume no tool makes writable again after an ordinary power loss (the failed mount repair test hits exactly that).

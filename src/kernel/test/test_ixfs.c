@@ -7,7 +7,6 @@
 
 #ifdef KERNEL_TESTS
 
-#include "kernel/kchecksum.h"
 #include "kernel/test/test.h"
 #include "kernel/fs/ixfs.h"
 #include "kernel/fs/fat32.h"
@@ -2656,23 +2655,12 @@ static uint8_t ixfs_hv_loads(const char *path, uint8_t *buf, uint32_t size)
     return 0;
 }
 
-static int ixfs_hv_put(const char *path, const uint8_t *buf, uint32_t len)
-{
-    struct vfs_node *n = vfs_open(path, VFS_O_WRITE);
-    int rc = n && vfs_write(n, 0, len, buf) == (int)len && vfs_flush(n) == 0 ? 0 : -1;
-
-    if (n)
-        vfs_close(n);
-    return rc;
-}
-
 /* Power lost after any device write of a hive save: the next boot loads the
  * old hive or the new one, whole, and can save again. A first save (no file
  * of the hive there yet) loads nothing or the new one. The third start is what a
  * failed save leaves: a damaged hive, and the journal its only whole copy. The
  * second and the fourth are a first save, the second into a full listing, which
- * grows by a block. The fifth has a version-1 hive, and a damaged version-1
- * journal that a torn write of the new one could make look whole. */
+ * grows by a block. */
 static void test_ixfs_hive_save_cut_short(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -2693,7 +2681,7 @@ static void test_ixfs_hive_save_cut_short(void)
     d = ixfs_mc_dev(&m);
     TEST_KLOG_SUPPRESS("hive");
     TEST_KLOG_SUPPRESS("ixfs");
-    for (start = 0; start < 5u; start++) {
+    for (start = 0; start < 4u; start++) {
         TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 0), 0, "a RAM volume formats");
         if (start == 1u)
             TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && ixfs_mc_fill_root(vol) == 0,
@@ -2708,20 +2696,6 @@ static void test_ixfs_hive_save_cut_short(void)
             }
             TEST_ASSERT_EQ(ixfs_hv_save(path, 'O'), 0, "a hive is saved");
             TEST_ASSERT_EQ(ixfs_hv_loads(path, (uint8_t *)buf, 16384u), 'O', "and loads");
-            if (start == 4u) {
-                hive_header_t *hdr = (hive_header_t *)buf;
-                uint32_t len = HIVE_HEADER_SIZE + hdr->data_size;
-
-                hdr->version = 1u;
-                hdr->data_crc = hdr->checksum = 0;
-                hdr->checksum = kcrc32((uint8_t *)buf, HIVE_HEADER_SIZE);
-                TEST_ASSERT_EQ(ixfs_hv_put(path, (uint8_t *)buf, len), 0, "a version-1 hive");
-                ((uint8_t *)buf)[HIVE_HEADER_SIZE] ^= 0xFFu;
-                __builtin_memcpy(lpath, path, 8);
-                __builtin_memcpy(lpath + 8, ".log", 5);
-                TEST_ASSERT_EQ(ixfs_hv_put(lpath, (uint8_t *)buf, len), 0, "and a damaged journal beside it");
-                TEST_ASSERT_EQ(ixfs_hv_loads(path, (uint8_t *)buf, 16384u), 'O', "which does not load");
-            }
             if (start == 2u) {
                 static const uint32_t magic[2] = {HIVE_MAGIC, 0u};
                 struct vfs_node *n;
