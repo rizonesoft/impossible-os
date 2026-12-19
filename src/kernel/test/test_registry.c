@@ -1583,6 +1583,25 @@ static void test_registry_whole_strings(void)
                     type == REG_EXPAND_SZ && size == 181u && big[0] == '%', "not expanding alone asks for no type");
     TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, NULL, &size),
                    ERROR_SUCCESS, "with its own type it is given");
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_EXPAND_SZ, &type, NULL, &size), ERROR_INVALID_PARAMETER,
+                   "expanded it is never of its own type");
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_SZ, &type, NULL, NULL), ERROR_SUCCESS, "only its type");
+    TEST_ASSERT_EQ(type, REG_SZ, "which is the one it would be given as");
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_ANY, &type, big, NULL), ERROR_INVALID_PARAMETER,
+                   "a buffer of no size is refused");
+    for (n = 3; n <= 5u; n++) {         /* A, NUL, B and none, one or two NULs */
+        (void)RegSetValueEx(k, "List", 0, REG_MULTI_SZ, (const uint8_t *)"A\0B\0\0", n);
+        size = 0;
+        TEST_ASSERT(RegGetValue(k, NULL, "List", RRF_RT_ANY, &type, NULL, &size) == ERROR_SUCCESS && size == 5u,
+                    "a list has both its ends");
+        size = 4u;
+        TEST_ASSERT(RegGetValue(k, NULL, "List", RRF_RT_ANY, &type, big, &size) == ERROR_MORE_DATA && size == 5u,
+                    "room for one is too small");
+        __builtin_memset(big, 'x', 6);
+        TEST_ASSERT(RegGetValue(k, NULL, "List", RRF_RT_ANY, &type, big, &size) == ERROR_SUCCESS &&
+                        __builtin_memcmp(big, "A\0B\0\0x", 6) == 0, "and it is given with them, and no more");
+    }
+    size = sizeof(big);
     TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_SZ | RRF_NOEXPAND, &type, NULL, &size),
                    ERROR_FILE_NOT_FOUND, "but is no plain string unless it is expanded");
     (void)RegDeleteValue(e, "RsFull");

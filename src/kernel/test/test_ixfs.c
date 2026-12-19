@@ -5061,7 +5061,7 @@ static int ixfs_hv_one_name(const char *path, uint8_t *buf)
 
 typedef struct {
     uint32_t told[2];                   /* for a name, and for a value */
-    char     where[2];                  /* the last letter of each path */
+    char     where[2][48];              /* the path of each */
 } ixfs_hv_heard_t;
 
 static void ixfs_hv_hear(const char *path, uint32_t change, const char *value, void *ctx)
@@ -5070,9 +5070,9 @@ static void ixfs_hv_hear(const char *path, uint32_t change, const char *value, v
     uint32_t kind = change != REG_NOTIFY_CHANGE_NAME, n = 0;
 
     (void)value;
-    while (path[n])
-        n++;
-    heard->where[kind] = n ? path[n - 1u] : '\0';
+    for (; path[n] && n + 1u < sizeof(heard->where[kind]); n++)
+        heard->where[kind][n] = path[n];
+    heard->where[kind][n] = '\0';
     heard->told[kind]++;
 }
 
@@ -5081,6 +5081,7 @@ static void ixfs_hv_hear(const char *path, uint32_t change, const char *value, v
 static void ixfs_hv_load_below(char letter)
 {
     static const char *const names[4] = { HV_BELOW, HV_BELOW "\\C", HV_BELOW "\\S", HV_BELOW "\\C\\D" };
+    static const char at_c[] = "HKEY_LOCAL_MACHINE\\" HV_BELOW "\\C";
     char file[] = "?:\\B.HIV";
     ixfs_hv_heard_t heard[4];
     uint64_t id[3] = { 0, 0, 0 };
@@ -5102,9 +5103,11 @@ static void ixfs_hv_load_below(char letter)
         id[i] = reg_notify_register(k[i], REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, i == 0,
                                     ixfs_hv_hear, &heard[i], 0);
     TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, HV_BELOW), ERROR_SUCCESS, "and load over three of them");
+    TEST_ASSERT(id[0] && id[1] && id[2], "with a watcher each");
     for (i = 0; i < 2u; i++)
-        TEST_ASSERT(heard[i].told[0] == 1u && heard[i].told[1] == 1u && heard[i].where[0] == 'C' &&
-                        heard[i].where[1] == 'C',
+        TEST_ASSERT(heard[i].told[0] == 1u && heard[i].told[1] == 1u &&
+                        __builtin_memcmp(heard[i].where[0], at_c, sizeof(at_c)) == 0 &&
+                        __builtin_memcmp(heard[i].where[1], at_c, sizeof(at_c)) == 0,
                     i ? "who watches the key below hears of its new key and value"
                       : "and so does who watches all of the tree");
     TEST_ASSERT(heard[2].told[0] == 0 && heard[2].told[1] == 0, "the key beside it hears nothing");
@@ -5113,6 +5116,76 @@ static void ixfs_hv_load_below(char letter)
         (void)RegCloseKey(k[i]);
     }
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_BELOW);
+}
+
+#define HV_ENDS "SYSTEM\\MarkE"
+
+static uint32_t s_hv_ends_in;           /* a thread is inside the callback */
+static char     s_hv_ends_file[] = "Z:\\B.HIV";
+
+static void ixfs_hv_ends_told(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)value; (void)ctx;
+    __atomic_store_n(&s_hv_ends_in, 1u, __ATOMIC_RELEASE);
+    for (;;)
+        thread_yield();
+}
+
+static void ixfs_hv_ends_thread(void *key)
+{
+    if (key)
+        (void)hive_load(s_hv_ends_file, ((HKEY)key)->key);
+    else
+        (void)hive_load_key(s_hv_ends_file, HKEY_LOCAL_MACHINE, HV_ENDS);
+}
+
+/* A thread ended while it tells of a load keeps no memory; and a load whose key a
+ * watcher takes away, or the one above it, says so. The file has a value in C. */
+static void ixfs_hv_load_told(char letter)
+{
+    static const char *const gone[2] = { HV_ENDS "\\In", HV_ENDS };
+    uint64_t frames = 0, heap = 0, id;
+    HKEY k = (HKEY)0;
+    uint32_t way, i;
+
+    s_hv_ends_file[0] = letter;
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, HV_ENDS, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    (void)hive_load_key(s_hv_ends_file, HKEY_LOCAL_MACHINE, HV_ENDS);
+    id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 1, ixfs_hv_ends_told, (void *)0, 0);
+    TEST_ASSERT(k && id != 0, "a key is watched");
+    for (way = 0; k && id && way < 4u; way++) {     /* the first two warm the caches */
+        int tid;
+
+        if (way == 2u) {
+            frames = pmm_get_free_frames();
+            heap = heap_get_used();
+        }
+        s_hv_ends_in = 0;
+        tid = kthread_create(ixfs_hv_ends_thread, way & 1u ? k : (HKEY)0, 0);
+        for (i = 0; tid >= 0 && i < 1000000u && !__atomic_load_n(&s_hv_ends_in, __ATOMIC_ACQUIRE); i++)
+            thread_yield();
+        TEST_ASSERT_EQ(s_hv_ends_in, 1u, "a thread tells of its load");
+        if (tid < 0)
+            break;
+        (void)ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)tid, 0, 0, 0, 0, 0);
+        (void)thread_join((uint32_t)tid);
+    }
+    TEST_ASSERT_EQ(pmm_get_free_frames(), frames, "ended there, it leaves no page behind");
+    TEST_ASSERT_EQ(heap_get_used(), heap, "and nothing in the heap");
+    (void)RegUnregisterNotify(id);
+    (void)RegCloseKey(k);
+    for (way = 0; way < 2u; way++) {
+        k = (HKEY)0;
+        (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, gone[0], 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+        id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, 1, ixfs_hv_unload_made,
+                                 (void *)(uintptr_t)gone[way], 0);
+        TEST_ASSERT(k && id != 0, "a watcher that unloads the key");
+        if (k)
+            TEST_ASSERT_EQ(hive_load(s_hv_ends_file, k->key), -1, "fails a load into it");
+        (void)RegUnregisterNotify(id);
+        (void)RegCloseKey(k);
+    }
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_ENDS);
 }
 
 #define HV_DEEP "SYSTEM\\MarkD"
@@ -5271,6 +5344,7 @@ static void test_hive_two_cpus(void)
     if (back) {
         ixfs_hv_deep_load(file[0]);
         ixfs_hv_load_below(file[0]);
+        ixfs_hv_load_told(file[0]);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO "R");
         (void)registry_test_key_pool_swap(keys);

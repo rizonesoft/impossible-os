@@ -469,15 +469,29 @@ static void test_registry_unregister_waits_for_thread(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
+static void rs_heard(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)value;
+    (*(uint32_t *)ctx)++;
+}
+
+static void rs_write_key(void *key)
+{
+    (void)RegSetDword((HKEY)key, "V", 1);
+}
+
 /* A thread ended inside a callback never comes back from it: the call is over, for the
  * wait and for the depth of whoever uses the thread's slot next. */
 static void test_registry_thread_ends_in_callback(void)
 {
     uint64_t id = rs_watch_slowly(rs_yielding_callback);
-    int tid = kthread_create(rs_write_thread, (void *)0, 0);
-    uint32_t i;
+    uint32_t i, heard = 0;
+    HKEY k = (HKEY)0;
+    int tid;
 
-    TEST_ASSERT(tid >= 0, "a thread that writes the key");
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Watched", 0, KEY_ALL_ACCESS, &k);
+    tid = kthread_create(rs_write_key, k, 0);
+    TEST_ASSERT(k && tid >= 0, "a thread that writes the key");
     for (i = 0; tid >= 0 && i < 1000000u && !__atomic_load_n(&s_rs_inside, __ATOMIC_ACQUIRE); i++)
         thread_yield();
     TEST_ASSERT_EQ(s_rs_inside, 1u, "it is in the callback");
@@ -488,6 +502,13 @@ static void test_registry_thread_ends_in_callback(void)
     }
     TEST_ASSERT_EQ(RegUnregisterNotify(id), ERROR_SUCCESS, "the watcher comes off without waiting for it");
     TEST_ASSERT_EQ(s_rs_left, 0u, "and it never left the callback");
+    id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_heard, &heard, 0);
+    tid = kthread_create(rs_write_key, k, 0);
+    if (tid >= 0)
+        (void)thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(heard, 1u, "and the next thread's write is told of");
+    (void)RegUnregisterNotify(id);
+    (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 

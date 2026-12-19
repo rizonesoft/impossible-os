@@ -167,6 +167,7 @@ typedef struct {
     uint64_t mask[REG_TELL_KINDS];                         /* watcher slots to call  */
     uint16_t key[REG_TELL_KINDS][REG_WATCHER_POOL_SIZE];   /* the key each is told of;
                                                             * set only with its bit  */
+    uint64_t before;                                       /* watchers of a later id: not told */
 } reg_changes_t;
 
 static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind);
@@ -1327,26 +1328,38 @@ static __attribute__((noinline)) void reg_tell(const reg_changes_t *ch, uint32_t
     reg_leave(flags);
 }
 
-/* Let the lock go and call the watchers the change concerns. `value_name` is the one
- * value that changed, NULL when there is no single one. */
-static void reg_leave_tell(uint64_t flags, reg_changes_t *ch, const char *value_name)
+/* The changes are all noted: settle, in the same hold, who is told of them. */
+static void reg_changes_close_locked(reg_changes_t *ch)
 {
-    uint64_t before = reg_watcher_next_id;
     uint32_t depth = 0;
 
+    ch->before = reg_watcher_next_id;
     if (ch->mask[REG_TELL_NAME] | ch->mask[REG_TELL_LAST_SET]) {
         const void *me = reg_runner();
 
         for (const reg_run_t *r = reg_runs; r; r = r->next)
             depth += r->owner == me;
     }
-    reg_leave(flags);
     if (depth >= REG_NOTIFY_MAX_DEPTH)
-        return;
+        reg_changes_init(ch);
+}
+
+/* Call the watchers closed changes concern, without the lock. A thread may be ended in
+ * a callback and never come back, so the caller holds nothing it has to give back.
+ * `value_name` is the one value that changed, NULL when there is no single one. */
+static void reg_tell_changes(const reg_changes_t *ch, const char *value_name)
+{
     if (ch->mask[REG_TELL_NAME])
-        reg_tell(ch, REG_TELL_NAME, before, (const char *)0);
+        reg_tell(ch, REG_TELL_NAME, ch->before, (const char *)0);
     if (ch->mask[REG_TELL_LAST_SET])
-        reg_tell(ch, REG_TELL_LAST_SET, before, value_name);
+        reg_tell(ch, REG_TELL_LAST_SET, ch->before, value_name);
+}
+
+static void reg_leave_tell(uint64_t flags, reg_changes_t *ch, const char *value_name)
+{
+    reg_changes_close_locked(ch);
+    reg_leave(flags);
+    reg_tell_changes(ch, value_name);
 }
 
 uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
@@ -2398,7 +2411,7 @@ long RegQueryValueEx(HKEY hKey, const char *lpValueName,
 
 /* ---- RegGetValue ---- */
 
-/* Whether a value is of a type the flags ask for. One that is expanded is a REG_SZ too. */
+/* Whether the flags ask for a value of this type, the one the caller is given. */
 static int reg_type_wanted(uint32_t type, uint32_t flags)
 {
     uint32_t want = flags & RRF_RT_ANY;
@@ -2407,8 +2420,7 @@ static int reg_type_wanted(uint32_t type, uint32_t flags)
         return 1;
     switch (type) {
     case REG_SZ:        return (want & RRF_RT_REG_SZ) != 0;
-    case REG_EXPAND_SZ:
-        return (want & (flags & RRF_NOEXPAND ? RRF_RT_REG_EXPAND_SZ : RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_SZ)) != 0;
+    case REG_EXPAND_SZ: return (want & RRF_RT_REG_EXPAND_SZ) != 0;
     case REG_BINARY:    return (want & RRF_RT_REG_BINARY) != 0;
     case REG_DWORD:     return (want & RRF_RT_REG_DWORD) != 0;
     case REG_QWORD:     return (want & RRF_RT_REG_QWORD) != 0;
@@ -2416,39 +2428,60 @@ static int reg_type_wanted(uint32_t type, uint32_t flags)
     }
 }
 
+/* How many NULs a string value lacks at its end: a string needs one, a list two. */
+static uint32_t reg_missing_ends(const reg_value_t *v)
+{
+    uint32_t n = 0;
+
+    if (v->type == REG_SZ || v->type == REG_EXPAND_SZ)
+        return reg_text_len(v) == v->data_size;
+    if (v->type != REG_MULTI_SZ)
+        return 0;
+    while (n < 2u && n < v->data_size && v->data[v->data_size - 1u - n] == '\0')
+        n++;
+    return 2u - n;
+}
+
 long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                  uint32_t dwFlags, uint32_t *pdwType,
                  void *pvData, uint32_t *pcbData)
 {
-    uint64_t flags = reg_enter();
+    uint32_t want = dwFlags & RRF_RT_ANY, type, len;
+    uint8_t *out = (uint8_t *)pvData;
     const reg_value_t *v;
-    int expand = 0, unended = 0;
-    long rc = reg_locate_value_locked(hKey, lpSubKey, lpValue, &v);
+    uint64_t flags;
+    int expand;
+    long rc;
 
-    if (rc == ERROR_SUCCESS && !reg_type_wanted(v->type, dwFlags))
-        rc = ERROR_FILE_NOT_FOUND;
-    if (rc == ERROR_SUCCESS && pcbData) {
+    /* What is expanded is a REG_SZ, so REG_EXPAND_SZ is asked for unexpanded. */
+    if ((pvData && !pcbData) ||
+        ((want & RRF_RT_REG_EXPAND_SZ) && want != RRF_RT_ANY && !(dwFlags & RRF_NOEXPAND)))
+        return ERROR_INVALID_PARAMETER;
+    flags = reg_enter();
+    rc = reg_locate_value_locked(hKey, lpSubKey, lpValue, &v);
+    if (rc == ERROR_SUCCESS) {
         expand = v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND);
-        unended = (v->type == REG_SZ || v->type == REG_EXPAND_SZ) && reg_text_len(v) == v->data_size;
+        type = expand ? REG_SZ : v->type;
+        if (!reg_type_wanted(type, dwFlags))
+            rc = ERROR_FILE_NOT_FOUND;
     }
-    if (expand || unended) {            /* a string is given with its end, stored or not */
-        const char *text = (const char *)v->data;
-        uint32_t n = reg_text_len(v);
-        uint32_t len = expand ? reg_expand_sz_locked(text, n, (char *)0, 0) : n + 1u;
-
-        if (pvData && *pcbData < len) {
+    if (rc == ERROR_SUCCESS) {
+        len = expand ? reg_expand_sz_locked((const char *)v->data, reg_text_len(v), (char *)0, 0)
+                     : v->data_size + reg_missing_ends(v);
+        if (out && *pcbData < len) {
             rc = ERROR_MORE_DATA;
-        } else if (pvData && expand) {
-            (void)reg_expand_sz_locked(text, n, (char *)pvData, len);
-        } else if (pvData) {
-            reg_memcpy(pvData, text, n);
-            ((char *)pvData)[n] = '\0';
+            type = v->type;
+        } else if (out && expand) {
+            (void)reg_expand_sz_locked((const char *)v->data, reg_text_len(v), (char *)out, len);
+        } else if (out) {
+            reg_memcpy(out, v->data, v->data_size);
+            for (uint32_t i = v->data_size; i < len; i++)
+                out[i] = '\0';
         }
         if (pdwType)
-            *pdwType = expand && rc == ERROR_SUCCESS ? REG_SZ : v->type;
-        *pcbData = len;
-    } else if (rc == ERROR_SUCCESS) {
-        rc = reg_give_value_locked(v, pdwType, pcbData ? (uint8_t *)pvData : (uint8_t *)0, pcbData);
+            *pdwType = type;
+        if (pcbData)
+            *pcbData = len;
     }
     reg_leave(flags);
     return rc;
@@ -3975,8 +4008,18 @@ static void hive_log_load(const hive_image_t *img, const char *filepath, int roo
              (uint64_t)hdr->total_keys, (uint64_t)loaded);
 }
 
-/* All of an image, or none of it, in one hold. */
-static int hive_load_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
+/* Whether a load's target is gone: a watcher told of the load may have unloaded it. */
+static int hive_target_gone(const reg_key_t *key)
+{
+    uint64_t flags = reg_enter();
+    int gone = reg_key_is_detached_locked(key);
+
+    reg_leave(flags);
+    return gone;
+}
+
+/* All of an image, or none of it, in one hold, and then the image is given back. */
+static int hive_load_image(hive_image_t *img, const char *filepath, reg_key_t *root)
 {
     reg_changes_t ch;
     uint64_t flags;
@@ -3986,23 +4029,23 @@ static int hive_load_image(const hive_image_t *img, const char *filepath, reg_ke
     flags = reg_enter();
     room = hive_image_has_room_locked(img, root, 0);
     loaded = room ? hive_apply_image_locked(&ch, img, root) : -1;
-    reg_leave_tell(flags, &ch, (const char *)0);
+    reg_changes_close_locked(&ch);
+    reg_leave(flags);
     hive_log_load(img, filepath, room, loaded);
-    return loaded;
+    hive_image_free(img);
+    reg_tell_changes(&ch, (const char *)0);
+    return hive_target_gone(root) ? -1 : loaded;
 }
 
 int hive_load(const char *filepath, reg_key_t *root)
 {
     hive_image_t img;
-    int rc;
 
     if (!filepath || !root) return -1;
     if (!vfs_is_mounted(filepath[0])) return -1;
     if (hive_read_file(filepath, &img) != HIVE_WHOLE)
         return -1;
-    rc = hive_load_image(&img, filepath, root);
-    hive_image_free(&img);
-    return rc;
+    return hive_load_image(&img, filepath, root);
 }
 
 /* Where a load goes: the key PATH names below ROOT, or NULL and how many keys of the
@@ -4030,12 +4073,14 @@ static long hive_load_target_locked(HKEY root, const char *path, reg_key_t **bas
     return rc;
 }
 
-static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
+/* Load a hive into the key `path` names: *target, with its changes closed in `ch` for
+ * the caller to tell. */
+static long hive_load_key_at(const char *filepath, HKEY root, const char *path, reg_changes_t *ch,
+                             reg_key_t **target)
 {
-    reg_key_t *base, *key, *made = (reg_key_t *)0;
+    reg_key_t *base, *key = (reg_key_t *)0, *made = (reg_key_t *)0;
     int room = 1, loaded = -1;
     uint32_t missing;
-    reg_changes_t ch;
     hive_image_t img;
     const char *p;
     uint64_t flags;
@@ -4061,35 +4106,30 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
      * again, and from here to the last value it is one hold: a reader sees the key as
      * it was or with all of the hive in it. Made and filled without a handle, so a
      * full handle table stops no load. */
-    reg_changes_init(&ch);
     flags = reg_enter();
     rc = hive_load_target_locked(root, path, &base, &key, &missing);
     if (rc == ERROR_SUCCESS) {
         room = hive_image_has_room_locked(&img, key, missing);
-        rc = room ? reg_make_path_locked(&ch, base, path, 0, &key, &made) : ERROR_OUTOFMEMORY;
+        rc = room ? reg_make_path_locked(ch, base, path, 0, &key, &made) : ERROR_OUTOFMEMORY;
     }
     if (rc == ERROR_SUCCESS) {
-        loaded = hive_apply_image_locked(&ch, &img, key);
+        loaded = hive_apply_image_locked(ch, &img, key);
         rc = loaded < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
         reg_mark_dirty_locked(key);       /* loaded into a hive, its keys are that hive's to save */
     }
-    reg_leave_tell(flags, &ch, (const char *)0);
+    reg_changes_close_locked(ch);
+    reg_leave(flags);
     if (!room || rc == ERROR_SUCCESS)
         hive_log_load(&img, filepath, room, loaded);
     hive_image_free(&img);
-
-    /* A watcher told of it may have unloaded it again. */
-    if (rc == ERROR_SUCCESS) {
-        flags = reg_enter();
-        if (reg_key_is_detached_locked(key))
-            rc = ERROR_KEY_DELETED;
-        reg_leave(flags);
-    }
+    *target = key;
     return rc;
 }
 
 long hive_load_key(const char *filepath, HKEY root, const char *subkey)
 {
+    reg_key_t *key = (reg_key_t *)0;
+    reg_changes_t ch;
     char *path;
     uint32_t i = 0;
     long rc = ERROR_INVALID_PARAMETER;
@@ -4101,12 +4141,14 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey)
     path = (char *)kmalloc(HIVE_KEY_PATH_MAX);
     if (!path)
         return ERROR_OUTOFMEMORY;
+    reg_changes_init(&ch);
     while (i < HIVE_KEY_PATH_MAX && (path[i] = subkey[i]) != '\0')
         i++;
     if (i < HIVE_KEY_PATH_MAX)
-        rc = hive_load_key_at(filepath, root, path);
+        rc = hive_load_key_at(filepath, root, path, &ch, &key);
     kfree(path);
-    return rc;
+    reg_tell_changes(&ch, (const char *)0);
+    return rc == ERROR_SUCCESS && hive_target_gone(key) ? ERROR_KEY_DELETED : rc;
 }
 
 int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale)
@@ -4118,7 +4160,6 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
     *stale = 0;
     if (hive_pick(path, &img, &which, held) == 0) {
         rc = hive_load_image(&img, path, root);
-        hive_image_free(&img);
         if (rc < 0)
             *held = 1;
         *stale = which != HIVE_COPY_MAIN;

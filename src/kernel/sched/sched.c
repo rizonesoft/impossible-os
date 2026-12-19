@@ -855,6 +855,13 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     task_abort_create_txn(thr);
 }
 
+/* What a thread that is dead still holds, however it ended. */
+static void sched_thread_let_go(struct thread *thr)
+{
+    sched_thread_release_pins(thr);
+    registry_thread_gone(thr);
+}
+
 void sched_task_retire_all(struct task *t)
 {
     run_queue_t *rq;
@@ -894,10 +901,8 @@ void sched_task_retire_all(struct task *t)
     }
     for (ti = 0; ti < n_waits; ti++)
         mutex_recompute_pi(waits[ti]);
-    for (ti = 0; ti < n; ti++) {
-        sched_thread_release_pins(&t->threads[ti]);
-        registry_thread_gone(&t->threads[ti]);
-    }
+    for (ti = 0; ti < n; ti++)
+        sched_thread_let_go(&t->threads[ti]);
 }
 
 void sched_thread_retire(struct thread *thr)
@@ -915,8 +920,7 @@ void sched_thread_retire(struct thread *thr)
         mutex_detach_thread(wait_m, thr);
         mutex_recompute_pi(wait_m);
     }
-    sched_thread_release_pins(thr);
-    registry_thread_gone(thr);
+    sched_thread_let_go(thr);
 }
 
 /* ---- Priority control (all mutations synchronized under rq->lock) -------- */

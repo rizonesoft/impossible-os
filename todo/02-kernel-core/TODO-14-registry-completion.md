@@ -753,6 +753,9 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] A string value stored at the full size with no end is expanded and given with one; `RRF_NOEXPAND` asks for no type (round 2)
 - [x] A hive loaded into a key by its pointer tells who watches it, too (round 2)
 - [x] The idle thread's stack is any thread's size, since interrupts run on it (round 2)
+- [x] A load gives its memory back before it calls a watcher, so a thread ended there keeps none (round 3)
+- [x] A load by key pointer fails when a watcher takes the key away (round 3)
+- [x] `RegGetValue` keeps the Win32 contract: a list gets both its ends, an expanded value is a `REG_SZ`, a buffer needs a size (round 3)
 - [x] `RegGetString` and an expanded `RegGetValue` give a string whole or `ERROR_MORE_DATA`; a size asked for is the expansion's (round 1)
 - [x] The lock order is documented in `docs/kernel/registry.md`, and this is the tree's only lock. -> XREF: 02-kernel-core/TODO-35 §1
 - [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`

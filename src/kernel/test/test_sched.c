@@ -3216,6 +3216,10 @@ static void test_sched_prio_validation_and_mapping(void)
         TEST_ASSERT_EQ(idle->sched_prio, (uint8_t)SCHED_PRIO_IDLE, "idle prio is 39");
         TEST_ASSERT(idle->stack_base != NULL, "idle stack allocated via kstack_alloc");
         TEST_ASSERT_EQ(idle->stack_size, THREAD_STACK_SIZE, "idle stack is any thread's size: interrupts use it");
+        TEST_ASSERT(vmm_guard_installed((uintptr_t)idle->stack_base - 1u), "with its guard below it");
+        TEST_ASSERT(idle->rsp > (uint64_t)(uintptr_t)idle->stack_base + THREAD_STACK_SIZE - 4096u &&
+                        idle->rsp < (uint64_t)(uintptr_t)idle->stack_base + THREAD_STACK_SIZE,
+                    "and it starts from the top");
     }
 }
 

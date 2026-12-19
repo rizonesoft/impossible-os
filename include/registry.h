@@ -382,7 +382,9 @@ long RegQueryValueEx(HKEY hKey, const char *lpValueName, uint32_t *lpReserved,
                      uint32_t *lpType, uint8_t *lpData, uint32_t *lpcbData);
 
 /* Convenience: open subKey + query value + optional REG_EXPAND_SZ expansion.
- * dwFlags: RRF_RT_* for type filtering, RRF_NOEXPAND to skip expansion. */
+ * dwFlags: RRF_RT_* for type filtering, RRF_NOEXPAND to skip expansion. An expanded
+ * value is a REG_SZ, so RRF_RT_REG_EXPAND_SZ needs RRF_NOEXPAND. A string is given with
+ * its NUL and a REG_MULTI_SZ with both, also when the value was stored without. */
 long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                  uint32_t dwFlags, uint32_t *pdwType,
                  void *pvData, uint32_t *pcbData);
@@ -543,8 +545,8 @@ int hive_header_fields_ok(const hive_header_t *hdr);
 int hive_save(reg_key_t *root, const char *filepath);
 
 /* Deserialize one hive file into an existing root key tree.
- * Returns number of values loaded, or -1 on error.
- * On corrupt file: logs warning, returns -1 (caller uses defaults).
+ * Returns number of values loaded, or -1 on error, or when a watcher told of the
+ * load took the key away. On corrupt file: logs warning, returns -1 (caller uses defaults).
  * Marks no hive: the caller knows whether the tree now differs from its file. */
 int hive_load(const char *filepath, reg_key_t *root);
 
