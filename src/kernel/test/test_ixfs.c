@@ -1891,6 +1891,72 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     }
 }
 
+/* A delete that cannot write the inode or the name leaves the file whole. Its
+ * blocks are freed last: another file given one would share it with this one. */
+static void test_ixfs_unlink_all_or_nothing(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    TEST_SCRATCH_KBUF(blk, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+    struct ixfs_inode file, now;
+    uint64_t no_bad_block = 0xFFFFFFFFu;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
+    uint32_t k, inodes, blocks;
+
+    TEST_KLOG_SUPPRESS("ixfs");
+    ixfs_t_writable(vol, &d, bm, v);
+    __builtin_memset(&file, 0, sizeof(file));
+    file.i_mode = IXFS_S_FILE;
+    file.i_links = 1u;
+    file.i_size = IXFS_BLOCK_SIZE;
+    file.i_blocks = 1u;
+    TEST_ASSERT_EQ(ixfs_extent_map(&file, 0u, 120u), 0, "a file on block 120");
+    bitmap_set(bm, 120u);
+    bitmap_set(bm, 100u);
+    vol->sb.s_free_blocks -= 2u;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &file), 0, "inode 6");
+    __builtin_memset(blk, 0, IXFS_BLOCK_SIZE);
+    de[0].d_inode = 6u;
+    de[0].d_name[0] = 'f';
+    TEST_ASSERT_EQ(ixfs_write_block(vol, 100u, blk), 0, "named f in its folder");
+    v->inode.i_mode = IXFS_S_DIR;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+    TEST_ASSERT_EQ(ixfs_extent_map(&v->inode, 0u, 100u), 0, "whose listing is block 100");
+    v->inode.i_size = IXFS_BLOCK_SIZE;
+    inodes = vol->sb.s_free_inodes;
+    blocks = vol->sb.s_free_blocks;
+
+    /* The inode's write fails; the name's; no memory; then every write, the undo too. */
+    for (k = 0; k < 4u; k++) {
+        if (k == 2u) {
+            kmalloc_fail_countdown_set(2u);
+        } else {
+            vol->test_write_fail_in = k == 1u ? 2u : 1u;
+            vol->test_write_fail_sticky = k == 3u;
+        }
+        TEST_ASSERT_EQ(ixfs_dir_ops.unlink(&v->node, "f"), -1, "a delete that cannot be written fails");
+        kmalloc_fail_countdown_clear();
+        vol->test_write_fail_in = 0;
+        vol->test_write_fail_sticky = 0;
+        TEST_ASSERT_EQ(vol->read_only, k == 3u ? 1 : 0, "only one that cannot be undone stops the writes");
+        vol->read_only = 0;
+        TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "f"), VFS_NAME_PRESENT, "the file is still there");
+        TEST_ASSERT(ixfs_read_inode(vol, 6u, &now) == 0 && __builtin_memcmp(&now, &file, sizeof(now)) == 0,
+                    "its inode unchanged");
+        TEST_ASSERT(bitmap_test(bm, 120u) && vol->sb.s_free_blocks == blocks && vol->sb.s_free_inodes == inodes,
+                    "and its block its own");
+    }
+    TEST_ASSERT_EQ(ixfs_dir_ops.unlink(&v->node, "f"), 0, "a delete that can be written works");
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "f"), VFS_NAME_ABSENT, "the name is gone");
+    TEST_ASSERT(!bitmap_test(bm, 120u) && vol->sb.s_free_blocks == blocks + 1u && vol->sb.s_free_inodes == inodes + 1u,
+                "and the block and the inode are free");
+}
+
 /* A data block that cannot be read is a device error, never the end of the
  * file: IXFS returned 0 for it, and NtReadFile reported STATUS_END_OF_FILE
  * for a file that had more. The bytes before the bad block still arrive. */
@@ -5983,6 +6049,8 @@ void test_register_ixfs(void)
                             test_ixfs_create_inode_scan_by_block, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a create that fails after the folder grew takes the growth back",
                             test_ixfs_create_growth_undone, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a delete that cannot be written keeps the file whole",
+                            test_ixfs_unlink_all_or_nothing, TEST_CAT_FS);
     test_suite_register_cat("IXFS: an inode out of inline extents cancels its reservation",
                             test_ixfs_extent_full_cancels_reservation, TEST_CAT_FS);
     test_suite_register_cat("IXFS: an unchanged checksum entry leaves its table block clean",
