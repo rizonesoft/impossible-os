@@ -776,7 +776,9 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 
 - [x] An expanded value has one type and one size, whatever the room it is read into (redesign plan pass)
 - [x] A task that ends takes its threads' calls to watchers with it, with a test of its own (round 4)
-- [x] A thread that ends inside a callback leaves nothing untold: a deferred call tells the watchers it had not come to (round 6)
+- [x] A callback has to return; a thread another one ends inside it takes what it had still to tell with it (rounds 6 and 7)
+  - A thread ended by another dies at a safe point, outside any callback, with 03-memory-concurrency/TODO-06 section 15
+- [x] A watcher told of two changes in one call gets no value name; one the second change does not concern keeps it (round 7)
 - [x] Shorter holds: the watchers in order in one pass, a clear tells its key once, a new key's path is walked once (performance pass)
   - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 

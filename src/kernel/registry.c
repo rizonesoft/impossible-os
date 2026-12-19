@@ -48,7 +48,6 @@
 #include "kernel/uefi_runtime.h"
 #include "kernel/smp.h"
 #include "kernel/sched/irql.h"
-#include "kernel/sched/dpc.h"
 #include "kernel/sched/task.h"            /* thread_current -- who runs a callback */
 
 /* ---- String helpers ---- */
@@ -176,8 +175,9 @@ typedef struct reg_changes {
     uint64_t then[REG_TELL_KINDS];                         /* and those of the next round */
     uint16_t key[REG_TELL_KINDS][REG_WATCHER_POOL_SIZE];   /* the key each is told of;
                                                             * set only with its bit  */
-    uint8_t round;                                         /* of REG_NOTIFY_MAX_ROUNDS */
-    uint8_t several;                                       /* not one value's change */
+    uint64_t joined[REG_TELL_KINDS];                       /* of `now`: told of a later change
+                                                            * too, so of no one value */
+    uint32_t round;                                        /* of REG_NOTIFY_MAX_ROUNDS */
 } reg_changes_t;
 
 static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind);
@@ -188,9 +188,8 @@ static void reg_changes_init(reg_changes_t *ch)
     ch->owner = (const void *)0;
     ch->calling = 0;
     for (uint32_t kind = 0; kind < REG_TELL_KINDS; kind++)
-        ch->now[kind] = ch->then[kind] = 0;
+        ch->now[kind] = ch->then[kind] = ch->joined[kind] = 0;
     ch->round = 1;
-    ch->several = 0;
 }
 
 static uint8_t      registry_ready = 0;
@@ -1186,8 +1185,7 @@ static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char
  * reads, and whether a change is made inside a callback. Such a change is added to the
  * record around it and told in its next round, all that a round changed together:
  * callbacks never nest, and watchers that write what they watch cost a round, not a
- * call each for every call. What a thread that ends in a callback had still to tell is
- * told by a deferred call.
+ * call each for every call.
  *
  * The Win32-facing event/semaphore RegNotifyChangeKeyValue + NtNotifyChangeKey
  * path (KEY_NOTIFY enforcement + referenced hEvent objects + synchronous
@@ -1201,7 +1199,6 @@ static uint64_t      reg_watcher_next_id = 1;   /* 64-bit: never wraps/reuses; 0
 static uint32_t      reg_watchers_live;         /* slots in use */
 static uint8_t       reg_watcher_order[REG_WATCHER_POOL_SIZE];  /* those slots, the oldest first */
 static reg_changes_t *reg_runs;                 /* changes being told, on their stacks */
-static reg_changes_t reg_left;                  /* what ended threads had still to tell */
 static DEFINE_EVENT(reg_never, EVENT_MANUAL_RESET, 0);     /* never set: a wait on it is a blocked pause */
 
 static int reg_can_sleep(void)
@@ -1221,16 +1218,14 @@ static const void *reg_runner(void)
     return t ? (const void *)t : (const void *)smp_this_cpu();
 }
 
-/* Add what FROM has still to tell to TO's next round. A watcher TO has yet to call hears
- * of both at once, of the key it was noted for first. */
+/* Add the changes of FROM, made inside a callback of TO's, to TO's next round. A watcher
+ * TO has yet to call hears of both at once, of the key it was noted for first. */
 static void reg_changes_add(reg_changes_t *to, const reg_changes_t *from)
 {
     for (uint32_t kind = 0; kind < REG_TELL_KINDS; kind++) {
-        uint64_t more = from->now[kind] | from->then[kind];
+        uint64_t more = from->now[kind] & ~(to->now[kind] | to->then[kind]);
 
-        if (more)
-            to->several = 1;
-        more &= ~(to->now[kind] | to->then[kind]);
+        to->joined[kind] |= from->now[kind] & to->now[kind];
         to->then[kind] |= more;
         for (; more; more &= more - 1) {
             uint32_t slot = (uint32_t)__builtin_ctzll(more);
@@ -1246,43 +1241,28 @@ static int reg_next_round(reg_changes_t *ch)
     if (!(ch->then[REG_TELL_NAME] | ch->then[REG_TELL_LAST_SET]) || ch->round >= REG_NOTIFY_MAX_ROUNDS)
         return 0;
     for (uint32_t kind = 0; kind < REG_TELL_KINDS; kind++) {
-        ch->now[kind] |= ch->then[kind];
+        ch->now[kind] = ch->then[kind];
         ch->then[kind] = 0;
     }
     ch->round++;
     return 1;
 }
 
-/* A thread that ends inside a callback never returns from it, and its stack, which
- * holds the record, goes: the call is over, and another thread tells the rest. */
-static void reg_tell_left(KDPC *dpc, void *context, void *arg1, void *arg2);
-static KDPC reg_left_dpc;
-
+/* A thread that another one ends inside a callback never returns from it, and its stack,
+ * which holds the record, goes: the call is over, and what was still to tell with it.
+ * A callback itself has to return (reg_notify_register). */
 void registry_thread_gone(const struct thread *thr)
 {
     uint64_t flags = reg_enter();
-    reg_changes_t **at = &reg_runs, *ch;
-    int left = 0;
+    reg_changes_t **at = &reg_runs;
 
-    while ((ch = *at) != (reg_changes_t *)0) {
-        if (ch->owner != (const void *)thr) {
-            at = &ch->next;
-            continue;
-        }
-        *at = ch->next;
-        if (!reg_next_round(ch) && !(ch->now[REG_TELL_NAME] | ch->now[REG_TELL_LAST_SET]))
-            continue;
-        ch->then[REG_TELL_NAME] = ch->then[REG_TELL_LAST_SET] = 0;
-        reg_changes_add(&reg_left, ch);
-        if (ch->round > reg_left.round)
-            reg_left.round = ch->round;
-        left = 1;
+    while (*at) {
+        if ((*at)->owner == (const void *)thr)
+            *at = (*at)->next;
+        else
+            at = &(*at)->next;
     }
-    if (left && !reg_left_dpc.routine)
-        KeInitializeThreadedDpc(&reg_left_dpc, reg_tell_left, (void *)0);
     reg_leave(flags);
-    if (left)
-        (void)KeInsertQueueDpc(&reg_left_dpc, (void *)0, (void *)0);
 }
 
 static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind)
@@ -1349,6 +1329,7 @@ static void reg_tell_kind(reg_changes_t *ch, uint32_t kind, const char *value_na
         const reg_key_t *key = &reg_key_pool[ch->key[kind][slots[i]]];
         reg_notify_fn callback = w->callback;
         void *ctx = w->ctx;
+        const char *one;
 
         if (!(ch->now[kind] & bit))
             continue;
@@ -1363,12 +1344,11 @@ static void reg_tell_kind(reg_changes_t *ch, uint32_t kind, const char *value_na
         else
             path[0] = '\0';            /* deleted since: there is no path to give */
         ch->calling = w->watcher_id;
-        if (ch->several)
-            value_name = (const char *)0;
+        one = ch->round == 1 && !(ch->joined[kind] & bit) ? value_name : (const char *)0;
         reg_leave(*flags);
 
         callback(path, kind == REG_TELL_NAME ? REG_NOTIFY_CHANGE_NAME : REG_NOTIFY_CHANGE_LAST_SET,
-                 value_name, ctx);
+                 one, ctx);
 
         *flags = reg_enter();
         ch->calling = 0;
@@ -1418,22 +1398,6 @@ static __attribute__((noinline)) void reg_tell_changes(reg_changes_t *ch, const 
     *at = ch->next;
     ch->owner = (const void *)0;
     reg_leave(flags);
-}
-
-static void reg_tell_left(KDPC *dpc, void *context, void *arg1, void *arg2)
-{
-    reg_changes_t ch;
-    uint64_t flags;
-
-    (void)dpc; (void)context; (void)arg1; (void)arg2;
-    flags = reg_enter();
-    ch = reg_left;
-    reg_changes_init(&reg_left);
-    for (uint32_t kind = 0; kind < REG_TELL_KINDS; kind++) {
-        ch.now[kind] = ch.then[kind];
-        ch.then[kind] = 0;
-    }
-    reg_leave_tell(flags, &ch, (const char *)0);
 }
 
 static void reg_leave_tell(uint64_t flags, reg_changes_t *ch, const char *value_name)
@@ -1490,7 +1454,6 @@ static void reg_watcher_retire(reg_watcher_t *w)
             r->now[kind] &= ~(1ULL << slot);
             r->then[kind] &= ~(1ULL << slot);
         }
-        reg_left.then[kind] &= ~(1ULL << slot);
     }
     w->active = 0;
     w->key    = (reg_key_t *)0;

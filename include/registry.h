@@ -345,7 +345,8 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses);
  * bad handle / exhausted 64-slot pool.  A call of the registry tells a watcher
  * once per kind of change, when the change is complete.  What callbacks change is
  * told when they have returned, all of it together and with no value name, in up to
- * three more rounds.  Kernel-internal: no KEY_NOTIFY check (the Win32 hKey path
+ * three more rounds.  A callback has to return: it must not end its thread.
+ * Kernel-internal: no KEY_NOTIFY check (the Win32 hKey path
  * enforces access). */
 uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
                              reg_notify_fn callback, void *ctx,
