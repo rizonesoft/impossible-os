@@ -125,25 +125,25 @@ void entropy_external_consume(void)
      * it, so "delete + flush" does NOT erase the value -- a later main-hive
      * recovery reintroduces it and the one-shot is absorbed twice (entropy
      * reuse). Secure deletion across main + journal + .bak is owned by the
-     * registry hive-load wiring (02-kernel-core/TODO-14 Advanced Hive
-     * Features), the same work that activates the cross-reboot offering.
+     * item "One-shot entropy values leave no copy on the disk", the same work
+     * that activates the cross-reboot offering.
      * Until it lands, refuse any offering that could have an on-disk copy:
      * absorb ONLY when registry persistence is inactive (in-memory-only
-     * value, no recovery source to retain it -- today's only live case).
-     * This is the runtime half of the cross-reboot deferral, so wiring hive
-     * load without the secure delete cannot silently re-enable reuse. */
+     * value, no recovery source to retain it: a boot without C: or of the tests).
+     * This is the runtime half of the cross-reboot deferral: hives load and
+     * save at every boot, and no offering is used twice. */
     if (registry_persistence_active()) {
         /* DEFER, do not consume: leave the ExternalEntropy value untouched in
-         * the live tree so a later registry_flush() preserves the on-disk copy
-         * for the secure-deletion + hive-load wiring (deleting it here would be
+         * the live tree so a later save preserves the on-disk copy
+         * for the secure deletion (deleting it here would be
          * serialized away by the next flush, losing the deferred offering). The
          * value never pollutes the diagnostics surface because that mirror is a
          * separate sub-key (ENTROPY_DIAG_PATH). Do NOT absorb, do NOT flush. */
         crypto_wipe(copy, sizeof(copy));
         RegCloseKey(hKey);
         klog(LOG_WARN, "entropy",
-             "external entropy: on-disk one-shot deferred to hive-load "
-             "wiring -- offering NOT absorbed");
+             "external entropy: a one-shot that is also on the disk "
+             "is not used");
         return;
     }
 

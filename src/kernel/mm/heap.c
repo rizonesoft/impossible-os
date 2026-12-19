@@ -2373,24 +2373,14 @@ void heap_apply_registry_config(void)
     uint32_t type = 0U;
     long rc;
 
-    /* Persisted boot.conf cmdline override (`heap_max_mib=<1..256>`): write
-     * into HKLM\SYSTEM\Memory\HeapMaxMiB so both registry and runtime cap
-     * reflect the boot-time setting in lock-serialized generation order. */
+    /* A limit on the boot command line holds for this boot, and the setting stays. */
     if (kcfg && kcfg->heap_max_mib != 0U) {
         uint32_t boot_mib = kcfg->heap_max_mib;
-        HKEY hkey = (HKEY)0;
+
         if (boot_mib < (uint32_t)HEAP_MIN_MAX_MIB)
             boot_mib = (uint32_t)HEAP_MIN_MAX_MIB;
         if (boot_mib > (uint32_t)HEAP_MAX_MAX_MIB)
             boot_mib = (uint32_t)HEAP_MAX_MAX_MIB;
-        if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", 0, (void *)0, 0,
-                           KEY_ALL_ACCESS, (void *)0, &hkey, (void *)0) == ERROR_SUCCESS) {
-            (void)RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,
-                                (const uint8_t *)&boot_mib, sizeof(boot_mib));
-            RegCloseKey(hkey);
-            return;
-        }
-        /* Fallback if registry key creation failed: apply directly at boot. */
         heap_apply_max_mib_gen(boot_mib, 0ULL);
         return;
     }

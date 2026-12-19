@@ -15,7 +15,7 @@ The triage showed that parked item text goes stale. The registry items blamed a 
 
 | Section | What it backfills | Related page |
 | --- | --- | --- |
-| 1. Registry tree SMP synchronization and hive durability | A lock for the registry tree; dual-log recovery, boot-time hive loading and a lazy writer | [Registry](registry.md) |
+| 1. Registry settings survive a restart | Hives loaded at boot, and a thread that saves what changed (built) | [Registry](registry.md#when-are-settings-saved) |
 | 2. Registry save/restore hive bodies | `RegSaveKey`/`RegRestoreKey` I/O behind the already-shipped privilege checks | [Registry](registry.md) |
 | 3. Quota enforcement and job memory accounting | Enforcing stored working-set and pagefile limits; real job memory figures | [Kernel Resource Accounting and Quotas](kernel-resource-accounting-quotas.md) |
 | 4. Module identity and ELF unwind registration | Build-ID identity; `.eh_frame_hdr` registration for ELF modules | [Binary Format System](binary-format-system.md) |
@@ -24,7 +24,7 @@ The triage showed that parked item text goes stale. The registry items blamed a 
 
 ## How do I use it?
 
-There is nothing to run for the cohort's features, because none has shipped. The check that keeps the cohort visible is the stranded-deferral sweep:
+Of the cohort's features, settings that survive a restart have shipped, and need no switch. The check that keeps the cohort visible is the stranded-deferral sweep:
 
 ```bash
 python3 scripts/overnight/stranded_deferrals.py --gate
@@ -34,7 +34,7 @@ python3 scripts/overnight/stranded_deferrals.py --gate
 
 ## What is not implemented yet?
 
-- **Registry SMP safety and hive durability.** Changes to the tree take one lock but lookups take none, and `registry_load_hives()` is not called. Saving already writes a checked `.log` journal and a `.bak` copy before it writes the hive in place (`hive_save()`); a replay is proven whole before it touches the hive. What is missing is the dual-log scheme, and a worker thread that saves on its own cadence ([Registry Settings Survive a Restart](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-settings-survive-a-restart)).
+- **Two registry journals.** A save writes one journal and a whole copy of the hive, and a hive file the disk cannot read keeps that hive unsaved ([Two alternating registry journals](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md)).
 - **Hive save and restore.** The privilege checks shipped; the I/O behind them does not succeed yet ([Registry Save/Restore Hive Bodies and Transactional Load](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#2-registry-saverestore-hive-bodies-and-transactional-load)).
 - **Quota enforcement.** Working-set and pagefile limits are stored and returned but not enforced ([Quota Enforcement and Job Memory Accounting](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#3-quota-enforcement-and-job-memory-accounting)).
 - **ELF unwind and module identity.** ELF modules register no unwind data (PE modules have `.pdata`), and module identity is a bare name ([Module Identity and ELF Unwind Registration](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#4-module-identity-and-elf-unwind-registration)).

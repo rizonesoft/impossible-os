@@ -134,7 +134,7 @@ static uint32_t nls_locale_snapshot(HKEY k, const char *value, uint32_t deflt)
 void nls_locale_register_defaults(void)
 {
     HKEY k;
-    uint32_t disp, v, sys, usr, ui;
+    uint32_t disp, sys, usr, ui;
 
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Nls", 0, (const char *)0, 0,
                        KEY_ALL_ACCESS, (void *)0, &k, &disp) != 0) {
@@ -144,13 +144,9 @@ void nls_locale_register_defaults(void)
         __atomic_store_n(&s_ui_langid,   (uint32_t)NLS_LANGID_ENUS, __ATOMIC_RELEASE);
         return;
     }
-    /* Seed each value only when absent/malformed -- never clobber existing policy. */
-    if (RegGetDword(k, "SystemLocale", &v) != 0)
-        RegSetDword(k, "SystemLocale", NLS_LANGID_ENUS);
-    if (RegGetDword(k, "UserLocale", &v) != 0)
-        RegSetDword(k, "UserLocale", NLS_LANGID_ENUS);
-    if (RegGetDword(k, "UILanguage", &v) != 0)
-        RegSetDword(k, "UILanguage", NLS_LANGID_ENUS);
+    reg_default_dword(k, "SystemLocale", NLS_LANGID_ENUS);
+    reg_default_dword(k, "UserLocale", NLS_LANGID_ENUS);
+    reg_default_dword(k, "UILanguage", NLS_LANGID_ENUS);
 
     sys = nls_locale_snapshot(k, "SystemLocale", NLS_LANGID_ENUS);
     usr = nls_locale_snapshot(k, "UserLocale",   NLS_LANGID_ENUS);

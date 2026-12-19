@@ -29,6 +29,8 @@
 #include "kernel/mm/heap.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/mutex.h"
+#include "kernel/sched/event.h"
+#include "kernel/sched/sched.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/mm/pmm.h"          /* frame-backed key/value pools via the HHDM */
 #include "kernel/nt/nls_cp.h"
@@ -48,7 +50,7 @@
 #include "kernel/uefi_runtime.h"
 #include "kernel/smp.h"
 #include "kernel/sched/irql.h"
-#include "kernel/sched/task.h"            /* thread_current -- who runs a callback */
+#include "kernel/sched/task.h"            /* thread_current -- who runs a callback; the saving thread */
 
 /* ---- String helpers ---- */
 
@@ -475,10 +477,24 @@ void reg_set_current_user(const char *username)
 
 /* ---- Initialization ---- */
 
+/* Under HKLM: what each boot finds out anew about the machine. Volatile, so no
+ * hive holds them and a start never shows what an earlier one found. Their
+ * writers open them, and everything made below them is as volatile. */
+static const char *const s_fact_keys[] = {
+    "HARDWARE",
+    "SYSTEM\\Boot\\Device", "SYSTEM\\Boot\\Decision", "SYSTEM\\Boot\\Firmware", "SYSTEM\\Boot\\Trust",
+    "SYSTEM\\Boot\\Entropy\\Diagnostics", "SYSTEM\\SecureBoot",
+    "SOFTWARE\\Impossible\\FirmwareAdvisor",
+};
+
+static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char *path, uint32_t final_flags,
+                                 reg_key_t **out, reg_key_t **first_made);
+
 boot_result_t registry_init(void)
 {
-    reg_key_t *sw;
+    reg_key_t *sw, *fact, *made;
     uint64_t flags;
+    uint32_t i;
     int created, roots;
 
     /* Back the key/value pools with frames reached through the HHDM. PMM is up
@@ -559,9 +575,11 @@ boot_result_t registry_init(void)
         /* HKLM\SOFTWARE\Classes is what HKCR shows; HKU\Default what HKCU does. */
         (void)reg_make_child_locked((reg_changes_t *)0, reg_root_hklm, "SYSTEM", 0, &created);
         sw = reg_make_child_locked((reg_changes_t *)0, reg_root_hklm, "SOFTWARE", 0, &created);
-        (void)reg_make_child_locked((reg_changes_t *)0, reg_root_hklm, "HARDWARE", 0, &created);
         if (sw)
             (void)reg_make_child_locked((reg_changes_t *)0, sw, "Classes", 0, &created);
+        for (i = 0; i < sizeof(s_fact_keys) / sizeof(s_fact_keys[0]); i++)
+            (void)reg_make_path_locked((reg_changes_t *)0, reg_root_hklm, s_fact_keys[i], REG_FLAG_VOLATILE,
+                                       &fact, &made);
         reg_strcpy(reg_current_user, "Default", REG_MAX_KEY_NAME + 1);
         (void)reg_hkcu_locked();
     }
@@ -2838,6 +2856,25 @@ long RegGetDword(HKEY hKey, const char *lpValueName, uint32_t *pValue)
     return ERROR_SUCCESS;
 }
 
+/* True when HKEY has no value of this name, of any type: what a default is for. */
+static int reg_value_missing(HKEY hKey, const char *name)
+{
+    return RegQueryValueEx(hKey, name, (uint32_t *)0, (uint32_t *)0, (uint8_t *)0, (uint32_t *)0) ==
+           ERROR_FILE_NOT_FOUND;
+}
+
+void reg_default_dword(HKEY hKey, const char *name, uint32_t value)
+{
+    if (reg_value_missing(hKey, name))
+        (void)RegSetDword(hKey, name, value);
+}
+
+void reg_default_string(HKEY hKey, const char *name, const char *value)
+{
+    if (reg_value_missing(hKey, name))
+        (void)RegSetString(hKey, name, value);
+}
+
 long RegSetDword(HKEY hKey, const char *lpValueName, uint32_t dwValue)
 {
     return RegSetValueEx(hKey, lpValueName, 0, REG_DWORD,
@@ -2950,26 +2987,24 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Display", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetDword(hKey, "Width",  fb_get_width());
-        RegSetDword(hKey, "Height", fb_get_height());
-        RegSetDword(hKey, "DPI",    96);
-        RegSetDword(hKey, "Scale",  100);
+        reg_default_dword(hKey, "DPI",    96);
+        reg_default_dword(hKey, "Scale",  100);
         RegCloseKey(hKey);
-        count += 4;
+        count += 2;
     }
 
     /* --- HKLM\SYSTEM\Theme --- */
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Theme", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "AccentColor",  "#0078D4");
-        RegSetDword(hKey, "DarkMode",       1);
-        RegSetString(hKey, "Font",         "Selawik");
-        RegSetDword(hKey, "FontSize",      12);
-        RegSetDword(hKey, "CornerRadius",  8);
-        RegSetString(hKey, "Wallpaper",    "C:\\Impossible\\Web\\Wallpaper\\default.jpg");
-        RegSetString(hKey, "WallpaperMode", "stretch");
-        RegSetDword(hKey, "EnableAnimations", 1);
+        reg_default_string(hKey, "AccentColor",  "#0078D4");
+        reg_default_dword(hKey, "DarkMode",       1);
+        reg_default_string(hKey, "Font",         "Selawik");
+        reg_default_dword(hKey, "FontSize",      12);
+        reg_default_dword(hKey, "CornerRadius",  8);
+        reg_default_string(hKey, "Wallpaper",    "C:\\Impossible\\Web\\Wallpaper\\default.jpg");
+        reg_default_string(hKey, "WallpaperMode", "stretch");
+        reg_default_dword(hKey, "EnableAnimations", 1);
         RegCloseKey(hKey);
         count += 8;
     }
@@ -2983,8 +3018,8 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\PowerControl", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetDword(hKey, "PowerButtonAction", 3);
-        RegSetDword(hKey, "SleepButtonAction", 1);
+        reg_default_dword(hKey, "PowerButtonAction", 3);
+        reg_default_dword(hKey, "SleepButtonAction", 1);
         RegCloseKey(hKey);
         count += 2;
     }
@@ -2993,10 +3028,10 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Shell", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetDword(hKey, "TaskbarHeight",    48);
-        RegSetString(hKey, "TaskbarPosition", "bottom");
-        RegSetDword(hKey, "ShowClock",         1);
-        RegSetDword(hKey, "ShowStartButton",   1);
+        reg_default_dword(hKey, "TaskbarHeight",    48);
+        reg_default_string(hKey, "TaskbarPosition", "bottom");
+        reg_default_dword(hKey, "ShowClock",         1);
+        reg_default_dword(hKey, "ShowStartButton",   1);
         RegCloseKey(hKey);
         count += 4;
     }
@@ -3005,9 +3040,9 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Network", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "Hostname", "IMPOSSIBLE-PC");
-        RegSetDword(hKey, "DHCP",      1);
-        RegSetString(hKey, "DNS",      "8.8.8.8");
+        reg_default_string(hKey, "Hostname", "IMPOSSIBLE-PC");
+        reg_default_dword(hKey, "DHCP",      1);
+        reg_default_string(hKey, "DNS",      "8.8.8.8");
         RegCloseKey(hKey);
         count += 3;
     }
@@ -3016,12 +3051,11 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\DateTime", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetDword(hKey, "Use24Hour",       0);
-        RegSetString(hKey, "DateFormat",    "MM/DD/YYYY");
-        if (RegQueryValueEx(hKey, "TimezoneOffsetMin", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND)
-            RegSetDword(hKey, "TimezoneOffsetMin", 0);
-        RegSetString(hKey, "TimezoneName",  "UTC");
-        RegSetDword(hKey, "NTPEnabled",      1);
+        reg_default_dword(hKey, "Use24Hour",       0);
+        reg_default_string(hKey, "DateFormat",    "MM/DD/YYYY");
+        reg_default_dword(hKey, "TimezoneOffsetMin", 0);
+        reg_default_string(hKey, "TimezoneName",  "UTC");
+        reg_default_dword(hKey, "NTPEnabled",      1);
         RegCloseKey(hKey);
         count += 5;
     }
@@ -3030,7 +3064,7 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Recovery", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetDword(hKey, "AutoRestart", 30);
+        reg_default_dword(hKey, "AutoRestart", 30);
         RegCloseKey(hKey);
         count += 1;
     }
@@ -3039,13 +3073,7 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetDword(hKey, "SwapSlots", 64);
-        {
-            uint32_t init_heap_mib = (uint32_t)(heap_get_max() / (1024ULL * 1024ULL));
-            if (init_heap_mib == 0U)
-                init_heap_mib = 16U;
-            RegSetDword(hKey, "HeapMaxMiB", init_heap_mib);
-        }
+        reg_default_dword(hKey, "SwapSlots", 64);
         RegCloseKey(hKey);
         count += 1;
     }
@@ -3115,12 +3143,22 @@ void registry_populate_defaults(void)
         count += 2;
     }
 
+    /* --- HKLM\HARDWARE\Display: the screen this boot found --- */
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\Display", 0,
+                       (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
+                       &hKey, &disp) == ERROR_SUCCESS) {
+        RegSetDword(hKey, "Width",  fb_get_width());
+        RegSetDword(hKey, "Height", fb_get_height());
+        RegCloseKey(hKey);
+        count += 2;
+    }
+
     /* --- HKU\Default --- */
     if (RegCreateKeyEx(HKEY_USERS, "Default", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "HomeDir", "C:\\Users\\Default");
-        RegSetString(hKey, "Shell",   "C:\\cmd.exe");
+        reg_default_string(hKey, "HomeDir", "C:\\Users\\Default");
+        reg_default_string(hKey, "Shell",   "C:\\cmd.exe");
         RegCloseKey(hKey);
         count += 2;
     }
@@ -3128,7 +3166,7 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_USERS, "Default\\Shell", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "Prompt", "C:\\>");
+        reg_default_string(hKey, "Prompt", "C:\\>");
         RegCloseKey(hKey);
         count += 1;
     }
@@ -3136,7 +3174,7 @@ void registry_populate_defaults(void)
     if (RegCreateKeyEx(HKEY_USERS, "Default\\Desktop", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "Wallpaper", "C:\\Impossible\\Web\\Wallpaper\\default.jpg");
+        reg_default_string(hKey, "Wallpaper", "C:\\Impossible\\Web\\Wallpaper\\default.jpg");
         RegCloseKey(hKey);
         count += 1;
     }
@@ -3147,7 +3185,7 @@ void registry_populate_defaults(void)
                        "SYSTEM\\ComputerName\\ActiveComputerName", 0,
                        (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "ComputerName", "IMPOSSIBLE-PC");
+        reg_default_string(hKey, "ComputerName", "IMPOSSIBLE-PC");
         RegCloseKey(hKey);
         count += 1;
     }
@@ -3160,10 +3198,10 @@ void registry_populate_defaults(void)
                        "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
                        0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
                        &hKey, &disp) == ERROR_SUCCESS) {
-        RegSetString(hKey, "ComSpec",                "C:\\cmd.exe");
-        RegSetString(hKey, "OS",                     "Impossible_OS");
-        RegSetString(hKey, "PROCESSOR_ARCHITECTURE", "AMD64");
-        RegSetString(hKey, "windir",                 "C:\\Impossible");
+        reg_default_string(hKey, "ComSpec",                "C:\\cmd.exe");
+        reg_default_string(hKey, "OS",                     "Impossible_OS");
+        reg_default_string(hKey, "PROCESSOR_ARCHITECTURE", "AMD64");
+        reg_default_string(hKey, "windir",                 "C:\\Impossible");
         RegCloseKey(hKey);
         count += 4;
     }
@@ -3831,16 +3869,6 @@ int hive_save(reg_key_t *root, const char *filepath)
     return rc;
 }
 
-/* 1 when the periodic flush may write again, and sets when the one after may:
- * each save waits for the device several times on the caller's thread. */
-int hive_flush_due(uint64_t now_ns, uint64_t *next_ns)
-{
-    if (now_ns < *next_ns)
-        return 0;
-    *next_ns = now_ns + HIVE_FLUSH_PERIOD_NS;
-    return 1;
-}
-
 #ifdef KERNEL_TESTS
 int registry_test_save_locked(const char *path)
 {
@@ -4249,17 +4277,23 @@ typedef struct {
     reg_key_t **parent_ptr;  /* Parent root key pointer */
     uint8_t     dirty;       /* HIVE_MARK_* */
     uint8_t     held;        /* the tree may be older than a copy on the disk: never saved */
+    uint8_t     ended;       /* saved for the last time: the storage is being shut down */
 } hive_desc_t;
 
 static hive_desc_t hive_table[REG_HIVE_COUNT] = {
-    { REG_HIVE_DIR "\\SYSTEM.hive",   (reg_key_t **)0, "SYSTEM",   &reg_root_hklm, 0, 0 },
-    { REG_HIVE_DIR "\\SOFTWARE.hive", (reg_key_t **)0, "SOFTWARE", &reg_root_hklm, 0, 0 },
-    { REG_HIVE_DIR "\\HARDWARE.hive", (reg_key_t **)0, "HARDWARE", &reg_root_hklm, 0, 0 },
-    { REG_HIVE_DIR "\\DEFAULT.hive",  (reg_key_t **)0, "Default",  &reg_root_hku, 0, 0 },
+    { REG_HIVE_DIR "\\SYSTEM.hive",   (reg_key_t **)0, "SYSTEM",   &reg_root_hklm, 0, 0, 0 },
+    { REG_HIVE_DIR "\\SOFTWARE.hive", (reg_key_t **)0, "SOFTWARE", &reg_root_hklm, 0, 0, 0 },
+    { REG_HIVE_DIR "\\DEFAULT.hive",  (reg_key_t **)0, "Default",  &reg_root_hku, 0, 0, 0 },
 };
 
 /* Set once persistence is on: nothing is marked or saved before. */
 static uint8_t hive_table_inited = 0;
+
+/* Set when there was no C: to load from: settings last until the restart. */
+static uint8_t s_hives_unavailable = 0;
+
+/* Set when the last save begins: the saving thread stops. */
+static event_t s_saving_ended = EVENT_INIT("registry_end", EVENT_MANUAL_RESET, 0);
 
 static void hive_table_init(void)
 {
@@ -4288,7 +4322,7 @@ static int hive_is_root(const reg_key_t *key)
     for (i = 0; i < REG_HIVE_COUNT; i++)
         if (hive_get_subkey(i) == key)
             return 1;
-    return 0;
+    return key == reg_find_child(reg_root_hklm, "HARDWARE");     /* kept in memory only */
 }
 
 static int hive_is_parent(const reg_key_t *key)
@@ -4312,9 +4346,8 @@ static reg_key_t *hive_root_of(uint32_t idx)
     return root;
 }
 
-/* Which hives a flush saves: marked ones; marked ones whose save lock is free,
- * never waiting; or every one. */
-enum hive_flush_mode { HIVE_FLUSH_MARKED, HIVE_FLUSH_NOWAIT, HIVE_FLUSH_ALWAYS };
+/* Which hives a flush saves: marked ones; marked ones, and never again; or every one. */
+enum hive_flush_mode { HIVE_FLUSH_MARKED, HIVE_FLUSH_LAST, HIVE_FLUSH_ALWAYS };
 
 /* Save a hive and settle its dirty mark, all under its save lock: a clear mark
  * read with the lock held means the last change is saved, never that a save of
@@ -4325,8 +4358,9 @@ enum hive_flush_mode { HIVE_FLUSH_MARKED, HIVE_FLUSH_NOWAIT, HIVE_FLUSH_ALWAYS }
  * descriptor H's root key of that moment: one found before the
  * wait, or before the mark was taken, may have been deleted and made anew, and
  * its successor would lose the mark. A held hive is refused and keeps its
- * mark: the copy it would replace may be the better one. */
-static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *filepath, uint8_t *dirty,
+ * mark: the copy it would replace may be the better one. After the last save of a
+ * hive, the volume may be closed at any time, and no other starts. */
+static int hive_flush_locked(hive_desc_t *h, reg_key_t *root, const char *filepath, uint8_t *dirty,
                              enum hive_flush_mode mode)
 {
     mutex_t *lock = &s_hive_save_locks[hive_save_lock_of(filepath)];
@@ -4334,10 +4368,11 @@ static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *
     int rc = 0;
     uint8_t was, saving = HIVE_MARK_SAVING;
 
-    if (mode != HIVE_FLUSH_NOWAIT)
-        mutex_lock(lock);
-    else if (!mutex_trylock(lock))
+    mutex_lock(lock);
+    if (h && h->ended) {
+        mutex_unlock(lock);
         return -1;
+    }
     was = __atomic_load_n(dirty, __ATOMIC_SEQ_CST);
     if (was || always)
         __atomic_store_n(dirty, HIVE_MARK_SAVING, __ATOMIC_SEQ_CST);
@@ -4355,13 +4390,15 @@ static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *
         __atomic_store_n(dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
     else    /* a change made meanwhile keeps its own mark */
         (void)__atomic_compare_exchange_n(dirty, &saving, HIVE_MARK_CLEAN, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    if (h && mode == HIVE_FLUSH_LAST)
+        h->ended = 1;
     mutex_unlock(lock);
     return rc;
 }
 
 int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty)
 {
-    return hive_flush_locked((const hive_desc_t *)0, root, filepath, dirty, HIVE_FLUSH_ALWAYS);
+    return hive_flush_locked((hive_desc_t *)0, root, filepath, dirty, HIVE_FLUSH_ALWAYS);
 }
 
 static int hive_flush_index(uint32_t idx, enum hive_flush_mode mode)
@@ -4519,14 +4556,26 @@ void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **pat
     *path = f;
 }
 
+int registry_test_hives_unavailable_swap(int on)
+{
+    int was = s_hives_unavailable;
+
+    s_hives_unavailable = on ? 1u : 0u;
+    return was;
+}
+
 int registry_test_hive_wire(int on)
 {
     int was = hive_table_inited ? 1 : 0;
+    uint32_t i;
 
     if (on)
         hive_table_init();
     else
         hive_table_inited = 0;
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        hive_table[i].ended = 0;
+    event_reset(&s_saving_ended);
     return was;
 }
 #endif
@@ -4553,9 +4602,9 @@ static void hive_ensure_dirs(void)
         }
 }
 
-/* ---- registry_flush / registry_flush_checked ---- */
+/* ---- Saving: the checked flush, its thread, and the last one ---- */
 
-int registry_flush_checked(void)
+static int registry_flush_hives(enum hive_flush_mode mode)
 {
     uint32_t i;
     int failures = 0;
@@ -4568,13 +4617,51 @@ int registry_flush_checked(void)
     /* Every hive, marked or not: a save another thread has running may yet
      * fail and mark its hive again, and this returns only once it is done. */
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        if (hive_flush_index(i, HIVE_FLUSH_MARKED) != 0) {
+        if (hive_flush_index(i, mode) != 0) {
             failures++;
             klog(LOG_ERROR, "registry", "Flush FAILED for hive: %s",
                  hive_table[i].path);
         }
     }
     return failures;  /* 0 = all clean, >0 = count of failed hives */
+}
+
+int registry_flush_checked(void)
+{
+    return registry_flush_hives(HIVE_FLUSH_MARKED);
+}
+
+int registry_end_saving(void)
+{
+    event_set(&s_saving_ended);
+    return registry_flush_hives(HIVE_FLUSH_LAST);
+}
+
+uint32_t registry_saver_wait_ms(uint32_t last_ms, int failures)
+{
+    if (failures == 0)
+        return HIVE_SAVE_PERIOD_MS;
+    return last_ms >= HIVE_SAVE_PERIOD_MAX_MS / 2u ? HIVE_SAVE_PERIOD_MAX_MS : last_ms * 2u;
+}
+
+/* Saves what changed, so that no thread a user waits for has to. It takes turns
+ * with the desktop and the programs, and while it waits it uses no processor. */
+static void registry_saver(void *arg)
+{
+    uint32_t wait_ms = HIVE_SAVE_PERIOD_MS;
+
+    (void)arg;
+    (void)sched_set_thread_priority(task_current()->pid, thread_current()->id, SCHED_PRIO_USER);
+    while (!event_wait_timeout(&s_saving_ended, wait_ms))
+        wait_ms = registry_saver_wait_ms(wait_ms, registry_flush_checked());
+}
+
+void registry_start_saver(void)
+{
+    if (!registry_ready || !hive_table_inited)
+        return;
+    if (kthread_create(registry_saver, (void *)0, REGISTRY_SAVER_STACK) < 0)
+        klog(LOG_ERROR, "registry", "No thread to save settings: they are saved at shutdown only");
 }
 
 /* ---- RegFlushKey: force an immediate flush of one hive ---- */
@@ -4599,6 +4686,8 @@ long RegFlushKey(HKEY hKey)
     if (rc != ERROR_SUCCESS)
         return rc;
 
+    if (s_hives_unavailable)
+        return ERROR_NOT_READY;
     /* Nothing persisted yet this boot -- nothing to flush. */
     if (!registry_ready || !hive_table_inited)
         return ERROR_SUCCESS;
@@ -4637,30 +4726,6 @@ int registry_persistence_active(void)
     return (registry_ready && hive_table_inited) ? 1 : 0;
 }
 
-void registry_flush(void)
-{
-    static uint64_t next_ns;     /* the compositor thread's alone */
-    uint32_t i, due = 0;
-
-    if (!registry_ready || !hive_table_inited) return;
-    if (!vfs_is_mounted('C')) return;
-
-    for (i = 0; i < REG_HIVE_COUNT; i++) {
-        if (__atomic_load_n(&hive_table[i].dirty, __ATOMIC_SEQ_CST) == HIVE_MARK_CLEAN)
-            continue;
-        if (!due && !hive_flush_due(mono_ns(), &next_ns))
-            return;
-        due = 1;
-
-        if (!hive_root_of(i)) continue;
-
-        /* Never wait for a save another thread has running: no frame is drawn
-         * meanwhile. A mark it leaves is seen later. */
-        if (hive_flush_index(i, HIVE_FLUSH_NOWAIT) == 0)
-            klog(LOG_DEBUG, "registry", "Flushed hive: %s", hive_table[i].path);
-    }
-}
-
 /* ---- registry_save_all ---- */
 
 void registry_save_all(void)
@@ -4688,7 +4753,11 @@ void registry_load_hives(void)
     uint32_t loaded = 0;
 
     if (!registry_ready) return;
-    if (!vfs_is_mounted('C')) return;
+    if (!vfs_is_mounted('C')) {
+        s_hives_unavailable = 1;
+        klog(LOG_ERROR, "registry", "C: is not mounted: settings changed now are lost at the restart");
+        return;
+    }
 
     hive_table_init();
     hive_ensure_dirs();
@@ -4717,4 +4786,24 @@ void registry_load_hives(void)
 
     klog(LOG_INFO, "registry", "Hive load complete: %u/%u hives loaded",
          (uint64_t)loaded, (uint64_t)REG_HIVE_COUNT);
+}
+
+/* ---- Boot number ---- */
+
+#define BOOT_ID_PATH "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters"
+
+uint32_t registry_count_boot(void)
+{
+    HKEY key = (HKEY)0;
+    uint32_t disp, id = 0;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, BOOT_ID_PATH, 0, (const char *)0, 0, KEY_ALL_ACCESS,
+                       (void *)0, &key, &disp) != ERROR_SUCCESS)
+        return 0;
+    (void)RegGetDword(key, "BootId", &id);      /* none yet: this is the first */
+    id++;
+    if (RegSetDword(key, "BootId", id) != ERROR_SUCCESS)
+        id = 0;
+    RegCloseKey(key);
+    return id;
 }

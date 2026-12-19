@@ -471,6 +471,9 @@ long RegQueryInfoKey(HKEY hKey, char *lpClass, uint32_t *lpcchClass,
 
 /* Read/write REG_DWORD (uint32_t) */
 long RegGetDword(HKEY hKey, const char *lpValueName, uint32_t *pValue);
+/* Set a value only where the key has none of that name, of whatever type. */
+void reg_default_dword(HKEY hKey, const char *name, uint32_t value);
+void reg_default_string(HKEY hKey, const char *name, const char *value);
 long RegSetDword(HKEY hKey, const char *lpValueName, uint32_t dwValue);
 
 /* Read/write REG_SZ (null-terminated string) */
@@ -600,9 +603,12 @@ int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
  * which mutations mark their hive dirty and restore the flag afterwards. */
 int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
 /* Wire (ON != 0) or unwire the hive table and return whether it was wired.
- * Kernel tests run before registry_load_hives() wires it; a test that checks
- * dirty tracking wires it for its own duration and restores the old state. */
+ * A test boot never wires it (its settings are not kept); a test that checks
+ * dirty tracking wires it for its own duration and restores the old state.
+ * Either way saving has not ended (registry_end_saving). */
 int registry_test_hive_wire(int on);
+/* Exchange whether the registry found no C: to load from. */
+int registry_test_hives_unavailable_swap(int on);
 /* Exchange hive IDX's held state (see hive_load_best) with VALUE. */
 int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
 /* Exchange how much of the key or value pool is used; a test puts the old
@@ -634,7 +640,7 @@ void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **pat
 /* ---- Hive Disk Layout ---- */
 
 #define REG_HIVE_DIR   "C:\\Impossible\\System\\Config\\Registry"
-#define REG_HIVE_COUNT 4    /* SYSTEM, SOFTWARE, HARDWARE, DEFAULT */
+#define REG_HIVE_COUNT 3    /* SYSTEM, SOFTWARE, DEFAULT; HARDWARE is made anew each boot */
 
 /* A hive's dirty mark: saved, changed since, or being saved. The last stays if
  * the saving thread ends before its save does, so it too means unsaved. */
@@ -643,18 +649,25 @@ void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **pat
 #define HIVE_MARK_SAVING  2u
 
 /* Save one hive and settle its dirty mark, under its save lock: 0, or -1 with
- * the mark set again.
- * hive_flush_due() spaces the periodic flush HIVE_FLUSH_PERIOD_NS apart. */
-#define HIVE_FLUSH_PERIOD_NS 2000000000ULL
+ * the mark set again. */
 #define HIVE_SAVE_LOCKS      16u
 uint32_t hive_save_lock_of(const char *path);
 int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty);
-int hive_flush_due(uint64_t now_ns, uint64_t *next_ns);
 
-/* Flush dirty hives to disk (called every frame from the compositor loop, and
- * writing at most once every HIVE_FLUSH_PERIOD_NS).
- * Only writes hives whose dirty flag is set. */
-void registry_flush(void);
+/* Start the thread that saves changed hives, every HIVE_SAVE_PERIOD_MS. While a
+ * save fails it waits twice as long each time, up to the longest, which
+ * registry_saver_wait_ms() works out from the last wait and the failures.
+ * Only once the scheduler is up: task_init() forgets every thread made before it.
+ * Does nothing in a boot that keeps the registry in memory. */
+#define HIVE_SAVE_PERIOD_MS      5000u
+#define HIVE_SAVE_PERIOD_MAX_MS  300000u
+#define REGISTRY_SAVER_STACK     16384u
+void registry_start_saver(void);
+uint32_t registry_saver_wait_ms(uint32_t last_ms, int failures);
+
+/* The last save, before the volumes are closed: waits for one that is running,
+ * saves what is marked, and lets none start after it. As registry_flush_checked(). */
+int registry_end_saving(void);
 
 /* Flush dirty hives with status reporting, after any save of a hive already
  * running: power off and restart rest on it.  Returns 0 on success, or the
@@ -676,6 +689,11 @@ int registry_persistence_active(void);
 /* Save all hives to disk unconditionally (for clean shutdown). */
 void registry_save_all(void);
 
-/* Load all hive files from disk into the registry tree.
- * Called after VFS is mounted. Missing files are silently skipped. */
+/* Load every hive file into the tree and switch saving on. Before the defaults,
+ * which fill in what is missing. A missing file is skipped. With no C: there
+ * is nothing to load or save, and RegFlushKey() says so from then on. */
 void registry_load_hives(void);
+
+/* Add one to the saved number of this boot and return it, or 0 when it could
+ * not be written. Windows keeps it in the same value (BootId). */
+uint32_t registry_count_boot(void);

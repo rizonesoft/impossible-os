@@ -1270,14 +1270,6 @@ void boot_phase2(void)
     boot_splash_status("Initializing registry...");
     POST16(POST16_REGISTRY);
     {
-        /* NOTE: do NOT publish SUBSYS_REGISTRY ready here. The panic path
-         * (KeBugCheckEx, panic.c) gates its LastBugCheck registry writes on
-         * kernel_subsystem_ready(SUBSYS_REGISTRY); the registry tree has no
-         * SMP lock yet (registry SMP synchronization is unimplemented) and
-         * registry_populate_defaults() below mutates it while APs are already
-         * running. Publishing readiness before population would let an AP
-         * panic re-enter RegCreateKeyEx / RegSetValueEx against a tree the BSP
-         * is mid-mutating. Readiness is published after population below. */
         boot_result_t r = registry_init();
         if (r == BOOT_FATAL) {
             boot_recovery_info_t ri = { SUBSYS_REGISTRY, POST16_REGISTRY_OK, BOOT_FATAL, 2 };
@@ -1287,14 +1279,20 @@ void boot_phase2(void)
             boot_halt("Registry init failed -- cannot allocate root keys");
         }
     }
+    /* The tree is there and locked: a stop on another CPU may record itself from here on. */
+    kernel_subsystem_set_ready(SUBSYS_REGISTRY, true);
     POST16(POST16_REGISTRY_OK);
-    boot_splash_status("Populating registry defaults...");
+    boot_splash_status("Loading settings...");
+    /* The kernel tests change settings at will, so a boot that runs them keeps the registry in memory. */
+    if (g_boot_info.config.test || g_boot_info.config.debug)
+        klog(LOG_INFO, "registry", "Test boot: settings are neither loaded nor saved");
+    else
+        registry_load_hives();
     registry_populate_defaults();
-    /* Cache the PowerIdleEnable policy value now that the registry is up and
-     * populated. pm_idle_c1() must never read the registry itself: it runs at
-     * timer rate on an idle machine, and the registry has no SMP lock yet.
-     * Before this call the cached value reads as enabled, which is exactly the
-     * unconditional HLT every idle site did previously (todo/02-kernel-core/TODO-26-power-management.md section 2). */
+    klog(LOG_INFO, "registry", "Boot number %u", (uint64_t)registry_count_boot());
+    /* Cache PowerIdleEnable now that settings are loaded: pm_idle_c1() runs at
+     * timer rate on an idle machine and must never read the registry. Until here
+     * the value reads as enabled (todo/02-kernel-core/TODO-26-power-management.md section 2). */
     pm_idle_init();
     /* Apply admin-configured per-subsystem log verbosity + rate limits now that the
      * registry is up (HKLM\SYSTEM\Logs\Levels\<tag> + \RateLimit\<tag>). No-op until
@@ -1303,9 +1301,6 @@ void boot_phase2(void)
     /* Apply configurable heap maximum cap (HKLM\SYSTEM\Memory\HeapMaxMiB,
      * default 16 MiB) now that the registry is populated. */
     heap_apply_registry_config();
-    /* Publish readiness only now -- tree is fully populated + log-config
-     * applied, so the panic-path registry write (gated on this flag) is safe. */
-    kernel_subsystem_set_ready(SUBSYS_REGISTRY, true);
     boot_progress(2, "REGISTRY", POST16_REGISTRY_OK);
 
     /* --- Kernel Notification Facility: \Notifications namespace + type.

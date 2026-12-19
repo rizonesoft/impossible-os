@@ -540,6 +540,14 @@ void firmware_advisor_init(void)
      * previously empty tree both end up at the same state. */
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE,
                         "SOFTWARE\\Impossible\\FirmwareAdvisor");
+    {
+        HKEY h = (HKEY)0;
+
+        /* Anew, and as before a fact of this boot that no hive holds. */
+        if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SOFTWARE\\Impossible\\FirmwareAdvisor", 0, (const char *)0,
+                           REG_OPTION_VOLATILE, KEY_ALL_ACCESS, (void *)0, &h, (uint32_t *)0) == ERROR_SUCCESS)
+            RegCloseKey(h);
+    }
 
     /* Load + parse the cache.  The triage matrix:
      *   file absent      -> CACHE_MISSING,   all components UNKNOWN

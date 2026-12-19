@@ -17,7 +17,7 @@ The automated suite is `boot_reliability.py`. It keeps a launcher per platform c
 
 The manual half is the [Bare-Metal Boot Lab](../hardware/boot-lab.md): five hardware classes mapped to the bare-metal platform classes, a per-machine inventory, and a run record in the `result.schema.json` shape.
 
-`scripts/test-smoke-matrix.sh` is related but separate. It is the boot smoke gate run for boot-path changes: four engine legs (KVM and TCG, one and two CPUs) plus fixture legs for the boot-entry store and the UKI-direct path, small-memory legs (512 MB on KVM and TCG, 96 MB on TCG), a control whose loader is built with a wrong direct map and must halt (`SMOKE_HHDM_WRONG=1`), and a two-boot pair on each engine: the 2-CPU leg ends with the ACPI power button and must power off (`SMOKE_SHUTDOWN=1`), then a second boot keeps its disk and variables and must read back its boot-trend record (`SMOKE_KEEP_DISK=1`, `SMOKE_TREND_BOOTS=N`); it does not produce matrix results.
+`scripts/test-smoke-matrix.sh` is related but separate. It is the boot smoke gate run for boot-path changes: four engine legs (KVM and TCG, one and two CPUs) plus fixture legs for the boot-entry store and the UKI-direct path, small-memory legs (512 MB on KVM and TCG, 96 MB on TCG), a control whose loader is built with a wrong direct map and must halt (`SMOKE_HHDM_WRONG=1`), and one machine started three times on each engine: the 2-CPU leg ends with the ACPI power button and must power off (`SMOKE_SHUTDOWN=1`); the second boot keeps its disk and variables, must read back its boot-trend record (`SMOKE_KEEP_DISK=1`, `SMOKE_TREND_BOOTS=N`) and is cut off without a shutdown; the third follows that power cut. Each must log the boot number its saved settings give it (`SMOKE_BOOT_NUMBER=N`). It does not produce matrix results.
 
 ## What are its interfaces?
 
@@ -30,7 +30,7 @@ The manual half is the [Bare-Metal Boot Lab](../hardware/boot-lab.md): five hard
 | `lint.py` | Schema, evidence and coverage checks ([`lint.py`](../../tools/boot-cert/lint.py)) |
 | `boot_reliability.py` | Reboot-reliability driver, classifier and aggregator ([`boot_reliability.py`](../../tools/boot-cert/boot_reliability.py)) |
 | `boot-test-qemu.sh` | One QEMU boot with `--disk`, `--timeout`, `--accel`, `--vars`, `--serial-out` and `--screenshot` ([`boot-test-qemu.sh`](../../scripts/machines/boot-test-qemu.sh)) |
-| `test-smoke-matrix.sh` | Separate boot smoke gate (engine, store, menu, UKI and two-boot legs) ([`test-smoke-matrix.sh`](../../scripts/test-smoke-matrix.sh)) |
+| `test-smoke-matrix.sh` | Separate boot smoke gate (engine, store, menu, UKI and kept-disk legs) ([`test-smoke-matrix.sh`](../../scripts/test-smoke-matrix.sh)) |
 
 ## How do I use it?
 

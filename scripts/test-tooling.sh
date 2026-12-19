@@ -5134,14 +5134,15 @@ for _sm_st in SMOKE_ES_SELFTEST SMOKE_UKI_SELFTEST SMOKE_SHUTDOWN_SELFTEST; do
         t_fail "smoke_oracle_selftest  $_sm_st has a case with the wrong verdict"
     fi
 done
-# Two boots of one machine (the second-boot smoke leg): each engine's 2-CPU leg is
-# the first boot, a kept-disk boot follows it, and a leg refuses a count it cannot check.
+# Three boots of one machine (the kept-disk smoke legs): each engine's 2-CPU leg is
+# the first boot, two kept-disk boots follow it, and a leg refuses a count it cannot check.
 if <<<"$_sm_legs" grep -q 'kvm:2' && <<<"$_sm_legs" grep -q 'tcg:2' \
    && grep -q 'trend=""; sd=0; \[ "\$cpus" = "2" \] && { trend=1; sd=1; }' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null \
-   && grep -q 'settings="SMOKE_TREND_BOOTS=2 SMOKE_KEEP_DISK=1 SMOKE_SMP=2"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null; then
-    t_pass "smoke_matrix_two_boots  the matrix boots one disk twice on kvm and tcg"
+   && grep -q 'for boot in 2 3; do' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null \
+   && grep -q 'settings="SMOKE_TREND_BOOTS=$boot SMOKE_BOOT_NUMBER=$boot SMOKE_KEEP_DISK=1 SMOKE_SMP=2"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null; then
+    t_pass "smoke_matrix_two_boots  the matrix boots one disk three times on kvm and tcg"
 else
-    t_fail "smoke_matrix_two_boots  the matrix has no two-boot leg on both engines"
+    t_fail "smoke_matrix_two_boots  the matrix does not boot one disk three times on both engines"
 fi
 # A second boot refused before QEMU starts (here: a copy saved from another build)
 # leaves the kept disk as it was and no copy of the variable store behind.

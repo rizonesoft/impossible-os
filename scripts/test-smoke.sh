@@ -34,6 +34,9 @@ Environment:
   SMOKE_KEEP_DISK=1  Second boot of the same machine: keep the previous
                  run's disk and variable store instead of a fresh image.
   SMOKE_TREND_BOOTS=N  Require X:\Perf\boot-trend.json to hold N boots.
+  SMOKE_BOOT_NUMBER=N  Require the registry's saved boot number to be N.
+                 Without SMOKE_SHUTDOWN the machine is cut off only once the
+                 settings of this boot are saved.
   SMOKE_MACHINE  QEMU machine type (default: QEMU's own). The release boots
                  q35, the machine docs/getting-started/qemu.md tells people to use.
   SMOKE_DESKTOP=1  Also require the wallpaper, the icon pack and the compositor
@@ -834,6 +837,13 @@ case "$TREND_BOOTS" in
     ''|[1-9]|[1-9][0-9]) ;;
     *) echo -e "${RED}SMOKE TEST FAILED: SMOKE_TREND_BOOTS=$TREND_BOOTS is not a boot count from 1 to 99${NC}"; exit 1 ;;
 esac
+# SMOKE_BOOT_NUMBER=N: the number comes from the SYSTEM hive the last boot saved,
+# so the wrong one means settings did not survive how that boot ended.
+BOOT_NUMBER="${SMOKE_BOOT_NUMBER:-}"
+case "$BOOT_NUMBER" in
+    ''|[1-9]|[1-9][0-9]) ;;
+    *) echo -e "${RED}SMOKE TEST FAILED: SMOKE_BOOT_NUMBER=$BOOT_NUMBER is not a boot number from 1 to 99${NC}"; exit 1 ;;
+esac
 if { [ -n "$STORE_RECORD" ] && [ "$STORE_RECORD" != "written" ]; } || [ "${SMOKE_MENU:-0}" = "saved" ] || [ "$KEEP_DISK" = "1" ]; then
     REUSED_VARS=1
     if [ ! -f "$OVMF_VARS_CP" ]; then
@@ -1580,6 +1590,11 @@ fi
 # The trend file is written after the prompt; wait for it, not the grace period.
 if [ -n "$TREND_BOOTS" ]; then
     PASS_PATTERNS_ALL+=('boot_trend: wrote X:\Perf\boot-trend.json (')
+fi
+# The saving thread runs a few seconds after the prompt. A leg that ends with the
+# power button does not wait for it: the last save at shutdown is what it proves.
+if [ -n "$BOOT_NUMBER" ] && [ "$SHUTDOWN" != "1" ]; then
+    PASS_PATTERNS_ALL+=("hive: Saved 'C:\\Impossible\\System\\Config\\Registry\\SYSTEM.hive'")
 fi
 
 # Boot the canonical GPT image via AHCI (matches Makefile run: target).
@@ -2586,6 +2601,16 @@ elif [ "$BOOT_PASSED" = true ]; then
             exit 1
         fi
         echo -e "  ${GREEN}✓${NC} boot-trend file holds $TREND_BOOTS boots"
+    fi
+
+    # ---- Saved boot number --------------------------------------------------
+    if [ -n "$BOOT_NUMBER" ]; then
+        if ! grep -qaE "registry: Boot number $BOOT_NUMBER[[:space:]]*$" "$STRIPPED_LOG" 2>/dev/null; then
+            echo -e "${RED}SMOKE TEST FAILED: the registry does not hold boot number $BOOT_NUMBER, so settings did not survive the last boot${NC}"
+            grep -aE 'registry: (Boot number|Hive load)|hive: ' "$STRIPPED_LOG" 2>/dev/null | head -8
+            exit 1
+        fi
+        echo -e "  ${GREEN}✓${NC} the registry holds boot number $BOOT_NUMBER"
     fi
 
     # ---- Valid-store assertions -------------------------------------------

@@ -26,6 +26,7 @@
 #include "kernel/drivers/ahci.h"
 #include "kernel/drivers/watchdog.h"
 #include "kernel/sched/task.h"
+#include "registry.h"
 #include "kernel/sched/workqueue.h"
 #include "kernel/sched/syscall.h"
 #include "kernel/env.h"
@@ -1028,6 +1029,9 @@ void boot_phase3(void)
 
     /* --- Load cmd.exe via task_exec (single PEB allocation path) --- */
     task_create(shell_loader_func, "cmd.exe");
+
+    /* Settings changed from here on are saved as the machine runs. */
+    registry_start_saver();
 
     /* Lower PID 0 from boot/kernel service priority (5) to user priority (20)
      * before yielding to cmd.exe and entering compositor_run(), so the desktop

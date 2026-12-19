@@ -32,7 +32,8 @@ flowchart LR
 | `fb_swap()`, `fb_swap_rect()` | Present a frame or a rectangle |
 | `fb_snapshot()`, `fb_snapshot_size()` | Copy the screen, for screenshots |
 | `fb_get_output_count()` | Number of screens; always 1 today |
-| `HKLM\SYSTEM\Display` | Registry key created at boot for display settings |
+| `HKLM\SYSTEM\Display` | Display settings (`DPI`, `Scale`), kept across restarts |
+| `HKLM\HARDWARE\Display` | The screen this boot found (`Width`, `Height`), made anew each boot |
 
 ## How do I use it?
 

@@ -9,7 +9,7 @@ The Registry is Impossible OS's hierarchical, typed key/value configuration stor
 
 Every key lives in a static pool (`reg_key_t` / `reg_value_t`), addressed by an FNV-1a hash and a parent/child linked structure; a 32-entry LRU cache (`reg_kcb_cache`, [`registry.c`](../../src/kernel/registry.c)) shortcuts repeated `(parent, name)` resolutions. All five root keys (`HKLM`, `HKCU`, `HKCR`, `HKU`, `HKCC`) exist, and the internal path walker (`reg_walk_path()`) follows `REG_LINK` keys transparently. Every public entry point (`RegOpenKeyEx`, `RegCreateKeyEx`, `RegSetValueEx`, and so on) funnels through `reg_check_access()`, which checks the caller's granted access mask against the key's `KEY_*` rights; the underlying `SeAccessCheck` DACL walk is not implemented yet (see below), so `reg_check_access()` currently enforces only the mask recorded on the open handle, not the security descriptor.
 
-On disk, a hive is a flat file plus a `.hive.log` write-ahead journal: `hive_save()`/`hive_load()` serialize the tree (the one reader of the file's records is `hive_parse_payload()` in [`registry_hive_parse.c`](../../src/kernel/registry_hive_parse.c), which validates the whole payload before the load walks it again to build the tree, and which the host fuzzer runs), and a save puts each copy on the device before it touches the next: the journal (its magic last, so a journal that validates is whole), the `.hive.bak` backup, the hive, then the journal is retired. A copy is written over only when another, checked whole, is on the device. The header CRC covers a checksum of the payload (format 2; a format 1 file, which has none, counts as damaged), so damage after a finished save is seen. A save reads the tree in one hold of the registry lock and refuses one a load would not take: over 1 MiB, or nested past 12 keys. A load leaves all three files as they are: `hive_load_best()` takes the journal of a save that was cut short, else the hive, else the backup, and the next save puts the files right. A hive or journal that cannot be read is never replaced: a save beside it fails, and a tree loaded from another copy is held, meaning none of its changes are saved until a restart loads the hive itself. One save of a hive runs at a time (each hive has its own lock), the compositor writes changed hives at most every 2 seconds, and a shutdown or reboot writes what is left. The boot does not load hives yet ([Registry Settings Survive a Restart](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-settings-survive-a-restart)). `RegCopyTree()` and `RegRenameKey()` provide recursive subtree copy and in-place rename (not copy-plus-delete). A change-notification engine (`reg_watcher_pool`, 64 static slots) lets kernel-internal callers register on `REG_NOTIFY_CHANGE_NAME`/`ATTRIBUTES`/`LAST_SET`/`SECURITY`; a change notes the watchers of its key and, for a subtree watcher, of every key above, and calls them once the lock is free. A key that is deleted or unloaded takes its watchers with it. The Win32-facing `RegNotifyChangeKeyValue` (event-based, asynchronous) is not wired to this engine yet.
+On disk, a hive is a flat file plus a `.hive.log` write-ahead journal: `hive_save()`/`hive_load()` serialize the tree (the one reader of the file's records is `hive_parse_payload()` in [`registry_hive_parse.c`](../../src/kernel/registry_hive_parse.c), which validates the whole payload before the load walks it again to build the tree, and which the host fuzzer runs), and a save puts each copy on the device before it touches the next: the journal (its magic last, so a journal that validates is whole), the `.hive.bak` backup, the hive, then the journal is retired. A copy is written over only when another, checked whole, is on the device. The header CRC covers a checksum of the payload (format 2; a format 1 file, which has none, counts as damaged), so damage after a finished save is seen. A save reads the tree in one hold of the registry lock and refuses one a load would not take: over 1 MiB, or nested past 12 keys. A load leaves all three files as they are: `hive_load_best()` takes the journal of a save that was cut short, else the hive, else the backup, and the next save puts the files right. A hive or journal that cannot be read is never replaced: a save beside it fails, and a tree loaded from another copy is held, meaning none of its changes are saved until a restart loads the hive itself. One save of a hive runs at a time (each hive has its own lock). `RegCopyTree()` and `RegRenameKey()` provide recursive subtree copy and in-place rename (not copy-plus-delete). A change-notification engine (`reg_watcher_pool`, 64 static slots) lets kernel-internal callers register on `REG_NOTIFY_CHANGE_NAME`/`ATTRIBUTES`/`LAST_SET`/`SECURITY`; a change notes the watchers of its key and, for a subtree watcher, of every key above, and calls them once the lock is free. A key that is deleted or unloaded takes its watchers with it. The Win32-facing `RegNotifyChangeKeyValue` (event-based, asynchronous) is not wired to this engine yet.
 
 The NT syscall surface in `src/kernel/nt/nt_registry.c` wires 20 handlers to the SSDT: `NtCreateKey`, `NtOpenKey(Ex)`, `NtDeleteKey`, `NtSetValueKey`, `NtQueryValueKey`, `NtDeleteValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtQueryKey`, `NtFlushKey`, `NtNotifyChangeKey`, `NtRenameKey`, `NtSaveKey(Ex)`, `NtRestoreKey`, `NtLoadKey(Ex)`, `NtUnloadKey(Ex)`. `NtNotifyChangeKey` is a real syscall slot but its handler unconditionally returns `STATUS_NOT_IMPLEMENTED`; it is waiting on the same event-based wiring as the Win32 entry point. `HKEY` values returned to user mode are still raw pointers into a 128-entry handle pool rather than Object Manager handles, so `NtClose` cannot release them today.
 
@@ -30,6 +30,8 @@ flowchart LR
 | `RegEnumKeyEx()`, `RegQueryInfoKey()` | Enumeration and metadata (FILETIME `LastWriteTime`) |
 | `RegCopyTree()`, `RegRenameKey()` | Recursive subtree copy and in-place rename |
 | `RegFlushKey()` | Immediate single-hive save |
+| `registry_load_hives()`, `registry_start_saver()`, `registry_end_saving()` | Loading at boot, the thread that saves, and the last save before the volumes close |
+| `reg_default_dword()`, `reg_default_string()` | Set a value only where there is none |
 | `reg_notify_register()`, `RegUnregisterNotify()` | Kernel-internal change-notification callbacks |
 | `reg_check_access()` | The per-operation `KEY_*` access-mask chokepoint |
 | `NtCreateKey`, `NtOpenKey`, `NtSetValueKey`, `NtQueryValueKey`, `NtEnumerateKey`, `NtQueryKey`, `NtFlushKey` | NT syscalls wired to the SSDT ([`nt_registry.c`](../../src/kernel/nt/nt_registry.c)) |
@@ -38,13 +40,27 @@ flowchart LR
 
 ## How do I use it?
 
-The registry starts on every boot; the engine mounts and populates defaults automatically, with no setting to disable it.
+The registry starts on every boot, with no setting to disable it. `SMOKE_BOOT_NUMBER=N bash scripts/test-smoke.sh` fails unless the machine has kept its settings through N starts; the boot matrix runs it over a shutdown and a power cut.
 
 ```bash
 bash scripts/test.sh SUITE=abi        # or: make test-abi
 ```
 
 Kernel code reads and writes through the `RegXxx` functions directly (`RegGetDword`, `RegSetString`, `RegReadKeyValue` are one-shot convenience wrappers); user-mode code goes through the NT syscalls once a process has a valid `HKEY`. `%VAR%` expansion for boot-path values uses `reg_lookup_env_var()`/`reg_expand_sz()`. The suite in [`test_registry.c`](../../src/kernel/test/test_registry.c) covers access rights, `RegCopyTree`/`RegRenameKey`, volatile keys, the KCB cache, and the notification engine; [`test_registry_smp.c`](../../src/kernel/test/test_registry_smp.c) runs the same calls from two CPUs at once.
+
+## When are settings saved?
+
+Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTWARE` and `DEFAULT`. A boot loads them first and then adds each default that has no value of its name, so a changed setting stays changed. From then on a kernel thread looks every 5 seconds and saves each hive that changed; while a save fails it waits twice as long each time, up to 5 minutes. Power off and restart save what is left, after any save still running, and no save starts after that. So a power cut costs at most the last few seconds of changes, and no thread that draws the desktop waits for the disk.
+
+| What | Kept across a restart? |
+|---|---|
+| Settings and defaults | Yes |
+| What this boot found: `HKLM\HARDWARE`, `SYSTEM\Boot\Device`, `Decision`, `Firmware` and `Trust`, the entropy diagnostics, `SYSTEM\SecureBoot`, the firmware advice | No: volatile keys, made anew each boot |
+| A heap limit on the boot command line | No: it holds for that boot, and `SYSTEM\Memory\HeapMaxMiB` stays as it was set |
+| Anything, in a boot that runs the kernel tests | No: the hives are neither loaded nor saved |
+| Anything, in a boot with no `C:` | No: the log says so, and `RegFlushKey()` returns `ERROR_NOT_READY` |
+
+Each boot adds one to `BootId`, under `Session Manager\Memory Management\PrefetchParameters` as on Windows, and logs it.
 
 ## How is it shared between CPUs?
 

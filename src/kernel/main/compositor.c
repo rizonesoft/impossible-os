@@ -24,7 +24,6 @@
 #include "desktop/terminal.h"
 #include "desktop/gallery.h"
 #include "desktop/desktop.h"
-#include "registry.h"
 #include "main/main_internal.h"
 #include "kernel/cpuid_platform.h"
 #include "kernel/boot_info.h"
@@ -819,9 +818,6 @@ void compositor_run(void)
          * asks for no repaint, so wm_composite() never runs to publish it. */
         if (!need_full)
             ui_access_flush_dirty_idle(mono_ns());
-
-        /* Periodically flush dirty registry hives to disk */
-        registry_flush();
 
         /* Block off the run queue until the next monotonic frame slot when any
          * background thread (21..39) is ready, so the compositor never starves

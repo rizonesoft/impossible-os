@@ -29,8 +29,8 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Inputs
 
-- [`src/kernel/registry.c`](../../src/kernel/registry.c) -- `registry_load_hives()` (defined, ZERO callers), `hive_load`, `RegSaveKey`/`RegRestoreKey`, no SMP lock anywhere in the file
-- [`src/kernel/main/boot_storage.c`](../../src/kernel/main/boot_storage.c) -- `vfs_init()` line 390, `partition_mount_filesystems()` line 403, `registry_init()` line 866; the comment at line 858 naming the unlocked-tree hazard
+- [`src/kernel/registry.c`](../../src/kernel/registry.c) -- `registry_load_hives()`, `hive_load`, `RegSaveKey`/`RegRestoreKey`
+- [`src/kernel/main/boot_storage.c`](../../src/kernel/main/boot_storage.c) -- the boot order: `vfs_init()`, `partition_mount_filesystems()`, `registry_init()`, the hives, the defaults
 - [`src/kernel/cpu_security.c`](../../src/kernel/cpu_security.c) -- `copy_from_user()` line 398, fault-recoverable via a static exception table
 - [`src/kernel/quota/quota_owner.c`](../../src/kernel/quota/quota_owner.c) -- `quota_charge_chain`
 - [`src/kernel/pe.c`](../../src/kernel/pe.c) -- `loaded_module_t`, `s_kernel32_exports[]` / `s_ntdll_exports[]`
@@ -53,7 +53,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 | ⭐  | Order | Deliverable                                              | Depends On       | Status |
 | --- | :---: | -------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                      | TODO-14 §14, §17 |  [ ]   |
+| ⭐  |   1   | Registry settings survive a restart                      | TODO-14 §14, §17 |  [/]   |
 | 💎  |   2   | Registry save/restore hive bodies and transactional load | §1               |  [ ]   |
 | 💎  |   3   | Quota enforcement and job memory accounting              | --               |  [ ]   |
 | 💎  |   4   | Module identity and ELF unwind registration              | --               |  [ ]   |
@@ -71,40 +71,37 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 > **Spawned-by:** root
 
-`registry_load_hives()` exists at `registry.c:4245` with **zero callers**. Its parked items say the blocker is "needs C:", but the boot order disproves that: `vfs_init()` (line 390) then `partition_mount_filesystems()` (line 403) both run before `registry_init()` (line 866), and the registry block hard-fails if VFS is not ready. The volume has been mounted at that point for a long time; the item text is stale.
+Before this section, boot never called `registry_load_hives()`, so every setting was lost at a restart. Its items had been parked on "needs C:", though the volume was mounted before the registry was made.
 
-No registry setting survives a restart until this section ships: `registry_load_hives()` is what switches saving on. The hazard is the tree's locking: a load, the journal and a periodic writer run while other CPUs change keys. The lock is built in one place, [Registry SMP Synchronization](TODO-14-registry-completion.md#14-registry-smp-synchronization), and this section starts after it. The save path itself is proven by [Hive Recovery Proves Each Copy Before It Writes](TODO-14-registry-completion.md#17-hive-recovery-proves-each-copy-before-it-writes).
+Loading the hives is also what switches saving on. A load, the journal and the saving thread run while other CPUs change keys, so the section rests on the tree's lock, [Registry SMP Synchronization](TODO-14-registry-completion.md#14-registry-smp-synchronization), and on the proven save path, [Hive Recovery Proves Each Copy Before It Writes](TODO-14-registry-completion.md#17-hive-recovery-proves-each-copy-before-it-writes).
 
 **Design.**
 
 1. **Load first, then defaults.** Boot makes the root keys, loads the hives, and only then adds each default that is missing, so a default never writes over a setting. The consumers that read policy at boot (idle, log levels, heap, code pages) run after both.
-2. **Facts of this boot are never saved.** What the firmware and the hardware say is written at each boot into volatile keys: all of `HKLM\HARDWARE`, which stops being a hive, as on Windows, and the boot, firmware and Secure Boot keys under `HKLM\SYSTEM`. The offered entropy and the cached benchmark stay saved.
-3. **A value worked out from this machine is no default.** The heap limit is written only when someone sets it, so more memory still raises it.
-4. **A worker thread saves.** One kernel thread looks at the marks every 5 s and saves what changed; the desktop thread saves nothing. Shutdown and restart still save what is marked before the volumes close.
-5. **A boot that runs the kernel tests saves nothing.** It keeps the registry in memory, as today, because the tests change settings at will.
+2. **Facts of this boot are never saved.** What the firmware and the hardware say is written at each boot into volatile keys: all of `HKLM\HARDWARE`, which stops being a hive, as on Windows, and the boot, firmware and Secure Boot keys under `HKLM\SYSTEM`. The offered entropy and the cached benchmark stay saved. The screen size, the firmware advice and the entropy diagnostics are facts too.
+3. **A value worked out from this machine is no default.** The heap limit is written only when someone sets it, so more memory still raises it. A limit on the boot command line holds for that boot and leaves the setting alone.
+4. **A worker thread saves.** One kernel thread looks at the marks every 5 s and saves what changed; the desktop thread saves nothing. Shutdown and restart end saving first: a save that is running is waited for, what is marked is saved, and nothing starts after it.
+5. **A boot that runs the kernel tests saves nothing.** It keeps the registry in memory, as today, because the tests change settings at will. A boot with no `C:` does too, and says in the log that settings will not be kept; a flush then reports the failure.
 6. **Every boot is numbered**, in a saved value as Windows does (`BootId`), and the number is logged. The second boot of a machine proves the restart by it.
 
-- [ ] A default is added only where there is no value, so a changed setting stays changed
-- [ ] Hardware and firmware facts live in volatile keys, and `HARDWARE` is no saved hive
-- [ ] The automatic heap limit is not stored as a setting
-- [ ] Each boot adds one to a saved boot number and logs it
-- [ ] A boot that runs the kernel tests neither loads nor saves hives
-- [ ] Remove the `boot_storage.c` readiness-withholding workaround once the tree is locked, and publish `SUBSYS_REGISTRY` at its natural point; keep the panic-path gate honest.
-- [ ] Wire `registry_load_hives()` into boot before `registry_populate_defaults()`; diagnose the GPF the original attempt hit rather than re-deferring on it.
-- [ ] A two-boot leg of the boot matrix: a setting written in the first boot is there in the second, after a clean restart and after a power cut
-  - It also loads the backup while the hive cannot be read, and proves the two flushes after the fault clears leave the newer copy alone
+- [x] A default is added only where there is no value, of whatever type, so a changed setting stays changed
+- [x] Hardware and firmware facts live in volatile keys, and `HARDWARE` is no saved hive
+- [x] The automatic heap limit is not stored as a setting, and a limit on the boot command line leaves the setting alone
+- [x] Each boot adds one to a saved boot number (`BootId`) and logs it
+- [x] A boot that runs the kernel tests neither loads nor saves hives
+- [x] Shutdown ends saving before the volumes close: it waits for a save that is running, saves what is marked, and no save starts after
+- [x] With no `C:` the log says settings will not be kept, and `RegFlushKey` reports it
+- [x] The workaround that published the registry late is gone from `boot_storage.c`: it is ready once the tree is made
+- [x] Boot loads the hives before the defaults
+  - The fault of the first attempt (March 2026) cannot be run again. That loader held about 1.3 KiB of stack for each level of keys, had no limit on depth, wrote through raw key pointers and took no lock; today's has a depth limit of 12, checks the whole payload first and loads under the lock
+- [x] The boot matrix starts one machine three times: the saved boot number is right after a clean shutdown and after a power cut, on KVM and TCG
+- [x] A start that cannot read the hive loads its backup, and two flushes after the fault clears leave the newer hive alone (unit test on a RAM volume)
 - [x] One hive that fails to save hides no other: every hive is tried, each failure is logged, and the caller gets the count (`registry_flush_checked`)
 - [x] A journal is dropped only once its copy into the hive reached the device (`hive_settle_old`, shipped with 02-kernel-core/TODO-14 §17)
 - [x] A hive is read once: the image that was checked is the one loaded (`hive_load_best`, shipped with 02-kernel-core/TODO-14 §17)
-- [ ] A hive or journal no restart can read keeps its hive unsaved for good: set the file aside under another name, save, and tell the user which settings may be older
-  - Since 02-kernel-core/TODO-14 §17 such a hive is held (`hive_desc_t.held`): its changes are lost at each restart, with only a log line
-  - A transient failure must not set a file aside: only one that fails again after a restart
-  - Test: unreadable on one load is held, readable on the next loads; unreadable on both is set aside and saved
-- [ ] Lazy writer: a worker thread saves marked hives on a 5 s cadence, and the desktop thread saves none (`registry_flush` in `compositor.c`)
-  - Before `registry_load_hives()` is wired in: until then no hive is marked or saved, so the desktop cannot wait on one
-  - The save lock is tried, not waited for, but a save of one hive still waits for the volume while another is written (02-kernel-core/TODO-12 §52)
-  - Test: two marked hives, one save held in device I/O; the desktop's call returns before the device is released
-- [ ] Commit: `"registry: settings survive a restart"`
+- [x] Lazy writer: a kernel thread saves marked hives every 5 s, waiting longer while a save fails, and the desktop thread saves none
+  - It starts once the scheduler is up, because `task_init()` forgets every thread made before it
+- [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
 

@@ -195,14 +195,8 @@ void nls_cp_register_defaults(void)
         return;
     }
     {
-        uint32_t v;
-        /* Seed each value only when absent/malformed -- never clobber an existing
-         * admin- or hive-supplied policy (RegGetDword fails for a missing value
-         * or a non-DWORD type). */
-        if (RegGetDword(k, "ACP", &v) != 0)
-            RegSetDword(k, "ACP", NLS_CP_DEFAULT_ACP);
-        if (RegGetDword(k, "OEMCP", &v) != 0)
-            RegSetDword(k, "OEMCP", NLS_CP_DEFAULT_OEMCP);
+        reg_default_dword(k, "ACP", NLS_CP_DEFAULT_ACP);
+        reg_default_dword(k, "OEMCP", NLS_CP_DEFAULT_OEMCP);
     }
     RegCloseKey(k);
     /* Snapshot the (possibly pre-existing) values into the SMP-safe caches

@@ -2162,8 +2162,55 @@ static void test_registry_delete_marks_hive_dirty(void)
         (void)registry_test_hive_wire(0);
 }
 
+/* Filling in the defaults leaves what is there alone, a value of another type
+ * too, and stores no heap limit nobody asked for. */
+static void test_registry_defaults_fill_gaps(void)
+{
+    HKEY theme = (HKEY)0, mem = (HKEY)0;
+    uint32_t dark = 0, was = 0, size;
+    int limit;
+
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Theme", 0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
+                         &theme, (uint32_t *)0);
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Memory", 0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0,
+                         &mem, (uint32_t *)0);
+    TEST_ASSERT_EQ(RegGetDword(theme, "DarkMode", &was), ERROR_SUCCESS, "the theme has a default");
+    limit = RegQueryValueEx(mem, "HeapMaxMiB", (uint32_t *)0, (uint32_t *)0, (uint8_t *)0, &size) == ERROR_SUCCESS;
+    TEST_ASSERT_EQ(RegSetDword(theme, "DarkMode", was ^ 1u), ERROR_SUCCESS, "which is changed");
+    TEST_ASSERT_EQ(RegSetDword(theme, "Font", 7u), ERROR_SUCCESS, "as is one to another type");
+    TEST_ASSERT_EQ(RegDeleteValue(theme, "FontSize"), ERROR_SUCCESS, "and one is gone");
+    registry_populate_defaults();
+    TEST_ASSERT(RegGetDword(theme, "DarkMode", &dark) == ERROR_SUCCESS && dark == (was ^ 1u), "the change stays");
+    TEST_ASSERT(RegGetDword(theme, "Font", &dark) == ERROR_SUCCESS && dark == 7u, "of whatever type");
+    TEST_ASSERT(RegGetDword(theme, "FontSize", &dark) == ERROR_SUCCESS && dark == 12u, "what is missing comes back");
+    TEST_ASSERT(limit || RegQueryValueEx(mem, "HeapMaxMiB", (uint32_t *)0, (uint32_t *)0, (uint8_t *)0, &size) ==
+                             ERROR_FILE_NOT_FOUND, "and no heap limit is stored");
+    (void)RegSetDword(theme, "DarkMode", was);
+    (void)RegSetString(theme, "Font", "Selawik");
+    RegCloseKey(theme);
+    RegCloseKey(mem);
+}
+
+/* Each boot has the number after the last one; and with no C: to save to, a
+ * flush says so. */
+static void test_registry_boot_number(void)
+{
+    uint32_t first = registry_count_boot();
+    HKEY key = (HKEY)0;
+    int was;
+
+    TEST_ASSERT(first != 0u && registry_count_boot() == first + 1u, "the next boot's number is one more");
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &key), ERROR_SUCCESS, "a saved key");
+    was = registry_test_hives_unavailable_swap(1);
+    TEST_ASSERT_EQ(RegFlushKey(key), ERROR_NOT_READY, "is not reported saved with no volume");
+    (void)registry_test_hives_unavailable_swap(was);
+    RegCloseKey(key);
+}
+
 void test_register_registry(void)
 {
+    test_suite_register_cat("Registry: defaults fill gaps", test_registry_defaults_fill_gaps, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: boot number", test_registry_boot_number, TEST_CAT_ABI);
     test_suite_register_cat("Registry: hive visitor failure stops the load",
                             test_registry_hive_visitor_failure, TEST_CAT_ABI);
     test_suite_register_cat("Registry: CopyTree", test_registry_copytree, TEST_CAT_ABI);

@@ -141,9 +141,9 @@ for leg in $LEGS; do
     # it records its boot-trend entry and ends with the power button (S5).
     trend=""; sd=0; [ "$cpus" = "2" ] && { trend=1; sd=1; }
     if [ "$engine" = "tcg" ]; then
-        SMOKE_TREND_BOOTS="$trend" SMOKE_SHUTDOWN="$sd" SMOKE_ENGINE=tcg SMOKE_FORCE_TCG=1 SMOKE_SMP="$cpus" bash scripts/test-smoke.sh > "$cap" 2>&1
+        SMOKE_TREND_BOOTS="$trend" SMOKE_BOOT_NUMBER="$trend" SMOKE_SHUTDOWN="$sd" SMOKE_ENGINE=tcg SMOKE_FORCE_TCG=1 SMOKE_SMP="$cpus" bash scripts/test-smoke.sh > "$cap" 2>&1
     else
-        SMOKE_TREND_BOOTS="$trend" SMOKE_SHUTDOWN="$sd" SMOKE_ENGINE="$engine" SMOKE_SMP="$cpus" bash scripts/test-smoke.sh > "$cap" 2>&1
+        SMOKE_TREND_BOOTS="$trend" SMOKE_BOOT_NUMBER="$trend" SMOKE_SHUTDOWN="$sd" SMOKE_ENGINE="$engine" SMOKE_SMP="$cpus" bash scripts/test-smoke.sh > "$cap" 2>&1
     fi
     rc=$?
     # Publish at the END of the run, not here: a LATER leg's build wipes
@@ -169,31 +169,35 @@ for leg in $LEGS; do
         [ -n "$reason" ] && printf "        ${DIM}%s${NC}\n" "$reason"
     fi
 
-    # Second boot of the same machine, after the first powered off cleanly, run
-    # now, before another leg replaces the disk and variables. Every other leg boots a fresh disk, so state a boot
-    # leaves on disk for the next was never booted: this one keeps the first
-    # boot's disk and variables and must read back its boot-trend record.
+    # The same machine twice more, now, before another leg replaces the disk and
+    # variables. Every other leg boots a fresh disk, so state a boot leaves on disk
+    # for the next was never booted. The second boot follows a clean power off and
+    # the third a power cut, for the second is stopped where it stands. Each must
+    # read back the boot-trend record and the registry's saved boot number.
     if [ "$cpus" = "2" ] && [ "$rc" = "0" ]; then
-        name="$engine-2"; blog="$LOG_DIR/boots-$name.log"
-        bcap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-boots-$name.XXXXXX")"
-        settings="SMOKE_TREND_BOOTS=2 SMOKE_KEEP_DISK=1 SMOKE_SMP=2"
-        settings="$settings SMOKE_ENGINE=$engine"
-        [ "$engine" = "tcg" ] && settings="$settings SMOKE_FORCE_TCG=1"
-        t0=$(date +%s)
-        # shellcheck disable=SC2086  # word-split on purpose: one assignment per word
-        env $settings bash scripts/test-smoke.sh > "$bcap" 2>&1
-        brc=$?
-        CAPTURES="$CAPTURES $bcap:$blog"
-        dur=$(( $(date +%s) - t0 ))
-        if [ "$brc" = "0" ]; then
-            PASS=$((PASS + 1))
-            printf "  ${GREEN}PASS${NC}  boots    %-8s %2ds   ${DIM}%s${NC}\n" "$name" "$dur" "$blog"
-        else
-            FAIL=$((FAIL + 1)); FAILED_LEGS="$FAILED_LEGS boots:$name"
-            printf "  ${RED}FAIL${NC}  boots    %-8s %2ds   ${DIM}%s${NC}\n" "$name" "$dur" "$blog"
-            reason=$(grep -a 'SMOKE TEST FAILED' "$bcap" 2>/dev/null | head -1)
-            [ -n "$reason" ] && printf "        ${DIM}%s${NC}\n" "$reason"
-        fi
+        for boot in 2 3; do
+            name="$engine-$boot"; blog="$LOG_DIR/boots-$name.log"
+            bcap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-boots-$name.XXXXXX")"
+            settings="SMOKE_TREND_BOOTS=$boot SMOKE_BOOT_NUMBER=$boot SMOKE_KEEP_DISK=1 SMOKE_SMP=2"
+            settings="$settings SMOKE_ENGINE=$engine"
+            [ "$engine" = "tcg" ] && settings="$settings SMOKE_FORCE_TCG=1"
+            t0=$(date +%s)
+            # shellcheck disable=SC2086  # word-split on purpose: one assignment per word
+            env $settings bash scripts/test-smoke.sh > "$bcap" 2>&1
+            brc=$?
+            CAPTURES="$CAPTURES $bcap:$blog"
+            dur=$(( $(date +%s) - t0 ))
+            if [ "$brc" = "0" ]; then
+                PASS=$((PASS + 1))
+                printf "  ${GREEN}PASS${NC}  boots    %-8s %2ds   ${DIM}%s${NC}\n" "$name" "$dur" "$blog"
+            else
+                FAIL=$((FAIL + 1)); FAILED_LEGS="$FAILED_LEGS boots:$name"
+                printf "  ${RED}FAIL${NC}  boots    %-8s %2ds   ${DIM}%s${NC}\n" "$name" "$dur" "$blog"
+                reason=$(grep -a 'SMOKE TEST FAILED' "$bcap" 2>/dev/null | head -1)
+                [ -n "$reason" ] && printf "        ${DIM}%s${NC}\n" "$reason"
+                break      # the next boot would only repeat it
+            fi
+        done
     fi
 done
 
