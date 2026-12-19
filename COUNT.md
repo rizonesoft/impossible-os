@@ -35,12 +35,12 @@
 | **Shell scripts** (`.sh`)         |     148 |     114972 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7494 |
-| **Python** (`.py`)                |     469 |     233583 |
+| **Python** (`.py`)                |     469 |     233591 |
 | **JavaScript** (`.js`)            |       5 |       2132 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2453 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **738** | **365166** |
+| **Subtotal**                      | **738** | **365174** |
 
 ## Documentation & Project Metadata
 
@@ -58,11 +58,11 @@
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1718** |  **979557** |
+| **Core code + tooling**                              | **1718** |  **979565** |
 | **Supporting text + metadata**                       |  **866** |  **228080** |
-| **Written here**                                     | **2584** | **1207637** |
+| **Written here**                                     | **2584** | **1207645** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3199** | **1698157** |
+| **All lines in tree**                                | **3199** | **1698165** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,698,157 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,698,165 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 18 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 979,557 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 979,565 lines
 > written here imply **124 developers** working for **9 month(s), 18 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-19 20:30 · commit `92622cb07`*
+*Last updated: 2026-12-19 20:48 · commit `855e18513`*
