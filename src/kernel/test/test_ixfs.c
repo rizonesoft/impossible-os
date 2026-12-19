@@ -4859,7 +4859,7 @@ static void test_hive_refuses_double_names(void)
     TEST_ASSERT_EQ(hive_save(&top, log), 0, "a journal of more keys than the registry holds");
     src = hive_source_for_test(file, from);
     TEST_ASSERT(src && ixfs_strcmp(src, file), "does not go over the whole hive");
-    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "and does not load");
+    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_OUTOFMEMORY, "and there is no room to load it");
     top.children[0] = &kid[0];
     TEST_KLOG_EXPECT("hive", "cannot be read; not saved");
     TEST_ASSERT_EQ(hive_save(&top, file), -1, "a save leaves it as it is");

@@ -3771,6 +3771,7 @@ typedef struct {
     uint8_t *buf;           /* the header page, then the payload */
     uint32_t pages;
     uint32_t len;           /* header and payload */
+    uint8_t  too_large;     /* read: not taken in, for more names than there is room for */
 } hive_image_t;
 
 static hive_header_t *hive_image_header(const hive_image_t *img)
@@ -3830,15 +3831,7 @@ static int hive_read_header(struct vfs_node *f, const char *path, hive_header_t 
              (uint64_t)hdr->version);
         return HIVE_UNREAD;
     }
-    if (!hive_header_fields_ok(hdr))
-        return HIVE_NONE;
-    /* Told by its header alone: passed over, and kept for a system with the room. */
-    if (hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE) {
-        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than this system has room for", path,
-             (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
-        return HIVE_UNREAD;
-    }
-    return HIVE_WHOLE;
+    return hive_header_fields_ok(hdr) ? HIVE_WHOLE : HIVE_NONE;
 }
 
 /* Whether a load would take the records of an image. */
@@ -3881,11 +3874,19 @@ static int hive_read_file(const char *path, hive_image_t *img)
     int rc = HIVE_UNREAD;
 
     img->buf = (uint8_t *)0;
+    img->too_large = 0;
     if (!f)
         return HIVE_UNREAD;
     hdr = (hive_header_t *)pmm_alloc_run(1);
     if (hdr)
         rc = hive_read_header(f, path, hdr);
+    /* Told by its header alone: passed over, and kept for a system with the room. */
+    if (rc == HIVE_WHOLE && (hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE)) {
+        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than this system has room for", path,
+             (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
+        img->too_large = 1;
+        rc = HIVE_UNREAD;
+    }
     if (rc == HIVE_WHOLE) {
         img->len = HIVE_HEADER_SIZE + hdr->data_size;
         img->pages = (img->len + (uint32_t)PMM_FRAME_SIZE - 1u) / (uint32_t)PMM_FRAME_SIZE;
@@ -4622,8 +4623,10 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path, 
     reg_leave(flags);
     if (rc != ERROR_SUCCESS)
         return rc;
-    if (!vfs_is_mounted(filepath[0]) || hive_read_file(filepath, &img) != HIVE_WHOLE)
+    if (!vfs_is_mounted(filepath[0]))
         return ERROR_BADDB;
+    if (hive_read_file(filepath, &img) != HIVE_WHOLE)
+        return img.too_large ? ERROR_OUTOFMEMORY : ERROR_BADDB;
 
     /* The tree may have changed while the file was read, so all of it is looked up
      * again, and from here to the last value it is one hold: a reader sees the key as
