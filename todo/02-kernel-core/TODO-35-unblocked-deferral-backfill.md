@@ -145,6 +145,10 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] IXFS gives a file the block after its last, or a free run long enough for the write, so fewer files reach the four-extent limit (round 4)
 - [x] Failed busy-hive test can flush test state over the real SOFTWARE hive
   - Fixed: its real path comes back only once every worker has ended (round 4)
+- [x] A key lookup compares names of the same hash only, so a load of hundreds of names that share a bucket stays short (performance pass)
+- [x] A save sizes the tree once, writes it in the next hold and sums it once (performance pass)
+- [x] The saving thread takes no lock for a hive that has not changed, and looks for no folder for one that is held (performance pass)
+- [x] IXFS looks for a free run only in groups that have free blocks (performance pass)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.

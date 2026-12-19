@@ -132,6 +132,7 @@ typedef struct reg_key {
     struct reg_key    *parent;       /* Parent key (NULL for roots)  */
     struct reg_key    *children[REG_CHILD_BUCKETS]; /* FNV-1a hash buckets */
     struct reg_key    *hash_next;    /* Collision chain within bucket */
+    uint32_t           name_hash;    /* Of the folded name; set where the key is linked */
     uint32_t           child_count;  /* Number of child keys         */
     reg_value_t       *values;       /* Linked list of values        */
     uint32_t           value_count;  /* Number of values             */
@@ -646,6 +647,12 @@ const char *hive_source_for_test(const char *path, char *out);
 /* Times a hive was marked, and hives marked and trees read for a save without the
  * lock that every change is made under, each since the last call. */
 uint32_t registry_test_mark_count(void);
+/* What the calling thread has the registry do, counted from _begin on. */
+enum reg_work { REG_WORK_CHILD_COMPARE, REG_WORK_MEASURE, REG_WORK_CRC, REG_WORK_HIVE_ROOT, REG_WORK_HIVE_DIR,
+                REG_WORK_COUNT };
+void registry_test_work_begin(void);
+uint32_t registry_test_work_end(uint32_t out[REG_WORK_COUNT]);     /* all of it together */
+uint32_t registry_test_name_hash(const char *name);
 uint32_t registry_test_unlocked_marks(void);
 /* 1 when the last stop record was written with interrupts on. */
 uint32_t registry_test_stop_interruptible(void);

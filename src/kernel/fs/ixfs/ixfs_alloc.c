@@ -173,11 +173,12 @@ uint32_t ixfs_alloc_block(struct ixfs_volume *vol)
 /* Allocate the next block of a file whose block before it is AFTER (0: none), with WANT
  * still to come, itself included. An inode maps few runs, so the block that goes on
  * from AFTER is taken when it is free, and else the first of a run that holds them
- * all, or of the longest there is in the first IXFS_RUN_SCAN blocks looked at. */
+ * all, or of the longest there is in the first IXFS_RUN_SCAN blocks looked at. A
+ * group with none free is not looked through. */
 uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_t want)
 {
     uint32_t total = vol->sb.s_total_blocks, g = vol->sb.s_data_start / IXFS_BLOCKS_PER_GROUP;
-    uint32_t covered = vol->group_count * IXFS_BLOCKS_PER_GROUP, b, end, run = 0, best = 0, best_run = 0;
+    uint32_t covered = vol->group_count * IXFS_BLOCKS_PER_GROUP, b, looked = 0, run = 0, best = 0, best_run = 0;
 
     if (total > covered)
         total = covered;
@@ -190,8 +191,13 @@ uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_
     b = vol->groups[g].bg_next_free;
     if (b < vol->sb.s_data_start)
         b = vol->sb.s_data_start;
-    end = b < total && total - b > IXFS_RUN_SCAN ? b + IXFS_RUN_SCAN : total;
-    for (; b < end && best_run < want; b++) {
+    for (; b < total && looked < IXFS_RUN_SCAN && best_run < want; b++) {
+        if (vol->groups[b / IXFS_BLOCKS_PER_GROUP].bg_free == 0) {
+            b |= IXFS_BLOCKS_PER_GROUP - 1u;    /* its last block */
+            run = 0;
+            continue;
+        }
+        looked++;
         run = bitmap_test(vol->block_bitmap, b) ? 0 : run + 1u;
         if (run > best_run) {
             best_run = run;

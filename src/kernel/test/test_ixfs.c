@@ -4447,6 +4447,7 @@ static void hive_flush_hang(reg_key_t *parent, reg_key_t *root)
 
     __builtin_memset(parent, 0, sizeof(*parent));
     ixfs_strcpy(root->name, "SYSTEM", (uint32_t)sizeof(root->name));
+    root->name_hash = registry_test_name_hash(root->name);
     for (b = 0; b < sizeof(parent->children) / sizeof(parent->children[0]); b++)
         parent->children[b] = root;             /* whichever bucket the name hashes to */
 }
@@ -4487,6 +4488,7 @@ static void test_hive_flush_waits_for_save(void)
     uint8_t marks[REG_HIVE_COUNT] = {0};
     uint32_t writes = 0, before, i, pass;
     uint64_t end;
+    uint32_t work[REG_WORK_COUNT];
     HKEY k = (HKEY)0;
     int was, tid, in_time;
 
@@ -4557,6 +4559,7 @@ static void test_hive_flush_waits_for_save(void)
     __builtin_memset(&soft, 0, sizeof(soft));
     hive_flush_hang(&soft_in, &soft);
     ixfs_strcpy(soft.name, "SOFTWARE", (uint32_t)sizeof(soft.name));
+    soft.name_hash = registry_test_name_hash(soft.name);
     registry_test_hive_swap(1, &other_at, &other_path);
     (void)registry_test_hive_dirty_swap(1, HIVE_MARK_DIRTY);
     tid = kthread_create(hive_due_worker, (void *)0, 0);
@@ -4580,6 +4583,19 @@ static void test_hive_flush_waits_for_save(void)
     registry_test_save_hold(file, 0);
     TEST_ASSERT(registry_test_flush_due() == 0 && registry_test_hive_dirty_swap(0, 0) == HIVE_MARK_CLEAN &&
                     ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'O', "and is saved at the next turn");
+    registry_test_work_begin();
+    (void)registry_test_flush_due();
+    (void)registry_test_work_end(work);
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_ROOT], 0u, "a turn with nothing to save looks no hive up");
+    (void)registry_test_hive_held_swap(0, 1);
+    (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
+    TEST_ASSERT_EQ(registry_flush_checked(), 1, "a held hive is not saved");
+    registry_test_work_begin();
+    TEST_ASSERT_EQ(registry_flush_checked(), 1, "nor at the next try");
+    (void)registry_test_work_end(work);
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_DIR], 0u, "which looks for no folder");
+    (void)registry_test_hive_held_swap(0, 0);
+    TEST_ASSERT_EQ(registry_flush_checked(), 0, "and is once it is not held");
     registry_test_save_hold(file, 1);
     (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
     __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
@@ -4701,6 +4717,87 @@ static void test_hive_grows(void)
     if (file[0])
         (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
+}
+
+/* The work a lookup and a save do does not grow where it need not: a name is compared
+ * with one of the same hash only, and a save sizes the tree once and sums it once. */
+static void test_hive_work_is_bounded(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    enum { KIDS = 64 };
+    static reg_key_t top, kid[KIDS];
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t work[REG_WORK_COUNT], writes = 0, i, b;
+    char file[] = "Z:\\W.HIV";
+
+    __builtin_memset(&top, 0, sizeof(top));
+    __builtin_memset(kid, 0, sizeof(kid));
+    for (i = 0; i < KIDS; i++) {                /* all of them in every bucket's chain */
+        kid[i].name[0] = (char)('A' + i / 26u);
+        kid[i].name[1] = (char)('A' + i % 26u);
+        kid[i].name_hash = registry_test_name_hash(kid[i].name);
+        kid[i].hash_next = i + 1u < KIDS ? &kid[i + 1u] : (reg_key_t *)0;
+    }
+    for (b = 0; b < REG_CHILD_BUCKETS; b++)
+        top.children[b] = &kid[0];
+    registry_test_work_begin();
+    TEST_ASSERT(registry_test_child(&top, "ZZ", 0) == (reg_key_t *)0, "a name that is not there");
+    (void)registry_test_work_end(work);
+    TEST_ASSERT_EQ(work[REG_WORK_CHILD_COMPARE], 0u, "is compared with none of the 64 in its chain");
+    registry_test_work_begin();
+    TEST_ASSERT(registry_test_child(&top, "cl", 0) == &kid[63], "the last of them is found, in any case");
+    (void)registry_test_work_end(work);
+    TEST_ASSERT_EQ(work[REG_WORK_CHILD_COMPARE], 1u, "by one compare");
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    registry_test_work_begin();
+    TEST_ASSERT_EQ(ixfs_hv_save(file, 'P'), 0, "a first save");
+    (void)registry_test_work_end(work);
+    TEST_ASSERT_EQ(work[REG_WORK_MEASURE], 1u, "sizes the tree once");
+    TEST_ASSERT_EQ(work[REG_WORK_CRC], 2u, "and sums its records once and its header once");
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A run is looked for past groups that are full, not only in the first blocks of the disk. */
+static void test_ixfs_alloc_skips_full_groups(void)
+{
+    enum { GROUPS = 4 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(bits, GROUPS * IXFS_BLOCKS_PER_GROUP / 8u);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    const uint32_t last = (GROUPS - 1u) * IXFS_BLOCKS_PER_GROUP;
+    uint32_t i;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(bits, 0xFF, GROUPS * IXFS_BLOCKS_PER_GROUP / 8u);
+    vol->block_bitmap = (uint8_t *)bits;
+    vol->sb.s_total_blocks = GROUPS * IXFS_BLOCKS_PER_GROUP;
+    vol->sb.s_data_start = 100u;
+    bitmap_clear(vol->block_bitmap, last + 7u);         /* one alone, then four in a row */
+    for (i = 0; i < 4u; i++)
+        bitmap_clear(vol->block_bitmap, last + 20u + i);
+    vol->sb.s_free_blocks = 5u;
+    ixfs_init_groups(vol);
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 4u), last + 20u, "past three full groups, where four fit");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 1u), last + 7u, "one alone takes the first");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, last + 20u, 3u), last + 21u, "and the file goes on");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 9u), last + 22u, "more than there is begins in what is left");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 9u), last + 23u, "to the last");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 9u), 0u, "and then there is none");
 }
 
 /* A block goes on from the one before it, or begins a run with room for the rest. */
@@ -5175,6 +5272,7 @@ static void test_hive_flush_after_a_save_that_fails(void)
     __builtin_memset(&soft, 0, sizeof(soft));
     hive_flush_hang(&soft_in, &soft);
     ixfs_strcpy(soft.name, "SOFTWARE", (uint32_t)sizeof(soft.name));
+    soft.name_hash = registry_test_name_hash(soft.name);
     (void)registry_test_hive_dirty_swap(1, HIVE_MARK_DIRTY);
     TEST_ASSERT(registry_test_flush_due() == 0 && m.writes > writes, "and saves another that changed");
     TEST_ASSERT(registry_test_hive_dirty_swap(1, 0) == 0 && registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY) ==
@@ -7207,6 +7305,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry: one change marks its hive once", test_hive_marks_once, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive that grows is saved", test_hive_grows, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a file's next block goes on from its last", test_ixfs_alloc_runs, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a run is found past full groups", test_ixfs_alloc_skips_full_groups, TEST_CAT_FS);
+    test_suite_register_cat("Registry: a save does its work once", test_hive_work_is_bounded, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save after a failed device flush",
                             test_ixfs_hive_save_after_failed_flush, TEST_CAT_FS);

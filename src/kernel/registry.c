@@ -236,11 +236,42 @@ static uint32_t reg_fnv1a(const char *name)
     return hash;
 }
 
-/* Compute bucket index from hash */
-static uint32_t reg_bucket(const char *name)
+#ifdef KERNEL_TESTS
+static const struct thread *s_work_thread;
+static uint32_t s_work[REG_WORK_COUNT];
+
+static void reg_work(enum reg_work what)
 {
-    return reg_fnv1a(name) & (REG_CHILD_BUCKETS - 1);
+    const struct thread *t = __atomic_load_n(&s_work_thread, __ATOMIC_RELAXED);
+
+    if (t && t == thread_current())
+        s_work[what]++;
 }
+
+void registry_test_work_begin(void)
+{
+    reg_memset(s_work, 0, sizeof(s_work));
+    __atomic_store_n(&s_work_thread, thread_current(), __ATOMIC_RELAXED);
+}
+
+uint32_t registry_test_work_end(uint32_t out[REG_WORK_COUNT])
+{
+    uint32_t i, all = 0;
+
+    __atomic_store_n(&s_work_thread, (const struct thread *)0, __ATOMIC_RELAXED);
+    for (i = 0; i < REG_WORK_COUNT; i++)
+        all += out[i] = s_work[i];
+    return all;
+}
+
+uint32_t registry_test_name_hash(const char *name)
+{
+    return reg_fnv1a(name);
+}
+#define REG_WORK(what) reg_work(what)
+#else
+#define REG_WORK(what) ((void)0)
+#endif
 
 /* ---- Pool allocators ---- */
 
@@ -489,8 +520,10 @@ static reg_key_t *reg_predefined_locked(HKEY hkey)
 
 static void reg_add_child(reg_key_t *parent, reg_key_t *child)
 {
-    uint32_t b = reg_bucket(child->name);
+    uint32_t b;
 
+    child->name_hash = reg_fnv1a(child->name);
+    b = child->name_hash & (REG_CHILD_BUCKETS - 1);
     child->hash_next = parent->children[b];
     parent->children[b] = child;
     child->parent = parent;
@@ -499,10 +532,17 @@ static void reg_add_child(reg_key_t *parent, reg_key_t *child)
 
 static reg_key_t *reg_find_child(const reg_key_t *parent, const char *name)
 {
-    reg_key_t *c = parent->children[reg_bucket(name)];
+    const uint32_t hash = reg_fnv1a(name);
+    reg_key_t *c = parent->children[hash & (REG_CHILD_BUCKETS - 1)];
 
-    while (c && reg_stricmp(c->name, name) != 0)
-        c = c->hash_next;
+    /* A load looks up each of hundreds of names in one hold: the hash says no first. */
+    for (; c; c = c->hash_next) {
+        if (c->name_hash != hash)
+            continue;
+        REG_WORK(REG_WORK_CHILD_COMPARE);
+        if (reg_stricmp(c->name, name) == 0)
+            break;
+    }
     return c;
 }
 
@@ -2006,7 +2046,7 @@ long RegCloseKey(HKEY hKey)
 /* Take a child out of its parent's hash buckets. */
 static void reg_remove_child(reg_key_t *parent, reg_key_t *child)
 {
-    reg_key_t **pp = &parent->children[reg_bucket(child->name)];
+    reg_key_t **pp = &parent->children[child->name_hash & (REG_CHILD_BUCKETS - 1)];
 
     while (*pp && *pp != child)
         pp = &(*pp)->hash_next;
@@ -3568,6 +3608,7 @@ void registry_populate_defaults(void)
 
 static uint32_t hive_crc32(const uint8_t *data, uint32_t len)
 {
+    REG_WORK(REG_WORK_CRC);
     return kcrc32(data, len);
 }
 
@@ -3577,6 +3618,7 @@ typedef struct {
     uint8_t *buf;
     uint32_t pos;
     uint32_t cap;
+    uint32_t keys, values;  /* written so far */
 } hive_buf_t;
 
 static int hive_buf_write_u16(hive_buf_t *b, uint16_t v)
@@ -3618,6 +3660,8 @@ static int hive_measure(const reg_key_t *key, uint32_t depth, uint32_t *nkeys, u
 
     if (depth > HIVE_MAX_PARSE_DEPTH)
         return -1;
+    if (depth == 0)
+        REG_WORK(REG_WORK_MEASURE);
     (*nkeys)++;
     *bytes += 6u + (uint32_t)reg_strlen(key->name);
 
@@ -3638,35 +3682,31 @@ static int hive_measure(const reg_key_t *key, uint32_t depth, uint32_t *nkeys, u
     return 0;
 }
 
-/* Serialize one key and its values, then recurse into children */
-static int hive_serialize_key(hive_buf_t *buf, const reg_key_t *key)
+/* Serialize one key and its values, then recurse into children: 0, or -1 when
+ * it does not fit or nests too deep, which hive_measure then tells apart. */
+static int hive_serialize_key(hive_buf_t *buf, const reg_key_t *key, uint32_t depth)
 {
     uint16_t name_len = (uint16_t)reg_strlen(key->name);
     uint16_t val_count = (uint16_t)key->value_count;
     uint16_t child_count = 0;
     reg_value_t *v;
-    uint32_t b;
+    uint32_t b, count_at;
 
-    /* Count only NON-volatile children: volatile keys are RAM-only and are not
-     * emitted below, so the written child_count must match the records actually
-     * serialized or reload walks past the payload. */
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = key->children[b];
-        while (c) {
-            if (!(c->flags & REG_FLAG_VOLATILE)) child_count++;
-            c = c->hash_next;
-        }
-    }
+    if (depth > HIVE_MAX_PARSE_DEPTH)
+        return -1;
+    buf->keys++;
 
     /* Write key record: [name_len][name][value_count][child_count] */
     if (hive_buf_write_u16(buf, name_len) < 0) return -1;
     if (hive_buf_write_bytes(buf, (const uint8_t *)key->name, name_len) < 0) return -1;
     if (hive_buf_write_u16(buf, val_count) < 0) return -1;
-    if (hive_buf_write_u16(buf, child_count) < 0) return -1;
+    count_at = buf->pos;
+    if (hive_buf_write_u16(buf, 0) < 0) return -1;      /* written over below */
 
     /* Write values: [name_len][name][type][data_size][data] */
     for (v = key->values; v; v = v->next) {
         uint16_t vname_len = (uint16_t)reg_strlen(v->name);
+        buf->values++;
         if (hive_buf_write_u16(buf, vname_len) < 0) return -1;
         if (hive_buf_write_bytes(buf, (const uint8_t *)v->name, vname_len) < 0) return -1;
         if (hive_buf_write_u32(buf, v->type) < 0) return -1;
@@ -3681,12 +3721,17 @@ static int hive_serialize_key(hive_buf_t *buf, const reg_key_t *key)
         reg_key_t *c = key->children[b];
         while (c) {
             if (!(c->flags & REG_FLAG_VOLATILE)) {
-                if (hive_serialize_key(buf, c) < 0) return -1;
+                if (hive_serialize_key(buf, c, depth + 1u) < 0) return -1;
+                child_count++;
             }
             c = c->hash_next;
         }
     }
 
+    /* Volatile keys are RAM-only: a count with them in it would have a load walk
+     * past the payload. */
+    buf->buf[count_at] = (uint8_t)(child_count & 0xFF);
+    buf->buf[count_at + 1u] = (uint8_t)(child_count >> 8);
     return 0;
 }
 
@@ -3788,15 +3833,22 @@ static int hive_read_header(struct vfs_node *f, const char *path, hive_header_t 
     return hive_header_fields_ok(hdr) ? HIVE_WHOLE : HIVE_NONE;
 }
 
+/* Whether a load would take the records of an image. */
+static int hive_records_ok(const hive_image_t *img)
+{
+    const hive_header_t *hdr = hive_image_header(img);
+
+    return hive_validate_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, hdr->total_keys, hdr->total_values,
+                                 (uint32_t *)0, (uint32_t *)0) == 0;
+}
+
 static int hive_check_payload(const hive_image_t *img)
 {
     const hive_header_t *hdr = hive_image_header(img);
-    const uint8_t *data = img->buf + HIVE_HEADER_SIZE;
 
-    if (hive_crc32(data, hdr->data_size) != hdr->data_crc)
+    if (hive_crc32(img->buf + HIVE_HEADER_SIZE, hdr->data_size) != hdr->data_crc)
         return HIVE_NONE;
-    return hive_validate_payload(data, hdr->data_size, hdr->total_keys, hdr->total_values, (uint32_t *)0,
-                                 (uint32_t *)0) == 0 ? HIVE_WHOLE : HIVE_NONE;
+    return hive_records_ok(img) ? HIVE_WHOLE : HIVE_NONE;
 }
 
 /* Read the file at PATH; one that does not open is UNREAD, whatever the reason.
@@ -3961,38 +4013,40 @@ uint32_t registry_test_unlocked_reads(void)
 /* The tree at ROOT as a hive file, into IMG: 0, or -1 with nothing to free.
  * Read in one hold of the lock every change is made under, so no value is half
  * old and half new; the copy is at most HIVE_MAX_DATA_SIZE bytes, and the
- * memory is found, and the device written, with the lock free. */
+ * memory is found, and the device written, with the lock free. The first hold
+ * only sizes the tree; the next writes it, or sizes it again when it has grown. */
 static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image_t *img)
 {
     char name[HIVE_ROOT_NAME_MAX];
     uint32_t keys, values, bytes, tries, i;
     uint64_t flags;
     hive_header_t *hdr;
-    hive_buf_t ser;
-    int rc = -1;
+    hive_buf_t ser = {0};
+    int rc = -1, written = 0;
 
     img->buf = (uint8_t *)0;
     img->pages = 0;
     for (tries = 0; tries < 4u; tries++) {
         keys = values = bytes = 0;
-        ser.pos = 0;
+        ser.pos = ser.keys = ser.values = 0;
         flags = reg_enter();
         if (!root->name[0]) {      /* deleted since it was looked up: an empty tree is not its last state */
             reg_leave(flags);
             hive_image_free(img);
             return -1;
         }
-        rc = hive_measure(root, 0, &keys, &values, &bytes);
-        if (rc == 0 && bytes <= HIVE_MAX_DATA_SIZE && img->buf &&
-            bytes <= img->pages * (uint32_t)PMM_FRAME_SIZE - HIVE_HEADER_SIZE) {
+        if (img->buf) {
             ser.buf = img->buf + HIVE_HEADER_SIZE;
-            ser.cap = bytes;
-            rc = hive_serialize_key(&ser, root);
+            ser.cap = img->pages * (uint32_t)PMM_FRAME_SIZE - HIVE_HEADER_SIZE;
+            if (ser.cap > HIVE_MAX_DATA_SIZE)
+                ser.cap = HIVE_MAX_DATA_SIZE;
+            written = hive_serialize_key(&ser, root, 0) == 0;
 #ifdef KERNEL_TESTS
             if (!spin_is_locked(&reg_lock))
                 s_unlocked_reads++;
 #endif
         }
+        rc = written ? 0 : hive_measure(root, 0, &keys, &values, &bytes);
         for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
             name[i] = root->name[i];
         for (; i < HIVE_ROOT_NAME_MAX; i++)     /* nothing of the name an earlier try saw */
@@ -4004,9 +4058,8 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
             hive_image_free(img);
             return -1;
         }
-        if (ser.pos != 0)
+        if (written)
             break;
-        /* The first pass only sizes it; a later one found it grown meanwhile. */
         hive_image_free(img);
         img->pages = (HIVE_HEADER_SIZE + bytes) / (uint32_t)PMM_FRAME_SIZE + 1u;
         img->buf = (uint8_t *)pmm_alloc_run(img->pages);
@@ -4015,7 +4068,7 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
             return -1;
         }
     }
-    if (ser.pos == 0) {
+    if (!written) {
         hive_image_free(img);
         return -1;
     }
@@ -4025,8 +4078,8 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     hdr->magic        = HIVE_MAGIC;
     hdr->version      = HIVE_VERSION;
     hdr->timestamp    = uptime_ns();
-    hdr->total_keys   = keys;
-    hdr->total_values = values;
+    hdr->total_keys   = ser.keys;
+    hdr->total_values = ser.values;
     hdr->data_offset  = HIVE_HEADER_SIZE;
     hdr->data_size    = ser.pos;
     hdr->data_crc     = hive_crc32(img->buf + HIVE_HEADER_SIZE, ser.pos);
@@ -4035,7 +4088,7 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     img->len = HIVE_HEADER_SIZE + ser.pos;
 
     /* What a load would say of it, before it replaces what one accepts. */
-    if (!hive_header_fields_ok(hdr) || hive_check_payload(img) != HIVE_WHOLE) {
+    if (!hive_header_fields_ok(hdr) || !hive_records_ok(img)) {
         klog(LOG_ERROR, "hive", "'%s' not saved: no load would take the tree; the last copy is kept", filepath);
         hive_image_free(img);
         return -1;
@@ -4727,6 +4780,7 @@ static void hive_table_init(void)
 /* Find the sub-key pointer for a hive descriptor. Needs reg_lock. */
 static reg_key_t *hive_desc_root(const hive_desc_t *h)
 {
+    REG_WORK(REG_WORK_HIVE_ROOT);
     if (!h->parent_ptr || !*h->parent_ptr)
         return (reg_key_t *)0;
     return reg_find_child(*h->parent_ptr, h->sub_name);
@@ -4808,7 +4862,10 @@ static int hive_flush_locked(hive_desc_t *h, reg_key_t *root, const char *filepa
     int rc = 0;
     uint8_t was, saving = HIVE_MARK_SAVING;
 
-    /* The thread that saves them all waits for no hive another save is at. */
+    /* The thread that saves them all has nothing to do with a hive that has not
+     * changed, and waits for none another save is at. */
+    if (mode == HIVE_FLUSH_DUE && __atomic_load_n(dirty, __ATOMIC_SEQ_CST) == HIVE_MARK_CLEAN)
+        return 0;
     if (mode != HIVE_FLUSH_DUE)
         mutex_lock(lock);
     else if (!mutex_trylock(lock))
@@ -4833,9 +4890,11 @@ static int hive_flush_locked(hive_desc_t *h, reg_key_t *root, const char *filepa
     if (!root)
         rc = was || !h ? -1 : 0;
     else if (was || always) {
-        if (h && h->wait_ms)
+        const int held = h && __atomic_load_n(&h->held, __ATOMIC_SEQ_CST);
+
+        if (h && h->wait_ms && !held)
             (void)hive_ensure_dir(filepath);    /* that may be why the last one failed */
-        rc = h && __atomic_load_n(&h->held, __ATOMIC_SEQ_CST) ? -1 : hive_save_locked(root, filepath);
+        rc = held ? -1 : hive_save_locked(root, filepath);
     }
     if (h && (was || always))
         hive_note_result(h, rc);
@@ -5070,6 +5129,7 @@ static int hive_ensure_dir(const char *path)
     uint32_t j;
     int rc = 0;
 
+    REG_WORK(REG_WORK_HIVE_DIR);
     for (j = 0; path[j] && j < sizeof(dir); j++) {
         if (j > 2u && path[j] == '\\') {
             dir[j] = '\0';
