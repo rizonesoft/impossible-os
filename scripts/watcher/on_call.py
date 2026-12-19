@@ -15,6 +15,7 @@ The operator allowed this start on 2026-12-16, as the one exception to "a run st
 - a runner that is open stays the operator's: it is never replaced. One with nothing left to do, such as one that waits
   for another project's work, is woken where it is, whatever its engine: one line typed into its empty prompt, once a
   request, never over a draft or into a turn. With less than 20% of its usage left it is not, and Oliver says so;
+- Codex has no such floor until the end of 2026-12-26 (operator, 2026-12-19);
 - one start a request. A start that fails, or a session that ends with the request open, is reported, not repeated;
 - `.conclave/on-call.toml` switches each project's starts on or off.
 
@@ -50,6 +51,9 @@ LONG_MIN = 360
 KEEP_DAYS = 30
 STARTING_MIN = 240                                     # a campaign checks its project first, in its window: Brand for hours
 LEAST = 20                                             # percent of its usage a runner must have left to be started
+# No floor until then, in the operator's own time (operator, 2026-12-19, Telegram: "for the next week, please ignore the 20% for
+# Codex limit"; past its limit Codex runs on credits he holds for it). It ends by itself.
+NO_FLOOR = {"codex": datetime.datetime(2026, 12, 27, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))}
 ORDER = ("agy", "claude", "codex")             # Codex last: it costs the most, and every review needs it
 LABEL = {"agy": "Gemini", "codex": "Codex", "claude": "Claude"}
 CADENCE = pathlib.Path.home() / "cadence/bin/cadence"
@@ -330,7 +334,7 @@ def nudge(world, p, state, act, waiting):
     if not isinstance(runner, tuple) or world.idle(runner) != "idle":
         return
     usage = world.usage()
-    if low(usage, runner[1]):
+    if low(usage, runner[1], world.now()):
         return out_of_usage(world, p, state, new, usage, runner[1])
     if not world.type(runner, f"One more open request to {p['lane']} came in: {', '.join(r['id'] for r in new)}. Take it "
                               "too, still on call."):
@@ -406,13 +410,17 @@ def follow(world, p, state, reqs):
         world.tell(f"{name} on call", f"Finished and closed: {len(act['ids'])} request(s) done.", stay=False)
 
 
-def low(usage, engine):
-    return usage[engine][0] is not None and usage[engine][0] < LEAST
+def least(engine, now):
+    return 0 if engine in NO_FLOOR and now < NO_FLOOR[engine] else LEAST
 
 
-def choose(usage):
+def low(usage, engine, now):
+    return usage[engine][0] is not None and usage[engine][0] < least(engine, now)
+
+
+def choose(usage, now):
     """The first runner in the operator's order with enough of its usage left, or None."""
-    return next((e for e in ORDER if usage[e][0] is not None and usage[e][0] >= LEAST), None)
+    return next((e for e in ORDER if usage[e][0] is not None and usage[e][0] >= least(e, now)), None)
 
 
 def out_of_usage(world, p, state, reqs, usage, open_engine=None):
@@ -478,7 +486,7 @@ def beside(world, p, state, fresh):
         return
     if got == "idle":
         usage, engine = world.usage(), runner[1]
-        if low(usage, engine):
+        if low(usage, engine, world.now()):
             return out_of_usage(world, p, state, fresh, usage, engine)
         shown = world.seen(runner[0])
         if not shown and f"window {fresh[0]['id']}" not in state["told"]:      # it would work unseen: a window first
@@ -516,10 +524,10 @@ def consider(world, p, state, reqs):
                 for r in fresh:
                     once(world, seen, f"left {r['id']}", f"{name} has a request waiting",
                          f"{line([r])}. Not started: the checkout has {left}. Start the runner yourself.")
-            elif choose(usage) is None:
+            elif choose(usage, world.now()) is None:
                 out_of_usage(world, p, state, fresh, usage)
             else:
-                return begin(world, p, state, fresh, choose(usage))
+                return begin(world, p, state, fresh, choose(usage, world.now()))
     report_waits(world, p, state, waiting)
 
 

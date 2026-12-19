@@ -17,6 +17,9 @@ import usage_left  # noqa: E402
 T0 = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
 
 
+DATED = dict(on_call.NO_FLOOR)
+
+
 class Fake(on_call.World):
     def __init__(self):
         self.clock, self.reqs, self.calls, self.told = T0, [], [], []
@@ -108,7 +111,8 @@ def project(name="Brand", lane="impossible/brand", enabled=True):
 
 
 @pytest.fixture
-def desk(tmp_path):
+def desk(tmp_path, monkeypatch):
+    monkeypatch.setattr(on_call, "NO_FLOOR", {})            # the rule as it always is; its dated exception has its own test
     world, state = Fake(), on_call.load_state(tmp_path / "state.json")
     projects = [project(), project("OS", "impossible/main", False)]
 
@@ -413,6 +417,25 @@ def test_without_usage_nothing_starts_oliver_writes_once_and_it_starts_after_the
     world.percent["agy"] = 100
     passes()
     assert world.calls.count("start") == 1
+
+
+def test_codex_has_no_floor_until_the_end_of_the_operators_week(desk, monkeypatch):
+    """Operator, 2026-12-19: ignore the 20% limit for Codex for a week; only that one."""
+    world, _state, _projects, passes = desk
+    monkeypatch.setattr(on_call, "NO_FLOOR", {"codex": DATED["codex"]})
+    last = datetime.datetime(2026, 12, 26, 21, 59, tzinfo=datetime.timezone.utc)              # 23:59 where the operator is
+    after = last + datetime.timedelta(minutes=1)
+    assert not on_call.low({"codex": (0, "")}, "codex", last) and on_call.low({"codex": (19, "")}, "codex", after)
+    for engine in ("agy", "claude"):
+        assert on_call.low({engine: (19, "")}, engine, last)
+    few = {"agy": (3, ""), "claude": (1, ""), "codex": (0, "")}
+    assert on_call.choose(few, last) == "codex" and on_call.choose(few, after) is None
+    assert on_call.choose({**few, "agy": (40, "")}, last) == "agy"                            # the order stays
+    world.live, world.ours, world.wakes = True, False, "sent"
+    world.percent["codex"], world.clock = 12, last - datetime.timedelta(hours=1)
+    world.ask("a")
+    passes(2)
+    assert len(world.woken) == 1 and not world.sent
 
 
 def test_a_later_request_gets_its_own_message(desk):
