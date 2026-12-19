@@ -723,6 +723,9 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [ ] A load whose key is unloaded meanwhile says so (`ERROR_KEY_DELETED`), also when a key above the one asked for went
   - From §17 (P2 at `2897e63ed`): the key itself is done; with a key above it gone the load still returns no memory
   - Test: a watcher unloads `SYSTEM\MarkU` as a load into `SYSTEM\MarkU\In` makes it
+- [ ] A value is found by name through an index in its key, not by a walk of the key's whole value list, for every read, write and hive load
+  - P2, performance pass 12 of §17: a load of 1,000 values over the same 1,000 compares about a million names; the registry holds 1,024 values in all
+  - The index is shared state, so it is built with the lock; test: the names compared for a load over a full key with long names that begin alike
 - [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
   - §17 completion pass (P3): a writer swaps a value between two whole patterns while a hive is saved; the saved file holds one pattern, never a mix
@@ -752,7 +755,7 @@ Raise registry value-name and value-data limits to Windows 11 parity (16 383-cha
   - Waits on s14: the heap-backed migration must land under the lock.
 - [/] Convert the five oversized stack buffers to heap/PMM-backed: `registry.c:1296` (RegGetValue expand), `2380` (hive_deserialize_key), `2524` (hive_load root), `nt_registry.c:360` + `595` (NtQueryValueKey/enum)
   - Waits on s14: the heap-backed migration must land under the lock.
-- [/] Update on-disk wire format (`hive_serialize_key`/`hive_deserialize_key`, `registry.c:2049`/`2344`): name len is u16 (16383 fits), data len already u32; bump `HIVE_VERSION` only if record layout changes + add a v1 read path
+- [/] Update on-disk wire format (`hive_serialize_key`/`hive_deserialize_key`, `registry.c:2049`/`2344`): name len is u16 (16383 fits), data len already u32; bump `HIVE_VERSION` only if record layout changes, and then keep reading version 2
   - Waits on s14: the heap-backed migration must land under the lock.
 - [/] Free heap-backed name/data on value delete + key free; no leak on `RegDeleteValue` / `RegDeleteKey` / hive unload
   - Waits on s14: the heap-backed migration must land under the lock.
@@ -897,6 +900,8 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
   - P3, reconciliation pass of section 17 at `ae44db143`, `src/kernel/test/test_fat32.c` `hx_set_version`, which clears the checksum; the comment above its test still says version 1 loads
 - [ ] The test of a tree too large to save gives its root a name, so only its size can refuse it, and saves one just inside the limit
   - P3, the same pass, `src/kernel/test/test_fat32.c` `test_fat32_hive_save_keeps_to_load_limits`
+- [ ] Before a save writes over the backup, it only learns whether the backup can be read, without a second image of up to 1 MiB in memory
+  - P3, performance pass 12 of section 17, `src/kernel/registry.c` `hive_back_up`
 
 ---
 

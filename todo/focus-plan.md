@@ -52,7 +52,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name             | none  |    75 |
 | [x]  | `D02 T12 §52` | Review follow-up: The mount check trusts one read, and power off waits for a running hive save | none  |    19 |
 | [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |    42 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     4 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     5 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    14 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none  |     7 |
@@ -80,7 +80,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                            | none  |    18 |
 | [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                    | none  |     8 |
 | [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    21 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    22 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                          | none  |    18 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                      | none  |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                            | none  |    37 |
@@ -284,4 +284,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=0c4f08ed2cab886bdf62e6a33d5e3ff6ffcf1e0c62e950920ad609d6c1f28090 -->
+<!-- track: end sha256=cd1ad8f37f47db47e38c3a4f6fa696b7c8b4863ca830d1dab4532037bc86027b -->
