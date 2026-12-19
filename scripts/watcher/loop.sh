@@ -10,7 +10,7 @@ while true; do
   [ -n "$out" ] && printf '%s\n' "$out" | sed "s/^/$(date -Is) /" >> "$D/alerts.log"
   # What main gained since the last look: was every item that left the open work done, carried or rightly excused?
   # It writes its own alerts, before it remembers where it stopped.
-  timeout --foreground 600 nice -n 19 python3 "$HERE/../item_fates.py" --since-last --state "$D" >/dev/null 2>>"$D/record.err" \
+  timeout --foreground 1500 nice -n 19 python3 "$HERE/../item_fates.py" --since-last --state "$D" >/dev/null 2>>"$D/record.err" \
     || echo "$(date -Is) ALERT item fates did not finish; the same commits are read again next time (record.err)" >> "$D/alerts.log"
   sleep 600
 done

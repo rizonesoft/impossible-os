@@ -17,6 +17,7 @@ settles against the code (`.claude/skills/watch-lanes/SKILL.md`).
 import argparse
 import collections
 import contextlib
+import datetime
 import difflib
 import functools
 import io
@@ -36,7 +37,7 @@ import deferral_owners as own  # noqa: E402
 import mechanics  # noqa: E402
 
 USE = "item-fate"
-BATCH, BUDGET, ROOM = 6, 300, 56000                        # items a question, seconds a run, characters the judge takes
+BATCH, BUDGET, ROOM = 6, 1200, 56000                       # items a question, seconds a run, characters the judge takes
 PRODUCT = ("src", "include", "user", "resources", "scripts", "tools", "Makefile", ".githooks", ".github")
 NAME = re.compile(r"`([A-Za-z_.][\w./-]{3,}?)(?:\(\))?`")
 TICKED = re.compile(r"^\s*- \[x\]\s+(.*)")
@@ -390,8 +391,9 @@ def report(root, old, new, state=None, ask=None):
     for alert in alerts:
         print(alert)
     if state and alerts:                                   # on disk before the mark moves, so a stop loses none
+        now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")      # the form check.sh cuts off
         with open(state / "alerts.log", "a", encoding="utf-8") as log:
-            log.writelines(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {alert}\n" for alert in alerts)
+            log.writelines(f"{now} {alert}\n" for alert in alerts)
             log.flush()
             os.fsync(log.fileno())
     return items

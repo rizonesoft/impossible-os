@@ -137,7 +137,8 @@ def test_a_doubt_and_a_silence_are_told_and_what_holds_is_not(repo, capsys, monk
     fates.report(repo.root, old, new, repo.root, ask)
     out = capsys.readouterr().out
     assert out.count("ALERT") == 1 and "beta" in out and "no caller" in out
-    assert (repo.root / "alerts.log").read_text().count("ALERT item doubtful") == 1
+    told = (repo.root / "alerts.log").read_text()
+    assert told.count("ALERT item doubtful") == 1 and told[26:].startswith("ALERT")        # check.sh shows a line from its 27th character
     assert [json.loads(line)["verdict"] for line in (repo.root / "item-fates.jsonl").read_text().splitlines()] == ["holds", "doubt"]
     fates.report(repo.root, old, new, None, lambda *a, **k: None)
     assert capsys.readouterr().out.count("ALERT item not judged") == 2
