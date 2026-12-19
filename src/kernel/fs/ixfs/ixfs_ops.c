@@ -524,12 +524,9 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
 {
     struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
     struct ixfs_volume *vol = v->vol;
-    uint32_t byte_offset;
-    uint32_t blk_index, blk_offset;
     uint32_t disk_block;
     struct ixfs_dir_entry *de;
     uint32_t count = 0;
-    uint32_t entries_per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_dir_entry);
     uint32_t total_entries;
     uint32_t i;
     uint8_t *data_buf;
@@ -545,17 +542,13 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
 
     /* Walk through all entries, skipping deleted ones, until we reach index */
     for (i = 0; i < total_entries; i++) {
-        byte_offset = i * sizeof(struct ixfs_dir_entry);
-        blk_index = byte_offset / IXFS_BLOCK_SIZE;
-        blk_offset = byte_offset % IXFS_BLOCK_SIZE;
-
-        disk_block = ixfs_get_block(vol, &v->inode, blk_index);
+        disk_block = ixfs_get_block(vol, &v->inode, i / IXFS_DIRENTS_PER_BLOCK);
         if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0) {
             rc = VFS_DIR_ERROR;   /* inside i_size, so a block must be there */
             break;
         }
 
-        de = (struct ixfs_dir_entry *)(data_buf + blk_offset);
+        de = (struct ixfs_dir_entry *)data_buf + i % IXFS_DIRENTS_PER_BLOCK;
 
         /* Skip free/deleted entries, and a damaged one whose name has no end */
         if (de->d_inode == 0 || !ixfs_dirent_name_ok(de))
@@ -599,8 +592,6 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
     }
 
     kfree(data_buf);
-
-    (void)entries_per_block;
 
     return rc;
 }
@@ -725,11 +716,11 @@ static int ixfs_name_state(struct vfs_node *node, const char *name)
     if (found == 1)
         d_ino = ((const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK)->d_inode;
     kfree(buf);                             /* the inode read takes a block of its own */
-    if (found == 0)
-        return ixfs_listing_size_ok(&v->inode) ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
-    if (found < 0 || ixfs_read_inode(v->vol, d_ino, &inode) != 0)
+    if (found < 0 || (found == 1 && ixfs_read_inode(v->vol, d_ino, &inode) != 0))
         return VFS_NAME_UNKNOWN;
-    return ixfs_inode_is_free(&inode) ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;
+    if (found == 1 && !ixfs_inode_is_free(&inode))
+        return VFS_NAME_PRESENT;
+    return ixfs_listing_size_ok(&v->inode) ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
 }
 
 /* Make `name` in the folder `parent` and return its node holding one
@@ -1005,9 +996,8 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
     if (!data_buf) return -1;
 
     for (i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t bi = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t bo = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t bi = i / IXFS_DIRENTS_PER_BLOCK;
+        uint32_t bo = i % IXFS_DIRENTS_PER_BLOCK;
         struct ixfs_dir_entry *de;
 
         if (bo == 0) {                  /* each listing block is read once */
@@ -1016,7 +1006,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
                 break;
         }
 
-        de = (struct ixfs_dir_entry *)(data_buf + bo);
+        de = (struct ixfs_dir_entry *)data_buf + bo;
 
         if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
             struct ixfs_inode target;

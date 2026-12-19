@@ -244,9 +244,7 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
 
     /* Scan all entries and hash them */
     for (i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t in_blk = i % IXFS_DIRENTS_PER_BLOCK;
         uint32_t disk_block;
         struct ixfs_dir_entry *de;
         uint32_t bucket_idx;
@@ -255,15 +253,15 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
         /* An index that stops at a block it could not read says so, and
          * ixfs_name_find keeps it for one lookup only: kept longer, it would
          * hide the names past that block until the folder changed. */
-        if (blk_off == 0) {
-            disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
+        if (in_blk == 0) {
+            disk_block = ixfs_get_block(vol, &v->inode, i / IXFS_DIRENTS_PER_BLOCK);
             if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0) {
                 dh->partial = 1u;
                 break;
             }
         }
 
-        de = (struct ixfs_dir_entry *)(data_buf + blk_off);
+        de = (struct ixfs_dir_entry *)data_buf + in_blk;
         if (de->d_inode == 0 || !ixfs_dirent_name_ok(de))
             continue;  /* deleted, or a damaged name lookup never matches */
 
@@ -297,9 +295,6 @@ int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *
 
     while (ni != IXFS_HASH_CHAIN_END) {
         uint32_t ei = dh->nodes[ni].entry_index;
-        uint32_t byte_off = ei * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
         uint32_t disk_block;
         struct ixfs_dir_entry *de;
 
@@ -307,11 +302,11 @@ int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *
             ni = dh->nodes[ni].next;
             continue;
         }
-        disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
+        disk_block = ixfs_get_block(vol, &v->inode, ei / IXFS_DIRENTS_PER_BLOCK);
         if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0)
             return -1;
 
-        de = (struct ixfs_dir_entry *)(data_buf + blk_off);
+        de = (struct ixfs_dir_entry *)data_buf + ei % IXFS_DIRENTS_PER_BLOCK;
         if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
             *slot = ei;
             return 1;

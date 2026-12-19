@@ -1867,15 +1867,26 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     }
     TEST_ASSERT_EQ(vol->test_block_reads, 0u, "without reading the folder again, also where names share a bucket");
     TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_PRESENT, "and zz there");
+    /* The entry 4 GiB into a listing, in a block that holds zz first too. */
+    if (v->dir_hash)
+        for (k = 0; k < v->dir_hash->node_count; k++)
+            if (v->dir_hash->nodes[k].entry_index == 4u * IXFS_DIRENTS_PER_BLOCK)
+                v->dir_hash->nodes[k].entry_index = 1048576u * IXFS_DIRENTS_PER_BLOCK;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 1048576u, 104u) == 0, "a block 4 GiB into the folder");
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_PRESENT, "is read there, not at its start");
     extents = v->inode.i_extent_count;
     v->inode.i_extent_count = 0;
     TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_UNKNOWN, "but not when its block is not read");
     v->inode.i_extent_count = extents;
     ixfs_hash_free(v);
+    __builtin_memset(&file, 0, sizeof(file));
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &file), 0, "inode 6 is freed");
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "c0a"), VFS_NAME_ABSENT, "a name with no file behind it is free");
     for (k = 0; k < 2u; k++) {              /* past the threshold, and one block */
         v->inode.i_size = (k ? 1u : 5u) * IXFS_BLOCK_SIZE - 1u;
         TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "gone"), VFS_NAME_UNKNOWN,
                        "a folder cut inside an entry proves no name missing");
+        TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "c0a"), VFS_NAME_UNKNOWN, "nor one with no file behind it");
         ixfs_hash_free(v);
     }
 }
