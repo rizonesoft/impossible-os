@@ -5298,6 +5298,63 @@ static void test_hive_marks_once(void)
                                "and a load refused for it was never started");
             }
             TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_SUCCESS, "whole again");
+
+            /* Into a key that is there, with a volatile one below it: the hive has room for all
+             * of the image, and what is not saved has none for the value that goes there. */
+            {
+                static reg_value_t in_kid;
+                uint32_t keys = REG_KEYS_UNSAVED, values = REG_VALUES_UNSAVED, was = 1u, size = sizeof(was), type = 0;
+                long full, set;
+
+                __builtin_memset(&in_kid, 0, sizeof(in_kid));
+                in_kid.name[0] = 'v';
+                in_kid.type = REG_BINARY;
+                in_kid.data_size = 4u;
+                kid.values = &in_kid;
+                kid.value_count = 1;
+                with[5] = 'V';
+                TEST_ASSERT_EQ(hive_save(t, with), 0, "a hive with a value in its key");
+                k = (HKEY)0;
+                (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkX\\Kid", 0, NULL, REG_OPTION_VOLATILE,
+                                     KEY_ALL_ACCESS, NULL, &k, NULL);
+                (void)RegCloseKey(k);
+                k = (HKEY)0;
+                (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkX", 0, KEY_ALL_ACCESS, &k);
+                (void)RegSetDword(k, "a", was);
+                (void)registry_test_hive_dirty_swap(0, 0);
+                registry_test_room_swap(REG_HIVE_COUNT, &keys, &values);
+                full = hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkX");
+                registry_test_room_swap(REG_HIVE_COUNT, &keys, &values);
+                was = 0;
+                set = RegQueryValueEx(k, "a", (uint32_t *)0, &type, (uint8_t *)&was, &size);
+                (void)RegCloseKey(k);
+                TEST_ASSERT_EQ(full, ERROR_OUTOFMEMORY, "a value with no room below a volatile key stops the load");
+                TEST_ASSERT(set == ERROR_SUCCESS && type == REG_DWORD && was == 1u, "before it sets another");
+                TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "or marks the hive");
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkX");
+            }
+            /* As deep as a hive goes, with a volatile key below: what lands there is saved by none. */
+            {
+                char deep[] = "SYSTEM\\MarkD\\2\\3\\4\\5\\6\\7\\8\\9\\A\\B\\C\\Kid";
+                const uint32_t end = (uint32_t)sizeof(deep) - 5u;
+
+                k = (HKEY)0;
+                TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, deep, 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
+                                              NULL, &k, NULL), ERROR_SUCCESS, "a volatile key below the deepest");
+                TEST_ASSERT_EQ(hive_load_key(with, k, "1\\2\\3\\4\\5\\6\\7\\8\\9\\A\\B\\C\\D\\E"), ERROR_SUCCESS,
+                               "which any depth can be loaded below");
+                (void)RegCloseKey(k);
+                deep[end] = '\0';
+                TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, deep), ERROR_SUCCESS, "takes what loads there");
+                (void)registry_test_hive_dirty_swap(0, 0);
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkD\\2\\3\\4\\5\\6\\7\\8\\9\\A\\B\\C\\Kid");
+                (void)registry_test_hive_dirty_swap(0, 0);
+                TEST_ASSERT(hive_load_key(with, HKEY_LOCAL_MACHINE, deep) == ERROR_INVALID_PARAMETER &&
+                                registry_test_hive_dirty_swap(0, 0) == HIVE_MARK_CLEAN,
+                            "and without it the same load is too deep, and makes nothing");
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkD");
+                with[5] = 'D';
+            }
         }
         {
             static char wide[REG_MAX_KEY_NAME + 2u];
