@@ -1931,20 +1931,19 @@ static void test_ixfs_unlink_all_or_nothing(void)
     inodes = vol->sb.s_free_inodes;
     blocks = vol->sb.s_free_blocks;
 
-    /* The inode's write fails; the name's; no memory; then every write, the undo too. */
-    for (k = 0; k < 4u; k++) {
-        if (k == 2u) {
-            kmalloc_fail_countdown_set(2u);
+    /* No memory for any of the three buffers; the inode's write, the name's; every write. */
+    for (k = 0; k < 6u; k++) {
+        if (k < 3u) {
+            kmalloc_fail_countdown_set(k + 1u);
         } else {
-            vol->test_write_fail_in = k == 1u ? 2u : 1u;
-            vol->test_write_fail_sticky = k == 3u;
+            vol->test_write_fail_in = k == 4u ? 2u : 1u;
+            vol->test_write_fail_sticky = k == 5u;
         }
         TEST_ASSERT_EQ(ixfs_dir_ops.unlink(&v->node, "f"), -1, "a delete that cannot be written fails");
         kmalloc_fail_countdown_clear();
         vol->test_write_fail_in = 0;
         vol->test_write_fail_sticky = 0;
-        TEST_ASSERT_EQ(vol->read_only, k == 3u ? 1 : 0, "only one that cannot be undone stops the writes");
-        vol->read_only = 0;
+        TEST_ASSERT_EQ(vol->read_only, 0, "and the volume still takes writes");
         TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "f"), VFS_NAME_PRESENT, "the file is still there");
         TEST_ASSERT(ixfs_read_inode(vol, 6u, &now) == 0 && __builtin_memcmp(&now, &file, sizeof(now)) == 0,
                     "its inode unchanged");
@@ -1955,6 +1954,16 @@ static void test_ixfs_unlink_all_or_nothing(void)
     TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "f"), VFS_NAME_ABSENT, "the name is gone");
     TEST_ASSERT(!bitmap_test(bm, 120u) && vol->sb.s_free_blocks == blocks + 1u && vol->sb.s_free_inodes == inodes + 1u,
                 "and the block and the inode are free");
+
+    /* The inode is written, and neither the name nor the undo can be. */
+    bitmap_set(bm, 120u);
+    TEST_ASSERT(ixfs_write_inode(vol, 6u, &file) == 0 && ixfs_write_block(vol, 100u, blk) == 0, "the file again");
+    vol->test_write_fail_in = 2u;
+    vol->test_write_fail_sticky = 1;
+    TEST_ASSERT_EQ(ixfs_dir_ops.unlink(&v->node, "f"), -1, "a delete that cannot be undone fails");
+    vol->test_write_fail_in = 0;
+    vol->test_write_fail_sticky = 0;
+    TEST_ASSERT(vol->read_only == 1 && bitmap_test(bm, 120u), "the writes stop, and the block is given to nobody");
 }
 
 /* A data block that cannot be read is a device error, never the end of the

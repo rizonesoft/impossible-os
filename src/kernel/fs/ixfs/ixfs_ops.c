@@ -1010,7 +1010,6 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
 
         if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
             struct ixfs_inode target, gone;
-            struct ixfs_dir_entry *was;
             uint32_t target_ino = de->d_inode;
             uint32_t j;
             int had_file;
@@ -1072,25 +1071,22 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
 
             /* The inode, then the name, and only then the blocks: freed
              * sooner, they could go to another file while a failed write left
-             * this one holding them. Either write failing is undone and the
-             * file stays. A name with a free inode behind it (kept by the
-             * mount check) has nothing to free: only the entry goes. */
+             * this one holding them. A write that fails changes nothing, so
+             * only an inode already written is put back, and the file stays.
+             * A name with a free inode behind it (kept by the mount check)
+             * has nothing to free: only the entry goes. */
             had_file = !ixfs_inode_is_free(&target);
             memset(&gone, 0, sizeof(gone));
-            ibuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE + sizeof(*was));
-            if (!ibuf) {
+            ibuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+            if (!ibuf || (had_file && ixfs_write_inode_buf(vol, target_ino, &gone, ibuf) != 0)) {
+                kfree(ibuf);
                 kfree(data_buf);
                 return -1;
             }
-            was = (struct ixfs_dir_entry *)(ibuf + IXFS_BLOCK_SIZE);
-            *was = *de;
             de->d_inode = 0;
             de->d_name[0] = '\0';
-            if ((had_file && ixfs_write_inode_buf(vol, target_ino, &gone, ibuf) != 0) ||
-                ixfs_write_block(vol, dir_block, data_buf) != 0) {
-                *de = *was;
-                if ((had_file && ixfs_write_inode_buf(vol, target_ino, &target, ibuf) != 0) ||
-                    ixfs_write_block(vol, dir_block, data_buf) != 0) {
+            if (ixfs_write_block(vol, dir_block, data_buf) != 0) {
+                if (had_file && ixfs_write_inode_buf(vol, target_ino, &target, ibuf) != 0) {
                     ixfs_enter_read_only(vol);
                     klog(LOG_ERROR, "ixfs", "delete of '%s' could not be undone; the volume is now read-only", name);
                 }
