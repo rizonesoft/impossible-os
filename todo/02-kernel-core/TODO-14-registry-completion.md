@@ -845,7 +845,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Performance passes 8 to 10: a load of a hive file that is not there looks for its name once, and one its target alone refuses reads nothing
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
-**Test checkpoint:** on an IXFS RAM disk: a save cut short after any write, or after a failed flush, leaves a whole copy that loads. On a FAT32 RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.
+**Test checkpoint:** on an IXFS RAM disk: a save cut short after any write, or after a failed flush, leaves a whole copy that loads. On a FAT32 RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive is refused as damaged.
 
 > **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS (the five FAT32 hive suites, the IXFS hive save suites and the registry flush and mark suites).
 > **Notes:**
