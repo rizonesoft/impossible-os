@@ -75,7 +75,7 @@ static int on_value(void *ctx, void *key, const char *name, uint32_t type,
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-    static uint64_t slot[4u * NAMES];
+    static uint64_t hash[NAMES];
     hive_visitor_t vis = { on_key, on_value, (void *)0 };
     uint32_t keys, values, keys2, values2;
 
@@ -97,9 +97,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         keys2 != keys || values2 != values || g_values != values)
         abort();
     /* The kernel's check by hashes finds what comparing every pair does. */
-    memset(slot, 0, sizeof(slot));
     if (keys + values <= NAMES &&
-        (hive_payload_names_once(data, (uint32_t)size, slot, 4u * NAMES) != 0) != g_twice)
+        (hive_payload_names_once(data, (uint32_t)size, keys, values, hash) != 0) != g_twice)
         abort();
     return 0;
 }

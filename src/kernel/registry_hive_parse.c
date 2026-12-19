@@ -196,30 +196,27 @@ int hive_validate_payload(const uint8_t *data, uint32_t size,
     return 0;
 }
 
-/* The names met so far in an image, each hashed with the key it is in and with
- * what it names. Keys are numbered as they come, the root 1. */
+/* The names of an image, each hashed with the key it is in and with what it names.
+ * Keys are numbered as they come, the root 1. */
 typedef struct {
-    uint64_t *slot;         /* 0: free */
-    uint32_t  mask;
+    uint64_t *hash;
+    uint32_t  count, room;
     uintptr_t keys;
 } hive_names_t;
 
-/* 0, or -1 when the key already has a KIND ('k' or 'v') of that name, in any case. */
-static int hive_name_new(hive_names_t *names, const void *parent, char kind, const char *name)
+/* KIND is 'k' or 'v': a key and a value of one key may share a name. */
+static int hive_name_note(hive_names_t *names, const void *parent, char kind, const char *name)
 {
     const uint64_t prime = 0x100000001B3ULL;
     uint64_t hash = (0xCBF29CE484222325ULL ^ (uintptr_t)parent) * prime;
-    uint32_t c, at;
+    uint32_t c;
 
     hash = (hash ^ (uint8_t)kind) * prime;
     while ((c = nls_name_fold_next(&name)) != 0)
         hash = (hash ^ c) * prime;
-    if (hash == 0)
-        hash = 1;
-    for (at = (uint32_t)(hash ^ (hash >> 32)) & names->mask; names->slot[at]; at = (at + 1u) & names->mask)
-        if (names->slot[at] == hash)
-            return -1;
-    names->slot[at] = hash;
+    if (names->count >= names->room)
+        return -1;
+    names->hash[names->count++] = hash;
     return 0;
 }
 
@@ -227,7 +224,7 @@ static void *hive_name_key(void *ctx, void *parent, const char *name)
 {
     hive_names_t *names = (hive_names_t *)ctx;
 
-    return hive_name_new(names, parent, 'k', name) == 0 ? (void *)++names->keys : (void *)0;
+    return hive_name_note(names, parent, 'k', name) == 0 ? (void *)++names->keys : (void *)0;
 }
 
 static int hive_name_value(void *ctx, void *key, const char *name, uint32_t type, const uint8_t *data, uint32_t size)
@@ -235,16 +232,57 @@ static int hive_name_value(void *ctx, void *key, const char *name, uint32_t type
     (void)type;
     (void)data;
     (void)size;
-    return hive_name_new((hive_names_t *)ctx, key, 'v', name);
+    return hive_name_note((hive_names_t *)ctx, key, 'v', name);
 }
 
-int hive_payload_names_once(const uint8_t *data, uint32_t size, uint64_t *slot, uint32_t slots)
+/* Put V in at AT of a heap of COUNT: the steps down it took. */
+static uint32_t hive_heap_put(uint64_t *heap, uint32_t count, uint32_t at, uint64_t v)
 {
-    hive_names_t names = { slot, slots - 1u, 1 };
-    const hive_visitor_t vis = { hive_name_key, hive_name_value, &names };
-    uint32_t keys, values;
+    uint32_t child, steps = 0;
 
-    return hive_parse_payload(data, size, (void *)names.keys, &vis, &keys, &values);
+    for (child = 2u * at + 1u; child < count; child = 2u * at + 1u, steps++) {
+        if (child + 1u < count && heap[child + 1u] > heap[child])
+            child++;
+        if (heap[child] <= v)
+            break;
+        heap[at] = heap[child];
+        at = child;
+    }
+    heap[at] = v;
+    return steps;
+}
+
+/* A heap sort: no order of the names makes it slower than COUNT times their depth. */
+uint64_t hive_sort_hashes(uint64_t *hash, uint32_t count)
+{
+    uint64_t steps = 0, last;
+    uint32_t i;
+
+    for (i = count / 2u; i > 0; i--)
+        steps += hive_heap_put(hash, count, i - 1u, hash[i - 1u]);
+    for (i = count; i > 1u; i--) {
+        last = hash[i - 1u];
+        hash[i - 1u] = hash[0];
+        steps += hive_heap_put(hash, i - 1u, 0, last);
+    }
+    return steps;
+}
+
+int hive_payload_names_once(const uint8_t *data, uint32_t size, uint32_t expected_keys, uint32_t expected_values,
+                            uint64_t *hash)
+{
+    hive_names_t names = { hash, 0, expected_keys + expected_values, 1 };
+    const hive_visitor_t vis = { hive_name_key, hive_name_value, &names };
+    uint32_t keys, values, i;
+
+    if (hive_parse_payload(data, size, (void *)names.keys, &vis, &keys, &values) != 0 ||
+        keys != expected_keys || values != expected_values)
+        return -1;
+    (void)hive_sort_hashes(hash, names.count);
+    for (i = 1; i < names.count; i++)
+        if (hash[i] == hash[i - 1u])
+            return -1;
+    return 0;
 }
 
 int hive_header_fields_ok(const hive_header_t *hdr)

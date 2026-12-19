@@ -1,6 +1,6 @@
 {
-  "total_suites": 4510,
-  "total_assertions": 27044,
+  "total_suites": 4511,
+  "total_assertions": 27048,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -99,7 +99,7 @@
     {"file": "test_quota_pressure.c", "suites": 47, "assertions": 287},
     {"file": "test_quota_stall.c", "suites": 34, "assertions": 170},
     {"file": "test_quota_syscall.c", "suites": 16, "assertions": 106},
-    {"file": "test_registry.c", "suites": 56, "assertions": 250},
+    {"file": "test_registry.c", "suites": 57, "assertions": 254},
     {"file": "test_registry_smp.c", "suites": 12, "assertions": 49},
     {"file": "test_sched.c", "suites": 109, "assertions": 811},
     {"file": "test_security.c", "suites": 32, "assertions": 271},

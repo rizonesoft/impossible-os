@@ -565,10 +565,13 @@ int hive_validate_payload(const uint8_t *data, uint32_t size,
                           uint32_t expected_keys, uint32_t expected_values,
                           uint32_t *keys_out, uint32_t *values_out);
 
-/* 0 when no key of a payload, its records found sound, holds two subkeys or two
- * values of one name, in any case. SLOT is all zero, SLOTS of it a power of two
- * and more than the records. */
-int hive_payload_names_once(const uint8_t *data, uint32_t size, uint64_t *slot, uint32_t slots);
+/* The validation pass, also refusing a key that holds two subkeys or two values of
+ * one name, in any case. HASH has a place for each key and value expected. */
+int hive_payload_names_once(const uint8_t *data, uint32_t size, uint32_t expected_keys, uint32_t expected_values,
+                            uint64_t *hash);
+
+/* Sort COUNT hashes, smallest first: how many places were moved. */
+uint64_t hive_sort_hashes(uint64_t *hash, uint32_t count);
 
 /* Magic, version, data offset and a data size in (0, HIVE_MAX_DATA_SIZE].
  * The CRC is checked by the caller, which holds a mutable copy. */

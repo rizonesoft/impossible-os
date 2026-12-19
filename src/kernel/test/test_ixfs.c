@@ -4842,7 +4842,8 @@ static void test_hive_refuses_double_names(void)
     TEST_ASSERT(src && ixfs_strcmp(src, file), "does not either");
     TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "nor load");
 
-    /* Nor one of more keys than the registry holds: too large to load is not whole. */
+    /* One of more keys than the registry holds, a name twice among them, is passed over
+     * by its size, and kept: nothing is saved over it. */
     top.values = (reg_value_t *)0;
     top.value_count = 0;
     __builtin_memset(many, 0, MANY * sizeof(reg_key_t));
@@ -4853,14 +4854,17 @@ static void test_hive_refuses_double_names(void)
         many[i].name[2] = (char)('A' + i % 26u);
         many[i].hash_next = i + 1u < MANY ? &many[i + 1u] : (reg_key_t *)0;
     }
-    TEST_ASSERT_EQ(hive_save(&top, log), 0, "a journal of more keys than the registry holds");
-    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_OUTOFMEMORY, "has no room");
     many[MANY - 1u].name[0] = 'a';
     many[MANY - 1u].name[1] = many[MANY - 1u].name[2] = 'A';
-    TEST_ASSERT_EQ(hive_save(&top, log), 0, "and with a name twice in it");
+    TEST_ASSERT_EQ(hive_save(&top, log), 0, "a journal of more keys than the registry holds");
     src = hive_source_for_test(file, from);
-    TEST_ASSERT(src && ixfs_strcmp(src, file), "does not go over the whole hive either");
-    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "and is damaged");
+    TEST_ASSERT(src && ixfs_strcmp(src, file), "does not go over the whole hive");
+    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "and does not load");
+    top.children[0] = &kid[0];
+    TEST_KLOG_EXPECT("hive", "cannot be read; not saved");
+    TEST_ASSERT_EQ(hive_save(&top, file), -1, "a save leaves it as it is");
+    src = hive_source_for_test(file, from);
+    TEST_ASSERT(src && ixfs_strcmp(src, file), "and the whole hive beside it");
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }

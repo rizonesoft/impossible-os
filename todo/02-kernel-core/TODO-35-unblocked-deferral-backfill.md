@@ -151,8 +151,9 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] IXFS looks for a free run only in groups that have free blocks (performance pass)
 - [x] A hive file in which a key holds one name twice is refused, and is not taken over a whole copy (completion pass)
 - [x] An image without the kernel tests keeps its settings also with `debug=1` or `test=1` (reconciliation)
-- [x] A journal of more names than the registry holds, one of them twice, does not go over a whole hive (reconciliation)
+- [x] A hive copy of more names than the registry holds is passed over by its header, unread, and is kept (reconciliation)
 - [x] The host fuzzer runs the check for double names against a comparison of every pair (reconciliation)
+- [x] The check for double names sorts their hashes, so no set of names in a file makes it slow (performance pass)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.

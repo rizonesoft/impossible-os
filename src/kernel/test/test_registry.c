@@ -1877,6 +1877,26 @@ static uint32_t hive_test_deep_payload(uint8_t *buf, uint32_t child_keys)
     return pos;
 }
 
+/* The names of a hive file are sorted to find doubles: no order of them is a slow one. */
+static void test_registry_hive_hash_sort(void)
+{
+    static uint64_t hash[1024];
+    uint64_t steps;
+    uint32_t order, i, wrong;
+
+    for (order = 0; order < 4u; order++) {
+        for (i = 0; i < 1024u; i++)
+            hash[i] = order == 0 ? i : order == 1u ? 1023u - i : order == 2u ? i % 7u : i * 0x9E3779B97F4A7C15ULL;
+        steps = hive_sort_hashes(hash, 1024u);
+        for (i = 1, wrong = 0; i < 1024u; i++)
+            wrong += hash[i] < hash[i - 1u];
+        TEST_ASSERT_EQ(wrong, 0u, "sorted, smallest first");
+        TEST_ASSERT(steps <= 1024u * 11u, "in at most the depth of the heap for each");
+    }
+    TEST_ASSERT_EQ(hive_sort_hashes(hash, 0), 0u, "nothing to sort");
+    TEST_ASSERT_EQ(hive_sort_hashes(hash, 1u), 0u, "nor in one");
+}
+
 /* Only a boot that can run the kernel tests keeps its settings in memory. */
 static void test_registry_boot_in_memory(void)
 {
@@ -2270,6 +2290,7 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: NtNotifyChangeKey pending", test_nt_notify_change_key_pending, TEST_CAT_ABI);
     test_suite_register_cat("Registry: NtUnloadKey invalid", test_nt_unload_key_invalid, TEST_CAT_ABI);
     test_suite_register_cat("Registry: advanced SSDT registered", test_nt_registry_advanced_registered, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: the names of a hive sort", test_registry_hive_hash_sort, TEST_CAT_ABI);
     test_suite_register_cat("Registry: which boots keep settings", test_registry_boot_in_memory, TEST_CAT_ABI);
     test_suite_register_cat("Registry: hive payload validation", test_registry_hive_payload_validation, TEST_CAT_ABI);
     test_suite_register_cat("Registry: hive oversized value rejected",

@@ -3830,7 +3830,15 @@ static int hive_read_header(struct vfs_node *f, const char *path, hive_header_t 
              (uint64_t)hdr->version);
         return HIVE_UNREAD;
     }
-    return hive_header_fields_ok(hdr) ? HIVE_WHOLE : HIVE_NONE;
+    if (!hive_header_fields_ok(hdr))
+        return HIVE_NONE;
+    /* Told by its header alone: passed over, and kept for a system with the room. */
+    if (hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE) {
+        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than this system has room for", path,
+             (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
+        return HIVE_UNREAD;
+    }
+    return HIVE_WHOLE;
 }
 
 /* Whether a load would take the records of an image. */
@@ -3842,37 +3850,26 @@ static int hive_records_ok(const hive_image_t *img)
                                  (uint32_t *)0, (uint32_t *)0) == 0;
 }
 
-/* Whether no key of an image, its records found sound, holds one name twice: a load
- * would make one of the two. No save writes such an image, but a file someone gives
- * may be one. UNREAD without the memory to tell. */
-static int hive_names_ok(const hive_image_t *img)
-{
-    const hive_header_t *hdr = hive_image_header(img);
-    const uint32_t records = hdr->total_keys + hdr->total_values;   /* bounded by the payload's size */
-    uint32_t slots = 512, pages;
-    uint64_t *slot;
-    int rc;
-
-    while (slots < 2u * records)
-        slots *= 2u;
-    pages = slots / 512u;
-    _Static_assert(PMM_FRAME_SIZE == 512u * sizeof(uint64_t), "a page holds 512 names");
-    slot = (uint64_t *)pmm_alloc_run(pages);
-    if (!slot)
-        return HIVE_UNREAD;
-    __builtin_memset(slot, 0, (uint64_t)pages * PMM_FRAME_SIZE);
-    rc = hive_payload_names_once(img->buf + HIVE_HEADER_SIZE, hdr->data_size, slot, slots);
-    pmm_free_run(slot, pages);
-    return rc == 0 ? HIVE_WHOLE : HIVE_NONE;
-}
-
+/* An image of no more names than a load has room for: its sum is right, its records are
+ * sound, and no key holds one name twice, of which a load would make one. No save
+ * writes such a double, but a file someone gives may hold one. */
 static int hive_check_payload(const hive_image_t *img)
 {
     const hive_header_t *hdr = hive_image_header(img);
+    const uint8_t *data = img->buf + HIVE_HEADER_SIZE;
+    const uint32_t pages = (hdr->total_keys + hdr->total_values) / 512u + 1u;
+    uint64_t *hash;
+    int rc;
 
-    if (hive_crc32(img->buf + HIVE_HEADER_SIZE, hdr->data_size) != hdr->data_crc || !hive_records_ok(img))
+    _Static_assert(PMM_FRAME_SIZE == 512u * sizeof(uint64_t), "a page holds 512 names");
+    if (hive_crc32(data, hdr->data_size) != hdr->data_crc)
         return HIVE_NONE;
-    return hive_names_ok(img);
+    hash = (uint64_t *)pmm_alloc_run(pages);
+    if (!hash)
+        return HIVE_UNREAD;
+    rc = hive_payload_names_once(data, hdr->data_size, hdr->total_keys, hdr->total_values, hash);
+    pmm_free_run(hash, pages);
+    return rc == 0 ? HIVE_WHOLE : HIVE_NONE;
 }
 
 /* Read the file at PATH; one that does not open is UNREAD, whatever the reason.
