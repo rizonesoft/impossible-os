@@ -1771,6 +1771,7 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     uint8_t bm[32];
     struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
     static struct ixfs_inode file;
+    struct vfs_node *n;
     uint8_t extents;
     uint32_t b, k;
 
@@ -1780,6 +1781,7 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     file.i_mode = IXFS_S_FILE;
     file.i_links = 1u;
     TEST_ASSERT_EQ(ixfs_write_inode(vol, 6u, &file), 0, "a file, inode 6");
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, 7u, &file), 0, "another, inode 7");
     v->inode.i_mode = IXFS_S_DIR;
     v->node.type = VFS_DIRECTORY;
     v->node.ops = &ixfs_dir_ops;
@@ -1798,6 +1800,12 @@ static void test_ixfs_hash_index_covers_every_entry(void)
             de[0].d_name[1] = 'z';
             de[0].d_name[2] = '\0';
         }
+        if (b == 1u)
+            ixfs_strcpy(de[3].d_name, "costarring", IXFS_MAX_NAME);
+        if (b == 2u) {                      /* a different name with the same hash */
+            ixfs_strcpy(de[5].d_name, "liquid", IXFS_MAX_NAME);
+            de[5].d_inode = 7u;
+        }
         TEST_ASSERT_EQ(ixfs_write_block(vol, 100u + b, blk), 0, "a listing block is written");
         if (b != 3u)
             TEST_ASSERT(ixfs_extent_map(&v->inode, b, 100u + b) == 0, "and mapped");
@@ -1808,7 +1816,19 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") == (struct vfs_node *)0, "with a hole, zz is not found");
     TEST_ASSERT(v->dir_hash == (struct ixfs_dir_hash *)0, "and no partial index is kept");
     TEST_ASSERT(ixfs_extent_map(&v->inode, 3u, 103u) == 0, "the hole is mapped");
+    /* The third allocation is the index's entries; the first is the lookup's own buffer. */
+    kmalloc_fail_countdown_set(3u);
+    n = ixfs_dir_ops.finddir(&v->node, "zz");
+    kmalloc_fail_countdown_clear();
+    TEST_ASSERT(n && !v->dir_hash, "with no memory for an index, zz is found by reading the folder");
     TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") != (struct vfs_node *)0, "and zz, past it, is found");
+    TEST_ASSERT(v->dir_hash != (struct ixfs_dir_hash *)0, "with an index");
+    TEST_ASSERT_EQ(ixfs_fnv1a("costarring"), ixfs_fnv1a("liquid"), "two names of one hash");
+    for (k = 0; k < 2u; k++) {
+        n = ixfs_dir_ops.finddir(&v->node, k ? "LIQUID" : "Costarring");
+        TEST_ASSERT(n && ((struct ixfs_vnode *)n->fs_data)->ino == 6u + k, "each is found as its own file");
+        TEST_ASSERT(n && n->name[0] == (k ? 'l' : 'c'), "with its own spelling");
+    }
     vol->test_block_reads = 0;
     for (k = 0; k < 26u; k++) {
         char gone[] = "gone?";

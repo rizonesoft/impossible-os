@@ -614,90 +614,6 @@ static struct vfs_node *ixfs_named_node(struct vfs_node *dir, struct ixfs_vnode 
     return &found->node;
 }
 
-static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
-{
-    struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
-    struct ixfs_volume *vol = v->vol;
-    uint32_t total_entries;
-    uint32_t i;
-    uint8_t *data_buf;
-    /* The entry's own spelling, read before data_buf is freed: a lookup is
-     * case-insensitive, so the caller's spelling is not the file's name. The
-     * node found also records this directory as its parent, the one a
-     * delete-on-close unlinks through (vfs_release); ixfs_vnode_reusable keeps
-     * a directory's slot while a child in use names it. */
-    char stored[IXFS_MAX_NAME];
-
-    if (!v) return (struct vfs_node *)0;
-
-    total_entries = v->inode.i_size / sizeof(struct ixfs_dir_entry);
-
-    data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!data_buf) return (struct vfs_node *)0;
-
-    /* Large directory: use hash index for O(1) lookup */
-    if (total_entries > IXFS_HASH_THRESHOLD) {
-        uint32_t ei;
-
-        /* Build hash index lazily on first access */
-        if (!v->dir_hash)
-            ixfs_hash_build(vol, v);
-
-        if (ixfs_hash_lookup(vol, v, name, data_buf, &ei) == 1) {
-            struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)data_buf + ei % IXFS_DIRENTS_PER_BLOCK;
-            struct ixfs_vnode *found;
-            /* `de` aliases data_buf, so the inode number must be read
-             * BEFORE the free -- reading it after is a use-after-free
-             * whose value is deterministically 0 under
-             * HEAP_ZERO_ON_FREE (heap.c scrubs the whole payload), and
-             * ixfs_get_vnode(vol, 0) then fabricates a zero-size inode-0
-             * vnode that is returned as if it were the file. */
-            uint32_t d_ino = de->d_inode;
-
-            ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
-            kfree(data_buf);
-            found = ixfs_get_vnode(vol, d_ino);
-            if (!found) return (struct vfs_node *)0;
-            return ixfs_named_node(node, found, stored);
-        }
-
-        kfree(data_buf);
-        return (struct vfs_node *)0;
-    }
-
-    /* Small directory: linear scan (< 64 entries) */
-    for (i = 0; i < total_entries; i++) {
-        uint32_t byte_offset = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_index = byte_offset / IXFS_BLOCK_SIZE;
-        uint32_t blk_offset = byte_offset % IXFS_BLOCK_SIZE;
-        uint32_t disk_block;
-        struct ixfs_dir_entry *de;
-
-        disk_block = ixfs_get_block(vol, &v->inode, blk_index);
-        if (disk_block == 0) break;
-
-        if (ixfs_read_block(vol, disk_block, data_buf) != 0)
-            break;
-
-        de = (struct ixfs_dir_entry *)(data_buf + blk_offset);
-
-        if (de->d_inode != 0 && ixfs_dirent_name_ok(de) && ixfs_strcmp(de->d_name, name)) {
-            struct ixfs_vnode *found;
-            /* Same aliasing rule as the hash branch above: read before free. */
-            uint32_t d_ino = de->d_inode;
-
-            ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
-            kfree(data_buf);
-            found = ixfs_get_vnode(vol, d_ino);
-            if (!found) return (struct vfs_node *)0;
-            return ixfs_named_node(node, found, stored);
-        }
-    }
-
-    kfree(data_buf);
-    return (struct vfs_node *)0;
-}
-
 /* One pass over a folder's listing, each block read once. The
  * name has to be proven absent, as FAT32's create proves it
  * (fat32_create_file_vol): 0 when it is, 1 for a name found (in any case),
@@ -735,8 +651,47 @@ static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const 
     return 0;
 }
 
-/* VFS_NAME_* for `name` in `node`, from the folder's index when it has one,
- * which an open of the same name has just built for a large folder. A name whose inode is free has no file
+/* ixfs_name_scan's answer, from the folder's index when it has one. Past
+ * IXFS_HASH_THRESHOLD entries one is made; with no memory for it, or a block
+ * it could not read, the folder is scanned. */
+static int ixfs_name_find(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *name,
+                          uint8_t *buf, uint32_t *slot)
+{
+    if (!v->dir_hash && v->inode.i_size / sizeof(struct ixfs_dir_entry) > IXFS_HASH_THRESHOLD)
+        ixfs_hash_build(vol, v);
+    return v->dir_hash ? ixfs_hash_lookup(vol, v, name, buf, slot) : ixfs_name_scan(vol, v, name, buf, slot);
+}
+
+static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
+{
+    struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
+    struct vfs_node *result = (struct vfs_node *)0;
+    struct ixfs_vnode *found;
+    uint32_t slot;
+    uint8_t *buf;
+
+    if (!v)
+        return (struct vfs_node *)0;
+    buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+    if (!buf)
+        return (struct vfs_node *)0;
+    if (ixfs_name_find(v->vol, v, name, buf, &slot) == 1) {
+        const struct ixfs_dir_entry *de = (const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK;
+
+        /* The entry's own spelling: a lookup is case-insensitive, so the
+         * caller's is not the file's name. The node found also records this
+         * directory as its parent, the one a delete-on-close unlinks through
+         * (vfs_release); ixfs_vnode_reusable keeps a directory's slot while a
+         * child in use names it. `de` is in buf, so buf is freed last. */
+        found = ixfs_get_vnode(v->vol, de->d_inode);
+        if (found)
+            result = ixfs_named_node(node, found, de->d_name);
+    }
+    kfree(buf);
+    return result;
+}
+
+/* VFS_NAME_* for `name` in `node`. A name whose inode is free has no file
  * behind it, so it is absent. Under the volume lock. */
 static int ixfs_name_state(struct vfs_node *node, const char *name)
 {
@@ -748,8 +703,7 @@ static int ixfs_name_state(struct vfs_node *node, const char *name)
 
     if (!buf)
         return VFS_NAME_UNKNOWN;
-    found = v->dir_hash ? ixfs_hash_lookup(v->vol, v, name, buf, &slot)
-                        : ixfs_name_scan(v->vol, v, name, buf, &slot);
+    found = ixfs_name_find(v->vol, v, name, buf, &slot);
     if (found == 0) {
         rc = VFS_NAME_ABSENT;
     } else if (found > 0) {
