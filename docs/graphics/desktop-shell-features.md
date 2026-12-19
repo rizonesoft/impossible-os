@@ -48,7 +48,7 @@ flowchart LR
 
 ## How do I use it?
 
-The wallpaper and its fit mode cannot be changed persistently yet: every boot re-seeds the Registry defaults (`stretch`) and saved hives are never loaded, which [Registry Tree SMP Synchronization and Hive Durability](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-tree-smp-synchronization-and-hive-durability) owns. Boot the desktop with `bash scripts/build.sh run` to see the default. No test reaches the shell code yet; the desktop suite (`bash scripts/test.sh SUITE=desktop`) covers the window manager and input around it.
+The wallpaper and its fit mode cannot be changed persistently yet: every boot re-seeds the Registry defaults (`stretch`) and saved hives are never loaded, which [Registry Settings Survive a Restart](../../todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-settings-survive-a-restart) owns. Boot the desktop with `bash scripts/build.sh run` to see the default. No test reaches the shell code yet; the desktop suite (`bash scripts/test.sh SUITE=desktop`) covers the window manager and input around it.
 
 ## What is not implemented yet?
 

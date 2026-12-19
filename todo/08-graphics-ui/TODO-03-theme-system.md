@@ -103,7 +103,7 @@ Static global `theme_t g_theme` in `theme.c`. `theme_get()` returns `const theme
 
 **Implementation notes**
 
-> The inline accessor loads a constant pointer to the file-private object. The desktop initializes it once. The host test links a separate translation unit and repeats initialization with in-memory HKCU fixtures to check fallback, precedence, channel order, Q146 and handle cleanup. Boot currently populates factory defaults. The saved-profile reboot item in [§4](#4-registry-load) depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-tree-smp-synchronization-and-hive-durability).
+> The inline accessor loads a constant pointer to the file-private object. The desktop initializes it once. The host test links a separate translation unit and repeats initialization with in-memory HKCU fixtures to check fallback, precedence, channel order, Q146 and handle cleanup. Boot currently populates factory defaults. The saved-profile reboot item in [§4](#4-registry-load) depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-settings-survive-a-restart).
 >
 > §2 ships the preset and preference code it needs from §3 through §5. Those sections retain their own verification and review. Microsoft personalization and DWM values take priority per field, with legacy Mode and AccentColor used only for missing or invalid preferences until §9 retires the old keys.
 

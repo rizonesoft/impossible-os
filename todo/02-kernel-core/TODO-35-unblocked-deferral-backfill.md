@@ -53,19 +53,23 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 | ⭐  | Order | Deliverable                                              | Depends On       | Status |
 | --- | :---: | -------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry tree SMP synchronization and hive durability    | TODO-14 §14, §17 |  [ ]   |
+| ⭐  |   1   | Registry settings survive a restart                      | TODO-14 §14, §17 |  [ ]   |
 | 💎  |   2   | Registry save/restore hive bodies and transactional load | §1               |  [ ]   |
 | 💎  |   3   | Quota enforcement and job memory accounting              | --               |  [ ]   |
 | 💎  |   4   | Module identity and ELF unwind registration              | --               |  [ ]   |
 | ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy      | --               |  [ ]   |
 | 💎  |   6   | Boot, entropy, config and SRM leftovers                  | --               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                        | §1               |  [ ]   |
+| 💎  |   8   | One-shot entropy values leave no copy on the disk        | §1               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
 
 ---
 
-## 1. Registry Tree SMP Synchronization and Hive Durability
+## 1. Registry Settings Survive a Restart
+
+> **Spawned-by:** root
 
 `registry_load_hives()` exists at `registry.c:4245` with **zero callers**. Its parked items say the blocker is "needs C:", but the boot order disproves that: `vfs_init()` (line 390) then `partition_mount_filesystems()` (line 403) both run before `registry_init()` (line 866), and the registry block hard-fails if VFS is not ready. The volume has been mounted at that point for a long time; the item text is stale.
 
@@ -78,29 +82,20 @@ No registry setting survives a restart until this section ships: `registry_load_
 - [ ] A hive folder's name is left alone when another caller fills it between the check and the repair, or when it cannot be read again
   - P3, reconciliation 3 of TODO-14 §17, `src/kernel/registry.c` `hive_ensure_dirs`: the check and the removal are two operations; one IXFS operation under the volume lock must do both, with a test that fills the name just before the removal
   - P3, round 4 of 02-kernel-core/TODO-14 §17: the recheck in `hive_ensure_dirs` is there, but no test fails without it; this section gives it its first caller
-- [ ] Per-hive flush status via `registry_flush_hive_checked()` so one dirty hive failing does not silently mask the others.
-- [ ] Two alternating journal files `SYSTEM.hive.log1`/`log2` with sequence numbers, matching the Windows NT dual-log scheme.
-- [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
-- [ ] Journal recovery on mount: check both logs for a valid commit marker, higher sequence number wins, torn write loses.
-- [ ] Crash-while-clearing safety: clearing one journal leaves the other holding prior good state.
+- [x] One hive that fails to save hides no other: every hive is tried, each failure is logged, and the caller gets the count (`registry_flush_checked`)
 - [x] A journal is dropped only once its copy into the hive reached the device (`hive_settle_old`, shipped with 02-kernel-core/TODO-14 §17)
 - [x] A hive is read once: the image that was checked is the one loaded (`hive_load_best`, shipped with 02-kernel-core/TODO-14 §17)
 - [ ] A hive or journal no restart can read keeps its hive unsaved for good: set the file aside under another name, save, and tell the user which settings may be older
   - Since 02-kernel-core/TODO-14 §17 such a hive is held (`hive_desc_t.held`): its changes are lost at each restart, with only a log line
   - A transient failure must not set a file aside: only one that fails again after a restart
   - Test: unreadable on one load is held, readable on the next loads; unreadable on both is set aside and saved
-- [ ] Secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb.
-- [ ] Recovery tests: post-consume corruption must not reintroduce a consumed `ExternalEntropy` value.
-- [ ] The persistence gate in the entropy registry (registry_persistence_active) goes once the secure deletion above works
-  - Left in, it refuses every administrator entropy offering from the day hives are saved. Handed here on 2026-12-18 and not listed until the item check found it.
-- [ ] Recovery test: a failed save of another hive does not discard a one-shot value that SYSTEM has saved
 - [ ] Lazy writer: a worker thread saves marked hives on a 5 s cadence, and the desktop thread saves none (`registry_flush` in `compositor.c`)
   - Before `registry_load_hives()` is wired in: until then no hive is marked or saved, so the desktop cannot wait on one
   - The save lock is tried, not waited for, but a save of one hive still waits for the volume while another is written (02-kernel-core/TODO-12 §52)
   - Test: two marked hives, one save held in device I/O; the desktop's call returns before the device is released
 - [ ] Commit: `"registry: settings survive a restart"`
 
-**Test checkpoint:** a setting written before a restart is read after it; a hive survives a simulated crash mid-journal-write and recovers to the last committed state; a torn commit marker is rejected in favour of the other log; the lazy writer flushes without holding the lock across I/O. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
+**Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
 
 ---
 
@@ -196,6 +191,39 @@ triage. Grouped because none is large enough to carry a section alone, not becau
 - [ ] Commit: `"kernel: land the unblocked boot, entropy, config and SRM deferrals"`
 
 **Test checkpoint:** each item verified against its own subsystem's suite; the klog session key is present and distinct per boot; `GetCommandLineW` returns the real command line for a spawned process; config writes without the privilege are refused. Test on: QEMU TCG, QEMU KVM; bare metal for the boot-media item.
+
+---
+
+## 7. Two Alternating Registry Journals
+
+> **Spawned-by:** §1 (split)
+
+A hive is saved through one journal today, and a whole copy of the hive is written each time. Windows NT keeps two logs and writes only what changed, so a save that is cut short never costs the last good state and a small change costs a small write.
+
+- [ ] Two alternating journal files `SYSTEM.hive.log1`/`log2` with sequence numbers, matching the Windows NT dual-log scheme.
+- [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
+- [ ] Journal recovery on mount: check both logs for a valid commit marker, higher sequence number wins, torn write loses.
+- [ ] Crash-while-clearing safety: clearing one journal leaves the other holding prior good state.
+- [ ] Commit: `"registry: two alternating journals per hive"`
+
+**Test checkpoint:** a hive survives a simulated crash in the middle of a journal write and comes back at the last committed state; a torn commit marker is refused in favour of the other log. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 8. One-Shot Entropy Values Leave No Copy on the Disk
+
+> **Spawned-by:** §1 (split)
+
+An administrator can offer entropy once through the registry. Once hives are saved, a copy of the value can stay in a journal or a backup after it was used, so the offer is refused until every copy can be removed first.
+
+- [ ] Secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb.
+- [ ] Recovery tests: post-consume corruption must not reintroduce a consumed `ExternalEntropy` value.
+- [ ] The persistence gate in the entropy registry (registry_persistence_active) goes once the secure deletion above works
+  - Left in, it refuses every administrator entropy offering from the day hives are saved. Handed here on 2026-12-18 and not listed until the item check found it.
+- [ ] Recovery test: a failed save of another hive does not discard a one-shot value that SYSTEM has saved
+- [ ] Commit: `"entropy: a one-shot offer is gone from every copy before it is used"`
+
+**Test checkpoint:** an offer made before a restart is used once after it, and no hive, journal or backup on the disk holds its bytes. Test on: QEMU TCG, QEMU KVM, bare metal.
 
 ---
 
