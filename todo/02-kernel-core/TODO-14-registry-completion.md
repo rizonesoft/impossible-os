@@ -851,7 +851,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 > **Notes:**
 > - Shipped: hive format 2, `hive_snapshot`, `hive_settle_old`, `hive_back_up`, `hive_load_best`, `vfs_name_state`, and the `held` state of a hive.
 > - Integrates: every save and flush, `NtLoadKey`, `RegUnloadHive`, and the boot load once 02-kernel-core/TODO-35 section 1 wires `registry_load_hives()` in.
-> - A load writes nothing to the disk; the next save finishes a journal or replaces a damaged hive, and a load from another copy marks the hive for that save.
+> - A load leaves the hive, its journal and its backup as they are; the next save finishes a journal or replaces a damaged hive, and a load from another copy marks the hive for that save.
 > - Canonical doc: [Registry](../../docs/kernel/registry.md).
 > - Scope boundary: deeper trees are section 16; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
 
@@ -873,6 +873,9 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Legacy journal replay republishes an unchecked main header before its payload is complete
   - Fixed: a version 1 journal is not replayed
 
+- [x] The recovery record promises more than the load path guarantees
+  - Fixed: the notes and the registry guide say a load leaves the hive, journal and backup as they are, not that nothing is written
+
 ---
 
 ## 18. Review follow-up: Hive Recovery Proves Each Copy Before It Writes
@@ -890,6 +893,10 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
 - [x] An inode reread failure can unnecessarily make the volume read-only
   - P2, round pass at `119593b45`, `src/kernel/fs/ixfs/ixfs_ops.c:1089-1096`
   - Fixed in `05f878a06`: a write that fails changes nothing, so only an inode already written is put back
+- [ ] The version 1 test keeps a right payload checksum, so only the version check can refuse the file
+  - P3, reconciliation pass of section 17 at `ae44db143`, `src/kernel/test/test_fat32.c` `hx_set_version`, which clears the checksum; the comment above its test still says version 1 loads
+- [ ] The test of a tree too large to save gives its root a name, so only its size can refuse it, and saves one just inside the limit
+  - P3, the same pass, `src/kernel/test/test_fat32.c` `test_fat32_hive_save_keeps_to_load_limits`
 
 ---
 
