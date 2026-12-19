@@ -714,9 +714,11 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [ ] `hive_load` reload transactionality: hold lock across validate-to-apply; preflight counts MISSING allocs not total; roll back partial mutations on apply-fail into an existing key. -> XREF: 02-kernel-core/TODO-14 §8
   - Also found by the 02-kernel-core/TODO-12 §51 review (round 13): a child that fails mid-apply (an empty key name) leaves an existing subtree part-overwritten, and NtLoadKey rolls back only a new mountpoint
   - §17 round 2: the room checked before a load is not reserved, so a notification callback or another CPU can use it up mid-load; reserve it, apply, then notify
+  - §17 completion pass (P2): with the pools nearly full, a load over keys and values that already exist is refused, because all of the file's are counted. Test with a full pool: an existing child and value load, a missing child is refused
 - [ ] Loading a hive fires no change notifications (`hive_apply_value`/`hive_apply_key`; marking none is done, §17). -> XREF: 00-infrastructure/TODO-01 §16
 - [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
+  - §17 completion pass (P3): a writer swaps a value between two whole patterns while a hive is saved; the saved file holds one pattern, never a mix
 - [/] Upgrade to rwlock if profiling shows read contention (spinlock is v1). Waits on: the lock, then a profile.
 - [ ] KCB cache globals (`reg_kcb_cache`/`reg_kcb_clock`/counters, §2) written on every `reg_walk_path` hop -- covered by `reg_lock` above. -> XREF: 02-kernel-core/TODO-14 §2
 - [ ] notification-engine SMP (§3) -- watcher slot-claim + `reg_watcher_next_id` + per-key list head-insert + `reg_dispatch_depth` covered by the lock + deferred-dispatch redesign. -> XREF §3
@@ -821,7 +823,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Performance pass: whether a name is missing is one pass over its folder under one hold of the volume lock (the `name_state` operation of IXFS and FAT32), not a fresh listing for each entry
 - [x] Round 2: a load names its key with no empty part, and needs no new-key room when the key is there; a key name holding a separator is refused in a hive file
 - [x] Round 2: a hive folder whose making was cut short is made again, and "All hives saved" is logged only when they were
-- [x] Round 3: a load works on its own copy of the key path, counts only the keys that are missing, and applies the key-name rule to the root record too
+- [x] Round 3: a load works on its own copy of the key path, counts only the keys of that path that are missing, and applies the key-name rule to the root record too
 - [x] Round 3: a file looked for by name is found or missing after one read of its folder; a hive folder is removed only while its name still has nothing behind it
 - [x] Performance pass 2: in a large folder the index an open has just built proves a name missing, so the folder is not read a second time
 - [x] Performance pass 3: the index keeps each name's whole hash, so a lookup reads a block only for a name that matches
@@ -839,7 +841,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 > - Integrates: every save and flush, `NtLoadKey`, `RegUnloadHive`, and the boot load once 02-kernel-core/TODO-35 section 1 wires `registry_load_hives()` in.
 > - A load writes nothing to the disk; the next save finishes a journal or replaces a damaged hive, and a load from another copy marks the hive for that save.
 > - Canonical doc: [Registry](../../docs/kernel/registry.md).
-> - Scope boundary: deeper trees are section 16; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
+> - Scope boundary: deeper trees are section 16; counting a file's existing keys and values out of the room it needs is section 14; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
 
 ---
 
