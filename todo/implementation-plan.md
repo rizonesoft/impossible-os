@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                                  | none       |    35 |
+| [/]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                                  | none       |    41 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                                 | none       |     6 |
 | [ ]  | `D02 T14 §21` | Review follow-up: Registry SMP Synchronization                                                       | none       |     2 |
 | [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none       |     6 |

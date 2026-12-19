@@ -1,6 +1,6 @@
 {
   "total_suites": 4504,
-  "total_assertions": 26955,
+  "total_assertions": 26972,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -55,13 +55,13 @@
     {"file": "test_gfx_assets.c", "suites": 12, "assertions": 154},
     {"file": "test_gfx_state.c", "suites": 6, "assertions": 88},
     {"file": "test_harness.c", "suites": 63, "assertions": 357},
-    {"file": "test_heap.c", "suites": 31, "assertions": 262},
+    {"file": "test_heap.c", "suites": 31, "assertions": 265},
     {"file": "test_hibernate_image.c", "suites": 22, "assertions": 191},
     {"file": "test_highhalf.c", "suites": 17, "assertions": 133},
     {"file": "test_idt.c", "suites": 4, "assertions": 19},
     {"file": "test_ipc.c", "suites": 9, "assertions": 34},
     {"file": "test_irq_timer.c", "suites": 29, "assertions": 134},
-    {"file": "test_ixfs.c", "suites": 87, "assertions": 1077},
+    {"file": "test_ixfs.c", "suites": 87, "assertions": 1091},
     {"file": "test_ixfs_fsck.c", "suites": 26, "assertions": 34},
     {"file": "test_json_builder.c", "suites": 10, "assertions": 23},
     {"file": "test_kernel_config.c", "suites": 49, "assertions": 309},

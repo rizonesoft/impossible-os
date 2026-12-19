@@ -793,6 +793,16 @@ static void test_heap_cap_follows_registry_binding(void)
                     RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\RecoveryAway", "Recovery") == ERROR_SUCCESS,
                 "another key renamed");
     TEST_ASSERT_EQ(heap_get_max(), 128ULL * 1024ULL * 1024ULL, "does not put the default cap in its place");
+    /* One that says the same as the default: its going is a change all the same. */
+    {
+        uint32_t same = (uint32_t)(s_default_cap() / (1024ULL * 1024ULL));
+
+        (void)RegSetDword(mem, "HeapMaxMiB", same);
+        heap_apply_max_mib_gen(128U, HEAP_MAX_GEN_BOOT);
+        TEST_ASSERT_EQ(heap_get_max(), 128ULL * 1024ULL * 1024ULL, "a boot limit over a saved one");
+        TEST_ASSERT_EQ(RegDeleteValue(mem, "HeapMaxMiB"), ERROR_SUCCESS, "which is deleted");
+        TEST_ASSERT_EQ(heap_get_max(), s_default_cap(), "is followed by the default");
+    }
     {
         uint32_t back = (uint32_t)(prev_max / (1024ULL * 1024ULL));
         (void)RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD, (const uint8_t *)&back,

@@ -60,7 +60,7 @@ Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTW
 | Anything, in a boot that runs the kernel tests | No: the hives are neither loaded nor saved |
 | Anything, in a boot with no `C:` | No: the log says so, and `RegFlushKey()` returns `ERROR_NOT_READY` |
 
-A saved hive nests at most 12 keys below its root, so a deeper key is refused with `ERROR_INVALID_PARAMETER`; a volatile one may be deeper. What is saved may take 512 keys and 1,024 values. Beside them 32 keys and 128 values are kept for the defaults a start adds, and 160 keys and 640 values for what a boot finds out, so a hive this system saved always fits at the next start. A slot is used once in a boot, so many deletes and new values use them up too: a setting that finds none left gets `ERROR_OUTOFMEMORY`.
+A saved hive nests at most 12 keys below its root, so a deeper key is refused with `ERROR_INVALID_PARAMETER`; a volatile one may be deeper. Each of the three hives may take 512 keys and 1,024 values, and 32 keys and 128 values more for the defaults a start adds. What no hive saves has 320 keys and 1,536 values of its own. So a hive this system saved always fits at the next start, whichever copy of the others is loaded and however much the machine reports. A slot is used once in a boot, so many deletes and new values use them up too: a setting that finds none left gets `ERROR_OUTOFMEMORY`.
 
 A key cannot be renamed to the name of one of the volatile keys above, or of a key one of them is in (`ERROR_ACCESS_DENIED`): the next start would leave its contents out. `RegLoadKey()` takes everything in the file it is given, volatile keys included.
 

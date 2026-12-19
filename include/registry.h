@@ -196,20 +196,22 @@ typedef reg_handle_t *HKEY;
 
 /* ---- Pool configuration ---- */
 
-/* Slots are never used twice in a boot, and all that is saved is loaded again at
- * the next start, beside what that start makes itself. So while settings are
- * saved, what lasts stops short of the slots kept for defaults and facts; a
- * start may use those of defaults, and facts (volatile keys) may use any. The
- * first two together fit in one hive file (HIVE_MAX_DATA_SIZE). The facts of the
- * largest machine: 16 CPUs of 11 values, 64 firmware tables of 5, and the rest. */
-#define REG_KEYS_LASTING      512
+/* Slots are never used twice in a boot, and all that is saved is loaded again at the
+ * next start, beside what that start makes itself. So while settings are saved, each
+ * hive has room of its own (REG_KEYS_HIVE), with more for the defaults a start adds,
+ * and what no hive saves has the rest: whichever copy of a hive a start loads, it fits
+ * whatever the others hold and whatever the machine has. A hive's room fits in one
+ * file (HIVE_MAX_DATA_SIZE). What the largest machine reports: 16 CPUs of 11 values,
+ * 16 memory modules of 8, 16 updatable devices of 8 and 12, 64 firmware tables of 5. */
+#define REG_HIVE_COUNT          3    /* SYSTEM, SOFTWARE, DEFAULT; HARDWARE is made anew each boot */
+#define REG_KEYS_HIVE         512
 #define REG_KEYS_DEFAULTS      32
-#define REG_KEYS_FACTS        160
-#define REG_VALUES_LASTING   1024
+#define REG_KEYS_UNSAVED      320
+#define REG_VALUES_HIVE      1024
 #define REG_VALUES_DEFAULTS   128
-#define REG_VALUES_FACTS      640
-#define REG_KEY_POOL_SIZE    (REG_KEYS_LASTING + REG_KEYS_DEFAULTS + REG_KEYS_FACTS)
-#define REG_VALUE_POOL_SIZE  (REG_VALUES_LASTING + REG_VALUES_DEFAULTS + REG_VALUES_FACTS)
+#define REG_VALUES_UNSAVED   1536
+#define REG_KEY_POOL_SIZE    (REG_HIVE_COUNT * (REG_KEYS_HIVE + REG_KEYS_DEFAULTS) + REG_KEYS_UNSAVED)
+#define REG_VALUE_POOL_SIZE  (REG_HIVE_COUNT * (REG_VALUES_HIVE + REG_VALUES_DEFAULTS) + REG_VALUES_UNSAVED)
 
 /* ---- Lifecycle API ---- */
 
@@ -635,6 +637,8 @@ int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
  * figure back. */
 uint32_t registry_test_key_pool_swap(uint32_t next);
 uint32_t registry_test_value_pool_swap(uint32_t next);
+/* How much of hive IDX's room is used, or with REG_HIVE_COUNT of what none saves. */
+void registry_test_room_swap(uint32_t idx, uint32_t *keys, uint32_t *values);
 /* Keys and values of an image compared with the tree for room since the last call. */
 uint32_t registry_test_hive_compared(void);
 /* The copy hive_load_best takes for the hive at PATH, its path in OUT[160]; NULL for none. */
@@ -660,7 +664,6 @@ void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **pat
 /* ---- Hive Disk Layout ---- */
 
 #define REG_HIVE_DIR   "C:\\Impossible\\System\\Config\\Registry"
-#define REG_HIVE_COUNT 3    /* SYSTEM, SOFTWARE, DEFAULT; HARDWARE is made anew each boot */
 
 /* A hive's dirty mark: saved, changed since, or being saved. The last stays if
  * the saving thread ends before its save does, so it too means unsaved. */

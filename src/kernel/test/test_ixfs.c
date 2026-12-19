@@ -4463,6 +4463,10 @@ static void test_hive_flush_waits_for_save(void)
     TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
     TEST_SCRATCH_KBUF(buf, 16384u);
     static reg_key_t hang, gone;
+    static reg_key_t soft, soft_in;
+    reg_key_t *soft_at = &soft_in, **other_at = &soft_at;
+    char other[] = "Z:\\B.HIV";
+    const char *other_path = other;
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
@@ -4536,12 +4540,22 @@ static void test_hive_flush_waits_for_save(void)
     (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
     __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
     registry_test_save_hold(file, 1);
+    other[0] = file[0];
+    __builtin_memset(&soft, 0, sizeof(soft));
+    hive_flush_hang(&soft_in, &soft);
+    ixfs_strcpy(soft.name, "SOFTWARE", (uint32_t)sizeof(soft.name));
+    registry_test_hive_swap(1, &other_at, &other_path);
+    (void)registry_test_hive_dirty_swap(1, HIVE_MARK_DIRTY);
     tid = kthread_create(hive_due_worker, (void *)0, 0);
     end = mono_ns() + 2000000000ULL;
     while (tid >= 0 && !__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) && mono_ns() < end)
         yield();
     TEST_ASSERT(__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) == 1u && s_fw_status == 0,
                 "the saving thread waits for no save of another, and goes on to the next hive");
+    TEST_ASSERT(hive_source_for_test(other, (char *)buf) &&
+                    registry_test_hive_dirty_swap(1, 0) == HIVE_MARK_CLEAN, "which is saved");
+    TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY), HIVE_MARK_DIRTY, "the busy one is still to save");
+    registry_test_hive_swap(1, &other_at, &other_path);
     if (__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) == 0u) {
         registry_test_save_hold(file, 0);
         thread_join((uint32_t)tid);
@@ -4549,6 +4563,10 @@ static void test_hive_flush_waits_for_save(void)
     } else {
         thread_join((uint32_t)tid);
     }
+    registry_test_save_hold(file, 0);
+    TEST_ASSERT(registry_test_flush_due() == 0 && registry_test_hive_dirty_swap(0, 0) == HIVE_MARK_CLEAN &&
+                    ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'O', "and is saved at the next turn");
+    registry_test_save_hold(file, 1);
     (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
     __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
     tid = kthread_create(hive_flush_worker, &hang, 0);
@@ -4733,7 +4751,7 @@ static void test_hive_takes_what_it_can_save(void)
     const uint32_t end = (uint32_t)sizeof(path) - 1u;
     HKEY k = (HKEY)0, deep = (HKEY)0;
     uint8_t marks[REG_HIVE_COUNT];
-    uint32_t i, keys, values;
+    uint32_t i, keys, values, own[2];
     int was = registry_test_hive_wire(1);
 
     for (i = 0; i < REG_HIVE_COUNT; i++)
@@ -4773,31 +4791,78 @@ static void test_hive_takes_what_it_can_save(void)
     RegCloseKey(deep);
     (void)RegDeleteTree(HKEY_USERS, "CopyFrom");
 
-    keys = registry_test_key_pool_swap(REG_KEYS_LASTING + REG_KEYS_DEFAULTS - 1u);
-    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
-                    ERROR_SUCCESS && reg_keys_used() == REG_KEYS_LASTING + REG_KEYS_DEFAULTS, "a start has more room");
+    /* Deep in what is there already and no hive saves, beside a setting. */
+    (void)RegCreateKeyEx(HKEY_USERS, "CopyFrom\\SYSTEM\\Boot\\Trust\\4\\5\\6\\7\\8\\9\\A\\B\\C\\D\\E", 0, NULL, 0,
+                         KEY_ALL_ACCESS, NULL, &k, NULL);
+    RegCloseKey(k);
+    k = (HKEY)0;
+    (void)RegCreateKeyEx(HKEY_USERS, "CopyFrom\\SYSTEM\\NoRoom", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    RegCloseKey(k);
+    k = deep = (HKEY)0;
+    TEST_ASSERT_EQ(RegCopyTree(HKEY_USERS, "CopyFrom", HKEY_LOCAL_MACHINE), ERROR_SUCCESS,
+                   "a copy as deep where no hive holds it is made");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\Boot\\Trust\\4");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom");
+    (void)RegDeleteTree(HKEY_USERS, "CopyFrom");
+
+    keys = REG_KEYS_HIVE + REG_KEYS_DEFAULTS - 1u;
+    values = 0;
+    registry_test_room_swap(0, &keys, &values);
+    own[0] = keys;
+    own[1] = values;
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL),
+                   ERROR_SUCCESS, "a start has room for defaults");
     RegCloseKey(k);
     k = (HKEY)0;
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom");
     TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL),
-                   ERROR_OUTOFMEMORY, "but not that of this boot's facts");
-    (void)registry_test_key_pool_swap(keys);
+                   ERROR_OUTOFMEMORY, "and no more");
+    keys = REG_KEYS_HIVE - 1u;
+    values = REG_VALUES_HIVE;
+    registry_test_room_swap(0, &keys, &values);
     TEST_ASSERT(registry_count_boot() != 0u, "once a start has made its own");
-    keys = registry_test_key_pool_swap(REG_KEYS_LASTING);
-    values = registry_test_value_pool_swap(REG_VALUES_LASTING);
-    k = (HKEY)0;
-    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL),
-                   ERROR_OUTOFMEMORY, "a key does not take what the next start needs");
     TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS, "SYSTEM");
-    TEST_ASSERT_EQ(RegSetDword(k, "NoRoom", 1u), ERROR_OUTOFMEMORY, "nor does a value");
+    TEST_ASSERT_EQ(RegSetDword(k, "NoRoom", 1u), ERROR_OUTOFMEMORY, "a value does not take what the next start needs");
     RegCloseKey(k);
     k = (HKEY)0;
-    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\Room", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
-                    ERROR_SUCCESS && RegSetDword(k, "Room", 1u) == ERROR_SUCCESS, "a fact has its own");
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom\\In", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k,
+                                  NULL), ERROR_OUTOFMEMORY, "nor do two keys where there is room for one");
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, KEY_READ, &k), ERROR_FILE_NOT_FOUND,
+                   "of which none is made");
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom\\In\\It", 0, NULL, REG_OPTION_VOLATILE,
+                               KEY_ALL_ACCESS, NULL, &k, NULL) == ERROR_OUTOFMEMORY && !k &&
+                    RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, KEY_READ, &k) == ERROR_FILE_NOT_FOUND,
+                "nor a volatile key below two that are saved, and neither of those is made");
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom\\In", 0, NULL, REG_OPTION_VOLATILE,
+                                  KEY_ALL_ACCESS, NULL, &k, NULL), ERROR_SUCCESS, "below one it is");
     RegCloseKey(k);
+    k = (HKEY)0;
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom");
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SOFTWARE\\Room", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+                    ERROR_SUCCESS && RegSetDword(k, "Room", 1u) == ERROR_SUCCESS, "another hive has its own room");
+    RegCloseKey(k);
+    k = (HKEY)0;
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SOFTWARE\\Room");
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\Room", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+                    ERROR_SUCCESS && RegSetDword(k, "Room", 1u) == ERROR_SUCCESS, "and so has a fact");
+    RegCloseKey(k);
+    k = (HKEY)0;
+    registry_test_room_swap(0, &own[0], &own[1]);
+
+    /* What the machine reports takes none of the settings' room, nor they of its. */
+    keys = REG_KEYS_UNSAVED;
+    values = REG_VALUES_UNSAVED;
+    registry_test_room_swap(REG_HIVE_COUNT, &keys, &values);
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\Room", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS, "its key");
+    TEST_ASSERT_EQ(RegSetDword(k, "More", 1u), ERROR_OUTOFMEMORY, "with no room for facts one more is refused");
+    RegCloseKey(k);
+    k = (HKEY)0;
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Room", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+                    ERROR_SUCCESS && RegSetDword(k, "Room", 1u) == ERROR_SUCCESS, "and a setting is not");
+    RegCloseKey(k);
+    registry_test_room_swap(REG_HIVE_COUNT, &keys, &values);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\Room");
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\Room");
-    (void)registry_test_key_pool_swap(keys);
-    (void)registry_test_value_pool_swap(values);
     for (i = 0; i < REG_HIVE_COUNT; i++)
         (void)registry_test_hive_dirty_swap(i, marks[i]);
     (void)registry_test_hive_wire(was);
@@ -5162,10 +5227,9 @@ static void test_hive_marks_once(void)
                        STATUS_SUCCESS, "loaded as a program does");
         TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "the hive it went into is marked");
         {
-            const uint32_t lasting = REG_KEYS_LASTING + REG_KEYS_DEFAULTS;
-            uint32_t used = registry_test_key_pool_swap(lasting - 1u);
+            uint32_t used = registry_test_key_pool_swap(REG_KEY_POOL_SIZE - 1u);
             long last = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkO");
-            uint32_t left = registry_test_key_pool_swap(lasting);
+            uint32_t left = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
             long full = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
             uint32_t reads = vol->test_block_reads;
             long more = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM");
@@ -5174,9 +5238,23 @@ static void test_hive_marks_once(void)
             (void)registry_test_key_pool_swap(used);
             TEST_ASSERT_EQ(reads, 0u, "a key there is no room for is refused before the file is read");
             (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkO");
-            TEST_ASSERT(last == ERROR_SUCCESS && left == lasting, "the last free key is enough for one");
+            TEST_ASSERT(last == ERROR_SUCCESS && left == REG_KEY_POOL_SIZE, "the last free key is enough for one");
             TEST_ASSERT_EQ(full, ERROR_SUCCESS, "with no key left to make, a key that is there is loaded over");
             TEST_ASSERT_EQ(more, ERROR_OUTOFMEMORY, "and one that is not is refused");
+            {
+                uint32_t keys = REG_KEYS_HIVE + REG_KEYS_DEFAULTS, values = REG_VALUES_HIVE + REG_VALUES_DEFAULTS;
+
+                registry_test_room_swap(0, &keys, &values);
+                more = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM");
+                last = hive_load_key(file, HKEY_LOCAL_MACHINE, "HARDWARE\\MarkV");
+                full = hive_load_key(file, HKEY_LOCAL_MACHINE, "SOFTWARE\\MarkS");
+                registry_test_room_swap(0, &keys, &values);
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\MarkV");
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SOFTWARE\\MarkS");
+                TEST_ASSERT_EQ(more, ERROR_OUTOFMEMORY, "a hive with no room takes no load");
+                TEST_ASSERT_EQ(last, ERROR_SUCCESS, "a new key that no hive saves does");
+                TEST_ASSERT_EQ(full, ERROR_SUCCESS, "and so does another hive");
+            }
         }
         {
             static reg_key_t kid;
