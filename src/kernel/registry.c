@@ -3879,22 +3879,6 @@ static void hive_str_append(char *dst, uint32_t cap,
 
 /* ---- Hive file helpers: each copy is on the device before another is touched ---- */
 
-/* Open PATH for writing, making it when it is not there. A crash can leave a
- * name with no file behind it, which opens nothing and refuses a create: it is
- * deleted first. Only called while another whole copy of PATH's data exists. */
-static struct vfs_node *hive_open_write(const char *path)
-{
-    struct vfs_node *f;
-
-    vfs_create(path, 1);
-    f = vfs_open(path, HIVE_VFS_O_WRITE);
-    if (!f && vfs_unlink(path) == 0) {
-        vfs_create(path, 1);
-        f = vfs_open(path, HIVE_VFS_O_WRITE);
-    }
-    return f;
-}
-
 /* Write LEN bytes at the start of F and have the device hold them: 0, or -1. */
 static int hive_write_through(struct vfs_node *f, uint32_t len, const uint8_t *buf)
 {
@@ -4032,6 +4016,36 @@ static int hive_read_image(const char *path, hive_image_t *img)
     int rc = hive_read_file(path, img);
 
     return rc == HIVE_UNREAD && vfs_name_state(path) == VFS_NAME_ABSENT ? HIVE_NONE : rc;
+}
+
+/* Open PATH to be written over, making it when it is not there. A crash can
+ * leave a name with no file behind it, which opens nothing and refuses a create:
+ * it is deleted first. A version-1 header vouches for whatever payload is under
+ * it, and the device may keep it after the new payload lands, so it goes first.
+ * Only called while another whole copy of PATH's data exists. */
+static struct vfs_node *hive_open_write(const char *path)
+{
+    static const uint32_t none;
+    uint32_t head[2] = { 0, 0 };        /* magic, version */
+    struct vfs_node *f;
+    int rc;
+
+    vfs_create(path, 1);
+    f = vfs_open(path, HIVE_VFS_O_WRITE);
+    if (!f && vfs_unlink(path) == 0) {
+        vfs_create(path, 1);
+        f = vfs_open(path, HIVE_VFS_O_WRITE);
+    }
+    if (!f)
+        return f;
+    rc = hive_read_all(f, 0, sizeof(head), (uint8_t *)head);
+    if (rc == HIVE_WHOLE && head[0] == HIVE_MAGIC && head[1] < 2u &&
+        hive_write_through(f, sizeof(none), (const uint8_t *)&none) != 0)
+        rc = HIVE_UNREAD;
+    if (rc != HIVE_UNREAD)
+        return f;
+    vfs_close(f);
+    return (struct vfs_node *)0;
 }
 
 /* Write an image over the copy at PATH and have the device hold it. */

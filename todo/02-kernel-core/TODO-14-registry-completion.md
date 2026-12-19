@@ -859,6 +859,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 
 - [x] A short legacy backup write leaves mixed values that pass validation
   - Fixed: a backup is written in the current format, its payload under a checksum, whatever format the old hive had
+  - Before any copy is written over, a version-1 header on it is cleared and flushed, so it cannot vouch for the new bytes
 - [x] Immediate unload produces inconsistent load results
   - Fixed: a load whose key is unloaded meanwhile returns `ERROR_KEY_DELETED`, with or without values in the hive
 - [x] The IXFS recovery checkpoint lacks the promised copy-failure coverage
