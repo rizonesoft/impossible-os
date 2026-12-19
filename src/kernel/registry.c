@@ -3842,13 +3842,81 @@ static int hive_records_ok(const hive_image_t *img)
                                  (uint32_t *)0, (uint32_t *)0) == 0;
 }
 
+/* The names met so far in an image, each hashed with the key it is in and with
+ * what it names. Keys are numbered as they come, the root 1. */
+typedef struct {
+    uint64_t *slot;         /* 0: free */
+    uint32_t  mask;
+    uintptr_t keys;
+} hive_names_t;
+
+/* 0, or -1 when the key already has a KIND ('k' or 'v') of that name, in any case. */
+static int hive_name_new(hive_names_t *names, const void *parent, char kind, const char *name)
+{
+    const uint64_t prime = 0x100000001B3ULL;
+    uint64_t hash = (0xCBF29CE484222325ULL ^ (uintptr_t)parent) * prime;
+    uint32_t c, at;
+
+    hash = (hash ^ (uint8_t)kind) * prime;
+    while ((c = nls_name_fold_next(&name)) != 0)
+        hash = (hash ^ c) * prime;
+    if (hash == 0)
+        hash = 1;
+    for (at = (uint32_t)(hash ^ (hash >> 32)) & names->mask; names->slot[at]; at = (at + 1u) & names->mask)
+        if (names->slot[at] == hash)
+            return -1;
+    names->slot[at] = hash;
+    return 0;
+}
+
+static void *hive_name_key(void *ctx, void *parent, const char *name)
+{
+    hive_names_t *names = (hive_names_t *)ctx;
+
+    return hive_name_new(names, parent, 'k', name) == 0 ? (void *)++names->keys : (void *)0;
+}
+
+static int hive_name_value(void *ctx, void *key, const char *name, uint32_t type, const uint8_t *data, uint32_t size)
+{
+    (void)type;
+    (void)data;
+    (void)size;
+    return hive_name_new((hive_names_t *)ctx, key, 'v', name);
+}
+
+/* Whether no key of an image, its records found sound, holds one name twice: a load
+ * would make one of the two. No save writes such an image, but a file someone gives
+ * may be one. UNREAD without the memory to tell. */
+static int hive_names_ok(const hive_image_t *img)
+{
+    const hive_header_t *hdr = hive_image_header(img);
+    const uint32_t records = hdr->total_keys + hdr->total_values;   /* bounded by the payload's size */
+    hive_names_t names = { (uint64_t *)0, 0, 1 };
+    const hive_visitor_t vis = { hive_name_key, hive_name_value, &names };
+    uint32_t slots = 512, pages, keys, values;
+    int rc;
+
+    while (slots < 2u * records)
+        slots *= 2u;
+    pages = slots / 512u;
+    _Static_assert(PMM_FRAME_SIZE == 512u * sizeof(uint64_t), "a page holds 512 names");
+    names.slot = (uint64_t *)pmm_alloc_run(pages);
+    if (!names.slot)
+        return HIVE_UNREAD;
+    __builtin_memset(names.slot, 0, (uint64_t)pages * PMM_FRAME_SIZE);
+    names.mask = slots - 1u;
+    rc = hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, (void *)names.keys, &vis, &keys, &values);
+    pmm_free_run(names.slot, pages);
+    return rc == 0 ? HIVE_WHOLE : HIVE_NONE;
+}
+
 static int hive_check_payload(const hive_image_t *img)
 {
     const hive_header_t *hdr = hive_image_header(img);
 
-    if (hive_crc32(img->buf + HIVE_HEADER_SIZE, hdr->data_size) != hdr->data_crc)
+    if (hive_crc32(img->buf + HIVE_HEADER_SIZE, hdr->data_size) != hdr->data_crc || !hive_records_ok(img))
         return HIVE_NONE;
-    return hive_records_ok(img) ? HIVE_WHOLE : HIVE_NONE;
+    return hive_names_ok(img);
 }
 
 /* Read the file at PATH; one that does not open is UNREAD, whatever the reason.

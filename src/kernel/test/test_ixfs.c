@@ -4772,6 +4772,76 @@ static void test_hive_work_is_bounded(void)
     ixfs_mc_release(vol);
 }
 
+/* A file whose sums are right but in which a key holds one name twice is no hive: it is
+ * not loaded, nor taken over a whole copy. */
+static void test_hive_refuses_double_names(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(val_mem, 2u * sizeof(reg_value_t));
+    static reg_key_t top, kid[2];
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    reg_value_t *val = (reg_value_t *)val_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0, i;
+    char file[] = "Z:\\D.HIV", log[] = "Z:\\D.HIV.log", from[160];
+    const char *src;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(&top, 0, sizeof(top));
+    __builtin_memset(kid, 0, sizeof(kid));
+    __builtin_memset(val, 0, 2u * sizeof(reg_value_t));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = log[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    ixfs_strcpy(top.name, "Twice", (uint32_t)sizeof(top.name));
+    ixfs_strcpy(kid[0].name, "Policy", (uint32_t)sizeof(kid[0].name));
+    ixfs_strcpy(kid[1].name, "Other", (uint32_t)sizeof(kid[1].name));
+    top.children[0] = &kid[0];
+    kid[0].hash_next = &kid[1];
+    top.child_count = 2u;
+    for (i = 0; i < 2u; i++) {
+        ixfs_strcpy(val[i].name, i ? "POLICY" : "Policy", (uint32_t)sizeof(val[i].name));
+        val[i].type = REG_DWORD;
+        val[i].data_size = 4u;
+        val[i].data[0] = (uint8_t)(i + 1u);
+    }
+    /* One name of a key, of a value beside it and of a value in another key is no double. */
+    top.values = &val[0];
+    top.value_count = 1u;
+    kid[1].values = &val[1];
+    kid[1].value_count = 1u;
+    TEST_ASSERT_EQ(hive_save(&top, file), 0, "names used once in each key are saved");
+    TEST_ASSERT_EQ(hive_load_key(file, HKEY_USERS, "Twice"), ERROR_SUCCESS, "and load");
+    TEST_ASSERT_EQ(reg_unload_key(HKEY_USERS, "Twice"), ERROR_SUCCESS, "and unload");
+
+    ixfs_strcpy(kid[1].name, "pOLICY", (uint32_t)sizeof(kid[1].name));
+    TEST_ASSERT_EQ(hive_save(&top, log), 0, "a journal with two keys of one name");
+    src = hive_source_for_test(file, from);
+    TEST_ASSERT(src && ixfs_strcmp(src, file), "does not go over the whole hive");
+    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "and does not load");
+
+    ixfs_strcpy(kid[1].name, "Other", (uint32_t)sizeof(kid[1].name));
+    kid[1].value_count = 0;
+    kid[1].values = (reg_value_t *)0;
+    val[0].next = &val[1];
+    top.value_count = 2u;
+    TEST_ASSERT_EQ(hive_save(&top, log), 0, "one with two values of one name");
+    src = hive_source_for_test(file, from);
+    TEST_ASSERT(src && ixfs_strcmp(src, file), "does not either");
+    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "nor load");
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
 /* A run is looked for past groups that are full, not only in the first blocks of the disk. */
 static void test_ixfs_alloc_skips_full_groups(void)
 {
@@ -7307,6 +7377,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a file's next block goes on from its last", test_ixfs_alloc_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a run is found past full groups", test_ixfs_alloc_skips_full_groups, TEST_CAT_FS);
     test_suite_register_cat("Registry: a save does its work once", test_hive_work_is_bounded, TEST_CAT_FS);
+    test_suite_register_cat("Registry: no name twice in a key of a hive", test_hive_refuses_double_names, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save after a failed device flush",
                             test_ixfs_hive_save_after_failed_flush, TEST_CAT_FS);

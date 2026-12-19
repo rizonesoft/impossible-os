@@ -79,7 +79,7 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 
 1. **Load first, then defaults.** Boot makes the root keys, loads the hives, and only then adds each default that is missing, so a default never writes over a setting. The consumers that read policy at boot (idle, log levels, heap, code pages) run after both.
 2. **Facts of this boot are never saved.** What the firmware and the hardware say is written at each boot into volatile keys: all of `HKLM\HARDWARE`, which stops being a hive, as on Windows, and the boot, firmware and Secure Boot keys under `HKLM\SYSTEM`. The offered entropy and the cached benchmark stay saved. The screen size, the firmware advice and the entropy diagnostics are facts too.
-3. **A value worked out from this machine is no default.** The heap limit is written only when someone sets it, so more memory still raises it. A limit on the boot command line holds for that boot and leaves the setting alone.
+3. **A value worked out from this machine is no default.** The heap limit is written only when someone sets it, so a later change of the default reaches every machine that set none. The default is 16 MiB whatever memory there is; growing it with the memory is 03-memory-concurrency/TODO-03 section 16. A limit on the boot command line holds for that boot and leaves the setting alone.
 4. **A worker thread saves.** One kernel thread looks at the marks every 5 s and saves what changed; the desktop thread saves nothing. Each hive has its own next try after a failure. Shutdown and restart close the registry to changes, wait for a save that is running and save what is marked, so every change that was accepted is saved.
 5. **A boot that runs the kernel tests saves nothing.** It keeps the registry in memory, as today, because the tests change settings at will. A boot with no `C:` does too, and says in the log that settings will not be kept; a flush then reports the failure.
 6. **Every boot is numbered**, in a saved value as Windows does (`BootId`), and the number is logged. The second boot of a machine proves the restart by it.
@@ -108,7 +108,7 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] A whole journal or backup of another key's hive is not loaded, nor put over this one (round 1)
 - [x] `NtFlushKey` reports a flush with no `C:` as a failure (round 1)
 - [x] A limit on the boot command line goes over a saved heap limit that the load has put in force (round 1)
-- [x] A hive written before facts were left out brings none back, and a fact key made anew is still volatile (round 1)
+- [x] A hive written before facts were left out brings none of a volatile key back, and a fact key made anew is still volatile (round 1)
 - [x] The last slots of the key and value pools stay free for what the next start makes, so a full hive leaves out no default and no boot number (round 1)
 - [x] The boot matrix also proves the DEFAULT hive, ends boots two and three in a power cut whatever the caller has set, and its own test counts all three (round 1)
 - [/] DEFERRED: the VirtIO disk driver reads its settings before the registry is there. -> XREF: 05-storage-filesystems/TODO-01 §9 (item: "One entry point, called after the hives and the defaults are in")
@@ -149,6 +149,7 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] A save sizes the tree once, writes it in the next hold and sums it once (performance pass)
 - [x] The saving thread takes no lock for a hive that has not changed, and looks for no folder for one that is held (performance pass)
 - [x] IXFS looks for a free run only in groups that have free blocks (performance pass)
+- [x] A hive file in which a key holds one name twice is refused, and is not taken over a whole copy (completion pass)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
