@@ -19,6 +19,7 @@
 #include "kernel/sched/irql.h"
 #include "kernel/sched/task.h"
 #include "kernel/smp.h"
+#include "kernel/nt/ssdt.h"
 #include "registry.h"
 #include "test_two_cpus.h"
 
@@ -468,6 +469,58 @@ static void test_registry_unregister_waits_for_thread(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
+/* A thread ended inside a callback never comes back from it: the call is over, for the
+ * wait and for the depth of whoever uses the thread's slot next. */
+static void test_registry_thread_ends_in_callback(void)
+{
+    uint64_t id = rs_watch_slowly(rs_yielding_callback);
+    int tid = kthread_create(rs_write_thread, (void *)0, 0);
+    uint32_t i;
+
+    TEST_ASSERT(tid >= 0, "a thread that writes the key");
+    for (i = 0; tid >= 0 && i < 1000000u && !__atomic_load_n(&s_rs_inside, __ATOMIC_ACQUIRE); i++)
+        thread_yield();
+    TEST_ASSERT_EQ(s_rs_inside, 1u, "it is in the callback");
+    if (tid >= 0) {
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)(uint32_t)tid, 0, 0, 0, 0, 0), STATUS_SUCCESS,
+                       "and is ended there");
+        (void)thread_join((uint32_t)tid);
+    }
+    TEST_ASSERT_EQ(RegUnregisterNotify(id), ERROR_SUCCESS, "the watcher comes off without waiting for it");
+    TEST_ASSERT_EQ(s_rs_left, 0u, "and it never left the callback");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
+static void rs_hold_lock(void)
+{
+    uint64_t flags = registry_test_lock();
+
+    __atomic_store_n(&s_rs_inside, 1u, __ATOMIC_RELEASE);
+    (void)rs_wait(&s_rs_leave, 1u);
+    registry_test_unlock(flags);
+}
+
+/* The stop screen gives up on a lock another CPU never lets go, and has interrupts as
+ * they were. */
+static void test_registry_smp_stop_gives_up(void)
+{
+    const uint64_t params[4] = { 0, 0, 0, 0 };
+    int on;
+
+    s_rs_inside = s_rs_leave = 0;
+    if (!test_other_cpu_start(rs_hold_lock))
+        return;
+    if (rs_wait(&s_rs_inside, 1u)) {
+        registry_record_stop(0xFFFFu, params, 1u);
+        on = irqs_enabled();
+        TEST_ASSERT(on, "interrupts are on again when the lock was not to be had");
+        if (!on)
+            local_irq_restore(1ULL << 9);
+    }
+    __atomic_store_n(&s_rs_leave, 1u, __ATOMIC_RELEASE);
+    (void)test_other_cpu_finish();
+}
+
 static uint64_t s_rs_outer, s_rs_inner;     /* watchers: of the key, and of the one its callback writes */
 static long     s_rs_off[2];                /* what the inner callback was told of each */
 
@@ -580,6 +633,10 @@ void test_register_registry_smp(void)
                             TEST_CAT_ABI);
     test_suite_register_cat("Registry: a watcher taken off while another thread is in it",
                             test_registry_unregister_waits_for_thread, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a thread that ends inside a callback",
+                            test_registry_thread_ends_in_callback, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: the stop record and a lock another CPU holds",
+                            test_registry_smp_stop_gives_up, TEST_CAT_ABI);
     test_suite_register_cat("Registry: a watcher taken off from inside its callback",
                             test_registry_unregister_from_inside, TEST_CAT_ABI);
     test_suite_register_cat("Registry: callbacks inside callbacks on two CPUs", test_registry_smp_callback_depth,

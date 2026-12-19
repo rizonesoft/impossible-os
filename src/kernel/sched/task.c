@@ -844,7 +844,7 @@ boot_result_t task_init(void)
     /* Initialize the dedicated always-runnable idle thread (priority 39) on a
      * guarded kstack_alloc run matching the kernel stack guard contract. */
     {
-        uint8_t *istack = (uint8_t *)kstack_alloc(1u, "GUARD: kernel idle stack overflow");
+        uint8_t *istack = (uint8_t *)kstack_alloc(THREAD_STACK_SIZE / 4096u, "GUARD: kernel idle stack overflow");
         uint64_t *isp;
         uint64_t idle_rsp_after;
 
@@ -853,7 +853,7 @@ boot_result_t task_init(void)
             return BOOT_FATAL;
         }
         s_idle_stack_base = istack;
-        isp = (uint64_t *)(istack + 4096u);
+        isp = (uint64_t *)(istack + THREAD_STACK_SIZE);   /* interrupts run on it too */
         isp = (uint64_t *)((uint64_t)isp & ~0xFULL);
         idle_rsp_after = (uint64_t)isp;
         isp -= 22;
@@ -869,7 +869,7 @@ boot_result_t task_init(void)
         s_idle_thread.state           = THREAD_READY;
         s_idle_thread.rsp             = (uint64_t)isp;
         s_idle_thread.stack_base      = istack;
-        s_idle_thread.stack_size      = 4096u;
+        s_idle_thread.stack_size      = THREAD_STACK_SIZE;
         s_idle_thread.parent_task     = 0;
         s_idle_thread.join_tid        = -1;
         s_idle_thread.sched_prio      = (uint8_t)SCHED_PRIO_IDLE;

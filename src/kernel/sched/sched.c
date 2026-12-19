@@ -14,6 +14,7 @@
 #include "kernel/ob/ob.h"
 #include "kernel/acpi.h"       /* MAX_CPUS */
 #include "kernel/klog.h"
+#include "registry.h"         /* registry_thread_gone */
 
 /* Per-CPU run queues, each guarded by its own IRQ-safe spinlock. */
 static run_queue_t g_run_queues[MAX_CPUS];
@@ -893,8 +894,10 @@ void sched_task_retire_all(struct task *t)
     }
     for (ti = 0; ti < n_waits; ti++)
         mutex_recompute_pi(waits[ti]);
-    for (ti = 0; ti < n; ti++)
+    for (ti = 0; ti < n; ti++) {
         sched_thread_release_pins(&t->threads[ti]);
+        registry_thread_gone(&t->threads[ti]);
+    }
 }
 
 void sched_thread_retire(struct thread *thr)
@@ -913,6 +916,7 @@ void sched_thread_retire(struct thread *thr)
         mutex_recompute_pi(wait_m);
     }
     sched_thread_release_pins(thr);
+    registry_thread_gone(thr);
 }
 
 /* ---- Priority control (all mutations synchronized under rq->lock) -------- */

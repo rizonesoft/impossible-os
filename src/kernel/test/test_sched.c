@@ -3215,7 +3215,7 @@ static void test_sched_prio_validation_and_mapping(void)
         TEST_ASSERT_EQ(idle->id, (uint32_t)SCHED_IDLE_TID, "idle uses SCHED_IDLE_TID");
         TEST_ASSERT_EQ(idle->sched_prio, (uint8_t)SCHED_PRIO_IDLE, "idle prio is 39");
         TEST_ASSERT(idle->stack_base != NULL, "idle stack allocated via kstack_alloc");
-        TEST_ASSERT_EQ(idle->stack_size, 4096u, "idle stack size is 1 guarded page");
+        TEST_ASSERT_EQ(idle->stack_size, THREAD_STACK_SIZE, "idle stack is any thread's size: interrupts use it");
     }
 }
 

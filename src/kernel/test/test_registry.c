@@ -1554,6 +1554,38 @@ static void test_registry_whole_strings(void)
     for (n = 0; n < 1200u; n++)
         wrong += big[n] != 'e';
     TEST_ASSERT(wrong == 0 && big[1200] == '\0' && size == 1201u && type == REG_SZ, "whole");
+
+    /* Values of the full size, with no NUL: the text is all of them. */
+    __builtin_memset(big, 'f', REG_MAX_VALUE_SIZE);
+    (void)RegSetValueEx(e, "RsFull", 0, REG_SZ, (const uint8_t *)big, REG_MAX_VALUE_SIZE);
+    (void)RegSetValueEx(k, "Full", 0, REG_SZ, (const uint8_t *)big, REG_MAX_VALUE_SIZE);
+    __builtin_memset(big, 'g', REG_MAX_VALUE_SIZE);
+    __builtin_memcpy(big, "%RsFull%", 8);
+    (void)RegSetValueEx(k, "Open", 0, REG_EXPAND_SZ, (const uint8_t *)big, REG_MAX_VALUE_SIZE);
+    size = 0;
+    n = 2u * REG_MAX_VALUE_SIZE - 8u;
+    TEST_ASSERT(RegGetValue(k, NULL, "Open", RRF_RT_ANY, &type, NULL, &size) == ERROR_SUCCESS && size == n + 1u,
+                "one with no end is expanded, with a variable that has none");
+    size = n;
+    TEST_ASSERT(RegGetValue(k, NULL, "Open", RRF_RT_ANY, &type, big, &size) == ERROR_MORE_DATA && size == n + 1u,
+                "a byte less is too small");
+    TEST_ASSERT(RegGetValue(k, NULL, "Open", RRF_RT_ANY, &type, big, &size) == ERROR_SUCCESS && type == REG_SZ &&
+                    big[0] == 'f' && big[REG_MAX_VALUE_SIZE - 1u] == 'f' && big[REG_MAX_VALUE_SIZE] == 'g' &&
+                    big[n - 1u] == 'g' && big[n] == '\0', "and it is given whole, with an end");
+    size = REG_MAX_VALUE_SIZE;
+    TEST_ASSERT(RegGetValue(k, NULL, "Full", RRF_RT_REG_SZ, &type, big, &size) == ERROR_MORE_DATA &&
+                    size == REG_MAX_VALUE_SIZE + 1u, "a string stored with no end asks room for one");
+    TEST_ASSERT(RegGetValue(k, NULL, "Full", RRF_RT_REG_SZ, &type, big, &size) == ERROR_SUCCESS &&
+                    big[REG_MAX_VALUE_SIZE - 1u] == 'f' && big[REG_MAX_VALUE_SIZE] == '\0', "and is given with it");
+
+    size = sizeof(big);
+    TEST_ASSERT(RegGetValue(k, NULL, "Grows", RRF_NOEXPAND, &type, big, &size) == ERROR_SUCCESS &&
+                    type == REG_EXPAND_SZ && size == 181u && big[0] == '%', "not expanding alone asks for no type");
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, NULL, &size),
+                   ERROR_SUCCESS, "with its own type it is given");
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_SZ | RRF_NOEXPAND, &type, NULL, &size),
+                   ERROR_FILE_NOT_FOUND, "but is no plain string unless it is expanded");
+    (void)RegDeleteValue(e, "RsFull");
     TEST_ASSERT_EQ(reg_expand_sz("%RsSixty%", big, 60u), 0u, "an expansion that does not fit is none");
     TEST_ASSERT_EQ(reg_expand_sz("%RsSixty%", big, 61u), 61u, "and one that does is its length");
     (void)RegDeleteValue(e, "RsSixty");
@@ -1578,6 +1610,11 @@ static void test_registry_stop_record(void)
     uint64_t flags;
     uint32_t v = 0;
 
+    flags = local_irq_save();
+    registry_record_stop(0xABCDu, params, 1u);
+    v = (uint32_t)irqs_enabled();
+    local_irq_restore(flags);
+    TEST_ASSERT_EQ(v, 0u, "a caller with interrupts off keeps them off");
     registry_record_stop(0xABCDu, params, 1u);
     TEST_ASSERT(stop_record_value("Code") == 0xABCDu &&
                     stop_record_value("Param1") == 0x11u &&
@@ -1588,7 +1625,6 @@ static void test_registry_stop_record(void)
     flags = registry_test_lock();
     registry_record_stop(0xFFFFu, params, 1u);
     registry_test_unlock(flags);
-    TEST_ASSERT(irqs_enabled(), "with interrupts as they were");
     v = stop_record_value("Code");
     TEST_ASSERT_EQ(v, 0xABCDu, "with the lock held it writes nothing, and comes back");
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\LastBugCheck");

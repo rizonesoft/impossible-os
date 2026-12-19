@@ -4773,7 +4773,12 @@ static void test_hive_marks_once(void)
         if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
             ERROR_SUCCESS) {
             (void)registry_test_hive_dirty_swap(0, 0);
+            uint64_t id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, ixfs_hv_told, (void *)0, 0);
+
+            s_hv_told[0] = s_hv_told[1] = 0;
             TEST_ASSERT_EQ(hive_load(file, k->key), (int)IXFS_HV_VALUES, "which loads into a key");
+            TEST_ASSERT(id != 0 && s_hv_told[1] == 1u, "and who watches it is told");
+            (void)RegUnregisterNotify(id);
             TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "marking nothing");
             (void)RegCloseKey(k);
         }
@@ -5052,6 +5057,64 @@ static int ixfs_hv_one_name(const char *path, uint8_t *buf)
     return 1;
 }
 
+#define HV_BELOW "SYSTEM\\MarkB"
+
+typedef struct {
+    uint32_t told[2];                   /* for a name, and for a value */
+    char     where[2];                  /* the last letter of each path */
+} ixfs_hv_heard_t;
+
+static void ixfs_hv_hear(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    ixfs_hv_heard_t *heard = (ixfs_hv_heard_t *)ctx;
+    uint32_t kind = change != REG_NOTIFY_CHANGE_NAME, n = 0;
+
+    (void)value;
+    while (path[n])
+        n++;
+    heard->where[kind] = n ? path[n - 1u] : '\0';
+    heard->told[kind]++;
+}
+
+/* A hive with a value in a key that is there, C, and a new key below it, D: each is
+ * told of where it changed, and a key beside them, S, hears nothing. */
+static void ixfs_hv_load_below(char letter)
+{
+    static const char *const names[4] = { HV_BELOW, HV_BELOW "\\C", HV_BELOW "\\S", HV_BELOW "\\C\\D" };
+    char file[] = "?:\\B.HIV";
+    ixfs_hv_heard_t heard[4];
+    uint64_t id[3] = { 0, 0, 0 };
+    HKEY k[4] = { 0, 0, 0, 0 };
+    uint32_t i;
+
+    file[0] = letter;
+    __builtin_memset(heard, 0, sizeof(heard));
+    for (i = 0; i < 4u; i++)
+        (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, names[i], 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k[i], NULL);
+    TEST_ASSERT(k[0] && k[1] && k[2] && k[3], "four keys");
+    (void)RegSetDword(k[1], "V", 1);
+    if (k[0])
+        TEST_ASSERT_EQ(hive_save(k[0]->key, file), 0, "are saved");
+    (void)RegDeleteValue(k[1], "V");
+    (void)RegCloseKey(k[3]);
+    (void)RegDeleteKey(HKEY_LOCAL_MACHINE, names[3]);
+    for (i = 0; i < 3u; i++)
+        id[i] = reg_notify_register(k[i], REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, i == 0,
+                                    ixfs_hv_hear, &heard[i], 0);
+    TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, HV_BELOW), ERROR_SUCCESS, "and load over three of them");
+    for (i = 0; i < 2u; i++)
+        TEST_ASSERT(heard[i].told[0] == 1u && heard[i].told[1] == 1u && heard[i].where[0] == 'C' &&
+                        heard[i].where[1] == 'C',
+                    i ? "who watches the key below hears of its new key and value"
+                      : "and so does who watches all of the tree");
+    TEST_ASSERT(heard[2].told[0] == 0 && heard[2].told[1] == 0, "the key beside it hears nothing");
+    for (i = 0; i < 3u; i++) {
+        (void)RegUnregisterNotify(id[i]);
+        (void)RegCloseKey(k[i]);
+    }
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_BELOW);
+}
+
 #define HV_DEEP "SYSTEM\\MarkD"
 
 static char s_hv_deep_file[] = "Z:\\D.HIV";
@@ -5207,6 +5270,7 @@ static void test_hive_two_cpus(void)
     }
     if (back) {
         ixfs_hv_deep_load(file[0]);
+        ixfs_hv_load_below(file[0]);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO "R");
         (void)registry_test_key_pool_swap(keys);

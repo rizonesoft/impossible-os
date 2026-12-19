@@ -561,6 +561,10 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey);
  * the hive itself, which the next save puts right. */
 int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale);
 
+/* A thread is dead: a callback it was in is over (sched.c). */
+struct thread;
+void registry_thread_gone(const struct thread *thr);
+
 /* Record a stop under HKLM\SYSTEM\LastBugCheck. For a caller about to halt: waits a
  * bounded time for the lock, tells nobody, logs nothing. */
 void registry_record_stop(uint32_t code, const uint64_t params[4], uint64_t now_ns);

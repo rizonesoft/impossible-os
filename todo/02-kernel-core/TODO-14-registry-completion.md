@@ -749,6 +749,10 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] A hive load tells of each change at the key that changed, also in a new key, and of nothing for an empty hive (round 1)
 - [x] A key renamed while it is saved has one name in the file (round 1)
 - [x] The deepest hive loads inside the deepest callback on one 8 KiB kernel stack: the parser keeps one name, not one a level (round 2)
+- [x] A thread ended inside a callback ends the call: nobody waits for it, and its stack is not read again (round 2)
+- [x] A string value stored at the full size with no end is expanded and given with one; `RRF_NOEXPAND` asks for no type (round 2)
+- [x] A hive loaded into a key by its pointer tells who watches it, too (round 2)
+- [x] The idle thread's stack is any thread's size, since interrupts run on it (round 2)
 - [x] `RegGetString` and an expanded `RegGetValue` give a string whole or `ERROR_MORE_DATA`; a size asked for is the expansion's (round 1)
 - [x] The lock order is documented in `docs/kernel/registry.md`, and this is the tree's only lock. -> XREF: 02-kernel-core/TODO-35 §1
 - [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`

@@ -639,8 +639,18 @@ static const char *reg_value_text(const reg_value_t *v)
     return (const char *)0;
 }
 
+/* How many bytes of a string value are its text: up to its NUL, or all of them. */
+static uint32_t reg_text_len(const reg_value_t *v)
+{
+    uint32_t n = 0;
+
+    while (n < v->data_size && v->data[n] != '\0')
+        n++;
+    return n;
+}
+
 /* An environment variable from HKLM\System\Environment, NULL when not set there. */
-static const char *reg_lookup_env_var(const char *var_name)
+static const reg_value_t *reg_lookup_env_var(const char *var_name)
 {
     reg_key_t *key = reg_root_hklm ? reg_find_child(reg_root_hklm, "System") : (reg_key_t *)0;
     reg_value_t *v;
@@ -648,48 +658,48 @@ static const char *reg_lookup_env_var(const char *var_name)
     if (key)
         key = reg_find_child(key, "Environment");
     v = key ? reg_find_value(key, var_name) : (reg_value_t *)0;
-    if (!v || (v->type != REG_SZ && v->type != REG_EXPAND_SZ))
-        return (const char *)0;
-    return reg_value_text(v);
+    return v && (v->type == REG_SZ || v->type == REG_EXPAND_SZ) ? v : (const reg_value_t *)0;
 }
 
 /* The bytes the whole expansion takes, its NUL included. Writes what fits in dst_size,
  * always ended; a size of 0 only measures. */
-static uint32_t reg_expand_sz_locked(const char *src, char *dst, uint32_t dst_size)
+static uint32_t reg_expand_sz_locked(const char *src, uint32_t src_len, char *dst, uint32_t dst_size)
 {
-    uint32_t di = 0;
+    uint32_t di = 0, i, len;
     const char *p = src;
+    const char *const stop = src + src_len;
 
-    while (*p) {
+    while (p < stop) {
         const char *end = p + 1;
-        const char *text = (const char *)0;
+        const reg_value_t *var = (const reg_value_t *)0;
 
         if (*p == '%') {
-            while (*end && *end != '%')
+            while (end < stop && *end != '%')
                 end++;
             /* A name longer than a value's can be no variable: it stays as written. */
-            if (*end == '%' && end > p + 1 && end - (p + 1) <= REG_MAX_VALUE_NAME) {
+            if (end < stop && end > p + 1 && end - (p + 1) <= REG_MAX_VALUE_NAME) {
                 char var_name[REG_MAX_VALUE_NAME + 1];
                 uint32_t n = (uint32_t)(end - (p + 1));
 
                 reg_memcpy(var_name, p + 1, n);
                 var_name[n] = '\0';
-                text = reg_lookup_env_var(var_name);
+                var = reg_lookup_env_var(var_name);
             }
-            if (*end == '%' && end > p + 1)
+            if (end < stop && end > p + 1)
                 end++;
             else
                 end = p + 1;        /* no name, or no closing %: one character */
         }
-        if (!text) {
+        if (!var) {
             for (; p < end; p++, di++)
                 if (di + 1 < dst_size)
                     dst[di] = *p;
             continue;
         }
-        for (; *text; text++, di++)
+        len = reg_text_len(var);
+        for (i = 0; i < len; i++, di++)
             if (di + 1 < dst_size)
-                dst[di] = *text;
+                dst[di] = (char)var->data[i];
         p = end;
     }
     if (dst_size)
@@ -705,7 +715,7 @@ uint32_t reg_expand_sz(const char *src, char *dst, uint32_t dst_size)
     if (!src || !dst || dst_size == 0)
         return 0;
     flags = reg_enter();
-    n = reg_expand_sz_locked(src, dst, dst_size);
+    n = reg_expand_sz_locked(src, reg_strlen(src), dst, dst_size);
     reg_leave(flags);
     return n <= dst_size ? n : 0;
 }
@@ -1193,6 +1203,22 @@ static const void *reg_runner(void)
     const struct thread *t = smp_cpu_id() == 0 ? thread_current() : (const struct thread *)0;
 
     return t ? (const void *)t : (const void *)smp_this_cpu();
+}
+
+/* A thread that ends inside a callback never returns from it, and its stack, which
+ * holds the record of the call, goes: the call is over. */
+void registry_thread_gone(const struct thread *thr)
+{
+    uint64_t flags = reg_enter();
+    reg_run_t **at = &reg_runs;
+
+    while (*at) {
+        if ((*at)->owner == (const void *)thr)
+            *at = (*at)->next;
+        else
+            at = &(*at)->next;
+    }
+    reg_leave(flags);
 }
 
 static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind)
@@ -2372,13 +2398,17 @@ long RegQueryValueEx(HKEY hKey, const char *lpValueName,
 
 /* ---- RegGetValue ---- */
 
-static int reg_type_wanted(uint32_t type, uint32_t want)
+/* Whether a value is of a type the flags ask for. One that is expanded is a REG_SZ too. */
+static int reg_type_wanted(uint32_t type, uint32_t flags)
 {
-    if (want == 0 || (want & RRF_RT_ANY) == RRF_RT_ANY)
+    uint32_t want = flags & RRF_RT_ANY;
+
+    if (want == 0 || want == RRF_RT_ANY)
         return 1;
     switch (type) {
     case REG_SZ:        return (want & RRF_RT_REG_SZ) != 0;
-    case REG_EXPAND_SZ: return (want & (RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_SZ)) != 0;   /* SZ: expanded */
+    case REG_EXPAND_SZ:
+        return (want & (flags & RRF_NOEXPAND ? RRF_RT_REG_EXPAND_SZ : RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_SZ)) != 0;
     case REG_BINARY:    return (want & RRF_RT_REG_BINARY) != 0;
     case REG_DWORD:     return (want & RRF_RT_REG_DWORD) != 0;
     case REG_QWORD:     return (want & RRF_RT_REG_QWORD) != 0;
@@ -2392,22 +2422,30 @@ long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
 {
     uint64_t flags = reg_enter();
     const reg_value_t *v;
-    const char *text = (const char *)0;
+    int expand = 0, unended = 0;
     long rc = reg_locate_value_locked(hKey, lpSubKey, lpValue, &v);
 
     if (rc == ERROR_SUCCESS && !reg_type_wanted(v->type, dwFlags))
         rc = ERROR_FILE_NOT_FOUND;
-    if (rc == ERROR_SUCCESS && v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND) && pcbData)
-        text = reg_value_text(v);
-    if (text) {
-        uint32_t len = reg_expand_sz_locked(text, (char *)0, 0);
+    if (rc == ERROR_SUCCESS && pcbData) {
+        expand = v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND);
+        unended = (v->type == REG_SZ || v->type == REG_EXPAND_SZ) && reg_text_len(v) == v->data_size;
+    }
+    if (expand || unended) {            /* a string is given with its end, stored or not */
+        const char *text = (const char *)v->data;
+        uint32_t n = reg_text_len(v);
+        uint32_t len = expand ? reg_expand_sz_locked(text, n, (char *)0, 0) : n + 1u;
 
-        if (pvData && *pcbData < len)
+        if (pvData && *pcbData < len) {
             rc = ERROR_MORE_DATA;
-        else if (pvData)
-            (void)reg_expand_sz_locked(text, (char *)pvData, len);
+        } else if (pvData && expand) {
+            (void)reg_expand_sz_locked(text, n, (char *)pvData, len);
+        } else if (pvData) {
+            reg_memcpy(pvData, text, n);
+            ((char *)pvData)[n] = '\0';
+        }
         if (pdwType)
-            *pdwType = rc == ERROR_MORE_DATA ? REG_EXPAND_SZ : REG_SZ;
+            *pdwType = expand && rc == ERROR_SUCCESS ? REG_SZ : v->type;
         *pcbData = len;
     } else if (rc == ERROR_SUCCESS) {
         rc = reg_give_value_locked(v, pdwType, pcbData ? (uint8_t *)pvData : (uint8_t *)0, pcbData);
@@ -3937,15 +3975,18 @@ static void hive_log_load(const hive_image_t *img, const char *filepath, int roo
              (uint64_t)hdr->total_keys, (uint64_t)loaded);
 }
 
-/* All of an image, or none of it, in one hold. No watcher is told: this fills a hive
- * at start-up, before anyone can ask to be. */
+/* All of an image, or none of it, in one hold. */
 static int hive_load_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
 {
-    uint64_t flags = reg_enter();
-    int room = hive_image_has_room_locked(img, root, 0);
-    int loaded = room ? hive_apply_image_locked((reg_changes_t *)0, img, root) : -1;
+    reg_changes_t ch;
+    uint64_t flags;
+    int room, loaded;
 
-    reg_leave(flags);
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    room = hive_image_has_room_locked(img, root, 0);
+    loaded = room ? hive_apply_image_locked(&ch, img, root) : -1;
+    reg_leave_tell(flags, &ch, (const char *)0);
     hive_log_load(img, filepath, room, loaded);
     return loaded;
 }
