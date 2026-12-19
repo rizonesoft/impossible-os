@@ -709,11 +709,12 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > **Plan (2026-12-19):** one irqsave spinlock, `reg_lock`, for the tree, both pools, the handles, the KCB cache, the watchers and the hive table's roots. It replaces `s_crash_ctrl_sync_lock`, `handle_lock` and `s_del_walk_lock`.
 > - **Entry points lock, internals never do.** Every public function takes the lock once for its whole body, from resolving the handle to the last change. Helpers are static, named `_locked` where a public twin exists, and run lock-held. Nothing under the lock allocates pages, reads a file, logs or calls out; a pool warning is noted and printed after release.
 > - **No caller memory faults under the lock.** The NT handlers copy names and paths in first, as they do values already. A handle is checked by address and use before it is read.
-> - **One change, one notification.** A call ends in one function that, still locked, writes down the changed key's path and the watchers that see it (slot and id, nearest key first), releases, then runs each callback with nothing held. A call that makes several keys reports the parent of the topmost new one; a copy or a load reports its target once. A watcher registered after the change does not see it.
-> - **Watcher lifetime.** A running callback is on a list (watcher id, thread). `RegUnregisterNotify` waits for runs on other threads, so the context may be freed after it returns. From inside a callback, or where a thread cannot sleep, it does not wait and says so in the header.
-> - **Depth** is the number of runs on that list for the calling thread, with interrupts on a CPU counted apart, so one CPU's callbacks never use up another's budget.
+> - **A watcher hears once of each kind of change a call made.** While it works, a call notes each changed key against the watchers that see it: per watcher and kind (name, value), the first key that matched. After release each callback runs with nothing held, newest registration first, its path built then and empty if the key has gone. A watcher registered after the change does not see it.
+> - **Watcher lifetime.** A running callback is on a list (watcher id, thread), whatever happened to its watcher since. `RegUnregisterNotify` waits by that id for runs on other threads, also when the key's deletion had already removed the watcher, so the context may be freed once it returns. From inside a callback, or where a thread cannot sleep, it returns `ERROR_IO_PENDING` instead while a run remains, and is called again.
+> - **Depth** is the number of runs on that list for the calling thread, with interrupts on a CPU counted apart. A level keeps under 1 KiB on the stack; a test runs four deep with all 64 watchers in use.
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
-> - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold.
+> - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold. The parent of the topmost key made is reported, and a load whose key a callback then removed returns `ERROR_KEY_DELETED`.
+> - **The NT handlers hold no key pointer.** Delete, rename and unload work by handle or path in one hold, rights included, and a query copies the name and the counts together.
 > - **Value index:** a hash of key and folded name, 1,024 buckets of 16-bit slots, chained through the values, which keep their hash. The per-key list stays for enumeration.
 > - **A stop screen** writes its record to the registry before the other CPUs halt. It skips that write when this CPU holds the lock, or the lock stays taken for a bounded wait, and it runs no callback.
 > - **The current user's key** is made when the user is set. A lookup that finds it gone makes it again in its own hold and tells nobody; no read reports a change.
@@ -747,6 +748,24 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - §17 completion pass (P3): a writer swaps a value between two whole patterns while a hive is saved; the saved file holds one pattern, never a mix
 - [ ] KCB cache globals (`reg_kcb_cache`/`reg_kcb_clock`/counters, §2) written on every `reg_walk_path` hop -- covered by `reg_lock` above. -> XREF: 02-kernel-core/TODO-14 §2
 - [ ] notification-engine SMP (§3) -- watcher slot-claim + `reg_watcher_next_id` + per-key list head-insert + `reg_dispatch_depth` covered by the lock + deferred-dispatch redesign. -> XREF §3
+- [ ] NT delete and rename can check access on a different handle from the key they mutate
+  - P1, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:710-711`
+  - Recommendation: Add handle-based engine operations that resolve, check rights, mutate and perform any required handle retirement under one lock acquisition. Remove the NT handlers' raw-pointer mutation paths and test forced slot reuse.
+- [ ] Automatic watcher removal can bypass the callback drain
+  - P1, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:713-714`
+  - Recommendation: Make callback admission and retirement atomic under reg_lock. Drain by immutable watcher ID even after unlink or slot reuse, and provide an explicit deferred completion or retry contract for callers that cannot wait. Test deletion during a blocked callback followed by unregister.
+- [ ] Target-only hive notifications contradict the required unload result
+  - P2, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:712-716`
+  - Recommendation: Capture the parent NAME event when the mount path is created, dispatch after the complete load, then recheck the original target's attachment and ancestry under the lock before returning. Retain the existing test and add the ancestor-unload case from lines 739-741.
+- [ ] One notification per call loses changes inside existing destination subtrees
+  - P2, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:712`
+  - Recommendation: Collect affected watcher IDs against each actual changed key and change mask during the locked traversal. Define bounded coalescing that retains each matching watcher's applicable event and path. Test a copy into an already-watched child and a clear with separate NAME and LAST_SET watchers.
+- [ ] NT query results still combine different registry states
+  - P2, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:710-711`
+  - Recommendation: Add engine snapshot helpers that copy the name and requested metadata together under one hold, including indexed child selection for enumeration. Marshal the completed kernel snapshot to caller memory after release.
+- [ ] Deferred notification storage has no demonstrated kernel-stack budget
+  - P3, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:712-715`
+  - Recommendation: Specify bounded snapshot storage that remains valid across preemption, migration and nested interrupts without allocation under reg_lock. Verify compiled stack usage and run the depth-four callback test with the full watcher pool.
 - [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`
 
 **Test checkpoint:** Two tasks concurrently creating and deleting keys under `\Registry\Machine\Software\SmpTest` for 1000 iterations. No kernel fault, no duplicate handles, enumeration sees consistent child counts. `RegQueryInfoKey` returns correct `lpcSubKeys` under concurrent mutation. Serial log: `"[REG] SMP lock: %u contention events"` (informational). Test on: QEMU WHPX (2 vCPU).
