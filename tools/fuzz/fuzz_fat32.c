@@ -16,26 +16,6 @@
 
 #include "fat32_internal.h"
 #include "kernel/nt/nls_cp.h"
-#include "registry.h"
-
-/* nls_cp.c reads the machine's code pages from the registry, which a host has none of. */
-long RegOpenKeyEx(HKEY key, const char *sub, uint32_t options, uint32_t access, HKEY *out)
-{
-    (void)key; (void)sub; (void)options; (void)access; (void)out;
-    return -1;
-}
-
-long RegCreateKeyEx(HKEY key, const char *sub, uint32_t reserved, const char *cls, uint32_t options,
-                    uint32_t access, void *security, HKEY *out, uint32_t *disposition)
-{
-    (void)key; (void)sub; (void)reserved; (void)cls; (void)options;
-    (void)access; (void)security; (void)out; (void)disposition;
-    return -1;
-}
-
-long RegCloseKey(HKEY key) { (void)key; return -1; }
-long RegGetDword(HKEY key, const char *name, uint32_t *value) { (void)key; (void)name; (void)value; return -1; }
-long RegSetDword(HKEY key, const char *name, uint32_t value) { (void)key; (void)name; (void)value; return -1; }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {

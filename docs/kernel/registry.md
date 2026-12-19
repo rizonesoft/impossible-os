@@ -57,7 +57,7 @@ Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTW
 | Settings and defaults | Yes |
 | What this boot found: `HKLM\HARDWARE`, `SYSTEM\Boot\Device`, `Decision`, `Firmware` and `Trust`, the entropy diagnostics, `SYSTEM\SecureBoot`, the firmware advice | No: volatile keys, made anew each boot |
 | A heap limit on the boot command line | No: it holds for that boot, and `SYSTEM\Memory\HeapMaxMiB` stays as it was set |
-| Anything, in a boot that runs the kernel tests | No: the hives are neither loaded nor saved |
+| Anything, in a boot that runs the kernel tests (`test=1` or `debug=1` in an image built with them) | No: the hives are neither loaded nor saved |
 | Anything, in a boot with no `C:` | No: the log says so, and `RegFlushKey()` returns `ERROR_NOT_READY` |
 
 A saved hive nests at most 12 keys below its root, so a deeper key is refused with `ERROR_INVALID_PARAMETER`; a volatile one may be deeper. Each of the three hives may take 512 keys and 1,024 values, and 32 keys and 128 values more for the defaults a start adds. What no hive saves has 320 keys and 1,536 values of its own. So a hive this system saved always fits at the next start, whichever copy of the others is loaded and however much the machine reports. A slot is used once in a boot, so many deletes and new values use them up too: a setting that finds none left gets `ERROR_OUTOFMEMORY`. So does a new name for a saved key in a hive that is full, since the next start may make the old name again.

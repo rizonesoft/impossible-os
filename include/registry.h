@@ -549,13 +549,13 @@ typedef struct hive_visitor {
     void  *ctx;
 } hive_visitor_t;
 
+/* Whose hive a payload is: its root record's name, in OUT. 0, or -1 for none. */
+int hive_payload_name(const uint8_t *data, uint32_t size, char out[REG_MAX_KEY_NAME + 1]);
+
 /* Walk a payload. With vis == NULL nothing is called and nothing is written:
  * the validation pass. 0 = the records are well formed, every name and value
  * is in bounds, nesting is at most HIVE_MAX_PARSE_DEPTH, and they end exactly
  * at size. *keys_out and *values_out count the root key and every value. */
-/* Whose hive a payload is: its root record's name, in OUT. 0, or -1 for none. */
-int hive_payload_name(const uint8_t *data, uint32_t size, char out[REG_MAX_KEY_NAME + 1]);
-
 int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
                        const hive_visitor_t *vis, uint32_t *keys_out,
                        uint32_t *values_out);
@@ -564,6 +564,11 @@ int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
 int hive_validate_payload(const uint8_t *data, uint32_t size,
                           uint32_t expected_keys, uint32_t expected_values,
                           uint32_t *keys_out, uint32_t *values_out);
+
+/* 0 when no key of a payload, its records found sound, holds two subkeys or two
+ * values of one name, in any case. SLOT is all zero, SLOTS of it a power of two
+ * and more than the records. */
+int hive_payload_names_once(const uint8_t *data, uint32_t size, uint64_t *slot, uint32_t slots);
 
 /* Magic, version, data offset and a data size in (0, HIVE_MAX_DATA_SIZE].
  * The CRC is checked by the caller, which holds a mutable copy. */
@@ -649,7 +654,7 @@ const char *hive_source_for_test(const char *path, char *out);
 uint32_t registry_test_mark_count(void);
 /* What the calling thread has the registry do, counted from _begin on. */
 enum reg_work { REG_WORK_CHILD_COMPARE, REG_WORK_MEASURE, REG_WORK_CRC, REG_WORK_HIVE_ROOT, REG_WORK_HIVE_DIR,
-                REG_WORK_COUNT };
+                REG_WORK_NAME_TABLE, REG_WORK_COUNT };
 void registry_test_work_begin(void);
 uint32_t registry_test_work_end(uint32_t out[REG_WORK_COUNT]);     /* all of it together */
 uint32_t registry_test_name_hash(const char *name);
@@ -726,6 +731,7 @@ void registry_save_all(void);
  * which fill in what is missing. A missing file is skipped. With no C: there
  * is nothing to load or save, and RegFlushKey() says so from then on. */
 void registry_load_hives(void);
+int registry_boot_in_memory(int tests_in_image, int test, int debug);
 
 /* Add one to the saved number of this boot and return it, or 0 when it could
  * not be written. Windows keeps it in the same value (BootId). */

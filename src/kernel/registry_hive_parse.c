@@ -17,6 +17,7 @@
 
 #include "registry.h"
 #include "kernel/le_bytes.h"
+#include "kernel/nt/nls_cp.h"
 
 typedef struct {
     const uint8_t *buf;
@@ -193,6 +194,57 @@ int hive_validate_payload(const uint8_t *data, uint32_t size,
     if (keys_out) *keys_out = keys;
     if (values_out) *values_out = values;
     return 0;
+}
+
+/* The names met so far in an image, each hashed with the key it is in and with
+ * what it names. Keys are numbered as they come, the root 1. */
+typedef struct {
+    uint64_t *slot;         /* 0: free */
+    uint32_t  mask;
+    uintptr_t keys;
+} hive_names_t;
+
+/* 0, or -1 when the key already has a KIND ('k' or 'v') of that name, in any case. */
+static int hive_name_new(hive_names_t *names, const void *parent, char kind, const char *name)
+{
+    const uint64_t prime = 0x100000001B3ULL;
+    uint64_t hash = (0xCBF29CE484222325ULL ^ (uintptr_t)parent) * prime;
+    uint32_t c, at;
+
+    hash = (hash ^ (uint8_t)kind) * prime;
+    while ((c = nls_name_fold_next(&name)) != 0)
+        hash = (hash ^ c) * prime;
+    if (hash == 0)
+        hash = 1;
+    for (at = (uint32_t)(hash ^ (hash >> 32)) & names->mask; names->slot[at]; at = (at + 1u) & names->mask)
+        if (names->slot[at] == hash)
+            return -1;
+    names->slot[at] = hash;
+    return 0;
+}
+
+static void *hive_name_key(void *ctx, void *parent, const char *name)
+{
+    hive_names_t *names = (hive_names_t *)ctx;
+
+    return hive_name_new(names, parent, 'k', name) == 0 ? (void *)++names->keys : (void *)0;
+}
+
+static int hive_name_value(void *ctx, void *key, const char *name, uint32_t type, const uint8_t *data, uint32_t size)
+{
+    (void)type;
+    (void)data;
+    (void)size;
+    return hive_name_new((hive_names_t *)ctx, key, 'v', name);
+}
+
+int hive_payload_names_once(const uint8_t *data, uint32_t size, uint64_t *slot, uint32_t slots)
+{
+    hive_names_t names = { slot, slots - 1u, 1 };
+    const hive_visitor_t vis = { hive_name_key, hive_name_value, &names };
+    uint32_t keys, values;
+
+    return hive_parse_payload(data, size, (void *)names.keys, &vis, &keys, &values);
 }
 
 int hive_header_fields_ok(const hive_header_t *hdr)

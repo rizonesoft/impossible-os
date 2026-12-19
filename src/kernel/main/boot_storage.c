@@ -1284,7 +1284,12 @@ void boot_phase2(void)
     POST16(POST16_REGISTRY_OK);
     boot_splash_status("Loading settings...");
     /* The kernel tests change settings at will, so a boot that runs them keeps the registry in memory. */
-    if (g_boot_info.config.test || g_boot_info.config.debug)
+#ifdef KERNEL_TESTS
+    const int tests_in_image = 1;
+#else
+    const int tests_in_image = 0;
+#endif
+    if (registry_boot_in_memory(tests_in_image, g_boot_info.config.test, g_boot_info.config.debug))
         klog(LOG_INFO, "registry", "Test boot: settings are neither loaded nor saved");
     else
         registry_load_hives();

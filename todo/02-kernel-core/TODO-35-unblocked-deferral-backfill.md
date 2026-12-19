@@ -109,7 +109,7 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] `NtFlushKey` reports a flush with no `C:` as a failure (round 1)
 - [x] A limit on the boot command line goes over a saved heap limit that the load has put in force (round 1)
 - [x] A hive written before facts were left out brings none of a volatile key back, and a fact key made anew is still volatile (round 1)
-- [x] The last slots of the key and value pools stay free for what the next start makes, so a full hive leaves out no default and no boot number (round 1)
+- [x] The last slots of the key and value pools stay free for what the next start makes, so a full hive this system saved leaves out no default and no boot number (round 1)
 - [x] The boot matrix also proves the DEFAULT hive, ends boots two and three in a power cut whatever the caller has set, and its own test counts all three (round 1)
 - [/] DEFERRED: the VirtIO disk driver reads its settings before the registry is there. -> XREF: 05-storage-filesystems/TODO-01 §9 (item: "One entry point, called after the hives and the defaults are in")
 - [x] Power off tries a save again while the disk fails, up to three times (round 2)
@@ -150,6 +150,9 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] The saving thread takes no lock for a hive that has not changed, and looks for no folder for one that is held (performance pass)
 - [x] IXFS looks for a free run only in groups that have free blocks (performance pass)
 - [x] A hive file in which a key holds one name twice is refused, and is not taken over a whole copy (completion pass)
+- [x] An image without the kernel tests keeps its settings also with `debug=1` or `test=1` (reconciliation)
+- [x] A hive file of more names than the registry holds is refused without a table of its names (performance pass)
+- [x] The host fuzzer runs the check for double names against a comparison of every pair (reconciliation)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.

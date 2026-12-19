@@ -1877,6 +1877,16 @@ static uint32_t hive_test_deep_payload(uint8_t *buf, uint32_t child_keys)
     return pos;
 }
 
+/* Only a boot that can run the kernel tests keeps its settings in memory. */
+static void test_registry_boot_in_memory(void)
+{
+    TEST_ASSERT_EQ(registry_boot_in_memory(1, 1, 0), 1, "an image with the tests, test=1");
+    TEST_ASSERT_EQ(registry_boot_in_memory(1, 0, 1), 1, "debug=1 runs them too");
+    TEST_ASSERT_EQ(registry_boot_in_memory(1, 0, 0), 0, "an ordinary boot keeps settings");
+    TEST_ASSERT_EQ(registry_boot_in_memory(0, 0, 1), 0, "so does debug=1 in an image without tests");
+    TEST_ASSERT_EQ(registry_boot_in_memory(0, 1, 0), 0, "and test=1");
+}
+
 static void test_registry_hive_payload_validation(void)
 {
     uint8_t buf[160];
@@ -2260,6 +2270,7 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: NtNotifyChangeKey pending", test_nt_notify_change_key_pending, TEST_CAT_ABI);
     test_suite_register_cat("Registry: NtUnloadKey invalid", test_nt_unload_key_invalid, TEST_CAT_ABI);
     test_suite_register_cat("Registry: advanced SSDT registered", test_nt_registry_advanced_registered, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: which boots keep settings", test_registry_boot_in_memory, TEST_CAT_ABI);
     test_suite_register_cat("Registry: hive payload validation", test_registry_hive_payload_validation, TEST_CAT_ABI);
     test_suite_register_cat("Registry: hive oversized value rejected",
                             test_registry_hive_payload_oversized_value,

@@ -71,7 +71,8 @@ build_target() {
         registry_hive)
             # shellcheck disable=SC2086
             "$CLANG" $BASE $SAN $KINC -o "$OUT/$1" "$HERE/fuzz_registry_hive.c" \
-                "$STUBS" "$REPO_ROOT/src/kernel/registry_hive_parse.c" ;;
+                "$STUBS" "$REPO_ROOT/src/kernel/registry_hive_parse.c" \
+                "$REPO_ROOT/src/kernel/nt/nls_cp.c" "$REPO_ROOT/src/kernel/nt/nt_rtlstr.c" ;;
         boot_conf)
             # shellcheck disable=SC2086
             "$CLANG" $BASE $SAN -o "$OUT/$1" "$HERE/fuzz_boot_conf.c" \
