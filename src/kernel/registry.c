@@ -273,9 +273,10 @@ static int reg_is_volatile_locked(const reg_key_t *key)
 }
 
 /* Each hive has room of its own in the pools, by its number in the table; the last is
- * for what no hive saves, and for everything while persistence is off. A state of
- * REG_ROOMS more is a hive's key that a fact may be made below: what comes there may
- * need either, so a check asks for both. Guarded by reg_lock, like the pools. */
+ * for what no hive saves, and for everything while persistence is off. The state
+ * of a key says its room, and for one that a fact is in, which of those it is: so the
+ * state of a key below it is known before either is there. Guarded by reg_lock, like
+ * the pools. */
 #define REG_ROOMS        (REG_HIVE_COUNT + 1u)
 #define REG_ROOM_UNSAVED REG_HIVE_COUNT
 
@@ -286,8 +287,14 @@ typedef struct {
 
 static reg_rooms_t s_reg_used;
 
-/* The state of a key NAME in PARENT that is not there yet, and of one that is. */
+/* The state of a key NAME: in PARENT, and in a key of STATE that is not there yet. */
 static uint32_t reg_new_state_locked(const reg_key_t *parent, const char *name);
+static uint32_t reg_state_below(uint32_t state, const char *name);
+
+static uint32_t reg_room_of(uint32_t state)
+{
+    return state % REG_ROOMS;
+}
 
 static uint32_t reg_key_state_locked(const reg_key_t *key)
 {
@@ -342,13 +349,9 @@ static void reg_rooms_left(reg_rooms_t *left)
  * there are not as many. */
 static int reg_take_room(uint32_t left[REG_ROOMS], uint32_t state, uint32_t n)
 {
-    uint32_t room = state % REG_ROOMS;
-
-    if (left[room] < n || (state >= REG_ROOMS && left[REG_ROOM_UNSAVED] < n))
+    if (left[reg_room_of(state)] < n)
         return 0;
-    left[room] -= n;
-    if (state >= REG_ROOMS)
-        left[REG_ROOM_UNSAVED] -= n;
+    left[reg_room_of(state)] -= n;
     return 1;
 }
 
@@ -430,7 +433,7 @@ static reg_value_t *reg_add_value(reg_key_t *key, const char *name, uint32_t typ
 {
     reg_value_t *v;
     uint16_t *head;
-    uint32_t room = reg_key_state_locked(key) % REG_ROOMS;
+    uint32_t room = reg_room_of(reg_key_state_locked(key));
 
     if (!reg_value_pool || reg_values_left(room) == 0)
         return (reg_value_t *)0;
@@ -510,8 +513,6 @@ static int reg_key_is_detached_locked(const reg_key_t *key)
     return !key || !reg_key_in_pool(key) || key->name[0] == '\0';
 }
 
-/* The child named `name`, made when there is none. *created says which. NULL when the
- * parent is gone or the pool is full. */
 /* Under HKLM: what each boot finds out anew about the machine. Volatile whoever
  * makes them and whenever, so no hive holds them and a start never shows what
  * an earlier one found. Everything below them is as volatile. */
@@ -544,20 +545,62 @@ static int reg_is_at_locked(const reg_key_t *parent, const char *name, const cha
     }
 }
 
-/* Whether a key NAME in PARENT is one of the facts, or with ABOVE, one a fact is in. */
-static int reg_is_fact_locked(const reg_key_t *parent, const char *name, int above)
-{
-    uint32_t i, end;
+/* Every key that one of those is in, which is saved like any other. */
+static const char *const s_above_facts[] = {
+    "SYSTEM", "SYSTEM\\Boot", "SYSTEM\\Boot\\Entropy", "SOFTWARE", "SOFTWARE\\Impossible",
+};
 
-    for (i = 0; i < sizeof(s_fact_keys) / sizeof(s_fact_keys[0]); i++) {
-        end = (uint32_t)reg_strlen(s_fact_keys[i]);
-        if (reg_is_at_locked(parent, name, s_fact_keys[i], end))
+#define REG_FACTS  (sizeof(s_fact_keys) / sizeof(s_fact_keys[0]))
+#define REG_ABOVE  (sizeof(s_above_facts) / sizeof(s_above_facts[0]))
+#define REG_STATES (REG_ROOMS * (1u + REG_ABOVE))
+
+/* Whether a key NAME in PARENT is one of the facts. */
+static int reg_is_fact_locked(const reg_key_t *parent, const char *name)
+{
+    uint32_t i;
+
+    for (i = 0; i < REG_FACTS; i++)
+        if (reg_is_at_locked(parent, name, s_fact_keys[i], (uint32_t)reg_strlen(s_fact_keys[i])))
             return 1;
-        while (above && end > 0)
-            if (s_fact_keys[i][--end] == '\\' && reg_is_at_locked(parent, name, s_fact_keys[i], end))
-                return 1;
-    }
     return 0;
+}
+
+/* Which of the keys above a fact a key NAME in PARENT is, from 1; 0 for none. */
+static uint32_t reg_above_fact_locked(const reg_key_t *parent, const char *name)
+{
+    uint32_t i;
+
+    for (i = 0; i < REG_ABOVE; i++)
+        if (reg_is_at_locked(parent, name, s_above_facts[i], (uint32_t)reg_strlen(s_above_facts[i])))
+            return i + 1u;
+    return 0;
+}
+
+/* Whether PATH is NAME, in the key at ABOVE. */
+static int reg_path_is_below(const char *path, const char *above, const char *name)
+{
+    while (*above && *above == *path) {
+        above++;
+        path++;
+    }
+    return !*above && *path == '\\' && reg_stricmp(path + 1, name) == 0;
+}
+
+static uint32_t reg_state_below(uint32_t state, const char *name)
+{
+    const char *above;
+    uint32_t i;
+
+    if (state < REG_ROOMS)
+        return state;
+    above = s_above_facts[state / REG_ROOMS - 1u];
+    for (i = 0; i < REG_FACTS; i++)
+        if (reg_path_is_below(s_fact_keys[i], above, name))
+            return REG_ROOM_UNSAVED;
+    for (i = 0; i < REG_ABOVE; i++)
+        if (reg_path_is_below(s_above_facts[i], above, name))
+            return reg_room_of(state) + REG_ROOMS * (i + 1u);
+    return reg_room_of(state);
 }
 
 /* How deep KEY is in the hive that saves it, whose root is 0; -1 if none does. */
@@ -581,6 +624,8 @@ static int hive_takes_levels(const reg_key_t *key, uint32_t levels)
     return depth < 0 || (uint32_t)depth + levels <= HIVE_MAX_PARSE_DEPTH;
 }
 
+/* The child named `name`, made when there is none. *created says which. NULL when the
+ * parent is gone or the pool is full. */
 static reg_key_t *reg_make_child_locked(reg_changes_t *ch, reg_key_t *parent, const char *name,
                                         uint32_t new_flags, int *created)
 {
@@ -593,9 +638,9 @@ static reg_key_t *reg_make_child_locked(reg_changes_t *ch, reg_key_t *parent, co
     child = reg_find_child(parent, name);
     if (child)
         return child;
-    if (reg_is_fact_locked(parent, name, 0))
+    if (reg_is_fact_locked(parent, name))
         new_flags |= REG_FLAG_VOLATILE;
-    room = new_flags & REG_FLAG_VOLATILE ? REG_ROOM_UNSAVED : reg_new_state_locked(parent, name) % REG_ROOMS;
+    room = new_flags & REG_FLAG_VOLATILE ? REG_ROOM_UNSAVED : reg_room_of(reg_new_state_locked(parent, name));
     if (room != REG_ROOM_UNSAVED && !hive_takes_levels(parent, 1u))
         return (reg_key_t *)0;
     child = reg_alloc_key(name, room);
@@ -1315,11 +1360,29 @@ static reg_key_t *reg_find_path(reg_key_t *start, const char *path)
     return key && !*rest ? key : (reg_key_t *)0;
 }
 
-/* The state of the first key of PATH, which is not in KEY. */
-static uint32_t reg_path_state_locked(const reg_key_t *key, const char *path)
+/* Whether the keys of PATH, the first of which is not in KEY, can all be made: takes
+ * the room of each out of LEFT. *state is that of the last, volatile with LAST_VOLATILE. */
+static long reg_path_fits_locked(const reg_key_t *key, const char *path, int last_volatile, reg_rooms_t *left,
+                                 uint32_t *state)
 {
-    (void)reg_take_component(path);
-    return reg_new_state_locked(key, reg_component);
+    int depth = hive_depth_of(key), first = 1;
+    long rc = ERROR_SUCCESS;
+
+    for (; *path; first = 0) {
+        uint32_t n = reg_take_component(path);
+
+        if (n == 0)
+            return ERROR_INVALID_PARAMETER;
+        path = reg_skip_slashes(path + n);
+        *state = first ? reg_new_state_locked(key, reg_component) : reg_state_below(*state, reg_component);
+        if (last_volatile && !*path)
+            *state = REG_ROOM_UNSAVED;
+        if (*state != REG_ROOM_UNSAVED && ++depth > (int)HIVE_MAX_PARSE_DEPTH)
+            return ERROR_INVALID_PARAMETER;
+        if (!reg_take_room(left->keys, *state, 1u))
+            rc = ERROR_OUTOFMEMORY;
+    }
+    return rc;
 }
 
 /* Make every key of `path` that is missing below `start`: all of them, or none when
@@ -1331,29 +1394,19 @@ static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char
 {
     const char *rest = "", *p;
     reg_key_t *cur = path ? reg_walk(start, path, &rest) : start;
-    uint32_t missing = 0, above, state;
+    uint32_t state = 0;
     reg_rooms_t left;
+    long rc;
 
     *out = (reg_key_t *)0;
     *first_made = (reg_key_t *)0;
     if (!cur)
         return ERROR_FILE_NOT_FOUND;
-    for (p = rest; *p; missing++) {
-        uint32_t n = reg_take_component(p);
-
-        if (n == 0)
-            return ERROR_INVALID_PARAMETER;
-        p = reg_skip_slashes(p + n);
-    }
-    if (missing) {
-        above = missing - (final_flags & REG_FLAG_VOLATILE ? 1u : 0u);      /* those that are saved */
-        state = reg_path_state_locked(cur, rest);
+    if (*rest) {
         reg_rooms_left(&left);
-        if ((above && !reg_take_room(left.keys, state, above)) ||
-            !reg_take_room(left.keys, REG_ROOM_UNSAVED, missing - above))
-            return ERROR_OUTOFMEMORY;
-        if (state != REG_ROOM_UNSAVED && !hive_takes_levels(cur, above))
-            return ERROR_INVALID_PARAMETER;
+        rc = reg_path_fits_locked(cur, rest, (final_flags & REG_FLAG_VOLATILE) != 0, &left, &state);
+        if (rc != ERROR_SUCCESS)
+            return rc;
     }
     for (p = rest; *p; ) {
         uint32_t n = reg_take_component(p);
@@ -2236,12 +2289,13 @@ static long reg_rename_locked(reg_changes_t *ch, reg_key_t *key, const char *new
         return ERROR_ALREADY_EXISTS;
 
     /* What is in it would be a fact at the next start, and left out. */
-    if (!existing && !reg_is_volatile_locked(key) && reg_is_fact_locked(parent, new_name, 1))
+    if (!existing && !reg_is_volatile_locked(key) &&
+        (reg_is_fact_locked(parent, new_name) || reg_above_fact_locked(parent, new_name)))
         return ERROR_ACCESS_DENIED;
 
     /* The next start may make the old name again, beside what is saved of this one. A
      * hive with room left has enough for all that a start makes; a full one has not. */
-    room = reg_key_state_locked(key) % REG_ROOMS;
+    room = reg_room_of(reg_key_state_locked(key));
     if (!existing && room != REG_ROOM_UNSAVED && (reg_keys_left(room) == 0 || reg_values_left(room) == 0))
         return ERROR_OUTOFMEMORY;
 
@@ -2536,12 +2590,13 @@ static long reg_copy_locked(reg_changes_t *ch, reg_key_t *src, reg_key_t *dst, u
         uint32_t state = reg_copy_state[sp], end = reg_push_children(from, sp);
 
         for (const reg_value_t *v = from->values; v; v = v->next, (*nvals)++)
-            if (!(to && reg_find_value(to, v->name)) && !reg_take_room(left.values, to ? state % REG_ROOMS : state, 1u))
+            if (!(to && reg_find_value(to, v->name)) && !reg_take_room(left.values, state, 1u))
                 return ERROR_OUTOFMEMORY;
         for (; sp < end; sp++, (*nkeys)++) {
             const reg_key_t *kid = &reg_key_pool[reg_worklist[sp]];
             const reg_key_t *have = to ? reg_find_child(to, kid->name) : (reg_key_t *)0;
-            uint32_t its = have ? reg_key_state_locked(have) : to ? reg_new_state_locked(to, kid->name) : state;
+            uint32_t its = have ? reg_key_state_locked(have) : to ? reg_new_state_locked(to, kid->name)
+                                     : reg_state_below(state, kid->name);
             int depth = dst->parent ? hive_depth_of(dst) : -1;     /* a hive's root is one below HKLM or HKU */
 
             if (!have && !reg_take_room(left.keys, its, 1u))
@@ -4250,7 +4305,7 @@ typedef struct {
     reg_rooms_t left;
     int         facts;                      /* as in hive_applied_t */
     int         deep;                       /* stopped for the depth */
-    uint8_t     missing[2u * REG_ROOMS][HIVE_MAX_PARSE_DEPTH + 1u];
+    uint8_t     missing[REG_STATES][HIVE_MAX_PARSE_DEPTH + 1u];
 } hive_room_t;
 
 static int hive_is_missing(const hive_room_t *room, const void *key)
@@ -4262,7 +4317,7 @@ static int hive_is_missing(const hive_room_t *room, const void *key)
 static uint32_t hive_state_of(const hive_room_t *room, const void *key)
 {
     if (!hive_is_missing(room, key))
-        return reg_key_state_locked((const reg_key_t *)key) % REG_ROOMS;    /* known which it is */
+        return reg_key_state_locked((const reg_key_t *)key);
     return (uint32_t)(((uintptr_t)key - (uintptr_t)room->missing) / sizeof(room->missing[0]));
 }
 
@@ -4299,7 +4354,8 @@ static void *hive_count_key(void *ctx, void *parent, const char *name)
 #endif
     if (have)
         return have;
-    state = missing ? hive_state_of(room, parent) : reg_new_state_locked((reg_key_t *)parent, name);
+    state = missing ? reg_state_below(hive_state_of(room, parent), name)
+                    : reg_new_state_locked((reg_key_t *)parent, name);
     depth = missing ? (int)(((uintptr_t)parent - (uintptr_t)room->missing) % sizeof(room->missing[0]))
                     : hive_depth_of((reg_key_t *)parent);
     return reg_take_room(room->left.keys, state, 1u) ? hive_missing_key(room, state, depth + 1) : (void *)0;
@@ -4322,21 +4378,19 @@ static int hive_count_value(void *ctx, void *key, const char *vname,
     return reg_take_room(room->left.values, hive_state_of(room, key), 1u) ? 0 : -1;
 }
 
-/* Whether an image can be loaded into the key MISSING levels below KEY, the first of
- * them in STATE: into KEY itself when that is 0. The walk is the one that applies the
+/* Whether an image can be loaded, with the room in LEFT, into the key of STATE that is
+ * MISSING levels below KEY: into KEY itself when that is 0. The walk is the one that applies the
  * image, so what it lets through is loaded whole. An image larger than the pools is
  * not walked: this runs with interrupts off. */
 static long hive_image_fits_locked(const hive_image_t *img, reg_key_t *key, uint32_t state, uint32_t missing,
-                                   int facts)
+                                   const reg_rooms_t *left, int facts)
 {
     const hive_header_t *hdr = hive_image_header(img);
-    hive_room_t room = { .facts = facts };
+    hive_room_t room = { .left = *left, .facts = facts };
     hive_visitor_t vis = { hive_count_key, hive_count_value, &room };
     void *root = key;
 
-    reg_rooms_left(&room.left);
-    if (!reg_take_room(room.left.keys, state, missing) || hdr->total_keys > REG_KEY_POOL_SIZE ||
-        hdr->total_values > REG_VALUE_POOL_SIZE)
+    if (hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE)
         return ERROR_OUTOFMEMORY;
     if (missing)
         root = hive_missing_key(&room, state, hive_depth_of(key) + (int)missing);
@@ -4389,13 +4443,15 @@ static int hive_target_gone(const reg_key_t *key)
 static int hive_load_image(hive_image_t *img, const char *filepath, reg_key_t *root)
 {
     reg_changes_t ch;
+    reg_rooms_t left;
     uint64_t flags;
     int room, loaded, facts;
 
     reg_changes_init(&ch);
     flags = reg_enter();
     facts = reg_is_volatile_locked(root);
-    room = hive_image_fits_locked(img, root, reg_key_state_locked(root), 0, facts) == ERROR_SUCCESS;
+    reg_rooms_left(&left);
+    room = hive_image_fits_locked(img, root, reg_key_state_locked(root), 0, &left, facts) == ERROR_SUCCESS;
     loaded = room ? hive_apply_image_locked(&ch, img, root, facts) : -1;
     reg_changes_close_locked(&ch);
     reg_leave(flags);
@@ -4417,12 +4473,13 @@ int hive_load(const char *filepath, reg_key_t *root)
 }
 
 /* Where a load goes: the last key there is of those PATH names below ROOT, and how
- * many are missing. *state is that key's, or that of the first one missing. Refuses what the target alone refuses. */
+ * many are missing. *state is that of the key itself, and LEFT the room there is once
+ * the path is made. Refuses what the target alone refuses. */
 static long hive_load_target_locked(HKEY root, const char *path, reg_key_t **base, reg_key_t **key,
-                                    uint32_t *missing, uint32_t *state)
+                                    uint32_t *missing, uint32_t *state, reg_rooms_t *left)
 {
     const char *rest = "";
-    reg_rooms_t left;
+    long fits;
     long rc = s_reg_closed ? ERROR_SHUTDOWN_IN_PROGRESS : reg_handle_key_locked(root, 0, base);
 
     *missing = 0;
@@ -4431,18 +4488,17 @@ static long hive_load_target_locked(HKEY root, const char *path, reg_key_t **bas
     *key = reg_walk(*base, path, &rest);
     if (!*key)
         return ERROR_FILE_NOT_FOUND;
-    *state = *rest ? reg_path_state_locked(*key, rest) : reg_key_state_locked(*key);
+    reg_rooms_left(left);
+    *state = reg_key_state_locked(*key);
+    fits = reg_path_fits_locked(*key, rest, 0, left, state);
+    if (fits == ERROR_INVALID_PARAMETER)
+        return fits;
     for (; *rest; ++*missing)
         rest = reg_skip_slashes(rest + reg_take_component(rest));
-    if (*state != REG_ROOM_UNSAVED && !hive_takes_levels(*key, *missing))
-        return ERROR_INVALID_PARAMETER;
     if (*missing == 0)
         return ERROR_SUCCESS;
     rc = reg_handle_key_locked(root, KEY_CREATE_SUB_KEY, base);
-    reg_rooms_left(&left);
-    if (rc == ERROR_SUCCESS && !reg_take_room(left.keys, *state, *missing))
-        rc = ERROR_OUTOFMEMORY;
-    return rc;
+    return rc == ERROR_SUCCESS ? fits : rc;
 }
 
 /* Load a hive into the key `path` names: *target, with its changes closed in `ch` for
@@ -4453,6 +4509,7 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path, 
     reg_key_t *base, *key = (reg_key_t *)0, *made = (reg_key_t *)0;
     int room = 1, loaded = -1;
     uint32_t missing, state;
+    reg_rooms_t left;
     hive_image_t img;
     const char *p;
     uint64_t flags;
@@ -4467,7 +4524,7 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path, 
         return ERROR_INVALID_PARAMETER;
     /* What the target alone refuses is refused before the file is read. */
     flags = reg_enter();
-    rc = hive_load_target_locked(root, path, &base, &key, &missing, &state);
+    rc = hive_load_target_locked(root, path, &base, &key, &missing, &state, &left);
     reg_leave(flags);
     if (rc != ERROR_SUCCESS)
         return rc;
@@ -4479,9 +4536,9 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path, 
      * it was or with all of the hive in it. Made and filled without a handle, so a
      * full handle table stops no load. */
     flags = reg_enter();
-    rc = hive_load_target_locked(root, path, &base, &key, &missing, &state);
+    rc = hive_load_target_locked(root, path, &base, &key, &missing, &state, &left);
     if (rc == ERROR_SUCCESS) {
-        rc = hive_image_fits_locked(&img, key, state, missing, 1);
+        rc = hive_image_fits_locked(&img, key, state, missing, &left, 1);
         room = rc != ERROR_OUTOFMEMORY;
     }
     if (rc == ERROR_SUCCESS)
@@ -4602,13 +4659,13 @@ static uint32_t reg_new_state_locked(const reg_key_t *parent, const char *name)
     const char *top_name = name;
     uint32_t i;
 
-    if (!hive_table_inited || !parent || reg_is_volatile_locked(parent) || reg_is_fact_locked(parent, name, 0))
+    if (!hive_table_inited || !parent || reg_is_volatile_locked(parent) || reg_is_fact_locked(parent, name))
         return REG_ROOM_UNSAVED;
     for (; top->parent; top = top->parent)
         top_name = top->name;
     for (i = 0; i < REG_HIVE_COUNT; i++)
         if (top == *hive_table[i].parent_ptr && reg_stricmp(top_name, hive_table[i].sub_name) == 0)
-            return reg_is_fact_locked(parent, name, 1) ? i + REG_ROOMS : i;
+            return i + REG_ROOMS * reg_above_fact_locked(parent, name);
     return REG_ROOM_UNSAVED;
 }
 
@@ -4630,7 +4687,7 @@ static void reg_count_rooms_locked(void)
 
         if (reg_key_is_detached_locked(key))
             continue;
-        room = reg_key_state_locked(key) % REG_ROOMS;
+        room = reg_room_of(reg_key_state_locked(key));
         s_reg_used.keys[room]++;
         s_reg_used.values[room] += key->value_count;
     }

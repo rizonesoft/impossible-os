@@ -5369,6 +5369,52 @@ static void test_hive_marks_once(void)
                                 registry_test_hive_dirty_swap(0, 0) == HIVE_MARK_CLEAN,
                             "and without it the same load is too deep, and makes nothing");
                 (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkD");
+            }
+            /* The key facts are in is gone and comes back with one of them: it is saved, they are
+             * not, so a hive with room for one key more takes it, and no depth is asked. */
+            {
+                static const char boot[] = "SYSTEM\\Boot";
+                uint32_t way;
+
+                (void)RegCreateKeyEx(HKEY_USERS, "BootKept", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+                TEST_ASSERT_EQ(RegCopyTree(HKEY_LOCAL_MACHINE, boot, k), ERROR_SUCCESS, "what a start made is kept");
+                (void)RegCloseKey(k);
+                k = (HKEY)0;
+                (void)RegCreateKeyEx(HKEY_USERS, "BootFrom\\Boot\\Trust\\4\\5\\6\\7\\8\\9\\A\\B\\C\\D\\E", 0, NULL, 0,
+                                     KEY_ALL_ACCESS, NULL, &k, NULL);
+                (void)RegCloseKey(k);
+                __builtin_memcpy(kid.name, "Trust", 6);
+                TEST_ASSERT_EQ(hive_save(t, with), 0, "a hive with a fact in it");
+                for (way = 0; way < 3u; way++) {
+                    uint32_t keys = REG_KEYS_HIVE + REG_KEYS_DEFAULTS - 1u, values = 0;
+                    HKEY to = (HKEY)0;
+                    long rc;
+
+                    k = (HKEY)0;
+                    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, boot);
+                    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &to);
+                    registry_test_room_swap(0, &keys, &values);
+                    if (way == 0)
+                        rc = RegCreateKeyEx(to, "Boot\\Trust\\4\\5\\6\\7\\8\\9\\A\\B\\C\\D\\E", 0, NULL, 0,
+                                            KEY_ALL_ACCESS, NULL, &k, NULL);
+                    else if (way == 1u)
+                        rc = RegCopyTree(HKEY_USERS, "BootFrom", to);
+                    else
+                        rc = hive_load_key(with, HKEY_LOCAL_MACHINE, boot);
+                    registry_test_room_swap(0, &keys, &values);
+                    if (k)
+                        (void)RegCloseKey(k);
+                    (void)RegCloseKey(to);
+                    TEST_ASSERT_EQ(rc, ERROR_SUCCESS, way == 0 ? "made in one call" : way == 1u ? "copied" : "loaded");
+                }
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, boot);
+                k = (HKEY)0;
+                (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, boot, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+                TEST_ASSERT_EQ(RegCopyTree(HKEY_USERS, "BootKept", k), ERROR_SUCCESS, "and put back");
+                (void)RegCloseKey(k);
+                (void)RegDeleteTree(HKEY_USERS, "BootKept");
+                (void)RegDeleteTree(HKEY_USERS, "BootFrom");
+                __builtin_memcpy(kid.name, "Kid", 4);
                 with[5] = 'D';
             }
         }
