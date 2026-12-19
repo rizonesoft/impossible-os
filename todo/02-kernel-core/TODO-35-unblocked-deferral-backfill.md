@@ -120,21 +120,31 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] A copy into `HKLM` or `HKU` is held to the depth of the hive it lands in (round 2)
 - [x] Renaming another key does not cancel the heap limit of the boot command line (round 2)
 - [x] Whose hive a file holds is read from its root record, not from its header alone (round 2)
-- [x] Each hive has pool room of its own, so an older copy of one never leaves no room for another, and what a boot finds out takes none of it (round 3)
-- [x] The room for volatile keys holds 16 CPUs, 16 memory modules, 16 updatable devices and 64 firmware tables together (round 3)
-- [x] A new path counts the keys that are saved and the volatile one at its end each against its own room (round 3)
-- [x] Deleting a saved heap limit brings the default back, also where the two are the same number and the boot gave another (round 3)
-- [x] A copy or a load into keys no hive saves is held to neither the depth nor the room of a hive (round 3)
+- [x] Volatile allocations still consume the settings budget
+  - Fixed: each hive has pool room of its own, so an older copy of one never leaves no room for another, and what a boot finds out takes none of it (round 3)
+- [x] The fact reserve omits substantial supported firmware and SMBIOS inventories
+  - Fixed: the room for volatile keys holds 16 CPUs, 16 memory modules, 16 updatable devices and 64 firmware tables together (round 3)
+- [x] A volatile leaf can leave partially created persistent ancestors
+  - Fixed: a new path counts the keys that are saved and the volatile one at its end each against its own room (round 3)
+- [x] Deleting a saved 16 MiB heap limit can leave the boot override active
+  - Fixed: deleting a saved heap limit brings the default back, also where the two are the same number and the boot gave another (round 3)
+- [x] Mixed tree copies reject deep branches that land entirely in volatile storage
+  - Fixed: a copy or a load into keys no hive saves is held to neither the depth nor the room of a hive (round 3)
+- [x] Imports into missing volatile descendants use the persistent budget
+  - Fixed: a load takes the state of the key it lands in, so it counts against the room for what no hive saves (round 3)
 - [x] A default is looked up and set in one hold, so a value set meanwhile stays (round 3)
-- [x] Recovering an older backup can disable persistence for an intact hive: no longer, each has its own room (round 3)
+- [x] Recovering an older backup can disable persistence for an intact hive
+  - Fixed: no longer, each has its own room (round 3)
 - [x] One walk decides whether a load fits, by the keys it lands in, so one that is refused changes nothing (redesign plan pass)
 - [x] The depth a load may have counts only the keys a hive saves (redesign plan pass)
 - [x] Renaming precreated fact ancestors can grow SYSTEM beyond its reload capacity: keys made before saving starts are counted, and a key of a full hive keeps its name (redesign plan pass)
 - [x] Missing fact ancestors incorrectly impose the hive depth limit: each missing key of a path, a copy or a load now counts where it lands (redesign plan pass)
 - [x] Missing fact keys lose their volatile exclusion during load preflight: a start's load asks room for the key alone, as it makes it (redesign plan pass)
-- [x] Incremental hive growth exhausts IXFS extents and loses accepted settings: a copy that has to grow is made anew, in one piece (round 4)
+- [x] Incremental hive growth exhausts IXFS extents and loses accepted settings
+  - Fixed: a copy that has to grow is made anew, in one piece (round 4)
 - [x] IXFS gives a file the block after its last, or a free run long enough for the write, so fewer files reach the four-extent limit (round 4)
-- [x] Failed busy-hive test can flush test state over the real SOFTWARE hive: its real path comes back only once every worker has ended (round 4)
+- [x] Failed busy-hive test can flush test state over the real SOFTWARE hive
+  - Fixed: its real path comes back only once every worker has ended (round 4)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
