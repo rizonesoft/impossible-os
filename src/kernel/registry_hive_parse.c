@@ -82,26 +82,29 @@ static int rd_key_name(hive_rd_t *r, char *out)
     return 0;
 }
 
+#define HIVE_NAME_BYTES ((REG_MAX_KEY_NAME > REG_MAX_VALUE_NAME ? REG_MAX_KEY_NAME : REG_MAX_VALUE_NAME) + 1)
+
 typedef struct {
     hive_rd_t              rd;
     const hive_visitor_t  *vis;
     uint32_t               keys;
     uint32_t               values;
+    char                   name[HIVE_NAME_BYTES];   /* of the record being read: one for the
+                                                     * walk, not one in each frame of it */
 } hive_walk_t;
 
 static int walk_value(hive_walk_t *w, void *key)
 {
-    char vname[REG_MAX_VALUE_NAME + 1];
     uint32_t vtype, vsize;
     const uint8_t *vdata;
 
-    if (rd_name(&w->rd, REG_MAX_VALUE_NAME, vname) < 0) return -1;
+    if (rd_name(&w->rd, REG_MAX_VALUE_NAME, w->name) < 0) return -1;
     if (rd_u32(&w->rd, &vtype) < 0) return -1;
     if (rd_u32(&w->rd, &vsize) < 0) return -1;
     if (vsize > REG_MAX_VALUE_SIZE) return -1;
     if (rd_span(&w->rd, vsize, &vdata) < 0) return -1;
     w->values++;
-    if (w->vis && w->vis->value(w->vis->ctx, key, vname, vtype, vdata, vsize) < 0)
+    if (w->vis && w->vis->value(w->vis->ctx, key, w->name, vtype, vdata, vsize) < 0)
         return -1;
     return 0;
 }
@@ -110,19 +113,18 @@ static int walk_value(hive_walk_t *w, void *key)
  * bounds the recursion so a file cannot exhaust the kernel stack. */
 static int walk_key(hive_walk_t *w, void *parent, uint32_t depth)
 {
-    char name[REG_MAX_KEY_NAME + 1];
     uint16_t val_count, child_count, i;
     void *key = (void *)0;
 
     if (depth == 0 || depth > HIVE_MAX_PARSE_DEPTH)
         return -1;
-    if (rd_key_name(&w->rd, name) < 0) return -1;
+    if (rd_key_name(&w->rd, w->name) < 0) return -1;
     if (rd_u16(&w->rd, &val_count) < 0) return -1;
     if (rd_u16(&w->rd, &child_count) < 0) return -1;
     w->keys++;
 
     if (w->vis) {
-        key = w->vis->key(w->vis->ctx, parent, name);
+        key = w->vis->key(w->vis->ctx, parent, w->name);
         if (!key) return -1;
     }
     for (i = 0; i < val_count; i++)
@@ -137,7 +139,6 @@ int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
                        uint32_t *values_out)
 {
     hive_walk_t w;
-    char root_name[REG_MAX_KEY_NAME + 1];
     uint16_t root_vals, root_children, i;
 
     if (!data || size == 0)
@@ -153,7 +154,7 @@ int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
      * holds: its name is read and bounded but not looked up. It carries the
      * full key name (hive_serialize_key emits up to REG_MAX_KEY_NAME); the
      * header's root_name[64] is a separate truncated quick-id field. */
-    if (rd_key_name(&w.rd, root_name) < 0) return -1;
+    if (rd_key_name(&w.rd, w.name) < 0) return -1;
     if (rd_u16(&w.rd, &root_vals) < 0) return -1;
     if (rd_u16(&w.rd, &root_children) < 0) return -1;
     w.keys++;

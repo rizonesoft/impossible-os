@@ -1176,6 +1176,7 @@ static reg_watcher_t reg_watcher_pool[REG_WATCHER_POOL_SIZE];
 static uint64_t      reg_watcher_next_id = 1;   /* 64-bit: never wraps/reuses; 0 invalid */
 static uint32_t      reg_watchers_live;         /* slots in use */
 static reg_run_t    *reg_runs;                  /* callbacks running now, on their stacks */
+static DEFINE_EVENT(reg_never, EVENT_MANUAL_RESET, 0);     /* never set: a wait on it is a blocked pause */
 
 static int reg_can_sleep(void)
 {
@@ -1407,10 +1408,9 @@ long RegUnregisterNotify(uint64_t watcher_id)
             return rc;
         if (nested || !reg_can_sleep())
             return ERROR_IO_PENDING;
-        /* The call may be another thread's of this CPU, which a sleep alone does not let
-         * run while the scheduler does not preempt (during boot). */
-        thread_yield();
-        KeDelayExecutionThread(-10000);     /* 1 ms */
+        /* Blocked, not only asleep: the call may be another thread's of this CPU, of a
+         * lower priority, or at a time when the scheduler does not preempt (boot). */
+        (void)event_wait_timeout(&reg_never, 1u);
         flags = reg_enter();
     }
 }

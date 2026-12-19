@@ -78,12 +78,9 @@
 #define DELETE             0x00010000   /* DELETE standard right (RegDeleteKey) */
 #define MAXIMUM_ALLOWED    0x02000000   /* samDesired: grant the maximum the DACL permits */
 #define REG_MAX_KEY_DEPTH  512          /* Max key path depth (backslash-separated levels) */
-/* Recursion cap for the on-disk hive parser (walk_key, registry_hive_parse.c). Each recursive
- * frame carries a char name[REG_MAX_KEY_NAME + 1] (~392 bytes with locals), so
- * the API-level REG_MAX_KEY_DEPTH would blow the 8 KiB kernel task stack. Even
- * with the 4 KiB hive header moved off-stack, cap parse recursion well within
- * the stack (12 frames ~= 4.7 KiB) and reject deeper hives (fail-closed).
- * Realistic registry paths are far shallower. */
+/* Recursion cap for the on-disk hive parser (walk_key, registry_hive_parse.c), which
+ * runs on an 8 KiB kernel stack, also inside a callback inside others: its frames hold
+ * no name, and a hive that nests deeper is refused. Realistic paths are far shallower. */
 #define HIVE_MAX_PARSE_DEPTH 12
 /* GENERIC_* rights (mapped onto KEY_* by reg_effective_access); guarded so a
  * TU that also pulls acl.h / nt_types.h does not double-define. */

@@ -5052,6 +5052,61 @@ static int ixfs_hv_one_name(const char *path, uint8_t *buf)
     return 1;
 }
 
+#define HV_DEEP "SYSTEM\\MarkD"
+
+static char s_hv_deep_file[] = "Z:\\D.HIV";
+static long s_hv_deep_rc;
+static uint32_t s_hv_deep_at;           /* callbacks inside callbacks so far */
+
+/* Write the watched key again until four deep, and load the hive there. */
+static void ixfs_hv_deep_told(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path;
+    (void)change;
+    (void)value;
+    if (++s_hv_deep_at == 4u)
+        s_hv_deep_rc = hive_load_key(s_hv_deep_file, HKEY_LOCAL_MACHINE, HV_DEEP "R");
+    else
+        (void)RegSetDword((HKEY)ctx, "V", s_hv_deep_at);
+}
+
+static void ixfs_hv_deep_thread(void *key)
+{
+    (void)RegSetDword((HKEY)key, "V", 0);
+}
+
+/* The deepest hive there can be loads inside the deepest callback there can be, on one
+ * thread's kernel stack. Its guard page stops the system if that is too small. */
+static void ixfs_hv_deep_load(char letter)
+{
+    char name[] = HV_DEEP "\\a\\b\\c\\d\\e\\f\\g\\h\\i\\j\\k\\l";
+    HKEY k = (HKEY)0, last = (HKEY)0;
+    uint64_t id;
+    int tid;
+
+    s_hv_deep_file[0] = letter;
+    s_hv_deep_at = 0;
+    s_hv_deep_rc = -1;
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, name, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &last, NULL),
+                   ERROR_SUCCESS, "twelve keys below one");
+    (void)RegSetDword(last, "V", 7);
+    (void)RegCloseKey(last);
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, HV_DEEP, 0, KEY_ALL_ACCESS, &k);
+    if (!k)
+        return;
+    TEST_ASSERT_EQ(hive_save(k->key, s_hv_deep_file), 0, "are saved");
+    id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, ixfs_hv_deep_told, k, 0);
+    tid = kthread_create(ixfs_hv_deep_thread, k, 0);
+    TEST_ASSERT(id != 0 && tid >= 0, "a thread writes the key they are under");
+    if (tid >= 0)
+        (void)thread_join((uint32_t)tid);
+    (void)RegUnregisterNotify(id);
+    TEST_ASSERT_EQ(s_hv_deep_rc, ERROR_SUCCESS, "and they load four callbacks deep");
+    (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_DEEP);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_DEEP "R");
+}
+
 /* A hive loaded while another CPU unloads it is there whole or not at all, and one
  * saved while a value is written holds the value as it was or as it is. */
 static void test_hive_two_cpus(void)
@@ -5151,6 +5206,7 @@ static void test_hive_two_cpus(void)
         (void)RegCloseKey(k);
     }
     if (back) {
+        ixfs_hv_deep_load(file[0]);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO "R");
         (void)registry_test_key_pool_swap(keys);

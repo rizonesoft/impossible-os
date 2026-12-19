@@ -448,14 +448,17 @@ static void test_registry_unregister_waits_for_thread(void)
 {
     uint64_t id = rs_watch_slowly(rs_yielding_callback);
     int tid = kthread_create(rs_write_thread, (void *)0, 0);
-    uint32_t i;
+    uint32_t i, prio = thread_current()->priority;
     long rc;
 
     TEST_ASSERT(tid >= 0, "a thread that writes the key");
     for (i = 0; tid >= 0 && i < 1000000u && !__atomic_load_n(&s_rs_inside, __ATOMIC_ACQUIRE); i++)
         thread_yield();
     __atomic_store_n(&s_rs_leave, 1u, __ATOMIC_RELEASE);
+    /* Above the other thread: it runs only while this one does not want to. */
+    thread_set_priority(task_current()->pid, thread_current()->id, prio + 1u);
     rc = RegUnregisterNotify(id);
+    thread_set_priority(task_current()->pid, thread_current()->id, prio);
     if (tid >= 0) {
         TEST_ASSERT_EQ(s_rs_inside, 1u, "it is in the callback");
         TEST_ASSERT_EQ(__atomic_load_n(&s_rs_left, __ATOMIC_ACQUIRE), 1u, "the callback has ended when it is off");

@@ -744,10 +744,11 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] The stop screen's record waits a bounded time for the lock, then goes without; it calls nobody and reads no clock
 - [x] The stop record is written with interrupts off, so a disk's interrupt on that CPU cannot wait for it for ever (round 1)
 - [x] A running callback belongs to the kernel stack it is on: two threads of one CPU wait for each other's, and count apart (round 1)
-  - The wait gives the CPU away, so it also ends while the scheduler does not preempt
+  - The wait blocks, so a callback in a thread of a lower priority ends too, also while the scheduler does not preempt
 - [x] A watcher taken off from inside its own call, at any depth, answers `ERROR_IO_PENDING` (round 1)
 - [x] A hive load tells of each change at the key that changed, also in a new key, and of nothing for an empty hive (round 1)
 - [x] A key renamed while it is saved has one name in the file (round 1)
+- [x] The deepest hive loads inside the deepest callback on one 8 KiB kernel stack: the parser keeps one name, not one a level (round 2)
 - [x] `RegGetString` and an expanded `RegGetValue` give a string whole or `ERROR_MORE_DATA`; a size asked for is the expansion's (round 1)
 - [x] The lock order is documented in `docs/kernel/registry.md`, and this is the tree's only lock. -> XREF: 02-kernel-core/TODO-35 §1
 - [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`
