@@ -1794,7 +1794,7 @@ static void test_partition_extent_rules(void)
 /* An interrupt that sees a drive come or go leaves the registry to a thread. */
 static void test_ahci_hotplug_registry(void)
 {
-    static const char path[] = "HARDWARE\\AHCI\\Port31\\HotPlug";
+    static const char path[] = "HARDWARE\\AHCI\\Port99\\HotPlug";
     struct ahci_port *p = &ports[AHCI_MAX_PORTS - 1];
     uint32_t size = 0, port_num = p->port_num;
     char text[41] = "";
@@ -1803,11 +1803,11 @@ static void test_ahci_hotplug_registry(void)
     HKEY k = (HKEY)0;
 
     if (p->active || p->regs) {
-        TEST_SKIP("port 31 has a drive");
+        TEST_SKIP("every port slot is taken");
         return;
     }
-    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port31");
-    p->port_num = AHCI_MAX_PORTS - 1;
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
+    p->port_num = 99;       /* no controller has it: a real port's key is left alone */
     p->sectors = 4096;
     __builtin_memcpy(p->model, "PLUGGED", 8);
     __builtin_memcpy(p->serial, "S1", 3);
@@ -1831,7 +1831,7 @@ static void test_ahci_hotplug_registry(void)
     (void)RegGetString(k, "Event", text, sizeof(text));
     TEST_ASSERT(strcmp(text, "Removed") == 0, "and went");
     (void)RegCloseKey(k);
-    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port31");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
     p->port_num = port_num;
     p->sectors = 0;
     p->model[0] = p->serial[0] = '\0';

@@ -129,10 +129,15 @@ void boot_phase3(void)
     ahci_enable_events();  /* safe now: yield handler registered */
 
     /* Start the threaded DPC worker (needs scheduler). Unconditional at boot so
-     * a threaded DPC queued from any IRQL always has a worker to drain it. */
+     * a threaded DPC queued from any IRQL always has a worker to drain it. Without
+     * one, ACPI, quota and hot-plug events are queued for ever and a flush of the
+     * queues ends in a bugcheck, so a boot that cannot make it stops here. */
     {
         extern void dpc_start_threads(void);
+        extern int dpc_worker_started(void);
         dpc_start_threads();
+        if (!dpc_worker_started())
+            boot_halt("the DPC worker did not start -- no room for a task at boot");
     }
 
     /* Start the system worker thread pool (long-period periodic monitors) and,
