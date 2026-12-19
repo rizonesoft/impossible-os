@@ -700,6 +700,15 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
     return found ? ixfs_named_node(node, found, stored) : (struct vfs_node *)0;
 }
 
+/* A listing whose size ends inside an entry, or counts more entries than a
+ * slot number holds, is damaged: nothing is written into it, and a name it
+ * seems to lack is not proven missing. */
+static int ixfs_listing_size_ok(const struct ixfs_inode *dir)
+{
+    return dir->i_size % sizeof(struct ixfs_dir_entry) == 0 &&
+           dir->i_size / sizeof(struct ixfs_dir_entry) < IXFS_NO_SLOT;
+}
+
 /* VFS_NAME_* for `name` in `node`. A name whose inode is free has no file
  * behind it, so it is absent. Under the volume lock. */
 static int ixfs_name_state(struct vfs_node *node, const char *name)
@@ -717,7 +726,7 @@ static int ixfs_name_state(struct vfs_node *node, const char *name)
         d_ino = ((const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK)->d_inode;
     kfree(buf);                             /* the inode read takes a block of its own */
     if (found == 0)
-        return VFS_NAME_ABSENT;
+        return ixfs_listing_size_ok(&v->inode) ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
     if (found < 0 || ixfs_read_inode(v->vol, d_ino, &inode) != 0)
         return VFS_NAME_UNKNOWN;
     return ixfs_inode_is_free(&inode) ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;
@@ -764,10 +773,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
         *err = -VFS_OPEN_EROFS;
         return made;
     }
-    /* A listing whose size ends inside an entry, or counts more entries than
-     * a slot number holds, is damaged: nothing is written into it. */
-    if (!ixfs_name_storable(name) || pv->inode.i_size % sizeof(struct ixfs_dir_entry) != 0 ||
-        pv->inode.i_size / sizeof(struct ixfs_dir_entry) >= IXFS_NO_SLOT)
+    if (!ixfs_name_storable(name) || !ixfs_listing_size_ok(&pv->inode))
         return made;
 
     lbuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);

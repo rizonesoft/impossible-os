@@ -1872,6 +1872,12 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_UNKNOWN, "but not when its block is not read");
     v->inode.i_extent_count = extents;
     ixfs_hash_free(v);
+    for (k = 0; k < 2u; k++) {              /* past the threshold, and one block */
+        v->inode.i_size = (k ? 1u : 5u) * IXFS_BLOCK_SIZE - 1u;
+        TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "gone"), VFS_NAME_UNKNOWN,
+                       "a folder cut inside an entry proves no name missing");
+        ixfs_hash_free(v);
+    }
 }
 
 /* A data block that cannot be read is a device error, never the end of the
