@@ -9,6 +9,7 @@
 #pragma once
 
 #include "kernel/drivers/ahci.h"
+#include "registry.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/kimage.h"     /* mm_virt_to_dma: PRD and command-list addresses */
@@ -334,5 +335,7 @@ void ahci_hotplug_check(int port_idx);
 void ahci_hotplug_insert(int port_idx);
 void ahci_hotplug_remove(int port_idx);
 void ahci_hotplug_publish(int port_idx);    /* any IRQL: the port is to be written to the registry */
+long ahci_open_port_key(const struct ahci_port *port, const char *name, HKEY *key);
+void ahci_write_port_errors(const struct ahci_port *port);
 void ahci_hotplug_write_pending(void);      /* writes those ports; a thread */
 void ahci_hotplug_flush_stats(void);

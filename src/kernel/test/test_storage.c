@@ -1836,6 +1836,7 @@ static void test_ahci_hotplug_registry(void)
         if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &all[n]) != ERROR_SUCCESS)
             break;
     ahci_hotplug_write_pending();
+    ahci_write_port_errors(p);
     TEST_ASSERT(n && n < HANDLES, "no handle is left");
     (void)RegGetString(all[0], "Event", text, sizeof(text));
     TEST_ASSERT(strcmp(text, "Inserted") == 0, "so nothing can be written");
@@ -1852,7 +1853,18 @@ static void test_ahci_hotplug_registry(void)
     (void)RegGetString(k, "Event", text, sizeof(text));
     TEST_ASSERT(strcmp(text, "Removed") == 0, "and the worker thread does it later: it went");
     (void)RegCloseKey(k);
-    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
+    for (n = 1; n <= 2; n++) {
+        p->errors.crc_errors = n;
+        ahci_write_port_errors(p);
+        size = 0;
+        k = (HKEY)0;
+        (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99\\Errors", 0, KEY_READ, &k);
+        (void)RegGetDword(k, "CrcErrors", &size);
+        TEST_ASSERT_EQ(size, n, "the error counts are written after a time without handles, and after a deletion");
+        (void)RegCloseKey(k);
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
+    }
+    p->errors.crc_errors = 0;
     p->port_num = port_num;
     p->sectors = 0;
     p->sector_size = 0;

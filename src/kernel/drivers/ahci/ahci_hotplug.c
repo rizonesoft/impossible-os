@@ -35,20 +35,10 @@ void ahci_hotplug_publish(int port_idx)
 static long hotplug_write_port(const struct ahci_port *port)
 {
     char model[sizeof(port->model)], serial[sizeof(port->serial)];
-    char path[] = "HARDWARE\\AHCI\\Port00\\HotPlug";
-    char *at = path + sizeof("HARDWARE\\AHCI\\Port") - 1;
-    const char *rest = "\\HotPlug";
     uint64_t flags, bytes;
     int active, atapi;
     HKEY key;
     long rc;
-
-    if (port->port_num >= 10)
-        *at++ = (char)('0' + port->port_num / 10);
-    *at++ = (char)('0' + port->port_num % 10);
-    do
-        *at++ = *rest;
-    while (*rest++);
 
     /* The interrupt that changes the port runs on this CPU: no event falls in between. */
     flags = local_irq_save();
@@ -59,7 +49,7 @@ static long hotplug_write_port(const struct ahci_port *port)
     __builtin_memcpy(serial, port->serial, sizeof(serial));
     local_irq_restore(flags);
 
-    rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0, &key, (uint32_t *)0);
+    rc = ahci_open_port_key(port, "HotPlug", &key);
     if (rc != 0)
         return rc;
     if (active) {

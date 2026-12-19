@@ -4,46 +4,32 @@
 
 #include "kernel/drivers/ahci_internal.h"
 #include "registry.h"
+#include "libc/string.h"
 #include "kernel/sched/kworker.h"
 
-/* ---- Flush per-port error counters to Registry ---- */
-
-static HKEY     ahci_reg_port_keys[32];
-static int      ahci_reg_keys_init;
-
-/* One-time setup: open/create all port error keys and keep them cached. */
-static void ahci_reg_keys_open(void)
+/* Open HKLM\HARDWARE\AHCI\Port<n>\<name>. A thread; the caller closes the key. */
+long ahci_open_port_key(const struct ahci_port *port, const char *name, HKEY *key)
 {
-    HKEY hAhci;
-    long rc;
-    int i;
+    char path[48];
 
-    rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0,
-                        (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                        &hAhci, (uint32_t *)0);
-    if (rc != 0) return;
+    snprintf(path, sizeof(path), "HARDWARE\\AHCI\\Port%d\\%s", (int)port->port_num, name);
+    return RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0, key, (uint32_t *)0);
+}
 
-    for (i = 0; i < num_ports_total; i++) {
-        char port_path[32];
-        if (!ports[i].active) continue;
+/* The key is opened for each write: one that could not be opened, or has been deleted,
+ * is there again the next time. */
+void ahci_write_port_errors(const struct ahci_port *port)
+{
+    HKEY key;
 
-        {
-            int n = ports[i].port_num;
-            char *p = port_path;
-            *p++ = 'P'; *p++ = 'o'; *p++ = 'r'; *p++ = 't';
-            if (n >= 10) { *p++ = (char)('0' + n / 10); }
-            *p++ = (char)('0' + n % 10);
-            *p++ = '\\'; *p++ = 'E'; *p++ = 'r'; *p++ = 'r';
-            *p++ = 'o'; *p++ = 'r'; *p++ = 's'; *p = '\0';
-        }
-
-        rc = RegCreateKeyEx(hAhci, port_path, 0,
-                            (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                            &ahci_reg_port_keys[i], (uint32_t *)0);
-    }
-
-    RegCloseKey(hAhci);
-    ahci_reg_keys_init = 1;
+    if (ahci_open_port_key(port, "Errors", &key) != 0)
+        return;
+    RegSetDword(key, "FatalErrors", port->errors.fatal_errors);
+    RegSetDword(key, "NonfatalErrors", port->errors.nonfatal_errors);
+    RegSetDword(key, "CrcErrors", port->errors.crc_errors);
+    RegSetDword(key, "LinkResets", port->errors.link_resets);
+    RegSetDword(key, "CmdFailures", port->errors.cmd_failures);
+    RegCloseKey(key);
 }
 
 static void ahci_flush_error_counters(void *ctx)
@@ -51,19 +37,9 @@ static void ahci_flush_error_counters(void *ctx)
     int i;
 
     (void)ctx;
-    if (!ahci_reg_keys_init)
-        ahci_reg_keys_open();
-
-    for (i = 0; i < num_ports_total; i++) {
-        HKEY hPort = ahci_reg_port_keys[i];
-        if (!hPort || !ports[i].active) continue;
-
-        RegSetDword(hPort, "FatalErrors",   ports[i].errors.fatal_errors);
-        RegSetDword(hPort, "NonfatalErrors", ports[i].errors.nonfatal_errors);
-        RegSetDword(hPort, "CrcErrors",     ports[i].errors.crc_errors);
-        RegSetDword(hPort, "LinkResets",    ports[i].errors.link_resets);
-        RegSetDword(hPort, "CmdFailures",   ports[i].errors.cmd_failures);
-    }
+    for (i = 0; i < num_ports_total; i++)
+        if (ports[i].active)
+            ahci_write_port_errors(&ports[i]);
 }
 
 static void ahci_write_hotplug(void *ctx)

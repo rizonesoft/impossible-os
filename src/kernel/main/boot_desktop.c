@@ -157,8 +157,9 @@ void boot_phase3(void)
             /* NTP continuous wall-time discipline applier: consumes stored
              * freq/slew into the wall clock. No-op unless a correction is set. */
             ke_ntp_discipline_init();
-            ahci_start_registry_jobs();
         }
+        /* Said to nobody to be running, so also for a worker that starts late. */
+        ahci_start_registry_jobs();
     }
 
     /* Boot-time self-benchmark + auto-tune (TODO-09 S14): measures memory/SIMD/
