@@ -850,6 +850,9 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 > - Canonical doc: [Registry](../../docs/kernel/registry.md).
 > - Scope boundary: deeper trees are section 16; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
 
+- [x] An exhausted handle pool still permits a full hive read
+  - Fixed: a load makes and fills its key without a handle, so a full handle table stops no load
+
 ---
 
 ## 18. Review follow-up: Hive Recovery Proves Each Copy Before It Writes

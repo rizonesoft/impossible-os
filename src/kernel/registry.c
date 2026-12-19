@@ -4625,10 +4625,10 @@ int hive_load(const char *filepath, reg_key_t *root)
 static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
 {
     hive_image_t img;
-    reg_key_t *base;
+    reg_key_t *base, *key;
     const char *p;
     uint32_t missing;
-    HKEY mount;
+    int made = 0;
     long rc;
 
     /* Every part of the path has a name. A walk ends at an empty one, at a key
@@ -4649,18 +4649,22 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
         return ERROR_OUTOFMEMORY;
     if (!vfs_is_mounted(filepath[0]) || hive_read_file(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
-    if (!hive_image_has_room(&img, filepath, reg_walk_path(base, path, 0), reg_count_missing_components(base, path))) {
-        hive_image_free(&img);
-        return ERROR_OUTOFMEMORY;
-    }
-    rc = RegCreateKeyEx(root, path, 0, (const char *)0, 0, KEY_ALL_ACCESS, (void *)0, &mount, (uint32_t *)0);
-    if (rc == ERROR_SUCCESS) {
+    /* The key is made and filled without a handle, so a full handle table stops
+     * no load. Its root is looked up again: it may have gone meanwhile. */
+    base = reg_resolve_key(root);
+    if (!base) {
+        rc = ERROR_INVALID_HANDLE;
+    } else if (!hive_image_has_room(&img, filepath, reg_walk_path(base, path, 0),
+                                    reg_count_missing_components(base, path)) ||
+               !(key = reg_walk_path_ex(base, path, 1, 0, &made))) {
+        rc = ERROR_OUTOFMEMORY;
+    } else {
+        if (made)
+            key->parent->last_write_time = reg_get_uptime_ns();
         /* Only a pool another CPU filled since stops this now. What is there
          * then stays: the key may hold that CPU's changes too. */
-        if (hive_apply_image(&img, filepath, mount->key) < 0)
-            rc = ERROR_OUTOFMEMORY;
-        registry_mark_dirty(mount->key);    /* loaded into a hive, its keys are that hive's to save */
-        RegCloseKey(mount);
+        rc = hive_apply_image(&img, filepath, key) < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
+        registry_mark_dirty(key);       /* loaded into a hive, its keys are that hive's to save */
     }
     hive_image_free(&img);
     return rc;

@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                      | none       |    34 |
+| [ ]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                      | none       |    35 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |     2 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |

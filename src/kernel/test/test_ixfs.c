@@ -4812,8 +4812,9 @@ static void test_hive_marks_once(void)
         }
         {
             static char wide[REG_MAX_KEY_NAME + 2u];
+            static HKEY handles[REG_HANDLE_POOL_SIZE];
             char gone[] = "?:\\GONE";
-            uint32_t reads;
+            uint32_t reads, held;
 
             gone[0] = file[0];
             vol->test_block_reads = 0;
@@ -4834,6 +4835,17 @@ static void test_hive_marks_once(void)
             if (k)
                 (void)RegCloseKey(k);
             TEST_ASSERT_EQ(vol->test_block_reads, 0u, "with nothing read for either");
+            for (held = 0; held < REG_HANDLE_POOL_SIZE &&
+                           RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &handles[held]) == ERROR_SUCCESS;)
+                held++;
+            k = (HKEY)0;
+            TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &k) != ERROR_SUCCESS,
+                        "with every handle in use");
+            TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS,
+                           "a hive still loads, into a new key");
+            while (held != 0)
+                (void)RegCloseKey(handles[--held]);
+            TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS, "which is there");
         }
         (void)registry_test_hive_dirty_swap(0, 0);
         from_name.Buffer = (uint16_t *)(uintptr_t)none;
