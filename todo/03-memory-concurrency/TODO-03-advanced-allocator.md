@@ -679,13 +679,14 @@ Surface live allocator state through VFS for diagnostics.
 ## 16. Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
 
 > **Spawned-by:** §1 (review)
-> **User impact:** none today; these harden tests and bound worst-case IRQ-off time on large allocations, and make the boot-cap and two-CPU growth guarantees proven by a real boot rather than by unit fixtures.
+> **User impact:** a machine with much memory still runs out of kernel heap at 16 MiB until someone raises the limit; the other items harden tests and bound worst-case IRQ-off time on large allocations, and make the boot-cap and two-CPU growth guarantees proven by a real boot rather than by unit fixtures.
 
 Carries every open item the section 1 reviews found (worker plan passes, main's rounds and performance pass), so section 1 could stamp on its shipped behaviour.
 
 **Files:** `include/kernel/mm/heap.h`, `include/kernel/mm/pmm.h`, `src/kernel/mm/heap.c`, `src/kernel/mm/pmm.c`, `src/kernel/registry.c`, `src/kernel/test/test_heap.c`, `src/kernel/test/test_pmm.c`, `scripts/test-heap-boot-cap.sh`
 
 - [ ] Verify each carried plan-pass item against the shipped heap and close the ones it already satisfies, with evidence
+- [ ] The default heap limit grows with the memory the machine has, between 16 and 256 MiB; today it is 16 MiB on every machine that sets none (`HEAP_DEFAULT_MAX_MIB_VALUE`). Test two memory sizes
 - [ ] Report heap growth off the allocation path: a high-water mark under the heap lock, logged by a caller-owned `sys_wq` item that never loses, starves or reorders a milestone; test it with a controlled worker (rounds 8-10)
 - [ ] Deliver a growth report posted before `sys_wq` exists once `boot_desktop.c` creates it
 - [ ] Bind a work queue to its worker before the worker can run: `workqueue_create` publishes `worker_pid` after `task_create`, so an early-scheduled worker exits (`workqueue.c`, round 10 P2)

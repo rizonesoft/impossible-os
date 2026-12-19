@@ -278,7 +278,7 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                           | none  |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                         | none  |    10 |
 | [x]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                           | none  |    35 |
-| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression                   | none  |    58 |
+| [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression                   | none  |    59 |
 | [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |     3 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                                  | none  |    10 |
 | [ ]  | `D03 T03 §18` | Per-Processor Free-Page Caches                                                                | none  |     5 |
@@ -288,4 +288,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=241441819840b8c14a707ae15a67637fc26b8faf86fcc491c0bdd07b10222feb -->
+<!-- track: end sha256=78ca8bf8a86c84e4ec4aadf0da32a59234c57d76d4fb84929dbdc6a7ae01586a -->
