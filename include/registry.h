@@ -617,8 +617,10 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
 int registry_test_hive_wire(int on);
 /* Exchange hive IDX's held state (see hive_load_best) with VALUE. */
 int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
-/* Exchange how much of the key pool is used; a test puts the old figure back. */
+/* Exchange how much of the key or value pool is used; a test puts the old
+ * figure back. */
 uint32_t registry_test_key_pool_swap(uint32_t next);
+uint32_t registry_test_value_pool_swap(uint32_t next);
 /* The copy hive_load_best takes for the hive at PATH, its path in OUT[160]; NULL for none. */
 const char *hive_source_for_test(const char *path, char *out);
 /* Times a hive was marked, and trees read for a save without the lock that

@@ -4499,13 +4499,50 @@ const char *hive_source_for_test(const char *path, char *out)
 
 /* ---- hive_load ---- */
 
-/* Whether the pools hold an image's keys and values, and MORE keys. */
-static int hive_image_has_room(const hive_image_t *img, const char *filepath, uint32_t more)
+/* The keys and values of an image that a tree lacks. Its own address stands for
+ * a key that is not there, below which nothing is. */
+typedef struct {
+    uint32_t keys;
+    uint32_t values;
+} hive_missing_t;
+
+static void *hive_count_key(void *ctx, void *parent, const char *name)
+{
+    reg_key_t *have = parent == ctx ? (reg_key_t *)0 : reg_find_child((reg_key_t *)parent, name);
+
+    if (have)
+        return have;
+    ((hive_missing_t *)ctx)->keys++;
+    return ctx;
+}
+
+static int hive_count_value(void *ctx, void *key, const char *vname,
+                            uint32_t vtype, const uint8_t *data, uint32_t size)
+{
+    (void)vtype;
+    (void)data;
+    (void)size;
+    if (key == ctx || !reg_find_value_in_key((reg_key_t *)key, vname))
+        ((hive_missing_t *)ctx)->values++;
+    return 0;
+}
+
+/* Whether the pools hold what loading an image into KEY makes, and MORE keys.
+ * KEY is NULL for one that is not there yet. Only an image larger than what is
+ * left is compared with the tree. */
+static int hive_image_has_room(const hive_image_t *img, const char *filepath, reg_key_t *key, uint32_t more)
 {
     const hive_header_t *hdr = hive_image_header(img);
+    uint32_t keys_left = REG_KEY_POOL_SIZE - reg_key_pool_next;
+    uint32_t values_left = REG_VALUE_POOL_SIZE - reg_value_pool_next;
+    hive_missing_t lacks = { 0, 0 };
+    hive_visitor_t vis = { hive_count_key, hive_count_value, &lacks };
 
-    if (hdr->total_keys - 1u + more <= REG_KEY_POOL_SIZE - reg_key_pool_next &&
-        hdr->total_values <= REG_VALUE_POOL_SIZE - reg_value_pool_next)
+    if (hdr->total_keys - 1u + more <= keys_left && hdr->total_values <= values_left)
+        return 1;
+    if (key && hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, key, &vis,
+                                  (uint32_t *)0, (uint32_t *)0) == 0 &&
+        lacks.keys + more <= keys_left && lacks.values <= values_left)
         return 1;
     klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
          "registry pools have left; not loaded", filepath,
@@ -4521,7 +4558,7 @@ static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_k
     hive_visitor_t vis = { hive_apply_key, hive_apply_value, &st };
     uint32_t keys, values;
 
-    if (!hive_image_has_room(img, filepath, 0))
+    if (!hive_image_has_room(img, filepath, root, 0))
         return -1;
     if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0) {
         klog(LOG_WARN, "hive", "'%s' validated but could not be applied "
@@ -4550,6 +4587,7 @@ int hive_load(const char *filepath, reg_key_t *root)
 static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
 {
     hive_image_t img;
+    reg_key_t *base;
     const char *p;
     HKEY mount;
     long rc;
@@ -4563,7 +4601,8 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
         return ERROR_INVALID_PARAMETER;
     if (!vfs_is_mounted(filepath[0]) || hive_read_image(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
-    if (!hive_image_has_room(&img, filepath, reg_count_missing_components(reg_resolve_key(root), path))) {
+    base = reg_resolve_key(root);
+    if (!hive_image_has_room(&img, filepath, reg_walk_path(base, path, 0), reg_count_missing_components(base, path))) {
         hive_image_free(&img);
         return ERROR_OUTOFMEMORY;
     }
@@ -4828,6 +4867,11 @@ int registry_test_hive_held_swap(uint32_t idx, uint8_t value)
 uint32_t registry_test_key_pool_swap(uint32_t next)
 {
     return __atomic_exchange_n(&reg_key_pool_next, next, __ATOMIC_SEQ_CST);
+}
+
+uint32_t registry_test_value_pool_swap(uint32_t next)
+{
+    return __atomic_exchange_n(&reg_value_pool_next, next, __ATOMIC_SEQ_CST);
 }
 
 void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path)

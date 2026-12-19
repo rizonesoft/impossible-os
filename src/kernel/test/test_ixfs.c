@@ -4678,6 +4678,45 @@ static void test_hive_marks_once(void)
             TEST_ASSERT_EQ(full, ERROR_SUCCESS, "with no key left to make, a key that is there is loaded over");
             TEST_ASSERT_EQ(more, ERROR_OUTOFMEMORY, "and one that is not is refused");
         }
+        {
+            static reg_key_t kid;
+            reg_key_t *t = ixfs_hv_tree('O');
+            char with[] = "?:\\KID";
+            uint32_t step;
+
+            with[0] = file[0];
+            __builtin_memset(&kid, 0, sizeof(kid));
+            __builtin_memcpy(kid.name, "Kid", 4);
+            t->children[0] = &kid;
+            t->child_count = 1;
+            TEST_ASSERT_EQ(hive_save(t, with), 0, "a hive with a key in it");
+            /* Nothing missing, then its key, then one value. */
+            for (step = 0; step < 3u; step++) {
+                uint32_t keys, values;
+                long rc;
+
+                TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_SUCCESS, "loads");
+                k = (HKEY)0;
+                (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL", 0, KEY_ALL_ACCESS, &k);
+                if (step == 1u)
+                    TEST_ASSERT_EQ(RegDeleteTree(k, "Kid"), ERROR_SUCCESS, "its key is deleted");
+                if (step == 2u)
+                    TEST_ASSERT_EQ(RegDeleteValue(k, "a"), ERROR_SUCCESS, "a value is deleted");
+                if (k)
+                    (void)RegCloseKey(k);
+                (void)registry_test_hive_dirty_swap(0, 0);
+                keys = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
+                values = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
+                rc = hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
+                (void)registry_test_key_pool_swap(keys);
+                (void)registry_test_value_pool_swap(values);
+                TEST_ASSERT_EQ(rc, step == 0 ? ERROR_SUCCESS : ERROR_OUTOFMEMORY,
+                               "with both pools full only what is missing needs room");
+                TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), step == 0 ? HIVE_MARK_DIRTY : HIVE_MARK_CLEAN,
+                               "and a load refused for it was never started");
+            }
+            TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_SUCCESS, "whole again");
+        }
         (void)registry_test_hive_dirty_swap(0, 0);
         from_name.Buffer = (uint16_t *)(uintptr_t)none;
         none[0] = file[0];

@@ -831,6 +831,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Round 6: a lookup frees the folder's block before it reads the file's inode, so it needs memory for one block at a time
 - [x] Performance pass 5: an index cut short by a bad block serves one lookup and is dropped, so the folder is read once and a name before the block is found
 - [x] Round 8: a folder whose size ends inside an entry proves no name missing, by the check that already kept anything from being written into it
+- [x] Completion pass: a load needs room only for the keys and values its tree lacks, so one over a tree that is there works with the pools full
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.
@@ -841,7 +842,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 > - Integrates: every save and flush, `NtLoadKey`, `RegUnloadHive`, and the boot load once 02-kernel-core/TODO-35 section 1 wires `registry_load_hives()` in.
 > - A load writes nothing to the disk; the next save finishes a journal or replaces a damaged hive, and a load from another copy marks the hive for that save.
 > - Canonical doc: [Registry](../../docs/kernel/registry.md).
-> - Scope boundary: deeper trees are section 16; counting a file's existing keys and values out of the room it needs is section 14; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
+> - Scope boundary: deeper trees are section 16; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
 
 ---
 
