@@ -621,6 +621,8 @@ int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
  * figure back. */
 uint32_t registry_test_key_pool_swap(uint32_t next);
 uint32_t registry_test_value_pool_swap(uint32_t next);
+/* Keys and values of an image compared with the tree for room since the last call. */
+uint32_t registry_test_hive_compared(void);
 /* The copy hive_load_best takes for the hive at PATH, its path in OUT[160]; NULL for none. */
 const char *hive_source_for_test(const char *path, char *out);
 /* Times a hive was marked, and trees read for a save without the lock that

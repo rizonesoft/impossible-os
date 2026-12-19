@@ -4778,7 +4778,7 @@ static void test_hive_marks_once(void)
             TEST_ASSERT_EQ(hive_save(t, with), 0, "a hive with a key in it");
             /* Nothing missing, then its key, then one value. */
             for (step = 0; step < 3u; step++) {
-                uint32_t keys, values;
+                uint32_t keys, values, compared;
                 long rc;
 
                 TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_SUCCESS, "loads");
@@ -4793,11 +4793,15 @@ static void test_hive_marks_once(void)
                 (void)registry_test_hive_dirty_swap(0, 0);
                 keys = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
                 values = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
+                (void)registry_test_hive_compared();
                 rc = hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
+                compared = registry_test_hive_compared();
                 (void)registry_test_key_pool_swap(keys);
                 (void)registry_test_value_pool_swap(values);
                 TEST_ASSERT_EQ(rc, step == 0 ? ERROR_SUCCESS : ERROR_OUTOFMEMORY,
                                "with both pools full only what is missing needs room");
+                TEST_ASSERT_EQ(compared, step == 2u ? 1u : IXFS_HV_VALUES + 1u,
+                               "compared once, up to the first with no room");
                 TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), step == 0 ? HIVE_MARK_DIRTY : HIVE_MARK_CLEAN,
                                "and a load refused for it was never started");
             }

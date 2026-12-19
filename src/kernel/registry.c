@@ -4499,31 +4499,55 @@ const char *hive_source_for_test(const char *path, char *out)
 
 /* ---- hive_load ---- */
 
-/* The keys and values of an image that a tree lacks. Its own address stands for
- * a key that is not there, below which nothing is. */
+/* The room left for the keys and values of an image that a tree lacks; the
+ * comparison stops at the first one past it. Its own address stands for a key
+ * that is not there, below which nothing is. */
 typedef struct {
     uint32_t keys;
     uint32_t values;
-} hive_missing_t;
+} hive_room_t;
+
+#ifdef KERNEL_TESTS
+static uint32_t hive_test_compared;
+
+uint32_t registry_test_hive_compared(void)
+{
+    return __atomic_exchange_n(&hive_test_compared, 0u, __ATOMIC_SEQ_CST);
+}
+#endif
 
 static void *hive_count_key(void *ctx, void *parent, const char *name)
 {
+    hive_room_t *room = (hive_room_t *)ctx;
     reg_key_t *have = parent == ctx ? (reg_key_t *)0 : reg_find_child((reg_key_t *)parent, name);
 
+#ifdef KERNEL_TESTS
+    (void)__atomic_fetch_add(&hive_test_compared, 1u, __ATOMIC_RELAXED);
+#endif
     if (have)
         return have;
-    ((hive_missing_t *)ctx)->keys++;
+    if (room->keys == 0)
+        return (void *)0;
+    room->keys--;
     return ctx;
 }
 
 static int hive_count_value(void *ctx, void *key, const char *vname,
                             uint32_t vtype, const uint8_t *data, uint32_t size)
 {
+    hive_room_t *room = (hive_room_t *)ctx;
+
     (void)vtype;
     (void)data;
     (void)size;
-    if (key == ctx || !reg_find_value_in_key((reg_key_t *)key, vname))
-        ((hive_missing_t *)ctx)->values++;
+#ifdef KERNEL_TESTS
+    (void)__atomic_fetch_add(&hive_test_compared, 1u, __ATOMIC_RELAXED);
+#endif
+    if (key != ctx && reg_find_value_in_key((reg_key_t *)key, vname))
+        return 0;
+    if (room->values == 0)
+        return -1;
+    room->values--;
     return 0;
 }
 
@@ -4535,14 +4559,14 @@ static int hive_image_has_room(const hive_image_t *img, const char *filepath, re
     const hive_header_t *hdr = hive_image_header(img);
     uint32_t keys_left = REG_KEY_POOL_SIZE - reg_key_pool_next;
     uint32_t values_left = REG_VALUE_POOL_SIZE - reg_value_pool_next;
-    hive_missing_t lacks = { 0, 0 };
-    hive_visitor_t vis = { hive_count_key, hive_count_value, &lacks };
+    hive_room_t room = { keys_left - more, values_left };
+    hive_visitor_t vis = { hive_count_key, hive_count_value, &room };
 
     if (hdr->total_keys - 1u + more <= keys_left && hdr->total_values <= values_left)
         return 1;
-    if (key && hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, key, &vis,
-                                  (uint32_t *)0, (uint32_t *)0) == 0 &&
-        lacks.keys + more <= keys_left && lacks.values <= values_left)
+    if (key && more <= keys_left &&
+        hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, key, &vis,
+                           (uint32_t *)0, (uint32_t *)0) == 0)
         return 1;
     klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
          "registry pools have left; not loaded", filepath,
@@ -4550,7 +4574,8 @@ static int hive_image_has_room(const hive_image_t *img, const char *filepath, re
     return 0;
 }
 
-/* Put an image's keys and values in the tree at ROOT: the values, or -1. */
+/* Put an image's keys and values in the tree at ROOT: the values, or -1. The
+ * caller has checked that there is room. */
 static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
 {
     const hive_header_t *hdr = hive_image_header(img);
@@ -4558,8 +4583,6 @@ static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_k
     hive_visitor_t vis = { hive_apply_key, hive_apply_value, &st };
     uint32_t keys, values;
 
-    if (!hive_image_has_room(img, filepath, root, 0))
-        return -1;
     if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0) {
         klog(LOG_WARN, "hive", "'%s' validated but could not be applied "
              "(a key or value could not be allocated)", filepath);
@@ -4568,6 +4591,11 @@ static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_k
     klog(LOG_DEBUG, "hive", "Loaded '%s': %u keys, %u values",
          filepath, (uint64_t)hdr->total_keys, (uint64_t)st.loaded_values);
     return (int)st.loaded_values;
+}
+
+static int hive_load_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
+{
+    return hive_image_has_room(img, filepath, root, 0) ? hive_apply_image(img, filepath, root) : -1;
 }
 
 int hive_load(const char *filepath, reg_key_t *root)
@@ -4579,7 +4607,7 @@ int hive_load(const char *filepath, reg_key_t *root)
     if (!vfs_is_mounted(filepath[0])) return -1;
     if (hive_read_image(filepath, &img) != HIVE_WHOLE)
         return -1;
-    rc = hive_apply_image(&img, filepath, root);
+    rc = hive_load_image(&img, filepath, root);
     hive_image_free(&img);
     return rc;
 }
@@ -4648,7 +4676,7 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
 
     *stale = 0;
     if (hive_pick(path, &img, &which, held) == 0) {
-        rc = hive_apply_image(&img, path, root);
+        rc = hive_load_image(&img, path, root);
         hive_image_free(&img);
         if (rc < 0)
             *held = 1;
