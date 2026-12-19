@@ -2467,7 +2467,6 @@ long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                      : v->data_size + reg_missing_ends(v);
         if (out && *pcbData < len) {
             rc = ERROR_MORE_DATA;
-            type = v->type;
         } else if (out && expand) {
             (void)reg_expand_sz_locked((const char *)v->data, reg_text_len(v), (char *)out, len);
         } else if (out) {

@@ -774,6 +774,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] One rule ends every string that is read, by its last bytes; a table of stored forms holds each reader to it (redesign plan pass)
 - [x] Log levels, the computer name, program paths and `RegGetString` read through `RegGetValue` (redesign plan pass)
 
+- [x] An expanded value has one type and one size, whatever the room it is read into (redesign plan pass)
+
 ---
 
 ## 15. Registry Value Size Expansion (16 KiB Names, 1 MiB Data)

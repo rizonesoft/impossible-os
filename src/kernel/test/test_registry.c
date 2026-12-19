@@ -1564,6 +1564,21 @@ static void test_registry_string_ends(void)
             TEST_ASSERT_EQ(wrong, 0u, "given whole with its ends, or not at all");
         }
     }
+    /* Expanded, it is the text to its first NUL, and a REG_SZ whatever the room. */
+    for (f = 0; f < 3u; f++) {
+        uint32_t wrong = 0;
+
+        (void)RegSetValueEx(k, "V", 0, REG_EXPAND_SZ, (const uint8_t *)"ABC\0D", f == 2u ? 5u : 3u + f);
+        for (room = 0; room <= 5u; room++) {
+            uint32_t size = room, type = 0;
+
+            __builtin_memset(got, 'x', 6);
+            wrong += RegGetValue(k, NULL, "V", RRF_RT_REG_SZ, &type, room ? got : NULL, &size) !=
+                         (room == 0 || room >= 4u ? ERROR_SUCCESS : ERROR_MORE_DATA) ||
+                     type != REG_SZ || size != 4u || __builtin_memcmp(got, room >= 4u ? "ABC\0xx" : "xxxxxx", 6) != 0;
+        }
+        TEST_ASSERT_EQ(wrong, 0u, "expanded it has one type and one size");
+    }
     (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\Ends");
 }
