@@ -118,6 +118,9 @@ def checkouts(base):
     return lanes
 
 
+WATCHER = "impossible/watcher"                             # the watcher's own address: no repository has it, and it reads this ledger
+
+
 def ticked(text, section):
     """Whether a section's Implementation Order row is ticked. The section is the `\u00a7N` cell in most files and the
     second cell, `N`, in this repository's; a first cell `N` is an order number and is never taken for a section."""
@@ -154,7 +157,7 @@ def ledger(base, since, store=None):
         r["row"] = "; ".join(f"{f} section {n}" for f, n, _ in rows)
         users = {lane for lane, ids in notes.items() if lane != r["to"] and r["id"] in ids}
         r["consumers"] = {}
-        r["served"] = r["to"] in lanes
+        r["served"] = r["to"] in lanes or r["to"] == WATCHER
         if r["state"] in ("open", "taken", "refused"):
             r["stage"] = {"open": "delivered", "taken": "acknowledged"}.get(r["state"], "refused")
             if r["state"] == "taken" and rows:

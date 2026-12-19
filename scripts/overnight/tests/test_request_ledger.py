@@ -165,6 +165,12 @@ def test_a_request_to_a_lane_nobody_has_is_named(world):
     assert [a for a in world.stale() if "nobody will read it: impossible/lane-10" in a]
 
 
+def test_the_watchers_own_address_is_read(world):
+    world.step("done", "13:00")
+    world.post("1797448269313114-dddddd", "impossible/main", "impossible/watcher", "request", "12:00")
+    assert not [a for a in world.stale() if "nobody will read it" in a]
+
+
 def test_a_finding_its_lane_never_opened_is_named_once_for_each_sender(world):
     for n, sender in ((1, "impossible/fonts"), (2, "impossible/fonts"), (3, "cadence/ryan-cooper"), (4, "conclave-sdk/main")):
         world.post(f"179744826931312{n}-dddddd", sender, "impossible/apps", "finding", "11:00")
