@@ -65,25 +65,26 @@ title: "TODO-14 -- Registry System Completion"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                       | Depends On                | Status |
-| --- | :---: | ------------------------------------------------- | ------------------------- | :----: |
-| 💎  |   1   | Access rights, API limits, FILETIME & RegFlushKey | TODO-05 §2,§3, TODO-08 §1 |  [/]   |
-| 💎  |   2   | Advanced key ops (copy, rename, save, volatile)   | §1                        |  [/]   |
-| 💎  |   3   | Change notifications (core + exclusive extras)    | §2                        |  [/]   |
-| 💎  |   4   | Nt/Zw registry syscalls & pointer validation      | §1, TODO-12 §14           |  [ ]   |
-| 💎  |   5   | advapi32.dll compat (A/W, HKCR, error map)        | §4                        |  [ ]   |
-| 💎  |   6   | Registry virtualization & .reg import/export      | §5                        |  [ ]   |
-| 💎  |   7   | `regedit` shell tool                              | §4                        |  [/]   |
-| ⭐  |   8   | Advanced hive features (dual-log, delta, compact) | §4                        |  [/]   |
-| ⭐  |   9   | Transactions, search API & snapshot/diff          | §2, §3, §8                |  [/]   |
-| ⭐  |  10   | Performance (mmap hive, B-tree cell format)       | §9                        |  [/]   |
-| 💎  |  11   | KTM Transaction syscalls wired to SSDT            | §9, TODO-12 §14, §15      |  [/]   |
-| 💎  |  12   | Registry symlink completion (create, open-link)   | §2, §4                    |  [/]   |
-| ⭐  |  13   | Schema-validated registry keys                    | §3, §4                    |  [/]   |
-| 💎  |  14   | Registry SMP synchronization                      | TODO-12 §14               |  [ ]   |
-| 💎  |  15   | Value size expansion (16 KiB names, 1 MiB data)   | §1, §14                   |  [/]   |
-| 💎  |  16   | Post-ship follow-up backfill (2026-07-31 cohort)  | --                        |  [ ]   |
-| 💎  |  17   | Hive recovery proves each copy before it writes   | TODO-12 §51               |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                                  | Depends On                | Status |
+| --- | :---: | ------------------------------------------------------------------------------------------------------------ | ------------------------- | :----: |
+| 💎  |   1   | Access rights, API limits, FILETIME & RegFlushKey                                                            | TODO-05 §2,§3, TODO-08 §1 |  [/]   |
+| 💎  |   2   | Advanced key ops (copy, rename, save, volatile)                                                              | §1                        |  [/]   |
+| 💎  |   3   | Change notifications (core + exclusive extras)                                                               | §2                        |  [/]   |
+| 💎  |   4   | Nt/Zw registry syscalls & pointer validation                                                                 | §1, TODO-12 §14           |  [ ]   |
+| 💎  |   5   | advapi32.dll compat (A/W, HKCR, error map)                                                                   | §4                        |  [ ]   |
+| 💎  |   6   | Registry virtualization & .reg import/export                                                                 | §5                        |  [ ]   |
+| 💎  |   7   | `regedit` shell tool                                                                                         | §4                        |  [/]   |
+| ⭐  |   8   | Advanced hive features (dual-log, delta, compact)                                                            | §4                        |  [/]   |
+| ⭐  |   9   | Transactions, search API & snapshot/diff                                                                     | §2, §3, §8                |  [/]   |
+| ⭐  |  10   | Performance (mmap hive, B-tree cell format)                                                                  | §9                        |  [/]   |
+| 💎  |  11   | KTM Transaction syscalls wired to SSDT                                                                       | §9, TODO-12 §14, §15      |  [/]   |
+| 💎  |  12   | Registry symlink completion (create, open-link)                                                              | §2, §4                    |  [/]   |
+| ⭐  |  13   | Schema-validated registry keys                                                                               | §3, §4                    |  [/]   |
+| 💎  |  14   | Registry SMP synchronization                                                                                 | TODO-12 §14               |  [ ]   |
+| 💎  |  15   | Value size expansion (16 KiB names, 1 MiB data)                                                              | §1, §14                   |  [/]   |
+| 💎  |  16   | Post-ship follow-up backfill (2026-07-31 cohort)                                                             | --                        |  [ ]   |
+| 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [ ]   |
+| 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, 05/TODO-06 §1        |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -845,6 +846,24 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 > - A load writes nothing to the disk; the next save finishes a journal or replaces a damaged hive, and a load from another copy marks the hive for that save.
 > - Canonical doc: [Registry](../../docs/kernel/registry.md).
 > - Scope boundary: deeper trees are section 16; the dual log, the lazy writer and setting an unreadable file aside are 02-kernel-core/TODO-35 section 1.
+
+---
+
+## 18. Review follow-up: Hive Recovery Proves Each Copy Before It Writes
+
+> **Spawned-by:** section 17 (review)
+
+> **User impact:** deleting a file from a folder whose listing was damaged on the disk after the volume was mounted can delete another file; the log warns of the damage, and the delete goes ahead.
+
+Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Unlink trusts directory entries that failed checksum verification
+  - P1, round pass at `119593b45`, `src/kernel/fs/ixfs/ixfs_ops.c:1003-1019`
+  - Recommendation: Require verified directory blocks before destructive operations, including cache hits. Refuse the operation when integrity cannot be established. Test a post-mount directory read with a changed inode number and assert that both files retain their inode and block ownership.
+  - The cause is the read path, which logs a checksum that does not match and uses the block. It is built once, for every reader, by 05-storage-filesystems/TODO-06 section 1 (item: "Inode-table and checksum-table blocks carry a checksum", `todo/answers.md` Q171); this section adds the delete test and checks a block already cached
+- [x] An inode reread failure can unnecessarily make the volume read-only
+  - P2, round pass at `119593b45`, `src/kernel/fs/ixfs/ixfs_ops.c:1089-1096`
+  - Fixed in `05f878a06`: a write that fails changes nothing, so only an inode already written is put back
 
 ---
 
