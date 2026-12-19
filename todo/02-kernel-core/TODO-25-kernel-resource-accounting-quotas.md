@@ -45,7 +45,7 @@ title: "TODO-25 -- Kernel Resource Accounting & Quotas"
 | 💎  |   3   | Process/token/job ownership model               | T21 §9, T15 §4          |  [x]   |
 | 💎  |   4   | Receipt identity (generation-tokened charges)   | §3                      |  [x]   |
 | 💎  |   5   | Pool and allocation quota integration           | D03T03 §6,§7            |  [/]   |
-| 💎  |   6   | Registry, ALPC, notification quotas             | T24 §6, T14 §15, T16 §7 |  [/]   |
+| 💎  |   6   | Registry, ALPC, notification quotas             | T24 §6, T14 §19, T16 §7 |  [/]   |
 | ⭐  |   7   | CPU, I/O, and wakeup accounting                 | T08 §6, T21 §9          |  [x]   |
 | 💎  |   8   | Native query/set quota syscalls                 | T12 §10                 |  [x]   |
 | ⭐  |   9   | Resource pressure events and recovery hooks     | T16 §2, T30 §6          |  [/]   |
@@ -207,7 +207,7 @@ title: "TODO-25 -- Kernel Resource Accounting & Quotas"
 
 ## 6. Registry, ALPC, Notification Quotas
 
-- [/] Registry: charge names, data bytes, watchers, transactions. BLOCKED: value slots are monotonic (delete only tombstones), `hive_parse_value` bypasses the charge point, transactions do not exist. -> XREF: `TODO-14 §15`
+- [/] Registry: charge names, data bytes, watchers, transactions. BLOCKED: value slots are monotonic (delete only tombstones), `hive_parse_value` bypasses the charge point, transactions do not exist. -> XREF: `TODO-14 §19`
 - [/] ALPC: queued messages charged (`QUOTA_RES_ALPC_MESSAGE` per entry, receipt in `PORT_MESSAGE_ENTRY`). Port sections and completion-list entries have no allocation site to charge yet. -> XREF: `TODO-24 §6`
 - [x] Notifications: `knf_create_state` charges state + retention budget and `knf_subscribe` charges the subscription; all returned at teardown. New types appended at the END of the enum (IDs are ABI, pinned by `_Static_assert`).
 - [/] Per-user caps wired to TODO-02: `quota_config.c` registers a privileged `quota.user.<type>` tunable per type whose callback re-limits LIVE blocks. MECHANISM only -- no production setter, so no cap is enforced yet. -> XREF: `TODO-02 §6`
@@ -222,12 +222,12 @@ title: "TODO-25 -- Kernel Resource Accounting & Quotas"
 > **Notes:**
 > - **What shipped** -- `quota_config.c` (per-type `quota.user.<type>` tunables + a live re-limit walk), `quota_charge_current` as the single subsystem charge entry point, two appended resource types, and charge points in `knf.c` and `alpc_port.c`.
 > - **How it integrates** -- tunables register in Phase 3; a change callback publishes the new default then walks the USER registry in pinned 16-block batches, so no block lock is taken under `g_registry_lock`.
-> - **Downstream effects** -- makes the `quota.h` precedence MECHANISM enforced; the policy source, registry charging, and ALPC port sections are filed on TODO-02 §6, TODO-14 §15, and TODO-24 §6. Codex adoptions in the commit messages.
+> - **Downstream effects** -- makes the `quota.h` precedence MECHANISM enforced; the policy source, registry charging, and ALPC port sections are filed on TODO-02 §6, TODO-14 §19, and TODO-24 §6. Codex adoptions in the commit messages.
 > - **Canonical doc** -- `include/kernel/quota/quota.h` (precedence contract) + `src/kernel/quota/quota_config.c` header ("what this does not yet do").
 > - **Scope boundary** -- §6 owns the charge points and the config mechanism ONLY; no finite cap is enforced until TODO-02 gains a privileged setter, and delta-adjusting a live charge needs §11.
 > **Verified:** 2026-07-20 | commit `8a578023` + review fixes | 4/6 items | build OK | smoke PASS (TCG 2.710s), tests 23089 kernel + 16 user PASS (SUITE=quota 82 suites/1004)
 > **Deferred:** [H] no production `kernel_tunable_set` caller exists and every taxonomy default is unlimited, so the charge points ACCOUNT but enforce no finite cap; the mechanism and its privilege flag ship, the policy source does not (reason: infra) -> XREF: `02-kernel-core/TODO-02 §6` (item: "Privileged production write path for tunables" at line 377)
-> **Deferred:** [H] registry name/data-byte and watcher charging: value slots are a monotonic tombstone pool with no reuse and `hive_parse_value` bypasses the charge point, so returning logical bytes would let slot exhaustion escape the cap (reason: infra) -> XREF: `02-kernel-core/TODO-14 §15` (item: "Charge registry names/data bytes and watchers via `quota_charge_current`" at line 743)
+> **Deferred:** [H] registry name/data-byte and watcher charging: value slots are a monotonic tombstone pool with no reuse and `hive_parse_value` bypasses the charge point, so returning logical bytes would let slot exhaustion escape the cap (reason: infra) -> XREF: 02-kernel-core/TODO-14 §19 (item: "Registry bytes and watchers are charged to a quota")
 > **Deferred:** [M] ALPC port sections and completion-list entries have no allocation site to charge yet (reason: scope) -> XREF: `02-kernel-core/TODO-24 §6` (item: "Charge port sections and completion-list entries to the creating task" at line 290)
 > **Accepted:** [H] same-SID processes serialize on one USER block, so ALPC/KNF charge paths contend; sharded or per-CPU credit needs cross-CPU proof (reason: infra) -> XREF: `02-kernel-core/TODO-25 §10` (item: "Cross-CPU contention proof for the §2 charge path AND the §4 receipt tag" at line 357)
 > **Quality reviewed:** 2026-07-20 | Codex 7x (design, adversarial x2, test-coverage, re-adversarial, consistency, perf) | 2H+7M+1L fixed, 3H accepted-XREF | scope: kernel-code-quality
@@ -779,7 +779,7 @@ CPU and disk I/O are charged per task (§7), but socket traffic is not, so Task 
 - [x] `test_quota_ledger_charge_current_zero_owes_nothing`: a zero charge succeeds, allocates no ledger, and an out-of-range type is refused at either amount (§14).
 - [x] `test_quota_ledger_deferred_batch_completes`: four deferrals queue the ledger once and complete in one pass (§14).
 - [ ] `test_quota_pool_owner_charged`: tagged pool alloc charges its quota owner; free returns it (§5). Blocked with its item on 03-memory-concurrency/TODO-03 §7: no pool-class allocator exists to hook.
-- [ ] `test_quota_registry_data_cap`: registry value over data-byte cap rejected (§6). Blocked with its item on TODO-14 §15: `hive_parse_value` bypasses the charge point.
+- [ ] `test_quota_registry_data_cap`: registry value over data-byte cap rejected (§6). Blocked with its item on TODO-14 §19: `hive_parse_value` bypasses the charge point.
 - [x] `test_quota_sweep_classification` + the runner's per-category sweep: every verdict branch (clean / count-only / leaked / indeterminate) asserted from synthetic snapshots, and a real run reports `0 quota-leaked` (§10).
 - [x] `test_quota_cpu_split_monotonic`: user/kernel CPU time and the sample timestamp never walk backwards (§7).
 - [x] `test_quota_io_split_by_op`: a control op moves only the control counters, leaving read/write untouched (§7).

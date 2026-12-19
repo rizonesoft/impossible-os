@@ -85,6 +85,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  16   | Post-ship follow-up backfill (2026-07-31 cohort)                                                             | --                        |  [ ]   |
 | 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [x]   |
 | 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, D05 T06 §1           |  [ ]   |
+| 💎  |  19   | Registry values of any Windows size (16,383-character names, 1 MiB data)                                     | §1, §14                   |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -109,7 +110,7 @@ title: "TODO-14 -- Registry System Completion"
 
 - [x] Key name max 255: `reg_validate_path_limits` (wired into Create/Open/DeleteKey/DeleteTree/GetValue) rejects any component longer than `REG_MAX_KEY_NAME`; `reg_walk_path` also rejects over-long components
 - [/] Value name max 16383 chars -- DEFERRED to §15 (hybrid inline/pointer migration is boot-critical); current 255-char limit enforced here
-- [/] Value data max 1 MiB -- DEFERRED to §15 (heap-backed migration + 5 stack-buffer conversion, bare-metal stack hazard); current 512-byte limit enforced here
+- [/] Value data max 1 MiB -- DEFERRED to §19 (heap-backed migration + 5 stack-buffer conversion, bare-metal stack hazard); current 512-byte limit enforced here
 - [x] Key path depth max 512: `reg_validate_path_limits` rejects depth > `REG_MAX_KEY_DEPTH` with `ERROR_INVALID_PARAMETER`
 - [x] Total key count: 90% soft-warn `klog`; hard limit via key-pool exhaustion returns `ERROR_OUTOFMEMORY`
 - [x] `RegCreateKeyEx` atomic create-or-fail: reserve the handle slot (key=NULL) BEFORE `reg_walk_path` links anything, bind after; `reg_free_handle` on walk failure -- no handleless key on pool exhaustion
@@ -133,7 +134,7 @@ title: "TODO-14 -- Registry System Completion"
 > - Scope boundary: value name/data size expansion is §15; SMP locking is §14; real DACL `SeAccessCheck` is TODO-15 §5.
 > **Verified:** 2026-07-04 | commit `45c1f862` | 17/19 items | build OK | tests 1074/1074 PASS + smoke PASS 3.0s
 > **Accepted:** [H] NT `NtUnloadKey`/`NtLoadKey` bypass `reg_check_access` -> XREF: 02-kernel-core/TODO-14 §4 (item: "NT raw-HKEY access enforcement: route `NtUnloadKey`/`NtLoadKey`/`NtUnloadKey2`" at the §4 checklist)
-> **Deferred:** [M] value-name 16383 + value-data 1 MiB size expansion (heap-backed migration + 5 stack-buffer conversion, bare-metal stack hazard) -> XREF: 02-kernel-core/TODO-14 §15 (item: "Migrate `reg_value_t.name`" at the §15 checklist)
+> **Deferred:** [M] value-name 16383 + value-data 1 MiB size expansion (heap-backed migration + 5 stack-buffer conversion, bare-metal stack hazard) -> XREF: 02-kernel-core/TODO-14 §19 (item: "Value names up to 16,383 characters")
 > **Quality reviewed:** 2026-07-04 | Codex 10x (design, adversarial, consistency, perf, re-adversarial) | 6H+5M fixed, 2H accepted-XREF, 1M accepted | scope: kernel-code-quality
 
 ---
@@ -512,7 +513,9 @@ title: "TODO-14 -- Registry System Completion"
   - Report: total keys, total values, errors found, estimated bytes wasted (deleted pool slots that could be compacted)
   - `--fix` flag: calls `hive_compact` (§8) on a copy and replaces the original if compact succeeds
 
-- [x] Format versioning: an older hive loads and the next save rewrites it; a newer one is never written over, and what loads instead is not saved (shipped with §17)
+- [x] Format versioning: only version 2 is read; an older hive is refused as damaged, a newer one is never written over (shipped with §17, `todo/answers.md` Q168)
+  - A version 1 file already on a disk: its settings are not read. A load takes a whole version 2 journal or backup beside it if there is one, else the system keeps its defaults
+  - The next save then writes a version 2 hive over it, without a backup of it, so its settings are gone; only development builds wrote such files
 - [/] DEFERRED (pool is monotonic bump-only, no live-count; slot reclaim + util<60% trigger need a non-monotonic allocator first) -> XREF: 02-kernel-core/TODO-14 §16 (item: "Registry pool slots are reused") **Compaction** ⭐ -- `hive_compact(hive)`:
   - Allocate new hive buffer
   - Walk all live (non-deleted) `reg_key_t` and `reg_value_t` entries in BFS order; pack them tightly into the new buffer
@@ -750,23 +753,23 @@ Raise registry value-name and value-data limits to Windows 11 parity (16 383-cha
 > **Bare-metal hazard:** the kernel stack is 8 KiB (`TASK_STACK_SIZE`). Five `uint8_t buf[REG_MAX_VALUE_SIZE]` stack buffers (`registry.c:1296`, `2380`, `2524`; `nt_registry.c:360`, `595`) MUST be converted to heap/PMM-backed BEFORE raising `REG_MAX_VALUE_SIZE`, or the first large-value call guard-page-faults. SMP locking stays with §14.
 
 - [/] Migrate `reg_value_t.name` (`char[256]`) to hybrid inline-or-pointer: inline <=255 chars, `pmm_alloc_contiguous` for longer; raise `REG_MAX_VALUE_NAME` to 16383; keep the empty-name tombstone (`registry.c:1355`) pointer-safe
-  - Waits on s14: the heap-backed migration must land under the lock.
+  - Moved: §19 owns it -> XREF: 02-kernel-core/TODO-14 §19 (item: "Value names up to 16,383 characters")
 - [/] Migrate `reg_value_t.data` (`uint8_t[512]`) to pointer-backed for data > 512 bytes; raise `REG_MAX_VALUE_SIZE` to 1048576; update `reg_alloc_value` + free paths
-  - Waits on s14: the heap-backed migration must land under the lock.
+  - Moved: §19 owns it -> XREF: 02-kernel-core/TODO-14 §19 (item: "Value data up to 1 MiB")
 - [/] Convert the five oversized stack buffers to heap/PMM-backed: `registry.c:1296` (RegGetValue expand), `2380` (hive_deserialize_key), `2524` (hive_load root), `nt_registry.c:360` + `595` (NtQueryValueKey/enum)
-  - Waits on s14: the heap-backed migration must land under the lock.
+  - Moved: §19 owns it -> XREF: 02-kernel-core/TODO-14 §19 (item: "No value or name buffer on the kernel stack")
 - [/] Update on-disk wire format (`hive_serialize_key`/`hive_deserialize_key`, `registry.c:2049`/`2344`): name len is u16 (16383 fits), data len already u32; bump `HIVE_VERSION` only if record layout changes, and then keep reading version 2
-  - Waits on s14: the heap-backed migration must land under the lock.
+  - Moved: §19 owns it -> XREF: 02-kernel-core/TODO-14 §19 (item: "The hive format carries the larger names and data")
 - [/] Free heap-backed name/data on value delete + key free; no leak on `RegDeleteValue` / `RegDeleteKey` / hive unload
-  - Waits on s14: the heap-backed migration must land under the lock.
+  - Moved: §19 owns it -> XREF: 02-kernel-core/TODO-14 §19 (item: "Deleting a value, a key or a hive frees its names and data")
 - [/] Charge registry names/data bytes and watchers via `quota_charge_current` once value slots are reusable; route `hive_parse_value` through the same transaction so hive load cannot bypass the cap. -> XREF: `02-kernel-core/TODO-25 §6`
-  - Waits on s14: the heap-backed migration must land under the lock.
-- [/] Commit: `"kernel/registry: value size expansion to 16KiB names + 1MiB data (heap-backed)"` Waits on: the items above.
+  - Moved: §19 owns it -> XREF: 02-kernel-core/TODO-14 §19 (item: "Registry bytes and watchers are charged to a quota")
+- [/] Commit: `"kernel/registry: value size expansion to 16KiB names + 1MiB data (heap-backed)"` Moved with the items -> XREF: 02-kernel-core/TODO-14 §19 (item: "Commit")
 
 **Test checkpoint:** `RegSetValueEx` with a 4096-byte `REG_BINARY` succeeds; a 1 MiB value round-trips through `hive_save`/`hive_load`; a 300-char value name round-trips; no kernel-stack guard fault on a large-value query. Serial log: `"[REG] large value: name=%u data=%u bytes"`. Test on: QEMU WHPX + TCG.
 
 > **Test runner:** N/A (deferred, no code) | validation: on implementation, `scripts\debug\kernel\run-abi-tests.bat`
-> **Deferred:** [M] Value-size expansion (16 KiB names, 1 MiB data) deferred -- heap-backed migration of the 5 stack buffers + on-disk format bump must land under the §14 SMP lock (deferred) -> XREF: 02-kernel-core/TODO-14 §14 (item: "reg_dispatch_notify" at the §14 checklist)
+> **Deferred:** [M] Value-size expansion (16 KiB names, 1 MiB data): all six items are built in section 19, after the registry lock -> XREF: 02-kernel-core/TODO-14 §19 (item: "Value names up to 16,383 characters")
 
 ---
 
@@ -916,6 +919,32 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
   - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`, whose check of the finished image computes it again
 - [ ] The folder that holds all four hives is looked for once in a save or a load, not once for each hive
   - P3, performance pass 14 of section 17, `src/kernel/registry.c` `hive_ensure_dirs`
+
+---
+
+## 19. Registry Values of Any Windows Size
+
+> **Spawned-by:** §15 (split)
+
+A program may store a value name of 16,383 characters and 1 MiB of data, as on Windows 11; today the limits are 255 characters and 512 bytes. Section 15 was closed with this work only handed on, to a section that waits for nothing here; this section owns it and starts when the registry lock (§14) is in.
+
+> [!WARNING]
+> **Bare-metal hazard:** a kernel task stack is 8 KiB. Every buffer of the maximum size on a stack goes before either limit is raised, or the first large call hits the guard page.
+
+- [ ] Value names up to 16,383 characters: up to 255 stay in the value, longer ones have memory of their own; a deleted value's empty name still marks its slot
+- [ ] Value data up to 1 MiB: up to 512 bytes stay in the value, more has memory of its own, whole runs of pages above 4 KiB
+- [ ] No value or name buffer on the kernel stack is as large as the limit
+  - Today: the expanded string in `registry.c` (`RegGetValue`), the name in `registry_hive_parse.c`, and the query, set and enumerate handlers of `nt_registry.c`
+- [ ] The hive format carries the larger names and data, and a hive may grow past 1 MiB
+  - The name length is 16 bits and the data length 32, so the records fit; the limit on a whole hive is 1 MiB (`registry.h`), which one full value reaches
+  - If the record layout changes, the version goes to 3 and version 2 is still read
+- [ ] Deleting a value, a key or a hive frees its names and data
+  - Test: the free memory after a create and delete of 100 large values, and after a hive unload, is what it was
+- [ ] Registry bytes and watchers are charged to a quota, and a hive load cannot pass the limit. -> XREF: `02-kernel-core/TODO-25 §6`
+  - Value slots are reused first; until then a full pool escapes the limit
+- [ ] Commit: `"kernel/registry: 16,383-character value names and 1 MiB of data"`
+
+**Test checkpoint:** a 4,096-byte and a 1 MiB value, and a 300-character and a 16,383-character name, are set, read, listed, saved to a hive and loaded back byte for byte; one more byte or character is refused. No stack guard fault on any of them, on KVM and TCG.
 
 ---
 

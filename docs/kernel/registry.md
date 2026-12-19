@@ -56,7 +56,7 @@ Kernel code reads and writes through the `RegXxx` functions directly (`RegGetDwo
 - `advapi32.dll` A/W export shims, the merged `HKCR` view, `.reg` import/export, and the `regedit` shell tool do not exist ([advapi32.dll Win32 Compatibility](../../todo/02-kernel-core/TODO-14-registry-completion.md#5-advapi32dll-win32-compatibility)).
 - Registry virtualization (`VirtualStore` redirect for low-IL writes) is not built ([Registry Virtualization & .reg Import/Export](../../todo/02-kernel-core/TODO-14-registry-completion.md#6-registry-virtualization--reg-importexport)).
 - Transactions, the pattern-search API, snapshot/diff, schema validation, dual-log WAJ failover, incremental delta flush, and hive compaction are all deferred, exclusive-feature work ([Transactions, Search API & Snapshot/Diff](../../todo/02-kernel-core/TODO-14-registry-completion.md#9-transactions-search-api--snapshotdiff), [Advanced Hive Features](../../todo/02-kernel-core/TODO-14-registry-completion.md#8-advanced-hive-features)).
-- Value name/data limits are still 255 chars / 512 bytes, short of the 16383-char / 1 MiB Windows 11 limits, pending a heap-backed migration of five fixed stack buffers ([Registry Value Size Expansion](../../todo/02-kernel-core/TODO-14-registry-completion.md#15-registry-value-size-expansion-16-kib-names-1-mib-data)).
+- Value name/data limits are still 255 chars / 512 bytes, short of the 16383-char / 1 MiB Windows 11 limits, pending a heap-backed migration of five fixed stack buffers ([Registry Values of Any Windows Size](../../todo/02-kernel-core/TODO-14-registry-completion.md#19-registry-values-of-any-windows-size)).
 
 ## How does it compare with Windows 11 and Linux?
 
