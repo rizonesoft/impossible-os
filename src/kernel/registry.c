@@ -24,6 +24,7 @@
  *   - 1024 values (~784 KiB with 512-byte data buffers)
  * ============================================================================ */
 
+#include "kernel/timer.h"
 #include "registry.h"
 #include "kernel/mm/heap.h"
 #include "kernel/sched/spinlock.h"
@@ -344,6 +345,7 @@ static reg_key_t *reg_create_child_ex(reg_key_t *parent, const char *name,
 
     child->flags |= new_flags;
     reg_add_child(parent, child);
+    parent->last_write_time = uptime_ns();  /* here: once the lock is dropped the child may be unloaded */
     spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
     if (warn_pool_count != 0)
         klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
@@ -1159,8 +1161,6 @@ static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
 
 /* ---- Rebased monotonic ns for key/hive timestamps ---- */
 
-#include "kernel/timer.h"
-
 /* Nanoseconds since boot from the rebased monotonic source. NOT raw
  * system_get_ticks(), which rewinds across a KeSetTimerResolution rate change
  * (lifetime ticks reinterpreted at the new rate). */
@@ -1672,10 +1672,6 @@ long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
             RegCloseKey(handle);
             return ERROR_OUTOFMEMORY;
         }
-
-        /* Update parent's last-write time */
-        if (target->parent)
-            target->parent->last_write_time = reg_get_uptime_ns();
 
         if (lpdwDisposition) {
             *lpdwDisposition = created_new
@@ -4659,9 +4655,7 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
                !(key = reg_walk_path_ex(base, path, 1, 0, &made))) {
         rc = ERROR_OUTOFMEMORY;
     } else {
-        if (made)
-            key->parent->last_write_time = reg_get_uptime_ns();
-        /* Only a pool another CPU filled since stops this now. What is there
+        /* Only a pool another CPU filled since, or the key unloaded, stops this now. What is there
          * then stays: the key may hold that CPU's changes too. */
         rc = hive_apply_image(&img, filepath, key) < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
         registry_mark_dirty(key);       /* loaded into a hive, its keys are that hive's to save */

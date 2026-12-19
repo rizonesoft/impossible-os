@@ -854,6 +854,9 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] An exhausted handle pool still permits a full hive read
   - Fixed: a load makes and fills its key without a handle, so a full handle table stops no load
 
+- [x] Concurrent unload can crash the handle-free hive loader
+  - Fixed: the insert of a key stamps its parent's write time under the lock; nothing reads the parent afterwards
+
 ---
 
 ## 18. Review follow-up: Hive Recovery Proves Each Copy Before It Writes

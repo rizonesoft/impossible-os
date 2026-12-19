@@ -4677,6 +4677,17 @@ static void test_hive_flush_after_a_save_that_fails(void)
 /* A path of several new keys marks its hive once. Loading a file marks nothing by itself; NtLoadKey marks the
  * hive it loaded into, and unloading a volatile key none. A flush of a lasting
  * key under a volatile one succeeds and saves nothing. */
+static void ixfs_hv_unload_made(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    reg_key_t *made = reg_find_child((reg_key_t *)ctx, "MarkU");
+
+    (void)path;
+    (void)change;
+    (void)value;
+    if (made)
+        (void)RegUnloadHive(made);
+}
+
 static void test_hive_marks_once(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -4845,6 +4856,19 @@ static void test_hive_marks_once(void)
                            "a hive still loads, into a new key");
             while (held != 0)
                 (void)RegCloseKey(handles[--held]);
+            (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k);
+            if (k) {
+                uint64_t id;
+
+                k->key->last_write_time = 0;
+                id = reg_notify_register(k, REG_NOTIFY_CHANGE_NAME, 0, ixfs_hv_unload_made, k->key, 0);
+                TEST_ASSERT(id != 0, "a watcher that unloads a key as soon as it is made");
+                TEST_ASSERT(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU") != ERROR_SUCCESS,
+                            "fails the load into that key");
+                (void)RegUnregisterNotify(id);
+                TEST_ASSERT(k->key->last_write_time != 0, "and making it is a write to its parent");
+                (void)RegCloseKey(k);
+            }
             TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS, "which is there");
         }
         (void)registry_test_hive_dirty_swap(0, 0);
