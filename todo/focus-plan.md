@@ -52,8 +52,8 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §51` | Review follow-up: Volume facts from the volume: serial, sizes and file system name             | none  |    75 |
 | [x]  | `D02 T12 §52` | Review follow-up: The mount check trusts one read, and power off waits for a running hive save | none  |    19 |
 | [x]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |    42 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     8 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    14 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     8 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none  |     7 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none  |   103 |
@@ -284,4 +284,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=19d7f11a59fdee032f05ab60ada6b088d08aca5caf39ed69c1915b490a485e4c -->
+<!-- track: end sha256=bd10073d921bfc93a4354f9e3314fa621cc268dc3ec406cd147007fb2f353981 -->

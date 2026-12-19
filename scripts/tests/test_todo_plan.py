@@ -721,6 +721,28 @@ def test_a_sync_repairs_a_conflicted_track_before_it_certifies_it():
         assert run(root, "--check").returncode == 0
 
 
+def test_a_sync_repairs_a_track_whose_conflict_is_inside_its_table():
+    """2026-12-19: two sides had counted one row's items differently, with rows before and after it; the table check
+    read the markers first and the sync refused the file it is there to repair."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        track = root / TRACK
+        whole = track.read_text()
+        row = next(ln for ln in whole.split("\n") if ln.startswith("| [") and f"D01 T01 {S}1" in ln)
+        other = row.rstrip("| 0123456789") + " | 99 |"
+        mark = whole[whole.index("<!-- track: end"):].rstrip("\n")
+        block = "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> abc (theirs)"
+        track.write_text(whole.replace(row, block.format(row, other))
+                         .replace(mark, block.format(mark, "<!-- track: end sha256=" + "0" * 64 + " -->")))
+        r = run(root, "--sync")
+        assert r.returncode == 0, r.stderr
+        assert track.read_text() == whole
+        assert run(root, "--check").returncode == 0
+
+
 def test_a_track_that_lost_its_committed_end_mark_is_refused_not_marked_whole():
     """Round 7: a sync after a cut save must not put the mark back and pass the cut file off as whole."""
     with tempfile.TemporaryDirectory() as d:

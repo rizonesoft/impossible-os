@@ -1128,7 +1128,7 @@ def main(argv=None) -> int:
                     raise PlanError(f"{tp.relative_to(root)} has lost its end mark ({TRACK_END}), which its committed "
                                     "copy has: a save was cut short. Restore the file (git checkout or the editor's "
                                     "copy), then sync; the sync never marks a cut file whole")
-                phases, bad = track_grammar(told)            # one parse serves both checks
+                phases, bad = track_grammar(unconflicted(told)[0])   # one parse serves both checks
                 if bad:
                     raise PlanError(f"{tp.relative_to(root)} has a table line the sync cannot read ({bad[0][:60]!r}); "
                                     "fix the row (`| [ ] | `Dnn Tnn \u00a7n` | ... |`), then sync")
