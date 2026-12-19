@@ -115,7 +115,7 @@ resolution, which does not exist in the tree. Those two source items are disposi
 
 - [ ] Implement the `RegSaveKey` hive-write body: serialize the subtree under the section-1 lock, write through the journal path, and return a real status instead of the current error.
 - [ ] Implement the `RegRestoreKey` hive-read body with validation before any live mutation, so a malformed hive cannot half-apply.
-- [ ] Make `hive_load` fully transactional: the validate pass (`apply=0`) already catches malformed input; extend it so a failure part-way through apply rolls back rather than leaving a partial tree.
+- [x] `hive_load` loads a hive whole or changes nothing: its room is counted in the hold that fills the tree. -> XREF: 02-kernel-core/TODO-14 §14
 - [ ] Commit: `"registry: implement save/restore hive bodies on a transactional load"`
 
 **Test checkpoint:** save-then-restore round-trips a subtree with values of every type; a truncated hive is rejected by the validate pass with the live tree unmodified; a fault injected mid-apply leaves no partial subtree. Test on: QEMU TCG, QEMU KVM.
@@ -130,7 +130,7 @@ resolution, which does not exist in the tree. Those two source items are disposi
 - [ ] Enforce the stored working-set and pagefile limits at the allocation path, returning the documented failure status on breach.
 - [ ] Populate `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` memory fields with real pool bytes instead of 0-means-no-limit.
 - [ ] Quota inheritance: a child gets its own process block and SHARES the parent user block; teardown mirrors the job-detach path.
-- [ ] Per-user caps wired to TODO-02 config: register a privileged `quota.user.<type>` tunable per type in `quota_config.c`.
+- [x] Per-user caps: a privileged `quota.user.<type>` tunable per type, whose change re-limits live blocks. Setting one in the running system -> XREF: 02-kernel-core/TODO-02 §12
 - [ ] Targeted-cleanup seam: a cache-drain / log-trim / refuse-new-handles entry point so pressure has somewhere to act.
 - [ ] Bring `quota_pressure_tick` under the 100 us single-DPC watchdog threshold: it is the sampler DPC and it OVERRUNS on every observed boot.
       Measured 2026-07-28 on a 2-CPU WHPX boot: `llvm-addr2line` resolves the repeat-offending DPC `0x219f80` to `quota_pressure_tick`

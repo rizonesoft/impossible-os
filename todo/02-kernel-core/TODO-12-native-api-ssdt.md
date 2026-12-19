@@ -781,7 +781,7 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 > **Verified:** 2026-07-02 | commit `422113c1` | 6/8 items | build OK | abi 426/426 PASS
 > **Notes:** Reopened 2026-11-07, was Deferred: [Critical] NtUnloadKey unloads any resolved subkey with no loaded-hive provenance check (can destroy \Registry\Machine\SYSTEM)
 > **Notes:** Reopened 2026-11-07, was Deferred: [M] NtNotifyChangeKey returns STATUS_NOT_IMPLEMENTED (§3 shipped the watcher engine; the syscall wiring is §4) -> XREF: 02-kernel-core/TODO-14 §4 (item: "NtNotifyChangeKey" at line 297)
-> **Accepted:** [H] hive_load apply pass mutates the live tree with no rollback (validate-before-apply added by §8, but partial mutations still possible on apply-fail/race) -> XREF: 02-kernel-core/TODO-14 §14 (item: "reload transactionality" at the §14 checklist)
+> **Accepted:** [H] hive_load apply pass mutates the live tree with no rollback (closed 2026-12-19: a load counts its room in the hold that fills the tree) -> XREF: 02-kernel-core/TODO-14 §14 (item: "A hive load is one hold from looking up its path to its last value")
 > **Quality reviewed:** 2026-07-02 | Codex 3x (adversarial, consistency, perf) | 0 fixed, 1Crit+1M deferred, 2H+1M accepted-XREF | scope: kernel-code-quality
 
 

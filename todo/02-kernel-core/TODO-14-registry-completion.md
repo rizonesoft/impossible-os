@@ -77,7 +77,7 @@ title: "TODO-14 -- Registry System Completion"
 | ⭐  |   8   | Advanced hive features (dual-log, delta, compact)                                                            | §4                        |  [/]   |
 | ⭐  |   9   | Transactions, search API & snapshot/diff                                                                     | §2, §3, §8                |  [ ]   |
 | ⭐  |  10   | Performance (mmap hive, B-tree cell format)                                                                  | §9                        |  [ ]   |
-| 💎  |  11   | KTM Transaction syscalls wired to SSDT                                                                       | §9, TODO-12 §14, §15      |  [/]   |
+| 💎  |  11   | KTM Transaction syscalls wired to SSDT                                                                       | §9, TODO-12 §14, §15      |  [ ]   |
 | 💎  |  12   | Registry symlink completion (create, open-link)                                                              | §2, §4                    |  [/]   |
 | ⭐  |  13   | Schema-validated registry keys                                                                               | §3, §4                    |  [/]   |
 | 💎  |  14   | Registry SMP synchronization                                                                                 | TODO-12 §14               |  [x]   |
@@ -489,7 +489,7 @@ title: "TODO-14 -- Registry System Completion"
 ## 8. Advanced Hive Features
 
 - [x] Harden `hive_load` value parsing (`registry.c:2515`, nested-key 2371): unchecked `pos += vdata_size` lets a crafted hive move `pos` past `data_size`. Use subtraction bounds + final `pos == data_size` check. XREF: TODO-12 §15.
-- [/] Make `hive_load` transactional -- PARTIAL: validate pass (apply=0) catches malformed input before any live mutation, but apply still mutates incrementally with no rollback; full staging -> §14 reload-transactionality. XREF: TODO-12 §15.
+- [x] `hive_load` is transactional: the image is validated, its room counted, and the tree filled in one hold of the registry lock, so it loads whole or changes nothing. -> XREF: 02-kernel-core/TODO-14 §14
 - [x] `hive_validate_file` checks only the header CRC, then `hive_best_source` promotes a header-valid `.hive.log` over a good main hive before any data parse (`registry.c:2265-2305`). Validate the full candidate before promotion. XREF: TODO-12 §15.
 - [/] DEFERRED: hive_parse_key recursion capped at HIVE_MAX_PARSE_DEPTH (12) for 8 KiB stack safety; full-depth support needs an iterative parser. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Iterative/heap-backed hive parser" at the §10 checklist)
 - [/] DEFERRED (boot-mount coupled, GPF history): wire `registry_load_hives()` into boot after defaults (needs C:); loads on-disk `ExternalEntropy`, so secure-delete MUST land together. -> XREF: `02-kernel-core/TODO-35 §1`
@@ -534,7 +534,7 @@ title: "TODO-14 -- Registry System Completion"
 > **Notes:**
 > - Shipped: `registry_init()` `void`->`boot_result_t` (registry.c:296) -- BOOT_FATAL on root-key alloc failure; boot_storage.c wires it to the recovery branch. Hardening items shipped a prior pass.
 > - Integrates: mirrors the OB/EX gate pattern (`kernel_subsystem_set_ready` + `boot_recovery_show` + `boot_halt`); registry.h gains `kernel/boot_init.h`; default-population stays best-effort.
-> - Downstream: closes the TODO-01 §4/§8 typed-registry_init items; 2 of 3 hive_load hardening items (bounds, full-validate) swept TODO-12 §15's crafted-hive stamps; the transactional one is [/] partial, its stamp re-linked to §14.
+> - Downstream: closes the TODO-01 §4/§8 typed-registry_init items; 2 of 3 hive_load hardening items (bounds, full-validate) swept TODO-12 §15's crafted-hive stamps; the transactional one was closed by §14.
 > - Scope boundary: durability DEFERRED -- delta-flush is §16; dual-log/load-wiring/secure-delete need boot TODO-12 §9; chkregistry needs user-mode surface (§7); compaction needs a non-monotonic allocator.
 > **Verified:** 2026-07-04 | commit `dd29fad8` | 3/21 items | build OK | abi 1149/0 PASS + smoke PASS 3.1s
 > **Accepted:** [H] hive_load apply pass mutates the live tree with no rollback (closed by §14: a load counts its room first, in the hold that fills the tree) -> XREF: 02-kernel-core/TODO-14 §14 (item: "A hive load is one hold from looking up its path to its last value")
@@ -605,32 +605,26 @@ title: "TODO-14 -- Registry System Completion"
 
 ## 11. KTM Transaction Syscalls Wired to SSDT
 
+> **Reopened 2026-12-19:** owns the transaction syscalls again; it is built after [the transactions themselves](#9-transactions-search-api--snapshotdiff), which do not list them.
+
 Register the full Kernel Transaction Manager (KTM) syscall surface in the SSDT for transactional registry, file, and resource management. (→ XREF `TODO-12-native-api-ssdt.md §14, §15`)
 
-- [/] Implement KTM Transaction Manager syscalls: `NtCreateTransactionManager` (0x01A0), `NtOpenTransactionManager` (0x01A1)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Implement Transaction syscalls: `NtCreateTransaction` (0x01A2), `NtOpenTransaction` (0x01A3), `NtCommitTransaction` (0x01A4), `NtRollbackTransaction` (0x01A5), `NtQueryInformationTransaction` (0x01A6),
+- [ ] Implement KTM Transaction Manager syscalls: `NtCreateTransactionManager` (0x01A0), `NtOpenTransactionManager` (0x01A1)
+- [ ] Implement Transaction syscalls: `NtCreateTransaction` (0x01A2), `NtOpenTransaction` (0x01A3), `NtCommitTransaction` (0x01A4), `NtRollbackTransaction` (0x01A5), `NtQueryInformationTransaction` (0x01A6),
   - `NtSetInformationTransaction` (0x01A7)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Implement Resource Manager syscalls: `NtCreateResourceManager` (0x01A8), `NtOpenResourceManager` (0x01A9), `NtQueryInformationResourceManager` (0x01AA), `NtSetInformationResourceManager` (0x01AB)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Implement Enlistment syscalls: `NtCreateEnlistment` (0x01AC), `NtOpenEnlistment` (0x01AD), `NtQueryInformationEnlistment` (0x01AE), `NtSetInformationEnlistment` (0x01AF), `NtPrepareEnlistment` (0x01B0),
+- [ ] Implement Resource Manager syscalls: `NtCreateResourceManager` (0x01A8), `NtOpenResourceManager` (0x01A9), `NtQueryInformationResourceManager` (0x01AA), `NtSetInformationResourceManager` (0x01AB)
+- [ ] Implement Enlistment syscalls: `NtCreateEnlistment` (0x01AC), `NtOpenEnlistment` (0x01AD), `NtQueryInformationEnlistment` (0x01AE), `NtSetInformationEnlistment` (0x01AF), `NtPrepareEnlistment` (0x01B0),
   - `NtPrePrepareEnlistment` (0x01B1), `NtCommitEnlistment` (0x01B2), `NtRollbackEnlistment` (0x01B3)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Implement Recovery syscalls: `NtRecoverTransactionManager` (0x01B4), `NtRecoverResourceManager` (0x01B5), `NtRecoverEnlistment` (0x01B6)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Implement misc KTM: `NtPropagationComplete` (0x01B7), `NtPropagationFailed` (0x01B8), `NtFreezeTransactions` (0x01B9), `NtThawTransactions` (0x01BA)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Implement Registry Transaction syscalls: `NtCreateRegistryTransaction` (0x01BB), `NtOpenRegistryTransaction` (0x01BC), `NtCommitRegistryTransaction` (0x01BD), `NtRollbackRegistryTransaction` (0x01BE)
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] All functions return `NTSTATUS`
-  - Waits on s9 (item: "RegBeginTransaction").
-- [/] Commit: `"kernel/registry: wire KTM transaction syscalls to SSDT (0x01A0--0x01BE)"` Waits on: the items above.
+- [ ] Implement Recovery syscalls: `NtRecoverTransactionManager` (0x01B4), `NtRecoverResourceManager` (0x01B5), `NtRecoverEnlistment` (0x01B6)
+- [ ] Implement misc KTM: `NtPropagationComplete` (0x01B7), `NtPropagationFailed` (0x01B8), `NtFreezeTransactions` (0x01B9), `NtThawTransactions` (0x01BA)
+- [ ] Implement Registry Transaction syscalls: `NtCreateRegistryTransaction` (0x01BB), `NtOpenRegistryTransaction` (0x01BC), `NtCommitRegistryTransaction` (0x01BD), `NtRollbackRegistryTransaction` (0x01BE)
+- [ ] All functions return `NTSTATUS`
+- [ ] A registry transaction is charged to the quota of the user that opened it, and the charge is returned at commit, at rollback and when its process ends -> XREF: 02-kernel-core/TODO-25 §6
+- [ ] Commit: `"kernel/registry: wire KTM transaction syscalls to SSDT (0x01A0--0x01BE)"`
 
 **Test checkpoint:** `NtCreateTransactionManager` + `NtCreateTransaction` + `NtCommitTransaction` round-trip succeeds. `NtRollbackTransaction` reverts changes. `NtCreateRegistryTransaction` + `NtCommitRegistryTransaction` atomically applies registry mutations. Test on: QEMU WHPX, QEMU TCG, VirtualBox, and bare metal.
 
-> **Test runner:** N/A (deferred, no code) | validation: on implementation, `scripts\debug\kernel\run-abi-tests.bat`
-> **Deferred:** [M] KTM transaction SSDT surface deferred -- needs the KTM transaction-manager infrastructure and §9 registry transactions (both deferred) -> XREF: 02-kernel-core/TODO-14 §9 (item: "RegBeginTransaction" at the §9 checklist)
+> **Test runner:** `scripts\debug\kernel\run-abi-tests.bat`
 
 ---
 
