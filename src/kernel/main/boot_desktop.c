@@ -130,7 +130,7 @@ void boot_phase3(void)
 
     /* Start the threaded DPC worker (needs scheduler). Unconditional at boot so
      * a threaded DPC queued from any IRQL always has a worker to drain it. Without
-     * one, ACPI, quota and hot-plug events are queued for ever and a flush of the
+     * one, ACPI and quota events are queued for ever and a flush of the
      * queues ends in a bugcheck, so a boot that cannot make it stops here. */
     {
         extern void dpc_start_threads(void);

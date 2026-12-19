@@ -333,5 +333,6 @@ int atapi_dma_command(struct ahci_port *p, const uint8_t *cdb,
 void ahci_hotplug_check(int port_idx);
 void ahci_hotplug_insert(int port_idx);
 void ahci_hotplug_remove(int port_idx);
-void ahci_hotplug_publish(int port_idx);    /* any IRQL: a thread writes the port to the registry */
+void ahci_hotplug_publish(int port_idx);    /* any IRQL: the port is to be written to the registry */
+void ahci_hotplug_write_pending(void);      /* writes those ports; a thread */
 void ahci_hotplug_flush_stats(void);

@@ -52,6 +52,8 @@ void ahci_flush_error_counters(void)
 
     if (!initialized) return;
 
+    ahci_hotplug_write_pending();
+
     /* Throttle: only flush every 256 iterations (~4s at 60 fps) */
     if ((ahci_reg_throttle++ & 0xFF) != 0) return;
 

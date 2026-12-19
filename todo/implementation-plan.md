@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    43 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    44 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                                 | none       |     4 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                                | none       |    18 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |

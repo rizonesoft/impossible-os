@@ -5,6 +5,7 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "libc/string.h"
 #include "registry.h"
 #include "kernel/types.h"
 #include "kernel/mm/pmm.h"
@@ -1215,6 +1216,40 @@ static void test_registry_notify_deep_path(void)
     RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\d0");
 }
 
+static char s_notify_path[REG_MAX_PATH];
+
+static void notify_path_cb(const char *key_path, uint32_t change_type, const char *value_name, void *ctx)
+{
+    (void)change_type; (void)value_name; (void)ctx;
+    strncpy(s_notify_path, key_path, sizeof(s_notify_path) - 1u);
+}
+
+/* A path longer than REG_MAX_PATH is told by its end, which is all that fits. */
+static void test_registry_notify_long_path(void)
+{
+    static char path[4 + 2 * (REG_MAX_KEY_NAME + 1) + 1];
+    uint32_t n, val = 1, i;
+    HKEY hk = (HKEY)0;
+    uint64_t id;
+
+    __builtin_memcpy(path, "Top\\", 4);
+    for (i = 4; i < 4u + 2u * (REG_MAX_KEY_NAME + 1u); i++)
+        path[i] = 'p';
+    path[4u + REG_MAX_KEY_NAME] = '\\';
+    path[i - 1u] = '\0';
+    path[i - 2u] = 'z';
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL),
+                   ERROR_SUCCESS, "two names of full length under another");
+    id = reg_notify_register(hk, REG_NOTIFY_CHANGE_LAST_SET, 0, notify_path_cb, NULL, 0);
+    (void)RegSetValueEx(hk, "V", 0, REG_DWORD, (const uint8_t *)&val, sizeof(val));
+    n = (uint32_t)strlen(s_notify_path);
+    TEST_ASSERT_EQ(n, REG_MAX_PATH - 1u, "the path told is as long as there is room for");
+    TEST_ASSERT(n && strcmp(s_notify_path, path + strlen(path) - n) == 0, "and is the end of the key's");
+    (void)RegUnregisterNotify(id);
+    (void)RegCloseKey(hk);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Top");
+}
+
 /* Re-entrant callback that writes the watched key -- must terminate (bounded by
  * REG_NOTIFY_MAX_ROUNDS), and is never called inside itself. */
 static HKEY  s_reentrant_key;
@@ -2144,6 +2179,7 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: notify name", test_registry_notify_name, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify cleanup on delete", test_registry_notify_cleanup_on_delete, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify deep path", test_registry_notify_deep_path, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: notify long path", test_registry_notify_long_path, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify reentrant", test_registry_notify_reentrant, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify multi-component", test_registry_notify_multicomponent, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify deletetree", test_registry_notify_deletetree, TEST_CAT_ABI);

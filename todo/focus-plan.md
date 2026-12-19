@@ -53,7 +53,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §52` | Review follow-up: The mount check trusts one read, and power off waits for a running hive save | none  |    19 |
 | [x]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |    42 |
 | [x]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    43 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    44 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     4 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                          | none  |    18 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    14 |
@@ -285,4 +285,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=e5b46df2e19d58e5420e10d9c2d6a7bb897ba6f3eb83066a03061e4619779b43 -->
+<!-- track: end sha256=f0653719a2a15300480c199ba99667e36408f3061ec93df1c9fbfbf472f51c75 -->

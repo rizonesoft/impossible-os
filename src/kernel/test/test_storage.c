@@ -24,7 +24,6 @@
 #include "kernel/drivers/blkdev.h"
 #include "kernel/drivers/ata.h"
 #include "kernel/sched/sched.h"
-#include "kernel/sched/dpc.h"
 #include "registry.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/partition.h"
@@ -1795,8 +1794,10 @@ static void test_partition_extent_rules(void)
 static void test_ahci_hotplug_registry(void)
 {
     static const char path[] = "HARDWARE\\AHCI\\Port99\\HotPlug";
+    enum { HANDLES = 512 };
+    static HKEY all[HANDLES];
     struct ahci_port *p = &ports[AHCI_MAX_PORTS - 1];
-    uint32_t size = 0, port_num = p->port_num;
+    uint32_t n, size = 0, port_num = p->port_num;
     char text[41] = "";
     uint64_t flags;
     int early;
@@ -1809,6 +1810,8 @@ static void test_ahci_hotplug_registry(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
     p->port_num = 99;       /* no controller has it: a real port's key is left alone */
     p->sectors = 4096;
+    p->sector_size = 2048;
+    p->is_atapi = 1;
     __builtin_memcpy(p->model, "PLUGGED", 8);
     __builtin_memcpy(p->serial, "S1", 3);
     p->active = 1;
@@ -1817,23 +1820,36 @@ static void test_ahci_hotplug_registry(void)
     early = RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k) == ERROR_SUCCESS;
     local_irq_restore(flags);
     TEST_ASSERT(!early, "nothing is written where the interrupt is");
-    KeFlushQueuedDpcs();
+    ahci_hotplug_write_pending();
     TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k), ERROR_SUCCESS, "a thread writes it");
     (void)RegGetString(k, "Model", text, sizeof(text));
     TEST_ASSERT(strcmp(text, "PLUGGED") == 0, "the drive is named");
     (void)RegGetDword(k, "SizeMB", &size);
-    TEST_ASSERT_EQ(size, 2u, "with its size");
+    TEST_ASSERT_EQ(size, 8u, "with its size, by its own sectors");
     (void)RegGetString(k, "Event", text, sizeof(text));
     TEST_ASSERT(strcmp(text, "Inserted") == 0, "it came");
+    (void)RegCloseKey(k);
     p->active = 0;
     ahci_hotplug_publish(AHCI_MAX_PORTS - 1);
-    KeFlushQueuedDpcs();
+    for (n = 0; n < HANDLES; n++)
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &all[n]) != ERROR_SUCCESS)
+            break;
+    ahci_hotplug_write_pending();
+    TEST_ASSERT(n && n < HANDLES, "no handle is left");
+    (void)RegGetString(all[0], "Event", text, sizeof(text));
+    TEST_ASSERT(strcmp(text, "Inserted") == 0, "so nothing can be written");
+    while (n)
+        (void)RegCloseKey(all[--n]);
+    ahci_hotplug_write_pending();
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k);
     (void)RegGetString(k, "Event", text, sizeof(text));
-    TEST_ASSERT(strcmp(text, "Removed") == 0, "and went");
+    TEST_ASSERT(strcmp(text, "Removed") == 0, "and the next time it is: it went");
     (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
     p->port_num = port_num;
     p->sectors = 0;
+    p->sector_size = 0;
+    p->is_atapi = 0;
     p->model[0] = p->serial[0] = '\0';
 }
 

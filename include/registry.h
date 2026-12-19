@@ -152,7 +152,8 @@ typedef struct reg_key {
  * event/semaphore-driven RegNotifyChangeKeyValue + NtNotifyChangeKey path (with
  * KEY_NOTIFY enforcement + hEvent object references) lands with the registry
  * syscall work; this is the kernel-internal callback engine that subsystems
- * (theme, display) use. */
+ * (theme, display) use.  key_path is the end of the path, as much of it as
+ * REG_MAX_PATH holds: a longer one has lost its start. */
 typedef void (*reg_notify_fn)(const char *key_path, uint32_t change_type,
                               const char *value_name,  /* NULL if not applicable */
                               void *ctx);
@@ -346,7 +347,7 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses);
  * once per kind of change, when the change is complete.  What callbacks change is
  * told when they have returned, all of it together and with no value name, in up to
  * three more rounds.  A callback has to return: it must not end its thread.
- * So only a thread changes the registry: an interrupt leaves it to a threaded DPC.
+ * So only a thread changes the registry: an interrupt leaves it to a thread.
  * A CPU that runs no threads yet may do it in a deferred call, which is all it runs.
  * Kernel-internal: no KEY_NOTIFY check (the Win32 hKey path
  * enforces access). */

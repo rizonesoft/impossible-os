@@ -12,7 +12,6 @@
  * ============================================================================ */
 
 #include "kernel/drivers/ahci_internal.h"
-#include "kernel/sched/dpc.h"
 #include "registry.h"
 
 /* Hot-plug statistics */
@@ -23,51 +22,74 @@ static uint32_t hotplug_errors;
 /* ---- What the registry says of a port ----
  *
  * The events are seen in the interrupt, and a change to the registry calls whoever
- * watches the key, which is work for a thread: the DPC worker writes what the port
- * holds by then. Two events before it runs are one write, of the later one. */
-static void hotplug_write_port(KDPC *dpc, void *context, void *arg1, void *arg2);
-static KDPC hotplug_dpc[AHCI_MAX_PORTS];
+ * watches the key, which is work for a thread: the interrupt sets the port's bit, and
+ * the thread that writes the error counters writes the port, as it is by then. The bit
+ * stays until that has worked. */
+static uint32_t hotplug_pending;
 
 void ahci_hotplug_publish(int port_idx)
 {
-    KDPC *dpc = &hotplug_dpc[port_idx];
-
-    if (!dpc->routine)
-        KeInitializeThreadedDpc(dpc, hotplug_write_port, &ports[port_idx]);
-    (void)KeInsertQueueDpc(dpc, (void *)0, (void *)0);
+    __atomic_fetch_or(&hotplug_pending, 1U << port_idx, __ATOMIC_RELEASE);
 }
 
-static void hotplug_write_port(KDPC *dpc, void *context, void *arg1, void *arg2)
+static long hotplug_write_port(const struct ahci_port *port)
 {
-    const struct ahci_port *p = context;
-    HKEY hAhci, hHp;
-    char port_path[32];
-    int n = (int)p->port_num;
-    char *pp = port_path;
+    char model[sizeof(port->model)], serial[sizeof(port->serial)];
+    char path[] = "HARDWARE\\AHCI\\Port00\\HotPlug";
+    char *at = path + sizeof("HARDWARE\\AHCI\\Port") - 1;
+    const char *rest = "\\HotPlug";
+    uint64_t flags, bytes;
+    int active, atapi;
+    HKEY key;
+    long rc;
 
-    (void)dpc; (void)arg1; (void)arg2;
-    *pp++ = 'P'; *pp++ = 'o'; *pp++ = 'r'; *pp++ = 't';
-    if (n >= 10) { *pp++ = (char)('0' + n / 10); }
-    *pp++ = (char)('0' + n % 10);
-    *pp++ = '\\'; *pp++ = 'H'; *pp++ = 'o'; *pp++ = 't';
-    *pp++ = 'P'; *pp++ = 'l'; *pp++ = 'u'; *pp++ = 'g';
-    *pp = '\0';
+    if (port->port_num >= 10)
+        *at++ = (char)('0' + port->port_num / 10);
+    *at++ = (char)('0' + port->port_num % 10);
+    do
+        *at++ = *rest;
+    while (*rest++);
 
-    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                       &hAhci, (uint32_t *)0) != 0)
-        return;
-    if (RegCreateKeyEx(hAhci, port_path, 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0,
-                       &hHp, (uint32_t *)0) == 0) {
-        if (p->active) {
-            RegSetString(hHp, "Model", p->model);
-            RegSetString(hHp, "Serial", p->serial);
-            RegSetDword(hHp, "SizeMB", (uint32_t)(p->sectors / 2048));
-            RegSetString(hHp, "Type", p->is_atapi ? "ATAPI" : "SATA");
-        }
-        RegSetString(hHp, "Event", p->active ? "Inserted" : "Removed");
-        RegCloseKey(hHp);
+    /* The interrupt that changes the port runs on this CPU: no event falls in between. */
+    flags = local_irq_save();
+    active = port->active;
+    atapi = port->is_atapi;
+    bytes = port->sectors * port->sector_size;
+    __builtin_memcpy(model, port->model, sizeof(model));
+    __builtin_memcpy(serial, port->serial, sizeof(serial));
+    local_irq_restore(flags);
+
+    rc = RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0, &key, (uint32_t *)0);
+    if (rc != 0)
+        return rc;
+    if (active) {
+        rc = RegSetString(key, "Model", model);
+        if (rc == 0)
+            rc = RegSetString(key, "Serial", serial);
+        if (rc == 0)
+            rc = RegSetDword(key, "SizeMB", (uint32_t)(bytes >> 20));
+        if (rc == 0)
+            rc = RegSetString(key, "Type", atapi ? "ATAPI" : "SATA");
     }
-    RegCloseKey(hAhci);
+    if (rc == 0)
+        rc = RegSetString(key, "Event", active ? "Inserted" : "Removed");
+    RegCloseKey(key);
+    return rc;
+}
+
+void ahci_hotplug_write_pending(void)
+{
+    uint32_t todo;
+
+    if (!__atomic_load_n(&hotplug_pending, __ATOMIC_RELAXED))
+        return;
+    todo = __atomic_exchange_n(&hotplug_pending, 0, __ATOMIC_ACQUIRE);
+    for (; todo; todo &= todo - 1) {
+        int i = __builtin_ctz(todo);
+
+        if (hotplug_write_port(&ports[i]) != 0)
+            ahci_hotplug_publish(i);
+    }
 }
 
 /* ---- Hot-plug insertion handler ---- */
@@ -171,7 +193,7 @@ void ahci_hotplug_insert(int port_idx)
     p->active = 1;
 
     {
-        uint64_t size_mb = p->sectors / 2048;
+        uint64_t size_mb = (p->sectors * p->sector_size) >> 20;
         klog(LOG_INFO, "ahci",
                "Port %u: hot-plug \"%s\" detected (%u MiB, %s)",
                (uint64_t)p->port_num,

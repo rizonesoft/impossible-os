@@ -56,7 +56,7 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] Audit NCQ, hot-plug, port reset, error recovery, FIS receive, and MSI mode against existing AHCI files.
 - [ ] A drive put back after it was taken out is seen again, and no connection change is handled in the interrupt
   - `ahci_irq_body` skips a port that is not active, so `ahci_hotplug_check` never sees the insertion and PxIS of that port stays set; removal also leaves `ncq_closed` at 1
-  - `ahci_hotplug_insert` waits up to 3 s for BSY and runs IDENTIFY in the interrupt: both belong in the threaded DPC that already writes the registry (`ahci_hotplug_publish`)
+  - `ahci_hotplug_insert` waits up to 3 s for BSY and runs IDENTIFY in the interrupt: both belong in a thread, as the registry write already is (`ahci_hotplug_write_pending`)
   - Done when a removal and an insertion fed to the interrupt handler over fixture registers leave the port active and `Event` at `Inserted`; found by the review of 02-kernel-core/TODO-14 section 14
 - [ ] Add power-management callbacks for link state and suspend/resume.
 - [ ] Commit: `"drivers/ahci: complete SATA parity path"`
