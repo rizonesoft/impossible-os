@@ -902,6 +902,10 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
   - P3, the same pass, `src/kernel/test/test_fat32.c` `test_fat32_hive_save_keeps_to_load_limits`
 - [ ] Before a save writes over the backup, it only learns whether the backup can be read, without a second image of up to 1 MiB in memory
   - P3, performance pass 12 of section 17, `src/kernel/registry.c` `hive_back_up`
+- [ ] A repeat save opens its three files by the folder index, and reads the folder through only to make a new one
+  - P3, performance pass 13 of section 17, `src/kernel/registry.c` `hive_open_write`, which asks for a create first
+- [ ] A save computes the checksum of its own copy once
+  - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`, whose check of the finished image computes it again
 
 ---
 
