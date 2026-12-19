@@ -4627,6 +4627,7 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
     hive_image_t img;
     reg_key_t *base;
     const char *p;
+    uint32_t missing;
     HKEY mount;
     long rc;
 
@@ -4636,10 +4637,18 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
         if (*p == '\\' && (p == path || p[1] == '\\' || p[1] == '\0'))
             return ERROR_INVALID_PARAMETER;
     if (p == path || reg_validate_path_limits(path) != ERROR_SUCCESS)
-        return ERROR_INVALID_PARAMETER;         /* before the file is read */
+        return ERROR_INVALID_PARAMETER;
+    /* What the target alone refuses is refused before the file is read. */
+    base = reg_resolve_key(root);
+    if (!base)
+        return ERROR_INVALID_HANDLE;
+    missing = reg_count_missing_components(base, path);
+    if (missing && (rc = reg_check_access(root, KEY_CREATE_SUB_KEY)) != ERROR_SUCCESS)
+        return rc;
+    if (missing > REG_KEY_POOL_SIZE - reg_key_pool_next)
+        return ERROR_OUTOFMEMORY;
     if (!vfs_is_mounted(filepath[0]) || hive_read_file(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
-    base = reg_resolve_key(root);
     if (!hive_image_has_room(&img, filepath, reg_walk_path(base, path, 0), reg_count_missing_components(base, path))) {
         hive_image_free(&img);
         return ERROR_OUTOFMEMORY;

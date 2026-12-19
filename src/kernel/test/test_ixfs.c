@@ -4756,9 +4756,12 @@ static void test_hive_marks_once(void)
             long last = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkO");
             uint32_t left = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
             long full = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL");
+            uint32_t reads = vol->test_block_reads;
             long more = hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM");
 
+            reads = vol->test_block_reads - reads;
             (void)registry_test_key_pool_swap(used);
+            TEST_ASSERT_EQ(reads, 0u, "a key there is no room for is refused before the file is read");
             (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkO");
             TEST_ASSERT(last == ERROR_SUCCESS && left == REG_KEY_POOL_SIZE, "the last free key is enough for one");
             TEST_ASSERT_EQ(full, ERROR_SUCCESS, "with no key left to make, a key that is there is loaded over");
@@ -4824,6 +4827,13 @@ static void test_hive_marks_once(void)
             vol->test_block_reads = 0;
             TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, wide), ERROR_INVALID_PARAMETER, "too long a name");
             TEST_ASSERT_EQ(vol->test_block_reads, 0u, "is refused before the file is read");
+            TEST_ASSERT_EQ(hive_load_key(file, (HKEY)0, "MarkQ"), ERROR_INVALID_HANDLE, "so is a root that is none");
+            k = (HKEY)0;
+            (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &k);
+            TEST_ASSERT_EQ(hive_load_key(file, k, "MarkQ"), ERROR_ACCESS_DENIED, "and one that may not be added to");
+            if (k)
+                (void)RegCloseKey(k);
+            TEST_ASSERT_EQ(vol->test_block_reads, 0u, "with nothing read for either");
         }
         (void)registry_test_hive_dirty_swap(0, 0);
         from_name.Buffer = (uint16_t *)(uintptr_t)none;

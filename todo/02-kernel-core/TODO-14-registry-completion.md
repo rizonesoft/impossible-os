@@ -836,7 +836,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Round 9: a damaged folder size also leaves a name with no file behind it unproven, and an entry more than 4 GiB into a folder is read where it is
 - [x] Round 10: an IXFS delete frees a file's blocks only after its inode and name are written, and a failed write leaves the file whole
 - [x] Performance pass 7: the room check of a hive load stops at the first key or value with no room, and runs once for a load
-- [x] Performance passes 8 and 9: a load of a hive file that is not there looks for its name once, and one into a key name too long reads nothing
+- [x] Performance passes 8 to 10: a load of a hive file that is not there looks for its name once, and one its target alone refuses reads nothing
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
 **Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.
