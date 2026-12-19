@@ -966,6 +966,7 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
 - [ ] A save computes the checksum of its own copy once
   - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`, whose check of the finished image computes it again
 - [ ] The folder that holds all four hives is looked for once in a save or a load, not once for each hive
+- [ ] A save walks the tree once, not three times (size, use and bytes), and allocates only the image it writes (section 14, first performance pass)
   - P3, performance pass 14 of section 17, `src/kernel/registry.c` `hive_ensure_dirs`
 
 ---
@@ -1004,6 +1005,11 @@ A program that registers itself writes several values that only make sense as a 
 
 - [ ] Batched atomic multi-value write under one `reg_lock` hold (default + `Path` pair) so `app_paths_register`/`app_paths_lookup` (TODO-22 §17) get an atomic write + consistent read snapshot -> XREF: 02-kernel-core/TODO-22 §17
 - [ ] Extract the `registry_init` two-pool allocation into a pure transaction helper with injectable alloc/free, so the partial-rollback branch (value pool fails after key pool succeeds) gets coverage -> XREF: `02-kernel-core/TODO-33 §10`
+- [ ] Less work while the lock is held (five P3 costs, second performance pass of section 14):
+  - `RegGetValue` expands a string once: the second pass uses the lengths and the environment key of the first
+  - a size query through `NtQueryValueKey` and `NtEnumerateValueKey` copies no data, and the two handlers keep one buffer, not two
+  - a round of telling skips a kind of change nobody waits for, and gives the path where it was built, without moving it
+  - the AHCI job copies a drive's names only when a drive has come or gone
 - [ ] Measure the wait for the registry lock on 2 and 4 CPUs with a desktop logged in, and settle in `todo/answers.md` whether readers need a shared lock
 - [ ] Commit: `"kernel/registry: values that belong together are written in one step"`
 

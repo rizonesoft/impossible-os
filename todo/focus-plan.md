@@ -54,10 +54,10 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |    42 |
 | [x]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
 | [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    44 |
-| [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     4 |
+| [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     5 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                          | none  |    18 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    14 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     8 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     9 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none  |     7 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none  |   103 |
@@ -285,4 +285,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=f0653719a2a15300480c199ba99667e36408f3061ec93df1c9fbfbf472f51c75 -->
+<!-- track: end sha256=44865d9735f498bcf23dfd887872ce1e80ffcc3af5c5d3cde80ccef071a0673c -->

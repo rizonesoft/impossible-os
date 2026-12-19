@@ -435,10 +435,10 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    44 |
-| [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                                 | none       |     4 |
+| [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                                 | none       |     5 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                                | none       |    18 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |     8 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |     9 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none       |    10 |
