@@ -120,7 +120,7 @@ fi
 # nothing typed; one not holding exactly the steer once typed (a dialog, a menu, a draft it joined) gets no Enter,
 # which would answer it or send the wrong text; a box unreadable after Enter is unverified. A capture that fails, or
 # a check that prints no state, is not delivered.
-capture() { tm capture-pane -p -t "$PANE" 2>/dev/null; }
+capture() { tm capture-pane -e -p -t "$PANE" 2>/dev/null; }
 box() { printf '%s' "$1" | python3 "$HERE/panes.py" --box "$MSG" 2>/dev/null; }   # held, empty, other or unreadable
 screen=$(capture) && [ -n "$screen" ] || { echo "the screen of $NAME ($SESS $PANE) cannot be read; nothing typed, not delivered" >&2; exit 1; }
 before=$(box "$screen")

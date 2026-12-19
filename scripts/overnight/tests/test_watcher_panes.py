@@ -127,6 +127,16 @@ def test_steer_and_check_use_the_resolver():
 RULE = "─" * 40
 
 
+def test_a_suggested_prompt_is_an_empty_box_and_a_draft_is_not():
+    """As captured on 2026-12-19 from an idle session whose steer was refused."""
+    def box(text):
+        return f"\x1b[38;5;244m{RULE}\n\x1b[39m\u276f\u00a0{text}\x1b[0m\n\x1b[38;5;244m{RULE}\x1b[39m"
+    assert panes.box_state(panes.typed_only(box("\x1b[2mtell me when the plugin is ready to try")), "go on") == panes.EMPTY
+    assert panes.box_state(panes.typed_only(box("tell me when the plugin is ready to try")), "go on") == panes.OTHER
+    assert panes.box_state(panes.typed_only(box("\x1b[38;5;2mmy draft")), "go on") == panes.OTHER      # colour 2 is not dim
+    assert panes.box_state(panes.typed_only(box("go on")), "go on") == panes.HELD
+
+
 def test_box_state_reads_the_whole_input_box():
     """2026-12-12: the steer stayed typed in main's input box for 25 minutes and was logged as delivered."""
     msg = "[Watcher] move the backend fixes out"

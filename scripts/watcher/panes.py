@@ -339,6 +339,29 @@ def _status_rows(root, *, exclude_kinds=None, deadline_s: float = 12.0):
     return out
 
 
+def typed_only(screen):
+    """A screen captured with its colours (`capture-pane -e`) as plain text, dim text left out. Claude Code draws a
+    suggested prompt dim in an empty box, and only that: on 2026-12-19 one was taken for the operator's draft, and a steer
+    to an idle session was refused twice."""
+    out, dim, at = [], False, 0
+    for mark in re.finditer(r"\x1b(?:\[([\d;:]*)([A-Za-z])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Z0-9])", screen):
+        text = screen[at:mark.start()]
+        out.append(re.sub(r"[^\n]", " ", text) if dim else text)
+        at = mark.end()
+        if mark[2] == "m":
+            codes = (mark[1] or "0").split(";")
+            while codes:
+                code = codes.pop(0)
+                if code in ("38", "48"):                   # a colour's own numbers are no styles
+                    del codes[:2 if codes[:1] == ["5"] else 4]
+                elif code == "2":
+                    dim = True
+                elif code in ("", "0", "22"):
+                    dim = False
+    text = screen[at:]
+    return "".join(out) + (re.sub(r"[^\n]", " ", text) if dim else text)
+
+
 HELD, EMPTY, OTHER, UNREADABLE, PASTED = "held", "empty", "other", "unreadable", "pasted"
 
 # Claude Code folds long typed text into one chip such as "[Pasted text #1]" or "[Pasted text #2 +3 lines]"
@@ -428,7 +451,7 @@ def main(argv=None):
     global _STALLED, _SNAP
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--box"] and len(argv) == 2:
-        print(box_state(sys.stdin.read(), argv[1]))   # the state as a word: an error prints none, so it is never a state
+        print(box_state(typed_only(sys.stdin.read()), argv[1]))   # the state as a word: an error prints none, so it is never a state
         return 0
     root = _root()
     try:

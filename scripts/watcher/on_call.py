@@ -35,6 +35,7 @@ import sys
 import tomllib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import panes  # noqa: E402
 import sessions  # noqa: E402
 import usage_left  # noqa: E402
 
@@ -226,7 +227,9 @@ class World:
 
     def idle(self, runner):
         """"idle", "busy", or why it cannot be told."""
-        rc, screen = run(["tmux", "-S", runner[3], "capture-pane", "-p", "-t", runner[4]], 10)
+        rc, screen = run(["tmux", "-S", runner[3], "capture-pane", "-e", "-p", "-t", runner[4]], 10)
+        # Only Claude Code's dim text is a suggestion; the other two draw a hint that EMPTY knows, dim or not.
+        screen = panes.typed_only(screen) if runner[1] == "claude" else re.sub(r"\x1b\[[\d;:]*[A-Za-z]", "", screen)
         return screen[-160:] if rc else "idle" if idle(screen, runner[1]) else "busy"
 
     def type(self, runner, text):
