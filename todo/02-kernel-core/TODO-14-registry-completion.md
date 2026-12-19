@@ -86,6 +86,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [x]   |
 | 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, D05 T06 §1           |  [ ]   |
 | 💎  |  19   | Registry values of any Windows size (16,383-character names, 1 MiB data)                                     | §1, §14                   |  [ ]   |
+| 💎  |  20   | Registry writes that belong together (several values in one step)                                            | §14                       |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -705,13 +706,23 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > [!WARNING]
 > **Design-review-confirmed prerequisites (2026-07-04, Codex `b9pq875ym`).** A naive coarse spinlock does NOT work here; four hard constraints must be designed first: (1) **IRQ context** -- `RegCreateKeyEx`/`RegSetString`/`RegSetDword`/`RegCloseKey` run in ISR context via `ahci_hotplug_check` (`ahci_core.c` `ahci_irq_body`), so `reg_lock` must be `spin_lock_irqsave`, and the lock must NOT be held across `hive_save`/`hive_load`/`registry_flush` PMM+VFS I/O (an ISR would spin behind disk I/O). (2) **Reentrant callbacks** -- `reg_dispatch_notify` fires watcher callbacks synchronously inside every mutation, and a LIVE test (`test_registry_notify_reentrant`) re-enters `RegSetValueEx` from a callback; a non-recursive lock held across the notify call deadlocks. Requires DEFERRED dispatch: under lock, apply + collect watcher payload snapshots (callback, ctx, change_type, COPIED key_path + value_name, generation) into a bounded array, release lock, then fire lock-free. (3) **Watcher lifetime** -- `RegUnregisterNotify` frees watchers immediately, so a deferred `{fn,ctx}` array is a UAF; needs a generation/epoch or in-flight refcount. (4) **Depth guard** -- global `reg_dispatch_depth` must become per-thread/per-CPU once dispatch is outside the lock (else unrelated CPUs share the budget = silent notification loss). Non-trivial wrappers (`RegRenameKey` walks the tree before `RegRenameKeyDirect`) must lock their FULL body, not just the callee.
 
+> **Plan (2026-12-19):** one irqsave spinlock, `reg_lock`, for the tree, both pools, the handles, the KCB cache, the watchers and the hive table's roots. It replaces `s_crash_ctrl_sync_lock`, `handle_lock` and `s_del_walk_lock`.
+> - **Entry points lock, internals never do.** Every public function takes the lock once for its whole body, from resolving the handle to the last change. Helpers are static, named `_locked` where a public twin exists, and run lock-held. Nothing under the lock allocates pages, reads a file, logs or calls out; a pool warning is noted and printed after release.
+> - **No caller memory faults under the lock.** The NT handlers copy names and paths in first, as they do values already. A handle is checked by address and use before it is read.
+> - **One change, one notification.** A call ends in one function that, still locked, writes down the changed key's path and the watchers that see it (slot and id, nearest key first), releases, then runs each callback with nothing held. A call that makes several keys reports the parent of the topmost new one; a copy or a load reports its target once. A watcher registered after the change does not see it.
+> - **Watcher lifetime.** A running callback is on a list (watcher id, thread). `RegUnregisterNotify` waits for runs on other threads, so the context may be freed after it returns. From inside a callback, or where a thread cannot sleep, it does not wait and says so in the header.
+> - **Depth** is the number of runs on that list for the calling thread, with interrupts on a CPU counted apart, so one CPU's callbacks never use up another's budget.
+> - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
+> - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold.
+> - **Value index:** a hash of key and folded name, 1,024 buckets of 16-bit slots, chained through the values, which keep their hash. The per-key list stays for enumeration.
+> - **Lock order:** hive save mutex, then `reg_lock`, then the heap's policy lock. VFS, object-manager and PMM locks are never taken under it, and none of their holders may wait for a callback.
+
 - [ ] `RegCreateKeyEx` learns from the insert itself whether it made the key, and sets the volatile flag there: a racing volatile creator must not mark another caller's persistent key
 - [ ] declare `static spinlock_t reg_lock` (irqsave) in `registry.c`; static `SPINLOCK_INIT`.
 - [ ] `spin_lock_irqsave` wrap write-path entry points -- `RegCreateKeyEx`, `RegOpenKeyEx`, `RegCloseKey`, `RegDeleteKey`, `RegDeleteTree`, `RegDeleteKeyDirect`.
 - [ ] `RegSetValueEx`, `RegDeleteValue` under the lock (both fire notify -> need the deferred-dispatch redesign first).
 - [ ] read-path entry points `RegQueryValueEx`, `RegGetValue`, `RegEnumKeyEx`, `RegEnumValue`, `RegQueryInfoKey` under the lock (single spinlock v1).
 - [ ] pool allocators (`reg_alloc_key`/`reg_alloc_value`/`reg_alloc_handle`/`reg_free_handle`) + `reg_create_child`/`reg_walk_path` called lock-held; non-recursive, never self-lock.
-- [ ] Extract the `registry_init` two-pool allocation into a pure transaction helper with injectable alloc/free, so the partial-rollback branch (value pool fails after key pool succeeds) gets coverage -> XREF: `02-kernel-core/TODO-33 §10`
 - [ ] cross-call hazards -- `RegRenameKey` locks its FULL body (pre-callee walk is a TOCTOU race); `Reg{Set,Get}{Dword,String}` wrappers stay lock-free, lock in the `RegSetValueEx`/`RegQueryValueEx` callee.
 - [ ] `reg_dispatch_notify` -> deferred dispatch (snapshot payload under lock, fire lock-free) + watcher refcount/epoch (RegUnregisterNotify frees = UAF) + per-CPU depth. -> XREF: 02-kernel-core/TODO-14 §3
 - [ ] `hive_save`/`hive_load`/`registry_flush`/`registry_save_all`/`registry_load_hives` -- lock only the tree-walk portion, release before PMM+VFS I/O (ISR must not spin behind disk I/O).
@@ -732,10 +743,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
   - §17 completion pass (P3): a writer swaps a value between two whole patterns while a hive is saved; the saved file holds one pattern, never a mix
-- [/] Upgrade to rwlock if profiling shows read contention (spinlock is v1). Waits on: the lock, then a profile.
 - [ ] KCB cache globals (`reg_kcb_cache`/`reg_kcb_clock`/counters, §2) written on every `reg_walk_path` hop -- covered by `reg_lock` above. -> XREF: 02-kernel-core/TODO-14 §2
 - [ ] notification-engine SMP (§3) -- watcher slot-claim + `reg_watcher_next_id` + per-key list head-insert + `reg_dispatch_depth` covered by the lock + deferred-dispatch redesign. -> XREF §3
-- [ ] Batched atomic multi-value write under one `reg_lock` hold (default + `Path` pair) so `app_paths_register`/`app_paths_lookup` (TODO-22 §17) get an atomic write + consistent read snapshot -> XREF: 02-kernel-core/TODO-22 §17
 - [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`
 
 **Test checkpoint:** Two tasks concurrently creating and deleting keys under `\Registry\Machine\Software\SmpTest` for 1000 iterations. No kernel fault, no duplicate handles, enumeration sees consistent child counts. `RegQueryInfoKey` returns correct `lpcSubKeys` under concurrent mutation. Serial log: `"[REG] SMP lock: %u contention events"` (informational). Test on: QEMU WHPX (2 vCPU).
@@ -945,6 +954,21 @@ A program may store a value name of 16,383 characters and 1 MiB of data, as on W
 - [ ] Commit: `"kernel/registry: 16,383-character value names and 1 MiB of data"`
 
 **Test checkpoint:** a 4,096-byte and a 1 MiB value, and a 300-character and a 16,383-character name, are set, read, listed, saved to a hive and loaded back byte for byte; one more byte or character is refused. No stack guard fault on any of them, on KVM and TCG.
+
+---
+
+## 20. Registry Writes That Belong Together
+
+> **Spawned-by:** §14 (split)
+
+A program that registers itself writes several values that only make sense as a set; a reader on another CPU can see the first without the second. This needs the registry lock (§14) and nothing else of it.
+
+- [ ] Batched atomic multi-value write under one `reg_lock` hold (default + `Path` pair) so `app_paths_register`/`app_paths_lookup` (TODO-22 §17) get an atomic write + consistent read snapshot -> XREF: 02-kernel-core/TODO-22 §17
+- [ ] Extract the `registry_init` two-pool allocation into a pure transaction helper with injectable alloc/free, so the partial-rollback branch (value pool fails after key pool succeeds) gets coverage -> XREF: `02-kernel-core/TODO-33 §10`
+- [ ] Measure the wait for the registry lock on 2 and 4 CPUs with a desktop logged in, and settle in `todo/answers.md` whether readers need a shared lock
+- [ ] Commit: `"kernel/registry: values that belong together are written in one step"`
+
+**Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed.
 
 ---
 
