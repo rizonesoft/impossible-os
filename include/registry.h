@@ -196,12 +196,20 @@ typedef reg_handle_t *HKEY;
 
 /* ---- Pool configuration ---- */
 
-#define REG_KEY_POOL_SIZE     512
-#define REG_VALUE_POOL_SIZE  1024
-/* Kept free of each while settings are saved, for what a start makes besides
- * what it loads. */
-#define REG_KEY_RESERVE       96
-#define REG_VALUE_RESERVE    192
+/* Slots are never used twice in a boot, and all that is saved is loaded again at
+ * the next start, beside what that start makes itself. So while settings are
+ * saved, what lasts stops short of the slots kept for defaults and facts; a
+ * start may use those of defaults, and facts (volatile keys) may use any. The
+ * first two together fit in one hive file (HIVE_MAX_DATA_SIZE). The facts of the
+ * largest machine: 16 CPUs of 11 values, 64 firmware tables of 5, and the rest. */
+#define REG_KEYS_LASTING      512
+#define REG_KEYS_DEFAULTS      32
+#define REG_KEYS_FACTS        160
+#define REG_VALUES_LASTING   1024
+#define REG_VALUES_DEFAULTS   128
+#define REG_VALUES_FACTS      640
+#define REG_KEY_POOL_SIZE    (REG_KEYS_LASTING + REG_KEYS_DEFAULTS + REG_KEYS_FACTS)
+#define REG_VALUE_POOL_SIZE  (REG_VALUES_LASTING + REG_VALUES_DEFAULTS + REG_VALUES_FACTS)
 
 /* ---- Lifecycle API ---- */
 
@@ -542,6 +550,9 @@ typedef struct hive_visitor {
  * the validation pass. 0 = the records are well formed, every name and value
  * is in bounds, nesting is at most HIVE_MAX_PARSE_DEPTH, and they end exactly
  * at size. *keys_out and *values_out count the root key and every value. */
+/* Whose hive a payload is: its root record's name, in OUT. 0, or -1 for none. */
+int hive_payload_name(const uint8_t *data, uint32_t size, char out[REG_MAX_KEY_NAME + 1]);
+
 int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
                        const hive_visitor_t *vis, uint32_t *keys_out,
                        uint32_t *values_out);
@@ -616,6 +627,8 @@ int registry_test_hive_wire(int on);
 int registry_test_hives_unavailable_swap(int on);
 /* One turn of the saving thread. */
 int registry_test_flush_due(void);
+/* As at the start of a boot, before any heap limit was set in the registry. */
+void registry_test_heap_policy_forget(void);
 /* Exchange hive IDX's held state (see hive_load_best) with VALUE. */
 int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
 /* Exchange how much of the key or value pool is used; a test puts the old
@@ -669,6 +682,7 @@ int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty);
 #define HIVE_SAVE_PERIOD_MS      5000u
 #define HIVE_SAVE_PERIOD_MAX_MS  300000u
 #define REGISTRY_SAVER_STACK     16384u
+#define HIVE_LAST_TRIES          3u         /* saves of one hive at shutdown, while they fail */
 void registry_start_saver(void);
 uint32_t registry_save_wait_ms(uint32_t last_ms);
 

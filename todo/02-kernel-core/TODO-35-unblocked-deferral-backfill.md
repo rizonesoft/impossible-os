@@ -112,6 +112,14 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] The last slots of the key and value pools stay free for what the next start makes, so a full hive leaves out no default and no boot number (round 1)
 - [x] The boot matrix also proves the DEFAULT hive, ends boots two and three in a power cut whatever the caller has set, and its own test counts all three (round 1)
 - [/] DEFERRED: the VirtIO disk driver reads its settings before the registry is there. -> XREF: 05-storage-filesystems/TODO-01 §9 (item: "One entry point, called after the hives and the defaults are in")
+- [x] Power off tries a save again while the disk fails, up to three times (round 2)
+- [x] The saving thread passes over a hive another save is at, and saves the next (round 2)
+- [x] A setting cannot be renamed to a name whose contents the next start leaves out (round 2)
+- [x] Saved settings, the defaults a start adds and the facts of a boot have pool room of their own, enough for 16 CPUs and 64 firmware tables (round 2)
+- [x] Only a start leaves old facts out; a hive someone loads keeps all it holds, and room is counted for what is taken in (round 2)
+- [x] A copy into `HKLM` or `HKU` is held to the depth of the hive it lands in (round 2)
+- [x] Renaming another key does not cancel the heap limit of the boot command line (round 2)
+- [x] Whose hive a file holds is read from its root record, not from its header alone (round 2)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.

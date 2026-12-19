@@ -5139,7 +5139,7 @@ done
 if <<<"$_sm_legs" grep -q 'kvm:2' && <<<"$_sm_legs" grep -q 'tcg:2' \
    && grep -q 'trend=""; sd=0; \[ "\$cpus" = "2" \] && { trend=1; sd=1; }' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null \
    && grep -q 'for boot in 2 3; do' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null \
-   && grep -q 'settings="SMOKE_TREND_BOOTS=$boot SMOKE_BOOT_NUMBER=$boot SMOKE_KEEP_DISK=1 SMOKE_SMP=2"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null; then
+   && grep -q 'settings="SMOKE_TREND_BOOTS=$boot SMOKE_BOOT_NUMBER=$boot SMOKE_KEEP_DISK=1 SMOKE_SMP=2 SMOKE_SHUTDOWN=0"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" 2>/dev/null; then
     t_pass "smoke_matrix_two_boots  the matrix boots one disk three times on kvm and tcg"
 else
     t_fail "smoke_matrix_two_boots  the matrix does not boot one disk three times on both engines"

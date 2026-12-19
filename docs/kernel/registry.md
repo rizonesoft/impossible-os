@@ -50,7 +50,7 @@ Kernel code reads and writes through the `RegXxx` functions directly (`RegGetDwo
 
 ## When are settings saved?
 
-Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTWARE` and `DEFAULT`. A boot loads them first and then adds each default that has no value of its name, so a changed setting stays changed. From then on a kernel thread looks every 5 seconds and saves each hive that changed; a hive whose save fails is tried again later, twice as long each time, up to 5 minutes, and the others do not wait for it. Power off and restart close the registry to changes (they get `ERROR_SHUTDOWN_IN_PROGRESS`), then save what is left, after any save still running: every change that was accepted is saved. So a power cut costs at most the last few seconds of changes, and no thread that draws the desktop waits for the disk.
+Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTWARE` and `DEFAULT`. A boot loads them first and then adds each default that has no value of its name, so a changed setting stays changed. From then on a kernel thread looks every 5 seconds and saves each hive that changed; a hive whose save fails is tried again later, twice as long each time, up to 5 minutes, and the others do not wait for it. Power off and restart close the registry to changes (they get `ERROR_SHUTDOWN_IN_PROGRESS`), then save what is left, after any save still running and with up to three tries while the disk fails: every change that was accepted is saved if the disk works by then. So a power cut costs at most the last few seconds of changes, and no thread that draws the desktop waits for the disk.
 
 | What | Kept across a restart? |
 |---|---|
@@ -60,7 +60,9 @@ Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTW
 | Anything, in a boot that runs the kernel tests | No: the hives are neither loaded nor saved |
 | Anything, in a boot with no `C:` | No: the log says so, and `RegFlushKey()` returns `ERROR_NOT_READY` |
 
-A saved hive nests at most 12 keys below its root, so a deeper key is refused with `ERROR_INVALID_PARAMETER`; a volatile one may be deeper. The last 96 keys and 192 values of the pools are kept for what the next start makes beside what it loads: an ordinary change that needs one of them gets `ERROR_OUTOFMEMORY`.
+A saved hive nests at most 12 keys below its root, so a deeper key is refused with `ERROR_INVALID_PARAMETER`; a volatile one may be deeper. What is saved may take 512 keys and 1,024 values. Beside them 32 keys and 128 values are kept for the defaults a start adds, and 160 keys and 640 values for what a boot finds out, so a hive this system saved always fits at the next start. A slot is used once in a boot, so many deletes and new values use them up too: a setting that finds none left gets `ERROR_OUTOFMEMORY`.
+
+A key cannot be renamed to the name of one of the volatile keys above, or of a key one of them is in (`ERROR_ACCESS_DENIED`): the next start would leave its contents out. `RegLoadKey()` takes everything in the file it is given, volatile keys included.
 
 Each boot adds one to `BootId`, under `Session Manager\Memory Management\PrefetchParameters` as on Windows, and logs it.
 

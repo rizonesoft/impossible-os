@@ -134,6 +134,13 @@ static int walk_key(hive_walk_t *w, void *parent, uint32_t depth)
     return 0;
 }
 
+int hive_payload_name(const uint8_t *data, uint32_t size, char out[REG_MAX_KEY_NAME + 1])
+{
+    hive_rd_t rd = { .buf = data, .pos = 0, .cap = size };
+
+    return data ? rd_key_name(&rd, out) : -1;
+}
+
 int hive_parse_payload(const uint8_t *data, uint32_t size, void *root,
                        const hive_visitor_t *vis, uint32_t *keys_out,
                        uint32_t *values_out)

@@ -785,6 +785,14 @@ static void test_heap_cap_follows_registry_binding(void)
     /* Deleting the value is the default, not the last value seen. */
     TEST_ASSERT_EQ(RegDeleteValue(mem, "HeapMaxMiB"), ERROR_SUCCESS, "HeapMaxMiB deleted");
     TEST_ASSERT_EQ(heap_get_max(), s_default_cap(), "a deleted HeapMaxMiB: the default cap");
+
+    /* A limit on the boot command line, and none saved: it stays until one is set. */
+    registry_test_heap_policy_forget();
+    heap_apply_max_mib_gen(128U, HEAP_MAX_GEN_BOOT);
+    TEST_ASSERT(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Recovery", "RecoveryAway") == ERROR_SUCCESS &&
+                    RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\RecoveryAway", "Recovery") == ERROR_SUCCESS,
+                "another key renamed");
+    TEST_ASSERT_EQ(heap_get_max(), 128ULL * 1024ULL * 1024ULL, "does not put the default cap in its place");
     {
         uint32_t back = (uint32_t)(prev_max / (1024ULL * 1024ULL));
         (void)RegSetValueEx(mem, "HeapMaxMiB", 0, REG_DWORD, (const uint8_t *)&back,
