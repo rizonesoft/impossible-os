@@ -12678,6 +12678,12 @@ static void test_fat32_hive_format_versions(void)
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0, "of version 1 is not taken for a version-2 hive");
     TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_at(h.hive) == 'R' && hx_at(h.bak) == 'Q', "nor saved over it");
 
+    hx_set_version(h.hive, 1u);
+    hx_set_version(h.bak, 1u);
+    TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_at(h.bak) == 'R', "a version-1 hive goes over a version-1 backup");
+    TEST_ASSERT(hx_read(h.bak, 4u, 4u, &version) == 4 && version == HIVE_VERSION, "with its payload checksummed");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0 && hx_at(h.bak) == 'Q', "as every save after it");
+
     hx_set_version(h.hive, HIVE_VERSION + 1u);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 1, "with a newer format the backup loads, held");
     TEST_ASSERT(hx_save(&h, 'S') != 0 && hx_at(h.hive) == 'R', "and no save goes over the newer file");

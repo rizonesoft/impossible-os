@@ -4116,6 +4116,18 @@ uint32_t registry_test_unlocked_reads(void)
 }
 #endif
 
+/* Give a hive file in memory the current format's header: its checksums prove
+ * all of it, so a write cut short leaves a file no load takes. */
+static void hive_seal(hive_image_t *img)
+{
+    hive_header_t *hdr = hive_image_header(img);
+
+    hdr->version  = HIVE_VERSION;
+    hdr->data_crc = hive_crc32(img->buf + HIVE_HEADER_SIZE, hdr->data_size);
+    hdr->checksum = 0;
+    hdr->checksum = hive_crc32(img->buf, HIVE_HEADER_SIZE);
+}
+
 /* The tree at ROOT as a hive file, into IMG: 0, or -1 with nothing to free.
  * Read in one hold of the lock every change is made under, so no value is half
  * old and half new; the copy is at most HIVE_MAX_DATA_SIZE bytes, and the
@@ -4171,16 +4183,14 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     __builtin_memset(img->buf, 0, HIVE_HEADER_SIZE);
     hdr = hive_image_header(img);
     hdr->magic        = HIVE_MAGIC;
-    hdr->version      = HIVE_VERSION;
     hdr->timestamp    = reg_get_uptime_ns();
     hdr->total_keys   = keys;
     hdr->total_values = values;
     hdr->data_offset  = HIVE_HEADER_SIZE;
     hdr->data_size    = ser.pos;
-    hdr->data_crc     = hive_crc32(img->buf + HIVE_HEADER_SIZE, ser.pos);
     for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
         hdr->root_name[i] = root->name[i];
-    hdr->checksum = hive_crc32(img->buf, HIVE_HEADER_SIZE);
+    hive_seal(img);
     img->len = HIVE_HEADER_SIZE + ser.pos;
 
     /* What a load would say of it, before it replaces what one accepts. */
@@ -4233,17 +4243,21 @@ static int hive_settle_old(const char *filepath, const char *log_path, hive_imag
 
 /* Put the old hive, proven whole, in the backup; not over a backup that cannot
  * be read, nor over one whose format proves more than the old hive's does. The
- * save goes on without it: its journal is on the device. */
-static void hive_back_up(const char *bak_path, const hive_image_t *old)
+ * save goes on without it: its journal is on the device. Nothing covers the
+ * backup while it is written, so it is sealed first, whatever format it had. */
+static void hive_back_up(const char *bak_path, hive_image_t *old)
 {
     hive_image_t bak;
     int rc = hive_read_image(bak_path, &bak);
     int keep = rc == HIVE_UNREAD || (rc == HIVE_WHOLE && hive_older_format(old, &bak));
 
     hive_image_free(&bak);
-    if (keep)
+    if (keep) {
         klog(LOG_WARN, "hive", "Backup '%s' kept as it is", bak_path);
-    else if (hive_write_image(bak_path, old) != 0)
+        return;
+    }
+    hive_seal(old);
+    if (hive_write_image(bak_path, old) != 0)
         klog(LOG_WARN, "hive", "Backup '%s' could not be written", bak_path);
 }
 
@@ -4623,6 +4637,7 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
     hive_image_t img;
     reg_key_t *base, *key;
     const char *p;
+    uint64_t lock_flags;
     uint32_t missing;
     int made = 0;
     long rc;
@@ -4658,6 +4673,10 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
         /* Only a pool another CPU filled since, or the key unloaded, stops this now. What is there
          * then stays: the key may hold that CPU's changes too. */
         rc = hive_apply_image(&img, filepath, key) < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
+        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        if (reg_key_is_detached_locked(key))
+            rc = ERROR_KEY_DELETED;
+        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
         registry_mark_dirty(key);       /* loaded into a hive, its keys are that hive's to save */
     }
     hive_image_free(&img);

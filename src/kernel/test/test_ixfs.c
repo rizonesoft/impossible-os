@@ -4858,13 +4858,19 @@ static void test_hive_marks_once(void)
                 (void)RegCloseKey(handles[--held]);
             (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k);
             if (k) {
+                reg_key_t *none_in = ixfs_hv_tree('O');
                 uint64_t id;
 
+                none_in->values = (reg_value_t *)0;
+                none_in->value_count = 0;
+                TEST_ASSERT_EQ(hive_save(none_in, gone), 0, "a hive with nothing in it");
                 k->key->last_write_time = 0;
                 id = reg_notify_register(k, REG_NOTIFY_CHANGE_NAME, 0, ixfs_hv_unload_made, k->key, 0);
                 TEST_ASSERT(id != 0, "a watcher that unloads a key as soon as it is made");
-                TEST_ASSERT(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU") != ERROR_SUCCESS,
-                            "fails the load into that key");
+                TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU"), ERROR_KEY_DELETED,
+                               "fails the load into that key");
+                TEST_ASSERT_EQ(hive_load_key(gone, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU"), ERROR_KEY_DELETED,
+                               "and one of a hive with nothing in it");
                 (void)RegUnregisterNotify(id);
                 TEST_ASSERT(k->key->last_write_time != 0, "and making it is a write to its parent");
                 (void)RegCloseKey(k);

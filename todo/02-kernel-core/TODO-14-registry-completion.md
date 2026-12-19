@@ -841,7 +841,7 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 - [x] Performance passes 8 to 10: a load of a hive file that is not there looks for its name once, and one its target alone refuses reads nothing
 - [x] Commit: `"registry: a hive copy is proven whole before another is replaced"`
 
-**Test checkpoint:** on a FAT32 and an IXFS RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.
+**Test checkpoint:** on an IXFS RAM disk: a save cut short after any write, or after a failed flush, leaves a whole copy that loads. On a FAT32 RAM disk: a payload changed after its header is refused and a whole copy loaded; a damaged hive never replaces its backup; with the hive or its journal unreadable no copy is written; an unreadable backup is left as it is and the save succeeds; a hive loaded past an unreadable copy is not saved; a version-1 hive still loads.
 
 > **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS (the five FAT32 hive suites, the IXFS hive save suites and the registry flush and mark suites).
 > **Notes:**
@@ -856,6 +856,13 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 
 - [x] Concurrent unload can crash the handle-free hive loader
   - Fixed: the insert of a key stamps its parent's write time under the lock; nothing reads the parent afterwards
+
+- [x] A short legacy backup write leaves mixed values that pass validation
+  - Fixed: a backup is written in the current format, its payload under a checksum, whatever format the old hive had
+- [x] Immediate unload produces inconsistent load results
+  - Fixed: a load whose key is unloaded meanwhile returns `ERROR_KEY_DELETED`, with or without values in the hive
+- [x] The IXFS recovery checkpoint lacks the promised copy-failure coverage
+  - Fixed: the checkpoint says what is proven on which file system
 
 ---
 
