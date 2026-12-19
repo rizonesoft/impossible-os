@@ -4690,13 +4690,18 @@ static void ixfs_hv_unload_made(const char *path, uint32_t change, const char *v
 }
 
 static uint32_t s_hv_told[2];           /* calls for a name, and for a value */
+static char     s_hv_where[2];          /* the last letter of the path each was given */
 
 static void ixfs_hv_told(const char *path, uint32_t change, const char *value, void *ctx)
 {
-    (void)path;
+    uint32_t kind = change != REG_NOTIFY_CHANGE_NAME, n = 0;
+
     (void)value;
     (void)ctx;
-    s_hv_told[change != REG_NOTIFY_CHANGE_NAME]++;
+    while (path[n])
+        n++;
+    s_hv_where[kind] = n ? path[n - 1u] : '\0';
+    s_hv_told[kind]++;
 }
 
 static void test_hive_marks_once(void)
@@ -4894,7 +4899,16 @@ static void test_hive_marks_once(void)
                                          (void *)0, 0);
                 TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS,
                                "a load over a key is told of");
-                TEST_ASSERT(s_hv_told[0] == 1u && s_hv_told[1] == 1u, "once for its keys and once for its values");
+                TEST_ASSERT(s_hv_told[0] == 0 && s_hv_told[1] == 1u && s_hv_where[1] == 'Q',
+                            "once for its values, at the key that has them");
+                TEST_ASSERT_EQ(hive_load_key(gone, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS,
+                               "a hive with nothing in it loads");
+                TEST_ASSERT(s_hv_told[0] == 0 && s_hv_told[1] == 1u, "and changes nothing to tell of");
+                TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkV"), ERROR_SUCCESS,
+                               "a load into a new key");
+                TEST_ASSERT(s_hv_told[0] == 1u && s_hv_where[0] == 'M' && s_hv_told[1] == 2u && s_hv_where[1] == 'V',
+                            "is told of as a new name under its parent, and as values in the key");
+                (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkV");
                 (void)RegUnregisterNotify(id);
                 (void)RegCloseKey(k);
             }
@@ -4965,6 +4979,7 @@ static void test_hive_marks_once(void)
 #define HV_TWO "SYSTEM\\MarkR"
 
 static uint32_t s_hv_part;              /* times a hive was seen loaded in part */
+static uint32_t s_hv_did[2];            /* looks and unloads, or writes, that the other CPU made */
 
 /* Look into the key a hive is loaded into, then unload the key above it. */
 static void ixfs_hv_two_unload(void)
@@ -4975,11 +4990,13 @@ static void ixfs_hv_two_unload(void)
 
         if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, HV_TWO "\\In", 0, KEY_READ, &k) == ERROR_SUCCESS) {
             if (RegQueryInfoKey(k, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, NULL, NULL, NULL) ==
-                ERROR_SUCCESS)
+                ERROR_SUCCESS) {
                 s_hv_part += values != IXFS_HV_VALUES;
+                s_hv_did[0]++;
+            }
             (void)RegCloseKey(k);
         }
-        (void)reg_unload_key(HKEY_LOCAL_MACHINE, HV_TWO);
+        s_hv_did[1] += reg_unload_key(HKEY_LOCAL_MACHINE, HV_TWO) == ERROR_SUCCESS;
     }
 }
 
@@ -4995,9 +5012,44 @@ static void ixfs_hv_two_write(void)
     while (test_other_cpu_wanted()) {
         fill ^= 'O' ^ 'P';
         __builtin_memset(data, fill, sizeof(data));
-        (void)RegSetValueEx(k, "V", 0, REG_BINARY, data, sizeof(data));
+        s_hv_did[RegSetValueEx(k, "V", 0, REG_BINARY, data, sizeof(data)) != ERROR_SUCCESS]++;
     }
     (void)RegCloseKey(k);
+}
+
+/* Rename one key to a long name and to a short one, over and over. */
+static void ixfs_hv_two_rename(void)
+{
+    uint32_t n = 0;
+
+    while (test_other_cpu_wanted()) {
+        s_hv_did[RegRenameKey(HKEY_LOCAL_MACHINE, n & 1u ? HV_TWO "\\X" : HV_TWO "\\ALongerName",
+                              n & 1u ? "ALongerName" : "X") != ERROR_SUCCESS]++;
+        n++;
+    }
+}
+
+/* Whether the name in a hive file's header is the one its first record has. */
+static int ixfs_hv_one_name(const char *path, uint8_t *buf)
+{
+    const hive_header_t *hdr = (const hive_header_t *)buf;
+    struct vfs_node *n = vfs_open(path, VFS_O_READ);
+    uint32_t len, i;
+    int got;
+
+    if (!n)
+        return 0;
+    got = vfs_read(n, 0, HIVE_HEADER_SIZE + 32u, buf);
+    vfs_close(n);
+    if (got < (int)HIVE_HEADER_SIZE + 6)
+        return 0;
+    len = buf[HIVE_HEADER_SIZE] | (uint32_t)buf[HIVE_HEADER_SIZE + 1u] << 8;
+    if (len == 0 || len > 11u || hdr->root_name[len] != '\0')
+        return 0;
+    for (i = 0; i < len; i++)
+        if (hdr->root_name[i] != (char)buf[HIVE_HEADER_SIZE + 2u + i])
+            return 0;
+    return 1;
 }
 
 /* A hive loaded while another CPU unloads it is there whole or not at all, and one
@@ -5026,13 +5078,11 @@ static void test_hive_two_cpus(void)
         ixfs_mc_release(vol);
         return;
     }
-    keys = registry_test_key_pool_swap(0);
-    (void)registry_test_key_pool_swap(keys);
-    values = registry_test_value_pool_swap(0);
-    (void)registry_test_value_pool_swap(values);
+    keys = reg_keys_used();
+    values = reg_values_used();
     TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "holds a hive");
 
-    s_hv_part = 0;
+    s_hv_part = s_hv_did[0] = s_hv_did[1] = 0;
     for (i = 0; i < 8u && back; i++) {
         if (!test_other_cpu_start(ixfs_hv_two_unload))
             break;
@@ -5052,6 +5102,7 @@ static void test_hive_two_cpus(void)
     if (i == 8u) {
         TEST_ASSERT(wrong == 0, "a load ends well, or says its key was deleted");
         TEST_ASSERT(whole != 0, "some end before the unload");
+        TEST_ASSERT(s_hv_did[0] != 0 && s_hv_did[1] != 0, "the other CPU sees loaded hives, and unloads them");
         TEST_ASSERT_EQ(s_hv_part, 0u, "and nobody sees a hive with some of its values");
     }
 
@@ -5063,6 +5114,7 @@ static void test_hive_two_cpus(void)
         TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, HV_TWO, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL),
                        ERROR_SUCCESS, "a key to save");
         (void)RegSetValueEx(k, "V", 0, REG_BINARY, data, sizeof(data));
+        s_hv_did[0] = s_hv_did[1] = 0;
         if (k && test_other_cpu_start(ixfs_hv_two_write)) {
             wrong = 0;
             for (i = 0; i < 24u; i++) {
@@ -5075,12 +5127,26 @@ static void test_hive_two_cpus(void)
                     wrong++;
                 for (j = 1; j < size && data[j] == data[0]; j++)
                     ;
-                wrong += j != size;
+                wrong += j != size || size != sizeof(data) || (data[0] != 'O' && data[0] != 'P');
                 seen |= data[0] == 'O' ? 1u : 2u;
             }
             back = test_other_cpu_finish();
             TEST_ASSERT_EQ(wrong, 0u, "every file saved holds one whole value");
-            TEST_ASSERT(seen != 0, "of the two written");
+            TEST_ASSERT_EQ(seen, 3u, "and both of the two written are seen");
+            TEST_ASSERT(s_hv_did[0] != 0 && s_hv_did[1] == 0, "by writes that all succeed");
+        }
+        (void)RegCloseKey(k);
+        k = (HKEY)0;
+        s_hv_did[0] = s_hv_did[1] = 0;
+        if (back && RegCreateKeyEx(HKEY_LOCAL_MACHINE, HV_TWO "\\ALongerName", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k,
+                                   NULL) == ERROR_SUCCESS && test_other_cpu_start(ixfs_hv_two_rename)) {
+            TEST_SCRATCH_KBUF(page, HIVE_HEADER_SIZE + 32u);
+
+            for (i = wrong = 0; i < 24u; i++)
+                wrong += hive_save(k->key, file) != 0 || !ixfs_hv_one_name(file, (uint8_t *)page);
+            back = test_other_cpu_finish();
+            TEST_ASSERT_EQ(wrong, 0u, "a key renamed while it is saved has one name in the file");
+            TEST_ASSERT(s_hv_did[0] != 0 && s_hv_did[1] == 0, "by renames that all succeed");
         }
         (void)RegCloseKey(k);
     }

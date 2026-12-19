@@ -562,8 +562,8 @@ boot_result_t registry_init(void)
 
     klog(LOG_DEBUG, "registry",
          "Registry initialized (pool: %u/%u keys, %u/%u values)",
-         (uint64_t)reg_key_pool_next, (uint64_t)REG_KEY_POOL_SIZE,
-         (uint64_t)reg_value_pool_next, (uint64_t)REG_VALUE_POOL_SIZE);
+         (uint64_t)reg_keys_used(), (uint64_t)REG_KEY_POOL_SIZE,
+         (uint64_t)reg_values_used(), (uint64_t)REG_VALUE_POOL_SIZE);
 
     return BOOT_OK;
 }
@@ -572,12 +572,20 @@ boot_result_t registry_init(void)
 
 uint32_t reg_keys_used(void)
 {
-    return __atomic_load_n(&reg_key_pool_next, __ATOMIC_RELAXED);
+    uint64_t flags = reg_enter();
+    uint32_t used = reg_key_pool_next;
+
+    reg_leave(flags);
+    return used;
 }
 
 uint32_t reg_values_used(void)
 {
-    return __atomic_load_n(&reg_value_pool_next, __ATOMIC_RELAXED);
+    uint64_t flags = reg_enter();
+    uint32_t used = reg_value_pool_next;
+
+    reg_leave(flags);
+    return used;
 }
 
 /* ============================================================================
@@ -645,12 +653,14 @@ static const char *reg_lookup_env_var(const char *var_name)
     return reg_value_text(v);
 }
 
+/* The bytes the whole expansion takes, its NUL included. Writes what fits in dst_size,
+ * always ended; a size of 0 only measures. */
 static uint32_t reg_expand_sz_locked(const char *src, char *dst, uint32_t dst_size)
 {
     uint32_t di = 0;
     const char *p = src;
 
-    while (*p && di < dst_size - 1) {
+    while (*p) {
         const char *end = p + 1;
         const char *text = (const char *)0;
 
@@ -671,16 +681,19 @@ static uint32_t reg_expand_sz_locked(const char *src, char *dst, uint32_t dst_si
             else
                 end = p + 1;        /* no name, or no closing %: one character */
         }
-        if (text) {
-            while (*text && di < dst_size - 1)
-                dst[di++] = *text++;
-            p = end;
+        if (!text) {
+            for (; p < end; p++, di++)
+                if (di + 1 < dst_size)
+                    dst[di] = *p;
             continue;
         }
-        while (p < end && di < dst_size - 1)
-            dst[di++] = *p++;
+        for (; *text; text++, di++)
+            if (di + 1 < dst_size)
+                dst[di] = *text;
+        p = end;
     }
-    dst[di] = '\0';
+    if (dst_size)
+        dst[di < dst_size ? di : dst_size - 1] = '\0';
     return di + 1;
 }
 
@@ -694,7 +707,7 @@ uint32_t reg_expand_sz(const char *src, char *dst, uint32_t dst_size)
     flags = reg_enter();
     n = reg_expand_sz_locked(src, dst, dst_size);
     reg_leave(flags);
-    return n;
+    return n <= dst_size ? n : 0;
 }
 
 /* ---- REG_MULTI_SZ helpers ---- */
@@ -1141,8 +1154,8 @@ static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char
  * once the lock is free (reg_leave_tell), so a callback may use the registry.
  *
  * A callback that is running has a run record, linked under the lock. The records
- * say two things: how deep one thread of execution is in callbacks of its own (a
- * callback may write the key it watches), and whether a watcher taken off is still
+ * say two things: how deep one kernel stack is in callbacks (a callback may write the
+ * key it watches), and whether a watcher taken off is still
  * at work elsewhere, so its owner does not free what the callback reads.
  *
  * The Win32-facing event/semaphore RegNotifyChangeKeyValue + NtNotifyChangeKey
@@ -1156,7 +1169,7 @@ static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char
 typedef struct reg_run {
     struct reg_run *next;
     uint64_t        id;        /* the watcher that is called       */
-    const void     *owner;     /* who runs it: reg_runner()        */
+    const void     *owner;     /* whose stack it is on: reg_runner() */
 } reg_run_t;
 
 static reg_watcher_t reg_watcher_pool[REG_WATCHER_POOL_SIZE];
@@ -1170,15 +1183,15 @@ static int reg_can_sleep(void)
            smp_this_cpu()->isr_depth == 0 && thread_current() != (struct thread *)0;
 }
 
-/* Who is running here: the thread, or the CPU itself in an interrupt or a deferred
- * call, and on a CPU that runs no threads (thread_current() is the boot CPU's). */
+/* Whose kernel stack this is: the thread's, also in an interrupt or a deferred call
+ * that runs on top of it, or the CPU's own where it runs no threads (thread_current()
+ * is the boot CPU's). Called with the lock held, so it asks nothing of the IRQL, which
+ * the lock has raised. */
 static const void *reg_runner(void)
 {
-    const struct thread *t = thread_current();
+    const struct thread *t = smp_cpu_id() == 0 ? thread_current() : (const struct thread *)0;
 
-    if (t && smp_cpu_id() == 0 && KeGetCurrentIrql() < DISPATCH_LEVEL && smp_this_cpu()->isr_depth == 0)
-        return t;
-    return smp_this_cpu();
+    return t ? (const void *)t : (const void *)smp_this_cpu();
 }
 
 static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind)
@@ -1354,11 +1367,11 @@ static void reg_watcher_retire(reg_watcher_t *w)
     reg_watchers_live--;
 }
 
-/* Take a watcher off. Once this returns ERROR_SUCCESS or ERROR_FILE_NOT_FOUND, no
- * other thread or CPU is inside its callback, and the caller may free the context.
- * It waits for that. Where it cannot (from a callback, at raised IRQL, with
- * interrupts off) it returns ERROR_IO_PENDING: the watcher is off and is called no
- * more, but one call is still running. Asking again waits for that one. */
+/* Take a watcher off. Once this returns ERROR_SUCCESS or ERROR_FILE_NOT_FOUND, nobody
+ * is inside its callback, and the caller may free the context. It waits for that.
+ * Where it cannot (from a callback, this one included, at raised IRQL, with interrupts
+ * off) it returns ERROR_IO_PENDING: the watcher is off and is called no more, but one
+ * call is still running. Asking again, from outside a callback, waits for that one. */
 long RegUnregisterNotify(uint64_t watcher_id)
 {
     long rc = ERROR_FILE_NOT_FOUND;
@@ -1386,16 +1399,17 @@ long RegUnregisterNotify(uint64_t watcher_id)
         int busy = 0, nested = 0;
 
         for (const reg_run_t *r = reg_runs; r; r = r->next) {
-            if (r->owner == me)
-                nested = 1;
-            else if (r->id == watcher_id)
-                busy = 1;
+            nested |= r->owner == me;
+            busy |= r->id == watcher_id;
         }
         reg_leave(flags);
         if (!busy)
             return rc;
         if (nested || !reg_can_sleep())
             return ERROR_IO_PENDING;
+        /* The call may be another thread's of this CPU, which a sleep alone does not let
+         * run while the scheduler does not preempt (during boot). */
+        thread_yield();
         KeDelayExecutionThread(-10000);     /* 1 ms */
         flags = reg_enter();
     }
@@ -2112,17 +2126,34 @@ long RegSetValueEx(HKEY hKey, const char *lpValueName, uint32_t Reserved,
 
 #define REG_STOP_TRIES 1000000u   /* far longer than any holder, well under a second */
 
+#ifdef KERNEL_TESTS
+static uint32_t s_stop_interruptible;   /* the last record was written with interrupts on */
+
+uint32_t registry_test_stop_interruptible(void)
+{
+    return s_stop_interruptible;
+}
+#endif
+
 void registry_record_stop(uint32_t code, const uint64_t params[4], uint64_t now_ns)
 {
     static const char *const names[] = { "Param1", "Param2", "Param3", "Param4" };
     reg_key_t *key, *made;
     uint32_t tries = 0;
+    /* Off for the whole hold: an interrupt here may write the registry, and would wait
+     * for this lock for ever. */
+    uint64_t flags = local_irq_save();
 
     while (!spin_trylock(&reg_lock)) {
-        if (++tries == REG_STOP_TRIES)
+        if (++tries == REG_STOP_TRIES) {
+            local_irq_restore(flags);
             return;
+        }
         __asm__ volatile ("pause");
     }
+#ifdef KERNEL_TESTS
+    s_stop_interruptible = (uint32_t)irqs_enabled();
+#endif
     reg_stop_time = now_ns ? now_ns : 1u;
     if (reg_make_path_locked((reg_changes_t *)0, reg_root_hklm, "SYSTEM\\LastBugCheck", 0, &key, &made) ==
         ERROR_SUCCESS) {
@@ -2135,6 +2166,7 @@ void registry_record_stop(uint32_t code, const uint64_t params[4], uint64_t now_
     }
     reg_stop_time = 0;
     spin_tryunlock(&reg_lock);
+    local_irq_restore(flags);
 }
 
 /* ---- RegCopyTree ----
@@ -2340,9 +2372,6 @@ long RegQueryValueEx(HKEY hKey, const char *lpValueName,
 
 /* ---- RegGetValue ---- */
 
-/* An expanded string on its way to a caller. Guarded by reg_lock. */
-static char reg_expanded[REG_MAX_VALUE_SIZE];
-
 static int reg_type_wanted(uint32_t type, uint32_t want)
 {
     if (want == 0 || (want & RRF_RT_ANY) == RRF_RT_ANY)
@@ -2368,17 +2397,17 @@ long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
 
     if (rc == ERROR_SUCCESS && !reg_type_wanted(v->type, dwFlags))
         rc = ERROR_FILE_NOT_FOUND;
-    if (rc == ERROR_SUCCESS && v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND) && pvData && pcbData)
+    if (rc == ERROR_SUCCESS && v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND) && pcbData)
         text = reg_value_text(v);
     if (text) {
-        uint32_t len = reg_expand_sz_locked(text, reg_expanded, sizeof(reg_expanded));
+        uint32_t len = reg_expand_sz_locked(text, (char *)0, 0);
 
-        if (pdwType)
-            *pdwType = *pcbData < len ? REG_EXPAND_SZ : REG_SZ;
-        if (*pcbData < len)
+        if (pvData && *pcbData < len)
             rc = ERROR_MORE_DATA;
-        else
-            reg_memcpy(pvData, reg_expanded, len);
+        else if (pvData)
+            (void)reg_expand_sz_locked(text, (char *)pvData, len);
+        if (pdwType)
+            *pdwType = rc == ERROR_MORE_DATA ? REG_EXPAND_SZ : REG_SZ;
         *pcbData = len;
     } else if (rc == ERROR_SUCCESS) {
         rc = reg_give_value_locked(v, pdwType, pcbData ? (uint8_t *)pvData : (uint8_t *)0, pcbData);
@@ -2674,8 +2703,9 @@ long RegSetDword(HKEY hKey, const char *lpValueName, uint32_t dwValue)
 
 /* ---- REG_SZ ---- */
 
-/* The string value as C text: always ended within the buffer, also when the stored
- * value has no NUL of its own. */
+/* The string value as C text: whole and ended within the buffer, also when the stored
+ * value has no NUL of its own. ERROR_MORE_DATA, and an empty string, when that NUL
+ * has no room. */
 long RegGetString(HKEY hKey, const char *lpValueName,
                   char *lpBuf, uint32_t cbBuf)
 {
@@ -2692,7 +2722,12 @@ long RegGetString(HKEY hKey, const char *lpValueName,
         return rc;
     if (type != REG_SZ && type != REG_EXPAND_SZ)
         return ERROR_FILE_NOT_FOUND;
-    lpBuf[size < cbBuf ? size : cbBuf - 1] = '\0';
+    if (size < cbBuf) {
+        lpBuf[size] = '\0';
+    } else if (lpBuf[size - 1] != '\0') {
+        lpBuf[0] = '\0';
+        return ERROR_MORE_DATA;
+    }
     return ERROR_SUCCESS;
 }
 
@@ -3458,7 +3493,7 @@ uint32_t registry_test_unlocked_reads(void)
  * memory is found, and the device written, with the lock free. */
 static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image_t *img)
 {
-    char name[HIVE_ROOT_NAME_MAX] = { 0 };
+    char name[HIVE_ROOT_NAME_MAX];
     uint32_t keys, values, bytes, tries, i;
     uint64_t flags;
     hive_header_t *hdr;
@@ -3489,6 +3524,8 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
         }
         for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
             name[i] = root->name[i];
+        for (; i < HIVE_ROOT_NAME_MAX; i++)     /* nothing of the name an earlier try saw */
+            name[i] = '\0';
         reg_leave(flags);
         if (rc != 0 || bytes > HIVE_MAX_DATA_SIZE) {
             klog(LOG_ERROR, "hive", "'%s' not saved: %s; the last copy is kept", filepath,
@@ -3701,22 +3738,26 @@ uint32_t registry_test_save_waiters(const char *path)
  * payload a second time, after validation, with this visitor building the
  * tree. The walk is one hold of reg_lock. */
 
+typedef struct hive_applied {
+    reg_changes_t *ch;          /* who hears of it, each change at its own key; may be NULL */
+    uint32_t       values;      /* put in the tree so far */
+} hive_applied_t;
+
 static void *hive_apply_key(void *ctx, void *parent, const char *name)
 {
     int created;
 
-    (void)ctx;
-    return reg_make_child_locked((reg_changes_t *)0, (reg_key_t *)parent, name, 0, &created);
+    return reg_make_child_locked(((hive_applied_t *)ctx)->ch, (reg_key_t *)parent, name, 0, &created);
 }
 
 static int hive_apply_value(void *ctx, void *key, const char *vname,
                             uint32_t vtype, const uint8_t *data, uint32_t size)
 {
-    uint32_t *loaded = (uint32_t *)ctx;
+    hive_applied_t *applied = (hive_applied_t *)ctx;
 
-    if (reg_store_value_locked((reg_changes_t *)0, (reg_key_t *)key, vname, vtype, data, size) != ERROR_SUCCESS)
+    if (reg_store_value_locked(applied->ch, (reg_key_t *)key, vname, vtype, data, size) != ERROR_SUCCESS)
         return -1;
-    (*loaded)++;
+    applied->values++;
     return 0;
 }
 
@@ -3869,15 +3910,16 @@ static int hive_image_has_room_locked(const hive_image_t *img, reg_key_t *key, u
 
 /* Put an image's keys and values in the tree at ROOT: the values, or -1. The
  * caller has checked, in the same hold, that there is room. */
-static int hive_apply_image_locked(const hive_image_t *img, reg_key_t *root)
+static int hive_apply_image_locked(reg_changes_t *ch, const hive_image_t *img, reg_key_t *root)
 {
     const hive_header_t *hdr = hive_image_header(img);
-    uint32_t loaded = 0, keys, values;
-    hive_visitor_t vis = { hive_apply_key, hive_apply_value, &loaded };
+    hive_applied_t applied = { ch, 0 };
+    uint32_t keys, values;
+    hive_visitor_t vis = { hive_apply_key, hive_apply_value, &applied };
 
     if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0)
         return -1;
-    return (int)loaded;
+    return (int)applied.values;
 }
 
 static void hive_log_load(const hive_image_t *img, const char *filepath, int room, int loaded)
@@ -3901,7 +3943,7 @@ static int hive_load_image(const hive_image_t *img, const char *filepath, reg_ke
 {
     uint64_t flags = reg_enter();
     int room = hive_image_has_room_locked(img, root, 0);
-    int loaded = room ? hive_apply_image_locked(img, root) : -1;
+    int loaded = room ? hive_apply_image_locked((reg_changes_t *)0, img, root) : -1;
 
     reg_leave(flags);
     hive_log_load(img, filepath, room, loaded);
@@ -3986,13 +4028,9 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
         rc = room ? reg_make_path_locked(&ch, base, path, 0, &key, &made) : ERROR_OUTOFMEMORY;
     }
     if (rc == ERROR_SUCCESS) {
-        loaded = hive_apply_image_locked(&img, key);
+        loaded = hive_apply_image_locked(&ch, &img, key);
         rc = loaded < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
         reg_mark_dirty_locked(key);       /* loaded into a hive, its keys are that hive's to save */
-        if (!made) {                      /* a key made for it was told of as a new name */
-            reg_note(&ch, key, REG_TELL_NAME);
-            reg_note(&ch, key, REG_TELL_LAST_SET);
-        }
     }
     reg_leave_tell(flags, &ch, (const char *)0);
     if (!room || rc == ERROR_SUCCESS)
@@ -4281,12 +4319,22 @@ int registry_test_hive_held_swap(uint32_t idx, uint8_t value)
 
 uint32_t registry_test_key_pool_swap(uint32_t next)
 {
-    return __atomic_exchange_n(&reg_key_pool_next, next, __ATOMIC_SEQ_CST);
+    uint64_t flags = reg_enter();
+    uint32_t was = reg_key_pool_next;
+
+    reg_key_pool_next = next;
+    reg_leave(flags);
+    return was;
 }
 
 uint32_t registry_test_value_pool_swap(uint32_t next)
 {
-    return __atomic_exchange_n(&reg_value_pool_next, next, __ATOMIC_SEQ_CST);
+    uint64_t flags = reg_enter();
+    uint32_t was = reg_value_pool_next;
+
+    reg_value_pool_next = next;
+    reg_leave(flags);
+    return was;
 }
 
 void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path)

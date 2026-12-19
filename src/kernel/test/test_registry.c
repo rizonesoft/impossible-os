@@ -1447,39 +1447,119 @@ static void test_registry_notify_every_change(void)
 
 /* A value is found through the index: one name compared for each, however many the
  * key holds and however alike their names begin. */
+static const char *many_value_name(uint32_t n)
+{
+    static char name[] = "AValueWhoseNameBeginsLikeEveryOther000";
+    uint32_t at;
+
+    for (at = sizeof(name) - 2u; at > sizeof(name) - 5u; at--, n /= 10u)
+        name[at] = (char)('0' + n % 10u);
+    return name;
+}
+
+#define MANY_VALUES 200u
+
+/* How many of the values are not as they should be: there with their number, or gone
+ * where `every` divides the number. */
+static uint32_t many_values_wrong(HKEY k, uint32_t every)
+{
+    uint32_t n, wrong = 0;
+
+    for (n = 0; n < MANY_VALUES; n++) {
+        uint32_t got = 0, size = sizeof(got), type;
+        long rc = RegQueryValueEx(k, many_value_name(n), NULL, &type, (uint8_t *)&got, &size);
+
+        wrong += every && n % every == 0 ? rc != ERROR_FILE_NOT_FOUND : rc != ERROR_SUCCESS || got != n;
+    }
+    return wrong;
+}
+
 static void test_registry_value_index(void)
 {
-    char name[] = "AValueWhoseNameBeginsLikeEveryOther000";
-    uint32_t mark = registry_test_value_pool_swap(0), n, pass, missing = 0;
-    const uint32_t count = 200u;
+    uint32_t mark = reg_values_used(), n, wrong = 0, left = 0;
     HKEY k = (HKEY)0;
 
-    (void)registry_test_value_pool_swap(mark);
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\ManyValues", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) !=
         ERROR_SUCCESS) {
         TEST_ASSERT(0, "a key");
         return;
     }
-    for (pass = 0; pass < 2u; pass++) {
-        (void)registry_test_value_compares();
-        for (n = 0; n < count; n++) {
-            uint32_t at = sizeof(name) - 2u, got = 0, size = sizeof(got), type, left = n;
+    (void)registry_test_value_compares();
+    for (n = 0; n < MANY_VALUES; n++)
+        wrong += RegSetValueEx(k, many_value_name(n), 0, REG_DWORD, (const uint8_t *)&n, 4) != ERROR_SUCCESS;
+    TEST_ASSERT_EQ(wrong, 0u, "two hundred values are set");
+    TEST_ASSERT(registry_test_value_compares() <= MANY_VALUES + 8u, "comparing few");
+    TEST_ASSERT_EQ(many_values_wrong(k, 0), 0u, "every value is found");
+    TEST_ASSERT(registry_test_value_compares() <= MANY_VALUES + 8u, "comparing one name each");
+    TEST_ASSERT_EQ(RegDeleteValue(k, "avaluewhosenamebeginslikeeveryother000"), ERROR_SUCCESS, "one goes, in any case");
+    for (n = 3; n < MANY_VALUES; n += 3u)
+        wrong += RegDeleteValue(k, many_value_name(n)) != ERROR_SUCCESS;
+    TEST_ASSERT_EQ(wrong, 0u, "and every third");
+    TEST_ASSERT_EQ(many_values_wrong(k, 3u), 0u, "those are gone, and every other is still found");
+    for (; left < MANY_VALUES; left++) {
+        char name[64];
+        uint32_t len = sizeof(name);
 
-            for (; at > sizeof(name) - 5u; at--, left /= 10u)
-                name[at] = (char)('0' + left % 10u);
-            if (pass == 0)
-                missing += RegSetValueEx(k, name, 0, REG_DWORD, (const uint8_t *)&n, 4) != ERROR_SUCCESS;
-            else
-                missing += RegQueryValueEx(k, name, NULL, &type, (uint8_t *)&got, &size) != ERROR_SUCCESS || got != n;
-        }
-        TEST_ASSERT_EQ(missing, 0u, pass ? "every value is found" : "two hundred values are set");
-        TEST_ASSERT(registry_test_value_compares() <= count + 8u, pass ? "comparing one name each" : "comparing few");
+        if (RegEnumValue(k, left, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
     }
-    TEST_ASSERT_EQ(RegDeleteValue(k, "avaluewhosenamebeginslikeeveryother007"), ERROR_SUCCESS, "one goes, in any case");
-    TEST_ASSERT_EQ(RegDeleteValue(k, "AValueWhoseNameBeginsLikeEveryOther007"), ERROR_FILE_NOT_FOUND, "and is gone");
+    TEST_ASSERT_EQ(left, MANY_VALUES - (MANY_VALUES + 2u) / 3u, "and listed");
+    for (n = 0; n < MANY_VALUES; n += 3u)
+        wrong += RegSetValueEx(k, many_value_name(n), 0, REG_DWORD, (const uint8_t *)&n, 4) != ERROR_SUCCESS;
+    TEST_ASSERT(wrong == 0 && many_values_wrong(k, 0) == 0, "and all are there again when they are set again");
     (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\ManyValues");
     (void)registry_test_value_pool_swap(mark);
+}
+
+/* A string is given whole or not at all. */
+static void test_registry_whole_strings(void)
+{
+    static char big[2048];
+    char four[4] = { 'x', 'x', 'x', 'x' }, five[5];
+    const char *const env = "System\\Environment";
+    uint32_t size, type = 0, n, wrong = 0;
+    HKEY k = (HKEY)0, e = (HKEY)0;
+    char sixty[61];
+
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\Whole", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, env, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &e, NULL);
+    TEST_ASSERT(k != (HKEY)0 && e != (HKEY)0, "two keys");
+    (void)RegSetValueEx(k, "Bare", 0, REG_SZ, (const uint8_t *)"ABCD", 4);
+    (void)RegSetValueEx(k, "Ended", 0, REG_SZ, (const uint8_t *)"ABC", 4);
+    TEST_ASSERT_EQ(RegGetString(k, "Bare", four, sizeof(four)), ERROR_MORE_DATA,
+                   "four letters and no end do not fit in four bytes");
+    TEST_ASSERT_EQ(four[0], '\0', "and no part of them is given");
+    TEST_ASSERT(RegGetString(k, "Bare", five, sizeof(five)) == ERROR_SUCCESS && notify_streq(five, "ABCD"),
+                "in five they do");
+    TEST_ASSERT(RegGetString(k, "Ended", four, sizeof(four)) == ERROR_SUCCESS && notify_streq(four, "ABC"),
+                "and three with their end fit in four");
+
+    __builtin_memset(sixty, 'e', sizeof(sixty) - 1u);
+    sixty[sizeof(sixty) - 1u] = '\0';
+    (void)RegSetString(e, "RsSixty", sixty);
+    __builtin_memset(big, 0, sizeof(big));
+    for (n = 0; n < 20u; n++)
+        __builtin_memcpy(big + n * 9u, "%RsSixty%", 9);
+    (void)RegSetValueEx(k, "Grows", 0, REG_EXPAND_SZ, (const uint8_t *)big, 181u);
+    size = 0;
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_ANY, &type, NULL, &size), ERROR_SUCCESS, "a size is asked");
+    TEST_ASSERT_EQ(size, 1201u, "and is that of the whole expansion");
+    size = 1200u;
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_ANY, &type, big, &size), ERROR_MORE_DATA,
+                   "a byte less is too small");
+    TEST_ASSERT_EQ(size, 1201u, "and the size is told");
+    size = sizeof(big);
+    TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_ANY, &type, big, &size), ERROR_SUCCESS, "and it is given");
+    for (n = 0; n < 1200u; n++)
+        wrong += big[n] != 'e';
+    TEST_ASSERT(wrong == 0 && big[1200] == '\0' && size == 1201u && type == REG_SZ, "whole");
+    TEST_ASSERT_EQ(reg_expand_sz("%RsSixty%", big, 60u), 0u, "an expansion that does not fit is none");
+    TEST_ASSERT_EQ(reg_expand_sz("%RsSixty%", big, 61u), 61u, "and one that does is its length");
+    (void)RegDeleteValue(e, "RsSixty");
+    (void)RegCloseKey(e);
+    (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\Whole");
 }
 
 static uint32_t stop_record_value(const char *name)
@@ -1503,9 +1583,12 @@ static void test_registry_stop_record(void)
                     stop_record_value("Param1") == 0x11u &&
                     stop_record_value("Param4") == 0x44444444u,
                 "the code and its parameters are kept");
+    TEST_ASSERT_EQ(registry_test_stop_interruptible(), 0u, "written with interrupts off");
+    TEST_ASSERT(irqs_enabled(), "which are on again after");
     flags = registry_test_lock();
     registry_record_stop(0xFFFFu, params, 1u);
     registry_test_unlock(flags);
+    TEST_ASSERT(irqs_enabled(), "with interrupts as they were");
     v = stop_record_value("Code");
     TEST_ASSERT_EQ(v, 0xABCDu, "with the lock held it writes nothing, and comes back");
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\LastBugCheck");
@@ -1933,6 +2016,7 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: notify callback mutation", test_registry_notify_callback_mutation, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify deletetree values", test_registry_notify_deletetree_values, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify every change", test_registry_notify_every_change, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a string is given whole", test_registry_whole_strings, TEST_CAT_ABI);
     test_suite_register_cat("Registry: values are found by an index", test_registry_value_index, TEST_CAT_ABI);
     test_suite_register_cat("Registry: the stop screen's record", test_registry_stop_record, TEST_CAT_ABI);
     test_suite_register_cat("Registry: NT services by handle", test_nt_key_by_handle, TEST_CAT_ABI);

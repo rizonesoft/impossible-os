@@ -231,7 +231,7 @@ const char *reg_type_name(uint32_t type);
  * Looks up variables via the registry under HKLM\System\Environment.
  * Writes the expanded string to 'dst' (max 'dst_size' bytes).
  * Returns the number of bytes written (including null terminator),
- * or 0 on error / buffer too small. */
+ * or 0 on error / buffer too small ('dst' then holds the start of it). */
 uint32_t reg_expand_sz(const char *src, char *dst, uint32_t dst_size);
 
 /* ---- REG_MULTI_SZ helpers ----
@@ -601,6 +601,8 @@ const char *hive_source_for_test(const char *path, char *out);
  * lock that every change is made under, each since the last call. */
 uint32_t registry_test_mark_count(void);
 uint32_t registry_test_unlocked_marks(void);
+/* 1 when the last stop record was written with interrupts on. */
+uint32_t registry_test_stop_interruptible(void);
 uint32_t registry_test_unlocked_reads(void);
 /* 1 while a save of the hive at PATH runs. */
 int registry_test_save_locked(const char *path);

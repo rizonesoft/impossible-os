@@ -61,8 +61,8 @@ A lock of the file system, the Object Manager or the page allocator is never tak
 A change tells its watchers once the lock is free:
 
 - A watcher hears once of each kind of change (a name, a value) that one call made, with the path of the first key it concerned. The path is empty when that key has gone since.
-- A callback may use the registry. Four callbacks deep on one thread, further changes tell nobody; callbacks on another CPU do not count.
-- `RegUnregisterNotify()` waits for a callback that is still running elsewhere, so the caller may free its context afterwards. Where it cannot wait (inside a callback, or at raised IRQL) it returns `ERROR_IO_PENDING`: the watcher is off, and asking again waits for that last call.
+- A callback may use the registry. Four callbacks deep on one kernel stack, further changes tell nobody; callbacks of other threads and CPUs do not count.
+- `RegUnregisterNotify()` waits for a callback that is still running elsewhere, so the caller may free its context afterwards. Where it cannot wait (inside a callback, or at raised IRQL) it returns `ERROR_IO_PENDING`: the watcher is off, and asking again from outside a callback waits for that last call. A callback that takes itself off gets this answer too.
 
 A stop screen writes its record through `registry_record_stop()`, which gives up after a bounded wait when the CPU that holds the lock has stopped.
 
