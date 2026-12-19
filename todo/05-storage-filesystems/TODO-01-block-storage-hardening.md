@@ -44,6 +44,7 @@ title: "TODO-01 -- Block Storage Hardening"
 | ⭐  |   6   | §6 Block device I/O metrics -- per-device counters, `blkdev_stats()`, `iostat`      | `blkdev.c` dispatch path (all drivers registered)    |  [ ]   |
 | ⭐  |   7   | §7 Block-level disk cache -- LRU sector cache, write-back 5 s, `cache_invalidate()` | §1 + §2 (flush/error path used by cache eviction)    |  [ ]   |
 | ⭐  |   8   | §8 Block-I/O QoS -- per-owner IOPS/bandwidth caps, period refill, backpressure      | §6 (dispatch counters), D02 T25 §7 (rate record)     |  [ ]   |
+| 💎  |   9   | §9 VirtIO-blk settings and facts -- read and written once the registry is there     | D02 T35 §1                                           |  [ ]   |
 
 > §6 (I/O metrics) and §7 (block-level LRU cache) are `⭐` exclusive: Windows exposes I/O counters only through PDH/ETW; Linux exposes them only through procfs. Impossible OS embeds live counters directly in `blkdev_t` and exposes them through both a kernel API and the Task Manager, eliminating the indirection of a separate monitoring daemon. The in-kernel LRU sector cache is a single write-back layer shared by all filesystem drivers -- neither Windows nor Linux unifies this at the `blkdev` level without a more complex page cache or request queue abstraction.
 
@@ -197,6 +198,25 @@ Enforce the I/O rate-limit records published by the quota subsystem at the `blkd
 - [ ] Commit: `"blkdev: per-owner I/O QoS -- IOPS and bandwidth caps with period refill"`
 
 **Test checkpoint:** a caller capped at N IOPS completes no more than N operations per period across two consecutive periods; a bytes-per-second cap limits throughput without returning an I/O error; read, write, and control caps apply independently; an uncapped caller is unaffected by another caller's cap.
+
+## 9. VirtIO-blk Reads Its Settings Once the Registry Is There
+
+> **Spawned-by:** root
+
+The driver starts before the registry exists, since the hives may be on its disk. So every setting it reads in `virtio_blk_init()` reads as missing, and every fact it writes there is lost: an administrator who turns adaptive polling, request merging, prefetch, latency tracking, FUA or inline encryption on or off under `HKLM\SYSTEM\Drivers\VirtIO` changes nothing, though the setting itself survives a restart since 02-kernel-core/TODO-35 §1.
+
+**Files:** `src/kernel/drivers/virtio/blk_init.c`, `blk_merge.c`, `blk_prefetch.c`, `blk_crypto.c`, `blk_zoned.c` (extend), `src/kernel/main/boot_storage.c` (one call after the defaults)
+
+- [ ] One entry point, called after the hives and the defaults are in, applies every saved setting to the running driver
+- [ ] The defaults are added only where there is no value (`reg_default_dword`), so a start never writes over a setting
+- [ ] The facts (lifetime, queue mapping, I/O mode, zones, encryption) are written there too, under `HKLM\HARDWARE\VirtIO`
+- [ ] A setting changed on the running system applies without a restart, or the docs page says which ones wait for one
+- [ ] A setting turned off on a VirtIO machine is off after a restart (boot matrix or host harness on a kept disk)
+- [ ] Commit: `"drivers: virtio-blk applies its saved settings"`
+
+**Test checkpoint:** with `AdaptivePolling\Enabled` set to 0, the next start logs adaptive polling as disabled. Test on: QEMU TCG and KVM with a VirtIO disk.
+
+---
 
 ## OS Comparison
 

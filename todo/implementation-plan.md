@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1123 of 3035 sections complete (37%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1123 of 3036 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2192,6 +2192,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T01 §3`  | AHCI Native Command Queuing (NCQ)                                       | none  |     8 |
 | [ ]  | `D05 T01 §4`  | AHCI Error Recovery                                                     | none  |     9 |
 | [ ]  | `D05 T01 §5`  | AHCI SMART Read                                                         | none  |     5 |
+| [ ]  | `D05 T01 §9`  | VirtIO-blk Reads Its Settings Once the Registry Is There                | none  |     6 |
 
 ### Phase 6 -- Desktop foundation
 
