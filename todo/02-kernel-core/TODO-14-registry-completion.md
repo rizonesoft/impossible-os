@@ -711,7 +711,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - **No caller memory faults under the lock.** The NT handlers copy names and paths in first, as they do values already. A handle is checked by address and use before it is read.
 > - **A watcher hears once of each kind of change a call made.** While it works, a call notes each changed key against the watchers that see it: per watcher and kind (name, value), the first key that matched. After release each callback runs with nothing held, newest registration first, its path built then and empty if the key has gone. A watcher registered after the change does not see it.
 > - **Watcher lifetime.** A running callback is on a list (watcher id, thread), whatever happened to its watcher since. `RegUnregisterNotify` waits by that id for runs on other threads, also when the key's deletion had already removed the watcher, so the context may be freed once it returns. From inside a callback, or where a thread cannot sleep, it returns `ERROR_IO_PENDING` instead while a run remains, and is called again.
-> - **Rounds (changed after the performance pass):** a change made inside a callback joins the call that is telling, and is told when the round is over: once to each watcher, in four rounds at most. Callbacks never nest, so 64 watchers that each write what all watch cost 256 calls; nested four deep they cost 17 million.
+> - **Rounds (changed after the performance pass):** a change made inside a callback joins the call that is telling, and is told when the round is over: once to each watcher, in four rounds at most. Callbacks never nest, so 64 watchers that each write what all watch cost 256 calls; nested four deep they cost 17 million. The record of a change is on one list from the hold that makes it to its last callback; a watcher taken off takes its bits out of every record.
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
 > - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold. The parent of the topmost key made is reported, and a load whose key a callback then removed returns `ERROR_KEY_DELETED`.
 > - **The NT handlers hold no key pointer.** Delete, rename and unload work by handle or path in one hold, rights included, and a query copies the name and the counts together.
@@ -776,6 +776,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 
 - [x] An expanded value has one type and one size, whatever the room it is read into (redesign plan pass)
 - [x] A task that ends takes its threads' calls to watchers with it, with a test of its own (round 4)
+- [x] A thread that ends inside a callback leaves nothing untold: a deferred call tells the watchers it had not come to (round 6)
 - [x] Shorter holds: the watchers in order in one pass, a clear tells its key once, a new key's path is walked once (performance pass)
   - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 

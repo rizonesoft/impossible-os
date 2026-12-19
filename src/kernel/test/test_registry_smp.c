@@ -703,6 +703,92 @@ static void test_registry_callback_fan_out(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
+static HKEY s_rs_next_key;
+
+static void rs_write_and_end(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)value; (void)ctx;
+    (void)RegSetDword(s_rs_next_key, "V", 1);
+    __atomic_store_n(&s_rs_inside, 1u, __ATOMIC_RELEASE);
+    thread_exit(0);
+}
+
+/* A thread that ends in a callback leaves nothing untold: not the watchers it had not
+ * come to yet, and not those of what the callback changed. */
+static void test_registry_thread_end_tells_the_rest(void)
+{
+    uint32_t later = 0, next = 0, i;
+    uint64_t ids[3];
+    int tid;
+
+    s_rs_fan_key = s_rs_next_key = (HKEY)0;
+    s_rs_inside = 0;
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\First", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &s_rs_fan_key,
+                         NULL);
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Next", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &s_rs_next_key,
+                         NULL);
+    ids[0] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_heard, &later, 0);
+    ids[1] = reg_notify_register(s_rs_next_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_heard, &next, 0);
+    ids[2] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_write_and_end, (void *)0, 0);
+    tid = kthread_create(rs_write_key, s_rs_fan_key, 0);
+    TEST_ASSERT(ids[0] && ids[1] && ids[2] && tid >= 0, "a thread that writes a key with two watchers");
+    if (tid >= 0)
+        (void)thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(s_rs_inside, 1u, "ends in the first of them");
+    for (i = 0; i < 1000000u; i++) {
+        if (__atomic_load_n(&later, __ATOMIC_ACQUIRE) && __atomic_load_n(&next, __ATOMIC_ACQUIRE))
+            break;
+        thread_yield();
+    }
+    for (i = 0; i < 3u; i++)
+        TEST_ASSERT_EQ(RegUnregisterNotify(ids[i]), ERROR_SUCCESS, "each comes off, its last call over");
+    TEST_ASSERT_EQ(later, 1u, "the second hears once all the same");
+    TEST_ASSERT_EQ(next, 1u, "and so does the one of the key the first wrote");
+    (void)RegCloseKey(s_rs_fan_key);
+    (void)RegCloseKey(s_rs_next_key);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
+static uint32_t s_rs_named, s_rs_unnamed;
+
+static void rs_names(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)ctx;
+    if (value)
+        s_rs_named++;
+    else
+        s_rs_unnamed++;
+}
+
+static void rs_write_other(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)ctx;
+    if (value)
+        (void)RegSetDword(s_rs_fan_key, "Other", 1);
+}
+
+/* A watcher whose turn comes after another one changed the key hears of both changes
+ * in one call, which names neither value. */
+static void test_registry_callback_joins_changes(void)
+{
+    uint64_t ids[2];
+
+    s_rs_fan_key = (HKEY)0;
+    s_rs_named = s_rs_unnamed = 0;
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Join", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &s_rs_fan_key,
+                         NULL);
+    ids[0] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_names, (void *)0, 0);
+    (void)RegSetDword(s_rs_fan_key, "V", 0);
+    TEST_ASSERT(s_rs_named == 1u && s_rs_unnamed == 0, "one value's change names it");
+    ids[1] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_write_other, (void *)0, 0);
+    (void)RegSetDword(s_rs_fan_key, "V", 1);
+    TEST_ASSERT(s_rs_named == 1u && s_rs_unnamed == 1u, "two are told at once, without a name");
+    (void)RegUnregisterNotify(ids[0]);
+    (void)RegUnregisterNotify(ids[1]);
+    (void)RegCloseKey(s_rs_fan_key);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
 static uint64_t s_rs_swap_ids[2];
 static uint32_t s_rs_swap_calls, s_rs_swap_heard;
 
@@ -759,6 +845,10 @@ void test_register_registry_smp(void)
     test_suite_register_cat("Registry: callbacks that write, on two CPUs", test_registry_smp_callback_rounds,
                             TEST_CAT_ABI);
     test_suite_register_cat("Registry: every watcher writes what all watch", test_registry_callback_fan_out,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a thread that ends in a callback leaves nothing untold",
+                            test_registry_thread_end_tells_the_rest, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: two changes told in one call", test_registry_callback_joins_changes,
                             TEST_CAT_ABI);
     test_suite_register_cat("Registry: a watcher replaced before its round", test_registry_callback_swaps_watcher,
                             TEST_CAT_ABI);
