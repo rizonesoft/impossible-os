@@ -979,6 +979,9 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
   - P3, performance pass 13 of section 17, `src/kernel/registry.c` `hive_open_write`, which asks for a create first
 - [ ] A save computes the checksum of its own copy once
   - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`, whose check of the finished image computes it again
+- [ ] A hive folder's name is left alone when another caller fills it between the check and the repair, or when it cannot be read again
+  - P3, reconciliation 3 of TODO-14 §17, `src/kernel/registry.c` `hive_ensure_dirs`: the check and the removal are two operations; one IXFS operation under the volume lock must do both, with a test that fills the name just before the removal
+  - P3, round 4 of 02-kernel-core/TODO-14 §17: the recheck in `hive_ensure_dirs` is there, but no test fails without it; this section gives it its first caller
 - [ ] The folder that holds all four hives is looked for once in a save or a load, not once for each hive
 - [ ] A save walks the tree once, not three times (size, use and bytes), and allocates only the image it writes (section 14, first performance pass)
   - P3, performance pass 14 of section 17, `src/kernel/registry.c` `hive_ensure_dirs`

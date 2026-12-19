@@ -54,13 +54,13 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |    42 |
 | [x]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
 | [x]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    56 |
-| [ ]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                            | none  |    10 |
+| [ ]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                            | none  |    14 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     6 |
 | [ ]  | `D02 T14 §21` | Review follow-up: Registry SMP Synchronization                                                 | none  |     2 |
 | [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                              | none  |     5 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                              | none  |     5 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none  |    14 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |     9 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none  |    10 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none  |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none  |     7 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none  |   103 |
@@ -288,4 +288,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=510b72da7ece9ccf4a82caff830b121ce14e9bea1207b3b28e677438ff7d6b08 -->
+<!-- track: end sha256=d7e904815a21e61881118511f32c0e285984612cb5c406a9aab2d1f32c0c0be9 -->

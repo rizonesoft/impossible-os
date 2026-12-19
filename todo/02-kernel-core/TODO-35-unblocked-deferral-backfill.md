@@ -75,13 +75,24 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 No registry setting survives a restart until this section ships: `registry_load_hives()` is what switches saving on. The hazard is the tree's locking: a load, the journal and a periodic writer run while other CPUs change keys. The lock is built in one place, [Registry SMP Synchronization](TODO-14-registry-completion.md#14-registry-smp-synchronization), and this section starts after it. The save path itself is proven by [Hive Recovery Proves Each Copy Before It Writes](TODO-14-registry-completion.md#17-hive-recovery-proves-each-copy-before-it-writes).
 
+**Design.**
+
+1. **Load first, then defaults.** Boot makes the root keys, loads the hives, and only then adds each default that is missing, so a default never writes over a setting. The consumers that read policy at boot (idle, log levels, heap, code pages) run after both.
+2. **Facts of this boot are never saved.** What the firmware and the hardware say is written at each boot into volatile keys: all of `HKLM\HARDWARE`, which stops being a hive, as on Windows, and the boot, firmware and Secure Boot keys under `HKLM\SYSTEM`. The offered entropy and the cached benchmark stay saved.
+3. **A value worked out from this machine is no default.** The heap limit is written only when someone sets it, so more memory still raises it.
+4. **A worker thread saves.** One kernel thread looks at the marks every 5 s and saves what changed; the desktop thread saves nothing. Shutdown and restart still save what is marked before the volumes close.
+5. **A boot that runs the kernel tests saves nothing.** It keeps the registry in memory, as today, because the tests change settings at will.
+6. **Every boot is numbered**, in a saved value as Windows does (`BootId`), and the number is logged. The second boot of a machine proves the restart by it.
+
+- [ ] A default is added only where there is no value, so a changed setting stays changed
+- [ ] Hardware and firmware facts live in volatile keys, and `HARDWARE` is no saved hive
+- [ ] The automatic heap limit is not stored as a setting
+- [ ] Each boot adds one to a saved boot number and logs it
+- [ ] A boot that runs the kernel tests neither loads nor saves hives
 - [ ] Remove the `boot_storage.c` readiness-withholding workaround once the tree is locked, and publish `SUBSYS_REGISTRY` at its natural point; keep the panic-path gate honest.
-- [ ] Wire `registry_load_hives()` into boot after `registry_populate_defaults()`; diagnose the GPF the original attempt hit rather than re-deferring on it.
+- [ ] Wire `registry_load_hives()` into boot before `registry_populate_defaults()`; diagnose the GPF the original attempt hit rather than re-deferring on it.
 - [ ] A two-boot leg of the boot matrix: a setting written in the first boot is there in the second, after a clean restart and after a power cut
   - It also loads the backup while the hive cannot be read, and proves the two flushes after the fault clears leave the newer copy alone
-- [ ] A hive folder's name is left alone when another caller fills it between the check and the repair, or when it cannot be read again
-  - P3, reconciliation 3 of TODO-14 §17, `src/kernel/registry.c` `hive_ensure_dirs`: the check and the removal are two operations; one IXFS operation under the volume lock must do both, with a test that fills the name just before the removal
-  - P3, round 4 of 02-kernel-core/TODO-14 §17: the recheck in `hive_ensure_dirs` is there, but no test fails without it; this section gives it its first caller
 - [x] One hive that fails to save hides no other: every hive is tried, each failure is logged, and the caller gets the count (`registry_flush_checked`)
 - [x] A journal is dropped only once its copy into the hive reached the device (`hive_settle_old`, shipped with 02-kernel-core/TODO-14 §17)
 - [x] A hive is read once: the image that was checked is the one loaded (`hive_load_best`, shipped with 02-kernel-core/TODO-14 §17)
