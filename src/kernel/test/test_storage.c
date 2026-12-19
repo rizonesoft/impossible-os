@@ -186,7 +186,9 @@ static void test_ahci_port_release_frees(void)
 
     TEST_ASSERT(ahci_fixture_fill(&p, 32), "fixture buffers allocated");
     TEST_ASSERT(p.cmdlist != (void *)p.cmdlist_raw, "DMA pointer is interior");
+    p.errors.cmd_failures = 1;
     ahci_port_release(&p);   /* regs NULL: no device, buffers freed */
+    TEST_ASSERT_EQ(p.errors.cmd_failures, 0u, "the next port in the slot starts its own error counts");
     TEST_ASSERT_EQ(p.active, 0, "released port is inactive");
     TEST_ASSERT(ahci_slot_clear(&p), "released slot is cleared");
     ahci_port_release(&p);   /* idempotent */
@@ -1870,7 +1872,7 @@ static void test_ahci_registry_told(void)
     ahci_tell_port(&port, &told);
     TEST_ASSERT(told_level(&port), "the next run writes the drive, by its own sectors, and the counts");
 
-    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0, KEY_ALL_ACCESS, &k);
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT, 0, KEY_ALL_ACCESS, &k);
     id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 1, told_delete_cb, NULL, 0);
     TEST_ASSERT(id != 0, "a watcher");
     for (i = 1; i < 10; i++) {

@@ -398,6 +398,8 @@ void ahci_port_release(struct ahci_port *p)
      * either way, so a later port that reuses the slot can never free buffers
      * a still-running engine owns. */
     ahci_port_drop_buffers(p, stopped);
+    /* The next port to take the slot starts its own counts. */
+    __builtin_memset(&p->errors, 0, sizeof(p->errors));
 }
 
 static int port_init(struct ahci_port *p, int port_num)
