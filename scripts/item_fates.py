@@ -37,11 +37,12 @@ import deferral_owners as own  # noqa: E402
 import mechanics  # noqa: E402
 
 USE = "item-fate"
-BATCH, BUDGET, ROOM = 6, 1200, 56000                       # items a question, seconds a run, characters the judge takes
+BATCH, BUDGET, ROOM = 6, 900, 56000      # items a question, seconds in which one may begin, characters the judge takes
 PRODUCT = ("src", "include", "user", "resources", "scripts", "tools", "Makefile", ".githooks", ".github")
 NAME = re.compile(r"`([A-Za-z_.][\w./-]{3,}?)(?:\(\))?`")
 TICKED = re.compile(r"^\s*- \[x\]\s+(.*)")
 TEST = re.compile(r"(^|/)tests?(/|_)|test_")
+CODE = mechanics.EXCERPT_CHARS - 100
 TESTS_FROM = "\n=== tests ===\n"
 STEP = 40                                                  # commits a run
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["items"], "properties": {"items": {
@@ -303,8 +304,9 @@ def fitting(one):
     return "\n".join(lines[i] for i in sorted(keep)) + "\n(lines that share no words with the item are left out)"
 
 
-def code(root, commit, names):
-    """The lines around each name the judge asked to see, the function it is defined in first."""
+def code(root, commit, names, files=()):
+    """The lines around each name the judge asked to see: the function of that name first, then its uses, those in FILES, which
+    the item's own changes touch, before the rest."""
     out = ""
     for name in [n.strip("`() ") for n in names[:4]]:
         if not re.fullmatch(r"[\w./-]{3,120}", name):
@@ -312,10 +314,11 @@ def code(root, commit, names):
         if "/" in name or name.endswith((".c", ".h", ".py", ".sh")):
             found = git(root, "grep", "-nE", "^[a-zA-Z].*\\(", commit, "--", f"*{name.rsplit('/', 1)[-1]}", check=False)
         else:
-            body = git(root, "grep", "-hWwE", f"^[a-zA-Z].*{re.escape(name)}\\(", commit, "--", "src", "include", check=False)
-            found = body[:1600] + "\n-- used at --\n" + git(root, "grep", "-nwF", "-C3", name, commit, "--", *PRODUCT, check=False)
-        out += f"=== {name} ===\n" + (found.replace(commit + ":", "").replace(commit + "-", "")[:2800] or "nowhere in the product") + "\n"
-    return out[:mechanics.EXCERPT_CHARS - 100]
+            body = git(root, "grep", "-hWE", f"^[a-zA-Z].*\\b{re.escape(name)}\\(", commit, "--", "src/*.c", "scripts/*.py", "tools/*.c", check=False)
+            near = git(root, "grep", "-nwF", "-C3", name, commit, "--", *files, check=False) if files else ""
+            found = body[:2600] + "\n-- used at --\n" + near[:900] + "\n" + git(root, "grep", "-nwF", name, commit, "--", *PRODUCT, check=False)
+        out += f"=== {name} ===\n" + (found.replace(commit + ":", "").replace(commit + "-", "")[:4200] or "nowhere in the product") + "\n"
+    return out[:3 * CODE]
 
 
 def evidence(root, commit, one, k, product, tests):
@@ -355,7 +358,9 @@ def judge(root, old, commit, items, ask=None, deadline=None):
                     break
         for part, held in asked:
             want = list(range(1, len(part) + 1))
-            answer = ask(USE, QUESTION, held, SCHEMA, root=root, deadline=deadline,
+            # A question that has begun is never cut short: killed half way, a paid call stays open in the judge's ledger and
+            # the judge refuses every use until it is settled by hand (2026-12-19, 35 minutes).
+            answer = None if deadline and time.monotonic() > deadline else ask(USE, QUESTION, held, SCHEMA, root=root,
                          accept=lambda a, want=want: sorted(e["n"] for e in a["items"]) == want and all(e["why"].strip() for e in a["items"]))
             said = {e["n"]: e for e in answer["items"]} if answer else {}
             for k, one in enumerate(part, 1):
@@ -368,9 +373,12 @@ def judge(root, old, commit, items, ask=None, deadline=None):
         return wanted
 
     wanted = put([(one, lambda k, one=one: evidence(root, commit, one, k, product, tests)) for one in items])
-    again = [(one, code(root, commit, wanted.get(id(one), []))) for one in items]
+    files = {id(one): list(dict.fromkeys(h.split()[0] for h in nearest(one["text"] + one["now"][:800], product).split("\n\n") if h.startswith(PRODUCT)))
+             for one in items if wanted.get(id(one))}
+    again = [(one, code(root, commit, wanted.get(id(one), []), files.get(id(one), []))) for one in items]
     put([(one, lambda k, one=one, seen=seen: [*evidence(root, commit, one, k, product, tests),
-                                              mechanics.excerpt(f"code you asked to see for item {k}", seen)]) for one, seen in again if seen])
+                                              *[mechanics.excerpt(f"code you asked to see for item {k}", seen[at:at + CODE])
+                                                for at in range(0, len(seen), CODE)]]) for one, seen in again if seen])
     return items
 
 

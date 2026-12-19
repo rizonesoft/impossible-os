@@ -169,6 +169,23 @@ def test_a_doubt_gets_one_more_look_at_the_code_it_names(repo):
     assert fates.judge(repo.root, head, head, [one], ask)[0]["verdict"] == "holds" and len(seen) == 2
 
 
+def test_a_question_that_began_is_not_cut_and_none_begins_late(repo):
+    calls = []
+
+    def ask(*_a, **k):
+        calls.append(k.get("deadline"))
+        return {"items": [{"n": 1, "verdict": "holds", "why": "y", "look": []}]}
+    one, head = {"file": "todo/a.md", "n": 1, "fate": "ticked", "text": "x", "now": ""}, repo.commit()
+    assert fates.judge(repo.root, head, head, [dict(one)], ask, fates.time.monotonic() + 60)[0]["verdict"] == "holds" and calls == [None]
+    assert fates.judge(repo.root, head, head, [dict(one)], ask, fates.time.monotonic() - 1)[0]["verdict"] is None and len(calls) == 1
+
+
+def test_the_code_shown_is_the_function_itself_whatever_follows_its_name(repo):
+    (repo.root / "src/reg.h").write_text("long RegMake(HKEY h);\n")
+    (repo.root / "src/reg.c").write_text("long RegMake(HKEY h, int x)\n{\n    flags = reg_enter();\n    return 0;\n}\n")
+    assert "reg_enter" in fates.code(repo.root, repo.commit(), ["RegMake"])
+
+
 def test_the_mark_moves_only_after_a_whole_run(repo, monkeypatch):
     state, old = repo.root / "state", repo.commit()
     state.mkdir()

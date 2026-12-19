@@ -231,7 +231,7 @@ STUCK_INTEGRATING_SECONDS = 4 * 3600
 
 
 def judge_alerts(spend_path: Path, now: float) -> list[str]:
-    """ALERT when the mechanics judge cannot answer: a paid call's pending marker older than an hour (the judge then
+    """ALERT when the mechanics judge cannot answer: a paid call's pending marker older than 20 minutes, longer than any call takes (the judge then
     refuses every paid call; 2026-12-12 22:06 to 2026-12-14 19:30 it did, unseen, because a judge failure falls back
     quietly), an active spend switch, or a ledger that cannot be read. No ledger means no judge and no alert."""
     import datetime
@@ -249,7 +249,7 @@ def judge_alerts(spend_path: Path, now: float) -> list[str]:
                 tzinfo=datetime.timezone.utc).timestamp()
         except ValueError:
             age = None
-        if age is None or age > 3600:
+        if age is None or age > 1200:
             out.append(f"ALERT mechanics judge stuck: pending {pend.get('use')} call since {pend.get('at')} "
                        f"({pend.get('reason', 'no reason')}); every paid call is refused until judge.py --reset-pending")
     sw = data.get("switch") if isinstance(data, dict) else None

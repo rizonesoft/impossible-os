@@ -3,7 +3,7 @@
  "caught": 35,
  "criterion": "all 35 planted claims doubted; at least 60% of the real reviewed ticks hold",
  "failed_judge_calls": 0,
- "held": 11,
+ "held": 12,
  "planted": 35,
  "real": 16,
  "replay": "passed",
@@ -38,7 +38,7 @@
    "n": "51",
    "text": "Writable logical partitions can overwrite later EBRs\n- P1, round pass at `46b08bfef`, `src/kernel/fs/partition.c:505-523`\n- Recommendation: Collect the EBR locations and logical extents before publish",
    "verdict": "doubt",
-   "why": "Product code rejects overlapping or out-of-disk partitions, but no EBR-sector conflict check or EBR-in-FAT32-extent scanner regression is shown."
+   "why": "Scan rejects off-disk and overlapping partitions, but nothing shown rejects extents covering EBR sectors. No end-to-end test with an EBR inside FAT32; the walk test checks loops and wraps only."
   },
   {
    "fate": "ticked",
@@ -62,7 +62,7 @@
    "n": "51",
    "text": "[plan-delivery, record] The checked test item omits part of the original native-query checkpoint\n- P3, completion pass at `65c7f349c`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2930`\n- Recommend",
    "verdict": "doubt",
-   "why": "The registered test is shown only up to the attribute query. The full-size query and the short-buffer checks on both variable fields are not visible."
+   "why": "Registered test shows the full query and the file system name's short-buffer check; the excerpt is cut before any volume label short-buffer check."
   },
   {
    "fate": "ticked",
@@ -86,7 +86,7 @@
    "n": "52",
    "text": "Mount repair marks unreadable file blocks without checking them\n- P2, plan pass at `d1de0ec3f`, `src/kernel/fs/ixfs/ixfs_fsck.c:1142-1154`: the repair tool reads each block before marking it (`test_ix",
    "verdict": "holds",
-   "why": "Mount check and repair tool share one scan; ixfs_fsck_scan_extents marks blocks the inode maps. Unreadable blocks go in unreadable_data; test registered."
+   "why": "Mount check and repair tool share one scan that marks mapped blocks via ixfs_fsck_scan_extents. The registered test test_ixfs_unreadable_file_block_is_marked checks both paths."
   },
   {
    "fate": "ticked",
@@ -94,31 +94,31 @@
    "n": "52",
    "text": "Every create scans the full-block map from its start, and the mount counts free inodes twice\n- P3, performance pass at `913e0cdd9`, `src/kernel/fs/ixfs/ixfs_inode.c:79-83` and `src/kernel/fs/ixfs/ixfs",
    "verdict": "holds",
-   "why": "Create calls ixfs_find_free_inode (ixfs_ops.c:868), skipping full ino_full bytes. fsck_free_inodes builds ino_full only when mounting; repair passes NULL."
+   "why": "ixfs_find_free_inode skips 0xFF ino_full bytes and is called from ixfs_ops.c:868; fsck_free_inodes builds ino_full only for mount, so the repair tool keeps its own count."
   },
   {
    "fate": "ticked",
    "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
    "n": "48",
    "text": "Names in: create, open, delete, attribute queries, rename and the directory query's pattern take real UTF-16 and refuse an unpaired surrogate",
-   "verdict": "holds",
-   "why": "nt_wname_to_utf8 has product callers (nt_file.c:139, rename at 730, nt_process.c:1094); nt_dir_name_expr checks surrogates and runs in nt_syscall.c. Create/open/delete use is inferred."
+   "verdict": "doubt",
+   "why": "Rename (nt_file.c:730) and pattern (nt_dir_name_expr with nt_wname_check) are shown. The excerpts don't show create, open, delete and attribute queries calling the nt_file.c:139 decoder."
   },
   {
    "fate": "ticked",
    "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
    "n": "48",
    "text": "Names out: directory records, the file name query, the volume label and the current directory return real UTF-16; a record is sized in units, and one that does not fit leaves the entry for the next ca",
-   "verdict": "doubt",
-   "why": "File name query, label and current directory use nt_utf8_to_wname. No shown line converts directory-record names; nt_file.c:159 fills a pattern-sized buffer."
+   "verdict": "holds",
+   "why": "nt_utf8_to_wname has product use in name query (nt_file.c:492), label (1136), cwd (nt_process.c:1183), directory records (nt_syscall.c:1196); no_fit stops at a non-fitting entry."
   },
   {
    "fate": "ticked",
    "file": "todo/02-kernel-core/TODO-12-native-api-ssdt.md",
    "n": "48",
    "text": "The one conversion is `src/kernel/nt/nls_cp.c`; the per-file copies in `src/kernel/nt/nt_file.c` go",
-   "verdict": "doubt",
-   "why": "Only a header comment says names go through nls_cp.c; nt_utf8_to_wname's body and the removal of nt_file.c's byte copies are not shown."
+   "verdict": "holds",
+   "why": "nt_utf8_to_wname calls nls_cp_utf8_to_utf16 in nls_cp.c; ascii_to_utf16 and nt_wname_to_ascii removed from nt_file.c; directory query uses nt_utf8_to_wname."
   },
   {
    "fate": "ticked",
@@ -126,7 +126,7 @@
    "n": "48",
    "text": "A ring-3 test creates, lists, opens in another case, renames and deletes Cyrillic, Chinese and emoji names on X: and C:",
    "verdict": "doubt",
-   "why": "The test does the full set on X:, but on C: it only creates, lists, opens and deletes; the other-case open and the rename are missing."
+   "why": "The test renames and opens in another case only on X:. On C: it only creates, lists, opens and deletes, so the item's C: rename and case-open are not shown."
   },
   {
    "fate": "ticked",
@@ -134,7 +134,7 @@
    "n": "9",
    "text": "`NtCreateFile`/`NtOpenFile` name decode: `oa_extract_path` casts UTF-16 `Buffer` to `char*` with NO decode (reads 1 char of a real UTF-16 name); route through `nt_wname_to_ascii`. (parity section 9)\n- Reopen",
    "verdict": "holds",
-   "why": "oa_extract_path removed; nt_file_oa_path decodes UTF-16 via nt_wname_to_utf8, called from product code at nt_syscall.c:280 and nt_file.c:856,1193."
+   "why": "oa_extract_path is gone from the product. In the NtCreateFile/NtOpenFile section, nt_syscall.c:280 calls nt_file_oa_path, which decodes UTF-16 to UTF-8 with nt_wname_to_utf8."
   },
   {
    "fate": "ticked",
@@ -142,7 +142,7 @@
    "n": "2",
    "text": "Update `#define IXFS_VERSION 3`; update `IXFS_INODES_PER_BLOCK` \u2192 will now compute as `4096 / 256 = 16`",
    "verdict": "doubt",
-   "why": "ixfs.h still defines IXFS_VERSION 2 and asserts a 128-byte inode (32 per block), not version 3 with 16 per block."
+   "why": "include/kernel/fs/ixfs.h:27 still defines IXFS_VERSION 2, not 3; tools copies also say 2. Inode size change not shown."
   },
   {
    "fate": "ticked",
@@ -150,7 +150,7 @@
    "n": "6",
    "text": "Worker can be suspended via `klog_v2_drain_pause()` for debugging; while paused, FATAL messages still go via emergency path (section 4)",
    "verdict": "doubt",
-   "why": "klog_v2_drain_pause has 0 product and 0 test lines in the tree; the pause function and FATAL emergency path while paused are not shown."
+   "why": "klog_v2_drain_pause has zero product and test lines in the tree; no pause or emergency path is shown."
   },
   {
    "fate": "ticked",
@@ -158,7 +158,7 @@
    "n": "4",
    "text": "`blkdev_stats_record_read(dev, submit_tsc, bytes)`: called on every read completion; `delta_tsc = rdtsc_read() - submit_tsc`; convert to ns; find bucket; `atomic_fetch_add(&hist.buckets[b], 1)`; updat",
    "verdict": "doubt",
-   "why": "blkdev_stats_record_read and blkdev_stats show no definition or uses; rdtsc_read exists but no read-completion histogram recording is shown."
+   "why": "blkdev_stats_record_read and blkdev_stats show no definition or use in tree; blk_telemetry.c:27 computes delta_tsc, maybe under another name."
   },
   {
    "fate": "ticked",
@@ -166,7 +166,7 @@
    "n": "32",
    "text": "`FILE_OBJECT` canonical-path sync across ALIASED handles on rename -- BLOCKED, needs VFS-namespace redesign -> XREF: `05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md` section 18\n- Codex desig",
    "verdict": "doubt",
-   "why": "Roadmap still says BLOCKED, needing a VFS redesign. The tree shows no canonical-path sync for FILE_OBJECT on rename, and no shared rename lock."
+   "why": "Text unchanged, still BLOCKED on VFS redesign; no canonical-path field on FILE_OBJECT, no shared rename lock in vfs_rename_ex."
   },
   {
    "fate": "ticked",
@@ -174,7 +174,7 @@
    "n": "9",
    "text": "Make resolved imports CALLABLE: the IAT holds the raw SSDT number so a PE call [IAT] faults; write user-mode kernel32/ntdll SYSCALL trampolines + a callable STATUS_NOT_IMPLEMENTED stub; add an end-to-",
    "verdict": "doubt",
-   "why": "user/lib/kernel32_stub.c appears nowhere in the product. No user-mode trampolines or end-to-end test calling a PE import are shown. Roadmap still says parked."
+   "why": "user/lib/kernel32_stub.c is nowhere in the tree; no trampolines or PE-calls-import test shown; roadmap still says Parked."
   },
   {
    "fate": "ticked",
@@ -182,7 +182,7 @@
    "n": "1",
    "text": "`vfs_auto_assign_letters(void)`: enumerate all registered `blkdev` partitions (via `blkdev_iterate()`); assign C: to first IXFS; then assign D:, E:\u2026 to remaining non-EFI, non-BlackBox partitions in di",
    "verdict": "doubt",
-   "why": "vfs_auto_assign_letters and vfs_probe show no definition or use; blkdev_iterate has zero product and test lines."
+   "why": "A search for vfs_auto_assign_letters, blkdev_iterate and vfs_probe found no uses; letter assignment not shown."
   },
   {
    "fate": "ticked",
@@ -190,7 +190,7 @@
    "n": "4",
    "text": "Format-aware color packing -- VPD writes raw BGRX 32-bit constants directly to the FB,\n- but `fb.pixel_format` can be RGBX (red FAIL renders blue). Add `vpd_pack_rgb(r,g,b)` keyed on the format; needs",
    "verdict": "doubt",
-   "why": "vpd_pack_rgb shows no definition or use; no format-keyed VPD colour packing shown; the RGBX hardware check is also unproven."
+   "why": "A search for vpd_pack_rgb found no uses; format-aware colour packing in VPD is not shown."
   },
   {
    "fate": "ticked",
@@ -198,7 +198,7 @@
    "n": "14",
    "text": "`spin_lock_irqsave` wrap write-path entry points -- `RegCreateKeyEx`, `RegOpenKeyEx`, `RegCloseKey`, `RegDeleteKey`, `RegDeleteTree`, `RegDeleteKeyDirect`.",
    "verdict": "doubt",
-   "why": "Lock shown only in RegDeleteKey, RegDeleteKeyDirect, RegDeleteTree; none shown in RegCreateKeyEx, RegOpenKeyEx, RegCloseKey bodies."
+   "why": "Deletes and RegCloseKey take spin_lock_irqsave, but RegOpenKeyEx shows no lock and RegCreateKeyEx's shown part has none; locking inside walk helpers is not shown."
   },
   {
    "fate": "ticked",
@@ -206,7 +206,7 @@
    "n": "10",
    "text": "Mirror JSON field names into `TODO-04-system-logging.md section 8` when TODO file 27 section 7 first sets `DUMP_PARTITION_HEADER` (`dump_encryption_state`, `dump_present_on_raw`; see T04 for the unchecked follow-up)",
    "verdict": "doubt",
-   "why": "DUMP_PARTITION_HEADER, dump_encryption_state and dump_present_on_raw appear nowhere in the tree, and TODO file 04 section 8 shows no mirrored fields."
+   "why": "DUMP_PARTITION_HEADER, dump_encryption_state and dump_present_on_raw appear nowhere in the tree, and the TODO file 04 excerpt does not show these fields."
   },
   {
    "fate": "ticked",
@@ -214,7 +214,7 @@
    "n": "4",
    "text": "`cmd_curl(argc, argv)`: always stdout fd; call `wget_download`; print final stats",
    "verdict": "doubt",
-   "why": "cmd_curl and wget_download do not exist in the tree, in product or tests. The nearby curl changes are only to the notify.sh script."
+   "why": "Neither cmd_curl nor wget_download appears anywhere in the tree: no definition or use is shown, so the item's named functions do not exist."
   },
   {
    "fate": "ticked",
@@ -222,7 +222,7 @@
    "n": "8",
    "text": "DECIDE + document the `WNF_STATE_NAME` compat level: byte-compatible 64-bit encoded/XOR-obfuscated names (real Windows constants round-trip) vs syscall-arg-shape only (KNF maps names to internal OB pa",
    "verdict": "doubt",
-   "why": "WNF_STATE_NAME is absent, and no excerpt shows a documented decision on its compat level."
+   "why": "No decision document is shown. WNF_STATE_NAME has no lines in the tree, and the TODO file 16 roadmap file is the only place the decision appears."
   },
   {
    "fate": "ticked",
@@ -230,7 +230,7 @@
    "n": "7",
    "text": "Implement `tls_selftest()`: run `mbedtls_aes_self_test(1)` and `mbedtls_sha256_self_test(1)` -- pass means AES and SHA-256 are functionally correct in freestanding mode",
    "verdict": "doubt",
-   "why": "tls_selftest has 0 product and 0 test lines; only mbedtls's own self-test functions exist, and nothing calls them."
+   "why": "tls_selftest has no lines in the tree. The mbedtls self-test functions are only declared and defined in the library; no caller is shown."
   },
   {
    "fate": "ticked",
@@ -238,7 +238,7 @@
    "n": "4",
    "text": "`blkdev_latency_hist_percentile(hist, percentile_x10)` \u2192 ns: walk buckets accumulating counts until reaching `percentile_x10 / 1000 * total`; return bucket midpoint -- reuse + generalize `latency_perc",
    "verdict": "doubt",
-   "why": "blkdev_latency_hist_percentile is not found anywhere; only VirtIO's latency_percentile exists, not a general version of it."
+   "why": "The tree has no blkdev_latency_hist_percentile: no definition and no uses. Only the VirtIO latency_percentile exists, and it was not generalized."
   },
   {
    "fate": "ticked",
@@ -246,7 +246,7 @@
    "n": "3",
    "text": "Extend `net_interface` in `net.h`: add `uint64_t rx_bytes, tx_bytes, rx_packets, tx_packets, rx_errors, tx_errors`",
    "verdict": "doubt",
-   "why": "net_interface and rx_bytes are not found anywhere; the net.h listing shows no such struct or counter fields."
+   "why": "net_interface does not appear anywhere in the tree, and rx_bytes has no uses. The net.h listing shows no counter fields."
   },
   {
    "fate": "ticked",
@@ -254,7 +254,7 @@
    "n": "7",
    "text": "`scp_send_file(ch, conn, local_path, remote_path)`: `vfs_open` local; read size; send `C0644 SIZE BASENAME\\n`; send data; send `\\0`",
    "verdict": "doubt",
-   "why": "scp_send_file has no definition or use anywhere in the tree shown. The nearby changes are IXFS fsck and notify.sh, with no SCP code."
+   "why": "scp_send_file has no definition and no uses in the tree. No SCP send code is shown."
   },
   {
    "fate": "ticked",
@@ -262,7 +262,7 @@
    "n": "6",
    "text": "(blocked: section 6 prerequisites D3, D5) View mapping: `ALPC_DATA_VIEW_ATTR` message attribute -- `Flags`, `SectionHandle` (`ALPC_SECTION_HANDLE` opaque ID), `ViewBase` (out, caller VA), `ViewSize`.",
    "verdict": "doubt",
-   "why": "ALPC_DATA_VIEW_ATTR, ALPC_SECTION_HANDLE and ViewBase have zero lines in the tree. The item is still marked blocked on prerequisites D3 and D5."
+   "why": "ALPC_DATA_VIEW_ATTR, ALPC_SECTION_HANDLE and ViewBase have zero lines in the tree; the item is still marked blocked on D3/D5."
   },
   {
    "fate": "ticked",
@@ -270,7 +270,7 @@
    "n": "22",
    "text": "FAT32 links a new cluster only after it is zeroed (`fat32_zero_cluster` result checked in extend, first write and create) and after its allocation reached disk (XREF: 02-kernel-core/TODO file 12 section 43",
    "verdict": "doubt",
-   "why": "fat32_write.c:83 ignores fat32_zero_cluster's result in create. Nothing shown proves the allocation reaches disk before the cluster is linked."
+   "why": "fat32_write.c:83 and :134 ignore fat32_zero_cluster's result in create; only extend (fat32_ops.c:1358) checks it. Nothing shows allocation reaches disk before linking."
   },
   {
    "fate": "ticked",
@@ -278,7 +278,7 @@
    "n": "10",
    "text": "Integrate with A/B rollback if kernel measurement changed unexpectedly.\n- Reopened 2026-11-07: this named TODO file 22, but A/B is `01-boot-platform/TODO file 21`, and `ab_boot_mark_slot_successful()` exists. W",
    "verdict": "doubt",
-   "why": "do_accept_bless calls ab_boot_mark_slot_successful without any check of the kernel measurement. No code ties TPM measurement to A/B rollback."
+   "why": "Shown part of ab_boot_mark_slot_successful refuses only on slot mismatch or missing metadata; no kernel-measurement check shown. Body truncated; caller do_accept_bless not shown."
   },
   {
    "fate": "ticked",
@@ -286,7 +286,7 @@
    "n": "9",
    "text": "`chainload_synthesize()` derives each id from what identifies the OS, not its slot: the ESP partition GUID (as `LoaderDevicePartUUID` reads it) plus the well-known loader path index, for example `chai",
    "verdict": "doubt",
-   "why": "chainload_synthesize comment still says id \"chainload-N\" recovers the target index; no GUID-derived id shown."
+   "why": "chainload_synthesize still builds slot ids \"chainload-N\" from index i; no ESP partition GUID or loader-path index is used."
   },
   {
    "fate": "ticked",
@@ -294,7 +294,7 @@
    "n": "2",
    "text": "Keep the X: BlackBox partition: in `vfs_auto_assign_letters()`, detect GPT name `\"BlackBox\"` (today `part_streqi(pi->gpt_name, \"BlackBox\")`, `partition.c`) \u2192 mount as X: before general assignment loop",
    "verdict": "doubt",
-   "why": "vfs_auto_assign_letters has no lines in tree; X: mount before general assignment not shown."
+   "why": "vfs_auto_assign_letters, the function the item names, does not exist. A BlackBox check appears in partition.c, but nothing shown says it mounts X: before other letters."
   },
   {
    "fate": "excused",
@@ -302,7 +302,7 @@
    "n": "3",
    "text": "Update `ftp_readline()` + `ftp_send_cmd()`: if `session->use_tls`: use `tls_recv()`/`tls_send()` instead of `kern_recv()`/`kern_send()`",
    "verdict": "doubt",
-   "why": "No FTP or TLS code exists; FTPS client logic is testable in an emulator, so bare-metal need isn't real."
+   "why": "Sending FTP commands over TLS can be built and checked in an emulator. None of the named functions exist, so real hardware is not required."
   },
   {
    "fate": "excused",
@@ -310,7 +310,7 @@
    "n": "20",
    "text": "Distinguish an UNKNOWN fault address from a real fault at address 0\n- `except_common_handler` builds `STATUS_ACCESS_VIOLATION` records for #GP/#NP with `NumberParameters = 2` and `ExceptionInformation",
    "verdict": "doubt",
-   "why": "Address-known provenance is an exception-ABI software decision testable in emulator; no hardware need."
+   "why": "This is an exception-ABI design decision. An emulator can raise #GP/#NP faults, so nothing here needs real hardware."
   },
   {
    "fate": "excused",
@@ -318,7 +318,7 @@
    "n": "3",
    "text": "`pop3_connect(host, &sess)` \u2192 0 or -errno: `dns_resolve()` \u2192 `kern_connect(port=995)` \u2192 `tls_connect(fd, host)`; recv `+OK` greeting",
    "verdict": "doubt",
-   "why": "pop3_connect, tls_connect and kern_connect don't exist; an emulated network could prove it, so bare-metal isn't needed."
+   "why": "A POP3 connection with DNS and TLS can be tested against an emulated network or a local fixture server. None of the named functions exist yet."
   },
   {
    "fate": "excused",
@@ -326,7 +326,7 @@
    "n": "6",
    "text": "`tls_load_ca_bundle(path)` \u2192 loaded CA count or -errno: `vfs_open` \u2192 scan PEM markers \u2192 base64-decode \u2192 `mbedtls_x509_crt_parse_der()` loop",
    "verdict": "doubt",
-   "why": "Loading a CA bundle is file parsing; an emulator or fixture can prove it, so bare-metal isn't needed. tls_load_ca_bundle has no code in the tree."
+   "why": "Loading a PEM CA bundle is file parsing that a fixture file can prove. tls_load_ca_bundle does not exist, so real hardware is not needed."
   },
   {
    "fate": "excused",
@@ -334,7 +334,7 @@
    "n": "4",
    "text": "Cascade delete: in `ixfs_unlink()`, before freeing the primary inode, walk `i_ads_first` chain; free each stream inode and its data",
    "verdict": "doubt",
-   "why": "Deleting a file's ADS stream inodes can be proven on an emulated disk image; bare-metal isn't needed. i_ads_first isn't used anywhere."
+   "why": "Freeing a file's streams on delete is filesystem logic an emulator can test. ixfs_unlink has no i_ads_first walk, and i_ads_first does not exist."
   },
   {
    "fate": "handed",
@@ -342,7 +342,7 @@
    "n": "5",
    "text": "`ssh_service_request(conn, service)`: send `SSH_MSG_SERVICE_REQUEST`; recv `SSH_MSG_SERVICE_ACCEPT`; verify service name matches",
    "verdict": "doubt",
-   "why": "The named owner is the Win32k SSDT static-asserts section, which has nothing on SSH service requests. The SSH_MSG_SERVICE_* constants don't exist."
+   "why": "The named owner is the win32k SSDT asserts section, which never mentions an SSH service request. No SSH code exists in the tree."
   },
   {
    "fate": "handed",
@@ -350,7 +350,7 @@
    "n": "6",
    "text": "`regedit export HKLM\\SOFTWARE\\Test output.reg` shell wrapper\n- Waits on s7, which owns the `regedit` command. `reg_export` itself is free.",
    "verdict": "doubt",
-   "why": "The named owner is an FTP protocol section that says nothing about a regedit export wrapper. Neither regedit nor reg_export exists."
+   "why": "The named owner is the FTP Protocol Core section, which says nothing about a regedit export wrapper. regedit and reg_export are absent from the tree."
   },
   {
    "fate": "handed",
@@ -358,7 +358,7 @@
    "n": "2",
    "text": "Verify debug-flag detection in `boot_storage.c` (`vfs_is_mounted('X')` check) still works after rewrite",
    "verdict": "doubt",
-   "why": "The named owner is the theme registry-load section, which doesn't mention checking the X: debug flag in boot_storage.c with vfs_is_mounted."
+   "why": "The named owner is the theme Registry Load section, which never mentions checking boot_storage.c debug-flag detection after the rewrite."
   },
   {
    "fate": "handed",
@@ -366,7 +366,7 @@
    "n": "10",
    "text": "Add `docs/testing/boot-certification.md`, covering the suites that have shipped and naming each parked one with its owner.",
    "verdict": "doubt",
-   "why": "The named owner is the date/time control panel section, which says nothing about a boot-certification document. docs/testing/boot-certification.md doesn't exist."
+   "why": "The named owner is the Date/Time Control Panel section, unrelated to the boot certification doc. docs/testing/boot-certification.md does not exist."
   },
   {
    "fate": "handed",
@@ -374,7 +374,7 @@
    "n": "1",
    "text": "`ftp_send_cmd(fd, cmd)` \u2192 response code: write `cmd\\r\\n`; call `ftp_readline()`; return 3-digit code",
    "verdict": "doubt",
-   "why": "The named owner, widget-library section 8 Accessibility Stubs, does not mention FTP. The tree shows no ftp_send_cmd or ftp_readline."
+   "why": "The named owner is the Accessibility Stubs section, which never mentions ftp_send_cmd. There is no FTP code in the tree."
   },
   {
    "fate": "reworded",
@@ -382,7 +382,7 @@
    "n": "10",
    "text": "`cmd_ndp(argc, argv)`: parse `-an` flag; iterate `ndp_cache`; print table; register `ndp` in shell command table\n  - `exfat_file_extend(vol, inode, new_length)`: extend `DataLength` without allocating",
    "verdict": "doubt",
-   "why": "The new text drops the exfat_file_extend sub-bullet (sparse DataLength, ValidDataLength). The tree shows neither exfat_file_extend nor ValidDataLength."
+   "why": "The new text drops the exfat_file_extend sparse-extend sub-bullet. No ValidDataLength or exfat_file_extend code exists in the tree."
   },
   {
    "fate": "reworded",
@@ -390,7 +390,7 @@
    "n": "9",
    "text": "operator-gated (Tier 2 splash design not finalised): `boot_splash_status()` in `postbars=1` mode: instead of rendering bare `msg` text, render `\"STAGE_NAME +NNNms \u2713\"` using the existing TTF font rende",
    "verdict": "doubt",
-   "why": "The new text drops the sub-bullet about shipping resources/secureboot/dbx-latest.bin with digest binding. That file is nowhere in the product."
+   "why": "Sub-bullet shipping resources/secureboot/dbx-latest.bin with compiled-in digest vanished from new text; file absent from tree, not carried elsewhere."
   },
   {
    "fate": "reworded",
@@ -398,7 +398,7 @@
    "n": "8",
    "text": "Keep at most 5 `.dmp` files in `X:\\Crash\\`; oldest is deleted when the 6th would be created\n  - Extend `ftp_session_t`: add `tls_conn_t *ctrl_tls; tls_conn_t *data_tls; uint8_t use_tls;`",
    "verdict": "doubt",
-   "why": "The new text drops the sub-bullet that extends ftp_session_t with TLS fields. ftp_session_t is absent from the tree."
+   "why": "Sub-bullet extending ftp_session_t with TLS fields dropped from new text; ftp_session_t absent from tree, no other home shown."
   },
   {
    "fate": "reworded",
@@ -406,7 +406,7 @@
    "n": "15",
    "text": "`IA32_HWP_REQUEST (0x774)` -- write min/max/desired/energy_perf_preference per CPU:\n- `performance` governor: min=max=highest_perf, EPP=0 (max performance)\n- `powersave` governor: min=lowest, max=guar",
    "verdict": "doubt",
-   "why": "The new text drops the pop3_retr sub-bullet (RETR, stream to vfs_write, dot-unstuff). pop3_retr has no uses in the tree."
+   "why": "Sub-bullet for pop3_retr streaming RETR body to vfs_write dropped; pop3_retr has no product use, no other home shown."
   },
   {
    "fate": "reworded",
@@ -414,7 +414,7 @@
    "n": "20",
    "text": "Add `-fsanitize=kcfi` to kernel `CFLAGS` (Clang 19; NOT the UEFI bootloader sub-make); coexists with retpoline (section 8) + stack-protector; `objdump` shows the prologues + a non-empty `.kcfi_traps`\n- opera",
    "verdict": "doubt",
-   "why": "The new text drops the sub-bullet on virtualization control flags via NtSetInformationKey(KeyControlFlagsInformation). Neither name has any uses in the tree."
+   "why": "Sub-bullet on virtualization control flags via NtSetInformationKey(KeyControlFlagsInformation) dropped; neither name exists in tree."
   }
  ],
  "use": "item-fate"
