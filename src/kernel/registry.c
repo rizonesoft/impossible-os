@@ -3993,8 +3993,9 @@ static int hive_check_payload(const hive_image_t *img)
                                  (uint32_t *)0) == 0 ? HIVE_WHOLE : HIVE_NONE;
 }
 
-/* Read the copy at PATH. The image is the caller's to free only when WHOLE. */
-static int hive_read_image(const char *path, hive_image_t *img)
+/* Read the file at PATH; one that does not open is UNREAD, whatever the reason.
+ * The image is the caller's to free only when WHOLE. */
+static int hive_read_file(const char *path, hive_image_t *img)
 {
     struct vfs_node *f = vfs_open(path, HIVE_VFS_O_READ);
     hive_header_t *hdr;
@@ -4002,7 +4003,7 @@ static int hive_read_image(const char *path, hive_image_t *img)
 
     img->buf = (uint8_t *)0;
     if (!f)
-        return vfs_name_state(path) == VFS_NAME_ABSENT ? HIVE_NONE : HIVE_UNREAD;
+        return HIVE_UNREAD;
     hdr = (hive_header_t *)pmm_alloc_run(1);
     if (hdr)
         rc = hive_read_header(f, path, hdr);
@@ -4026,6 +4027,15 @@ static int hive_read_image(const char *path, hive_image_t *img)
         pmm_free_run(hdr, 1);
     vfs_close(f);
     return rc;
+}
+
+/* Read the copy at PATH, for a caller that acts on one that is not there: only
+ * a name proven missing is NONE, at the cost of asking its folder again. */
+static int hive_read_image(const char *path, hive_image_t *img)
+{
+    int rc = hive_read_file(path, img);
+
+    return rc == HIVE_UNREAD && vfs_name_state(path) == VFS_NAME_ABSENT ? HIVE_NONE : rc;
 }
 
 /* Write an image over the copy at PATH and have the device hold it. */
@@ -4605,7 +4615,7 @@ int hive_load(const char *filepath, reg_key_t *root)
 
     if (!filepath || !root) return -1;
     if (!vfs_is_mounted(filepath[0])) return -1;
-    if (hive_read_image(filepath, &img) != HIVE_WHOLE)
+    if (hive_read_file(filepath, &img) != HIVE_WHOLE)
         return -1;
     rc = hive_load_image(&img, filepath, root);
     hive_image_free(&img);
@@ -4627,7 +4637,7 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
             return ERROR_INVALID_PARAMETER;
     if (p == path)
         return ERROR_INVALID_PARAMETER;
-    if (!vfs_is_mounted(filepath[0]) || hive_read_image(filepath, &img) != HIVE_WHOLE)
+    if (!vfs_is_mounted(filepath[0]) || hive_read_file(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
     base = reg_resolve_key(root);
     if (!hive_image_has_room(&img, filepath, reg_walk_path(base, path, 0), reg_count_missing_components(base, path))) {

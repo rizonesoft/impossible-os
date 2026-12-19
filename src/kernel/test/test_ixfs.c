@@ -4807,6 +4807,18 @@ static void test_hive_marks_once(void)
             }
             TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_SUCCESS, "whole again");
         }
+        {
+            char gone[] = "?:\\GONE";
+            uint32_t reads;
+
+            gone[0] = file[0];
+            vol->test_block_reads = 0;
+            TEST_ASSERT(vfs_open(gone, VFS_O_READ) == (struct vfs_node *)0, "a file that is not there");
+            reads = vol->test_block_reads;
+            vol->test_block_reads = 0;
+            TEST_ASSERT_EQ(hive_load_key(gone, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_BADDB, "does not load");
+            TEST_ASSERT(reads != 0 && vol->test_block_reads == reads, "and its folder is read once to know it");
+        }
         (void)registry_test_hive_dirty_swap(0, 0);
         from_name.Buffer = (uint16_t *)(uintptr_t)none;
         none[0] = file[0];
