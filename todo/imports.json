@@ -1655,6 +1655,18 @@
       "source": "screensavers",
       "what": "The screen saver selector lists the savers, previews them and opens each one's settings",
       "section": "todo/10-platform-services/TODO-05-screensaver-widgets-display.md §8"
+    },
+    {
+      "id": "impossible-sdk-tier-0-removedirectoryw",
+      "source": "impossible-sdk",
+      "what": "1 more Windows function(s) of tier 0",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §18"
+    },
+    {
+      "id": "impossible-sdk-tier-1-getcapture",
+      "source": "impossible-sdk",
+      "what": "3 more Windows function(s) of tier 1",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §19"
     }
   ],
   "removed": [

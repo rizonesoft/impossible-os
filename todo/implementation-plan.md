@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1123 of 3027 sections complete (37%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1123 of 3029 sections complete (37%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2289,6 +2289,7 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D10 T08 §7`  | DLL Loading API                                             | none  |     6 |
 | [ ]  | `D10 T13 §10` | 11 more Windows function(s) of tier 0                       | none  |    14 |
 | [ ]  | `D10 T13 §11` | 9 more Windows function(s) of tier 0                        | none  |    12 |
+| [ ]  | `D10 T13 §18` | 1 more Windows function(s) of tier 0                        | none  |     4 |
 | [ ]  | `D10 T13 §1`  | Tier 0 Functions: Console                                   | none  |     9 |
 | [ ]  | `D10 T13 §5`  | Tier 4 Functions: Network                                   | none  |     9 |
 | [ ]  | `D11 T01 §9`  | Import Browser                                              | none  |     5 |
@@ -2629,6 +2630,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T13 §14` | 1 more Windows function(s) of tier 1                                                                                   | none  |     4 |
 | [ ]  | `D10 T13 §16` | 3 more Windows function(s) of tier 1                                                                                   | none  |     6 |
 | [ ]  | `D10 T13 §17` | 4 more Windows function(s) of tier 1                                                                                   | none  |     7 |
+| [ ]  | `D10 T13 §19` | 3 more Windows function(s) of tier 1                                                                                   | none  |     6 |
 | [ ]  | `D10 T13 §2`  | Tier 1 Functions: Window                                                                                               | none  |     9 |
 | [ ]  | `D10 T08 §12` | Shell & Icon API (`shell32.dll`)                                                                                       | none  |     3 |
 | [ ]  | `D10 T13 §15` | 7 more Windows function(s) of tier 2                                                                                   | none  |    10 |
