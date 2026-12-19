@@ -686,7 +686,8 @@ static void test_env_value_grows_meanwhile(void)
             cut += n > 0 && n != 4 && (uint32_t)n != s_env_race_long;
             env_free(&s_env_fixture);
         }
-        (void)test_other_cpu_finish();
+        if (!test_other_cpu_finish())
+            return;                     /* it may still write through the key */
         TEST_ASSERT(seen > 0, "the value is in the environment");
         TEST_ASSERT_EQ(cut, 0u, "and never a part of it");
     }
@@ -5242,6 +5243,9 @@ static void test_app_paths_lookup_roundtrip(void)
                 "Path value returned in out_additional");
     TEST_ASSERT_EQ(anp, ap_slen(add) + 1u, "out_add_needed = Path bytes incl NUL");
 
+    (void)app_paths_lookup(&s_env_fixture, "iotestapp", (char *)0, 0, &anp, (char *)0, 0, (uint32_t *)0);
+    TEST_ASSERT_EQ(anp, need, "asked for with no room, the size is the one it is given with");
+
     /* A path stored with no end: the size asked for is the size it takes. */
     {
         HKEY hk = (HKEY)0;
@@ -5251,8 +5255,10 @@ static void test_app_paths_lookup_roundtrip(void)
         (void)RegCloseKey(hk);
         rc = app_paths_lookup(&s_env_fixture, "iotestapp", (char *)0, 0, &need, (char *)0, 0, (uint32_t *)0);
         TEST_ASSERT(rc == ERROR_MORE_DATA && need == 9u, "asked for with no room, a path tells its size");
-        rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, 8, &need, (char *)0, 0, (uint32_t *)0);
-        TEST_ASSERT(rc == ERROR_MORE_DATA && need == 9u, "a byte less is too small");
+        for (uint32_t room = 7; room <= 8u; room++) {
+            rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, room, &need, (char *)0, 0, (uint32_t *)0);
+            TEST_ASSERT(rc == ERROR_MORE_DATA && need == 9u, "less is too small, and the size is the same");
+        }
         rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, 9, &need, (char *)0, 0, (uint32_t *)0);
         TEST_ASSERT(rc == ERROR_SUCCESS && need == 9u && env_streq(path, "C:\\A.exe"), "and that much is enough");
     }

@@ -775,6 +775,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] Log levels, the computer name, program paths and `RegGetString` read through `RegGetValue` (redesign plan pass)
 
 - [x] An expanded value has one type and one size, whatever the room it is read into (redesign plan pass)
+- [x] A task that ends takes its threads' calls to watchers with it, with a test of its own (round 4)
 
 ---
 

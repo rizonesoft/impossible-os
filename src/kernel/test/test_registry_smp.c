@@ -17,6 +17,7 @@
 #include "kernel/nt/ssdt.h"
 #include "kernel/sched/dpc.h"
 #include "kernel/sched/irql.h"
+#include "kernel/sched/sched.h"
 #include "kernel/sched/task.h"
 #include "kernel/smp.h"
 #include "registry.h"
@@ -511,6 +512,24 @@ static void test_registry_thread_ends_in_callback(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
+/* A task that ends takes its threads' calls with it, and nobody else's. Task slots are
+ * not used twice, so a call is recorded for each of a made-up task's threads. */
+static void test_registry_task_ends_in_callback(void)
+{
+    static struct task gone;
+    static struct thread other;
+
+    __builtin_memset(&gone, 0, sizeof(gone));
+    gone.num_threads = 2;
+    registry_test_run_add(0, &gone.threads[0]);
+    registry_test_run_add(1, &other);
+    registry_test_run_add(2, &gone.threads[1]);
+    sched_task_retire_all(&gone);
+    TEST_ASSERT_EQ(registry_test_run_take(0), 0, "the first thread's call is over");
+    TEST_ASSERT_EQ(registry_test_run_take(2), 0, "the second one's too");
+    TEST_ASSERT_EQ(registry_test_run_take(1), 1, "another task's is not");
+}
+
 static void rs_hold_lock(void)
 {
     uint64_t flags = registry_test_lock();
@@ -648,6 +667,8 @@ static void test_registry_smp_callback_depth(void)
 void test_register_registry_smp(void)
 {
     test_suite_register_cat("Registry: two CPUs make, list and delete", test_registry_smp_churn, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a task that ends inside callbacks", test_registry_task_ends_in_callback,
+                            TEST_CAT_ABI);
     test_suite_register_cat("Registry: two CPUs want one key", test_registry_smp_races, TEST_CAT_ABI);
     test_suite_register_cat("Registry: a watcher taken off while it is called", test_registry_smp_unregister_waits,
                             TEST_CAT_ABI);

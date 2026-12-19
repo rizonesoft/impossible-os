@@ -4372,6 +4372,33 @@ void registry_test_unlock(uint64_t flags)
     reg_leave(flags);
 }
 
+static reg_run_t s_test_runs[3];
+
+void registry_test_run_add(uint32_t n, const struct thread *thr)
+{
+    uint64_t flags = reg_enter();
+
+    s_test_runs[n].owner = thr;
+    s_test_runs[n].next = reg_runs;
+    reg_runs = &s_test_runs[n];
+    reg_leave(flags);
+}
+
+int registry_test_run_take(uint32_t n)
+{
+    uint64_t flags = reg_enter();
+    reg_run_t **at = &reg_runs;
+    int there;
+
+    while (*at && *at != &s_test_runs[n])
+        at = &(*at)->next;
+    there = *at != (reg_run_t *)0;
+    if (there)
+        *at = (*at)->next;
+    reg_leave(flags);
+    return there;
+}
+
 int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value)
 {
     if (!hive_table_inited || idx >= REG_HIVE_COUNT)

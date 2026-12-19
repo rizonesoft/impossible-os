@@ -579,6 +579,10 @@ reg_key_t *registry_test_child(reg_key_t *parent, const char *name, int make);
 /* Hold the registry lock, as a CPU stopped in the middle of a change does. */
 uint64_t registry_test_lock(void);
 void registry_test_unlock(uint64_t flags);
+/* Record a call to a watcher as running on a thread, and take it off: whether it was
+ * still there. `n` is below 3. */
+void registry_test_run_add(uint32_t n, const struct thread *thr);
+int registry_test_run_take(uint32_t n);
 /* Names compared by value lookups since it was last asked. */
 uint32_t registry_test_value_compares(void);
 int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
