@@ -87,6 +87,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, D05 T06 §1           |  [ ]   |
 | 💎  |  19   | Registry values of any Windows size (16,383-character names, 1 MiB data)                                     | §1, §14                   |  [ ]   |
 | 💎  |  20   | Registry writes that belong together (several values in one step)                                            | §14                       |  [ ]   |
+| 💎  |  21   | Review follow-up: Registry SMP Synchronization -- 1 left when its review chain stopped                       | §14                       |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -783,7 +784,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 
 - [x] Only a thread changes the registry: a disk's hot-plug interrupt only counts; the worker thread compares each port with what the registry last took and writes what differs (rounds 8 to 10)
-- [x] A machine with no memory for the worker thread at boot has none of its periodic jobs, the disks' entries included: the log and the registry page say so (completion pass)
+- [x] A machine with no memory for the worker thread at boot has none of its periodic jobs, the disks' entries included: the log and the registry page say so (completion pass) -> XREF: §21
 - [x] The path a callback gets is the end of the key's, as much as 511 characters hold; registry.h says so (rounds 8 and 9)
 
 - [x] A reinserted drive is not seen by the AHCI interrupt: a defect of the driver, handed to the open item in 04-drivers-hardware/TODO-13 (redesign plan pass 5)
@@ -791,6 +792,29 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 
 - [x] A boot that cannot start the DPC worker stops: what is queued for it would never run (redesign plan pass 6)
 - [x] The hot-plug test uses a port number no controller has (redesign plan pass 6)
+
+- [x] Terminating a hive callback leaks the loaded image
+  - closed in round 3: a load gives its memory back before it calls a watcher
+- [x] Direct hive loads report success after a watcher removes the destination
+  - closed in round 3: the target is looked at again after the calls
+- [x] An expand-only type filter still returns a plain string
+  - closed in round 3: the filter judges the type the caller gets
+- [x] REG_MULTI_SZ bypasses the new string termination guarantee
+  - closed in round 3: a list lacks up to two ends, and gets them
+- [x] RegGetValue succeeds without writing a supplied destination
+  - closed in round 3: a buffer without a size is `ERROR_INVALID_PARAMETER`
+- [x] A deferred watcher can terminate the sole threaded DPC worker
+  - closed in round 7: no DPC runs watchers; a thread ended by another one is an item of `03-memory-concurrency/TODO-06 §15`
+- [x] Independent retired writers lose notifications in the shared pending mask
+  - closed in round 7: the mechanism that carried on for an ended thread is removed
+- [x] Retirement advances unfinished callbacks into the next round
+  - closed in round 7: removed with the same mechanism
+- [x] An unrelated nested write suppresses a pending watcher's value name
+  - closed in round 7: the name is dropped for each watcher apart
+- [x] Worker startup failure permanently disables AHCI publication
+  - closed in round 10: the jobs are registered also before the worker has started; a worker that never starts is §21
+- [x] A transient handle shortage permanently suppresses port error counts
+  - closed after round 10: a write that failed is made again at the next run
 
 ---
 
@@ -1015,6 +1039,23 @@ A program that registers itself writes several values that only make sense as a 
 - [ ] Commit: `"kernel/registry: values that belong together are written in one step"`
 
 **Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed.
+
+---
+
+## 21. Review follow-up: Registry SMP Synchronization
+
+> **Spawned-by:** section 14 (review)
+
+> **User impact:** on a machine with no memory for one more thread at that moment of the boot, the system worker never starts: no drive or error counts in the registry, no clock drift watch, no NTP discipline and no Secure Boot check until a restart.
+
+Section 14 (Registry SMP Synchronization) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] [plan-delivery] AHCI registry publication can stop permanently at boot
+  - P2, completion pass at `dbb4dcb6a`, `src/kernel/main/boot_desktop.c:152-162`
+  - Recommendation: Handle permanent kworker startup failure explicitly, ensure AHCI publication has a running thread, and test the task-creation failure path separately from delayed startup.
+- [ ] Commit: `"kworker: a worker that could not be made at boot is made later"`
+
+**Test checkpoint:** with the first task creation refused through a seam, a registered job runs after the next attempt, and each job is registered once.
 
 ---
 
