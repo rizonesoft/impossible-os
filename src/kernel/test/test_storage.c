@@ -25,7 +25,6 @@
 #include "kernel/drivers/ata.h"
 #include "kernel/sched/sched.h"
 #include "registry.h"
-#include "kernel/sched/kworker.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/partition.h"
 #include "kernel/fs/mbr.h"
@@ -1791,90 +1790,118 @@ static void test_partition_extent_rules(void)
     TEST_ASSERT_EQ(partition_extents_overlap(150u, 10u, 100u, 100u), 1, "and one inside another");
 }
 
-/* An interrupt that sees a drive come or go leaves the registry to a thread. */
-static void test_ahci_hotplug_registry(void)
+/* The worker writes what differs from what the registry last took. Whatever fails in one
+ * run is written by the next: an open without handles, then each write of a key that is
+ * deleted while it is written. */
+#define TOLD_PORT "HARDWARE\\AHCI\\Port99"
+
+static uint32_t s_told_left;
+
+static void told_delete_cb(const char *key_path, uint32_t change_type, const char *value_name, void *ctx)
 {
-    static const char path[] = "HARDWARE\\AHCI\\Port99\\HotPlug";
-    enum { HANDLES = 512 };
-    static HKEY all[HANDLES];
-    struct ahci_port *p = &ports[AHCI_MAX_PORTS - 1];
-    uint32_t n, size = 0, port_num = p->port_num;
-    char text[41] = "";
-    uint64_t flags, until;
-    int early;
+    (void)change_type; (void)value_name; (void)ctx;
+    if (s_told_left && --s_told_left == 0)
+        (void)RegDeleteKey(HKEY_LOCAL_MACHINE, strstr(key_path, "HARDWARE"));
+}
+
+static int told_level(const struct ahci_port *p)
+{
+    uint32_t size = 0, n[5] = { 0 };
+    char model[41] = "", serial[21] = "", type[8] = "", event[12] = "";
     HKEY k = (HKEY)0;
 
-    if (p->active || p->regs) {
-        TEST_SKIP("every port slot is taken");
-        return;
-    }
-    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
-    p->port_num = 99;       /* no controller has it: a real port's key is left alone */
-    p->sectors = 4096;
-    p->sector_size = 2048;
-    p->is_atapi = 1;
-    __builtin_memcpy(p->model, "PLUGGED", 8);
-    __builtin_memcpy(p->serial, "S1", 3);
-    p->active = 1;
-    flags = local_irq_save();
-    ahci_hotplug_publish(AHCI_MAX_PORTS - 1);
-    early = RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k) == ERROR_SUCCESS;
-    local_irq_restore(flags);
-    TEST_ASSERT(!early, "nothing is written where the interrupt is");
-    ahci_hotplug_write_pending();
-    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k), ERROR_SUCCESS, "a thread writes it");
-    (void)RegGetString(k, "Model", text, sizeof(text));
-    TEST_ASSERT(strcmp(text, "PLUGGED") == 0, "the drive is named");
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\HotPlug", 0, KEY_READ, &k);
+    (void)RegGetString(k, "Model", model, sizeof(model));
+    (void)RegGetString(k, "Serial", serial, sizeof(serial));
+    (void)RegGetString(k, "Type", type, sizeof(type));
+    (void)RegGetString(k, "Event", event, sizeof(event));
     (void)RegGetDword(k, "SizeMB", &size);
-    TEST_ASSERT_EQ(size, 8u, "with its size, by its own sectors");
-    (void)RegGetString(k, "Event", text, sizeof(text));
-    TEST_ASSERT(strcmp(text, "Inserted") == 0, "it came");
     (void)RegCloseKey(k);
-    p->active = 0;
-    ahci_hotplug_publish(AHCI_MAX_PORTS - 1);
+    k = (HKEY)0;
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\Errors", 0, KEY_READ, &k);
+    (void)RegGetDword(k, "FatalErrors", &n[0]);
+    (void)RegGetDword(k, "NonfatalErrors", &n[1]);
+    (void)RegGetDword(k, "CrcErrors", &n[2]);
+    (void)RegGetDword(k, "LinkResets", &n[3]);
+    (void)RegGetDword(k, "CmdFailures", &n[4]);
+    (void)RegCloseKey(k);
+    return strcmp(event, p->active ? "Inserted" : "Removed") == 0 &&
+           (!p->active || (strcmp(model, p->model) == 0 && strcmp(serial, p->serial) == 0 &&
+                           strcmp(type, "ATAPI") == 0 && size == 8)) &&
+           __builtin_memcmp(n, &p->errors, sizeof(n)) == 0;
+}
+
+static void test_ahci_registry_told(void)
+{
+    enum { HANDLES = 512 };
+    static HKEY all[HANDLES];
+    static struct ahci_port port;
+    struct ahci_told told = { 0 };
+    uint32_t n, i;
+    uint64_t id;
+    HKEY k = (HKEY)0;
+
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, TOLD_PORT);
+    __builtin_memset(&port, 0, sizeof(port));
+    port.port_num = 99;     /* no controller has it */
+    port.sectors = 4096;
+    port.sector_size = 2048;
+    port.is_atapi = 1;
+    __builtin_memcpy(port.model, "PLUGGED", 8);
+    __builtin_memcpy(port.serial, "S1", 3);
+    ahci_tell_port(&port, &told);
+    TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\HotPlug", 0, KEY_READ, &k) != ERROR_SUCCESS,
+                "no drive has come or gone: no event");
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\Errors", 0, KEY_READ, &k), ERROR_SUCCESS,
+                   "the counts are there from the start");
+
+    port.active = 1;
+    port.changes++;
+    port.errors = (struct ahci_error_counters){ 1, 2, 3, 4, 5 };
     for (n = 0; n < HANDLES; n++)
-        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &all[n]) != ERROR_SUCCESS)
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE", 0, KEY_READ, &all[n]) != ERROR_SUCCESS)
             break;
-    ahci_hotplug_write_pending();
-    ahci_write_port_errors(p);
     TEST_ASSERT(n && n < HANDLES, "no handle is left");
-    (void)RegGetString(all[0], "Event", text, sizeof(text));
-    TEST_ASSERT(strcmp(text, "Inserted") == 0, "so nothing can be written");
+    ahci_tell_port(&port, &told);
     while (n)
         (void)RegCloseKey(all[--n]);
-    if (!initialized || !kworker_is_started())
-        ahci_hotplug_write_pending();
-    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k);
-    for (until = mono_ns() + 5000000000ULL; mono_ns() < until; thread_yield()) {
-        (void)RegGetString(k, "Event", text, sizeof(text));
-        if (strcmp(text, "Removed") == 0)
-            break;
-    }
-    (void)RegGetString(k, "Event", text, sizeof(text));
-    TEST_ASSERT(strcmp(text, "Removed") == 0, "and the worker thread does it later: it went");
     (void)RegCloseKey(k);
-    for (n = 1; n <= 2; n++) {
-        p->errors.crc_errors = n;
-        ahci_write_port_errors(p);
-        size = 0;
-        k = (HKEY)0;
-        (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99\\Errors", 0, KEY_READ, &k);
-        (void)RegGetDword(k, "CrcErrors", &size);
-        TEST_ASSERT_EQ(size, n, "the error counts are written after a time without handles, and after a deletion");
-        (void)RegCloseKey(k);
-        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
+    TEST_ASSERT(!told_level(&port), "so nothing is written");
+    ahci_tell_port(&port, &told);
+    TEST_ASSERT(told_level(&port), "the next run writes the drive, by its own sectors, and the counts");
+
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI", 0, KEY_ALL_ACCESS, &k);
+    id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 1, told_delete_cb, NULL, 0);
+    TEST_ASSERT(id != 0, "a watcher");
+    for (i = 1; i < 10; i++) {
+        if (i == 5)
+            continue;       /* the last write of a key: nothing is left to fail */
+        port.changes++;
+        port.model[0]++;
+        port.errors.cmd_failures++;
+        s_told_left = i;
+        ahci_tell_port(&port, &told);
+        TEST_ASSERT(s_told_left == 0 && !told_level(&port), "a key deleted while it is written is not level");
+        ahci_tell_port(&port, &told);
+        TEST_ASSERT(told_level(&port), "until the next run");
     }
-    p->errors.crc_errors = 0;
-    p->port_num = port_num;
-    p->sectors = 0;
-    p->sector_size = 0;
-    p->is_atapi = 0;
-    p->model[0] = p->serial[0] = '\0';
+    (void)RegUnregisterNotify(id);
+    (void)RegCloseKey(k);
+
+    port.active = 0;        /* put out of use by a command that would not end */
+    port.errors.link_resets++;
+    port.changes++;
+    ahci_tell_port(&port, &told);
+    TEST_ASSERT(told_level(&port), "a port out of use is told too");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, TOLD_PORT);
+    ahci_tell_port(&port, &told);
+    TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT, 0, KEY_READ, &k) != ERROR_SUCCESS,
+                "what has not changed is not written again");
 }
 
 void test_register_storage(void)
 {
-    test_suite_register_cat("AHCI: a hot-plug event in the registry", test_ahci_hotplug_registry, TEST_CAT_STORAGE);
+    test_suite_register_cat("AHCI: the registry is told of a port", test_ahci_registry_told, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: one extended container is walked once",
                             test_mbr_duplicate_extended, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: the EBR walk ends on cycles and wrapped pointers",

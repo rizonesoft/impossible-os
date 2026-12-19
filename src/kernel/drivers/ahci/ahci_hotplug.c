@@ -19,69 +19,6 @@ static uint32_t hotplug_insertions;
 static uint32_t hotplug_removals;
 static uint32_t hotplug_errors;
 
-/* ---- What the registry says of a port ----
- *
- * The events are seen in the interrupt, and a change to the registry calls whoever
- * watches the key, which is work for a thread: the interrupt sets the port's bit, and
- * the worker thread writes the port, as it is by then (ahci_start_registry_jobs()). The bit
- * stays until that has worked. */
-static uint32_t hotplug_pending;
-
-void ahci_hotplug_publish(int port_idx)
-{
-    __atomic_fetch_or(&hotplug_pending, 1U << port_idx, __ATOMIC_RELEASE);
-}
-
-static long hotplug_write_port(const struct ahci_port *port)
-{
-    char model[sizeof(port->model)], serial[sizeof(port->serial)];
-    uint64_t flags, bytes;
-    int active, atapi;
-    HKEY key;
-    long rc;
-
-    /* The interrupt that changes the port runs on this CPU: no event falls in between. */
-    flags = local_irq_save();
-    active = port->active;
-    atapi = port->is_atapi;
-    bytes = port->sectors * port->sector_size;
-    __builtin_memcpy(model, port->model, sizeof(model));
-    __builtin_memcpy(serial, port->serial, sizeof(serial));
-    local_irq_restore(flags);
-
-    rc = ahci_open_port_key(port, "HotPlug", &key);
-    if (rc != 0)
-        return rc;
-    if (active) {
-        rc = RegSetString(key, "Model", model);
-        if (rc == 0)
-            rc = RegSetString(key, "Serial", serial);
-        if (rc == 0)
-            rc = RegSetDword(key, "SizeMB", (uint32_t)(bytes >> 20));
-        if (rc == 0)
-            rc = RegSetString(key, "Type", atapi ? "ATAPI" : "SATA");
-    }
-    if (rc == 0)
-        rc = RegSetString(key, "Event", active ? "Inserted" : "Removed");
-    RegCloseKey(key);
-    return rc;
-}
-
-void ahci_hotplug_write_pending(void)
-{
-    uint32_t todo;
-
-    if (!__atomic_load_n(&hotplug_pending, __ATOMIC_RELAXED))
-        return;
-    todo = __atomic_exchange_n(&hotplug_pending, 0, __ATOMIC_ACQUIRE);
-    for (; todo; todo &= todo - 1) {
-        int i = __builtin_ctz(todo);
-
-        if (hotplug_write_port(&ports[i]) != 0)
-            ahci_hotplug_publish(i);
-    }
-}
-
 /* ---- Hot-plug insertion handler ---- */
 
 /* Called from ISR context when PxSSTS.DET transitions to 3 (device present).
@@ -194,8 +131,8 @@ void ahci_hotplug_insert(int port_idx)
 
     hotplug_insertions++;
 
-    /* Step 7: Expose to Registry */
-    ahci_hotplug_publish(port_idx);
+    /* Step 7: the worker thread tells the registry (ahci_tell_port) */
+    p->changes++;
 
     /* Step 8: Attempt partition probe (if GPT/MBR probing is available)
      * This would call into the block device layer to enumerate partitions.
@@ -302,8 +239,8 @@ void ahci_hotplug_remove(int port_idx)
 
     hotplug_removals++;
 
-    /* Step 7: Update Registry */
-    ahci_hotplug_publish(port_idx);
+    /* Step 7: the worker thread tells the registry (ahci_tell_port) */
+    p->changes++;
 
     klog(LOG_INFO, "ahci",
            "Port %u: removal complete -- resources released",

@@ -9,7 +9,6 @@
 #pragma once
 
 #include "kernel/drivers/ahci.h"
-#include "registry.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/kimage.h"     /* mm_virt_to_dma: PRD and command-list addresses */
@@ -330,12 +329,16 @@ int atapi_dma_command(struct ahci_port *p, const uint8_t *cdb,
                       uint32_t cdb_len, void *buffer, uint32_t buf_len,
                       int direction);
 
+/* ahci_error.c: what the registry last took of a port. */
+struct ahci_told {
+    uint32_t changes;
+    int counted;        /* the error counts have been written at all */
+    struct ahci_error_counters errors;
+};
+void ahci_tell_port(const struct ahci_port *port, struct ahci_told *told);
+
 /* ahci_hotplug.c */
 void ahci_hotplug_check(int port_idx);
 void ahci_hotplug_insert(int port_idx);
 void ahci_hotplug_remove(int port_idx);
-void ahci_hotplug_publish(int port_idx);    /* any IRQL: the port is to be written to the registry */
-long ahci_open_port_key(const struct ahci_port *port, const char *name, HKEY *key);
-void ahci_write_port_errors(const struct ahci_port *port);
-void ahci_hotplug_write_pending(void);      /* writes those ports; a thread */
 void ahci_hotplug_flush_stats(void);

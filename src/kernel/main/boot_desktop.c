@@ -158,7 +158,7 @@ void boot_phase3(void)
              * freq/slew into the wall clock. No-op unless a correction is set. */
             ke_ntp_discipline_init();
         }
-        /* Said to nobody to be running, so also for a worker that starts late. */
+        /* Also when the worker has not started: one that starts late runs it. */
         ahci_start_registry_jobs();
     }
 

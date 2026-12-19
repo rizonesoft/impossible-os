@@ -328,6 +328,7 @@ struct ahci_port {
     uint8_t  retired;      /* 1 once a command engine would not stop: no new
                             * command is issued on this port (ahci_reclaim_slot) */
     struct ahci_error_counters errors; /* Error tracking */
+    uint32_t changes;                  /* times a drive came or went since boot */
 
     /* NCQ state */
     uint8_t  ncq_supported;        /* 1 if both HBA and device support NCQ */
@@ -463,8 +464,8 @@ int ahci_present(void);
 /* Get number of detected SATA drives. */
 int ahci_drive_count(void);
 
-/* Have the system worker thread write port changes (HKLM\HARDWARE\AHCI\PortN\HotPlug)
- * and error counts (PortN\Errors). Once, when that thread runs. */
+/* Have the system worker thread keep HKLM\HARDWARE\AHCI\PortN level with the ports: the
+ * drive that came or went (HotPlug) and the error counts (Errors). Once, at boot. */
 void ahci_start_registry_jobs(void);
 
 /* Issue TRIM (DATA SET MANAGEMENT) for a range of sectors.
