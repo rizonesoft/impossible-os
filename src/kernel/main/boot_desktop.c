@@ -157,6 +157,7 @@ void boot_phase3(void)
             /* NTP continuous wall-time discipline applier: consumes stored
              * freq/slew into the wall clock. No-op unless a correction is set. */
             ke_ntp_discipline_init();
+            ahci_start_registry_jobs();
         }
     }
 

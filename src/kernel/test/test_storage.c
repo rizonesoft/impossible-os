@@ -25,6 +25,7 @@
 #include "kernel/drivers/ata.h"
 #include "kernel/sched/sched.h"
 #include "registry.h"
+#include "kernel/sched/kworker.h"
 #include "kernel/sched/task.h"
 #include "kernel/fs/partition.h"
 #include "kernel/fs/mbr.h"
@@ -1799,7 +1800,7 @@ static void test_ahci_hotplug_registry(void)
     struct ahci_port *p = &ports[AHCI_MAX_PORTS - 1];
     uint32_t n, size = 0, port_num = p->port_num;
     char text[41] = "";
-    uint64_t flags;
+    uint64_t flags, until;
     int early;
     HKEY k = (HKEY)0;
 
@@ -1840,10 +1841,16 @@ static void test_ahci_hotplug_registry(void)
     TEST_ASSERT(strcmp(text, "Inserted") == 0, "so nothing can be written");
     while (n)
         (void)RegCloseKey(all[--n]);
-    ahci_hotplug_write_pending();
+    if (!initialized || !kworker_is_started())
+        ahci_hotplug_write_pending();
     (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k);
+    for (until = mono_ns() + 5000000000ULL; mono_ns() < until; thread_yield()) {
+        (void)RegGetString(k, "Event", text, sizeof(text));
+        if (strcmp(text, "Removed") == 0)
+            break;
+    }
     (void)RegGetString(k, "Event", text, sizeof(text));
-    TEST_ASSERT(strcmp(text, "Removed") == 0, "and the next time it is: it went");
+    TEST_ASSERT(strcmp(text, "Removed") == 0, "and the worker thread does it later: it went");
     (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\AHCI\\Port99");
     p->port_num = port_num;

@@ -782,8 +782,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] Shorter holds: the watchers in order in one pass, a clear tells its key once, a new key's path is walked once (performance pass)
   - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 
-- [x] Only a thread changes the registry: a disk's hot-plug interrupt leaves its write to the thread that writes the disk counters, which tries until it works (redesign plan pass 4, round 8)
-- [x] The path a callback gets is the end of the key's, as much as 511 characters hold; registry.h says so (round 8)
+- [x] Only a thread changes the registry: a disk's hot-plug interrupt leaves its write to the system worker thread, which tries until it works, headless too (redesign plan pass 4, rounds 8 and 9)
+- [x] The path a callback gets is the end of the key's, as much as 511 characters hold; registry.h says so (rounds 8 and 9)
 
 - [x] A reinserted drive is not seen by the AHCI interrupt: a defect of the driver, handed to the open item in 04-drivers-hardware/TODO-13 (redesign plan pass 5)
 - [x] The contract names the one other caller: a deferred call on a CPU that runs no threads yet (redesign plan pass 5)

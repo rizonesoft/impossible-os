@@ -25,7 +25,6 @@
 #include "desktop/gallery.h"
 #include "desktop/desktop.h"
 #include "registry.h"
-#include "kernel/drivers/ahci.h"
 #include "main/main_internal.h"
 #include "kernel/cpuid_platform.h"
 #include "kernel/boot_info.h"
@@ -823,9 +822,6 @@ void compositor_run(void)
 
         /* Periodically flush dirty registry hives to disk */
         registry_flush();
-
-        /* Periodically write AHCI error counters to registry */
-        ahci_flush_error_counters();
 
         /* Block off the run queue until the next monotonic frame slot when any
          * background thread (21..39) is ready, so the compositor never starves

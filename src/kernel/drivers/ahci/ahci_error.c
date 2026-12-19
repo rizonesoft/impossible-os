@@ -4,10 +4,10 @@
 
 #include "kernel/drivers/ahci_internal.h"
 #include "registry.h"
+#include "kernel/sched/kworker.h"
 
 /* ---- Flush per-port error counters to Registry ---- */
 
-static uint32_t ahci_reg_throttle;
 static HKEY     ahci_reg_port_keys[32];
 static int      ahci_reg_keys_init;
 
@@ -46,17 +46,11 @@ static void ahci_reg_keys_open(void)
     ahci_reg_keys_init = 1;
 }
 
-void ahci_flush_error_counters(void)
+static void ahci_flush_error_counters(void *ctx)
 {
     int i;
 
-    if (!initialized) return;
-
-    ahci_hotplug_write_pending();
-
-    /* Throttle: only flush every 256 iterations (~4s at 60 fps) */
-    if ((ahci_reg_throttle++ & 0xFF) != 0) return;
-
+    (void)ctx;
     if (!ahci_reg_keys_init)
         ahci_reg_keys_open();
 
@@ -70,4 +64,21 @@ void ahci_flush_error_counters(void)
         RegSetDword(hPort, "LinkResets",    ports[i].errors.link_resets);
         RegSetDword(hPort, "CmdFailures",   ports[i].errors.cmd_failures);
     }
+}
+
+static void ahci_write_hotplug(void *ctx)
+{
+    (void)ctx;
+    ahci_hotplug_write_pending();
+}
+
+/* What AHCI writes to the registry is work of the system's worker thread, which runs
+ * with a desktop and without one. */
+void ahci_start_registry_jobs(void)
+{
+    if (!initialized)
+        return;
+    if (kworker_register(ahci_write_hotplug, (void *)0, 1000u) < 0 ||
+        kworker_register(ahci_flush_error_counters, (void *)0, 4000u) < 0)
+        klog(LOG_WARN, "ahci", "no room among the periodic jobs: port changes or error counts stay unwritten");
 }

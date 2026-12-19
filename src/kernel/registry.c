@@ -1296,10 +1296,10 @@ static void reg_build_key_path(const reg_key_t *key, char *buf, uint32_t size)
     for (const reg_key_t *k = key; k; k = k->parent) {
         uint32_t nlen = reg_strlen(k->name);
 
-        if (pos < nlen)
-            break;
-        pos -= nlen;
-        reg_memcpy(buf + pos, k->name, nlen);
+        uint32_t take = nlen < pos ? nlen : pos;
+
+        pos -= take;
+        reg_memcpy(buf + pos, k->name + nlen - take, take);
         if (k->parent) {               /* separator precedes every non-root level */
             if (pos == 0)
                 break;

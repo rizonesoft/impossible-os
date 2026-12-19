@@ -1227,7 +1227,7 @@ static void notify_path_cb(const char *key_path, uint32_t change_type, const cha
 /* A path longer than REG_MAX_PATH is told by its end, which is all that fits. */
 static void test_registry_notify_long_path(void)
 {
-    static char path[4 + 2 * (REG_MAX_KEY_NAME + 1) + 1];
+    static char path[4 + 2 * (REG_MAX_KEY_NAME + 1) + 2];
     uint32_t n, val = 1, i;
     HKEY hk = (HKEY)0;
     uint64_t id;
@@ -1235,11 +1235,11 @@ static void test_registry_notify_long_path(void)
     __builtin_memcpy(path, "Top\\", 4);
     for (i = 4; i < 4u + 2u * (REG_MAX_KEY_NAME + 1u); i++)
         path[i] = 'p';
-    path[4u + REG_MAX_KEY_NAME] = '\\';
-    path[i - 1u] = '\0';
-    path[i - 2u] = 'z';
+    path[4u + REG_MAX_KEY_NAME] = path[i - 1u] = '\\';
+    path[i] = 'z';
+    path[3u + REG_MAX_KEY_NAME] = 'q';
     TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL),
-                   ERROR_SUCCESS, "two names of full length under another");
+                   ERROR_SUCCESS, "two names of full length, and one of one letter");
     id = reg_notify_register(hk, REG_NOTIFY_CHANGE_LAST_SET, 0, notify_path_cb, NULL, 0);
     (void)RegSetValueEx(hk, "V", 0, REG_DWORD, (const uint8_t *)&val, sizeof(val));
     n = (uint32_t)strlen(s_notify_path);

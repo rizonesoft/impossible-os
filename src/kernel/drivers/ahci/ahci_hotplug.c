@@ -23,7 +23,7 @@ static uint32_t hotplug_errors;
  *
  * The events are seen in the interrupt, and a change to the registry calls whoever
  * watches the key, which is work for a thread: the interrupt sets the port's bit, and
- * the thread that writes the error counters writes the port, as it is by then. The bit
+ * the worker thread writes the port, as it is by then (ahci_start_registry_jobs()). The bit
  * stays until that has worked. */
 static uint32_t hotplug_pending;
 

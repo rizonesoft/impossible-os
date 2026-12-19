@@ -463,8 +463,9 @@ int ahci_present(void);
 /* Get number of detected SATA drives. */
 int ahci_drive_count(void);
 
-/* Flush per-port error counters to HKLM\HARDWARE\AHCI\PortN\Errors. */
-void ahci_flush_error_counters(void);
+/* Have the system worker thread write port changes (HKLM\HARDWARE\AHCI\PortN\HotPlug)
+ * and error counts (PortN\Errors). Once, when that thread runs. */
+void ahci_start_registry_jobs(void);
 
 /* Issue TRIM (DATA SET MANAGEMENT) for a range of sectors.
  * Notifies SSDs that deleted blocks can be erased internally. */
