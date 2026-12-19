@@ -68,7 +68,9 @@ static int rs_meet(uint32_t side, uint32_t n)
     return rs_wait(&s_rs_at[side ^ 1u], n);
 }
 
-/* Run `fn` on another CPU. 0 (and a skip) when there is none. */
+/* Run `fn` on another CPU, in a deferred call: it runs no threads yet, and the registry
+ * takes the CPU itself for the one that calls (reg_runner()). 0 (and a skip) when there
+ * is none. */
 int test_other_cpu_start(rs_side_fn fn)
 {
     uint32_t slot, me = smp_this_cpu()->cpu_id;

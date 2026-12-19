@@ -784,6 +784,9 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 
 - [x] Only a thread changes the registry: a disk's hot-plug interrupt leaves its write to a threaded DPC (redesign plan pass 4)
 
+- [x] A reinserted drive is not seen by the AHCI interrupt: a defect of the driver, handed to the open item in 04-drivers-hardware/TODO-13 (redesign plan pass 5)
+- [x] The contract names the one other caller: a deferred call on a CPU that runs no threads yet (redesign plan pass 5)
+
 ---
 
 ## 15. Registry Value Size Expansion (16 KiB Names, 1 MiB Data)

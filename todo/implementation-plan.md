@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    39 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    41 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                                 | none       |     4 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                                | none       |    18 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
@@ -1864,7 +1864,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T12 §3`  | ACPI I2C Device Enumeration                                    | none  |     6 |
 | [ ]  | `D04 T12 §9`  | Touchpad Control Panel (`mouse.cpl` Touchpad Tab)              | none  |     6 |
 | [ ]  | `D04 T13 §1`  | Storage Driver Capability Matrix                               | none  |     3 |
-| [ ]  | `D04 T13 §2`  | AHCI/SATA Parity Completion                                    | none  |     3 |
+| [ ]  | `D04 T13 §2`  | AHCI/SATA Parity Completion                                    | none  |     4 |
 | [ ]  | `D04 T13 §3`  | ATA/ATAPI and Optical Media                                    | none  |     7 |
 | [ ]  | `D04 T14 §1`  | License Tracking                                               | none  |     8 |
 | [ ]  | `D04 T14 §2`  | Intel e1000 Module                                             | none  |    12 |
