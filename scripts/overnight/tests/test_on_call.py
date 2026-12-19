@@ -23,6 +23,7 @@ DATED = dict(on_call.NO_FLOOR)
 class Fake(on_call.World):
     def __init__(self):
         self.clock, self.reqs, self.calls, self.told = T0, [], [], []
+        self.gone, self.tags = [], []
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
         self.ours = True
         self.woken, self.wakes = [], "busy"
@@ -101,7 +102,12 @@ class Fake(on_call.World):
             return "refused" if self.start_rc else ""
         return ""
 
-    def tell(self, title, text, stay=True):
+    def clear(self, ids):
+        self.gone.append(ids)
+        return self.goes
+
+    def tell(self, title, text, stay=True, tag=""):
+        self.tags.append(tag)
         self.told.append(f"{title}: {text}")
         return self.shown
 
@@ -436,6 +442,20 @@ def test_codex_has_no_floor_until_the_end_of_the_operators_week(desk, monkeypatc
     world.ask("a")
     passes(2)
     assert len(world.woken) == 1 and not world.sent
+
+
+def test_a_notification_goes_once_its_request_is_taken(desk):
+    world, state, _projects, passes = desk
+    world.live, world.ours = True, False
+    world.ask("a", age=130)
+    world.ask("b", age=130)
+    passes(2)
+    assert sorted(world.tags) == ["a", "b"] and not world.gone
+    world.reqs[0]["state"], world.goes = "taken", False
+    passes()
+    world.goes = True                                  # Windows did not take it: again at the next pass, then never again
+    passes(3)
+    assert world.gone == [["a"], ["a"]] and state["cleared"] == ["a"]
 
 
 def test_a_later_request_gets_its_own_message(desk):

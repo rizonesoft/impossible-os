@@ -49,6 +49,7 @@ SETTLE_MIN = 5                                         # a sender may still corr
 WAIT_MIN = 120
 LONG_MIN = 360
 KEEP_DAYS = 30
+WAITS = ("wait", "left")                               # the keys of a notification about a request nobody has taken
 STARTING_MIN = 240                                     # a campaign checks its project first, in its window: Brand for hours
 LEAST = 20                                             # percent of its usage a runner must have left to be started
 # No floor until then, in the operator's own time (operator, 2026-12-19, Telegram: "for the next week, please ignore the 20% for
@@ -95,7 +96,14 @@ if ($env:T_STAY) {
 } else { $x.DocumentElement.SetAttribute("duration","long") }
 $app="{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
 $n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app)
-$n.Show([Windows.UI.Notifications.ToastNotification]::new($x))"""
+$m=[Windows.UI.Notifications.ToastNotification]::new($x)
+if ($env:T_TAG) { $m.Tag=$env:T_TAG; $m.Group="requests" }
+$n.Show($m)"""
+# Takes a request's notification off the screen and out of the list, once somebody has taken the request.
+CLEAR = """
+$null=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+$app="{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
+foreach ($tag in $env:T_TAG.Split(",")) { [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($tag,"requests",$app) }"""
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 
@@ -283,11 +291,15 @@ class World:
             print(f"Oliver's {channel} did not go: {out[-200:]}", file=sys.stderr)
         return rc == 0
 
-    def tell(self, title, text, stay=True):
+    def clear(self, ids):
+        return not run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", CLEAR],
+                       env=windows_env(WSLENV="T_TAG", T_TAG=",".join(ids)))[0]
+
+    def tell(self, title, text, stay=True, tag=""):
         print(f"{title}: {text}")
         rc, out = run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", TOAST],
-                      env=windows_env(WSLENV="T_TITLE:T_TEXT:T_STAY", T_TITLE=title, T_TEXT=text,
-                                  T_STAY="1" if stay else ""))
+                      env=windows_env(WSLENV="T_TITLE:T_TEXT:T_STAY:T_TAG", T_TITLE=title, T_TEXT=text,
+                                  T_STAY="1" if stay else "", T_TAG=tag))
         if rc:
             print(f"notification not shown: {out[:200]}", file=sys.stderr)
         # The operator is often away from the screen: Oliver says it on Telegram too (operator, 2026-12-17).
@@ -315,8 +327,18 @@ def line(reqs):
 
 def once(world, seen, key, title, text):
     """Tell the operator one thing once. A notification Windows did not take is tried again at the next pass."""
-    if key not in seen and world.tell(title, text):
+    kind, _, ident = key.partition(" ")
+    if key not in seen and world.tell(title, text, tag=ident if kind in WAITS else ""):
         seen[key] = world.now().isoformat()
+
+
+def clear_answered(world, state, waiting):
+    """A "has a request waiting" that nobody has to read any more goes by itself: on 2026-12-19 three of them stood on the
+    operator's screen for hours after the requests were done, and they asked whether they were."""
+    over = [i for i in dict.fromkeys(k.split()[-1] for k in state["told"] if k.split()[0] in WAITS)
+            if i not in waiting and i not in state["cleared"]]
+    if over and world.clear(over):
+        state["cleared"] = sorted({*state["cleared"], *over})
 
 
 def report_waits(world, p, state, reqs):
@@ -533,21 +555,27 @@ def consider(world, p, state, reqs):
 
 def tick(world, projects, state):
     lanes = {p["lane"] for p in projects}              # only these projects may ask for a start
+    waiting, read = set(), True
     for p in projects:
         try:
             reqs = [r for r in world.requests(p["lane"]) if r["from"] in lanes]
+            waiting |= {r["id"] for r in reqs if r["state"] == "open"}
             (follow if p["name"] in state["active"] else consider)(world, p, state, reqs)
         except Exception as exc:  # one project's fault never hides another's request
+            read = False                               # its requests may still wait: nothing is taken off this pass
             print(f"{p['name']}: {type(exc).__name__}: {exc}", file=sys.stderr)
+    if read:
+        clear_answered(world, state, waiting)
     old = world.now() - datetime.timedelta(days=KEEP_DAYS)
     open_ids = {i for a in state["active"].values() for i in a["ids"]}
     for part in ("told",):                             # `tried` is kept: an old request must never start a second run
         state[part] = {k: v for k, v in state[part].items()
                        if datetime.datetime.fromisoformat(v) > old or k.split()[-1] in open_ids}
+    state["cleared"] = [i for i in state["cleared"] if any(k.endswith(i) for k in state["told"])]
 
 
 def load_state(path):
-    state = {"tried": {}, "told": {}, "active": {}, "tries": {}, "batches": []}
+    state = {"tried": {}, "told": {}, "active": {}, "tries": {}, "batches": [], "cleared": []}
     if path.exists():
         state.update(json.loads(path.read_text(encoding="utf-8")))     # a damaged file stops the pass: see main
 
