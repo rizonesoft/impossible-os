@@ -715,6 +715,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
 > - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold.
 > - **Value index:** a hash of key and folded name, 1,024 buckets of 16-bit slots, chained through the values, which keep their hash. The per-key list stays for enumeration.
+> - **A stop screen** writes its record to the registry before the other CPUs halt. It skips that write when this CPU holds the lock, or the lock stays taken for a bounded wait, and it runs no callback.
+> - **The current user's key** is made when the user is set. A lookup that finds it gone makes it again in its own hold and tells nobody; no read reports a change.
 > - **Lock order:** hive save mutex, then `reg_lock`, then the heap's policy lock. VFS, object-manager and PMM locks are never taken under it, and none of their holders may wait for a callback.
 
 - [ ] `RegCreateKeyEx` learns from the insert itself whether it made the key, and sets the volatile flag there: a racing volatile creator must not mark another caller's persistent key
