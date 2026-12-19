@@ -54,7 +54,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T14 §17` | Hive Recovery Proves Each Copy Before It Writes                                                | none  |    42 |
 | [x]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
 | [x]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    56 |
-| [/]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                            | none  |    47 |
+| [/]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                            | none  |    50 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     6 |
 | [ ]  | `D02 T14 §21` | Review follow-up: Registry SMP Synchronization                                                 | none  |     2 |
 | [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                              | none  |     6 |
@@ -288,4 +288,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=b4da96f4f3249229936742ca6310e3700cd5cd5b84faa439c11473bbe3a2cea2 -->
+<!-- track: end sha256=26bef1c8a85f1c12354c724b334cf8218a04554074b4f00cd5d56c3ffc510f05 -->

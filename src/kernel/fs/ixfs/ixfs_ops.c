@@ -235,7 +235,9 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
              * logical index only once its bytes are in the cache, so a
              * failed write never leaves the file reading a block's previous
              * contents. */
-            disk_block = ixfs_alloc_block(vol);
+            disk_block = ixfs_alloc_block_after(vol, blk_index ? ixfs_get_block(vol, &v->inode, blk_index - 1u) : 0,
+                                                (size - bytes_written + blk_offset + IXFS_BLOCK_SIZE - 1u) /
+                                                    IXFS_BLOCK_SIZE);
             if (disk_block == 0)
                 break;
             for (i = 0; i < IXFS_BLOCK_SIZE; i++)

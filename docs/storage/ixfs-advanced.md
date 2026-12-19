@@ -15,6 +15,8 @@ This roadmap adds the features meant to put IXFS ahead of NTFS: sparse files, TR
 
 **Repair pass.** `ixfs_fsck()` in [`ixfs_fsck.c`](../../src/kernel/fs/ixfs/ixfs_fsck.c) checks the superblock, directory entries, orphaned and cross-linked blocks, the bitmap against the inode table, and journal entries, in check-only or repair mode, and downgrades to check-only on a read-only volume.
 
+**Files in few pieces.** An inode maps four extents and the overflow block is not written yet, so `ixfs_alloc_block_after()` in [`ixfs_alloc.c`](../../src/kernel/fs/ixfs/ixfs_alloc.c) gives a file the block after its last one when that is free, and else starts it in a free run long enough for the whole write.
+
 **Sparse files, in part.** An extent starting at block 0 reads as a hole ([`ixfs_extent.c`](../../src/kernel/fs/ixfs/ixfs_extent.c)), and a write past the end of a file leaves a gap rather than zero-filling it. There is no hole punching and no sparse-file attribute.
 
 Nothing in the shell or the desktop calls the scrub, the repair pass or the snapshot functions yet; they run from kernel tests.

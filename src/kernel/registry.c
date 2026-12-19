@@ -3855,26 +3855,38 @@ static int hive_read_image(const char *path, hive_image_t *img)
     return rc == HIVE_UNREAD && vfs_name_state(path) == VFS_NAME_ABSENT ? HIVE_NONE : rc;
 }
 
-/* Open PATH to be written over, making it when it is not there. A crash can
- * leave a name with no file behind it, which opens nothing and refuses a create:
- * it is deleted first. Only called while another whole copy of PATH's data exists. */
-static struct vfs_node *hive_open_write(const char *path)
+#define HIVE_FILE_BLOCK 4096u    /* a file grows by blocks of this size, or larger ones */
+
+static uint64_t hive_file_blocks(uint64_t bytes)
+{
+    return (bytes + HIVE_FILE_BLOCK - 1u) / HIVE_FILE_BLOCK;
+}
+
+/* Open PATH to be written over with LEN bytes, making it when it is not there. A crash
+ * can leave a name with no file behind it, which opens nothing and refuses a create:
+ * it is deleted first. So is a file that would have to grow: a hive, its journal and
+ * its backup grow in turn, each a block between the others', until the file system
+ * can map no more pieces; made anew it is in one. Only called while another whole copy
+ * of PATH's data exists. */
+static struct vfs_node *hive_open_write(const char *path, uint32_t len)
 {
     struct vfs_node *f;
 
     vfs_create(path, 1);
     f = vfs_open(path, HIVE_VFS_O_WRITE);
-    if (!f && vfs_unlink(path) == 0) {
+    if (f && (f->size == 0 || hive_file_blocks(len) <= hive_file_blocks(f->size)))
+        return f;
+    if (f)
+        vfs_close(f);
+    if (vfs_unlink(path) == 0)
         vfs_create(path, 1);
-        f = vfs_open(path, HIVE_VFS_O_WRITE);
-    }
-    return f;
+    return vfs_open(path, HIVE_VFS_O_WRITE);
 }
 
 /* Write an image over the copy at PATH and have the device hold it. */
 static int hive_write_image(const char *path, const hive_image_t *img)
 {
-    struct vfs_node *f = hive_open_write(path);
+    struct vfs_node *f = hive_open_write(path, img->len);
     int rc;
 
     if (!f)
@@ -4080,7 +4092,7 @@ static void hive_back_up(const char *bak_path, const hive_image_t *old)
 /* Write the journal: the magic goes last, so one that validates is whole. */
 static int hive_write_log(const char *log_path, hive_image_t *img)
 {
-    struct vfs_node *f = hive_open_write(log_path);
+    struct vfs_node *f = hive_open_write(log_path, img->len);
     int rc;
 
     if (!f)

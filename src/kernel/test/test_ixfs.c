@@ -2607,9 +2607,17 @@ static char ixfs_hv_letter(struct ixfs_volume *vol)
     return 0;
 }
 
+static uint8_t s_hv_half;       /* the letter whose hive has half the values, or 0 */
+
+static uint32_t ixfs_hv_count(uint8_t fill)
+{
+    return fill == s_hv_half ? IXFS_HV_VALUES / 2u : IXFS_HV_VALUES;
+}
+
 /* A hive whose every value byte is `fill`. */
 static reg_key_t *ixfs_hv_tree(uint8_t fill)
 {
+    const uint32_t n = ixfs_hv_count(fill);
     static reg_key_t key;
     static reg_value_t val[IXFS_HV_VALUES];
     uint32_t i;
@@ -2617,15 +2625,15 @@ static reg_key_t *ixfs_hv_tree(uint8_t fill)
     __builtin_memset(&key, 0, sizeof(key));
     __builtin_memset(val, 0, sizeof(val));
     __builtin_memcpy(key.name, "SYSTEM", 7);
-    for (i = 0; i < IXFS_HV_VALUES; i++) {
+    for (i = 0; i < n; i++) {
         val[i].name[0] = (char)('a' + i);
         val[i].type = REG_BINARY;
         val[i].data_size = IXFS_HV_BYTES;
         __builtin_memset(val[i].data, fill, IXFS_HV_BYTES);
-        val[i].next = i + 1u < IXFS_HV_VALUES ? &val[i + 1u] : (reg_value_t *)0;
+        val[i].next = i + 1u < n ? &val[i + 1u] : (reg_value_t *)0;
     }
     key.values = val;
-    key.value_count = IXFS_HV_VALUES;
+    key.value_count = n;
     return &key;
 }
 
@@ -2654,7 +2662,7 @@ static uint8_t ixfs_hv_loads(const char *path, uint8_t *buf, uint32_t size)
         if (buf[i] >= 'O' && buf[i] <= 'Q')
             count[buf[i] - 'O']++;
     for (i = 0; i < 3u; i++)
-        if (count[i] == IXFS_HV_VALUES * IXFS_HV_BYTES && count[0] + count[1] + count[2] == count[i])
+        if (count[i] == ixfs_hv_count((uint8_t)('O' + i)) * IXFS_HV_BYTES && count[0] + count[1] + count[2] == count[i])
             return (uint8_t)('O' + i);
     return 0;
 }
@@ -2664,7 +2672,8 @@ static uint8_t ixfs_hv_loads(const char *path, uint8_t *buf, uint32_t size)
  * of the hive there yet) loads nothing or the new one. The third start is what a
  * failed save leaves: a damaged hive, and the journal its only whole copy. The
  * second and the fourth are a first save, the second into a full listing, which
- * grows by a block. */
+ * grows by a block. In the fifth, run first, the new hive needs more blocks than the
+ * old, so that each copy is made anew. */
 static void test_ixfs_hive_save_cut_short(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -2676,7 +2685,7 @@ static void test_ixfs_hive_save_cut_short(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     char path[] = "Z:\\A.HIV", lpath[16];
-    uint32_t writes, total, step, start, cut, bad_load = 0, bad_mount = 0, bad_save = 0, lost = 0;
+    uint32_t writes, total, step, turn, start, cut, bad_load = 0, bad_mount = 0, bad_save = 0, lost = 0;
     uint8_t got;
 
     __builtin_memset(vol, 0, sizeof(*vol));
@@ -2685,7 +2694,9 @@ static void test_ixfs_hive_save_cut_short(void)
     d = ixfs_mc_dev(&m);
     TEST_KLOG_SUPPRESS("hive");
     TEST_KLOG_SUPPRESS("ixfs");
-    for (start = 0; start < 4u; start++) {
+    for (turn = 0; turn < 5u; turn++) {
+        start = (turn + 4u) % 5u;
+        s_hv_half = start == 4u ? 'O' : 0;
         TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 0), 0, "a RAM volume formats");
         if (start == 1u)
             TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && ixfs_mc_fill_root(vol) == 0,
@@ -4477,7 +4488,7 @@ static void test_hive_flush_waits_for_save(void)
     uint32_t writes = 0, before, i, pass;
     uint64_t end;
     HKEY k = (HKEY)0;
-    int was, tid;
+    int was, tid, in_time;
 
     __builtin_memset(vol, 0, sizeof(*vol));
     m.data = (uint8_t *)disk;
@@ -4541,6 +4552,8 @@ static void test_hive_flush_waits_for_save(void)
     __atomic_store_n(&s_fw_returned, 0u, __ATOMIC_SEQ_CST);
     registry_test_save_hold(file, 1);
     other[0] = file[0];
+    while (hive_save_lock_of(other) == hive_save_lock_of(file))
+        other[3]++;                     /* one with a lock of its own */
     __builtin_memset(&soft, 0, sizeof(soft));
     hive_flush_hang(&soft_in, &soft);
     ixfs_strcpy(soft.name, "SOFTWARE", (uint32_t)sizeof(soft.name));
@@ -4550,19 +4563,20 @@ static void test_hive_flush_waits_for_save(void)
     end = mono_ns() + 2000000000ULL;
     while (tid >= 0 && !__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) && mono_ns() < end)
         yield();
-    TEST_ASSERT(__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) == 1u && s_fw_status == 0,
+    in_time = (int)__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST);
+    if (tid >= 0 && !in_time) {
+        registry_test_save_hold(file, 0);       /* what it waits for, so that it ends */
+        thread_join((uint32_t)tid);
+        registry_test_save_hold(file, 1);
+    } else if (tid >= 0) {
+        thread_join((uint32_t)tid);
+    }
+    TEST_ASSERT(in_time && s_fw_status == 0,
                 "the saving thread waits for no save of another, and goes on to the next hive");
     TEST_ASSERT(hive_source_for_test(other, (char *)buf) &&
                     registry_test_hive_dirty_swap(1, 0) == HIVE_MARK_CLEAN, "which is saved");
     TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY), HIVE_MARK_DIRTY, "the busy one is still to save");
-    registry_test_hive_swap(1, &other_at, &other_path);
-    if (__atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) == 0u) {
-        registry_test_save_hold(file, 0);
-        thread_join((uint32_t)tid);
-        registry_test_save_hold(file, 1);
-    } else {
-        thread_join((uint32_t)tid);
-    }
+    (void)registry_test_hive_dirty_swap(1, 0);
     registry_test_save_hold(file, 0);
     TEST_ASSERT(registry_test_flush_due() == 0 && registry_test_hive_dirty_swap(0, 0) == HIVE_MARK_CLEAN &&
                     ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'O', "and is saved at the next turn");
@@ -4607,11 +4621,116 @@ static void test_hive_flush_waits_for_save(void)
     TEST_ASSERT_EQ(registry_flush_checked(), 1, "a marked hive with no root is a failure");
     TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), 1, "that keeps its mark");
     registry_test_hive_swap(0, &parent, &path);
+    (void)registry_test_hive_dirty_swap(1, 0);
+    registry_test_hive_swap(1, &other_at, &other_path);     /* after the last save: the next is of the real one */
     for (i = 0; i < REG_HIVE_COUNT; i++)
         if (marks[i])
             (void)registry_test_hive_dirty_swap(i, 1);
     (void)registry_test_hive_wire(was);
     (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A hive that grows a little at a time, with its journal and backup beside it, is saved
+ * every time: none of the three is in more pieces than an inode maps. */
+static void test_hive_grows(void)
+{
+    enum { BLOCKS = 160, ADDS = 10, ROUNDS = 9 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(val_mem, ADDS * ROUNDS * sizeof(reg_value_t));
+    static const char *const copies[] = { "?:\\G.HIV", "?:\\G.HIV.log", "?:\\G.HIV.bak" };
+    static reg_key_t tree;
+    reg_value_t *val = (reg_value_t *)val_mem;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\G.HIV";
+    uint32_t writes = 0, i, c;
+    HKEY k = (HKEY)0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    __builtin_memset(&tree, 0, sizeof(tree));
+    __builtin_memset(val, 0, ADDS * ROUNDS * sizeof(reg_value_t));
+    __builtin_memcpy(tree.name, "G", 2);
+    for (i = 0; i < ADDS * ROUNDS; i++) {
+        val[i].name[0] = (char)('a' + i / ADDS);
+        val[i].name[1] = (char)('0' + i % ADDS);
+        val[i].type = REG_BINARY;
+        val[i].data_size = IXFS_HV_BYTES;
+        val[i].next = tree.values;
+        tree.values = &val[i];
+        tree.value_count++;
+        if ((i + 1u) % ADDS == 0)       /* about a block more than the last */
+            TEST_ASSERT_EQ(hive_save(&tree, file), 0, "is saved as it grows");
+    }
+    for (c = 0; c < 3u; c++) {
+        char at[16];
+        struct vfs_node *n;
+
+        ixfs_strcpy(at, copies[c], sizeof(at));
+        at[0] = file[0];
+        n = vfs_open(at, VFS_O_READ);
+        TEST_ASSERT_NOT_NULL(n, "each copy is there");
+        if (n) {
+            TEST_ASSERT_EQ(((struct ixfs_vnode *)n->fs_data)->inode.i_extent_count, 1u, "in one piece");
+            vfs_close(n);
+        }
+    }
+    (void)vfs_unmount(file[0]);
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again");
+    file[0] = ixfs_hv_letter(vol);
+    TEST_ASSERT_EQ(hive_load_key(file, HKEY_USERS, "Grown"), ERROR_SUCCESS, "and the hive loads");
+    if (RegOpenKeyEx(HKEY_USERS, "Grown", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        TEST_ASSERT_EQ(k->key->value_count, (uint32_t)(ADDS * ROUNDS), "with all it grew to");
+        (void)RegCloseKey(k);
+    }
+    (void)RegDeleteTree(HKEY_USERS, "Grown");
+    if (file[0])
+        (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A block goes on from the one before it, or begins a run with room for the rest. */
+static void test_ixfs_alloc_runs(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, 96u * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0, first, i, free_was;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = 96u;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    free_was = vol->sb.s_free_blocks;
+    first = ixfs_alloc_block(vol);
+    for (i = 1; i < 12u; i++)
+        TEST_ASSERT_EQ(ixfs_alloc_block(vol), first + i, "twelve in a row");
+    ixfs_free_block(vol, first + 1u);                   /* a hole of one, and one of three */
+    for (i = 5; i < 8u; i++)
+        ixfs_free_block(vol, first + i);
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 3u), first + 5u, "three to come begin where three fit");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, first + 5u, 2u), first + 6u, "the next goes on from it");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 1u), first + 1u, "one alone takes the first hole");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, first + 2u, 4u), first + 12u, "and with no next, a run again");
+    TEST_ASSERT_EQ(ixfs_alloc_block_after(vol, 0, 0xFFFFFFFFu), first + 13u, "too many begin in the longest");
+    TEST_ASSERT_EQ(vol->sb.s_free_blocks, free_was - 13u, "and each is counted");
     ixfs_mc_release(vol);
 }
 
@@ -7086,6 +7205,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry: a flush after a save that fails, and a held hive",
                             test_hive_flush_after_a_save_that_fails, TEST_CAT_FS);
     test_suite_register_cat("Registry: one change marks its hive once", test_hive_marks_once, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a hive that grows is saved", test_hive_grows, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a file's next block goes on from its last", test_ixfs_alloc_runs, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save after a failed device flush",
                             test_ixfs_hive_save_after_failed_flush, TEST_CAT_FS);

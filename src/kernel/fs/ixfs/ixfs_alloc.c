@@ -83,6 +83,19 @@ int ixfs_groups_free(const struct ixfs_volume *vol, uint64_t *out)
     return 0;
 }
 
+/* Mark a free block used, in the bitmap and its group. */
+static void ixfs_take_block(struct ixfs_volume *vol, uint32_t block)
+{
+    struct ixfs_block_group *bg = &vol->groups[block / IXFS_BLOCKS_PER_GROUP];
+
+    bitmap_set(vol->block_bitmap, block);
+    ixfs_bitmap_touch(vol, block);
+    bg->bg_free--;
+    vol->sb.s_free_blocks--;
+    if (block == bg->bg_next_free)
+        bg->bg_next_free = block + 1;
+}
+
 /* Allocate a block, preferring the given block group index for locality.
  * Pass preferred_group = 0xFFFFFFFF to allocate from any group.
  * Returns block number or 0 on failure.
@@ -121,10 +134,7 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
         /* Scan from hint to end of group */
         for (; b < end; b++) {
             if (!bitmap_test(vol->block_bitmap, b)) {
-                bitmap_set(vol->block_bitmap, b);
-                ixfs_bitmap_touch(vol, b);
-                bg->bg_free--;
-                vol->sb.s_free_blocks--;
+                ixfs_take_block(vol, b);
                 /* Advance hint to next block */
                 bg->bg_next_free = b + 1;
                 return b;
@@ -137,10 +147,7 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
                                 ? data_floor : bg->bg_start;
             for (b = wrap_start; b < bg->bg_next_free && b < end; b++) {
                 if (!bitmap_test(vol->block_bitmap, b)) {
-                    bitmap_set(vol->block_bitmap, b);
-                ixfs_bitmap_touch(vol, b);
-                    bg->bg_free--;
-                    vol->sb.s_free_blocks--;
+                    ixfs_take_block(vol, b);
                     bg->bg_next_free = b + 1;
                     return b;
                 }
@@ -161,6 +168,40 @@ uint32_t ixfs_alloc_block(struct ixfs_volume *vol)
     /* Default: prefer group 0 (where data starts), fallback to any */
     uint32_t data_group = vol->sb.s_data_start / IXFS_BLOCKS_PER_GROUP;
     return ixfs_alloc_block_near(vol, data_group);
+}
+
+/* Allocate the next block of a file whose block before it is AFTER (0: none), with WANT
+ * still to come, itself included. An inode maps few runs, so the block that goes on
+ * from AFTER is taken when it is free, and else the first of a run that holds them
+ * all, or of the longest there is in the first IXFS_RUN_SCAN blocks looked at. */
+uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_t want)
+{
+    uint32_t total = vol->sb.s_total_blocks, g = vol->sb.s_data_start / IXFS_BLOCKS_PER_GROUP;
+    uint32_t covered = vol->group_count * IXFS_BLOCKS_PER_GROUP, b, end, run = 0, best = 0, best_run = 0;
+
+    if (total > covered)
+        total = covered;
+    if (after >= vol->sb.s_data_start && after + 1u < total && !bitmap_test(vol->block_bitmap, after + 1u)) {
+        ixfs_take_block(vol, after + 1u);
+        return after + 1u;
+    }
+    if (want <= 1u || g >= vol->group_count)
+        return ixfs_alloc_block(vol);
+    b = vol->groups[g].bg_next_free;
+    if (b < vol->sb.s_data_start)
+        b = vol->sb.s_data_start;
+    end = b < total && total - b > IXFS_RUN_SCAN ? b + IXFS_RUN_SCAN : total;
+    for (; b < end && best_run < want; b++) {
+        run = bitmap_test(vol->block_bitmap, b) ? 0 : run + 1u;
+        if (run > best_run) {
+            best_run = run;
+            best = b + 1u - run;
+        }
+    }
+    if (best_run == 0)
+        return ixfs_alloc_block(vol);
+    ixfs_take_block(vol, best);
+    return best;
 }
 
 /* Give a block back to the bitmap and its group. Its stored checksum stays:

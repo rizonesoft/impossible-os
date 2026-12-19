@@ -132,6 +132,9 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] Renaming precreated fact ancestors can grow SYSTEM beyond its reload capacity: keys made before saving starts are counted, and a key of a full hive keeps its name (redesign plan pass)
 - [x] Missing fact ancestors incorrectly impose the hive depth limit: each missing key of a path, a copy or a load now counts where it lands (redesign plan pass)
 - [x] Missing fact keys lose their volatile exclusion during load preflight: a start's load asks room for the key alone, as it makes it (redesign plan pass)
+- [x] Incremental hive growth exhausts IXFS extents and loses accepted settings: a copy that has to grow is made anew, in one piece (round 4)
+- [x] IXFS gives a file the block after its last, or a free run long enough for the write, so fewer files reach the four-extent limit (round 4)
+- [x] Failed busy-hive test can flush test state over the real SOFTWARE hive: its real path comes back only once every worker has ended (round 4)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.

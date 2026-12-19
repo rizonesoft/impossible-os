@@ -51,7 +51,7 @@ uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,
     uint32_t ec = ixfs_extent_count_clamped(inode);  /* corrupt count safe */
     uint32_t last_end;
 
-    /* Try to allocate near the end of the last extent for contiguity */
+    /* The block that goes on from the last extent, when it is free */
     if (ec > 0 && inode->i_extents[ec - 1].e_count > 0) {
         last_end = (uint32_t)(inode->i_extents[ec - 1].e_start +
                               inode->i_extents[ec - 1].e_count);
@@ -59,7 +59,7 @@ uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,
         last_end = 0;
     }
 
-    new_blk = ixfs_alloc_block(vol);
+    new_blk = ixfs_alloc_block_after(vol, last_end ? last_end - 1u : 0, 1u);
     if (new_blk == 0) return 0;
 
     /* Try to merge with the last extent (never with a hole: its start of 0

@@ -222,6 +222,8 @@ void     ixfs_init_groups(struct ixfs_volume *vol);
 int      ixfs_groups_free(const struct ixfs_volume *vol, uint64_t *out);
 uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group);
 uint32_t ixfs_alloc_block(struct ixfs_volume *vol);
+#define IXFS_RUN_SCAN 65536u    /* blocks (256 MiB) a write looks through for a run */
+uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_t want);
 void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_bitmap_touch(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_bitmap_touch_all(struct ixfs_volume *vol);
