@@ -2348,7 +2348,7 @@ uint64_t heap_set_max_mib_gen(uint32_t mib, uint64_t gen)
         if (desired_bytes < total_heap_size)
             desired_bytes = total_heap_size;
         s_heap_max_bytes = desired_bytes;
-        if (gen > s_heap_max_applied_gen)
+        if (gen != HEAP_MAX_GEN_BOOT && gen > s_heap_max_applied_gen)
             s_heap_max_applied_gen = gen;
         applied = 1;
     }
@@ -2381,7 +2381,7 @@ void heap_apply_registry_config(void)
             boot_mib = (uint32_t)HEAP_MIN_MAX_MIB;
         if (boot_mib > (uint32_t)HEAP_MAX_MAX_MIB)
             boot_mib = (uint32_t)HEAP_MAX_MAX_MIB;
-        heap_apply_max_mib_gen(boot_mib, 0ULL);
+        heap_apply_max_mib_gen(boot_mib, HEAP_MAX_GEN_BOOT);
         return;
     }
 

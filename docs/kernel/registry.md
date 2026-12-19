@@ -50,7 +50,7 @@ Kernel code reads and writes through the `RegXxx` functions directly (`RegGetDwo
 
 ## When are settings saved?
 
-Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTWARE` and `DEFAULT`. A boot loads them first and then adds each default that has no value of its name, so a changed setting stays changed. From then on a kernel thread looks every 5 seconds and saves each hive that changed; while a save fails it waits twice as long each time, up to 5 minutes. Power off and restart save what is left, after any save still running, and no save starts after that. So a power cut costs at most the last few seconds of changes, and no thread that draws the desktop waits for the disk.
+Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTWARE` and `DEFAULT`. A boot loads them first and then adds each default that has no value of its name, so a changed setting stays changed. From then on a kernel thread looks every 5 seconds and saves each hive that changed; a hive whose save fails is tried again later, twice as long each time, up to 5 minutes, and the others do not wait for it. Power off and restart close the registry to changes (they get `ERROR_SHUTDOWN_IN_PROGRESS`), then save what is left, after any save still running: every change that was accepted is saved. So a power cut costs at most the last few seconds of changes, and no thread that draws the desktop waits for the disk.
 
 | What | Kept across a restart? |
 |---|---|
@@ -59,6 +59,8 @@ Three hives are kept in `C:\Impossible\System\Config\Registry`: `SYSTEM`, `SOFTW
 | A heap limit on the boot command line | No: it holds for that boot, and `SYSTEM\Memory\HeapMaxMiB` stays as it was set |
 | Anything, in a boot that runs the kernel tests | No: the hives are neither loaded nor saved |
 | Anything, in a boot with no `C:` | No: the log says so, and `RegFlushKey()` returns `ERROR_NOT_READY` |
+
+A saved hive nests at most 12 keys below its root, so a deeper key is refused with `ERROR_INVALID_PARAMETER`; a volatile one may be deeper. The last 96 keys and 192 values of the pools are kept for what the next start makes beside what it loads: an ordinary change that needs one of them gets `ERROR_OUTOFMEMORY`.
 
 Each boot adds one to `BootId`, under `Session Manager\Memory Management\PrefetchParameters` as on Windows, and logs it.
 

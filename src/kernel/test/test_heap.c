@@ -888,6 +888,15 @@ static void test_heap_max_cap_and_registry(void)
     TEST_ASSERT_EQ(heap_get_max(), 256ULL * 1024ULL * 1024ULL,
                    "live RegSetValueEx(999 MiB) clamped to 256 MiB");
 
+    /* A limit on the boot command line goes over a setting in force, for this boot;
+     * a later change of the setting goes over it. */
+    heap_apply_max_mib_gen(128U, HEAP_MAX_GEN_BOOT);
+    TEST_ASSERT_EQ(heap_get_max(), 128ULL * 1024ULL * 1024ULL, "the boot command line's limit is in force");
+    val = 200U;
+    TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD, (const uint8_t *)&val, sizeof(val)),
+                   ERROR_SUCCESS, "until the setting");
+    TEST_ASSERT_EQ(heap_get_max(), 200ULL * 1024ULL * 1024ULL, "is changed");
+
     /* 5) Lower clamp: 0 MiB -> max(1 MiB, total_heap_size) */
     val = 0U;
     TEST_ASSERT_EQ(RegSetValueEx(hkey, "HeapMaxMiB", 0, REG_DWORD,

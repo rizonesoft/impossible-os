@@ -2610,6 +2610,17 @@ elif [ "$BOOT_PASSED" = true ]; then
             grep -aE 'registry: (Boot number|Hive load)|hive: ' "$STRIPPED_LOG" 2>/dev/null | head -8
             exit 1
         fi
+        # Both hives every start writes to, not only the one the number is in. Nothing
+        # is in the third, SOFTWARE, until a program or the user puts something there.
+        if [ "$BOOT_NUMBER" != "1" ]; then
+            for hive in SYSTEM DEFAULT; do
+                if ! grep -qaE "registry: Loaded hive: .*$hive\.hive" "$STRIPPED_LOG" 2>/dev/null; then
+                    echo -e "${RED}SMOKE TEST FAILED: the $hive hive of the last boot was not loaded${NC}"
+                    grep -aE 'registry: (Loaded hive|Hive load)|hive: ' "$STRIPPED_LOG" 2>/dev/null | head -8
+                    exit 1
+                fi
+            done
+        fi
         echo -e "  ${GREEN}✓${NC} the registry holds boot number $BOOT_NUMBER"
     fi
 

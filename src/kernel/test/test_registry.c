@@ -2203,6 +2203,8 @@ static void test_registry_boot_number(void)
     TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &key), ERROR_SUCCESS, "a saved key");
     was = registry_test_hives_unavailable_swap(1);
     TEST_ASSERT_EQ(RegFlushKey(key), ERROR_NOT_READY, "is not reported saved with no volume");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtFlushKey, (uint64_t)(uintptr_t)key, 0, 0, 0, 0, 0), STATUS_DEVICE_NOT_READY,
+                   "nor by the system call");
     (void)registry_test_hives_unavailable_swap(was);
     RegCloseKey(key);
 }

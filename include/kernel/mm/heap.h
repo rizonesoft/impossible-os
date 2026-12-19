@@ -62,6 +62,10 @@ void heap_apply_registry_config(void);
  * writers can never leave an obsolete cap installed. */
 void heap_apply_max_mib_gen(uint32_t mib, uint64_t gen);
 
+/* The generation of a limit on the boot command line: it goes over a saved
+ * setting already in force, and a change of the setting goes over it. */
+#define HEAP_MAX_GEN_BOOT (~0ULL)
+
 /* The same update without logging, safe under a spinlock (the registry
  * publishes the cap under its own lock; lock order is registry then heap).
  * Returns the cap installed in bytes, or 0 when the generation was stale. */

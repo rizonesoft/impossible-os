@@ -5165,19 +5165,20 @@ fi
 # record their settings: _sm_want counts the test-smoke.sh boots of the default run (the
 # crashptr runtime, buffer and bitmap legs fail without booting, as the stub
 # writes no serial log for them to read an address from), and each engine's clean-
-# shutdown 2-CPU boot is followed at once by a kept-disk boot that counts 2.
-# The control removes the second boot and must fail the same assertion.
+# shutdown 2-CPU boot is followed at once by two kept-disk boots that count 2 and 3
+# and end in a power cut, whatever SMOKE_SHUTDOWN the caller has set. One control
+# removes both boots, the other only the third; each must fail the same assertion.
 _sm_orch() {  # $1 = matrix script to run, $2 = legs (default all), $3 = SMOKE_FORCE_TCG, $4 = KVM device; prints "<invocations> <pairs> <boots that may use KVM> <each memory size or wrong-map boot, sorted>"
     local d; d="$(mktemp -d "${TMPDIR:-/tmp}/tt-smoke-orch.XXXXXX")"
     mkdir -p "$d/scripts/lib"; : > "$d/calls"
     cp "$1" "$d/scripts/test-smoke-matrix.sh"
     cp "$REPO_ROOT/scripts/lib/boot-conf-lock.sh" "$d/scripts/lib/"
     printf '%s\n' 'mkdir -p build; echo "=== BUILD OK ===" > build/build.log; : > build/system-disk.img; echo "{}" > build/build-receipt.json' > "$d/scripts/build.sh"
-    printf '%s\n' 'echo "smp=${SMOKE_SMP:-} tcg=${SMOKE_FORCE_TCG:-} trend=${SMOKE_TREND_BOOTS:-} sd=${SMOKE_SHUTDOWN:-} keep=${SMOKE_KEEP_DISK:-} mem=${SMOKE_MEM:-} wrong=${SMOKE_HHDM_WRONG:-} place=${SMOKE_PLACE_RETRY:-} engine=${SMOKE_ENGINE:-}" >> "$ORCH_LOG"' > "$d/scripts/test-smoke.sh"
-    env -u SMOKE_MATRIX_LEGS -u SMOKE_FORCE_TCG SMOKE_KVM_DEVICE="${4:-/dev/null}" ORCH_LOG="$d/calls" TMPDIR="$d" ${2:+SMOKE_MATRIX_LEGS="$2"} ${3:+SMOKE_FORCE_TCG="$3"} timeout 60 bash "$d/scripts/test-smoke-matrix.sh" >/dev/null 2>&1
+    printf '%s\n' 'echo "smp=${SMOKE_SMP:-} tcg=${SMOKE_FORCE_TCG:-} trend=${SMOKE_TREND_BOOTS:-} num=${SMOKE_BOOT_NUMBER:-} sd=${SMOKE_SHUTDOWN:-} keep=${SMOKE_KEEP_DISK:-} mem=${SMOKE_MEM:-} wrong=${SMOKE_HHDM_WRONG:-} place=${SMOKE_PLACE_RETRY:-} engine=${SMOKE_ENGINE:-}" >> "$ORCH_LOG"' > "$d/scripts/test-smoke.sh"
+    env -u SMOKE_MATRIX_LEGS -u SMOKE_FORCE_TCG SMOKE_KVM_DEVICE="${4:-/dev/null}" ORCH_LOG="$d/calls" TMPDIR="$d" ${2:+SMOKE_MATRIX_LEGS="$2"} ${3:+SMOKE_FORCE_TCG="$3"} SMOKE_SHUTDOWN=1 timeout 60 bash "$d/scripts/test-smoke-matrix.sh" >/dev/null 2>&1
     local n pairs
     n=$(wc -l < "$d/calls" 2>/dev/null || echo 0)
-    pairs=$(awk '/smp=2 .*trend=1 sd=1 keep= / {want=1; next} want && /trend=2 .*keep=1 / {p++} {want=0} END {print p+0}' "$d/calls" 2>/dev/null)
+    pairs=$(awk '/smp=2 .*trend=1 num=1 sd=1 keep= / {want=2; next} want && $0 ~ ("smp=2 .*trend=" want " num=" want " sd=0 keep=1 ") {if (want++ == 3) {p++; want=0}; next} {want=0} END {print p+0}' "$d/calls" 2>/dev/null)
     local kvm; kvm=$(grep -cE 'engine=kvm$|tcg= .*engine=$' "$d/calls" 2>/dev/null)
     local maps; maps=$(sed -nE 's/.* mem=(.+) wrong= place= engine=(.*)$/\1:\2/p; s/.* wrong=1 place= engine=.*/wrong/p; s/.* wrong= place=1 engine=.*/place-retry/p' "$d/calls" 2>/dev/null | sort | paste -sd' ')
     rm -rf "$d"
@@ -5186,19 +5187,21 @@ _sm_orch() {  # $1 = matrix script to run, $2 = legs (default all), $3 = SMOKE_F
 _sm_got=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh")
 _sm_ctl_src="$(mktemp "${TMPDIR:-/tmp}/tt-smoke-ctl.XXXXXX")"
 grep -v 'env $settings bash scripts/test-smoke.sh > "$bcap"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" > "$_sm_ctl_src"
-_sm_ctl=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
-# 47/41: the EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
+_sm_ctl=$(_sm_orch "$_sm_ctl_src")
+sed 's/for boot in 2 3; do/for boot in 2; do/' "$REPO_ROOT/scripts/test-smoke-matrix.sh" > "$_sm_ctl_src"
+_sm_ctl3=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
+# 49/42: each engine's third boot, after a power cut, is one each. The EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
 # the x86 reset after a failed ExitBootServices) is two boots since 8b383733d, and
 # the placement-retry map leg (SMOKE_PLACE_RETRY=1) one more since 2086857db. The
 # stack-guard crash leg and the envelope-taken, abandon-ap and late-ap map legs are four, and the
 # no-rate legs (kvm, tcg, silent) three.
-_sm_want="47 2 41 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="41 1 0 512M:tcg 96M:tcg place-retry wrong"
+_sm_want="49 2 42 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="42 1 0 512M:tcg 96M:tcg place-retry wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
-if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
-    t_pass "smoke_matrix_orchestration  ${_sm_want%% *} boots, each engine's clean-shutdown boot followed by a kept-disk boot (control without it: $_sm_ctl)"
+if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "${_sm_ctl3#* }" = "0 41 ${_sm_want#* * * }" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
+    t_pass "smoke_matrix_orchestration  ${_sm_want%% *} boots, each engine's clean-shutdown boot followed by two kept-disk boots (controls: $_sm_ctl; $_sm_ctl3)"
 else
-    t_fail "smoke_matrix_orchestration  matrix legs or two-boot order wrong" "got '$_sm_got' (want '$_sm_want', and '$_sm_want_tcg' with SMOKE_FORCE_TCG=1 and tcg:2), control '$_sm_ctl', tcg:2 '$_sm_tcg', without KVM '$_sm_nokvm' (want no boot)"
+    t_fail "smoke_matrix_orchestration  matrix legs or two-boot order wrong" "got '$_sm_got' (want '$_sm_want', and '$_sm_want_tcg' with SMOKE_FORCE_TCG=1 and tcg:2), controls '$_sm_ctl' and '$_sm_ctl3', tcg:2 '$_sm_tcg', without KVM '$_sm_nokvm' (want no boot)"
 fi
 # Make duplicate recipes (lint Check 38). The real Makefile parses with no
 # override warning, a dry `make all` prints none, and a fixture with one target

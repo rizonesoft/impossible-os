@@ -178,7 +178,7 @@ for leg in $LEGS; do
         for boot in 2 3; do
             name="$engine-$boot"; blog="$LOG_DIR/boots-$name.log"
             bcap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-boots-$name.XXXXXX")"
-            settings="SMOKE_TREND_BOOTS=$boot SMOKE_BOOT_NUMBER=$boot SMOKE_KEEP_DISK=1 SMOKE_SMP=2"
+            settings="SMOKE_TREND_BOOTS=$boot SMOKE_BOOT_NUMBER=$boot SMOKE_KEEP_DISK=1 SMOKE_SMP=2 SMOKE_SHUTDOWN=0"
             settings="$settings SMOKE_ENGINE=$engine"
             [ "$engine" = "tcg" ] && settings="$settings SMOKE_FORCE_TCG=1"
             t0=$(date +%s)

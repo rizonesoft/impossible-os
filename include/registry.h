@@ -50,6 +50,7 @@
 #define ERROR_ACCESS_DENIED     5
 #define ERROR_INVALID_HANDLE    6
 #define ERROR_OUTOFMEMORY      14
+#define ERROR_SHUTDOWN_IN_PROGRESS 1115   /* power off has begun the last save: nothing more is changed */
 #define ERROR_NOT_READY        21   /* the volume the hives are on is not mounted */
 #define ERROR_INVALID_PARAMETER 87
 #define ERROR_MORE_DATA        234
@@ -197,6 +198,10 @@ typedef reg_handle_t *HKEY;
 
 #define REG_KEY_POOL_SIZE     512
 #define REG_VALUE_POOL_SIZE  1024
+/* Kept free of each while settings are saved, for what a start makes besides
+ * what it loads. */
+#define REG_KEY_RESERVE       96
+#define REG_VALUE_RESERVE    192
 
 /* ---- Lifecycle API ---- */
 
@@ -609,6 +614,8 @@ int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value);
 int registry_test_hive_wire(int on);
 /* Exchange whether the registry found no C: to load from. */
 int registry_test_hives_unavailable_swap(int on);
+/* One turn of the saving thread. */
+int registry_test_flush_due(void);
 /* Exchange hive IDX's held state (see hive_load_best) with VALUE. */
 int registry_test_hive_held_swap(uint32_t idx, uint8_t value);
 /* Exchange how much of the key or value pool is used; a test puts the old
@@ -654,19 +661,21 @@ void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **pat
 uint32_t hive_save_lock_of(const char *path);
 int hive_flush(reg_key_t *root, const char *filepath, uint8_t *dirty);
 
-/* Start the thread that saves changed hives, every HIVE_SAVE_PERIOD_MS. While a
- * save fails it waits twice as long each time, up to the longest, which
- * registry_saver_wait_ms() works out from the last wait and the failures.
+/* Start the thread that saves changed hives, every HIVE_SAVE_PERIOD_MS. A hive
+ * whose save fails is tried again after registry_save_wait_ms() of the last
+ * wait, twice as long each time up to the longest; the others do not wait for it.
  * Only once the scheduler is up: task_init() forgets every thread made before it.
  * Does nothing in a boot that keeps the registry in memory. */
 #define HIVE_SAVE_PERIOD_MS      5000u
 #define HIVE_SAVE_PERIOD_MAX_MS  300000u
 #define REGISTRY_SAVER_STACK     16384u
 void registry_start_saver(void);
-uint32_t registry_saver_wait_ms(uint32_t last_ms, int failures);
+uint32_t registry_save_wait_ms(uint32_t last_ms);
 
-/* The last save, before the volumes are closed: waits for one that is running,
- * saves what is marked, and lets none start after it. As registry_flush_checked(). */
+/* The last save, before the volumes are closed. From its start every change of
+ * the registry is refused with ERROR_SHUTDOWN_IN_PROGRESS, so each one accepted is
+ * saved; it waits for a save that is running, and none starts after it.
+ * Returns as registry_flush_checked(). */
 int registry_end_saving(void);
 
 /* Flush dirty hives with status reporting, after any save of a hive already

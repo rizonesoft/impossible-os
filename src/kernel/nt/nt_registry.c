@@ -236,6 +236,8 @@ static NTSTATUS reg_win32_to_nt(long err)
     case ERROR_KEY_HAS_CHILDREN: return STATUS_KEY_HAS_CHILDREN;
     case ERROR_BADDB:            return STATUS_REGISTRY_CORRUPT;
     case ERROR_REGISTRY_IO_FAILED: return STATUS_REGISTRY_IO_FAILED;
+    case ERROR_NOT_READY:        return STATUS_DEVICE_NOT_READY;
+    case ERROR_SHUTDOWN_IN_PROGRESS: return STATUS_SHUTDOWN_IN_PROGRESS;
     case ERROR_ALREADY_EXISTS:   return STATUS_OBJECT_NAME_COLLISION;
     case ERROR_PRIVILEGE_NOT_HELD: return STATUS_PRIVILEGE_NOT_HELD;
     default:                     return STATUS_UNSUCCESSFUL;
@@ -767,10 +769,8 @@ static NTSTATUS NtFlushKey_handler(uint64_t a1)
     /* Per-hive flush: only the hive containing hkey is saved, so an unrelated
      * dirty hive's I/O error cannot fail this call. */
     wrc = RegFlushKey(hkey);
-    /* With C: not mounted there is nowhere to flush to: a no-op success. Every
-     * other failure (a handle closed meanwhile included) is surfaced. */
-    if (wrc == ERROR_SUCCESS || wrc == ERROR_NOT_READY)
-        return STATUS_SUCCESS;
+    /* Every failure is surfaced: with no C: nothing is kept, and a handle may
+     * have been closed meanwhile. */
     return reg_win32_to_nt(wrc);
 }
 

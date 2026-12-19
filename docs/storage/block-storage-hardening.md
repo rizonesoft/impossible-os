@@ -51,6 +51,7 @@ An AHCI transfer takes a buffer anywhere in the kernel half: an even address goe
 - **The NCQ race guard and tests** ([AHCI Native Command Queuing](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#3-ahci-native-command-queuing-ncq)) and **recovery on every task-file error** with an offline state ([AHCI Error Recovery](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#4-ahci-error-recovery)).
 - **SMART data**: nothing sends ATA SMART READ DATA ([AHCI SMART Read](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#5-ahci-smart-read)).
 - **Per-device I/O counters** and an `iostat` command ([Block Device I/O Metrics](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#6-block-device-io-metrics)).
+- **Saved settings of the VirtIO disk driver.** It starts before the registry is there, so what is set under `HKLM\SYSTEM\Drivers\VirtIO` is not applied yet ([VirtIO-blk Reads Its Settings Once the Registry Is There](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#9-virtio-blk-reads-its-settings-once-the-registry-is-there)).
 - **A block cache** ([Block-Level Disk Cache](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#7-block-level-disk-cache)) and **I/O rate limits** per owner ([Block-I/O QoS](../../todo/05-storage-filesystems/TODO-01-block-storage-hardening.md#8-block-io-qos-iops--bandwidth-caps)).
 
 ## How does it compare with Windows 11 and Linux?

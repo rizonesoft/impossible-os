@@ -2615,7 +2615,7 @@ static reg_key_t *ixfs_hv_tree(uint8_t fill)
 
     __builtin_memset(&key, 0, sizeof(key));
     __builtin_memset(val, 0, sizeof(val));
-    __builtin_memcpy(key.name, "test", 5);
+    __builtin_memcpy(key.name, "SYSTEM", 7);
     for (i = 0; i < IXFS_HV_VALUES; i++) {
         val[i].name[0] = (char)('a' + i);
         val[i].type = REG_BINARY;
@@ -2988,9 +2988,9 @@ static void test_ixfs_hive_flush_marks(void)
             TEST_ASSERT(hive_save_lock_of(hives[i]) != hive_save_lock_of(hives[j]), "two hives never share a lock");
     TEST_ASSERT_EQ(hive_save_lock_of("C:\\a.hive"), hive_save_lock_of("c:\\A.HIVE"), "one file in two cases does");
 
-    TEST_ASSERT_EQ(registry_saver_wait_ms(40000u, 0), HIVE_SAVE_PERIOD_MS, "the next save comes a period later");
-    TEST_ASSERT_EQ(registry_saver_wait_ms(HIVE_SAVE_PERIOD_MS, 1), 2u * HIVE_SAVE_PERIOD_MS, "after a failure, two");
-    TEST_ASSERT_EQ(registry_saver_wait_ms(HIVE_SAVE_PERIOD_MAX_MS, -1), HIVE_SAVE_PERIOD_MAX_MS, "and never too late");
+    TEST_ASSERT_EQ(registry_save_wait_ms(0), 2u * HIVE_SAVE_PERIOD_MS, "a failed save waits two periods");
+    TEST_ASSERT_EQ(registry_save_wait_ms(20000u), 40000u, "then twice as late");
+    TEST_ASSERT_EQ(registry_save_wait_ms(HIVE_SAVE_PERIOD_MAX_MS), HIVE_SAVE_PERIOD_MAX_MS, "and never too late");
 }
 
 /* A flush writes what changed and no more: nothing at all when nothing is
@@ -4463,6 +4463,7 @@ static void test_hive_flush_waits_for_save(void)
     uint8_t marks[REG_HIVE_COUNT] = {0};
     uint32_t writes = 0, before, i, pass;
     uint64_t end;
+    HKEY k = (HKEY)0;
     int was, tid;
 
     __builtin_memset(vol, 0, sizeof(*vol));
@@ -4533,6 +4534,12 @@ static void test_hive_flush_waits_for_save(void)
         yield();
     TEST_ASSERT(registry_test_save_waiters(file) == 1u && __atomic_load_n(&s_fw_returned, __ATOMIC_SEQ_CST) == 0u,
                 "power off's last save waits for one that is running");
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\TooLate", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+                    ERROR_SHUTDOWN_IN_PROGRESS && !k, "from its start no key is made");
+    TEST_ASSERT_EQ(RegSetDword(HKEY_LOCAL_MACHINE, "TooLate", 1u), ERROR_SHUTDOWN_IN_PROGRESS, "no value is set");
+    TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\TooLate"), ERROR_SHUTDOWN_IN_PROGRESS, "nor deleted");
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &k), ERROR_SUCCESS, "and all is read");
+    RegCloseKey(k);
     registry_test_save_hold(file, 0);
     if (tid >= 0)
         thread_join((uint32_t)tid);
@@ -4542,6 +4549,7 @@ static void test_hive_flush_waits_for_save(void)
     before = m.writes;
     TEST_KLOG_EXPECT("registry", "Flush FAILED for hive");
     TEST_ASSERT(registry_flush_checked() == (int)REG_HIVE_COUNT && m.writes == before, "after it no save starts");
+    TEST_ASSERT_EQ(registry_test_flush_due(), 0, "and the saving thread, if it is late, reports no failure");
     TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "and the mark stays");
     (void)registry_test_hive_wire(1);
     __builtin_memset(&hang, 0, sizeof(hang));
@@ -4555,6 +4563,143 @@ static void test_hive_flush_waits_for_save(void)
     (void)registry_test_hive_wire(was);
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
+}
+
+/* What an earlier boot found out, in a hive written before it was left out of
+ * one, does not come back over what this one found; a setting beside it does. A
+ * fact deleted and made anew is still a fact. */
+static void test_hive_facts_stay_this_boots(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    static reg_key_t root, dir, fact, sub;
+    static reg_value_t val[3];
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\F.HIV";
+    uint32_t writes = 0, i, n = 0;
+    HKEY sys = (HKEY)0, k = (HKEY)0;
+    int was;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    __builtin_memset(&root, 0, sizeof(root));
+    __builtin_memset(&dir, 0, sizeof(dir));
+    __builtin_memset(&fact, 0, sizeof(fact));
+    __builtin_memset(&sub, 0, sizeof(sub));
+    ixfs_strcpy(root.name, "SYSTEM", (uint32_t)sizeof(root.name));
+    ixfs_strcpy(dir.name, "Boot", (uint32_t)sizeof(dir.name));
+    ixfs_strcpy(fact.name, "Trust", (uint32_t)sizeof(fact.name));
+    ixfs_strcpy(sub.name, "LastBoot", (uint32_t)sizeof(sub.name));
+    root.children[0] = &dir;
+    dir.children[0] = &fact;
+    fact.children[0] = &sub;
+    for (i = 0; i < 3u; i++) {
+        __builtin_memset(&val[i], 0, sizeof(val[i]));
+        ixfs_strcpy(val[i].name, "FromLastBoot", (uint32_t)sizeof(val[i].name));
+        val[i].type = REG_DWORD;
+        val[i].data_size = 4u;
+    }
+    dir.values = &val[0];
+    fact.values = &val[1];
+    sub.values = &val[2];
+    dir.value_count = fact.value_count = sub.value_count = 1u;
+    TEST_ASSERT_EQ(hive_save(&root, file), 0, "a hive with a fact of the last boot");
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &sys), ERROR_SUCCESS, "SYSTEM");
+    TEST_ASSERT_EQ(sys ? hive_load(file, sys->key) : -1, 1, "loads with its one setting");
+    TEST_ASSERT(RegOpenKeyEx(sys, "Boot", 0, KEY_ALL_ACCESS, &k) == ERROR_SUCCESS &&
+                    RegGetDword(k, "FromLastBoot", &n) == ERROR_SUCCESS, "the setting is there");
+    (void)RegDeleteValue(k, "FromLastBoot");
+    RegCloseKey(k);
+    k = (HKEY)0;
+    TEST_ASSERT(RegOpenKeyEx(sys, "Boot\\Trust", 0, KEY_READ, &k) == ERROR_SUCCESS &&
+                    RegGetDword(k, "FromLastBoot", &n) == ERROR_FILE_NOT_FOUND, "the fact is not");
+    RegCloseKey(k);
+    k = (HKEY)0;
+    TEST_ASSERT_EQ(RegOpenKeyEx(sys, "Boot\\Trust\\LastBoot", 0, KEY_READ, &k), ERROR_FILE_NOT_FOUND, "nor one in it");
+    RegCloseKey(sys);
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+
+    /* Beside the real one, which other code may hold open: kept, then put back. */
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\FactCopy", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+                    ERROR_SUCCESS && RegCopyTree(HKEY_LOCAL_MACHINE, "SYSTEM\\Boot\\Decision", k) == ERROR_SUCCESS,
+                "a copy of a fact key");
+    TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\Boot\\Decision"), ERROR_SUCCESS, "which is deleted");
+    was = registry_test_hive_wire(1);
+    (void)registry_test_mark_count();
+    sys = (HKEY)0;
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Boot\\Decision", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &sys,
+                                  NULL), ERROR_SUCCESS, "and made anew");
+    (void)registry_test_mark_count();           /* the key it is in has a new name in it */
+    TEST_ASSERT_EQ(RegCopyTree(k, NULL, sys), ERROR_SUCCESS, "its values put back");
+    TEST_ASSERT_EQ(registry_test_mark_count(), 0u, "marks no hive: it is as volatile as before");
+    (void)registry_test_hive_wire(was);
+    RegCloseKey(sys);
+    RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\FactCopy");
+}
+
+/* No key is made so deep in a hive that the hive could not be read back, which
+ * would keep all of it from being saved: not by its path, not by a copy. Where no
+ * hive holds it, it may be. And what a start needs stays free in the pools. */
+static void test_hive_takes_what_it_can_save(void)
+{
+    char path[] = "SYSTEM\\Deep\\2\\3\\4\\5\\6\\7\\8\\9\\A\\B\\C\\D";
+    const uint32_t end = (uint32_t)sizeof(path) - 1u;
+    HKEY k = (HKEY)0, deep = (HKEY)0;
+    uint8_t marks[REG_HIVE_COUNT];
+    uint32_t i, keys, values;
+    int was = registry_test_hive_wire(1);
+
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
+    keys = reg_keys_used();
+    TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
+                    ERROR_INVALID_PARAMETER && reg_keys_used() == keys, "thirteen levels are refused, nothing made");
+    path[end - 2u] = '\0';
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &deep, NULL),
+                   ERROR_SUCCESS, "twelve are not");
+    TEST_ASSERT_EQ(RegCreateKeyEx(deep, "D", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL), ERROR_INVALID_PARAMETER,
+                   "nor is one more below that");
+    TEST_ASSERT_EQ(RegCreateKeyEx(deep, "V", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &k, NULL),
+                   ERROR_SUCCESS, "one that is not saved is made");
+    RegCloseKey(k);
+    k = (HKEY)0;
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\DeepFrom\\One", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k,
+                                  NULL), ERROR_SUCCESS, "a tree of one level");
+    RegCloseKey(k);
+    keys = reg_keys_used();
+    TEST_ASSERT(RegCopyTree(HKEY_LOCAL_MACHINE, "HARDWARE\\DeepFrom", deep) == ERROR_INVALID_PARAMETER &&
+                    reg_keys_used() == keys, "is not copied below it, nor begun");
+    RegCloseKey(deep);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\Deep");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "HARDWARE\\DeepFrom");
+
+    TEST_ASSERT(registry_count_boot() != 0u, "once a start has made its own");
+    keys = registry_test_key_pool_swap(REG_KEY_POOL_SIZE - REG_KEY_RESERVE);
+    values = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - REG_VALUE_RESERVE);
+    k = (HKEY)0;
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL),
+                   ERROR_OUTOFMEMORY, "a key does not take what the next start needs");
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS, "SYSTEM");
+    TEST_ASSERT_EQ(RegSetDword(k, "NoRoom", 1u), ERROR_OUTOFMEMORY, "nor does a value");
+    RegCloseKey(k);
+    (void)registry_test_key_pool_swap(keys);
+    (void)registry_test_value_pool_swap(values);
+    for (i = 0; i < REG_HIVE_COUNT; i++)
+        (void)registry_test_hive_dirty_swap(i, marks[i]);
+    (void)registry_test_hive_wire(was);
 }
 
 /* What a boot finds out about the machine marks no hive, so none is written for
@@ -4625,10 +4770,13 @@ static void test_hive_flush_after_a_save_that_fails(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     static reg_key_t bare;                      /* the other hives: no root, and paths on the RAM volume */
-    reg_key_t *hang_at = &hang, *bare_at = &bare, **parent[REG_HIVE_COUNT];
+    static reg_key_t soft, soft_in;             /* one that saves while the first cannot */
+    reg_key_t *hang_at = &hang, *bare_at = &bare, *soft_at = &soft_in, **parent[REG_HIVE_COUNT];
     char file[] = "Z:\\A.HIV", other[] = "Z:\\Config\\Registry\\B.HIV", torn[sizeof("Z:\\Config")];
     const char *path[REG_HIVE_COUNT];
+    char log[sizeof("Z:\\A.HIV.log")];
     struct vfs_node *made;
+    reg_key_t *stray;
     uint8_t marks[REG_HIVE_COUNT];
     uint32_t writes = 0, i, bad;
     HKEY k = (HKEY)0;
@@ -4712,6 +4860,40 @@ static void test_hive_flush_after_a_save_that_fails(void)
     TEST_ASSERT(registry_flush_checked() == 0 && ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'O',
                 "held no longer, it is saved");
     TEST_ASSERT_EQ(ixfs_hv_save(other, 'O'), 0, "and the folder that was made holds a hive");
+
+    /* One hive that cannot be saved waits alone for its next try. */
+    hive_flush_hang(&hang, ixfs_hv_tree('Q'));
+    (void)registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY);
+    (void)registry_test_hive_held_swap(0, 1);
+    TEST_ASSERT_EQ(registry_test_flush_due(), 1, "the saving thread's try fails");
+    writes = m.writes;
+    TEST_ASSERT(registry_test_flush_due() == 0 && m.writes == writes, "its next turn leaves that hive out");
+    registry_test_hive_swap(1, &parent[1], &path[1]);
+    parent[1] = &soft_at;
+    registry_test_hive_swap(1, &parent[1], &path[1]);
+    __builtin_memset(&soft, 0, sizeof(soft));
+    hive_flush_hang(&soft_in, &soft);
+    ixfs_strcpy(soft.name, "SOFTWARE", (uint32_t)sizeof(soft.name));
+    (void)registry_test_hive_dirty_swap(1, HIVE_MARK_DIRTY);
+    TEST_ASSERT(registry_test_flush_due() == 0 && m.writes > writes, "and saves another that changed");
+    TEST_ASSERT(registry_test_hive_dirty_swap(1, 0) == 0 && registry_test_hive_dirty_swap(0, HIVE_MARK_DIRTY) ==
+                    HIVE_MARK_DIRTY, "one mark gone, one kept");
+    (void)registry_test_hive_held_swap(0, 0);
+    TEST_ASSERT(registry_flush_checked() == 0 && ixfs_hv_loads(file, (uint8_t *)buf, 16384u) == 'Q',
+                "a flush does not wait for that time");
+    registry_test_hive_swap(1, &parent[1], &path[1]);
+    parent[1] = &bare_at;
+    registry_test_hive_swap(1, &parent[1], &path[1]);
+
+    /* A whole journal of another key's hive is not this one's last save. */
+    stray = ixfs_hv_tree('P');
+    __builtin_memcpy(stray->name, "SOFTWARE", 9);
+    __builtin_memcpy(log, "Z:\\A.HIV.log", sizeof(log));
+    log[0] = file[0];
+    registry_test_hive_swap(0, &parent[0], &path[0]);       /* written as any file is */
+    TEST_ASSERT_EQ(hive_save(stray, log), 0, "the hive of another key where the journal goes");
+    registry_test_hive_swap(0, &parent[0], &path[0]);
+    TEST_ASSERT_EQ(ixfs_hv_loads(file, (uint8_t *)buf, 16384u), 'Q', "is not loaded for it");
 
     /* A start while the hive cannot be read: 'P' is in it, and its backup is older. */
     TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0, "two saves");
@@ -6551,6 +6733,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry: a checked flush waits for a running save",
                             test_hive_flush_waits_for_save, TEST_CAT_FS);
     test_suite_register_cat("Registry: facts of a boot are in no hive", test_hive_facts_are_volatile, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: facts of the last boot stay out", test_hive_facts_stay_this_boots, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a hive takes what it can save", test_hive_takes_what_it_can_save, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive is marked once its key is made or gone",
                             test_hive_mark_follows_the_change, TEST_CAT_FS);
     test_suite_register_cat("Registry: a flush after a save that fails, and a held hive",
