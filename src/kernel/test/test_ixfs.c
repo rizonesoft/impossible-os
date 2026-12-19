@@ -34,6 +34,7 @@
 #include "kernel/ob/ob_file.h"
 #include "kernel/mm/heap.h"
 #include "registry.h"                 /* hive_save on an IXFS volume */
+#include "test_two_cpus.h"
 
 extern int fat32_validate_bpb(struct fat32_volume *vol);
 extern void fat32_validate_set_quiet(int q);
@@ -4679,15 +4680,23 @@ static void test_hive_flush_after_a_save_that_fails(void)
 /* A path of several new keys marks its hive once. Loading a file marks nothing by itself; NtLoadKey marks the
  * hive it loaded into, and unloading a volatile key none. A flush of a lasting
  * key under a volatile one succeeds and saves nothing. */
+/* Unload the key ctx names, as soon as anything changes. */
 static void ixfs_hv_unload_made(const char *path, uint32_t change, const char *value, void *ctx)
 {
-    reg_key_t *made = reg_find_child((reg_key_t *)ctx, "MarkU");
-
     (void)path;
     (void)change;
     (void)value;
-    if (made)
-        (void)RegUnloadHive(made);
+    (void)reg_unload_key(HKEY_LOCAL_MACHINE, (const char *)ctx);
+}
+
+static uint32_t s_hv_told[2];           /* calls for a name, and for a value */
+
+static void ixfs_hv_told(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path;
+    (void)value;
+    (void)ctx;
+    s_hv_told[change != REG_NOTIFY_CHANGE_NAME]++;
 }
 
 static void test_hive_marks_once(void)
@@ -4730,7 +4739,8 @@ static void test_hive_marks_once(void)
         TEST_ASSERT_EQ(RegFlushKey(k), ERROR_SUCCESS, "under a volatile one flushes as a key no file holds");
         TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "with its hive left to the next flush");
         (void)RegCloseKey(k);
-        TEST_ASSERT_EQ(RegUnloadHive(above), ERROR_SUCCESS, "the volatile key unloads");
+        TEST_ASSERT_EQ(reg_unload_key(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM\\A"), ERROR_SUCCESS,
+                       "the volatile key unloads");
         TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_CLEAN, "and marks nothing");
     }
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkM");
@@ -4743,6 +4753,7 @@ static void test_hive_marks_once(void)
     TEST_KLOG_SUPPRESS("ixfs");
     TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
     file[0] = ixfs_hv_letter(vol);
+    (void)registry_test_unlocked_marks();
     if (file[0]) {
         OBJECT_ATTRIBUTES to = {0}, from = {0};
         UNICODE_STRING to_name = {0}, from_name = {0};
@@ -4867,14 +4878,24 @@ static void test_hive_marks_once(void)
                 none_in->value_count = 0;
                 TEST_ASSERT_EQ(hive_save(none_in, gone), 0, "a hive with nothing in it");
                 k->key->last_write_time = 0;
-                id = reg_notify_register(k, REG_NOTIFY_CHANGE_NAME, 0, ixfs_hv_unload_made, k->key, 0);
+                id = reg_notify_register(k, REG_NOTIFY_CHANGE_NAME, 0, ixfs_hv_unload_made,
+                                         (void *)(uintptr_t)"SYSTEM\\MarkU", 0);
                 TEST_ASSERT(id != 0, "a watcher that unloads a key as soon as it is made");
                 TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU"), ERROR_KEY_DELETED,
                                "fails the load into that key");
                 TEST_ASSERT_EQ(hive_load_key(gone, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU"), ERROR_KEY_DELETED,
                                "and one of a hive with nothing in it");
+                TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkU\\In"), ERROR_KEY_DELETED,
+                               "and one into a key below it, gone with it");
                 (void)RegUnregisterNotify(id);
                 TEST_ASSERT(k->key->last_write_time != 0, "and making it is a write to its parent");
+                s_hv_told[0] = s_hv_told[1] = 0;
+                id = reg_notify_register(k, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, 1, ixfs_hv_told,
+                                         (void *)0, 0);
+                TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS,
+                               "a load over a key is told of");
+                TEST_ASSERT(s_hv_told[0] == 1u && s_hv_told[1] == 1u, "once for its keys and once for its values");
+                (void)RegUnregisterNotify(id);
                 (void)RegCloseKey(k);
             }
             TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkQ"), ERROR_SUCCESS, "which is there");
@@ -4935,9 +4956,142 @@ static void test_hive_marks_once(void)
         TEST_SKIP("no free drive letter");
     }
     ixfs_mc_release(vol);
+    TEST_ASSERT_EQ(registry_test_unlocked_marks(), 0u, "every mark is made in the hold that changes the hive");
     for (i = 0; i < REG_HIVE_COUNT; i++)
         (void)registry_test_hive_dirty_swap(i, marks[i]);
     (void)registry_test_hive_wire(was);
+}
+
+#define HV_TWO "SYSTEM\\MarkR"
+
+static uint32_t s_hv_part;              /* times a hive was seen loaded in part */
+
+/* Look into the key a hive is loaded into, then unload the key above it. */
+static void ixfs_hv_two_unload(void)
+{
+    while (test_other_cpu_wanted()) {
+        uint32_t values = 0;
+        HKEY k = (HKEY)0;
+
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, HV_TWO "\\In", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            if (RegQueryInfoKey(k, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, NULL, NULL, NULL) ==
+                ERROR_SUCCESS)
+                s_hv_part += values != IXFS_HV_VALUES;
+            (void)RegCloseKey(k);
+        }
+        (void)reg_unload_key(HKEY_LOCAL_MACHINE, HV_TWO);
+    }
+}
+
+/* Write one value over and over, all of one letter and then all of another. */
+static void ixfs_hv_two_write(void)
+{
+    static uint8_t data[IXFS_HV_BYTES];
+    uint8_t fill = 'O';
+    HKEY k = (HKEY)0;
+
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, HV_TWO, 0, KEY_ALL_ACCESS, &k) != ERROR_SUCCESS)
+        return;
+    while (test_other_cpu_wanted()) {
+        fill ^= 'O' ^ 'P';
+        __builtin_memset(data, fill, sizeof(data));
+        (void)RegSetValueEx(k, "V", 0, REG_BINARY, data, sizeof(data));
+    }
+    (void)RegCloseKey(k);
+}
+
+/* A hive loaded while another CPU unloads it is there whole or not at all, and one
+ * saved while a value is written holds the value as it was or as it is. */
+static void test_hive_two_cpus(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\A.HIV";
+    uint32_t writes = 0, keys, values, i, j, wrong = 0, whole = 0, seen = 0;
+    int back = 1;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    keys = registry_test_key_pool_swap(0);
+    (void)registry_test_key_pool_swap(keys);
+    values = registry_test_value_pool_swap(0);
+    (void)registry_test_value_pool_swap(values);
+    TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "holds a hive");
+
+    s_hv_part = 0;
+    for (i = 0; i < 8u && back; i++) {
+        if (!test_other_cpu_start(ixfs_hv_two_unload))
+            break;
+        for (j = 0; j < 12u; j++) {
+            long rc = hive_load_key(file, HKEY_LOCAL_MACHINE, HV_TWO "\\In");
+
+            whole += rc == ERROR_SUCCESS;
+            wrong += rc != ERROR_SUCCESS && rc != ERROR_KEY_DELETED;
+        }
+        back = test_other_cpu_finish();
+        if (back) {
+            (void)reg_unload_key(HKEY_LOCAL_MACHINE, HV_TWO);
+            (void)registry_test_key_pool_swap(keys);
+            (void)registry_test_value_pool_swap(values);
+        }
+    }
+    if (i == 8u) {
+        TEST_ASSERT(wrong == 0, "a load ends well, or says its key was deleted");
+        TEST_ASSERT(whole != 0, "some end before the unload");
+        TEST_ASSERT_EQ(s_hv_part, 0u, "and nobody sees a hive with some of its values");
+    }
+
+    if (back) {
+        static uint8_t data[IXFS_HV_BYTES];
+        HKEY k = (HKEY)0;
+
+        __builtin_memset(data, 'O', sizeof(data));
+        TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, HV_TWO, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL),
+                       ERROR_SUCCESS, "a key to save");
+        (void)RegSetValueEx(k, "V", 0, REG_BINARY, data, sizeof(data));
+        if (k && test_other_cpu_start(ixfs_hv_two_write)) {
+            wrong = 0;
+            for (i = 0; i < 24u; i++) {
+                uint32_t size = sizeof(data);
+
+                wrong += hive_save(k->key, file) != 0;
+                wrong += hive_load_key(file, HKEY_LOCAL_MACHINE, HV_TWO "R") != ERROR_SUCCESS;
+                if (RegGetValue(HKEY_LOCAL_MACHINE, HV_TWO "R", "V", RRF_RT_REG_BINARY, NULL, data, &size) !=
+                    ERROR_SUCCESS)
+                    wrong++;
+                for (j = 1; j < size && data[j] == data[0]; j++)
+                    ;
+                wrong += j != size;
+                seen |= data[0] == 'O' ? 1u : 2u;
+            }
+            back = test_other_cpu_finish();
+            TEST_ASSERT_EQ(wrong, 0u, "every file saved holds one whole value");
+            TEST_ASSERT(seen != 0, "of the two written");
+        }
+        (void)RegCloseKey(k);
+    }
+    if (back) {
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO);
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HV_TWO "R");
+        (void)registry_test_key_pool_swap(keys);
+        (void)registry_test_value_pool_swap(values);
+        (void)vfs_unmount(file[0]);
+        ixfs_mc_release(vol);
+    }
 }
 
 /* Make HKLM\SYSTEM\MarkT and take SYSTEM's mark. Returns that mark. */
@@ -4951,12 +5105,12 @@ static int hive_mark_key(HKEY *k)
 }
 
 /* Every key made or removed leaves its hive marked, an empty one too, and a
- * removal only once the key is gone: a save between an early mark and the
- * unlink would write the key and settle the hive clean. */
+ * removal marks in the hold that takes the key out: a save between the mark and
+ * the unlink would write the key and settle the hive clean. */
 static void test_hive_mark_follows_the_change(void)
 {
-    static const char *const how[] = {"RegDeleteKey", "RegDeleteKeyDirect", "RegDeleteTree", "RegDeleteTree of all",
-                                      "RegUnloadHive"};
+    static const char *const how[] = {"RegDeleteKey", "reg_delete_key", "RegDeleteTree", "RegDeleteTree of all",
+                                      "reg_unload_key"};
     uint8_t marks[REG_HIVE_COUNT];
     uint32_t i, pass;
     int was = registry_test_hive_wire(1);
@@ -4973,23 +5127,23 @@ static void test_hive_mark_follows_the_change(void)
             break;
         key = k->key;
         if (pass == 3u)
-            sub = reg_create_child(key, "Sub");
-        (void)registry_test_mark_watch(sub ? sub : key);
+            sub = registry_test_child(key, "Sub", 1);
+        (void)registry_test_unlocked_marks();
         if (pass == 0)
             rc = RegDeleteKey(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT");
         else if (pass == 1u)
-            rc = RegDeleteKeyDirect(key);
+            rc = reg_delete_key(k);
         else if (pass == 2u)
             rc = RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT");
         else if (pass == 3u)
             rc = RegDeleteTree(k, NULL);
         else
-            rc = RegUnloadHive(key);
+            rc = reg_unload_key(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT");
         TEST_ASSERT_EQ(rc, ERROR_SUCCESS, how[pass]);
-        TEST_ASSERT_EQ(registry_test_mark_watch((const reg_key_t *)0), 0u, "marks only once the key is gone");
+        TEST_ASSERT_EQ(registry_test_unlocked_marks(), 0u, "marks in the hold that takes the key out");
         TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "and marks its hive");
         if (sub)
-            (void)RegDeleteKeyDirect(key);
+            (void)reg_delete_key(k);
         (void)RegCloseKey(k);
     }
     for (i = 0; i < REG_HIVE_COUNT; i++)
@@ -5039,8 +5193,8 @@ static void test_hive_volatile_key_marks_nothing(void)
  * holds: the hive could not be saved again. It is a key of the test's own. */
 static void test_hive_root_is_not_removed(void)
 {
-    static const char *const how[] = {"not by RegDeleteKey", "nor RegDeleteKeyDirect", "nor RegDeleteTree",
-                                      "nor with all its parent holds", "nor by RegUnloadHive"};
+    static const char *const how[] = {"not by RegDeleteKey", "nor reg_delete_key", "nor RegDeleteTree",
+                                      "nor with all its parent holds", "nor by reg_unload_key"};
     const char *path = "Z:\\NONE.HIV";
     reg_key_t *parent, *root, **at = &parent;
     uint32_t pass;
@@ -5053,21 +5207,24 @@ static void test_hive_root_is_not_removed(void)
     }
     parent = k->key;
     for (pass = 0; pass < sizeof(how) / sizeof(how[0]); pass++) {
+        HKEY own = (HKEY)0;
         long rc;
 
-        root = reg_create_child(parent, "SYSTEM");
+        root = registry_test_child(parent, "SYSTEM", 1);
         TEST_ASSERT(root != (reg_key_t *)0, "a hive root");
         if (!root)
             break;
+        (void)RegOpenKeyEx(k, "SYSTEM", 0, KEY_ALL_ACCESS, &own);
         registry_test_hive_swap(0, &at, &path);
         rc = pass == 0   ? RegDeleteKey(k, "SYSTEM")
-             : pass == 1u ? RegDeleteKeyDirect(root)
+             : pass == 1u ? reg_delete_key(own)
              : pass == 2u ? RegDeleteTree(k, "SYSTEM")
              : pass == 3u ? RegDeleteTree(k, NULL)
-                          : RegUnloadHive(root);
+                          : reg_unload_key(k, "SYSTEM");
         registry_test_hive_swap(0, &at, &path);
+        (void)RegCloseKey(own);
         TEST_ASSERT_EQ(rc, ERROR_ACCESS_DENIED, how[pass]);
-        TEST_ASSERT(reg_find_child(parent, "SYSTEM") == root, "it is still there");
+        TEST_ASSERT(registry_test_child(parent, "SYSTEM", 0) == root, "it is still there");
     }
     TEST_ASSERT_EQ(RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\MarkT"), ERROR_SUCCESS, "a key like it elsewhere goes");
     (void)RegCloseKey(k);
@@ -6056,6 +6213,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry: a flush after a save that fails, and a held hive",
                             test_hive_flush_after_a_save_that_fails, TEST_CAT_FS);
     test_suite_register_cat("Registry: one change marks its hive once", test_hive_marks_once, TEST_CAT_FS);
+    test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save after a failed device flush",
                             test_ixfs_hive_save_after_failed_flush, TEST_CAT_FS);
     test_suite_register_cat("Registry: a volatile key marks no hive", test_hive_volatile_key_marks_nothing,

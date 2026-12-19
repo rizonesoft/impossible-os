@@ -50,10 +50,13 @@
 #define ERROR_ACCESS_DENIED     5
 #define ERROR_INVALID_HANDLE    6
 #define ERROR_OUTOFMEMORY      14
+#define ERROR_NOT_READY        21   /* the volume the hives are on is not mounted */
 #define ERROR_INVALID_PARAMETER 87
 #define ERROR_MORE_DATA        234
 #define ERROR_NO_MORE_ITEMS    259
+#define ERROR_IO_PENDING       997   /* RegUnregisterNotify: off, but a call is still running */
 #define ERROR_KEY_DELETED     1018
+#define ERROR_KEY_HAS_CHILDREN 1020  /* NtDeleteKey on a key with keys below it */
 #define ERROR_BADDB 1009               /* a hive file is missing or damaged */
 #define ERROR_REGISTRY_IO_FAILED 1016  /* hive flush/save I/O failure */
 #define ERROR_ALREADY_EXISTS   183   /* RegRenameKey: target name in use */
@@ -117,6 +120,9 @@ typedef struct reg_value {
     uint8_t            data[REG_MAX_VALUE_SIZE];
     uint32_t           data_size;   /* Actual bytes used in data[]   */
     struct reg_value  *next;        /* Linked list within a key      */
+    struct reg_key    *owner;       /* The key that holds it         */
+    uint32_t           hash;        /* Of the key and the folded name */
+    uint16_t           index_next;  /* Next in its index bucket: pool slot + 1 */
 } reg_value_t;
 
 /* ---- Registry key ---- */
@@ -252,44 +258,11 @@ const char *reg_multi_sz_get(const uint8_t *data, uint32_t data_size,
 uint32_t reg_multi_sz_pack(const char **strings, uint32_t count,
                             uint8_t *out, uint32_t out_size);
 
-/* ---- REG_LINK helpers ---- */
-
-/* Check if a key is a symbolic link (has REG_FLAG_LINK set). */
-int reg_key_is_link(const reg_key_t *key);
-
-/* Get the link target path from a link key.
- * The target is stored as the default (unnamed) value of type REG_LINK.
- * Returns pointer to the path string, or NULL if not a link. */
-const char *reg_key_get_link_target(const reg_key_t *key);
-
-/* ---- Child key management ---- */
-
-/* Add a child key to a parent using FNV-1a hash buckets.
- * Sets child->parent. Returns 0 on success, -1 on error. */
-int reg_add_child(reg_key_t *parent, reg_key_t *child);
-
-/* Find a child key by name (case-insensitive).
- * Returns pointer to child, or NULL if not found. */
-reg_key_t *reg_find_child(reg_key_t *parent, const char *name);
-
-/* Allocate and add a new child key to parent. Convenience wrapper.
- * Returns pointer to new key, or NULL on failure. */
-reg_key_t *reg_create_child(reg_key_t *parent, const char *name);
-
 /* ---- HKCU / HKCR redirection ---- */
 
 /* Set the current user name for HKCU → HKU\{user} redirection.
  * Must be called during user login. Max 255 chars. */
 void reg_set_current_user(const char *username);
-
-/* Resolve HKCU: returns the HKU\{current_user} key.
- * If no user is set, returns HKU\Default. */
-reg_key_t *reg_resolve_hkcu(void);
-
-/* Resolve HKCR: returns the HKLM\SOFTWARE\Classes key.
- * (Merged view with HKCU\SOFTWARE\Classes is transparent
- *  and will be handled by RegQueryValueEx in a future step.) */
-reg_key_t *reg_resolve_hkcr(void);
 
 /* Populate factory-default values in the registry tree.
  * Maps old Codex paths to Win32-style paths under HKLM/HKU. */
@@ -330,19 +303,14 @@ long RegDeleteKey(HKEY hKey, const char *lpSubKey);
 /* Recursively delete a sub-key and all its children + values. */
 long RegDeleteTree(HKEY hKey, const char *lpSubKey);
 
-/* Delete a key by its internal reg_key_t pointer (NT API support).
- * Used by NtDeleteKey which has a handle to the key itself, not parent+name.
- * Key must have no child keys; returns ERROR_ACCESS_DENIED if it does.
- * Frees values, unlinks from parent, marks slot freed. */
-long RegDeleteKeyDirect(reg_key_t *key);
+/* Delete the key a handle is open on (NtDeleteKey). Needs DELETE. A key with
+ * keys below it is ERROR_KEY_HAS_CHILDREN; a root or the root of a hive in the
+ * table is ERROR_ACCESS_DENIED. Closes the handle when the key went. */
+long reg_delete_key(HKEY hKey);
 
-/* Rename a key by its internal reg_key_t pointer.
- * Validates new_name length and uniqueness within the parent.
- * Re-links the key in the parent's hash bucket under the new name.
- * Returns ERROR_ALREADY_EXISTS if the new name collides with a different
- * sibling, ERROR_INVALID_PARAMETER for an empty/over-long name or one
- * containing a '\\' separator, ERROR_ACCESS_DENIED if key is a root. */
-long RegRenameKeyDirect(reg_key_t *key, const char *new_name);
+/* Take the key `path` names below `root` out of the tree, with everything below
+ * it (NtUnloadKey). ERROR_ACCESS_DENIED for a root and for a hive in the table. */
+long reg_unload_key(HKEY root, const char *path);
 
 /* ---- Advanced key operations (Win32) ---- */
 
@@ -350,8 +318,10 @@ long RegRenameKeyDirect(reg_key_t *key, const char *new_name);
  * Requires KEY_READ on source, KEY_WRITE on destination. */
 long RegCopyTree(HKEY hKeySrc, const char *lpSubKey, HKEY hKeyDest);
 
-/* Rename a sub-key in place (unlink/relink under the new name in the parent's
- * hash bucket).  Returns ERROR_ALREADY_EXISTS if lpNewKeyName already exists. */
+/* Rename the sub-key lpSubKeyName names, or the handle's own key when it is NULL or
+ * empty, in place. Needs DELETE. ERROR_ALREADY_EXISTS when another key beside it has
+ * the name; ERROR_INVALID_PARAMETER for an empty or over-long name or one with a
+ * '\\'; ERROR_ACCESS_DENIED for a root and for a key found by its fixed name. */
 long RegRenameKey(HKEY hKey, const char *lpSubKeyName, const char *lpNewKeyName);
 
 /* Serialize the sub-tree rooted at hKey to a standalone .hive file at lpFile.
@@ -370,44 +340,27 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses);
 
 /* ---- Change notifications (kernel-internal callback engine) ---- */
 
+#define REG_WATCHER_POOL_SIZE 64   /* watchers there can be at once */
+
 /* Register a change-notification callback on hKey (and its subtree if
  * watch_subtree).  filter is a REG_NOTIFY_CHANGE_* bitmask; coalesce_ms rate-
  * limits fires (0 = every change).  Returns a non-zero watcher id, or 0 on a
- * bad handle / exhausted 64-slot pool.  Kernel-internal + trusted: no
+ * bad handle / exhausted 64-slot pool.  A call of the registry tells a watcher
+ * once per kind of change, when the change is complete.  Kernel-internal: no
  * KEY_NOTIFY check (the Win32 hKey path enforces access). */
 uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
                              reg_notify_fn callback, void *ctx,
                              uint64_t coalesce_ms);
 
-/* Deactivate + unlink a single watcher by id.  Returns ERROR_SUCCESS or
- * ERROR_FILE_NOT_FOUND if no live watcher has that id. */
+/* Take a watcher off and wait for a call of it that is running elsewhere: after
+ * ERROR_SUCCESS or ERROR_FILE_NOT_FOUND (no such watcher, or its key was deleted)
+ * the context may be freed. ERROR_IO_PENDING where the caller cannot wait (inside a
+ * callback, raised IRQL, interrupts off): it is off, but a call still runs. */
 long RegUnregisterNotify(uint64_t watcher_id);
-
-/* Deactivate + unlink every watcher on `key` (called before a key is
- * tombstoned so a freed slot cannot stay linked). */
-void reg_notify_unregister_all(reg_key_t *key);
-
-/* Fire all matching watchers on `key` and its watch_subtree ancestors for a
- * change of `change_type` (a single REG_NOTIFY_CHANGE_* bit); value_name is the
- * affected value or NULL.  Hooked into the mutation paths. */
-void reg_dispatch_notify(reg_key_t *key, uint32_t change_type,
-                         const char *value_name);
-
-/* True if `ancestor` is `key` or an ancestor of `key` (subtree membership
- * primitive; the dispatch walk uses the parent chain directly). */
-int reg_is_descendant(reg_key_t *ancestor, reg_key_t *key);
-
-/* Unload a hive subtree: recursively free all children, values, and the
- * key itself.  Used by NtUnloadKey.  Returns ERROR_ACCESS_DENIED for roots. */
-long RegUnloadHive(reg_key_t *key);
 
 /* Check if an HKEY is a predefined sentinel (HKLM, HKCU, etc.).
  * Returns 1 for predefined handles, 0 for user-allocated handles. */
 int RegIsPredefinedKey(HKEY hKey);
-
-/* Resolve a predefined HKEY sentinel to its internal reg_key_t pointer.
- * Returns NULL for non-predefined handles. */
-reg_key_t *reg_resolve_predefined(HKEY hkey);
 
 /* ---- RegGetValue flags (RRF_*) ---- */
 
@@ -440,14 +393,23 @@ long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
 /* Delete a named value from hKey. */
 long RegDeleteValue(HKEY hKey, const char *lpValueName);
 
-/* Read an enumerated child key's full metadata under the parent's enumeration
- * right, without opening a capped handle to the child.  Used by
- * NtEnumerateKey(KeyFullInformation).  LastWriteTime is returned as FILETIME.
- * Requires KEY_ENUMERATE_SUB_KEYS on hKeyParent.  Any out pointer may be NULL. */
-long reg_query_child_full_info(HKEY hKeyParent, const char *child_name,
-                               uint32_t *sub_keys, uint32_t *values,
-                               uint32_t *max_subkey_len, uint32_t *max_val_name,
-                               uint32_t *max_val_data, uint64_t *last_write_ft);
+/* A key as it stood at one moment. */
+typedef struct {
+    char     name[REG_MAX_KEY_NAME + 1];
+    uint32_t sub_keys;
+    uint32_t values;
+    uint32_t max_subkey_len;    /* these three only when the longest were asked for */
+    uint32_t max_value_name;
+    uint32_t max_value_data;
+    uint32_t sd_size;
+    uint64_t last_write;        /* FILETIME */
+} reg_key_info_t;
+
+/* Describe the handle's key (KEY_QUERY_VALUE), or the child at `index` under the
+ * right to list its parent (KEY_ENUMERATE_SUB_KEYS), so a handle that may only list
+ * need not open the child. `longest` also walks the names and values below it. */
+long reg_query_key(HKEY hKey, int longest, reg_key_info_t *out);
+long reg_enum_key(HKEY hKey, uint32_t index, int longest, reg_key_info_t *out);
 
 /* Check that an open HKEY was granted at least `required_mask` (KEY_* bits).
  * Predefined root sentinels have implicit full access.  Returns ERROR_SUCCESS
@@ -602,7 +564,18 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey);
  * the hive itself, which the next save puts right. */
 int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale);
 
+/* Record a stop under HKLM\SYSTEM\LastBugCheck. For a caller about to halt: waits a
+ * bounded time for the lock, tells nobody, logs nothing. */
+void registry_record_stop(uint32_t code, const uint64_t params[4], uint64_t now_ns);
+
 #ifdef KERNEL_TESTS
+/* The child of a key by name, made when `make` is set; NULL when there is none. */
+reg_key_t *registry_test_child(reg_key_t *parent, const char *name, int make);
+/* Hold the registry lock, as a CPU stopped in the middle of a change does. */
+uint64_t registry_test_lock(void);
+void registry_test_unlock(uint64_t flags);
+/* Names compared by value lookups since it was last asked. */
+uint32_t registry_test_value_compares(void);
 int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
                                    uint32_t expected_keys,
                                    uint32_t expected_values);
@@ -624,9 +597,10 @@ uint32_t registry_test_value_pool_swap(uint32_t next);
 uint32_t registry_test_hive_compared(void);
 /* The copy hive_load_best takes for the hive at PATH, its path in OUT[160]; NULL for none. */
 const char *hive_source_for_test(const char *path, char *out);
-/* Times a hive was marked, and trees read for a save without the lock that
- * every change is made under, both since the last call. */
+/* Times a hive was marked, and hives marked and trees read for a save without the
+ * lock that every change is made under, each since the last call. */
 uint32_t registry_test_mark_count(void);
+uint32_t registry_test_unlocked_marks(void);
 uint32_t registry_test_unlocked_reads(void);
 /* 1 while a save of the hive at PATH runs. */
 int registry_test_save_locked(const char *path);
@@ -637,18 +611,12 @@ uint32_t registry_test_save_waiters(const char *path);
 /* Exchange where hive IDX hangs (the variable holding its parent key) and its
  * file with the caller's: a test flushes a tree of its own to a RAM volume. */
 void registry_test_hive_swap(uint32_t idx, reg_key_t ***parent, const char **path);
-/* Watch a key: returns the marks made while the one watched before was still linked. */
-uint32_t registry_test_mark_watch(const reg_key_t *key);
 #endif
 
 /* ---- Hive Disk Layout ---- */
 
 #define REG_HIVE_DIR   "C:\\Impossible\\System\\Config\\Registry"
 #define REG_HIVE_COUNT 4    /* SYSTEM, SOFTWARE, HARDWARE, DEFAULT */
-
-/* Mark the hive containing 'key' as dirty (pending flush).  Walks the
- * parent chain to find the hive root and sets its dirty flag. */
-void registry_mark_dirty(reg_key_t *key);
 
 /* A hive's dirty mark: saved, changed since, or being saved. The last stays if
  * the saving thread ends before its save does, so it too means unsaved. */

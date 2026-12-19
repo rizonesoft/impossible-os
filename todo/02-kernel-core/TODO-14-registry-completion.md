@@ -701,17 +701,17 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 ## 14. Registry SMP Synchronization
 
 > [!NOTE]
-> The registry engine (`registry.c`) was designed as a single-threaded subsystem used only during boot. TODO-12 §14 exposed it to concurrent SSDT dispatch from user-mode tasks, making three unsynchronized shared resources vulnerable to SMP races: pool allocators, handle pool, and tree structure. This section adds a registry-wide rwlock so read-heavy workloads (enumerate, query) can run concurrently while mutations (create, delete, set value) serialize safely.
+> The registry engine (`registry.c`) was designed as a single-threaded subsystem used only during boot. TODO-12 §14 exposed it to concurrent SSDT dispatch from user-mode tasks, making three unsynchronized shared resources vulnerable to SMP races: pool allocators, handle pool, and tree structure. This section puts all of it under one lock.
 
-> [!WARNING]
-> **Design-review-confirmed prerequisites (2026-07-04, Codex `b9pq875ym`).** A naive coarse spinlock does NOT work here; four hard constraints must be designed first: (1) **IRQ context** -- `RegCreateKeyEx`/`RegSetString`/`RegSetDword`/`RegCloseKey` run in ISR context via `ahci_hotplug_check` (`ahci_core.c` `ahci_irq_body`), so `reg_lock` must be `spin_lock_irqsave`, and the lock must NOT be held across `hive_save`/`hive_load`/`registry_flush` PMM+VFS I/O (an ISR would spin behind disk I/O). (2) **Reentrant callbacks** -- `reg_dispatch_notify` fires watcher callbacks synchronously inside every mutation, and a LIVE test (`test_registry_notify_reentrant`) re-enters `RegSetValueEx` from a callback; a non-recursive lock held across the notify call deadlocks. Requires DEFERRED dispatch: under lock, apply + collect watcher payload snapshots (callback, ctx, change_type, COPIED key_path + value_name, generation) into a bounded array, release lock, then fire lock-free. (3) **Watcher lifetime** -- `RegUnregisterNotify` frees watchers immediately, so a deferred `{fn,ctx}` array is a UAF; needs a generation/epoch or in-flight refcount. (4) **Depth guard** -- global `reg_dispatch_depth` must become per-thread/per-CPU once dispatch is outside the lock (else unrelated CPUs share the budget = silent notification loss). Non-trivial wrappers (`RegRenameKey` walks the tree before `RegRenameKeyDirect`) must lock their FULL body, not just the callee.
+> [!NOTE]
+> **Why one lock and not a reader and writer one.** A disk's hot-plug interrupt writes registry values, so the lock is taken with interrupts off and nothing under it may wait for a disk; and a watcher's callback may write the key it watches, so callbacks run after the lock is let go.
 
 > **Plan (2026-12-19):** one irqsave spinlock, `reg_lock`, for the tree, both pools, the handles, the KCB cache, the watchers and the hive table's roots. It replaces `s_crash_ctrl_sync_lock`, `handle_lock` and `s_del_walk_lock`.
 > - **Entry points lock, internals never do.** Every public function takes the lock once for its whole body, from resolving the handle to the last change. Helpers are static, named `_locked` where a public twin exists, and run lock-held. Nothing under the lock allocates pages, reads a file, logs or calls out; a pool warning is noted and printed after release.
 > - **No caller memory faults under the lock.** The NT handlers copy names and paths in first, as they do values already. A handle is checked by address and use before it is read.
 > - **A watcher hears once of each kind of change a call made.** While it works, a call notes each changed key against the watchers that see it: per watcher and kind (name, value), the first key that matched. After release each callback runs with nothing held, newest registration first, its path built then and empty if the key has gone. A watcher registered after the change does not see it.
 > - **Watcher lifetime.** A running callback is on a list (watcher id, thread), whatever happened to its watcher since. `RegUnregisterNotify` waits by that id for runs on other threads, also when the key's deletion had already removed the watcher, so the context may be freed once it returns. From inside a callback, or where a thread cannot sleep, it returns `ERROR_IO_PENDING` instead while a run remains, and is called again.
-> - **Depth** is the number of runs on that list for the calling thread, with interrupts on a CPU counted apart. A level keeps under 1 KiB on the stack; a test runs four deep with all 64 watchers in use.
+> - **Depth** is the number of runs on that list for the calling thread, with interrupts on a CPU counted apart. A level takes about 1 KiB of the stack; a test runs four deep with all 64 watchers in use.
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
 > - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold. The parent of the topmost key made is reported, and a load whose key a callback then removed returns `ERROR_KEY_DELETED`.
 > - **The NT handlers hold no key pointer.** Delete, rename and unload work by handle or path in one hold, rights included, and a query copies the name and the counts together.
@@ -720,58 +720,40 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - **The current user's key** is made when the user is set. A lookup that finds it gone makes it again in its own hold and tells nobody; no read reports a change.
 > - **Lock order:** hive save mutex, then `reg_lock`, then the heap's policy lock. VFS, object-manager and PMM locks are never taken under it, and none of their holders may wait for a callback.
 
-- [ ] `RegCreateKeyEx` learns from the insert itself whether it made the key, and sets the volatile flag there: a racing volatile creator must not mark another caller's persistent key
-- [ ] declare `static spinlock_t reg_lock` (irqsave) in `registry.c`; static `SPINLOCK_INIT`.
-- [ ] `spin_lock_irqsave` wrap write-path entry points -- `RegCreateKeyEx`, `RegOpenKeyEx`, `RegCloseKey`, `RegDeleteKey`, `RegDeleteTree`, `RegDeleteKeyDirect`.
-- [ ] `RegSetValueEx`, `RegDeleteValue` under the lock (both fire notify -> need the deferred-dispatch redesign first).
-- [ ] read-path entry points `RegQueryValueEx`, `RegGetValue`, `RegEnumKeyEx`, `RegEnumValue`, `RegQueryInfoKey` under the lock (single spinlock v1).
-- [ ] pool allocators (`reg_alloc_key`/`reg_alloc_value`/`reg_alloc_handle`/`reg_free_handle`) + `reg_create_child`/`reg_walk_path` called lock-held; non-recursive, never self-lock.
-- [ ] cross-call hazards -- `RegRenameKey` locks its FULL body (pre-callee walk is a TOCTOU race); `Reg{Set,Get}{Dword,String}` wrappers stay lock-free, lock in the `RegSetValueEx`/`RegQueryValueEx` callee.
-- [ ] `reg_dispatch_notify` -> deferred dispatch (snapshot payload under lock, fire lock-free) + watcher refcount/epoch (RegUnregisterNotify frees = UAF) + per-CPU depth. -> XREF: 02-kernel-core/TODO-14 §3
-- [ ] `hive_save`/`hive_load`/`registry_flush`/`registry_save_all`/`registry_load_hives` -- lock only the tree-walk portion, release before PMM+VFS I/O (ISR must not spin behind disk I/O).
-- [ ] `hive_load` reload transactionality: hold lock across validate-to-apply; roll back partial mutations on apply-fail into an existing key. -> XREF: 02-kernel-core/TODO-14 §8
-  - Also found by the 02-kernel-core/TODO-12 §51 review (round 13): a child that fails mid-apply (an empty key name) leaves an existing subtree part-overwritten, and NtLoadKey rolls back only a new mountpoint
-  - §17 round 2: the room checked before a load is not reserved, so a notification callback or another CPU can use it up mid-load; reserve it, apply, then notify
-  - Counting what is missing is done (§17); holding that room until the load is applied is not
-  - §17 performance pass 11 (P3): the load walks its target path before it knows the count is needed; under the lock one walk serves the count and the load
-- [ ] Loading a hive fires no change notifications (`hive_apply_value`/`hive_apply_key`; marking none is done, §17). -> XREF: 00-infrastructure/TODO-01 §16
-- [ ] A hive load and an unload of its key on another CPU: the load holds the tree from making the key to its last value, so it ends whole or not at all
-  - From §17 (P1 at `f9589b881`): the parent was read after the insert; the insert stamps it now, and the rest of the load still runs unlocked
-- [ ] A load whose key is unloaded meanwhile says so (`ERROR_KEY_DELETED`), also when a key above the one asked for went
-  - From §17 (P2 at `2897e63ed`): the key itself is done; with a key above it gone the load still returns no memory
-  - Test: a watcher unloads `SYSTEM\MarkU` as a load into `SYSTEM\MarkU\In` makes it
-- [ ] A value is found by name through an index in its key, not by a walk of the key's whole value list, for every read, write and hive load
-  - P2, performance pass 12 of §17: a load of 1,000 values over the same 1,000 compares about a million names; the registry holds 1,024 values in all
-  - The index is shared state, so it is built with the lock; test: the names compared for a load over a full key with long names that begin alike
-- [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
-- [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
-  - §17 completion pass (P3): a writer swaps a value between two whole patterns while a hive is saved; the saved file holds one pattern, never a mix
-- [ ] KCB cache globals (`reg_kcb_cache`/`reg_kcb_clock`/counters, §2) written on every `reg_walk_path` hop -- covered by `reg_lock` above. -> XREF: 02-kernel-core/TODO-14 §2
-- [ ] notification-engine SMP (§3) -- watcher slot-claim + `reg_watcher_next_id` + per-key list head-insert + `reg_dispatch_depth` covered by the lock + deferred-dispatch redesign. -> XREF §3
-- [ ] NT delete and rename can check access on a different handle from the key they mutate
-  - P1, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:710-711`
-  - Recommendation: Add handle-based engine operations that resolve, check rights, mutate and perform any required handle retirement under one lock acquisition. Remove the NT handlers' raw-pointer mutation paths and test forced slot reuse.
-- [ ] Automatic watcher removal can bypass the callback drain
-  - P1, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:713-714`
-  - Recommendation: Make callback admission and retirement atomic under reg_lock. Drain by immutable watcher ID even after unlink or slot reuse, and provide an explicit deferred completion or retry contract for callers that cannot wait. Test deletion during a blocked callback followed by unregister.
-- [ ] Target-only hive notifications contradict the required unload result
-  - P2, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:712-716`
-  - Recommendation: Capture the parent NAME event when the mount path is created, dispatch after the complete load, then recheck the original target's attachment and ancestry under the lock before returning. Retain the existing test and add the ancestor-unload case from lines 739-741.
-- [ ] One notification per call loses changes inside existing destination subtrees
-  - P2, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:712`
-  - Recommendation: Collect affected watcher IDs against each actual changed key and change mask during the locked traversal. Define bounded coalescing that retains each matching watcher's applicable event and path. Test a copy into an already-watched child and a clear with separate NAME and LAST_SET watchers.
-- [ ] NT query results still combine different registry states
-  - P2, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:710-711`
-  - Recommendation: Add engine snapshot helpers that copy the name and requested metadata together under one hold, including indexed child selection for enumeration. Marshal the completed kernel snapshot to caller memory after release.
-- [ ] Deferred notification storage has no demonstrated kernel-stack budget
-  - P3, plan pass at `998efbcd5`, `todo/02-kernel-core/TODO-14-registry-completion.md:712-715`
-  - Recommendation: Specify bounded snapshot storage that remains valid across preemption, migration and nested interrupts without allocation under reg_lock. Verify compiled stack usage and run the depth-four callback test with the full watcher pool.
+- [x] One irqsave spinlock, `reg_lock`, guards the tree, both pools, the handles, the path cache, the watchers and the hive marks
+  - Every public call holds it once for all its work; inner functions end in `_locked` and never take it
+- [x] A key two calls make at once is made by one of them, and is volatile only if that one asked for it
+  - Test: `test_registry_smp.c`, "two CPUs want one key"
+- [x] `RegRenameKey`, `RegCopyTree`, `RegDeleteTree` and an unload are one hold each, so a reader sees all of the change or none
+- [x] Watchers are noted under the lock and called after it, newest first, once for each kind of change a call made. -> XREF: 02-kernel-core/TODO-14 §3
+  - A watcher of a key below a copy, and watchers of names and of values at a clear, each hear of it (plan finding)
+- [x] `RegUnregisterNotify` waits for a callback running elsewhere, also when the key's deletion took the watcher off (plan finding)
+  - Inside a callback or at raised IRQL it returns `ERROR_IO_PENDING`, and asking again waits
+- [x] Notification engine: callbacks four deep are counted for each thread or CPU, not for the whole system. -> XREF: 02-kernel-core/TODO-14 §3
+  - Each level takes about 1 KiB of the 8 KiB kernel stack; the test runs four deep on two CPUs with all 64 watchers in use (plan finding)
+- [x] Hive files are read and written without the lock; only serializing into memory and applying a checked image hold it
+  - Test: a value swapped between two patterns while its hive is saved; each file holds one whole value
+- [x] A hive load is one hold from looking up its path to its last value, with its room counted in the same hold. -> XREF: 02-kernel-core/TODO-14 §8
+  - Test: another CPU unloads the key and looks into it meanwhile; it never sees part of a hive
+- [x] A hive load tells a watcher once of names and once of values, not once for each. -> XREF: 00-infrastructure/TODO-01 §16
+- [x] A load whose key, or a key above it, is unloaded by a callback returns `ERROR_KEY_DELETED` (plan finding)
+- [x] A value is found through an index of key and name: one name compared for a lookup, where it was every name in the key
+- [x] NT delete, rename and unload check access and change the key in one hold (plan finding)
+  - Test: the handle's slot is given to another key during the delete; 57 of 60 rounds deleted the wrong key with the hold split
+- [x] NT queries copy the name and the counts of a key together, then write to the caller's memory with the lock free (plan finding)
+- [x] The stop screen's record waits a bounded time for the lock, then goes without; it calls nobody and reads no clock
+- [x] The lock order is documented in `docs/kernel/registry.md`, and this is the tree's only lock. -> XREF: 02-kernel-core/TODO-35 §1
 - [ ] Commit: `"kernel/registry: SMP-safe registry with spinlock around all pool and tree operations"`
 
-**Test checkpoint:** Two tasks concurrently creating and deleting keys under `\Registry\Machine\Software\SmpTest` for 1000 iterations. No kernel fault, no duplicate handles, enumeration sees consistent child counts. `RegQueryInfoKey` returns correct `lpcSubKeys` under concurrent mutation. Serial log: `"[REG] SMP lock: %u contention events"` (informational). Test on: QEMU WHPX (2 vCPU).
+**Test checkpoint:** Two CPUs each make, fill, list and delete keys under `HKLM\Software\SmpTest`, 1,000 rounds: every call does what it says, each key made takes one slot of the pool, and none is left. The kernel suites pass on one and two CPUs, and the boot matrix on TCG and KVM.
 
-> **Test runner:** N/A (no code yet) | validation: on implementation, `scripts\debug\kernel\run-abi-tests.bat` + WHPX 2-vCPU SMP stress
-> **Notes:** Reopened 2026-11-07, was Deferred: [H] Registry SMP lock deferred pending a notification-engine deferred-dispatch redesign (payload snapshots + watcher refcount/epoch), IRQ-safe (`spin_lock_irqsave`) lock boundaries that exclude hive PMM+VFS I/O, and per-CPU dispatch depth (design review `b9pq875ym`; a naive coarse lock deadlocks the live reentrant-callback test) -- see the WARNING callout
+> **Test runner:** `scripts\debug\kernel\run-abi-tests.bat` (SUITE=abi) and `run-fs-tests.bat` (SUITE=fs) | 0 failures; the two-CPU tests skip on one CPU
+> **Notes:**
+> - Shipped: the registry engine rewritten around one lock, with the tests that run it from two CPUs (`test_registry_smp.c`).
+> - Integrates: the NT handlers hold no key pointer; the stop screen writes through `registry_record_stop()`.
+> - Downstream: hive saving can be switched on (02-kernel-core/TODO-35 §1), and writes that belong together build on this lock (§20).
+> - Canonical doc: [Registry](../../docs/kernel/registry.md), "How is it shared between CPUs?".
+> - Scope boundary: no reader and writer lock; a spinlock held for a lookup is short, and an interrupt may write.
 
 ---
 
@@ -1030,7 +1012,7 @@ A program that registers itself writes several values that only make sense as a 
 | ⭐  | Memory-mapped hive                    | ❌ Static pool               | ✅ dconf mmap reads               | ⬜ §10                                                  |
 | ⭐  | B-tree cell format                    | ✅ `regf` format             | ❌ N/A                            | ⬜ §10                                                  |
 | ⭐  | Schema-validated keys                 | ❌ No type enforcement       | ⚠️ GSettings XML schemas          | ⬜ §13                                                  |
-| 💎  | SMP-safe registry operations          | ✅ CmpLock pushlock          | ✅ dconf GVDB atomic              | ⬜ §14                                                  |
+| 💎  | SMP-safe registry operations          | ✅ CmpLock pushlock          | ✅ dconf GVDB atomic              | ✅ One lock, whole calls, safe callbacks (§14)          |
 | 💎  | NtFreezeRegistry / NtThawRegistry     | ✅ VSS backup support        | ❌ N/A                            | ⬜ §4                                                   |
 | 💎  | NtInitializeRegistry boot signal      | ✅ SMSS boot sequence        | ❌ N/A                            | ⬜ §4                                                   |
 

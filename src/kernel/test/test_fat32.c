@@ -12485,6 +12485,7 @@ static void test_fat32_lock_owner_check_is_guarded(void)
  * header, the key's name and two counts, and the value's name, type and size. */
 #define HX_VALUE_AT (HIVE_HEADER_SIZE + 21u)
 #define HX_FILE     (HX_VALUE_AT + 4u)
+#define HX_LOAD_KEY "SYSTEM\\HxLoad"
 
 struct hx_fixture {
     struct fx_volume  fx;
@@ -12517,6 +12518,7 @@ static int hx_open(struct hx_fixture *h)
 
 static void hx_close(struct hx_fixture *h)
 {
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, HX_LOAD_KEY);
     (void)vfs_unmount(h->hive[0]);
     fx_close(&h->fx);
 }
@@ -12571,21 +12573,22 @@ static char hx_at(const char *path)
     return hx_read(path, HX_VALUE_AT, 1u, &c) == 1 ? c : 0;
 }
 
-/* The letter a load takes, 0 when no copy is whole. One key for every load, so
- * the value pool gives one value. */
+/* The letter a load takes, 0 when no copy is whole. One key for every load of a
+ * fixture, so the value pool gives one value. */
 static char hx_load(struct hx_fixture *h, uint8_t *held, uint8_t *stale)
 {
-    static reg_key_t key;
+    reg_key_t *key = (reg_key_t *)0;
     HKEY k = (HKEY)0;
 
-    memcpy(key.name, "TEST", 5);
-    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        key.parent = k->key;            /* a key with no way to a root takes no values */
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, HX_LOAD_KEY, 0, NULL, REG_OPTION_VOLATILE, KEY_READ, NULL, &k, NULL) ==
+        ERROR_SUCCESS) {
+        key = k->key;
         (void)RegCloseKey(k);
     }
-    if (hive_load_best(h->hive, &key, held, stale) != 1 || !key.values)
+    TEST_ASSERT(key != NULL, "a key to load into");
+    if (!key || hive_load_best(h->hive, key, held, stale) != 1 || !key->values)
         return 0;
-    return (char)key.values->data[0];
+    return (char)key->values->data[0];
 }
 
 /* Every read of the file at `path` fails from now on; NULL ends it. */

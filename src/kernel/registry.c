@@ -46,6 +46,9 @@
 #include "kernel/boot_info.h"
 #include "kernel/smbios.h"
 #include "kernel/uefi_runtime.h"
+#include "kernel/smp.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/task.h"            /* thread_current -- who runs a callback */
 
 /* ---- String helpers ---- */
 
@@ -66,12 +69,13 @@ static void reg_strcpy(char *dst, const char *src, uint32_t max)
 
 static void reg_memset(void *dst, uint8_t val, uint32_t n)
 {
-    uint8_t *d = (uint8_t *)dst;
-    uint32_t i;
-    for (i = 0; i < n; i++)
-        d[i] = val;
+    __builtin_memset(dst, val, n);
 }
 
+static void reg_memcpy(void *dst, const void *src, uint32_t n)
+{
+    __builtin_memcpy(dst, src, n);
+}
 /* ---- Key/value pools ----
  *
  * Frame-backed, reached through their HHDM aliases -- NOT static arrays. At
@@ -101,21 +105,92 @@ static reg_key_t   *reg_root_hkcr;    /* HKEY_CLASSES_ROOT   */
 static reg_key_t   *reg_root_hku;     /* HKEY_USERS          */
 static reg_key_t   *reg_root_hkcc;    /* HKEY_CURRENT_CONFIG */
 
-/* Serializes registry key/value tree mutations with atomic publication of
- * panic policy (HKLM\SYSTEM\CrashControl\CrashOnCtrlScroll and
- * HKLM\SYSTEM\Recovery\AutoRestart). The IRQ/panic readers in panic.c stay
- * lock-free (atomic load only). */
-static spinlock_t s_crash_ctrl_sync_lock = SPINLOCK_INIT;
+/* ---- The registry lock ----
+ *
+ * One lock guards everything in this file that can change: the key tree and the
+ * values, the handle slots, the path cache, the watchers and their runs, the
+ * current user's name, the hive table's marks and the two pools. A public
+ * function takes it once, does all its work in a static _locked body, and lets
+ * go; a _locked body never takes it again.
+ *
+ * Taken with interrupts off, because a device interrupt (an AHCI hot-plug) may
+ * write a value. So nothing is done under it that waits: no file or disk access,
+ * no page allocation, no log line, no callback. Only the heap's own lock is ever
+ * taken inside it (heap_set_max_mib_gen). A save lock (s_hive_save_locks) is
+ * taken before it, never after.
+ *
+ * The panic policy is published under it too; the readers in panic.c take no
+ * lock and load it atomically. */
+static spinlock_t reg_lock = SPINLOCK_INIT;
+
+/* Keys in use when the pool passed 90%, until the line about it is logged. */
+static uint32_t reg_pool_warn;
+
+/* The time a stop is recorded under, 0 otherwise: the clock may take a lock of its
+ * own, which a CPU stopped for good may hold. Guarded by reg_lock. */
+static uint64_t reg_stop_time;
+
+static uint64_t reg_now(void)
+{
+    return reg_stop_time ? reg_stop_time : uptime_ns();
+}
+
+static uint64_t reg_enter(void)
+{
+    uint64_t flags;
+
+    spin_lock_irqsave(&reg_lock, &flags);
+    return flags;
+}
+
+static void reg_leave(uint64_t flags)
+{
+    uint32_t warn = reg_pool_warn;
+
+    reg_pool_warn = 0;
+    spin_unlock_irqrestore(&reg_lock, flags);
+    if (warn)
+        klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
+             (uint64_t)warn, (uint64_t)REG_KEY_POOL_SIZE);
+}
+
+/* ---- What a change has to tell ----
+ *
+ * A change notes, while it holds the lock, which watchers it concerns and the key
+ * each is told about. The callbacks run once the lock is free: a watcher hears of
+ * one call once per kind, however many keys the call touched. */
+
+
+enum { REG_TELL_NAME, REG_TELL_LAST_SET, REG_TELL_KINDS };
+
+typedef struct {
+    uint64_t mask[REG_TELL_KINDS];                         /* watcher slots to call  */
+    uint16_t key[REG_TELL_KINDS][REG_WATCHER_POOL_SIZE];   /* the key each is told of;
+                                                            * set only with its bit  */
+} reg_changes_t;
+
+static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind);
+static void reg_leave_tell(uint64_t flags, reg_changes_t *ch, const char *value_name);
+
+static void reg_changes_init(reg_changes_t *ch)
+{
+    ch->mask[REG_TELL_NAME] = 0;
+    ch->mask[REG_TELL_LAST_SET] = 0;
+}
 
 static uint8_t      registry_ready = 0;
 
-/* Dirty marks (defined with the hive table). A change is marked once it is
- * made: a save that took the mark first and read the tree as it was would
- * settle the hive clean without it. A delete asks which hives hold the key
- * before the unlink, and marks them after it. */
-void registry_mark_dirty(reg_key_t *key);
+/* Dirty marks (defined with the hive table). A change marks every hive that holds
+ * the key, under the lock the change is made under, so a save that takes the mark
+ * has the change or leaves the mark. A delete marks before the unlink, while the
+ * way up still exists. */
 static uint32_t hive_mask_of(const reg_key_t *key);
 static void hive_mark_mask(uint32_t mask);
+
+static void reg_mark_dirty_locked(const reg_key_t *key)
+{
+    hive_mark_mask(hive_mask_of(key));
+}
 /* Nonzero when a key is the root of a hive in the table, or the parent of one.
  * Such a root is never deleted or unloaded: its hive could not be saved again.
  * A hive loaded elsewhere is not in the table and can be. */
@@ -156,99 +231,140 @@ static uint32_t reg_bucket(const char *name)
 /* Forward declare -- defined in value type helpers section below */
 static int reg_stricmp(const char *a, const char *b);
 
-static reg_key_t *reg_alloc_key(const char *name, uint32_t *out_warn_count)
+/* Nonzero when `key` points at a slot the key pool has handed out. A handle's
+ * value comes from a caller, so this is asked before anything is read through it. */
+static int reg_key_in_pool(const reg_key_t *key)
+{
+    uintptr_t base = (uintptr_t)reg_key_pool;
+    uintptr_t at = (uintptr_t)key;
+
+    return base != 0 && at >= base &&
+           at - base < (uintptr_t)REG_KEY_POOL_SIZE * sizeof(reg_key_t) &&
+           (at - base) % sizeof(reg_key_t) == 0;
+}
+
+static reg_key_t *reg_alloc_key(const char *name)
 {
     reg_key_t *k;
-    uint32_t i;
 
-    if (out_warn_count)
-        *out_warn_count = 0;
-
-    /* The pool is frame-backed now, so NULL is reachable in a way it was not
-     * when this was a BSS array. Callers only get here through an already-
-     * resolved non-NULL root key, which cannot exist before registry_init
-     * succeeds -- but that is a reachability argument.
-     * One compare closes it. */
-    if (!reg_key_pool)
+    /* The pool is frame-backed, so it is NULL until registry_init() has run. */
+    if (!reg_key_pool || reg_key_pool_next >= REG_KEY_POOL_SIZE)
         return (reg_key_t *)0;
 
-    if (reg_key_pool_next >= REG_KEY_POOL_SIZE)
-        return (reg_key_t *)0;
-
-    /* Capture soft 90% pool-utilization threshold crossing so the caller emits
-     * klog() after releasing s_crash_ctrl_sync_lock (never do synchronous
-     * serial output under an IRQ-disabled spinlock). */
-    if (reg_key_pool_next == (REG_KEY_POOL_SIZE * 9) / 10) {
-        if (out_warn_count) {
-            *out_warn_count = reg_key_pool_next;
-        } else {
-            klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
-                 (uint64_t)reg_key_pool_next, (uint64_t)REG_KEY_POOL_SIZE);
-        }
-    }
+    /* reg_leave() logs this: nothing is written to the serial line under the lock. */
+    if (reg_key_pool_next == (REG_KEY_POOL_SIZE * 9) / 10)
+        reg_pool_warn = reg_key_pool_next;
 
     k = &reg_key_pool[reg_key_pool_next++];
-
-    /* Zero the entire struct first */
     reg_memset(k, 0, sizeof(reg_key_t));
-
-    /* Set the name */
     reg_strcpy(k->name, name, REG_MAX_KEY_NAME + 1);
 
     /* Default DACL: SY+BA=Full, BU=Read (static self-relative blob, NOT owned,
      * never freed).  Forward-looking storage for SeAccessCheck (TODO-15 s5);
      * tolerates NULL if the security subsystem has not initialized yet. */
     k->security_descriptor = SeCreateDefaultSD(SE_SD_TYPE_REGISTRY_KEY);
-
-    /* Initialize hash buckets to NULL */
-    for (i = 0; i < REG_CHILD_BUCKETS; i++)
-        k->children[i] = (reg_key_t *)0;
-
-    k->parent         = (reg_key_t *)0;
-    k->hash_next      = (reg_key_t *)0;
-    k->child_count    = 0;
-    k->values         = (reg_value_t *)0;
-    k->value_count    = 0;
-    k->last_write_time = 0;
-    k->flags          = REG_FLAG_ALLOCATED;
-
+    k->flags = REG_FLAG_ALLOCATED;
     return k;
 }
 
-static reg_value_t *reg_alloc_value(const char *name, uint32_t type)
+/* ---- Value index ----
+ *
+ * Every value hangs in one table hashed by its key and its folded name, so a set or
+ * a query does not walk a key's values. The per-key list keeps the order that
+ * RegEnumValue and a save read. An entry is a pool index plus one; 0 ends a chain. */
+
+#define REG_VALUE_INDEX_SIZE 1024u
+
+_Static_assert(REG_VALUE_POOL_SIZE < 0xFFFF, "a value index entry is 16 bits");
+_Static_assert((REG_VALUE_INDEX_SIZE & (REG_VALUE_INDEX_SIZE - 1u)) == 0, "the value index size is a power of two");
+
+static uint16_t reg_value_index[REG_VALUE_INDEX_SIZE];
+
+#ifdef KERNEL_TESTS
+static uint32_t s_test_value_compares;
+
+/* Value names compared since the last call. */
+uint32_t registry_test_value_compares(void)
+{
+    return __atomic_exchange_n(&s_test_value_compares, 0u, __ATOMIC_RELAXED);
+}
+#endif
+
+static uint32_t reg_value_hash(const reg_key_t *key, const char *name)
+{
+    return reg_fnv1a(name) ^ (uint32_t)(((uintptr_t)key / sizeof(reg_key_t)) * 0x9E3779B1u);
+}
+
+static reg_value_t *reg_find_value(const reg_key_t *key, const char *name)
+{
+    uint32_t hash = reg_value_hash(key, name);
+    uint16_t at = reg_value_index[hash & (REG_VALUE_INDEX_SIZE - 1u)];
+
+    while (at) {
+        reg_value_t *v = &reg_value_pool[at - 1u];
+
+        if (v->owner == key && v->hash == hash) {
+#ifdef KERNEL_TESTS
+            __atomic_fetch_add(&s_test_value_compares, 1u, __ATOMIC_RELAXED);
+#endif
+            if (reg_stricmp(v->name, name) == 0)
+                return v;
+        }
+        at = v->index_next;
+    }
+    return (reg_value_t *)0;
+}
+
+/* A new value at the head of the key's list, with no data yet. NULL: pool is full. */
+static reg_value_t *reg_add_value(reg_key_t *key, const char *name, uint32_t type)
 {
     reg_value_t *v;
+    uint16_t *head;
 
-    /* Same NULL close as reg_alloc_key: the pool is frame-backed, and a missed
-     * NULL memsets physical page 0 rather than faulting. */
-    if (!reg_value_pool)
-        return (reg_value_t *)0;
-
-    if (reg_value_pool_next >= REG_VALUE_POOL_SIZE)
+    if (!reg_value_pool || reg_value_pool_next >= REG_VALUE_POOL_SIZE)
         return (reg_value_t *)0;
 
     v = &reg_value_pool[reg_value_pool_next++];
-
-    /* Zero the entire struct */
     reg_memset(v, 0, sizeof(reg_value_t));
-
     reg_strcpy(v->name, name, REG_MAX_VALUE_NAME + 1);
-    v->type      = type;
-    v->data_size = 0;
-    v->next      = (reg_value_t *)0;
-
+    v->type = type;
+    v->owner = key;
+    v->hash = reg_value_hash(key, v->name);
+    head = &reg_value_index[v->hash & (REG_VALUE_INDEX_SIZE - 1u)];
+    v->index_next = *head;
+    *head = (uint16_t)(v - reg_value_pool + 1);
+    v->next = key->values;
+    key->values = v;
+    key->value_count++;
     return v;
+}
+
+/* Take a value out of the index; the caller takes it off its key's list. */
+static void reg_unindex_value(reg_value_t *v)
+{
+    uint16_t me = (uint16_t)(v - reg_value_pool + 1);
+    uint16_t *at = &reg_value_index[v->hash & (REG_VALUE_INDEX_SIZE - 1u)];
+
+    while (*at && *at != me)
+        at = &reg_value_pool[*at - 1u].index_next;
+    if (*at)
+        *at = v->index_next;
+    v->index_next = 0;
+    v->owner = (reg_key_t *)0;
 }
 
 /* ---- Predefined handle resolution ---- */
 
-/* Map a predefined HKEY sentinel to its root reg_key_t pointer.
- * Returns NULL for user-allocated handles (caller must dereference). */
-reg_key_t *reg_resolve_predefined(HKEY hkey)
+static reg_key_t *reg_hkcu_locked(void);
+static reg_key_t *reg_hkcr_locked(void);
+
+/* The key a predefined handle stands for, NULL when `hkey` is not one (or when the
+ * registry is not up). HKCU and HKCR are the keys they redirect to. */
+static reg_key_t *reg_predefined_locked(HKEY hkey)
 {
     if (hkey == HKEY_LOCAL_MACHINE)  return reg_root_hklm;
-    if (hkey == HKEY_CURRENT_USER)   return reg_root_hkcu;
-    if (hkey == HKEY_CLASSES_ROOT)   return reg_root_hkcr;
+    if (hkey == HKEY_CURRENT_USER)   return reg_hkcu_locked();
+    if (hkey == HKEY_CLASSES_ROOT)   return reg_hkcr_locked();
     if (hkey == HKEY_USERS)          return reg_root_hku;
     if (hkey == HKEY_CURRENT_CONFIG) return reg_root_hkcc;
     return (reg_key_t *)0;
@@ -256,157 +372,91 @@ reg_key_t *reg_resolve_predefined(HKEY hkey)
 
 /* ---- Child key management ---- */
 
-int reg_add_child(reg_key_t *parent, reg_key_t *child)
+static void reg_add_child(reg_key_t *parent, reg_key_t *child)
 {
-    uint32_t b;
+    uint32_t b = reg_bucket(child->name);
 
-    if (!parent || !child)
-        return -1;
-
-    b = reg_bucket(child->name);
     child->hash_next = parent->children[b];
     parent->children[b] = child;
     child->parent = parent;
     parent->child_count++;
-    return 0;
 }
 
-reg_key_t *reg_find_child(reg_key_t *parent, const char *name)
+static reg_key_t *reg_find_child(const reg_key_t *parent, const char *name)
 {
-    uint32_t b;
-    reg_key_t *c;
+    reg_key_t *c = parent->children[reg_bucket(name)];
 
-    if (!parent || !name)
-        return (reg_key_t *)0;
-
-    b = reg_bucket(name);
-    c = parent->children[b];
-    while (c) {
-        if (reg_stricmp(c->name, name) == 0)
-            return c;
+    while (c && reg_stricmp(c->name, name) != 0)
         c = c->hash_next;
-    }
-    return (reg_key_t *)0;
+    return c;
 }
 
+/* A delete clears the name of every key it takes out, the deepest too, so a key of
+ * the pool that still has its name is in the tree. A key outside the pool never is. */
 static int reg_key_is_detached_locked(const reg_key_t *key)
 {
-    uint32_t steps = 0;
-    const reg_key_t *k = key;
-    /* Walk up to a live predefined root. Bound by REG_MAX_KEY_DEPTH + 1 as a
-     * cycle guard so every valid key up to the API-level max depth (plus root)
-     * is recognized as live. */
-    while (k && steps <= (uint32_t)(REG_MAX_KEY_DEPTH + 1u)) {
-        if (k->name[0] == '\0')
-            return 1;
-        if (!k->parent) {
-            if (k == reg_root_hklm || k == reg_root_hkcu ||
-                k == reg_root_hkcr || k == reg_root_hku ||
-                k == reg_root_hkcc)
-                return 0;
-            return 1;
-        }
-        k = k->parent;
-        steps++;
-    }
-    return 1;
+    return !key || !reg_key_in_pool(key) || key->name[0] == '\0';
 }
 
-static reg_key_t *reg_create_child_ex(reg_key_t *parent, const char *name,
-                                      uint32_t new_flags, int *out_created)
+/* The child named `name`, made when there is none. *created says which. NULL when the
+ * parent is gone or the pool is full. */
+static reg_key_t *reg_make_child_locked(reg_changes_t *ch, reg_key_t *parent, const char *name,
+                                        uint32_t new_flags, int *created)
 {
-    reg_key_t *existing;
     reg_key_t *child;
-    uint64_t lock_flags;
-    uint32_t warn_pool_count = 0;
 
-    if (out_created)
-        *out_created = 0;
-    if (!parent || !name)
+    *created = 0;
+    if (reg_key_is_detached_locked(parent))
         return (reg_key_t *)0;
-
-    spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-    if (reg_key_is_detached_locked(parent)) {
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+    child = reg_find_child(parent, name);
+    if (child)
+        return child;
+    child = reg_alloc_key(name);
+    if (!child)
         return (reg_key_t *)0;
-    }
-    /* Return existing if already present */
-    existing = reg_find_child(parent, name);
-    if (existing) {
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-        return existing;
-    }
-
-    child = reg_alloc_key(name, &warn_pool_count);
-    if (!child) {
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-        return (reg_key_t *)0;
-    }
-
     child->flags |= new_flags;
+    child->last_write_time = reg_now();
     reg_add_child(parent, child);
-    parent->last_write_time = uptime_ns();  /* here: once the lock is dropped the child may be unloaded */
-    spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-    if (warn_pool_count != 0)
-        klog(LOG_WARN, "reg", "key pool at 90%% (%u/%u)",
-             (uint64_t)warn_pool_count, (uint64_t)REG_KEY_POOL_SIZE);
-    if (out_created)
-        *out_created = 1;
-    /* A newly-created key is a NAME change on its parent.  Notifying at this
-     * single new-key chokepoint (rather than once at the deepest target) means
-     * multi-component creates (reg_walk_path) and copies (reg_copy_subtree)
-     * notify the EXACT parent of every inserted key.  reg_dispatch_notify is a
-     * no-op until watchers exist, so boot/hive-load creation stays cheap. */
-    reg_dispatch_notify(parent, REG_NOTIFY_CHANGE_NAME, NULL);
+    parent->last_write_time = child->last_write_time;
+    reg_note(ch, parent, REG_TELL_NAME);
+    *created = 1;
     return child;
 }
-
-reg_key_t *reg_create_child(reg_key_t *parent, const char *name)
-{
-    return reg_create_child_ex(parent, name, 0, (int *)0);
-}
-
 /* ---- HKCU / HKCR redirection ---- */
 
 static char reg_current_user[REG_MAX_KEY_NAME + 1] = "Default";
 
-void reg_set_current_user(const char *username)
+/* HKCU is HKU\{current user}. The key is made again when someone deleted it, and
+ * nobody is told: a lookup is not a change anyone asked for. */
+static reg_key_t *reg_hkcu_locked(void)
 {
-    if (username)
-        reg_strcpy(reg_current_user, username, REG_MAX_KEY_NAME + 1);
-}
-
-reg_key_t *reg_resolve_hkcu(void)
-{
-    /* HKCU redirects to HKU\{current_user} */
-    reg_key_t *user_key;
+    int created;
 
     if (!reg_root_hku)
         return (reg_key_t *)0;
-
-    user_key = reg_find_child(reg_root_hku, reg_current_user);
-    if (!user_key) {
-        /* Auto-create the user profile key */
-        user_key = reg_create_child(reg_root_hku, reg_current_user);
-    }
-    return user_key;
+    return reg_make_child_locked((reg_changes_t *)0, reg_root_hku, reg_current_user, 0, &created);
 }
 
-reg_key_t *reg_resolve_hkcr(void)
+/* HKCR is HKLM\SOFTWARE\Classes; NULL when there is none. */
+static reg_key_t *reg_hkcr_locked(void)
 {
-    reg_key_t *sw, *classes;
+    reg_key_t *sw = reg_root_hklm ? reg_find_child(reg_root_hklm, "SOFTWARE") : (reg_key_t *)0;
 
-    if (!reg_root_hklm)
-        return (reg_key_t *)0;
+    return sw ? reg_find_child(sw, "Classes") : (reg_key_t *)0;
+}
 
-    /* HKCR is primarily HKLM\SOFTWARE\Classes.
-     * Merged view with HKCU is handled transparently at query time. */
-    sw = reg_find_child(reg_root_hklm, "SOFTWARE");
-    if (!sw)
-        return (reg_key_t *)0;
+/* Name the user HKCU belongs to from now on, and make the key. One hold, so no
+ * lookup meets half a name. An empty name changes nothing. */
+void reg_set_current_user(const char *username)
+{
+    uint64_t flags;
 
-    classes = reg_find_child(sw, "Classes");
-    return classes;
+    if (!username || username[0] == '\0')
+        return;
+    flags = reg_enter();
+    reg_strcpy(reg_current_user, username, REG_MAX_KEY_NAME + 1);
+    (void)reg_hkcu_locked();
+    reg_leave(flags);
 }
 
 /* ---- Initialization ---- */
@@ -414,6 +464,8 @@ reg_key_t *reg_resolve_hkcr(void)
 boot_result_t registry_init(void)
 {
     reg_key_t *sw;
+    uint64_t flags;
+    int created, roots;
 
     /* Back the key/value pools with frames reached through the HHDM. PMM is up
      * long before this (pmm_init runs in phase 0; registry_init is called from
@@ -474,43 +526,38 @@ boot_result_t registry_init(void)
         reg_memset(reg_value_pool, 0, value_bytes);
     }
 
+    flags = reg_enter();
     reg_key_pool_next = 0;
     reg_value_pool_next = 0;
+    reg_memset(reg_value_index, 0, sizeof(reg_value_index));
 
     /* Create the five predefined root keys */
-    reg_root_hklm = reg_alloc_key("HKEY_LOCAL_MACHINE", (uint32_t *)0);
-    reg_root_hkcu = reg_alloc_key("HKEY_CURRENT_USER", (uint32_t *)0);
-    reg_root_hkcr = reg_alloc_key("HKEY_CLASSES_ROOT", (uint32_t *)0);
-    reg_root_hku  = reg_alloc_key("HKEY_USERS", (uint32_t *)0);
-    reg_root_hkcc = reg_alloc_key("HKEY_CURRENT_CONFIG", (uint32_t *)0);
+    reg_root_hklm = reg_alloc_key("HKEY_LOCAL_MACHINE");
+    reg_root_hkcu = reg_alloc_key("HKEY_CURRENT_USER");
+    reg_root_hkcr = reg_alloc_key("HKEY_CLASSES_ROOT");
+    reg_root_hku  = reg_alloc_key("HKEY_USERS");
+    reg_root_hkcc = reg_alloc_key("HKEY_CURRENT_CONFIG");
+    roots = reg_root_hklm && reg_root_hkcu && reg_root_hkcr && reg_root_hku && reg_root_hkcc;
+    if (roots) {
+        reg_root_hkcu->flags |= REG_FLAG_HKCU_REDIRECT;
+        reg_root_hkcr->flags |= REG_FLAG_HKCR_MERGED;
 
-    if (!reg_root_hklm || !reg_root_hkcu || !reg_root_hkcr ||
-        !reg_root_hku  || !reg_root_hkcc) {
+        /* HKLM\SOFTWARE\Classes is what HKCR shows; HKU\Default what HKCU does. */
+        (void)reg_make_child_locked((reg_changes_t *)0, reg_root_hklm, "SYSTEM", 0, &created);
+        sw = reg_make_child_locked((reg_changes_t *)0, reg_root_hklm, "SOFTWARE", 0, &created);
+        (void)reg_make_child_locked((reg_changes_t *)0, reg_root_hklm, "HARDWARE", 0, &created);
+        if (sw)
+            (void)reg_make_child_locked((reg_changes_t *)0, sw, "Classes", 0, &created);
+        reg_strcpy(reg_current_user, "Default", REG_MAX_KEY_NAME + 1);
+        (void)reg_hkcu_locked();
+    }
+    reg_leave(flags);
+    if (!roots) {
         klog(LOG_ERROR, "registry", "Registry: failed to allocate root keys");
         /* No root keys -> registry is unusable; not a reduced-capability
          * state, so BOOT_FATAL (caller branches to boot recovery). */
         return BOOT_FATAL;
     }
-
-    /* Set redirection flags */
-    reg_root_hkcu->flags |= REG_FLAG_HKCU_REDIRECT;
-    reg_root_hkcr->flags |= REG_FLAG_HKCR_MERGED;
-
-    /* ---- Default sub-keys under HKLM ---- */
-    reg_create_child(reg_root_hklm, "SYSTEM");
-    sw = reg_create_child(reg_root_hklm, "SOFTWARE");
-    reg_create_child(reg_root_hklm, "HARDWARE");
-
-    /* HKLM\SOFTWARE\Classes -- the primary HKCR backing store */
-    if (sw)
-        reg_create_child(sw, "Classes");
-
-    /* ---- Default user profile under HKU ---- */
-    reg_create_child(reg_root_hku, "Default");
-
-    /* Initialize HKCU default user */
-    reg_strcpy(reg_current_user, "Default", REG_MAX_KEY_NAME + 1);
-
     registry_ready = 1;
 
     klog(LOG_DEBUG, "registry",
@@ -525,12 +572,12 @@ boot_result_t registry_init(void)
 
 uint32_t reg_keys_used(void)
 {
-    return reg_key_pool_next;
+    return __atomic_load_n(&reg_key_pool_next, __ATOMIC_RELAXED);
 }
 
 uint32_t reg_values_used(void)
 {
-    return reg_value_pool_next;
+    return __atomic_load_n(&reg_value_pool_next, __ATOMIC_RELAXED);
 }
 
 /* ============================================================================
@@ -572,104 +619,82 @@ static int reg_stricmp(const char *a, const char *b)
     }
 }
 
-/* Look up an environment variable in the registry.
- * Searches HKLM\System\Environment for a value matching 'var_name'.
- * Returns pointer to string data, or NULL if not found.
- * Note: this does NOT use RegOpenKeyEx (not yet implemented) -- it walks
- * the tree directly using the root key pointers. */
-static const char *reg_lookup_env_var(const char *var_name)
+/* The text of a string value, NULL when nothing ends it: a value of the full size
+ * may hold no NUL. A shorter one always has one after it (reg_put_value_locked). */
+static const char *reg_value_text(const reg_value_t *v)
 {
-    reg_key_t *sys, *env;
-    reg_value_t *v;
-    uint32_t b;
+    uint32_t i;
 
-    if (!reg_root_hklm || !var_name)
-        return (const char *)0;
-
-    /* Walk HKLM -> System -> Environment */
-    sys = (reg_key_t *)0;
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = reg_root_hklm->children[b];
-        while (c) {
-            if (reg_stricmp(c->name, "System") == 0) { sys = c; break; }
-            c = c->hash_next;
-        }
-        if (sys) break;
-    }
-    if (!sys) return (const char *)0;
-
-    env = (reg_key_t *)0;
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = sys->children[b];
-        while (c) {
-            if (reg_stricmp(c->name, "Environment") == 0) { env = c; break; }
-            c = c->hash_next;
-        }
-        if (env) break;
-    }
-    if (!env) return (const char *)0;
-
-    /* Search values for matching name */
-    v = env->values;
-    while (v) {
-        if (reg_stricmp(v->name, var_name) == 0 &&
-            (v->type == REG_SZ || v->type == REG_EXPAND_SZ))
+    for (i = 0; i < REG_MAX_VALUE_SIZE; i++)
+        if (v->data[i] == '\0')
             return (const char *)v->data;
-        v = v->next;
-    }
     return (const char *)0;
 }
 
-uint32_t reg_expand_sz(const char *src, char *dst, uint32_t dst_size)
+/* An environment variable from HKLM\System\Environment, NULL when not set there. */
+static const char *reg_lookup_env_var(const char *var_name)
+{
+    reg_key_t *key = reg_root_hklm ? reg_find_child(reg_root_hklm, "System") : (reg_key_t *)0;
+    reg_value_t *v;
+
+    if (key)
+        key = reg_find_child(key, "Environment");
+    v = key ? reg_find_value(key, var_name) : (reg_value_t *)0;
+    if (!v || (v->type != REG_SZ && v->type != REG_EXPAND_SZ))
+        return (const char *)0;
+    return reg_value_text(v);
+}
+
+static uint32_t reg_expand_sz_locked(const char *src, char *dst, uint32_t dst_size)
 {
     uint32_t di = 0;
     const char *p = src;
 
-    if (!src || !dst || dst_size == 0)
-        return 0;
-
     while (*p && di < dst_size - 1) {
+        const char *end = p + 1;
+        const char *text = (const char *)0;
+
         if (*p == '%') {
-            /* Extract variable name between %...% */
-            const char *start = p + 1;
-            const char *end = start;
-            while (*end && *end != '%') end++;
-
-            if (*end == '%' && end > start) {
-                /* Found %VARNAME% -- extract and look up */
+            while (*end && *end != '%')
+                end++;
+            /* A name longer than a value's can be no variable: it stays as written. */
+            if (*end == '%' && end > p + 1 && end - (p + 1) <= REG_MAX_VALUE_NAME) {
                 char var_name[REG_MAX_VALUE_NAME + 1];
-                uint32_t vlen = (uint32_t)(end - start);
-                uint32_t vi;
+                uint32_t n = (uint32_t)(end - (p + 1));
 
-                if (vlen > REG_MAX_VALUE_NAME) vlen = REG_MAX_VALUE_NAME;
-                for (vi = 0; vi < vlen; vi++)
-                    var_name[vi] = start[vi];
-                var_name[vlen] = '\0';
-
-                {
-                    const char *val = reg_lookup_env_var(var_name);
-                    if (val) {
-                        /* Copy expanded value */
-                        while (*val && di < dst_size - 1)
-                            dst[di++] = *val++;
-                    } else {
-                        /* Variable not found -- keep original %VARNAME% */
-                        const char *orig = p;
-                        while (orig <= end && di < dst_size - 1)
-                            dst[di++] = *orig++;
-                    }
-                }
-                p = end + 1;
-            } else {
-                /* No closing % -- copy literal */
-                dst[di++] = *p++;
+                reg_memcpy(var_name, p + 1, n);
+                var_name[n] = '\0';
+                text = reg_lookup_env_var(var_name);
             }
-        } else {
-            dst[di++] = *p++;
+            if (*end == '%' && end > p + 1)
+                end++;
+            else
+                end = p + 1;        /* no name, or no closing %: one character */
         }
+        if (text) {
+            while (*text && di < dst_size - 1)
+                dst[di++] = *text++;
+            p = end;
+            continue;
+        }
+        while (p < end && di < dst_size - 1)
+            dst[di++] = *p++;
     }
     dst[di] = '\0';
     return di + 1;
+}
+
+uint32_t reg_expand_sz(const char *src, char *dst, uint32_t dst_size)
+{
+    uint64_t flags;
+    uint32_t n;
+
+    if (!src || !dst || dst_size == 0)
+        return 0;
+    flags = reg_enter();
+    n = reg_expand_sz_locked(src, dst, dst_size);
+    reg_leave(flags);
+    return n;
 }
 
 /* ---- REG_MULTI_SZ helpers ---- */
@@ -761,28 +786,15 @@ uint32_t reg_multi_sz_pack(const char **strings, uint32_t count,
 
 /* ---- REG_LINK helpers ---- */
 
-int reg_key_is_link(const reg_key_t *key)
+/* Where a link key points: its unnamed REG_LINK value. NULL: not a link. */
+static const char *reg_link_target(const reg_key_t *key)
 {
-    if (!key) return 0;
-    return (key->flags & REG_FLAG_LINK) != 0;
-}
+    const reg_value_t *v;
 
-const char *reg_key_get_link_target(const reg_key_t *key)
-{
-    reg_value_t *v;
-
-    if (!key || !(key->flags & REG_FLAG_LINK))
+    if (!(key->flags & REG_FLAG_LINK))
         return (const char *)0;
-
-    /* The link target is stored as the default (unnamed) value
-     * with type REG_LINK */
-    v = key->values;
-    while (v) {
-        if (v->name[0] == '\0' && v->type == REG_LINK)
-            return (const char *)v->data;
-        v = v->next;
-    }
-    return (const char *)0;
+    v = reg_find_value(key, "");
+    return v && v->type == REG_LINK ? reg_value_text(v) : (const char *)0;
 }
 
 /* ============================================================================
@@ -793,10 +805,6 @@ const char *reg_key_get_link_target(const reg_key_t *key)
 
 static reg_handle_t reg_handle_pool[REG_HANDLE_POOL_SIZE];
 static uint8_t      reg_handle_used[REG_HANDLE_POOL_SIZE];
-
-/* Reserve a slot and initialize both fields before releasing the pool.
- * Tree traversal and KCB updates stay outside this short lock. */
-static spinlock_t handle_lock = SPINLOCK_INIT;
 
 #ifdef KERNEL_TESTS
 static unsigned unguarded_releases;
@@ -814,33 +822,46 @@ unsigned reg_test_interruptible_claims(void)
 }
 static void observe_handle_transition(unsigned *unguarded)
 {
-    uint64_t saved_flags = local_irq_save();
-    local_irq_restore(saved_flags);
-    if ((saved_flags & 0x200u) || !spin_is_locked(&handle_lock))
+    if (irqs_enabled() || !spin_is_locked(&reg_lock))
         __atomic_fetch_add(unguarded, 1, __ATOMIC_RELAXED);
 }
 #endif
 
+/* A handle on `key`, NULL when every slot is taken. */
 static HKEY reg_alloc_handle(reg_key_t *key, uint32_t access)
 {
-    uint64_t flags;
-    HKEY result = (HKEY)0;
-    spin_lock_irqsave(&handle_lock, &flags);
     for (uint32_t i = 0; i < REG_HANDLE_POOL_SIZE; i++) {
         if (!reg_handle_used[i]) {
 #ifdef KERNEL_TESTS
-            /* Observe the preemption window after choosing a free slot. */
             observe_handle_transition(&interruptible_claims);
 #endif
             reg_handle_pool[i].key = key;
             reg_handle_pool[i].access = access;
             reg_handle_used[i] = 1;
-            result = &reg_handle_pool[i];
-            break;
+            return &reg_handle_pool[i];
         }
     }
-    spin_unlock_irqrestore(&handle_lock, flags);
-    return result;
+    return (HKEY)0;
+}
+
+static int reg_handle_room(void)
+{
+    for (uint32_t i = 0; i < REG_HANDLE_POOL_SIZE; i++)
+        if (!reg_handle_used[i])
+            return 1;
+    return 0;
+}
+
+/* The slot of an open handle, -1 for anything else. The value comes from a caller,
+ * so it is compared as a number before anything is read through it. */
+static int reg_handle_slot(HKEY hkey)
+{
+    uintptr_t off = (uintptr_t)hkey - (uintptr_t)reg_handle_pool;
+
+    if (off >= sizeof(reg_handle_pool) || off % sizeof(reg_handle_pool[0]) != 0)
+        return -1;
+    off /= sizeof(reg_handle_pool[0]);
+    return reg_handle_used[off] ? (int)off : -1;
 }
 
 /* ---- Predefined handle check ---- */
@@ -856,86 +877,61 @@ int RegIsPredefinedKey(HKEY hKey)
     return reg_is_predefined(hKey);
 }
 
-/* ---- Resolve HKEY to reg_key_t* ---- */
-
-/* Handles predefined sentinels (including HKCU/HKCR redirection)
- * and user-allocated handles. */
-static reg_key_t *reg_resolve_key(HKEY hkey)
-{
-    reg_key_t *k;
-
-    if (!hkey) return (reg_key_t *)0;
-
-    if (reg_is_predefined(hkey)) {
-        /* HKCU redirects to HKU\{user} */
-        if (hkey == HKEY_CURRENT_USER)
-            return reg_resolve_hkcu();
-        /* HKCR redirects to HKLM\SOFTWARE\Classes */
-        if (hkey == HKEY_CLASSES_ROOT)
-            return reg_resolve_hkcr();
-        return reg_resolve_predefined(hkey);
-    }
-
-    /* User-allocated handle: reject tombstoned (deleted/unloaded) keys.
-     * RegDeleteKeyDirect and RegUnloadHive set name[0]='\0' to mark the
-     * slot freed; returning such a key would allow ghost writes. */
-    k = hkey->key;
-    if (!k || k->name[0] == '\0')
-        return (reg_key_t *)0;
-    return k;
-}
-
 /* ---- KEY_* access-rights enforcement ----
  *
- * Every public RegXxx entry point calls this before acting.  The granted mask
- * is recorded on the handle at open time (reg_alloc_handle); SeAccessCheck is
- * currently stubbed always-grant (TODO-15 s5 not yet built), so the granted
- * mask equals what the caller requested via samDesired/DesiredAccess.  Once
- * SeAccessCheck lands, the open path will narrow the granted mask against the
- * key's DACL and this per-operation check stays unchanged.
+ * Every public RegXxx function turns its handle into a key here, and is told at the
+ * same time whether the handle carries the rights the operation needs: both answers
+ * hold for as long as the lock does. The granted mask is recorded on the handle when
+ * it is opened; SeAccessCheck is currently stubbed always-grant (TODO-15 s5 not yet
+ * built), so it equals what the caller asked for. Once SeAccessCheck lands, the open
+ * path will narrow the mask against the key's DACL and this check stays unchanged.
  *
- * Predefined root sentinels (HKLM/HKCU/...) carry implicit full access -- boot
- * code and kernel subsystems address them directly and must not be gated. */
-long reg_check_access(HKEY hKey, uint32_t required_mask)
+ * Predefined roots (HKLM/HKCU/...) carry full access: boot code and kernel subsystems
+ * address them directly. A handle on a deleted or unloaded key is refused. */
+static long reg_handle_key_locked(HKEY hKey, uint32_t required_mask, reg_key_t **key)
 {
     reg_key_t *k;
+    int slot;
 
-    if (!hKey) return ERROR_INVALID_HANDLE;
-    if (reg_is_predefined(hKey)) return ERROR_SUCCESS;
-
-    /* User handle: reject freed/tombstoned slots (same rule as resolve). */
-    k = hKey->key;
+    *key = (reg_key_t *)0;
+    if (reg_is_predefined(hKey)) {
+        *key = reg_predefined_locked(hKey);
+        return *key ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+    }
+    slot = reg_handle_slot(hKey);
+    if (slot < 0)
+        return ERROR_INVALID_HANDLE;
+    k = reg_handle_pool[slot].key;
     if (!k || k->name[0] == '\0')
         return ERROR_INVALID_HANDLE;
+    if ((reg_handle_pool[slot].access & required_mask) != required_mask)
+        return ERROR_ACCESS_DENIED;
+    *key = k;
+    return ERROR_SUCCESS;
+}
 
-    if ((hKey->access & required_mask) == required_mask)
-        return ERROR_SUCCESS;
-    return ERROR_ACCESS_DENIED;
+long reg_check_access(HKEY hKey, uint32_t required_mask)
+{
+    uint64_t flags = reg_enter();
+    reg_key_t *key;
+    long rc = reg_handle_key_locked(hKey, required_mask, &key);
+
+    reg_leave(flags);
+    return rc;
 }
 
 /* ---- KCB (Key Control Block) LRU cache ----
  *
- * Accelerates repeated resolution of hot keys (e.g. HKLM\SYSTEM\Display opened
- * and closed in a tight loop) by remembering recently-accessed (parent, name)
- * -> child bindings, so reg_walk_path skips the per-component reg_find_child
- * hash-chain walk on a hit.  Keys live in a monotonic pool that never reissues
- * a slot and tombstones deletions via name[0]='\0', so a cached child pointer
- * is stable: a hit is validated live (child->name[0]!=0), still under the same
- * parent, and still bearing the cached name (guards against rename + delete +
- * slot reuse -- all three make the cache miss, never mis-resolve).  Populated
- * on every resolved walk hop and promoted on RegCloseKey (the hot close-then-
- * reopen pattern).  Purged from the delete/rename/unload paths so a freed or
- * renamed slot cannot even briefly serve a hit before the liveness check.
- *
- * Lock-free, consistent with the rest of registry.c; registry-wide SMP
- * synchronization (this cache included) is owned by TODO-14 s14. */
+ * Remembers which child a name led to under which parent, so a key opened and
+ * closed in a loop is found without hashing its name. A delete and an unload purge
+ * the keys they take out, under the lock, so an entry in use is true.
+ * Filled on every hop a walk resolves, and a closed key goes to the front. */
 #define REG_KCB_CACHE_SIZE 32
 
 typedef struct {
-    reg_key_t *parent;                     /* immediate parent (key part 1)   */
-    reg_key_t *child;                      /* cached resolved child           */
-    char       name[REG_MAX_KEY_NAME + 1]; /* child name (key part 2)         */
-    uint64_t   lru;                        /* last-access stamp (0 = empty)   */
+    reg_key_t *parent;
+    reg_key_t *child;
+    uint64_t   lru;          /* last-access stamp (0 = empty) */
 } reg_kcb_entry_t;
 
 static reg_kcb_entry_t reg_kcb_cache[REG_KCB_CACHE_SIZE];
@@ -943,83 +939,48 @@ static uint64_t        reg_kcb_clock  = 0;   /* monotonic LRU stamp source    */
 static uint64_t        reg_kcb_hits   = 0;
 static uint64_t        reg_kcb_misses = 0;
 
-/* Look up (parent, name).  Returns the cached child on a validated-live hit
- * (promoted to MRU) or NULL on miss/stale.  Does NOT touch hit/miss counters --
- * the caller records them at hop granularity. */
-static reg_key_t *reg_kcb_lookup(reg_key_t *parent, const char *name)
+static reg_key_t *reg_kcb_lookup(const reg_key_t *parent, const char *name)
 {
-    uint32_t i;
-
-    if (!parent || !name || name[0] == '\0')
-        return (reg_key_t *)0;
-
-    for (i = 0; i < REG_KCB_CACHE_SIZE; i++) {
+    for (uint32_t i = 0; i < REG_KCB_CACHE_SIZE; i++) {
         reg_kcb_entry_t *e = &reg_kcb_cache[i];
-        if (e->lru == 0 || e->parent != parent)
-            continue;
-        if (reg_stricmp(e->name, name) != 0)
-            continue;
-        /* Validate the cached child is still the exact live key it was cached
-         * as -- guards rename (name changed), delete (tombstoned), and the
-         * theoretical slot-reuse the monotonic pool never actually performs. */
-        if (!e->child || e->child->name[0] == '\0' ||
-            e->child->parent != parent ||
-            reg_stricmp(e->child->name, name) != 0) {
-            e->lru = 0;             /* stale -- drop the entry */
-            continue;
+
+        if (e->lru != 0 && e->parent == parent && reg_stricmp(e->child->name, name) == 0) {
+            e->lru = ++reg_kcb_clock;
+            return e->child;
         }
-        e->lru = ++reg_kcb_clock;   /* promote to MRU */
-        return e->child;
     }
     return (reg_key_t *)0;
 }
 
-/* Insert or refresh (parent, child->name) -> child, evicting the LRU slot when
- * the cache is full.  Ignores roots (no parent) and tombstoned keys. */
+/* Put (parent, child) at the front, in the place of the least recently used. */
 static void reg_kcb_insert(reg_key_t *parent, reg_key_t *child)
 {
-    uint32_t i, victim;
-    uint64_t oldest;
+    reg_kcb_entry_t *victim = &reg_kcb_cache[0];
 
-    if (!parent || !child || child->name[0] == '\0')
+    if (!parent)
         return;
-
-    /* Refresh an existing entry for this (parent, name) before allocating. */
-    for (i = 0; i < REG_KCB_CACHE_SIZE; i++) {
+    for (uint32_t i = 0; i < REG_KCB_CACHE_SIZE; i++) {
         reg_kcb_entry_t *e = &reg_kcb_cache[i];
-        if (e->lru != 0 && e->parent == parent &&
-            reg_stricmp(e->name, child->name) == 0) {
-            e->child = child;
-            e->lru   = ++reg_kcb_clock;
-            return;
+
+        if (e->lru != 0 && e->child == child) {
+            victim = e;
+            break;
         }
+        if (e->lru < victim->lru)
+            victim = e;
     }
-
-    /* Pick an empty slot, else the least-recently-used one. */
-    victim = 0;
-    oldest = reg_kcb_cache[0].lru;
-    for (i = 0; i < REG_KCB_CACHE_SIZE; i++) {
-        if (reg_kcb_cache[i].lru == 0) { victim = i; break; }
-        if (reg_kcb_cache[i].lru < oldest) { oldest = reg_kcb_cache[i].lru; victim = i; }
-    }
-
-    reg_kcb_cache[victim].parent = parent;
-    reg_kcb_cache[victim].child  = child;
-    reg_strcpy(reg_kcb_cache[victim].name, child->name, REG_MAX_KEY_NAME + 1);
-    reg_kcb_cache[victim].lru    = ++reg_kcb_clock;
+    victim->parent = parent;
+    victim->child  = child;
+    victim->lru    = ++reg_kcb_clock;
 }
 
-/* Drop every cache entry that references `key` as either parent or child.
- * Called from the delete/rename/unload paths. */
-static void reg_kcb_purge_key(reg_key_t *key)
+/* Drop every entry that has `key` as parent or child. */
+static void reg_kcb_purge_key(const reg_key_t *key)
 {
-    uint32_t i;
-
-    if (!key)
-        return;
-    for (i = 0; i < REG_KCB_CACHE_SIZE; i++) {
+    for (uint32_t i = 0; i < REG_KCB_CACHE_SIZE; i++) {
         reg_kcb_entry_t *e = &reg_kcb_cache[i];
-        if (e->lru != 0 && (e->child == key || e->parent == key))
+
+        if (e->child == key || e->parent == key)
             e->lru = 0;
     }
 }
@@ -1027,394 +988,429 @@ static void reg_kcb_purge_key(reg_key_t *key)
 /* Test/diagnostic accessor: current cumulative KCB hit / miss counts. */
 void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses)
 {
+    uint64_t flags = reg_enter();
+
     if (hits)   *hits   = reg_kcb_hits;
     if (misses) *misses = reg_kcb_misses;
+    reg_leave(flags);
 }
 
 /* ---- Path walker ---- */
 
-static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path, int create, uint32_t final_new_flags,
-                                   int *out_created);
+/* How many links one path may go through, a link to a link included. */
+#define REG_MAX_LINK_HOPS 4u
 
-/* Walk a backslash-separated path from 'start'.
- * If 'create' is non-zero, create missing keys along the way.
- * Follows REG_LINK keys transparently.
- * Returns the final key, or NULL if not found / alloc failed. */
-static reg_key_t *reg_walk_path_made(reg_key_t *start, const char *path,
-                                     int create, uint32_t final_new_flags,
-                                     int *out_created, reg_key_t **first_made)
+/* The path component a walk is at. Guarded by reg_lock, and used up before a link is
+ * followed, so a walk inside a walk may have it. */
+static char reg_component[REG_MAX_KEY_NAME + 1];
+
+/* Copy the component `p` starts with into reg_component and return its length.
+ * 0: the component is longer than a key name can be, and names nothing. */
+static uint32_t reg_take_component(const char *p)
+{
+    uint32_t n = 0;
+
+    while (p[n] && p[n] != '\\') {
+        if (n == REG_MAX_KEY_NAME)
+            return 0;
+        reg_component[n] = p[n];
+        n++;
+    }
+    reg_component[n] = '\0';
+    return n;
+}
+
+static const char *reg_skip_slashes(const char *p)
+{
+    while (*p == '\\')
+        p++;
+    return p;
+}
+
+/* Walk a backslash-separated path down from `start`, through the links it meets, to
+ * the deepest key that exists. *rest is what is left of the path from there: empty
+ * when the whole path exists. NULL when a component is too long to name a key, or a
+ * link leads nowhere. An empty path is `start` itself, link or not. */
+static reg_key_t *reg_walk_hops(reg_key_t *start, const char *path, const char **rest, uint32_t *hops)
 {
     reg_key_t *cur = start;
-    char component[REG_MAX_KEY_NAME + 1];
-    uint32_t ci;
-    const char *p;
-    int last_created = 0;
+    const char *p = reg_skip_slashes(path);
+    int moved = 0;
 
-    if (out_created)
-        *out_created = 0;
-    if (!start || !path || path[0] == '\0')
-        return start;
+    for (;;) {
+        const char *target = reg_link_target(cur);
+        reg_key_t *child;
+        uint32_t n;
 
-    p = path;
-    if (*p == '\\') p++;  /* skip leading backslash */
-
-    while (cur) {
-        int is_final;
-        ci = 0;
-        while (*p && *p != '\\' && ci < REG_MAX_KEY_NAME)
-            component[ci++] = *p++;
-        component[ci] = '\0';
-
-        /* Reject an over-long component rather than truncating it and re-reading
-         * the remainder as phantom sub-components (which would resolve to, or
-         * delete, an unrelated existing chunked path). */
-        if (*p && *p != '\\')
-            return (reg_key_t *)0;
-
-        if (ci == 0) break;  /* trailing backslash or empty */
-
-        /* Check whether any further non-empty path component follows */
-        {
-            const char *q = p;
-            while (*q == '\\') q++;
-            is_final = (*q == '\0');
-        }
-
-        /* Follow REG_LINK if present */
-        if (cur->flags & REG_FLAG_LINK) {
-            const char *target = reg_key_get_link_target(cur);
-            if (target) {
-                /* Resolve link: walk from appropriate root.
-                 * For simplicity, links are absolute paths from HKLM. */
-                cur = reg_walk_path_ex(reg_root_hklm, target, 0, 0, (int *)0);
-                if (!cur) return (reg_key_t *)0;
-            }
-        }
-
-        {
-            /* KCB fast path: a validated cache hit skips the reg_find_child
-             * hash-chain walk.  On a miss, resolve normally and populate the
-             * cache so the next walk of this hop hits. */
-            reg_key_t *child = reg_kcb_lookup(cur, component);
-            if (child) {
-                reg_kcb_hits++;
-                last_created = 0;
-            } else {
-                reg_kcb_misses++;
-                child = reg_find_child(cur, component);
-                if (child) {
-                    reg_kcb_insert(cur, child);
-                    last_created = 0;
-                }
-            }
-            if (child) {
-                cur = child;
-            } else if (create) {
-                uint32_t cflags = is_final ? final_new_flags : 0u;
-                child = reg_create_child_ex(cur, component, cflags, &last_created);
-                if (!child) return (reg_key_t *)0;
-                reg_kcb_insert(cur, child);
-                if (last_created && !*first_made)
-                    *first_made = child;
-                cur = child;
-            } else {
+        if (target && (*p || moved)) {
+            /* A link is an absolute path below HKLM. */
+            if (*hops == 0)
                 return (reg_key_t *)0;
-            }
+            --*hops;
+            cur = reg_walk_hops(reg_root_hklm, target, rest, hops);
+            if (!cur || **rest)
+                return (reg_key_t *)0;
         }
-
-        if (*p == '\\') p++;
-    }
-
-    /* Final REG_LINK resolution */
-    if (cur && (cur->flags & REG_FLAG_LINK)) {
-        const char *target = reg_key_get_link_target(cur);
-        if (target) {
-            cur = reg_walk_path_ex(reg_root_hklm, target, 0, 0, (int *)0);
-            last_created = 0;
+        if (!*p)
+            break;
+        n = reg_take_component(p);
+        if (n == 0)
+            return (reg_key_t *)0;
+        child = reg_kcb_lookup(cur, reg_component);
+        if (child) {
+            reg_kcb_hits++;
+        } else {
+            reg_kcb_misses++;
+            child = reg_find_child(cur, reg_component);
+            if (!child)
+                break;
+            reg_kcb_insert(cur, child);
         }
+        cur = child;
+        moved = 1;
+        p = reg_skip_slashes(p + n);
     }
-
-    if (out_created)
-        *out_created = last_created;
+    *rest = p;
     return cur;
 }
 
-static reg_key_t *reg_walk_path_ex(reg_key_t *start, const char *path,
-                                   int create, uint32_t final_new_flags,
-                                   int *out_created)
+static reg_key_t *reg_walk(reg_key_t *start, const char *path, const char **rest)
 {
-    reg_key_t *made = (reg_key_t *)0;
-    reg_key_t *key = reg_walk_path_made(start, path, create, final_new_flags, out_created, &made);
+    uint32_t hops = REG_MAX_LINK_HOPS;
 
-    /* A key made with no value is a change to save too, and every key made is
-     * below the first, in its hive: one mark, also when a later part of the
-     * path failed. Only for a caller that asks what was made. */
-    if (out_created && made)
-        registry_mark_dirty(made);
-    return key;
+    return reg_walk_hops(start, path, rest, &hops);
 }
 
-static reg_key_t *reg_walk_path(reg_key_t *start, const char *path, int create)
+/* The key a path names below `start`, NULL when there is none. */
+static reg_key_t *reg_find_path(reg_key_t *start, const char *path)
 {
-    return reg_walk_path_ex(start, path, create, 0, (int *)0);
+    const char *rest = "";
+    reg_key_t *key = path ? reg_walk(start, path, &rest) : start;
+
+    return key && !*rest ? key : (reg_key_t *)0;
 }
 
-/* ---- Rebased monotonic ns for key/hive timestamps ---- */
-
-/* Nanoseconds since boot from the rebased monotonic source. NOT raw
- * system_get_ticks(), which rewinds across a KeSetTimerResolution rate change
- * (lifetime ticks reinterpreted at the new rate). */
-static uint64_t reg_get_uptime_ns(void)
+/* Make every key of `path` that is missing below `start`: all of them, or none when
+ * the pool has no room. Only the last one gets `final_flags`. Marks the hive dirty
+ * once, and notes one new name per parent. *first_made is the topmost key made, NULL
+ * when the whole path was there. */
+static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char *path, uint32_t final_flags,
+                                 reg_key_t **out, reg_key_t **first_made)
 {
-    return uptime_ns();
+    const char *rest = "", *p;
+    reg_key_t *cur = path ? reg_walk(start, path, &rest) : start;
+    uint32_t missing = 0;
+
+    *out = (reg_key_t *)0;
+    *first_made = (reg_key_t *)0;
+    if (!cur)
+        return ERROR_FILE_NOT_FOUND;
+    for (p = rest; *p; missing++) {
+        uint32_t n = reg_take_component(p);
+
+        if (n == 0)
+            return ERROR_INVALID_PARAMETER;
+        p = reg_skip_slashes(p + n);
+    }
+    if (missing > REG_KEY_POOL_SIZE - reg_key_pool_next)
+        return ERROR_OUTOFMEMORY;
+    for (p = rest; *p; ) {
+        uint32_t n = reg_take_component(p);
+        reg_key_t *child;
+        int created;
+
+        p = reg_skip_slashes(p + n);
+        child = reg_make_child_locked(ch, cur, reg_component, *p ? 0u : final_flags, &created);
+        if (!child)
+            return ERROR_KEY_DELETED;      /* `start` is not in the tree */
+        if (!*first_made)
+            *first_made = child;
+        reg_kcb_insert(cur, child);
+        cur = child;
+    }
+    if (*first_made)
+        reg_mark_dirty_locked(*first_made);
+    *out = cur;
+    return ERROR_SUCCESS;
 }
 
 /* ---- Change-notification engine (kernel-internal callback watchers) ----
  *
- * A fixed pool of 64 watchers, each linked onto its target key's `watchers`
- * list.  reg_dispatch_notify is called from the mutation paths and walks the
- * changed key up its ancestor chain, firing every watcher whose filter matches
- * and whose subtree scope covers the change (with optional coalescing).  Lock-
- * free, consistent with the rest of registry.c; registry-wide SMP sync (this
- * engine's pool + per-key lists included) is owned by the registry
- * synchronization work (TODO-14 registry SMP locking).
+ * A fixed pool of watchers, each linked onto its key's `watchers` list. A change
+ * notes the watchers it concerns while it holds the lock (reg_note) and calls them
+ * once the lock is free (reg_leave_tell), so a callback may use the registry.
+ *
+ * A callback that is running has a run record, linked under the lock. The records
+ * say two things: how deep one thread of execution is in callbacks of its own (a
+ * callback may write the key it watches), and whether a watcher taken off is still
+ * at work elsewhere, so its owner does not free what the callback reads.
  *
  * The Win32-facing event/semaphore RegNotifyChangeKeyValue + NtNotifyChangeKey
  * path (KEY_NOTIFY enforcement + referenced hEvent objects + synchronous
  * completion status) lands with the registry syscall work; this is the
  * callback engine kernel subsystems register against directly. */
-#define REG_WATCHER_POOL_SIZE 64
-#define REG_NOTIFY_MAX_DEPTH  4         /* re-entrancy cap: a callback that mutates
-                                         * the watched key re-enters dispatch; this
-                                         * bounds recursion so it cannot overflow
-                                         * the kernel stack. */
+#define REG_NOTIFY_MAX_DEPTH  4u        /* callbacks inside callbacks, each on the same
+                                         * kernel stack; a change made deeper than this
+                                         * tells nobody */
+
+typedef struct reg_run {
+    struct reg_run *next;
+    uint64_t        id;        /* the watcher that is called       */
+    const void     *owner;     /* who runs it: reg_runner()        */
+} reg_run_t;
 
 static reg_watcher_t reg_watcher_pool[REG_WATCHER_POOL_SIZE];
 static uint64_t      reg_watcher_next_id = 1;   /* 64-bit: never wraps/reuses; 0 invalid */
-static uint32_t      reg_dispatch_depth  = 0;   /* current dispatch nesting depth */
+static uint32_t      reg_watchers_live;         /* slots in use */
+static reg_run_t    *reg_runs;                  /* callbacks running now, on their stacks */
 
-/* Milliseconds since boot (for watcher coalescing). */
-static uint64_t reg_now_ms(void)
+static int reg_can_sleep(void)
 {
-    return reg_get_uptime_ns() / 1000000ULL;
+    return smp_cpu_id() == 0 && irqs_enabled() && KeGetCurrentIrql() < DISPATCH_LEVEL &&
+           smp_this_cpu()->isr_depth == 0 && thread_current() != (struct thread *)0;
 }
 
-/* True if `ancestor` is `key` or an ancestor of `key` (walk parent chain). */
-int reg_is_descendant(reg_key_t *ancestor, reg_key_t *key)
+/* Who is running here: the thread, or the CPU itself in an interrupt or a deferred
+ * call, and on a CPU that runs no threads (thread_current() is the boot CPU's). */
+static const void *reg_runner(void)
 {
-    reg_key_t *p = key;
-    if (!ancestor || !key)
-        return 0;
-    while (p) {
-        if (p == ancestor)
-            return 1;
-        p = p->parent;
+    const struct thread *t = thread_current();
+
+    if (t && smp_cpu_id() == 0 && KeGetCurrentIrql() < DISPATCH_LEVEL && smp_this_cpu()->isr_depth == 0)
+        return t;
+    return smp_this_cpu();
+}
+
+static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind)
+{
+    static const uint32_t filter[REG_TELL_KINDS] = {
+        [REG_TELL_NAME] = REG_NOTIFY_CHANGE_NAME,
+        [REG_TELL_LAST_SET] = REG_NOTIFY_CHANGE_LAST_SET,
+    };
+
+    if (!ch || !reg_watchers_live || !reg_key_in_pool(key))
+        return;
+    for (const reg_key_t *level = key; level; level = level->parent) {
+        for (const reg_watcher_t *w = level->watchers; w; w = w->next) {
+            uint32_t slot = (uint32_t)(w - reg_watcher_pool);
+
+            if ((w->filter & filter[kind]) == 0 || (level != key && !w->watch_subtree) ||
+                (ch->mask[kind] & (1ULL << slot)))
+                continue;
+            ch->mask[kind] |= 1ULL << slot;
+            ch->key[kind][slot] = (uint16_t)(key - reg_key_pool);
+        }
     }
-    return 0;
 }
 
 /* Build the root-to-leaf backslash path of `key` into buf (bounded, always
- * NUL-terminated).  Returns the written length (excluding NUL).  ITERATIVE --
- * a recursive walk would consume one kernel-stack frame per level, and the tree
- * may be up to REG_MAX_KEY_DEPTH deep; the callback path must not risk a stack
- * overflow.  Fills from the back of the buffer walking the parent chain, then
- * shifts the result to the front (truncates the root-most prefix if it does not
- * fit, keeping the leaf-most portion). */
-static uint32_t reg_build_key_path(reg_key_t *key, char *buf, uint32_t size)
+ * NUL-terminated). Fills from the back of the buffer walking up, then moves the
+ * result to the front; a path that does not fit loses its start. */
+static void reg_build_key_path(const reg_key_t *key, char *buf, uint32_t size)
 {
-    uint32_t pos, i, n;
-    reg_key_t *k;
+    uint32_t pos = size;
 
-    if (!buf || size == 0)
-        return 0;
-    if (!key) { buf[0] = '\0'; return 0; }
-
-    pos = size;
-    buf[--pos] = '\0';                 /* reserve trailing NUL */
-    for (k = key; k; k = k->parent) {
+    buf[--pos] = '\0';
+    for (const reg_key_t *k = key; k; k = k->parent) {
         uint32_t nlen = reg_strlen(k->name);
+
         if (pos < nlen)
-            break;                     /* out of room -- truncate the prefix */
+            break;
         pos -= nlen;
-        for (i = 0; i < nlen; i++)
-            buf[pos + i] = k->name[i];
+        reg_memcpy(buf + pos, k->name, nlen);
         if (k->parent) {               /* separator precedes every non-root level */
             if (pos == 0)
                 break;
             buf[--pos] = '\\';
         }
     }
-    /* Shift the built substring (buf[pos..size-1], incl NUL) to the front. */
-    n = size - pos;                    /* bytes including NUL */
-    for (i = 0; i < n; i++)
-        buf[i] = buf[pos + i];
-    return n - 1;
+    __builtin_memmove(buf, buf + pos, size - pos);
+}
+
+/* Call the watchers of one kind, the newest first. Each is looked at again under the
+ * lock just before its turn: one taken off since, or a new one in its slot (an id not
+ * below `before`), is not called. */
+static __attribute__((noinline)) void reg_tell(const reg_changes_t *ch, uint32_t kind, uint64_t before,
+                                               const char *value_name)
+{
+    char path[REG_MAX_PATH];
+    reg_run_t run;
+    uint64_t left = ch->mask[kind];
+    uint64_t last = before;
+    uint64_t flags;
+
+    flags = reg_enter();
+    run.owner = reg_runner();
+    for (;;) {
+        reg_watcher_t *w = (reg_watcher_t *)0;
+        const reg_key_t *key;
+        reg_notify_fn callback;
+        reg_run_t **at;
+        uint64_t now_ms;
+        void *ctx;
+
+        for (uint64_t m = left; m; m &= m - 1) {
+            reg_watcher_t *c = &reg_watcher_pool[__builtin_ctzll(m)];
+
+            if (c->active && c->watcher_id < last && (!w || c->watcher_id > w->watcher_id))
+                w = c;
+        }
+        if (!w)
+            break;
+        left &= ~(1ULL << (w - reg_watcher_pool));
+        last = w->watcher_id;
+        now_ms = uptime_ns() / 1000000ULL;
+        if (w->coalesce_ms > 0 && w->last_fired_ms != 0 && now_ms - w->last_fired_ms < w->coalesce_ms)
+            continue;
+        w->last_fired_ms = now_ms;
+        w->hit_count++;
+        key = &reg_key_pool[ch->key[kind][w - reg_watcher_pool]];
+        if (key->name[0])
+            reg_build_key_path(key, path, sizeof(path));
+        else
+            path[0] = '\0';            /* deleted since: there is no path to give */
+        callback = w->callback;
+        ctx = w->ctx;
+        run.id = last;
+        run.next = reg_runs;
+        reg_runs = &run;
+        reg_leave(flags);
+
+        callback(path, kind == REG_TELL_NAME ? REG_NOTIFY_CHANGE_NAME : REG_NOTIFY_CHANGE_LAST_SET,
+                 value_name, ctx);
+
+        flags = reg_enter();
+        for (at = &reg_runs; *at != &run; at = &(*at)->next)
+            ;
+        *at = run.next;
+    }
+    reg_leave(flags);
+}
+
+/* Let the lock go and call the watchers the change concerns. `value_name` is the one
+ * value that changed, NULL when there is no single one. */
+static void reg_leave_tell(uint64_t flags, reg_changes_t *ch, const char *value_name)
+{
+    uint64_t before = reg_watcher_next_id;
+    uint32_t depth = 0;
+
+    if (ch->mask[REG_TELL_NAME] | ch->mask[REG_TELL_LAST_SET]) {
+        const void *me = reg_runner();
+
+        for (const reg_run_t *r = reg_runs; r; r = r->next)
+            depth += r->owner == me;
+    }
+    reg_leave(flags);
+    if (depth >= REG_NOTIFY_MAX_DEPTH)
+        return;
+    if (ch->mask[REG_TELL_NAME])
+        reg_tell(ch, REG_TELL_NAME, before, (const char *)0);
+    if (ch->mask[REG_TELL_LAST_SET])
+        reg_tell(ch, REG_TELL_LAST_SET, before, value_name);
 }
 
 uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
                              reg_notify_fn callback, void *ctx,
                              uint64_t coalesce_ms)
 {
+    uint64_t flags, id = 0;
     reg_key_t *key;
-    uint32_t i;
 
     if (!callback || filter == 0)
         return 0;
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return 0;
+    flags = reg_enter();
+    if (reg_handle_key_locked(hKey, 0, &key) == ERROR_SUCCESS) {
+        for (uint32_t i = 0; i < REG_WATCHER_POOL_SIZE; i++) {
+            reg_watcher_t *w = &reg_watcher_pool[i];
 
-    for (i = 0; i < REG_WATCHER_POOL_SIZE; i++) {
-        reg_watcher_t *w = &reg_watcher_pool[i];
-        if (w->active)
-            continue;
-        /* 64-bit monotonic id -- never reused for the practical system lifetime,
-         * so the dispatch walk's slot-reuse guard (watcher_id compare) is sound. */
-        w->watcher_id    = reg_watcher_next_id++;
-        w->key           = key;
-        w->filter        = filter;
-        w->watch_subtree = watch_subtree;
-        w->callback      = callback;
-        w->ctx           = ctx;
-        w->hit_count     = 0;
-        w->coalesce_ms   = coalesce_ms;
-        w->last_fired_ms = 0;
-        w->active        = 1;
-        /* link onto the key's watcher list (head insert) */
-        w->next          = key->watchers;
-        key->watchers    = w;
-        return w->watcher_id;
+            if (w->active)
+                continue;
+            id = reg_watcher_next_id++;
+            w->watcher_id    = id;
+            w->key           = key;
+            w->filter        = filter;
+            w->watch_subtree = watch_subtree;
+            w->callback      = callback;
+            w->ctx           = ctx;
+            w->hit_count     = 0;
+            w->coalesce_ms   = coalesce_ms;
+            w->last_fired_ms = 0;
+            w->active        = 1;
+            w->next          = key->watchers;
+            key->watchers    = w;
+            reg_watchers_live++;
+            break;
+        }
     }
-    return 0;   /* pool exhausted */
+    reg_leave(flags);
+    return id;
 }
 
-/* Unlink a watcher slot from its key's list (does not clear `active`). */
-static void reg_watcher_unlink(reg_watcher_t *w)
+static void reg_watcher_retire(reg_watcher_t *w)
 {
-    reg_watcher_t **pp;
-    if (!w || !w->key)
-        return;
-    pp = &w->key->watchers;
-    while (*pp) {
-        if (*pp == w) { *pp = w->next; break; }
-        pp = &(*pp)->next;
-    }
-    w->next = (reg_watcher_t *)0;
+    w->active = 0;
+    w->key    = (reg_key_t *)0;
+    w->next   = (reg_watcher_t *)0;
+    reg_watchers_live--;
 }
 
+/* Take a watcher off. Once this returns ERROR_SUCCESS or ERROR_FILE_NOT_FOUND, no
+ * other thread or CPU is inside its callback, and the caller may free the context.
+ * It waits for that. Where it cannot (from a callback, at raised IRQL, with
+ * interrupts off) it returns ERROR_IO_PENDING: the watcher is off and is called no
+ * more, but one call is still running. Asking again waits for that one. */
 long RegUnregisterNotify(uint64_t watcher_id)
 {
-    uint32_t i;
+    long rc = ERROR_FILE_NOT_FOUND;
+    uint64_t flags;
+
     if (watcher_id == 0)
         return ERROR_INVALID_PARAMETER;
-    for (i = 0; i < REG_WATCHER_POOL_SIZE; i++) {
+    flags = reg_enter();
+    for (uint32_t i = 0; i < REG_WATCHER_POOL_SIZE; i++) {
         reg_watcher_t *w = &reg_watcher_pool[i];
+
         if (w->active && w->watcher_id == watcher_id) {
-            reg_watcher_unlink(w);
-            w->active = 0;
-            w->key    = (reg_key_t *)0;
-            return ERROR_SUCCESS;
+            reg_watcher_t **pp = &w->key->watchers;
+
+            while (*pp != w)
+                pp = &(*pp)->next;
+            *pp = w->next;
+            reg_watcher_retire(w);
+            rc = ERROR_SUCCESS;
+            break;
         }
     }
-    return ERROR_FILE_NOT_FOUND;
-}
+    for (;;) {
+        const void *me = reg_runner();
+        int busy = 0, nested = 0;
 
-void reg_notify_unregister_all(reg_key_t *key)
-{
-    reg_watcher_t *w;
-    if (!key)
-        return;
-    w = key->watchers;
-    while (w) {
-        reg_watcher_t *next = w->next;
-        w->active = 0;
-        w->key    = (reg_key_t *)0;
-        w->next   = (reg_watcher_t *)0;
-        w = next;
-    }
-    key->watchers = (reg_watcher_t *)0;
-}
-
-/* Fire one watcher for a matching change (coalescing + telemetry + callback). */
-static void reg_notify_fire(reg_watcher_t *w, reg_key_t *changed,
-                            uint32_t change_type, const char *value_name)
-{
-    char path[REG_MAX_PATH];
-    uint64_t now;
-
-    if (!w->active || (w->filter & change_type) == 0)
-        return;
-    now = reg_now_ms();
-    if (w->coalesce_ms > 0 && w->last_fired_ms != 0 &&
-        (now - w->last_fired_ms) < w->coalesce_ms)
-        return;   /* coalesced (deduped) */
-    w->last_fired_ms = now;
-    w->hit_count++;
-    reg_build_key_path(changed, path, sizeof(path));
-    if (w->callback)
-        w->callback(path, change_type, value_name, w->ctx);
-}
-
-void reg_dispatch_notify(reg_key_t *key, uint32_t change_type,
-                         const char *value_name)
-{
-    reg_key_t *level;
-    int at_key = 1;
-
-    if (!key || change_type == 0)
-        return;
-
-    /* Re-entrancy guard: a callback may mutate the registry and re-enter here.
-     * Cap the nesting so a self-modifying callback cannot recurse the kernel
-     * stack deeply (each level holds a path buffer + callback frame); depth 4 is
-     * well within an 8 KiB kernel task stack.  ATOMIC inc-then-check with an
-     * always-paired dec so a lost update (SMP / preemption mid-callback) can
-     * never wedge the latch and silently kill all notifications registry-wide.
-     * The residual (the depth budget is shared across CPUs, so a concurrent
-     * dispatch on another CPU can transiently over-count) rides on the
-     * registry-wide lock (TODO-14 registry SMP work), the same lock-free-until-
-     * then regime as every other registry structure. */
-    if (__atomic_add_fetch(&reg_dispatch_depth, 1, __ATOMIC_SEQ_CST)
-            > REG_NOTIFY_MAX_DEPTH) {
-        __atomic_sub_fetch(&reg_dispatch_depth, 1, __ATOMIC_SEQ_CST);
-        return;
-    }
-
-    /* Walk from the changed key up its ancestor chain.  At the changed key
-     * itself, fire both direct and subtree watchers; at every ancestor, fire
-     * only subtree watchers (a non-subtree watcher on an ancestor does not see
-     * a descendant change).  Because a watcher lives on exactly one key, a
-     * subtree watcher registered on `key` fires exactly once (at at_key).
-     *
-     * Fire only a watcher that is still live AND still linked to THIS level:
-     * a callback (fired earlier in the walk) may have unregistered a later
-     * watcher and re-registered another that reused its 64-slot pool entry.
-     * Re-checking w->key == level rejects a reused slot, and if the snapshotted
-     * `next` was unlinked/reused its ->next would walk a foreign list, so the
-     * walk stops when next is no longer part of `level`. */
-    for (level = key; level; level = level->parent, at_key = 0) {
-        reg_watcher_t *w = level->watchers;
-        while (w) {
-            reg_watcher_t *next = w->next;
-            uint64_t next_id = next ? next->watcher_id : 0;
-            if (w->active && w->key == level && (at_key || w->watch_subtree))
-                reg_notify_fire(w, key, change_type, value_name);
-            /* Advance only if `next` is STILL the exact same live watcher on this
-             * level.  A callback may have unregistered `next` and re-registered a
-             * replacement that reused its pool slot -- even on the SAME key (head
-             * insert).  The reused slot carries a NEW monotonic watcher_id, so an
-             * id mismatch (or inactive / different-key) stops the walk instead of
-             * firing a wrong watcher or looping. */
-            if (next && (!next->active || next->key != level ||
-                         next->watcher_id != next_id))
-                break;
-            w = next;
+        for (const reg_run_t *r = reg_runs; r; r = r->next) {
+            if (r->owner == me)
+                nested = 1;
+            else if (r->id == watcher_id)
+                busy = 1;
         }
+        reg_leave(flags);
+        if (!busy)
+            return rc;
+        if (nested || !reg_can_sleep())
+            return ERROR_IO_PENDING;
+        KeDelayExecutionThread(-10000);     /* 1 ms */
+        flags = reg_enter();
     }
-
-    __atomic_sub_fetch(&reg_dispatch_depth, 1, __ATOMIC_SEQ_CST);
 }
 
+/* Take every watcher off a key that is going. A call already running goes on. */
+static void reg_notify_unregister_all(reg_key_t *key)
+{
+    while (key->watchers) {
+        reg_watcher_t *w = key->watchers;
+
+        key->watchers = w->next;
+        reg_watcher_retire(w);
+    }
+}
 /* Convert a stored monotonic `last_write_time` (uptime_ns at mutation) to a
  * Windows FILETIME (100-ns intervals since 1601-01-01) at READ time.  Uses the
  * current wall-clock anchor minus the monotonic delta since the event; this
@@ -1478,9 +1474,9 @@ static uint32_t reg_effective_access(uint32_t sam_desired)
  * KEY_ALL_ACCESS and then write.  Predefined roots grant full access. */
 static uint32_t reg_source_access(HKEY source)
 {
-    if (!source || reg_is_predefined(source))
-        return KEY_ALL_ACCESS;
-    return source->access;
+    int slot = reg_handle_slot(source);
+
+    return slot < 0 ? KEY_ALL_ACCESS : reg_handle_pool[slot].access;
 }
 
 /* Reject a subkey path whose depth exceeds REG_MAX_KEY_DEPTH levels or whose
@@ -1509,104 +1505,86 @@ static long reg_validate_path_limits(const char *path)
     return ERROR_SUCCESS;
 }
 
-/* Count the trailing path components under `base` that do not yet exist (and so
- * would be newly created).  RegCreateKeyEx uses this to fail with
- * ERROR_OUTOFMEMORY BEFORE linking anything when the key pool cannot hold the
- * whole path, so a mid-walk allocation failure never leaves a partial path. */
-static uint32_t reg_count_missing_components(reg_key_t *base, const char *path)
-{
-    reg_key_t *cur = base;
-    char component[REG_MAX_KEY_NAME + 1];
-    uint32_t ci, missing = 0;
-    int creating = 0;
-    const char *p;
-
-    if (!base || !path)
-        return 0;
-
-    p = path;
-    if (*p == '\\') p++;
-
-    while (1) {
-        ci = 0;
-        while (*p && *p != '\\' && ci < REG_MAX_KEY_NAME)
-            component[ci++] = *p++;
-        component[ci] = '\0';
-        if (*p && *p != '\\')     /* over-long component (validated elsewhere) */
-            return missing;
-        if (ci == 0)
-            break;
-
-        if (creating) {
-            missing++;            /* everything past the first miss is new */
-        } else {
-            reg_key_t *child = reg_find_child(cur, component);
-            if (child)
-                cur = child;
-            else { creating = 1; missing++; }
-        }
-
-        while (*p == '\\') p++;
-        if (!*p) break;
-    }
-    return missing;
-}
-
 /* ---- RegOpenKeyEx ---- */
 
 long RegOpenKeyEx(HKEY hKey, const char *lpSubKey, uint32_t ulOptions,
                   uint32_t samDesired, HKEY *phkResult)
 {
-    reg_key_t *base, *target;
-    HKEY handle;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
 
     (void)ulOptions;
 
     if (!phkResult)
         return ERROR_INVALID_PARAMETER;
-
     *phkResult = (HKEY)0;
+    rc = reg_validate_path_limits(lpSubKey);
+    if (rc != ERROR_SUCCESS)
+        return rc;
 
-    {
-        long lim = reg_validate_path_limits(lpSubKey);
-        if (lim != ERROR_SUCCESS)
-            return lim;
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, 0, &key);
+    if (rc == ERROR_SUCCESS) {
+        key = reg_find_path(key, lpSubKey);
+        if (!key) {
+            rc = ERROR_FILE_NOT_FOUND;
+        } else {
+            /* SeAccessCheck stub grants the requested mask, capped to the source
+             * handle's own grant (anti-escalation); recorded on the handle and
+             * enforced per operation by reg_handle_key_locked. */
+            *phkResult = reg_alloc_handle(key, reg_effective_access(samDesired) & reg_source_access(hKey));
+            if (!*phkResult)
+                rc = ERROR_OUTOFMEMORY;
+        }
     }
-
-    base = reg_resolve_key(hKey);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
-
-    /* NULL or empty subkey = open the base key itself */
-    if (!lpSubKey || lpSubKey[0] == '\0')
-        target = base;
-    else
-        target = reg_walk_path(base, lpSubKey, 0);
-
-    if (!target)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* SeAccessCheck stub grants the requested mask, capped to the source
-     * handle's own grant (anti-escalation); recorded on the handle and
-     * enforced per operation by reg_check_access. */
-    handle = reg_alloc_handle(target,
-                              reg_effective_access(samDesired) & reg_source_access(hKey));
-    if (!handle)
-        return ERROR_OUTOFMEMORY;
-
-    *phkResult = handle;
-    return ERROR_SUCCESS;
+    reg_leave(flags);
+    return rc;
 }
 
 /* ---- RegCreateKeyEx ---- */
+
+static long reg_create_locked(reg_changes_t *ch, HKEY hKey, const char *path, uint32_t options,
+                              uint32_t sam, HKEY *out, int *made_last)
+{
+    reg_key_t *base, *key, *made = (reg_key_t *)0;
+    long rc = reg_handle_key_locked(hKey, 0, &base);
+
+    if (rc != ERROR_SUCCESS)
+        return rc;
+    rc = reg_validate_path_limits(path);
+    if (rc != ERROR_SUCCESS)
+        return rc;
+
+    key = reg_find_path(base, path);
+    if (!key) {
+        /* Making a key needs KEY_CREATE_SUB_KEY on the parent handle; opening one that
+         * exists does not. Nothing is made without a handle to give back. */
+        rc = reg_handle_key_locked(hKey, KEY_CREATE_SUB_KEY, &base);
+        if (rc != ERROR_SUCCESS)
+            return rc;
+        if (!reg_handle_room())
+            return ERROR_OUTOFMEMORY;
+        rc = reg_make_path_locked(ch, base, path, (options & REG_OPTION_VOLATILE) ? REG_FLAG_VOLATILE : 0u,
+                                  &key, &made);
+        if (rc != ERROR_SUCCESS)
+            return rc;
+    }
+    *made_last = made != (reg_key_t *)0;
+    *out = reg_alloc_handle(key, reg_effective_access(sam) & reg_source_access(hKey));
+    return *out ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
+}
 
 long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
                     const char *lpClass, uint32_t dwOptions,
                     uint32_t samDesired, void *lpSecurityAttributes,
                     HKEY *phkResult, uint32_t *lpdwDisposition)
 {
-    reg_key_t *base, *target, *pre_existing;
-    HKEY handle;
+    reg_changes_t ch;
+    uint64_t flags;
+    HKEY handle = (HKEY)0;
+    int made = 0;
+    long rc;
 
     (void)dwReserved;
     (void)lpClass;
@@ -1614,147 +1592,67 @@ long RegCreateKeyEx(HKEY hKey, const char *lpSubKey, uint32_t dwReserved,
 
     if (!phkResult)
         return ERROR_INVALID_PARAMETER;
-
     *phkResult = (HKEY)0;
 
-    base = reg_resolve_key(hKey);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
-
-    /* API limits: reject over-long name components and excessive path depth. */
-    {
-        long lim = reg_validate_path_limits(lpSubKey);
-        if (lim != ERROR_SUCCESS)
-            return lim;
-    }
-
-    /* Check if already exists before creating */
-    pre_existing = (!lpSubKey || lpSubKey[0] == '\0')
-        ? base : reg_walk_path(base, lpSubKey, 0);
-
-    /* Creating a NEW subkey requires KEY_CREATE_SUB_KEY on the parent handle
-     * (opening an existing key does not). */
-    if (!pre_existing && lpSubKey && lpSubKey[0] != '\0') {
-        long acc = reg_check_access(hKey, KEY_CREATE_SUB_KEY);
-        if (acc != ERROR_SUCCESS)
-            return acc;
-
-        /* Fail before linking anything if the key pool cannot hold the whole
-         * path -- a mid-walk allocation failure must not leave a partial path. */
-        if (reg_count_missing_components(base, lpSubKey) >
-            (REG_KEY_POOL_SIZE - reg_key_pool_next))
-            return ERROR_OUTOFMEMORY;
-    }
-
-    /* Atomic create-or-fail: reserve the handle slot (key = NULL) BEFORE
-     * linking anything into the tree, so handle-pool exhaustion cannot leave a
-     * freshly-created, handleless key behind (which would later persist via
-     * hive flush).  The reserved slot is not exposed until bound below. */
-    handle = reg_alloc_handle((reg_key_t *)0,
-                              reg_effective_access(samDesired) & reg_source_access(hKey));
-    if (!handle)
-        return ERROR_OUTOFMEMORY;
-
-    /* Create (or find) the key; REG_FLAG_VOLATILE is applied atomically inside
-     * reg_create_child_ex() ONLY when the final component is newly allocated,
-     * and disposition is derived from that same locked decision. */
-    {
-        int created_new = 0;
-        uint32_t new_flags = (dwOptions & REG_OPTION_VOLATILE) ? REG_FLAG_VOLATILE : 0u;
-        (void)pre_existing;
-
-        if (!lpSubKey || lpSubKey[0] == '\0')
-            target = base;
-        else
-            target = reg_walk_path_ex(base, lpSubKey, 1, new_flags, &created_new);
-
-        if (!target) {
-            RegCloseKey(handle);
-            return ERROR_OUTOFMEMORY;
-        }
-
-        if (lpdwDisposition) {
-            *lpdwDisposition = created_new
-                ? REG_CREATED_NEW_KEY
-                : REG_OPENED_EXISTING_KEY;
-        }
-    }
-
-    /* NAME notification for newly-created sub-keys is emitted by reg_create_child
-     * at each inserted level (covers multi-component creates), so no explicit
-     * dispatch is needed here. */
-
-    handle->key = target;   /* bind the reserved slot to the resolved key */
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_create_locked(&ch, hKey, lpSubKey, dwOptions, samDesired, &handle, &made);
+    reg_leave_tell(flags, &ch, (const char *)0);
+    if (rc != ERROR_SUCCESS)
+        return rc;
     *phkResult = handle;
+    if (lpdwDisposition)
+        *lpdwDisposition = made ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY;
     return ERROR_SUCCESS;
 }
 
 /* ---- RegCloseKey ---- */
 
+/* Close any handle, and do nothing for a value that is not an open one. */
+static void reg_close_locked(HKEY hKey)
+{
+    int slot = reg_handle_slot(hKey);
+    reg_key_t *key;
+
+    if (slot < 0)
+        return;
+    key = reg_handle_pool[slot].key;
+    reg_handle_pool[slot].key = (reg_key_t *)0;
+    reg_handle_pool[slot].access = 0;
+    reg_handle_used[slot] = 0;
+#ifdef KERNEL_TESTS
+    observe_handle_transition(&unguarded_releases);
+#endif
+    /* A key that is closed is often opened again: keep it at the front. */
+    if (key && key->name[0])
+        reg_kcb_insert(key->parent, key);
+}
+
 long RegCloseKey(HKEY hKey)
 {
-    uint32_t i;
+    uint64_t flags = reg_enter();
 
-    /* Predefined handles are never closed */
-    if (!hKey || reg_is_predefined(hKey))
-        return ERROR_SUCCESS;
-
-    /* Promote the closing key into the KCB cache (close-then-reopen is the hot
-     * pattern) -- but ONLY after address-validating hKey against the handle
-     * pool.  reg_resolve_key would dereference hKey->key, faulting the kernel on
-     * a bogus caller HKEY; the by-address scan never touches an
-     * unvalidated pointer.  reg_kcb_insert rejects a
-     * tombstoned or root key. */
-    uint64_t flags;
-    reg_key_t *key = (reg_key_t *)0;
-    spin_lock_irqsave(&handle_lock, &flags);
-    for (i = 0; i < REG_HANDLE_POOL_SIZE; i++) {
-        if (&reg_handle_pool[i] == hKey && reg_handle_used[i]) {
-            key = reg_handle_pool[i].key;
-            reg_handle_pool[i].key = (reg_key_t *)0;
-            reg_handle_pool[i].access = 0;
-            reg_handle_used[i] = 0;
-#ifdef KERNEL_TESTS
-            /* At the exact point a competing reservation can reuse this slot. */
-            observe_handle_transition(&unguarded_releases);
-#endif
-            break;
-        }
-    }
-    spin_unlock_irqrestore(&handle_lock, flags);
-    if (key && key->parent && key->name[0])
-        reg_kcb_insert(key->parent, key);
+    reg_close_locked(hKey);
+    reg_leave(flags);
     return ERROR_SUCCESS;
 }
-
 /* ---- Key deletion helpers ---- */
 
-/* Remove a child key from its parent's hash buckets. */
+/* Take a child out of its parent's hash buckets. */
 static void reg_remove_child(reg_key_t *parent, reg_key_t *child)
 {
-    reg_key_t **pp;
-    uint32_t b;
+    reg_key_t **pp = &parent->children[reg_bucket(child->name)];
 
-    if (!parent || !child) return;
-
-    b = reg_bucket(child->name);
-    pp = &parent->children[b];
-    while (*pp) {
-        if (*pp == child) {
-            *pp = child->hash_next;
-            child->hash_next = (reg_key_t *)0;
-            child->parent = (reg_key_t *)0;
-            parent->child_count--;
-            return;
-        }
+    while (*pp && *pp != child)
         pp = &(*pp)->hash_next;
-    }
+    if (!*pp)
+        return;
+    *pp = child->hash_next;
+    child->hash_next = (reg_key_t *)0;
+    child->parent = (reg_key_t *)0;
+    parent->child_count--;
 }
 
-static void reg_memcpy(void *dst, const void *src, uint32_t n);
-static reg_value_t *reg_find_value_in_key(reg_key_t *key, const char *name);
-
-/* True when `key` is exactly HKLM\SYSTEM\Memory. Caller holds s_crash_ctrl_sync_lock. */
 static int reg_key_is_memory_locked(const reg_key_t *key)
 {
     return key && key->parent && key->parent->parent == reg_root_hklm &&
@@ -1772,7 +1670,7 @@ static int reg_key_is_panic_leaf_locked(const reg_key_t *key)
 }
 
 /* True when `key` is HKLM, HKLM\SYSTEM, HKLM\SYSTEM\CrashControl,
- * HKLM\SYSTEM\Recovery, or HKLM\SYSTEM\Memory. Caller MUST hold s_crash_ctrl_sync_lock. */
+ * HKLM\SYSTEM\Recovery, or HKLM\SYSTEM\Memory. Caller MUST hold reg_lock. */
 static int reg_key_affects_panic_policy_locked(const reg_key_t *key)
 {
     if (!key || !reg_root_hklm)
@@ -1796,7 +1694,7 @@ static int reg_value_affects_policy(const char *vname)
 
 /* The heap cap follows HKLM\SYSTEM\Memory\HeapMaxMiB as the tree holds it,
  * whatever mutation moved it (a value set or delete, a rename or delete of
- * Memory or an ancestor). Published under s_crash_ctrl_sync_lock, so it is
+ * Memory or an ancestor). Published under reg_lock, so it is
  * serialized with every mutation and enforced before any watcher is
  * notified; lock order is registry then heap. A missing or malformed value
  * means the default, once a Memory key has existed: before it first does
@@ -1831,7 +1729,7 @@ static void reg_publish_heap_policy_locked(void)
 
     sys = reg_root_hklm ? reg_find_child(reg_root_hklm, "SYSTEM") : (reg_key_t *)0;
     mem = sys ? reg_find_child(sys, "Memory") : (reg_key_t *)0;
-    v = mem ? reg_find_value_in_key(mem, "HeapMaxMiB") : (reg_value_t *)0;
+    v = mem ? reg_find_value(mem, "HeapMaxMiB") : (reg_value_t *)0;
     reg_publish_heap_policy_value_locked(v, mem != (reg_key_t *)0);
 }
 
@@ -1850,7 +1748,7 @@ static void reg_publish_panic_only_policy_locked(void)
     }
     sys = reg_find_child(reg_root_hklm, "SYSTEM");
     cc = sys ? reg_find_child(sys, "CrashControl") : (reg_key_t *)0;
-    v = cc ? reg_find_value_in_key(cc, "CrashOnCtrlScroll") : (reg_value_t *)0;
+    v = cc ? reg_find_value(cc, "CrashOnCtrlScroll") : (reg_value_t *)0;
     if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t)) {
         reg_memcpy(&val, v->data, sizeof(uint32_t));
         bugcheck_set_crash_on_ctrl_scroll(val != 0 ? 1u : 0u);
@@ -1859,7 +1757,7 @@ static void reg_publish_panic_only_policy_locked(void)
     }
 
     rec = sys ? reg_find_child(sys, "Recovery") : (reg_key_t *)0;
-    v = rec ? reg_find_value_in_key(rec, "AutoRestart") : (reg_value_t *)0;
+    v = rec ? reg_find_value(rec, "AutoRestart") : (reg_value_t *)0;
     if (v && v->type == REG_DWORD && v->data_size == sizeof(uint32_t)) {
         reg_memcpy(&val, v->data, sizeof(uint32_t));
         bugcheck_set_auto_restart_secs((int32_t)val);
@@ -1873,876 +1771,465 @@ static void reg_publish_panic_policy_locked(void)
     reg_publish_heap_policy_locked();
     reg_publish_panic_only_policy_locked();
 }
-
-static void reg_free_values_locked(reg_key_t *key)
+static void reg_drop_values(reg_key_t *key)
 {
-    reg_value_t *v, *next;
-    if (!key) return;
+    while (key->values) {
+        reg_value_t *v = key->values;
 
-    v = key->values;
-    while (v) {
-        next = v->next;
+        key->values = v->next;
+        reg_unindex_value(v);
         v->name[0] = '\0';
         v->next = (reg_value_t *)0;
-        v = next;
     }
-    key->values = (reg_value_t *)0;
     key->value_count = 0;
 }
 
-/* Free all values from a key (marks them as unused). */
-static void reg_free_values(reg_key_t *key)
-{
-    uint64_t lock_flags;
-    if (!key) return;
+/* Pool indices of the keys a delete or a copy still has to visit. Every key is put
+ * here once, so it never overflows. Guarded by reg_lock. */
+static uint16_t reg_worklist[REG_KEY_POOL_SIZE];
 
-    spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-    {
-        int affects = reg_key_affects_panic_policy_locked(key);
-        reg_free_values_locked(key);
-        if (affects)
-            reg_publish_panic_policy_locked();
+/* Put the children of `key` on the worklist and return its new length. */
+static uint32_t reg_push_children(const reg_key_t *key, uint32_t sp)
+{
+    for (uint32_t b = 0; b < REG_CHILD_BUCKETS; b++)
+        for (const reg_key_t *c = key->children[b]; c; c = c->hash_next)
+            reg_worklist[sp++] = (uint16_t)(c - reg_key_pool);
+    return sp;
+}
+
+/* Take a key and everything below it out of the tree, in the caller's one hold: each
+ * loses its name, values, watchers and cache entries, so a handle still open on any of
+ * them is refused from here on. Marks the hives, publishes the policy, notes the name
+ * that went from the parent. */
+static void reg_remove_tree_locked(reg_changes_t *ch, reg_key_t *key)
+{
+    reg_key_t *parent = key->parent;
+    int affects = reg_key_affects_panic_policy_locked(key);
+    uint32_t sp = 0;
+
+    reg_mark_dirty_locked(key);        /* while the way up still exists */
+    reg_remove_child(parent, key);
+    reg_worklist[sp++] = (uint16_t)(key - reg_key_pool);
+    while (sp > 0) {
+        reg_key_t *cur = &reg_key_pool[reg_worklist[--sp]];
+
+        sp = reg_push_children(cur, sp);
+        reg_memset(cur->children, 0, sizeof(cur->children));
+        cur->child_count = 0;
+        reg_drop_values(cur);
+        reg_kcb_purge_key(cur);
+        reg_notify_unregister_all(cur);
+        cur->parent = (reg_key_t *)0;
+        cur->hash_next = (reg_key_t *)0;
+        cur->name[0] = '\0';
+        cur->flags = 0;
     }
-    spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+    parent->last_write_time = uptime_ns();
+    if (affects)
+        reg_publish_panic_policy_locked();
+    reg_note(ch, parent, REG_TELL_NAME);
 }
 
 /* ---- RegDeleteKey ---- */
 
+/* A root and the root of a hive in the table stay; so does a key that has children. */
+static long reg_delete_key_locked(reg_changes_t *ch, reg_key_t *key)
+{
+    if (!key->parent || key->child_count > 0 || hive_is_root(key))
+        return ERROR_ACCESS_DENIED;
+    reg_remove_tree_locked(ch, key);
+    return ERROR_SUCCESS;
+}
+
 long RegDeleteKey(HKEY hKey, const char *lpSubKey)
 {
-    reg_key_t *base, *target;
-    long acc;
+    reg_changes_t ch;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
 
-    base = reg_resolve_key(hKey);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
-
-    acc = reg_check_access(hKey, DELETE);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-
-    if (!lpSubKey || lpSubKey[0] == '\0')
-        return ERROR_INVALID_PARAMETER;
-
-    {
-        long lim = reg_validate_path_limits(lpSubKey);
-        if (lim != ERROR_SUCCESS)
-            return lim;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, DELETE, &key);
+    if (rc == ERROR_SUCCESS)
+        rc = !lpSubKey || lpSubKey[0] == '\0' ? ERROR_INVALID_PARAMETER : reg_validate_path_limits(lpSubKey);
+    if (rc == ERROR_SUCCESS) {
+        key = reg_find_path(key, lpSubKey);
+        rc = key ? reg_delete_key_locked(&ch, key) : ERROR_FILE_NOT_FOUND;
     }
-
-    /* Resolve, validate, clear values, unlink, tombstone, and publish policy
-     * atomically under s_crash_ctrl_sync_lock so a concurrent rename or write
-     * cannot retarget deletion or re-arm CrashOnCtrlScroll in the gap. */
-    {
-        reg_key_t *dparent;
-        uint64_t lock_flags;
-
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(base)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_KEY_DELETED;
-        }
-        target = reg_walk_path(base, lpSubKey, 0);
-        if (!target || target->name[0] == '\0' || !target->parent ||
-            reg_key_is_detached_locked(target)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_FILE_NOT_FOUND;
-        }
-        if (target->child_count > 0 || hive_is_root(target)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_ACCESS_DENIED;
-        }
-        int affects = reg_key_affects_panic_policy_locked(target);
-        uint32_t hives = hive_mask_of(target);
-        dparent = target->parent;
-        reg_free_values_locked(target);
-        reg_remove_child(dparent, target);
-        target->name[0] = '\0';
-        target->flags = 0;
-        hive_mark_mask(hives);
-        if (affects)
-            reg_publish_panic_policy_locked();
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-        /* Drop KCB + change-notification state after unlink/tombstone. */
-        reg_kcb_purge_key(target);
-        reg_notify_unregister_all(target);
-
-        /* Notify the parent's NAME watchers AFTER the tombstone so a callback
-         * that refreshes state sees the key actually gone. */
-        if (dparent)
-            reg_dispatch_notify(dparent, REG_NOTIFY_CHANGE_NAME, NULL);
-    }
-
-    return ERROR_SUCCESS;
+    reg_leave_tell(flags, &ch, (const char *)0);
+    return rc;
 }
 
-/* ---- RegDeleteKeyDirect ---- */
-
-long RegDeleteKeyDirect(reg_key_t *key)
+long reg_delete_key(HKEY hKey)
 {
-    if (!key)
-        return ERROR_INVALID_PARAMETER;
+    reg_changes_t ch;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
 
-    /* Cannot delete key with children */
-    if (key->child_count > 0)
-        return ERROR_ACCESS_DENIED;
-
-    /* Cannot delete a root key (no parent) */
-    if (!key->parent)
-        return ERROR_ACCESS_DENIED;
-
-    {
-        reg_key_t *dparent;
-        uint64_t lock_flags;
-
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_KEY_DELETED;
-        }
-        if (key->child_count > 0 || !key->parent || hive_is_root(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_ACCESS_DENIED;
-        }
-        int affects = reg_key_affects_panic_policy_locked(key);
-        uint32_t hives = hive_mask_of(key);
-        dparent = key->parent;
-        reg_free_values_locked(key);
-        reg_remove_child(dparent, key);
-        key->name[0] = '\0';
-        key->flags = 0;
-        hive_mark_mask(hives);
-        if (affects)
-            reg_publish_panic_policy_locked();
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-        /* Drop KCB + change-notification state after unlink/tombstone. */
-        reg_kcb_purge_key(key);
-        reg_notify_unregister_all(key);
-
-        /* NtDeleteKey routes here -- notify the parent's NAME watchers too,
-         * after the tombstone, matching RegDeleteKey/RegDeleteTree. */
-        if (dparent)
-            reg_dispatch_notify(dparent, REG_NOTIFY_CHANGE_NAME, NULL);
-    }
-
-    return ERROR_SUCCESS;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, DELETE, &key);
+    if (rc == ERROR_SUCCESS && key->child_count > 0)
+        rc = ERROR_KEY_HAS_CHILDREN;
+    if (rc == ERROR_SUCCESS)
+        rc = reg_delete_key_locked(&ch, key);
+    if (rc == ERROR_SUCCESS)
+        reg_close_locked(hKey);
+    reg_leave_tell(flags, &ch, (const char *)0);
+    return rc;
 }
 
-/* ---- RegRenameKeyDirect ---- */
+/* ---- RegRenameKey ---- */
 
 /* True for structural keys that other subsystems resolve by fixed name/pointer
  * and therefore must never be renamed: the hive roots (SYSTEM/SOFTWARE/HARDWARE
  * under HKLM, Default under HKU -- the hive table maps them by fixed name), and
- * the HKLM\SOFTWARE\Classes backing key (reg_resolve_hkcr finds it by name, so
+ * the HKLM\SOFTWARE\Classes backing key (reg_hkcr_locked finds it by name, so
  * renaming it would make every HKCR operation return an invalid handle). */
-static int reg_is_structural_key(reg_key_t *key)
+static int reg_is_structural_key(const reg_key_t *key)
 {
-    if (!key || !key->parent)
-        return 0;
-    if (key->parent == reg_root_hklm || key->parent == reg_root_hku)
-        return 1;
-    if (key == reg_resolve_hkcr())
-        return 1;
-    return 0;
+    return key->parent == reg_root_hklm || key->parent == reg_root_hku || key == reg_hkcr_locked();
 }
 
-long RegRenameKeyDirect(reg_key_t *key, const char *new_name)
+static long reg_rename_locked(reg_changes_t *ch, reg_key_t *key, const char *new_name)
 {
-    reg_key_t *parent;
+    reg_key_t *parent = key->parent, *existing;
+    uint32_t len = 0;
+    int affects;
 
-    if (!key || !new_name || new_name[0] == '\0')
-        return ERROR_INVALID_PARAMETER;
-
-    parent = key->parent;
-    if (!parent)
-        return ERROR_ACCESS_DENIED;  /* cannot rename a predefined root */
-
-    /* Cannot rename a structural key (hive root or the HKCR backing key): the
-     * hive table + reg_resolve_hkcr resolve them by fixed name, so an in-place
-     * rename would orphan the hive from save/load + dirty tracking and/or break
-     * HKCR resolution. */
-    if (reg_is_structural_key(key))
+    if (!parent || reg_is_structural_key(key))
         return ERROR_ACCESS_DENIED;
 
-    /* The (parent, old-name) KCB binding is about to become wrong; drop it. */
-    reg_kcb_purge_key(key);
+    /* One component: a '\\' would be stored as it is but read back as a separator, and
+     * the key could not be reached by the name it is listed under. */
+    while (new_name[len] && new_name[len] != '\\' && len <= REG_MAX_KEY_NAME)
+        len++;
+    if (len == 0 || len > REG_MAX_KEY_NAME || new_name[len])
+        return ERROR_INVALID_PARAMETER;
 
-    /* Validate name: single component only (a '\\' would be stored literally but
-     * read back as a path separator, making the key unreachable / undeletable by
-     * its enumerated name), non-empty, within length. */
-    {
-        uint32_t len = 0;
-        while (new_name[len]) {
-            if (new_name[len] == '\\')
-                return ERROR_INVALID_PARAMETER;
-            len++;
-        }
-        if (len > REG_MAX_KEY_NAME)
-            return ERROR_INVALID_PARAMETER;
-    }
+    existing = reg_find_child(parent, new_name);
+    if (existing && existing != key)
+        return ERROR_ALREADY_EXISTS;
 
-    /* Revalidate live key identity/parent, check sibling collision, unlink,
-     * rename, relink, and publish policy atomically under s_crash_ctrl_sync_lock
-     * so a concurrent delete cannot be resurrected and two CPUs cannot collide. */
-    {
-        uint64_t lock_flags;
-        reg_key_t *existing;
-
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        parent = key->parent;
-        if (!parent || key->name[0] == '\0' ||
-            reg_find_child(parent, key->name) != key ||
-            reg_key_is_detached_locked(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_INVALID_HANDLE;
-        }
-        existing = reg_find_child(parent, new_name);
-        if (existing && existing != key) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_ALREADY_EXISTS;  /* collision with different sibling */
-        }
-        if (existing == key) {
-            reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
-        } else {
-            int affects = reg_key_affects_panic_policy_locked(key);
-            reg_remove_child(parent, key);
-            reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
-            reg_add_child(parent, key);
-            if (affects || reg_key_affects_panic_policy_locked(key))
-                reg_publish_panic_policy_locked();
-        }
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-        parent->last_write_time = reg_get_uptime_ns();
-        key->last_write_time = parent->last_write_time;
-        registry_mark_dirty(key);
-        reg_dispatch_notify(parent, REG_NOTIFY_CHANGE_NAME, NULL);
-        return ERROR_SUCCESS;
-    }
+    affects = reg_key_affects_panic_policy_locked(key);
+    reg_remove_child(parent, key);
+    reg_strcpy(key->name, new_name, REG_MAX_KEY_NAME + 1);
+    reg_add_child(parent, key);
+    if (affects || reg_key_affects_panic_policy_locked(key))
+        reg_publish_panic_policy_locked();
+    parent->last_write_time = uptime_ns();
+    key->last_write_time = parent->last_write_time;
+    reg_mark_dirty_locked(key);
+    reg_note(ch, parent, REG_TELL_NAME);
+    return ERROR_SUCCESS;
 }
 
-/* ---- RegUnloadHive ----
- *
- * Recursively unload a previously-loaded hive subtree.  Frees all children,
- * their values, and the key itself.  Used by NtUnloadKey. */
-
-/* Forward-declare the subtree deleter (defined below) */
-static void reg_delete_subtree(reg_key_t *key);
-
-long RegUnloadHive(reg_key_t *key)
+/* Rename the key `lpSubKeyName` names below the handle; without one, the handle's own. */
+long RegRenameKey(HKEY hKey, const char *lpSubKeyName, const char *lpNewKeyName)
 {
-    uint32_t b;
+    reg_changes_t ch;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
 
-    if (!key)
+    if (!lpNewKeyName)
         return ERROR_INVALID_PARAMETER;
-    if (!key->parent)
-        return ERROR_ACCESS_DENIED;  /* cannot unload a root */
-
-    /* Detach the root of the unloaded subtree, tombstone its name, and publish
-     * panic policy atomically under s_crash_ctrl_sync_lock FIRST so no
-     * concurrent creator or value writer can observe or mutate any descendant
-     * while recursive cleanup runs. */
-    {
-        reg_key_t *dparent;
-        uint64_t lock_flags;
-
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_KEY_DELETED;
-        }
-        dparent = key->parent;
-        if (!dparent || key->name[0] == '\0' || hive_is_root(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_ACCESS_DENIED;
-        }
-        int affects = reg_key_affects_panic_policy_locked(key);
-        uint32_t hives = hive_mask_of(key);   /* the hive it was mounted inside, if any */
-        reg_remove_child(dparent, key);
-        key->name[0] = '\0';
-        key->flags = 0;
-        reg_free_values_locked(key);
-        hive_mark_mask(hives);
-        if (affects)
-            reg_publish_panic_policy_locked();
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-        /* Now clean up the detached subtree's children and KCB/notify state. */
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = key->children[b];
-            while (c) {
-                reg_key_t *next = c->hash_next;
-                reg_delete_subtree(c);
-                c = next;
-            }
-            key->children[b] = (reg_key_t *)0;
-        }
-        key->child_count = 0;
-
-        reg_kcb_purge_key(key);
-        reg_notify_unregister_all(key);
-
-        if (dparent)
-            reg_dispatch_notify(dparent, REG_NOTIFY_CHANGE_NAME, NULL);
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, DELETE, &key);   /* the old name goes */
+    if (rc == ERROR_SUCCESS)
+        rc = reg_validate_path_limits(lpSubKeyName);
+    if (rc == ERROR_SUCCESS) {
+        key = reg_find_path(key, lpSubKeyName);
+        rc = key ? reg_rename_locked(&ch, key, lpNewKeyName) : ERROR_FILE_NOT_FOUND;
     }
+    reg_leave_tell(flags, &ch, (const char *)0);
+    return rc;
+}
 
-    return ERROR_SUCCESS;
+/* ---- Unload ---- */
+
+/* Take a loaded hive out of the tree: the key `path` names below `root`, with all that
+ * is below it. The root of a hive in the table cannot be unloaded. */
+long reg_unload_key(HKEY root, const char *path)
+{
+    reg_changes_t ch;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
+
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(root, 0, &key);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_validate_path_limits(path);
+    if (rc == ERROR_SUCCESS) {
+        key = reg_find_path(key, path);
+        if (!key)
+            rc = ERROR_FILE_NOT_FOUND;
+        else if (!key->parent || hive_is_root(key))
+            rc = ERROR_ACCESS_DENIED;
+        else
+            reg_remove_tree_locked(&ch, key);
+    }
+    reg_leave_tell(flags, &ch, (const char *)0);
+    return rc;
 }
 
 /* ---- RegDeleteTree ---- */
 
-/* Dedicated iterative deletion worklist bounded by REG_KEY_POOL_SIZE (512):
- * keeps reg_delete_subtree() O(1) on the 8 KiB kernel stack without ever
- * mutating reader-visible hash_next chains (no callbacks are invoked inside). */
-static spinlock_t s_del_walk_lock = SPINLOCK_INIT;
-static reg_key_t *s_del_walk_stack[REG_KEY_POOL_SIZE];
-
-/* Iteratively delete a detached subtree with O(1) kernel stack space using a
- * private worklist (never mutating reader-visible hash_next chains). */
-static void reg_delete_subtree(reg_key_t *root)
+/* Empty a key: everything below it and its values go, the key stays. */
+static long reg_clear_locked(reg_changes_t *ch, reg_key_t *key)
 {
-    uint64_t wflags;
-    uint32_t sp = 0;
-
-    if (!root)
-        return;
-
-    spin_lock_irqsave(&s_del_walk_lock, &wflags);
-    s_del_walk_stack[sp++] = root;
-
-    while (sp > 0) {
-        reg_key_t *cur = s_del_walk_stack[--sp];
-        uint32_t b;
-
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = cur->children[b];
-            cur->children[b] = (reg_key_t *)0;
-            while (c) {
-                reg_key_t *next = c->hash_next;
-                if (sp < REG_KEY_POOL_SIZE)
-                    s_del_walk_stack[sp++] = c;
-                c = next;
-            }
-        }
-        cur->child_count = 0;
-
-        /* Free own values and drop KCB + change-notification state before
-         * tombstoning the pool slot. */
-        reg_free_values(cur);
-        reg_kcb_purge_key(cur);
-        reg_notify_unregister_all(cur);
-
-        cur->parent = (reg_key_t *)0;
-        cur->name[0] = '\0';
-        cur->flags = 0;
+    if (hive_is_parent(key))
+        return ERROR_ACCESS_DENIED;
+    for (uint32_t b = 0; b < REG_CHILD_BUCKETS; b++)
+        while (key->children[b])
+            reg_remove_tree_locked(ch, key->children[b]);
+    if (key->values) {
+        reg_drop_values(key);
+        key->last_write_time = uptime_ns();
+        reg_mark_dirty_locked(key);
+        if (reg_key_affects_panic_policy_locked(key))
+            reg_publish_panic_policy_locked();
+        reg_note(ch, key, REG_TELL_LAST_SET);
     }
-    spin_unlock_irqrestore(&s_del_walk_lock, wflags);
+    return ERROR_SUCCESS;
 }
 
 long RegDeleteTree(HKEY hKey, const char *lpSubKey)
 {
-    reg_key_t *base, *target;
-    long acc;
+    reg_changes_t ch;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
 
-    base = reg_resolve_key(hKey);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
-
-    /* Destructive: require DELETE on the handle (a read-only handle must not
-     * be able to wipe a subtree). */
-    acc = reg_check_access(hKey, DELETE);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-
-    {
-        long lim = reg_validate_path_limits(lpSubKey);
-        if (lim != ERROR_SUCCESS)
-            return lim;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, DELETE, &key);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_validate_path_limits(lpSubKey);
+    if (rc == ERROR_SUCCESS) {
+        if (!lpSubKey || lpSubKey[0] == '\0') {
+            rc = reg_clear_locked(&ch, key);
+        } else {
+            key = reg_find_path(key, lpSubKey);
+            if (!key)
+                rc = ERROR_FILE_NOT_FOUND;
+            else if (!key->parent || hive_is_root(key))
+                rc = ERROR_ACCESS_DENIED;
+            else
+                reg_remove_tree_locked(&ch, key);
+        }
     }
-
-    /* If subKey is NULL, delete all children of hKey (but not hKey itself).
-     * Detach all children and values atomically under s_crash_ctrl_sync_lock
-     * first so concurrent writers through descendant handles see detached
-     * ancestry immediately before recursive cleanup runs. */
-    if (!lpSubKey || lpSubKey[0] == '\0') {
-        uint32_t b;
-        int deleted_any = 0;
-        int had_values = 0;
-        reg_key_t *detached_head = (reg_key_t *)0;
-        reg_value_t *detached_vals = (reg_value_t *)0;
-        uint64_t lock_flags;
-
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(base)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_KEY_DELETED;
-        }
-        if (hive_is_parent(base)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_ACCESS_DENIED;
-        }
-        int affects = reg_key_affects_panic_policy_locked(base);
-        uint32_t hives = 0;             /* a bare root's children span several */
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = base->children[b];
-            while (c) {
-                reg_key_t *next = c->hash_next;
-                if (reg_key_affects_panic_policy_locked(c))
-                    affects = 1;
-                hives |= hive_mask_of(c);
-                c->parent = (reg_key_t *)0;
-                c->name[0] = '\0';
-                c->hash_next = detached_head;
-                detached_head = c;
-                deleted_any = 1;
-                c = next;
-            }
-            base->children[b] = (reg_key_t *)0;
-        }
-        base->child_count = 0;
-        if (base->values) {
-            had_values = (base->value_count > 0);
-            if (had_values)
-                hives |= hive_mask_of(base);
-            detached_vals = base->values;
-            base->values = (reg_value_t *)0;
-            base->value_count = 0;
-        }
-        hive_mark_mask(hives);
-        if ((deleted_any || had_values) && affects)
-            reg_publish_panic_policy_locked();
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-        while (detached_head) {
-            reg_key_t *next = detached_head->hash_next;
-            detached_head->hash_next = (reg_key_t *)0;
-            reg_delete_subtree(detached_head);
-            detached_head = next;
-        }
-        while (detached_vals) {
-            reg_value_t *vnext = detached_vals->next;
-            detached_vals->name[0] = '\0';
-            detached_vals->next = (reg_value_t *)0;
-            detached_vals = vnext;
-        }
-        /* A recursive clear is a NAME change on base (sub-keys removed) and
-         * a LAST_SET change if base also held values -- notify after the
-         * clear so callbacks see the emptied key. */
-        if (deleted_any)
-            reg_dispatch_notify(base, REG_NOTIFY_CHANGE_NAME, NULL);
-        if (had_values)
-            reg_dispatch_notify(base, REG_NOTIFY_CHANGE_LAST_SET, NULL);
-        return ERROR_SUCCESS;
-    }
-
-    /* Detach target from parent and tombstone atomically under
-     * s_crash_ctrl_sync_lock FIRST so concurrent creators/writers cannot
-     * mutate descendants while reg_delete_subtree() runs. */
-    {
-        reg_key_t *dparent;
-        uint64_t lock_flags;
-
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(base)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_KEY_DELETED;
-        }
-        target = reg_walk_path(base, lpSubKey, 0);
-        if (!target || target->name[0] == '\0' || !target->parent ||
-            reg_key_is_detached_locked(target)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_FILE_NOT_FOUND;
-        }
-        if (hive_is_root(target)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_ACCESS_DENIED;
-        }
-        int affects = reg_key_affects_panic_policy_locked(target);
-        uint32_t hives = hive_mask_of(target);
-        dparent = target->parent;
-        reg_remove_child(dparent, target);
-        target->name[0] = '\0';
-        target->flags = 0;
-        hive_mark_mask(hives);
-        if (affects)
-            reg_publish_panic_policy_locked();
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-
-        reg_delete_subtree(target);
-        if (dparent)
-            reg_dispatch_notify(dparent, REG_NOTIFY_CHANGE_NAME, NULL);
-    }
-
-    return ERROR_SUCCESS;
+    reg_leave_tell(flags, &ch, (const char *)0);
+    return rc;
 }
 
 /* ============================================================================
  * Win32-Compatible Value Operations
  * ============================================================================ */
 
-/* ---- Helper: memcpy ---- */
-
-static void reg_memcpy(void *dst, const void *src, uint32_t n)
-{
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    uint32_t i;
-    for (i = 0; i < n; i++)
-        d[i] = s[i];
-}
-
-/* ---- Helper: find value by name in a key ---- */
-
-static reg_value_t *reg_find_value_in_key(reg_key_t *key, const char *name)
-{
-    reg_value_t *v;
-    if (!key) return (reg_value_t *)0;
-
-    v = key->values;
-    while (v) {
-        /* Compare: empty name matches empty name (default value) */
-        if ((!name || name[0] == '\0') && v->name[0] == '\0')
-            return v;
-        if (name && reg_stricmp(v->name, name) == 0)
-            return v;
-        v = v->next;
-    }
-    return (reg_value_t *)0;
-}
-
 /* ---- RegSetValueEx ---- */
 
-/* Internal value writer that operates on an already-resolved reg_key_t*, with
- * no HKEY resolution or access check.  The hive restore path holds the real key
- * pointer, not a handle -- casting reg_key_t* to HKEY would misread the key's
- * name bytes as a reg_handle_t and (post-access-enforcement) fail the check. */
-static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
-                                 uint32_t dwType, const uint8_t *lpData,
-                                 uint32_t cbData)
+/* Set a value, made when the key has none of that name (NULL or empty: the unnamed
+ * one). Publishes a policy the value carries and notes the change. The hive is the
+ * caller's to mark: one read from the disk at start-up is not a change to save. */
+static long reg_store_value_locked(reg_changes_t *ch, reg_key_t *key, const char *name, uint32_t type,
+                                 const uint8_t *data, uint32_t size)
 {
     reg_value_t *v;
-    const char *vname;
 
-    if (!key)
-        return ERROR_INVALID_HANDLE;
-    if (cbData > REG_MAX_VALUE_SIZE || (!lpData && cbData > 0))
+    if (size > REG_MAX_VALUE_SIZE || (!data && size > 0))
         return ERROR_INVALID_PARAMETER;
-
-    /* NULL or empty = default value (stored with empty name) */
-    vname = (lpValueName && lpValueName[0] != '\0') ? lpValueName : "";
-    if (reg_strlen(vname) > REG_MAX_VALUE_NAME)
+    if (!name)
+        name = "";
+    if (reg_strlen(name) > REG_MAX_VALUE_NAME)
         return ERROR_INVALID_PARAMETER;     /* cut short, it would be a second value of another's name */
+    if (reg_key_is_detached_locked(key))
+        return ERROR_INVALID_HANDLE;
 
-    {
-        uint64_t lock_flags;
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+    v = reg_find_value(key, name);
+    if (!v)
+        v = reg_add_value(key, name, type);
+    if (!v)
+        return ERROR_OUTOFMEMORY;
+    v->type = type;
+    v->data_size = size;
+    if (size > 0)
+        reg_memcpy(v->data, data, size);
+    if (size < REG_MAX_VALUE_SIZE)
+        v->data[size] = '\0';               /* what a longer value left is no part of this text */
 
-        if (reg_key_is_detached_locked(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_INVALID_HANDLE;
-        }
-
-        /* Find existing or allocate new */
-        v = reg_find_value_in_key(key, vname);
-        if (!v) {
-            v = reg_alloc_value(vname, dwType);
-            if (!v) {
-                spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-                return ERROR_OUTOFMEMORY;
-            }
-            v->next = key->values;
-            key->values = v;
-            key->value_count++;
-        }
-
-        v->type = dwType;
-        v->data_size = cbData;
-        if (lpData && cbData > 0)
-            reg_memcpy(v->data, lpData, cbData);
-
-        if (reg_stricmp(vname, "HeapMaxMiB") == 0) {
-            if (reg_key_is_memory_locked(key))
-                reg_publish_heap_policy_value_locked(v, 1);
-        } else if (reg_key_is_panic_leaf_locked(key) &&
-                   reg_value_affects_policy(vname)) {
-            reg_publish_panic_only_policy_locked();
-        }
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+    if (reg_stricmp(name, "HeapMaxMiB") == 0) {
+        if (reg_key_is_memory_locked(key))
+            reg_publish_heap_policy_value_locked(v, 1);
+    } else if (reg_key_is_panic_leaf_locked(key) && reg_value_affects_policy(name)) {
+        reg_publish_panic_only_policy_locked();
     }
-
-    key->last_write_time = reg_get_uptime_ns();
-    registry_mark_dirty(key);
-    /* Value set/modified -- notify LAST_SET watchers (covers RegSetValueEx and
-     * RegCopyTree, which both funnel value writes through this chokepoint). */
-    reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, lpValueName);
+    key->last_write_time = reg_now();
+    reg_note(ch, key, REG_TELL_LAST_SET);
     return ERROR_SUCCESS;
+}
+
+static long reg_put_value_locked(reg_changes_t *ch, reg_key_t *key, const char *name, uint32_t type,
+                                 const uint8_t *data, uint32_t size)
+{
+    long rc = reg_store_value_locked(ch, key, name, type, data, size);
+
+    if (rc == ERROR_SUCCESS)
+        reg_mark_dirty_locked(key);
+    return rc;
 }
 
 long RegSetValueEx(HKEY hKey, const char *lpValueName, uint32_t Reserved,
                    uint32_t dwType, const uint8_t *lpData, uint32_t cbData)
 {
+    reg_changes_t ch;
     reg_key_t *key;
-    long acc;
+    uint64_t flags;
+    long rc;
 
     (void)Reserved;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, KEY_SET_VALUE, &key);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_put_value_locked(&ch, key, lpValueName, dwType, lpData, cbData);
+    reg_leave_tell(flags, &ch, lpValueName);
+    return rc;
+}
 
-    acc = reg_check_access(hKey, KEY_SET_VALUE);
-    if (acc != ERROR_SUCCESS)
-        return acc;
+/* ---- The stop screen's record ----
+ *
+ * What stopped the system, kept in HKLM\SYSTEM\LastBugCheck for the next boot. The
+ * caller is about to halt, with the other CPUs stopped or stopping, and one of them, or
+ * this CPU itself, may hold the lock: so it waits a bounded time and then does without.
+ * Nothing is logged, nobody is told, and no clock is read. */
 
-    return reg_set_value_direct(key, lpValueName, dwType, lpData, cbData);
+#define REG_STOP_TRIES 1000000u   /* far longer than any holder, well under a second */
+
+void registry_record_stop(uint32_t code, const uint64_t params[4], uint64_t now_ns)
+{
+    static const char *const names[] = { "Param1", "Param2", "Param3", "Param4" };
+    reg_key_t *key, *made;
+    uint32_t tries = 0;
+
+    while (!spin_trylock(&reg_lock)) {
+        if (++tries == REG_STOP_TRIES)
+            return;
+        __asm__ volatile ("pause");
+    }
+    reg_stop_time = now_ns ? now_ns : 1u;
+    if (reg_make_path_locked((reg_changes_t *)0, reg_root_hklm, "SYSTEM\\LastBugCheck", 0, &key, &made) ==
+        ERROR_SUCCESS) {
+        (void)reg_put_value_locked((reg_changes_t *)0, key, "Code", REG_DWORD, (const uint8_t *)&code, 4);
+        for (uint32_t i = 0; i < 4; i++) {
+            uint32_t low = (uint32_t)params[i];
+
+            (void)reg_put_value_locked((reg_changes_t *)0, key, names[i], REG_DWORD, (const uint8_t *)&low, 4);
+        }
+    }
+    reg_stop_time = 0;
+    spin_tryunlock(&reg_lock);
 }
 
 /* ---- RegCopyTree ----
  *
- * Recursively copy all values + sub-keys of `src` into `dst`.  Follows the same
- * per-bucket depth-first walk as hive_serialize_key / reg_delete_subtree; uses
- * reg_set_value_direct (no per-value handle/access churn) since src/dst were
- * already access-checked at the RegCopyTree entry point. */
+ * One hold from the first key to the last: the source is copied as it stood at one
+ * moment, nobody sees half a copy, and the room is there before the first key is
+ * made. A watcher hears of the whole copy once. */
 
-/* Count every descendant key + value under `src` iteratively using the
- * caller's private off-stack PMM traversal stack (O(1) kernel stack, zero
- * lock held across traversal, fully reentrant for notification callbacks). */
-static void reg_count_subtree(reg_key_t *src, reg_key_t **stack,
-                              uint32_t *nkeys, uint32_t *nvals)
+/* Where each key on the worklist is copied to. Guarded by reg_lock. */
+static uint16_t reg_copy_to[REG_KEY_POOL_SIZE];
+
+static int reg_is_at_or_below(const reg_key_t *key, const reg_key_t *top)
 {
-    uint32_t sp = 0;
-
-    if (!src || !stack)
-        return;
-
-    stack[sp++] = src;
-    while (sp > 0) {
-        reg_key_t *cur = stack[--sp];
-        reg_value_t *v;
-        uint32_t b;
-
-        for (v = cur->values; v; v = v->next)
-            (*nvals)++;
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = cur->children[b];
-            while (c) {
-                (*nkeys)++;
-                if (sp < REG_KEY_POOL_SIZE)
-                    stack[sp++] = c;
-                c = c->hash_next;
-            }
-        }
-    }
+    while (key && key != top)
+        key = key->parent;
+    return key != (reg_key_t *)0;
 }
 
-static long reg_copy_subtree(reg_key_t *src, reg_key_t *dst,
-                             reg_key_t **src_stack, reg_key_t **dst_stack,
-                             uint32_t *nkeys, uint32_t *nvals)
+static long reg_copy_locked(reg_changes_t *ch, reg_key_t *src, reg_key_t *dst, uint32_t *nkeys, uint32_t *nvals)
 {
-    uint32_t sp = 0;
-    long rc = ERROR_SUCCESS;
+    uint32_t sp;
+    long rc;
 
-    if (!src || !dst || !src_stack || !dst_stack)
+    /* Neither may hold the other: a copy into its own source never ends, and one into
+     * an ancestor of the source may write into the tree it is reading. */
+    if (reg_is_at_or_below(dst, src) || reg_is_at_or_below(src, dst))
         return ERROR_INVALID_PARAMETER;
 
-    src_stack[sp] = src;
-    dst_stack[sp] = dst;
-    sp++;
+    /* Pool slots are not given back, so a copy that would run out makes nothing. A key
+     * or a value that `dst` has already is counted too: this may ask for too much room,
+     * never too little. */
+    *nvals = src->value_count;
+    *nkeys = 0;
+    for (sp = reg_push_children(src, 0); sp > 0; (*nkeys)++) {
+        const reg_key_t *cur = &reg_key_pool[reg_worklist[--sp]];
 
+        *nvals += cur->value_count;
+        sp = reg_push_children(cur, sp);
+    }
+    if (*nkeys > REG_KEY_POOL_SIZE - reg_key_pool_next || *nvals > REG_VALUE_POOL_SIZE - reg_value_pool_next)
+        return ERROR_OUTOFMEMORY;
+
+    sp = 0;
+    reg_worklist[sp] = (uint16_t)(src - reg_key_pool);
+    reg_copy_to[sp++] = (uint16_t)(dst - reg_key_pool);
     while (sp > 0) {
-        reg_key_t *cur_src = src_stack[--sp];
-        reg_key_t *cur_dst = dst_stack[sp];
-        reg_value_t *v;
-        uint32_t b;
+        const reg_key_t *from = &reg_key_pool[reg_worklist[--sp]];
+        reg_key_t *to = &reg_key_pool[reg_copy_to[sp]];
+        uint32_t end = reg_push_children(from, sp);
 
-        for (v = cur_src->values; v; v = v->next) {
-            rc = reg_set_value_direct(cur_dst, v->name, v->type,
-                                      v->data, v->data_size);
+        for (const reg_value_t *v = from->values; v; v = v->next) {
+            rc = reg_put_value_locked(ch, to, v->name, v->type, v->data, v->data_size);
             if (rc != ERROR_SUCCESS)
                 return rc;
-            (*nvals)++;
         }
+        for (; sp < end; sp++) {
+            int created;
+            reg_key_t *child = reg_make_child_locked(ch, to, reg_key_pool[reg_worklist[sp]].name, 0, &created);
 
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = cur_src->children[b];
-            while (c) {
-                reg_key_t *dc = reg_create_child(cur_dst, c->name);
-                if (!dc)
-                    return ERROR_OUTOFMEMORY;
-                dc->last_write_time = reg_get_uptime_ns();
-                /* Mark each created child's hive dirty: a structure-only copy
-                 * never calls reg_set_value_direct, and when dst is a bare root
-                 * the children can span several hives. */
-                registry_mark_dirty(dc);
-                (*nkeys)++;
-                if (sp >= REG_KEY_POOL_SIZE)
-                    return ERROR_OUTOFMEMORY;
-                src_stack[sp] = c;
-                dst_stack[sp] = dc;
-                sp++;
-                c = c->hash_next;
-            }
+            if (!child)
+                return ERROR_OUTOFMEMORY;
+            child->last_write_time = uptime_ns();
+            reg_mark_dirty_locked(child);  /* below a root, each child may be in a hive of its own */
+            reg_copy_to[sp] = (uint16_t)(child - reg_key_pool);
         }
     }
-
-    return rc;
+    dst->last_write_time = uptime_ns();
+    reg_mark_dirty_locked(dst);
+    return ERROR_SUCCESS;
 }
 
 long RegCopyTree(HKEY hKeySrc, const char *lpSubKey, HKEY hKeyDest)
 {
-    reg_key_t *src, *dst, *src_root;
-    long acc;
+    uint32_t nkeys = 0, nvals = 0;
+    reg_key_t *src, *dst;
+    reg_changes_t ch;
+    uint64_t flags;
+    long rc;
 
-    src = reg_resolve_key(hKeySrc);
-    if (!src)
-        return ERROR_INVALID_HANDLE;
-    dst = reg_resolve_key(hKeyDest);
-    if (!dst)
-        return ERROR_INVALID_HANDLE;
-
-    /* KEY_READ on source, KEY_WRITE on destination (Win32 contract). */
-    acc = reg_check_access(hKeySrc, KEY_READ);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-    acc = reg_check_access(hKeyDest, KEY_WRITE);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-
-    if (lpSubKey && lpSubKey[0] != '\0') {
-        acc = reg_validate_path_limits(lpSubKey);
-        if (acc != ERROR_SUCCESS)
-            return acc;
-        src_root = reg_walk_path(src, lpSubKey, 0);
-    } else {
-        src_root = src;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKeySrc, KEY_READ, &src);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_handle_key_locked(hKeyDest, KEY_WRITE, &dst);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_validate_path_limits(lpSubKey);
+    if (rc == ERROR_SUCCESS) {
+        src = reg_find_path(src, lpSubKey);
+        rc = src ? reg_copy_locked(&ch, src, dst, &nkeys, &nvals) : ERROR_FILE_NOT_FOUND;
     }
-    if (!src_root)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* Reject any lineage overlap between src_root and dst (either direction):
-     *   - dst inside (or equal to) src_root: copying src into its own descendant
-     *     self-amplifies (creates B\B\B...) until pool/stack exhaustion.
-     *   - dst an ancestor of src_root: a source child whose name collides with an
-     *     existing key on the dst->src_root path makes reg_create_child(dst,...)
-     *     return a node INSIDE the source subtree, so the copy would write into
-     *     the tree it is still walking (and insert not-precounted nodes).
-     * With both directions rejected, reg_create_child(dst,name) can only ever
-     * return a node disjoint from the source subtree. */
-    {
-        reg_key_t *p = dst;
-        while (p) {                       /* dst descendant-or-equal of src_root */
-            if (p == src_root)
-                return ERROR_INVALID_PARAMETER;
-            p = p->parent;
-        }
-    }
-    {
-        reg_key_t *p = src_root;
-        while (p) {                       /* dst ancestor-or-equal of src_root */
-            if (p == dst)
-                return ERROR_INVALID_PARAMETER;
-            p = p->parent;
-        }
-    }
-
-    /* Allocate one private two-stack workspace (2 * REG_KEY_POOL_SIZE
-     * pointers) for both pre-count and copy so a single RegCopyTree() pays one
-     * PMM allocation cycle while remaining reentrant for notification
-     * callbacks. */
-    {
-        uintptr_t ws_phys = 0;
-        uint64_t ws_pages = 0;
-        reg_key_t **ws_buf;
-        reg_key_t **src_stack;
-        reg_key_t **dst_stack;
-        uint32_t need_keys = 0, need_vals = 0;
-        uint32_t nkeys = 0, nvals = 0;
-        long rc;
-
-        ws_buf = (reg_key_t **)pmm_alloc_pages_hhdm(
-            (uint32_t)(2u * REG_KEY_POOL_SIZE * sizeof(reg_key_t *)),
-            &ws_phys, &ws_pages);
-        if (!ws_buf)
-            return ERROR_OUTOFMEMORY;
-        src_stack = ws_buf;
-        dst_stack = ws_buf + REG_KEY_POOL_SIZE;
-
-        /* Reserve pool capacity before touching dst: a mid-copy alloc failure
-         * would otherwise leave a permanent partial copy (pools are monotonic,
-         * deletes only tombstone).  Count is conservative -- merges into
-         * pre-existing dst keys/values are not discounted, so this can only
-         * over-reserve, never under-reserve. */
-        reg_count_subtree(src_root, src_stack, &need_keys, &need_vals);
-        if (need_keys > (REG_KEY_POOL_SIZE - reg_key_pool_next) ||
-            need_vals > (REG_VALUE_POOL_SIZE - reg_value_pool_next)) {
-            pmm_free_contiguous(ws_phys, ws_pages);
-            return ERROR_OUTOFMEMORY;
-        }
-
-        rc = reg_copy_subtree(src_root, dst, src_stack, dst_stack,
-                              &nkeys, &nvals);
-        pmm_free_contiguous(ws_phys, ws_pages);
-        if (rc == ERROR_SUCCESS) {
-            /* Structure-only copies never touch reg_set_value_direct, so mark
-             * the destination hive dirty here or a value-less copy would not be
-             * persisted by the lazy flush path. */
-            dst->last_write_time = reg_get_uptime_ns();
-            registry_mark_dirty(dst);
-            /* Per-inserted-key NAME notifications are emitted by reg_create_child
-             * inside reg_copy_subtree; value copies notify LAST_SET via
-             * reg_set_value_direct.  No aggregate dispatch needed here. */
-            klog(LOG_DEBUG, "registry", "CopyTree: %s -> %s (%u keys, %u values)",
-                 src_root->name, dst->name, (uint64_t)nkeys, (uint64_t)nvals);
-        }
-        return rc;
-    }
+    reg_leave_tell(flags, &ch, (const char *)0);
+    if (rc == ERROR_SUCCESS)
+        klog(LOG_DEBUG, "registry", "CopyTree: %u keys, %u values", (uint64_t)nkeys, (uint64_t)nvals);
+    return rc;
 }
-
-/* ---- RegRenameKey (Win32, in-place) ---- */
-
-long RegRenameKey(HKEY hKey, const char *lpSubKeyName, const char *lpNewKeyName)
-{
-    reg_key_t *base, *target;
-    long acc;
-
-    base = reg_resolve_key(hKey);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
-    if (!lpNewKeyName || lpNewKeyName[0] == '\0' ||
-        reg_strlen(lpNewKeyName) > REG_MAX_KEY_NAME)
-        return ERROR_INVALID_PARAMETER;
-
-    /* Renaming destroys the old key name -- require DELETE. */
-    acc = reg_check_access(hKey, DELETE);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-
-    if (lpSubKeyName && lpSubKeyName[0] != '\0') {
-        acc = reg_validate_path_limits(lpSubKeyName);
-        if (acc != ERROR_SUCCESS)
-            return acc;
-        target = reg_walk_path(base, lpSubKeyName, 0);
-    } else {
-        target = base;
-    }
-    if (!target)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* Win32 collision: reject only if a DIFFERENT sibling has the new name.
-     * A match on target itself (same-name / case-only rename) must fall through
-     * to RegRenameKeyDirect, which treats it as a no-op / case update. */
-    if (target->parent) {
-        reg_key_t *existing = reg_find_child(target->parent, lpNewKeyName);
-        if (existing && existing != target)
-            return ERROR_ALREADY_EXISTS;
-    }
-
-    /* In-place unlink/relink (no copy, no pool churn). */
-    return RegRenameKeyDirect(target, lpNewKeyName);
-}
-
 /* ---- RegSaveKey / RegRestoreKey (privilege-gated subtree export/import) ----
  *
  * Now that SePrivilegeCheck exists, these are gated on SeBackupPrivilege /
@@ -2751,16 +2238,14 @@ long RegRenameKey(HKEY hKey, const char *lpSubKeyName, const char *lpNewKeyName)
  * hive_save/hive_load subtree serializers directly (path-based). */
 long RegSaveKey(HKEY hKey, const char *lpFile, void *lpSecurityAttributes)
 {
-    reg_key_t *key;
+    long rc;
     (void)lpSecurityAttributes;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
+    rc = reg_check_access(hKey, KEY_READ);
+    if (rc != ERROR_SUCCESS)
+        return rc;
     if (!lpFile)
         return ERROR_INVALID_PARAMETER;
-    if (reg_check_access(hKey, KEY_READ) != ERROR_SUCCESS)
-        return ERROR_ACCESS_DENIED;             /* handle lacks read access */
     if (!SeSinglePrivilegeCheck(&SeBackupPrivilege, ssdt_previous_mode()))
         return ERROR_PRIVILEGE_NOT_HELD;        /* SeBackupPrivilege required */
 
@@ -2777,16 +2262,14 @@ long RegSaveKey(HKEY hKey, const char *lpFile, void *lpSecurityAttributes)
 
 long RegRestoreKey(HKEY hKey, const char *lpFile, uint32_t dwFlags)
 {
-    reg_key_t *key;
+    long rc;
     (void)dwFlags;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
+    rc = reg_check_access(hKey, KEY_WRITE);
+    if (rc != ERROR_SUCCESS)
+        return rc;
     if (!lpFile)
         return ERROR_INVALID_PARAMETER;
-    if (reg_check_access(hKey, KEY_WRITE) != ERROR_SUCCESS)
-        return ERROR_ACCESS_DENIED;             /* handle lacks write access */
     if (!SeSinglePrivilegeCheck(&SeRestorePrivilege, ssdt_previous_mode()))
         return ERROR_PRIVILEGE_NOT_HELD;        /* SeRestorePrivilege required */
 
@@ -2805,255 +2288,188 @@ long RegRestoreKey(HKEY hKey, const char *lpFile, uint32_t dwFlags)
 
 /* ---- RegQueryValueEx ---- */
 
+/* Hand a value out: its type, its size, and its data when there is room for all of it. */
+static long reg_give_value_locked(const reg_value_t *v, uint32_t *type, uint8_t *data, uint32_t *size)
+{
+    long rc = ERROR_SUCCESS;
+
+    if (type)
+        *type = v->type;
+    if (data && size && *size < v->data_size)
+        rc = ERROR_MORE_DATA;
+    else if (data)
+        reg_memcpy(data, v->data, v->data_size);
+    if (size)
+        *size = v->data_size;
+    return rc;
+}
+
+/* The value `name` of the key `path` names below a handle, NULL *v when it fails. */
+static long reg_locate_value_locked(HKEY hKey, const char *path, const char *name, const reg_value_t **v)
+{
+    reg_key_t *key;
+    long rc = reg_handle_key_locked(hKey, KEY_QUERY_VALUE, &key);
+
+    *v = (const reg_value_t *)0;
+    if (rc == ERROR_SUCCESS)
+        rc = reg_validate_path_limits(path);
+    if (rc != ERROR_SUCCESS)
+        return rc;
+    key = reg_find_path(key, path);
+    if (key)
+        *v = reg_find_value(key, name ? name : "");
+    return *v ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+}
+
 long RegQueryValueEx(HKEY hKey, const char *lpValueName,
                      uint32_t *lpReserved,
                      uint32_t *lpType, uint8_t *lpData,
                      uint32_t *lpcbData)
 {
-    reg_key_t *key;
-    reg_value_t *v;
+    uint64_t flags = reg_enter();
+    const reg_value_t *v;
+    long rc = reg_locate_value_locked(hKey, (const char *)0, lpValueName, &v);
 
     (void)lpReserved;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
-
-    {
-        long acc = reg_check_access(hKey, KEY_QUERY_VALUE);
-        if (acc != ERROR_SUCCESS)
-            return acc;
-    }
-
-    v = reg_find_value_in_key(key, lpValueName);
-    if (!v)
-        return ERROR_FILE_NOT_FOUND;
-
-    /* Return type if requested */
-    if (lpType)
-        *lpType = v->type;
-
-    /* Return size / data */
-    if (lpcbData) {
-        if (!lpData) {
-            /* Caller just wants the required size */
-            *lpcbData = v->data_size;
-            return ERROR_SUCCESS;
-        }
-        if (*lpcbData < v->data_size) {
-            *lpcbData = v->data_size;
-            return ERROR_MORE_DATA;
-        }
-        reg_memcpy(lpData, v->data, v->data_size);
-        *lpcbData = v->data_size;
-    } else if (lpData) {
-        /* No size pointer but data pointer -- copy what we can */
-        reg_memcpy(lpData, v->data, v->data_size);
-    }
-
-    return ERROR_SUCCESS;
+    if (rc == ERROR_SUCCESS)
+        rc = reg_give_value_locked(v, lpType, lpData, lpcbData);
+    reg_leave(flags);
+    return rc;
 }
 
 /* ---- RegGetValue ---- */
+
+/* An expanded string on its way to a caller. Guarded by reg_lock. */
+static char reg_expanded[REG_MAX_VALUE_SIZE];
+
+static int reg_type_wanted(uint32_t type, uint32_t want)
+{
+    if (want == 0 || (want & RRF_RT_ANY) == RRF_RT_ANY)
+        return 1;
+    switch (type) {
+    case REG_SZ:        return (want & RRF_RT_REG_SZ) != 0;
+    case REG_EXPAND_SZ: return (want & (RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_SZ)) != 0;   /* SZ: expanded */
+    case REG_BINARY:    return (want & RRF_RT_REG_BINARY) != 0;
+    case REG_DWORD:     return (want & RRF_RT_REG_DWORD) != 0;
+    case REG_QWORD:     return (want & RRF_RT_REG_QWORD) != 0;
+    default:            return 0;
+    }
+}
 
 long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                  uint32_t dwFlags, uint32_t *pdwType,
                  void *pvData, uint32_t *pcbData)
 {
-    reg_key_t *base;
-    reg_key_t *target;
-    reg_value_t *v;
-    uint32_t type;
+    uint64_t flags = reg_enter();
+    const reg_value_t *v;
+    const char *text = (const char *)0;
+    long rc = reg_locate_value_locked(hKey, lpSubKey, lpValue, &v);
 
-    base = reg_resolve_key(hKey);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
+    if (rc == ERROR_SUCCESS && !reg_type_wanted(v->type, dwFlags))
+        rc = ERROR_FILE_NOT_FOUND;
+    if (rc == ERROR_SUCCESS && v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND) && pvData && pcbData)
+        text = reg_value_text(v);
+    if (text) {
+        uint32_t len = reg_expand_sz_locked(text, reg_expanded, sizeof(reg_expanded));
 
-    {
-        long acc = reg_check_access(hKey, KEY_QUERY_VALUE);
-        if (acc != ERROR_SUCCESS)
-            return acc;
-    }
-
-    {
-        long lim = reg_validate_path_limits(lpSubKey);
-        if (lim != ERROR_SUCCESS)
-            return lim;
-    }
-
-    /* Walk to sub-key if specified */
-    if (lpSubKey && lpSubKey[0] != '\0')
-        target = reg_walk_path(base, lpSubKey, 0);
-    else
-        target = base;
-
-    if (!target)
-        return ERROR_FILE_NOT_FOUND;
-
-    v = reg_find_value_in_key(target, lpValue);
-    if (!v)
-        return ERROR_FILE_NOT_FOUND;
-
-    type = v->type;
-
-    /* Type filtering */
-    if ((dwFlags & RRF_RT_ANY) != RRF_RT_ANY && dwFlags != 0) {
-        int ok = 0;
-        if ((dwFlags & RRF_RT_REG_SZ)        && type == REG_SZ)        ok = 1;
-        if ((dwFlags & RRF_RT_REG_EXPAND_SZ) && type == REG_EXPAND_SZ) ok = 1;
-        if ((dwFlags & RRF_RT_REG_BINARY)    && type == REG_BINARY)    ok = 1;
-        if ((dwFlags & RRF_RT_REG_DWORD)     && type == REG_DWORD)     ok = 1;
-        if ((dwFlags & RRF_RT_REG_QWORD)     && type == REG_QWORD)     ok = 1;
-        /* REG_SZ flag also accepts REG_EXPAND_SZ (auto-expanded) */
-        if ((dwFlags & RRF_RT_REG_SZ) && type == REG_EXPAND_SZ)        ok = 1;
-        if (!ok)
-            return ERROR_FILE_NOT_FOUND;
-    }
-
-    if (pdwType)
-        *pdwType = type;
-
-    /* Auto-expand REG_EXPAND_SZ unless RRF_NOEXPAND */
-    if (type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND) && pvData && pcbData) {
-        char expanded[REG_MAX_VALUE_SIZE];
-        uint32_t exp_len = reg_expand_sz((const char *)v->data, expanded,
-                                          REG_MAX_VALUE_SIZE);
-        if (exp_len == 0)
-            return ERROR_FILE_NOT_FOUND;
-
-        if (*pcbData < exp_len) {
-            *pcbData = exp_len;
-            return ERROR_MORE_DATA;
-        }
-        reg_memcpy(pvData, expanded, exp_len);
-        *pcbData = exp_len;
         if (pdwType)
-            *pdwType = REG_SZ;  /* expanded result is plain string */
-        return ERROR_SUCCESS;
+            *pdwType = *pcbData < len ? REG_EXPAND_SZ : REG_SZ;
+        if (*pcbData < len)
+            rc = ERROR_MORE_DATA;
+        else
+            reg_memcpy(pvData, reg_expanded, len);
+        *pcbData = len;
+    } else if (rc == ERROR_SUCCESS) {
+        rc = reg_give_value_locked(v, pdwType, pcbData ? (uint8_t *)pvData : (uint8_t *)0, pcbData);
     }
-
-    /* Normal copy */
-    if (pcbData) {
-        if (!pvData) {
-            *pcbData = v->data_size;
-            return ERROR_SUCCESS;
-        }
-        if (*pcbData < v->data_size) {
-            *pcbData = v->data_size;
-            return ERROR_MORE_DATA;
-        }
-        reg_memcpy(pvData, v->data, v->data_size);
-        *pcbData = v->data_size;
-    }
-
-    return ERROR_SUCCESS;
+    reg_leave(flags);
+    return rc;
 }
 
 /* ---- RegDeleteValue ---- */
 
+static long reg_delete_value_locked(reg_changes_t *ch, reg_key_t *key, const char *name)
+{
+    reg_value_t *v = reg_find_value(key, name);
+    reg_value_t **pp = &key->values;
+
+    if (!v)
+        return ERROR_FILE_NOT_FOUND;
+    while (*pp != v)
+        pp = &(*pp)->next;
+    *pp = v->next;
+    key->value_count--;
+    reg_unindex_value(v);
+    v->name[0] = '\0';
+    v->next = (reg_value_t *)0;
+
+    if (reg_stricmp(name, "HeapMaxMiB") == 0) {
+        if (reg_key_is_memory_locked(key))
+            reg_publish_heap_policy_value_locked((const reg_value_t *)0, 1);
+    } else if (reg_key_is_panic_leaf_locked(key) && reg_value_affects_policy(name)) {
+        reg_publish_panic_only_policy_locked();
+    }
+    key->last_write_time = uptime_ns();
+    reg_mark_dirty_locked(key);
+    reg_note(ch, key, REG_TELL_LAST_SET);
+    return ERROR_SUCCESS;
+}
+
 long RegDeleteValue(HKEY hKey, const char *lpValueName)
 {
+    reg_changes_t ch;
     reg_key_t *key;
-    reg_value_t **pp;
-    const char *vname;
-    long acc;
+    uint64_t flags;
+    long rc;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
-
-    acc = reg_check_access(hKey, KEY_SET_VALUE);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-
-    vname = (lpValueName && lpValueName[0] != '\0') ? lpValueName : "";
-
-    {
-        uint64_t lock_flags;
-        int found = 0;
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return ERROR_KEY_DELETED;
-        }
-        pp = &key->values;
-        while (*pp) {
-            int match;
-            if (vname[0] == '\0')
-                match = ((*pp)->name[0] == '\0');
-            else
-                match = (reg_stricmp((*pp)->name, vname) == 0);
-
-            if (match) {
-                reg_value_t *doomed = *pp;
-                *pp = doomed->next;
-                doomed->name[0] = '\0';
-                doomed->next = (reg_value_t *)0;
-                key->value_count--;
-                if (reg_stricmp(vname, "HeapMaxMiB") == 0) {
-                    if (reg_key_is_memory_locked(key))
-                        reg_publish_heap_policy_value_locked((const reg_value_t *)0, 1);
-                } else if (reg_key_is_panic_leaf_locked(key) &&
-                           reg_value_affects_policy(vname)) {
-                    reg_publish_panic_only_policy_locked();
-                }
-                found = 1;
-                break;
-            }
-            pp = &(*pp)->next;
-        }
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-        if (found) {
-            key->last_write_time = reg_get_uptime_ns();
-            registry_mark_dirty(key);
-            reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, lpValueName);
-            return ERROR_SUCCESS;
-        }
-    }
-    return ERROR_FILE_NOT_FOUND;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, KEY_SET_VALUE, &key);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_delete_value_locked(&ch, key, lpValueName ? lpValueName : "");
+    reg_leave_tell(flags, &ch, lpValueName);
+    return rc;
 }
 
 /* ============================================================================
  * Win32-Compatible Enumeration
  * ============================================================================ */
 
-/* ---- Helper: get child key by 0-based index ---- */
-/* Iterates through all hash buckets linearly. O(n) but children are few. */
-static reg_key_t *reg_get_child_by_index(reg_key_t *key, uint32_t index)
+static const reg_key_t *reg_child_at(const reg_key_t *key, uint32_t index)
 {
-    uint32_t cur = 0;
-    uint32_t b;
-
-    if (!key) return (reg_key_t *)0;
-
-    for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-        reg_key_t *c = key->children[b];
-        while (c) {
-            if (cur == index)
+    if (index >= key->child_count)
+        return (const reg_key_t *)0;
+    for (uint32_t b = 0; b < REG_CHILD_BUCKETS; b++)
+        for (const reg_key_t *c = key->children[b]; c; c = c->hash_next)
+            if (index-- == 0)
                 return c;
-            cur++;
-            c = c->hash_next;
-        }
-    }
-    return (reg_key_t *)0;
+    return (const reg_key_t *)0;
 }
 
-/* ---- Helper: get value by 0-based index ---- */
-static reg_value_t *reg_get_value_by_index(reg_key_t *key, uint32_t index)
+static const reg_value_t *reg_value_at(const reg_key_t *key, uint32_t index)
 {
-    uint32_t cur = 0;
-    reg_value_t *v;
+    const reg_value_t *v = key->values;
 
-    if (!key) return (reg_value_t *)0;
-
-    v = key->values;
-    while (v) {
-        if (cur == index)
-            return v;
-        cur++;
+    while (v && index-- > 0)
         v = v->next;
+    return v;
+}
+
+/* Hand a name out: the length without its NUL, or the room it needs when it does not fit. */
+static long reg_give_name(const char *name, char *buf, uint32_t *cch)
+{
+    uint32_t len = reg_strlen(name);
+
+    if (!buf || !cch)
+        return ERROR_SUCCESS;
+    if (*cch <= len) {
+        *cch = len + 1;
+        return ERROR_MORE_DATA;
     }
-    return (reg_value_t *)0;
+    reg_memcpy(buf, name, len + 1);
+    *cch = len;
+    return ERROR_SUCCESS;
 }
 
 /* ---- RegEnumKeyEx ---- */
@@ -3063,42 +2479,28 @@ long RegEnumKeyEx(HKEY hKey, uint32_t dwIndex, char *lpName,
                   char *lpClass, uint32_t *lpcchClass,
                   uint64_t *lpftLastWriteTime)
 {
-    reg_key_t *key, *child;
-    uint32_t name_len;
+    const reg_key_t *child;
+    uint64_t written = 0;
+    reg_key_t *key;
+    uint64_t flags;
+    long rc;
 
     (void)lpReserved;
     (void)lpClass;
     (void)lpcchClass;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
-
-    {
-        long acc = reg_check_access(hKey, KEY_ENUMERATE_SUB_KEYS);
-        if (acc != ERROR_SUCCESS)
-            return acc;
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, KEY_ENUMERATE_SUB_KEYS, &key);
+    if (rc == ERROR_SUCCESS) {
+        child = reg_child_at(key, dwIndex);
+        rc = child ? reg_give_name(child->name, lpName, lpcchName) : ERROR_NO_MORE_ITEMS;
+        if (child)
+            written = child->last_write_time;
     }
-
-    child = reg_get_child_by_index(key, dwIndex);
-    if (!child)
-        return ERROR_NO_MORE_ITEMS;
-
-    name_len = reg_strlen(child->name);
-
-    if (lpName && lpcchName) {
-        if (*lpcchName <= name_len) {
-            *lpcchName = name_len + 1;
-            return ERROR_MORE_DATA;
-        }
-        reg_strcpy(lpName, child->name, *lpcchName);
-        *lpcchName = name_len;
-    }
-
-    if (lpftLastWriteTime)
-        *lpftLastWriteTime = reg_last_write_filetime(child->last_write_time);
-
-    return ERROR_SUCCESS;
+    reg_leave(flags);
+    if (rc == ERROR_SUCCESS && lpftLastWriteTime)
+        *lpftLastWriteTime = reg_last_write_filetime(written);
+    return rc;
 }
 
 /* ---- RegEnumValue ---- */
@@ -3107,57 +2509,103 @@ long RegEnumValue(HKEY hKey, uint32_t dwIndex, char *lpValueName,
                   uint32_t *lpcchValueName, uint32_t *lpReserved,
                   uint32_t *lpType, uint8_t *lpData, uint32_t *lpcbData)
 {
+    const reg_value_t *v;
     reg_key_t *key;
-    reg_value_t *v;
-    uint32_t name_len;
+    uint64_t flags;
+    long rc;
 
     (void)lpReserved;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
-
-    {
-        long acc = reg_check_access(hKey, KEY_QUERY_VALUE);
-        if (acc != ERROR_SUCCESS)
-            return acc;
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, KEY_QUERY_VALUE, &key);
+    if (rc == ERROR_SUCCESS) {
+        v = reg_value_at(key, dwIndex);
+        rc = v ? reg_give_name(v->name, lpValueName, lpcchValueName) : ERROR_NO_MORE_ITEMS;
+        if (rc == ERROR_SUCCESS)
+            rc = reg_give_value_locked(v, lpType, lpcbData ? lpData : (uint8_t *)0, lpcbData);
     }
-
-    v = reg_get_value_by_index(key, dwIndex);
-    if (!v)
-        return ERROR_NO_MORE_ITEMS;
-
-    /* Value name */
-    name_len = reg_strlen(v->name);
-    if (lpValueName && lpcchValueName) {
-        if (*lpcchValueName <= name_len) {
-            *lpcchValueName = name_len + 1;
-            return ERROR_MORE_DATA;
-        }
-        reg_strcpy(lpValueName, v->name, *lpcchValueName);
-        *lpcchValueName = name_len;
-    }
-
-    /* Type */
-    if (lpType)
-        *lpType = v->type;
-
-    /* Data */
-    if (lpcbData) {
-        if (lpData) {
-            if (*lpcbData < v->data_size) {
-                *lpcbData = v->data_size;
-                return ERROR_MORE_DATA;
-            }
-            reg_memcpy(lpData, v->data, v->data_size);
-        }
-        *lpcbData = v->data_size;
-    }
-
-    return ERROR_SUCCESS;
+    reg_leave(flags);
+    return rc;
 }
 
 /* ---- RegQueryInfoKey ---- */
+
+/* Everything a query may ask of one key, as it stood at one moment. The longest names
+ * cost a walk over the children and the values, so they are found only when asked for.
+ * last_write is the stored time: reg_info_finish() turns it into a FILETIME later. */
+static void reg_describe_locked(const reg_key_t *key, int longest, reg_key_info_t *out)
+{
+    reg_memcpy(out->name, key->name, reg_strlen(key->name) + 1);
+    out->sub_keys = key->child_count;
+    out->values = key->value_count;
+    out->max_subkey_len = 0;
+    out->max_value_name = 0;
+    out->max_value_data = 0;
+    out->sd_size = key->security_descriptor ? 1 : 0;
+    out->last_write = key->last_write_time;
+    if (!longest)
+        return;
+    for (uint32_t b = 0; b < REG_CHILD_BUCKETS; b++) {
+        for (const reg_key_t *c = key->children[b]; c; c = c->hash_next) {
+            uint32_t len = reg_strlen(c->name);
+
+            if (len > out->max_subkey_len)
+                out->max_subkey_len = len;
+        }
+    }
+    for (const reg_value_t *v = key->values; v; v = v->next) {
+        uint32_t len = reg_strlen(v->name);
+
+        if (len > out->max_value_name)
+            out->max_value_name = len;
+        if (v->data_size > out->max_value_data)
+            out->max_value_data = v->data_size;
+    }
+}
+
+static void reg_info_finish(reg_key_info_t *out)
+{
+    out->last_write = reg_last_write_filetime(out->last_write);
+    if (out->sd_size)
+        out->sd_size = SeGetDefaultSDSize(SE_SD_TYPE_REGISTRY_KEY);
+}
+
+/* A key's own description: KEY_QUERY_VALUE, like RegQueryInfoKey. */
+long reg_query_key(HKEY hKey, int longest, reg_key_info_t *out)
+{
+    uint64_t flags = reg_enter();
+    reg_key_t *key;
+    long rc = reg_handle_key_locked(hKey, KEY_QUERY_VALUE, &key);
+
+    if (rc == ERROR_SUCCESS)
+        reg_describe_locked(key, longest, out);
+    reg_leave(flags);
+    if (rc == ERROR_SUCCESS)
+        reg_info_finish(out);
+    return rc;
+}
+
+/* The description of child number `index`, under the right to list the parent's keys:
+ * a handle that may only list does not have to open the child to say what it holds. */
+long reg_enum_key(HKEY hKey, uint32_t index, int longest, reg_key_info_t *out)
+{
+    uint64_t flags = reg_enter();
+    const reg_key_t *child = (const reg_key_t *)0;
+    reg_key_t *key;
+    long rc = reg_handle_key_locked(hKey, KEY_ENUMERATE_SUB_KEYS, &key);
+
+    if (rc == ERROR_SUCCESS) {
+        child = reg_child_at(key, index);
+        if (child)
+            reg_describe_locked(child, longest, out);
+        else
+            rc = ERROR_NO_MORE_ITEMS;
+    }
+    reg_leave(flags);
+    if (rc == ERROR_SUCCESS)
+        reg_info_finish(out);
+    return rc;
+}
 
 long RegQueryInfoKey(HKEY hKey, char *lpClass, uint32_t *lpcchClass,
                      uint32_t *lpReserved, uint32_t *lpcSubKeys,
@@ -3167,131 +2615,26 @@ long RegQueryInfoKey(HKEY hKey, char *lpClass, uint32_t *lpcchClass,
                      uint32_t *lpcbMaxValueLen, uint32_t *lpcbSecurityDescriptor,
                      uint64_t *lpftLastWriteTime)
 {
-    reg_key_t *key;
-    uint32_t b;
+    reg_key_info_t info;
+    long rc;
 
     (void)lpClass;
     (void)lpcchClass;
     (void)lpReserved;
     (void)lpcbMaxClassLen;
 
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
-
-    {
-        long acc = reg_check_access(hKey, KEY_QUERY_VALUE);
-        if (acc != ERROR_SUCCESS)
-            return acc;
-    }
-
-    if (lpcSubKeys)
-        *lpcSubKeys = key->child_count;
-
-    if (lpcValues)
-        *lpcValues = key->value_count;
-
-    if (lpftLastWriteTime)
-        *lpftLastWriteTime = reg_last_write_filetime(key->last_write_time);
-
-    if (lpcbSecurityDescriptor)
-        *lpcbSecurityDescriptor = key->security_descriptor
-            ? SeGetDefaultSDSize(SE_SD_TYPE_REGISTRY_KEY) : 0;
-
-    /* Compute max sub-key name length */
-    if (lpcbMaxSubKeyLen) {
-        uint32_t max_len = 0;
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = key->children[b];
-            while (c) {
-                uint32_t len = reg_strlen(c->name);
-                if (len > max_len) max_len = len;
-                c = c->hash_next;
-            }
-        }
-        *lpcbMaxSubKeyLen = max_len;
-    }
-
-    /* Compute max value name length and max value data size */
-    if (lpcbMaxValueNameLen || lpcbMaxValueLen) {
-        uint32_t max_name = 0, max_data = 0;
-        reg_value_t *v = key->values;
-        while (v) {
-            if (lpcbMaxValueNameLen) {
-                uint32_t len = reg_strlen(v->name);
-                if (len > max_name) max_name = len;
-            }
-            if (lpcbMaxValueLen) {
-                if (v->data_size > max_data) max_data = v->data_size;
-            }
-            v = v->next;
-        }
-        if (lpcbMaxValueNameLen) *lpcbMaxValueNameLen = max_name;
-        if (lpcbMaxValueLen)     *lpcbMaxValueLen = max_data;
-    }
-
+    rc = reg_query_key(hKey, lpcbMaxSubKeyLen || lpcbMaxValueNameLen || lpcbMaxValueLen, &info);
+    if (rc != ERROR_SUCCESS)
+        return rc;
+    if (lpcSubKeys)             *lpcSubKeys = info.sub_keys;
+    if (lpcValues)              *lpcValues = info.values;
+    if (lpcbMaxSubKeyLen)       *lpcbMaxSubKeyLen = info.max_subkey_len;
+    if (lpcbMaxValueNameLen)    *lpcbMaxValueNameLen = info.max_value_name;
+    if (lpcbMaxValueLen)        *lpcbMaxValueLen = info.max_value_data;
+    if (lpcbSecurityDescriptor) *lpcbSecurityDescriptor = info.sd_size;
+    if (lpftLastWriteTime)      *lpftLastWriteTime = info.last_write;
     return ERROR_SUCCESS;
 }
-
-/* Read an enumerated child key's full metadata directly under the PARENT's
- * enumeration right (KEY_ENUMERATE_SUB_KEYS), without opening a fresh handle to
- * the child.  NtEnumerateKey(KeyFullInformation) uses this so an enumeration-
- * only handle can report child counts (an access-capped re-open of the child
- * would spuriously fail the KEY_QUERY_VALUE check).  LastWriteTime is returned
- * as a FILETIME.  Any output pointer may be NULL. */
-long reg_query_child_full_info(HKEY hKeyParent, const char *child_name,
-                               uint32_t *sub_keys, uint32_t *values,
-                               uint32_t *max_subkey_len, uint32_t *max_val_name,
-                               uint32_t *max_val_data, uint64_t *last_write_ft)
-{
-    reg_key_t *parent, *child;
-    reg_value_t *v;
-    uint32_t b;
-    long acc;
-
-    parent = reg_resolve_key(hKeyParent);
-    if (!parent)
-        return ERROR_INVALID_HANDLE;
-
-    acc = reg_check_access(hKeyParent, KEY_ENUMERATE_SUB_KEYS);
-    if (acc != ERROR_SUCCESS)
-        return acc;
-
-    if (!child_name)
-        return ERROR_INVALID_PARAMETER;
-    child = reg_find_child(parent, child_name);
-    if (!child)
-        return ERROR_FILE_NOT_FOUND;
-
-    if (sub_keys)      *sub_keys = child->child_count;
-    if (values)        *values = child->value_count;
-    if (last_write_ft) *last_write_ft = reg_last_write_filetime(child->last_write_time);
-
-    if (max_subkey_len) {
-        uint32_t m = 0;
-        for (b = 0; b < REG_CHILD_BUCKETS; b++) {
-            reg_key_t *c = child->children[b];
-            while (c) {
-                uint32_t l = reg_strlen(c->name);
-                if (l > m) m = l;
-                c = c->hash_next;
-            }
-        }
-        *max_subkey_len = m;
-    }
-    if (max_val_name || max_val_data) {
-        uint32_t mn = 0, md = 0;
-        for (v = child->values; v; v = v->next) {
-            uint32_t l = reg_strlen(v->name);
-            if (l > mn) mn = l;
-            if (v->data_size > md) md = v->data_size;
-        }
-        if (max_val_name) *max_val_name = mn;
-        if (max_val_data) *max_val_data = md;
-    }
-    return ERROR_SUCCESS;
-}
-
 /* ============================================================================
  * Typed Convenience Helpers
  * ============================================================================ */
@@ -3331,6 +2674,8 @@ long RegSetDword(HKEY hKey, const char *lpValueName, uint32_t dwValue)
 
 /* ---- REG_SZ ---- */
 
+/* The string value as C text: always ended within the buffer, also when the stored
+ * value has no NUL of its own. */
 long RegGetString(HKEY hKey, const char *lpValueName,
                   char *lpBuf, uint32_t cbBuf)
 {
@@ -3347,6 +2692,7 @@ long RegGetString(HKEY hKey, const char *lpValueName,
         return rc;
     if (type != REG_SZ && type != REG_EXPAND_SZ)
         return ERROR_FILE_NOT_FOUND;
+    lpBuf[size < cbBuf ? size : cbBuf - 1] = '\0';
     return ERROR_SUCCESS;
 }
 
@@ -3394,16 +2740,13 @@ long RegReadKeyValue(HKEY hRootKey, const char *lpPath,
                      const char *lpValueName, uint32_t *lpType,
                      uint8_t *lpData, uint32_t *lpcbData)
 {
-    HKEY hKey;
-    long rc;
+    uint64_t flags = reg_enter();
+    const reg_value_t *v;
+    long rc = reg_locate_value_locked(hRootKey, lpPath, lpValueName, &v);
 
-    rc = RegOpenKeyEx(hRootKey, lpPath, 0, KEY_READ, &hKey);
-    if (rc != ERROR_SUCCESS)
-        return rc;
-
-    rc = RegQueryValueEx(hKey, lpValueName, (uint32_t *)0, lpType,
-                         lpData, lpcbData);
-    RegCloseKey(hKey);
+    if (rc == ERROR_SUCCESS)
+        rc = reg_give_value_locked(v, lpType, lpData, lpcbData);
+    reg_leave(flags);
     return rc;
 }
 
@@ -4115,8 +3458,9 @@ uint32_t registry_test_unlocked_reads(void)
  * memory is found, and the device written, with the lock free. */
 static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image_t *img)
 {
+    char name[HIVE_ROOT_NAME_MAX] = { 0 };
     uint32_t keys, values, bytes, tries, i;
-    uint64_t lock_flags;
+    uint64_t flags;
     hive_header_t *hdr;
     hive_buf_t ser;
     int rc = -1;
@@ -4126,7 +3470,12 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     for (tries = 0; tries < 4u; tries++) {
         keys = values = bytes = 0;
         ser.pos = 0;
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+        flags = reg_enter();
+        if (!root->name[0]) {      /* deleted since it was looked up: an empty tree is not its last state */
+            reg_leave(flags);
+            hive_image_free(img);
+            return -1;
+        }
         rc = hive_measure(root, 0, &keys, &values, &bytes);
         if (rc == 0 && bytes <= HIVE_MAX_DATA_SIZE && img->buf &&
             bytes <= img->pages * (uint32_t)PMM_FRAME_SIZE - HIVE_HEADER_SIZE) {
@@ -4134,11 +3483,13 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
             ser.cap = bytes;
             rc = hive_serialize_key(&ser, root);
 #ifdef KERNEL_TESTS
-            if (!spin_is_locked(&s_crash_ctrl_sync_lock))
+            if (!spin_is_locked(&reg_lock))
                 s_unlocked_reads++;
 #endif
         }
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
+        for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
+            name[i] = root->name[i];
+        reg_leave(flags);
         if (rc != 0 || bytes > HIVE_MAX_DATA_SIZE) {
             klog(LOG_ERROR, "hive", "'%s' not saved: %s; the last copy is kept", filepath,
                  rc != 0 ? "its keys nest deeper than a load reads" : "it is larger than a load reads");
@@ -4165,14 +3516,13 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     hdr = hive_image_header(img);
     hdr->magic        = HIVE_MAGIC;
     hdr->version      = HIVE_VERSION;
-    hdr->timestamp    = reg_get_uptime_ns();
+    hdr->timestamp    = uptime_ns();
     hdr->total_keys   = keys;
     hdr->total_values = values;
     hdr->data_offset  = HIVE_HEADER_SIZE;
     hdr->data_size    = ser.pos;
     hdr->data_crc     = hive_crc32(img->buf + HIVE_HEADER_SIZE, ser.pos);
-    for (i = 0; i < HIVE_ROOT_NAME_MAX - 1 && root->name[i]; i++)
-        hdr->root_name[i] = root->name[i];
+    __builtin_memcpy(hdr->root_name, name, sizeof(name));
     hdr->checksum = hive_crc32(img->buf, HIVE_HEADER_SIZE);
     img->len = HIVE_HEADER_SIZE + ser.pos;
 
@@ -4349,69 +3699,24 @@ uint32_t registry_test_save_waiters(const char *path)
 /* ---- Deserialization ----
  * The record layout is read only by registry_hive_parse.c. Loading walks the
  * payload a second time, after validation, with this visitor building the
- * tree. */
-
-typedef struct {
-    uint32_t loaded_values;
-} hive_apply_t;
+ * tree. The walk is one hold of reg_lock. */
 
 static void *hive_apply_key(void *ctx, void *parent, const char *name)
 {
-    reg_key_t *p = (reg_key_t *)parent;
+    int created;
 
     (void)ctx;
-    if (!p) return (void *)0;
-
-    return reg_create_child(p, name);
+    return reg_make_child_locked((reg_changes_t *)0, (reg_key_t *)parent, name, 0, &created);
 }
 
-static int hive_apply_value(void *ctx, void *keyp, const char *vname,
+static int hive_apply_value(void *ctx, void *key, const char *vname,
                             uint32_t vtype, const uint8_t *data, uint32_t size)
 {
-    hive_apply_t *st = (hive_apply_t *)ctx;
-    reg_key_t *key = (reg_key_t *)keyp;
-    reg_value_t *v;
-    int new_value = 0;
-    uint32_t i;
+    uint32_t *loaded = (uint32_t *)ctx;
 
-    if (!key || size > sizeof(((reg_value_t *)0)->data)) return -1;
-    {
-        uint64_t lock_flags;
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
-        if (reg_key_is_detached_locked(key)) {
-            spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-            return -1;
-        }
-        v = reg_find_value_in_key(key, vname);
-        if (!v) {
-            v = reg_alloc_value(vname, vtype);
-            if (!v) {
-                spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-                return -1;
-            }
-            new_value = 1;
-        }
-        for (i = 0; i < size; i++)
-            v->data[i] = data[i];
-        v->type = vtype;
-        v->data_size = size;
-        if (new_value) {
-            v->next = key->values;
-            key->values = v;
-            key->value_count++;
-        }
-        if (reg_stricmp(vname, "HeapMaxMiB") == 0) {
-            if (reg_key_is_memory_locked(key))
-                reg_publish_heap_policy_value_locked(v, 1);
-        } else if (reg_key_is_panic_leaf_locked(key) &&
-                   reg_value_affects_policy(vname)) {
-            reg_publish_panic_only_policy_locked();
-        }
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-    }
-    key->last_write_time = reg_get_uptime_ns();
-    reg_dispatch_notify(key, REG_NOTIFY_CHANGE_LAST_SET, vname);
-    st->loaded_values++;
+    if (reg_store_value_locked((reg_changes_t *)0, (reg_key_t *)key, vname, vtype, data, size) != ERROR_SUCCESS)
+        return -1;
+    (*loaded)++;
     return 0;
 }
 
@@ -4533,7 +3838,7 @@ static int hive_count_value(void *ctx, void *key, const char *vname,
 #ifdef KERNEL_TESTS
     (void)__atomic_fetch_add(&hive_test_compared, 1u, __ATOMIC_RELAXED);
 #endif
-    if (key != ctx && reg_find_value_in_key((reg_key_t *)key, vname))
+    if (key != ctx && reg_find_value((const reg_key_t *)key, vname))
         return 0;
     if (room->values == 0)
         return -1;
@@ -4543,8 +3848,9 @@ static int hive_count_value(void *ctx, void *key, const char *vname,
 
 /* Whether the pools hold what loading an image into KEY makes, and MORE keys.
  * KEY is NULL for one that is not there yet. Only an image larger than what is
- * left is compared with the tree. */
-static int hive_image_has_room(const hive_image_t *img, const char *filepath, reg_key_t *key, uint32_t more)
+ * left is compared with the tree, and one larger than the pools never is: this
+ * runs with interrupts off. */
+static int hive_image_has_room_locked(const hive_image_t *img, reg_key_t *key, uint32_t more)
 {
     const hive_header_t *hdr = hive_image_header(img);
     uint32_t keys_left = REG_KEY_POOL_SIZE - reg_key_pool_next;
@@ -4552,40 +3858,54 @@ static int hive_image_has_room(const hive_image_t *img, const char *filepath, re
     hive_room_t room = { keys_left - more, values_left };
     hive_visitor_t vis = { hive_count_key, hive_count_value, &room };
 
-    if (hdr->total_keys - 1u + more <= keys_left && hdr->total_values <= values_left)
+    if (more > keys_left)
+        return 0;
+    if (hdr->total_keys - 1u <= keys_left - more && hdr->total_values <= values_left)
         return 1;
-    if (key && more <= keys_left &&
-        hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, key, &vis,
-                           (uint32_t *)0, (uint32_t *)0) == 0)
-        return 1;
-    klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
-         "registry pools have left; not loaded", filepath,
-         (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
-    return 0;
+    return key && hdr->total_keys <= REG_KEY_POOL_SIZE && hdr->total_values <= REG_VALUE_POOL_SIZE &&
+           hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, key, &vis,
+                              (uint32_t *)0, (uint32_t *)0) == 0;
 }
 
 /* Put an image's keys and values in the tree at ROOT: the values, or -1. The
- * caller has checked that there is room. */
-static int hive_apply_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
+ * caller has checked, in the same hold, that there is room. */
+static int hive_apply_image_locked(const hive_image_t *img, reg_key_t *root)
 {
     const hive_header_t *hdr = hive_image_header(img);
-    hive_apply_t st = { 0 };
-    hive_visitor_t vis = { hive_apply_key, hive_apply_value, &st };
-    uint32_t keys, values;
+    uint32_t loaded = 0, keys, values;
+    hive_visitor_t vis = { hive_apply_key, hive_apply_value, &loaded };
 
-    if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0) {
-        klog(LOG_WARN, "hive", "'%s' validated but could not be applied "
-             "(a key or value could not be allocated)", filepath);
+    if (hive_parse_payload(img->buf + HIVE_HEADER_SIZE, hdr->data_size, root, &vis, &keys, &values) < 0)
         return -1;
-    }
-    klog(LOG_DEBUG, "hive", "Loaded '%s': %u keys, %u values",
-         filepath, (uint64_t)hdr->total_keys, (uint64_t)st.loaded_values);
-    return (int)st.loaded_values;
+    return (int)loaded;
 }
 
+static void hive_log_load(const hive_image_t *img, const char *filepath, int room, int loaded)
+{
+    const hive_header_t *hdr = hive_image_header(img);
+
+    if (!room)
+        klog(LOG_WARN, "hive", "'%s' holds %u keys and %u values, more than the "
+             "registry pools have left; not loaded", filepath,
+             (uint64_t)hdr->total_keys, (uint64_t)hdr->total_values);
+    else if (loaded < 0)
+        klog(LOG_WARN, "hive", "'%s' is whole but its key takes no changes; not loaded", filepath);
+    else
+        klog(LOG_DEBUG, "hive", "Loaded '%s': %u keys, %u values", filepath,
+             (uint64_t)hdr->total_keys, (uint64_t)loaded);
+}
+
+/* All of an image, or none of it, in one hold. No watcher is told: this fills a hive
+ * at start-up, before anyone can ask to be. */
 static int hive_load_image(const hive_image_t *img, const char *filepath, reg_key_t *root)
 {
-    return hive_image_has_room(img, filepath, root, 0) ? hive_apply_image(img, filepath, root) : -1;
+    uint64_t flags = reg_enter();
+    int room = hive_image_has_room_locked(img, root, 0);
+    int loaded = room ? hive_apply_image_locked(img, root) : -1;
+
+    reg_leave(flags);
+    hive_log_load(img, filepath, room, loaded);
+    return loaded;
 }
 
 int hive_load(const char *filepath, reg_key_t *root)
@@ -4602,14 +3922,40 @@ int hive_load(const char *filepath, reg_key_t *root)
     return rc;
 }
 
+/* Where a load goes: the key PATH names below ROOT, or NULL and how many keys of the
+ * path are missing. Refuses what the target alone refuses. */
+static long hive_load_target_locked(HKEY root, const char *path, reg_key_t **base, reg_key_t **key,
+                                    uint32_t *missing)
+{
+    const char *rest = "";
+    long rc = reg_handle_key_locked(root, 0, base);
+
+    *missing = 0;
+    if (rc != ERROR_SUCCESS)
+        return rc;
+    *key = reg_walk(*base, path, &rest);
+    if (!*key)
+        return ERROR_FILE_NOT_FOUND;
+    if (!*rest)
+        return ERROR_SUCCESS;
+    *key = (reg_key_t *)0;
+    for (; *rest; ++*missing)
+        rest = reg_skip_slashes(rest + reg_take_component(rest));
+    rc = reg_handle_key_locked(root, KEY_CREATE_SUB_KEY, base);
+    if (rc == ERROR_SUCCESS && *missing > REG_KEY_POOL_SIZE - reg_key_pool_next)
+        rc = ERROR_OUTOFMEMORY;
+    return rc;
+}
+
 static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
 {
-    hive_image_t img;
-    reg_key_t *base, *key;
-    const char *p;
-    uint64_t lock_flags;
+    reg_key_t *base, *key, *made = (reg_key_t *)0;
+    int room = 1, loaded = -1;
     uint32_t missing;
-    int made = 0;
+    reg_changes_t ch;
+    hive_image_t img;
+    const char *p;
+    uint64_t flags;
     long rc;
 
     /* Every part of the path has a name. A walk ends at an empty one, at a key
@@ -4620,36 +3966,46 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
     if (p == path || reg_validate_path_limits(path) != ERROR_SUCCESS)
         return ERROR_INVALID_PARAMETER;
     /* What the target alone refuses is refused before the file is read. */
-    base = reg_resolve_key(root);
-    if (!base)
-        return ERROR_INVALID_HANDLE;
-    missing = reg_count_missing_components(base, path);
-    if (missing && (rc = reg_check_access(root, KEY_CREATE_SUB_KEY)) != ERROR_SUCCESS)
+    flags = reg_enter();
+    rc = hive_load_target_locked(root, path, &base, &key, &missing);
+    reg_leave(flags);
+    if (rc != ERROR_SUCCESS)
         return rc;
-    if (missing > REG_KEY_POOL_SIZE - reg_key_pool_next)
-        return ERROR_OUTOFMEMORY;
     if (!vfs_is_mounted(filepath[0]) || hive_read_file(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
-    /* The key is made and filled without a handle, so a full handle table stops
-     * no load. Its root is looked up again: it may have gone meanwhile. */
-    base = reg_resolve_key(root);
-    if (!base) {
-        rc = ERROR_INVALID_HANDLE;
-    } else if (!hive_image_has_room(&img, filepath, reg_walk_path(base, path, 0),
-                                    reg_count_missing_components(base, path)) ||
-               !(key = reg_walk_path_ex(base, path, 1, 0, &made))) {
-        rc = ERROR_OUTOFMEMORY;
-    } else {
-        /* Only a pool another CPU filled since, or the key unloaded, stops this now. What is there
-         * then stays: the key may hold that CPU's changes too. */
-        rc = hive_apply_image(&img, filepath, key) < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
-        spin_lock_irqsave(&s_crash_ctrl_sync_lock, &lock_flags);
+
+    /* The tree may have changed while the file was read, so all of it is looked up
+     * again, and from here to the last value it is one hold: a reader sees the key as
+     * it was or with all of the hive in it. Made and filled without a handle, so a
+     * full handle table stops no load. */
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = hive_load_target_locked(root, path, &base, &key, &missing);
+    if (rc == ERROR_SUCCESS) {
+        room = hive_image_has_room_locked(&img, key, missing);
+        rc = room ? reg_make_path_locked(&ch, base, path, 0, &key, &made) : ERROR_OUTOFMEMORY;
+    }
+    if (rc == ERROR_SUCCESS) {
+        loaded = hive_apply_image_locked(&img, key);
+        rc = loaded < 0 ? ERROR_OUTOFMEMORY : ERROR_SUCCESS;
+        reg_mark_dirty_locked(key);       /* loaded into a hive, its keys are that hive's to save */
+        if (!made) {                      /* a key made for it was told of as a new name */
+            reg_note(&ch, key, REG_TELL_NAME);
+            reg_note(&ch, key, REG_TELL_LAST_SET);
+        }
+    }
+    reg_leave_tell(flags, &ch, (const char *)0);
+    if (!room || rc == ERROR_SUCCESS)
+        hive_log_load(&img, filepath, room, loaded);
+    hive_image_free(&img);
+
+    /* A watcher told of it may have unloaded it again. */
+    if (rc == ERROR_SUCCESS) {
+        flags = reg_enter();
         if (reg_key_is_detached_locked(key))
             rc = ERROR_KEY_DELETED;
-        spin_unlock_irqrestore(&s_crash_ctrl_sync_lock, lock_flags);
-        registry_mark_dirty(key);       /* loaded into a hive, its keys are that hive's to save */
+        reg_leave(flags);
     }
-    hive_image_free(&img);
     return rc;
 }
 
@@ -4731,7 +4087,7 @@ static void hive_table_init(void)
     hive_table_inited = 1;
 }
 
-/* Find the sub-key pointer for a hive descriptor */
+/* Find the sub-key pointer for a hive descriptor. Needs reg_lock. */
 static reg_key_t *hive_desc_root(const hive_desc_t *h)
 {
     if (!h->parent_ptr || !*h->parent_ptr)
@@ -4764,6 +4120,17 @@ static int hive_is_parent(const reg_key_t *key)
     return 0;
 }
 
+/* The root key of hive IDX, for a caller that does not hold the lock. A key keeps its
+ * place in the pool when it is deleted; whoever uses it next looks at its name. */
+static reg_key_t *hive_root_of(uint32_t idx)
+{
+    uint64_t flags = reg_enter();
+    reg_key_t *root = hive_get_subkey(idx);
+
+    reg_leave(flags);
+    return root;
+}
+
 /* Which hives a flush saves: marked ones; marked ones whose save lock is free,
  * never waiting; or every one. */
 enum hive_flush_mode { HIVE_FLUSH_MARKED, HIVE_FLUSH_NOWAIT, HIVE_FLUSH_ALWAYS };
@@ -4793,8 +4160,12 @@ static int hive_flush_locked(const hive_desc_t *h, reg_key_t *root, const char *
     was = __atomic_load_n(dirty, __ATOMIC_SEQ_CST);
     if (was || always)
         __atomic_store_n(dirty, HIVE_MARK_SAVING, __ATOMIC_SEQ_CST);
-    if (!root && h)
+    if (!root && h) {
+        uint64_t flags = reg_enter();
+
         root = hive_desc_root(h);
+        reg_leave(flags);
+    }
     if (!root)
         rc = was || !h ? -1 : 0;
     else if (was || always)
@@ -4820,22 +4191,17 @@ static int hive_flush_index(uint32_t idx, enum hive_flush_mode mode)
 /* ---- Dirty-flag tracking ---- */
 
 #ifdef KERNEL_TESTS
-static const reg_key_t *s_mark_watch;   /* a key, and the marks made while it still had its name */
-static uint32_t s_mark_early;
 static uint32_t s_mark_count;
+static uint32_t s_mark_unlocked;        /* those made without reg_lock */
 
 uint32_t registry_test_mark_count(void)
 {
     return __atomic_exchange_n(&s_mark_count, 0u, __ATOMIC_SEQ_CST);
 }
 
-uint32_t registry_test_mark_watch(const reg_key_t *key)
+uint32_t registry_test_unlocked_marks(void)
 {
-    uint32_t early = s_mark_early;
-
-    s_mark_watch = key;
-    s_mark_early = 0;
-    return early;
+    return __atomic_exchange_n(&s_mark_unlocked, 0u, __ATOMIC_SEQ_CST);
 }
 #endif
 
@@ -4871,21 +4237,36 @@ static void hive_mark_mask(uint32_t mask)
 #ifdef KERNEL_TESTS
     if (mask)
         __atomic_fetch_add(&s_mark_count, 1u, __ATOMIC_SEQ_CST);
-    if (mask && s_mark_watch && s_mark_watch->name[0])
-        s_mark_early++;
+    if (mask && !spin_is_locked(&reg_lock))
+        __atomic_fetch_add(&s_mark_unlocked, 1u, __ATOMIC_SEQ_CST);
 #endif
     for (i = 0; i < REG_HIVE_COUNT; i++)
         if (mask & (1u << i))
             __atomic_store_n(&hive_table[i].dirty, HIVE_MARK_DIRTY, __ATOMIC_SEQ_CST);
 }
 
-/* Mark the hive containing a key as dirty. */
-void registry_mark_dirty(reg_key_t *key)
+#ifdef KERNEL_TESTS
+reg_key_t *registry_test_child(reg_key_t *parent, const char *name, int make)
 {
-    hive_mark_mask(hive_mask_of(key));
+    uint64_t flags = reg_enter();
+    int created;
+    reg_key_t *key = make ? reg_make_child_locked((reg_changes_t *)0, parent, name, 0, &created)
+                          : reg_find_child(parent, name);
+
+    reg_leave(flags);
+    return key;
 }
 
-#ifdef KERNEL_TESTS
+uint64_t registry_test_lock(void)
+{
+    return reg_enter();
+}
+
+void registry_test_unlock(uint64_t flags)
+{
+    reg_leave(flags);
+}
+
 int registry_test_hive_dirty_swap(uint32_t idx, uint8_t value)
 {
     if (!hive_table_inited || idx >= REG_HIVE_COUNT)
@@ -4981,20 +4362,23 @@ int registry_flush_checked(void)
 
 long RegFlushKey(HKEY hKey)
 {
+    uint32_t i, hives = 0;
+    int all = 0;
     reg_key_t *key;
-    uint32_t i, hives;
-
-    key = reg_resolve_key(hKey);
-    if (!key)
-        return ERROR_INVALID_HANDLE;
+    uint64_t flags;
+    long rc;
 
     /* Flushing forces persistence I/O; require a read right on the handle so a
      * no-access handle cannot drive disk activity. */
-    {
-        long acc = reg_check_access(hKey, KEY_QUERY_VALUE);
-        if (acc != ERROR_SUCCESS)
-            return acc;
+    flags = reg_enter();
+    rc = reg_handle_key_locked(hKey, KEY_QUERY_VALUE, &key);
+    if (rc == ERROR_SUCCESS) {
+        hives = hive_mask_of(key);
+        all = key == reg_root_hklm || key == reg_root_hku;
     }
+    reg_leave(flags);
+    if (rc != ERROR_SUCCESS)
+        return rc;
 
     /* Nothing persisted yet this boot -- nothing to flush. */
     if (!registry_ready || !hive_table_inited)
@@ -5002,22 +4386,17 @@ long RegFlushKey(HKEY hKey)
 
     /* A key no file holds (it or a key above it is volatile, or it is under no
      * hive) is a no-op success, as in Win32. */
-    hives = hive_mask_of(key);
-    if (hives == 0 && key != reg_root_hklm && key != reg_root_hku)
+    if (hives == 0 && !all)
         return ERROR_SUCCESS;
     if (!vfs_is_mounted('C'))
-        return ERROR_INVALID_HANDLE;
+        return ERROR_NOT_READY;
 
     /* A persisted-root handle (\Registry\Machine, \Registry\User) covers
      * several hives; flush all of them rather than returning a no-op that
      * would silently drop dirty SYSTEM/SOFTWARE/HARDWARE/DEFAULT data.  Only
      * these two roots back hives. */
-    if (key == reg_root_hklm || key == reg_root_hku) {
-        int failures = registry_flush_checked();
-        if (failures > 0)
-            return ERROR_REGISTRY_IO_FAILED;
-        return ERROR_SUCCESS;
-    }
+    if (all)
+        return registry_flush_checked() > 0 ? ERROR_REGISTRY_IO_FAILED : ERROR_SUCCESS;
 
     /* Save only the single hive that holds the key. */
     for (i = 0; i < REG_HIVE_COUNT; i++)
@@ -5054,7 +4433,7 @@ void registry_flush(void)
             return;
         due = 1;
 
-        if (!hive_get_subkey(i)) continue;
+        if (!hive_root_of(i)) continue;
 
         /* Never wait for a save another thread has running: no frame is drawn
          * meanwhile. A mark it leaves is seen later. */
@@ -5096,7 +4475,7 @@ void registry_load_hives(void)
     hive_ensure_dirs();
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
-        reg_key_t *sub = hive_get_subkey(i);
+        reg_key_t *sub = hive_root_of(i);
         uint8_t held = 0, stale = 0;
         int rc;
 
@@ -5104,8 +4483,12 @@ void registry_load_hives(void)
 
         rc = hive_load_best(hive_table[i].path, sub, &held, &stale);   /* none whole: the defaults stay */
         __atomic_store_n(&hive_table[i].held, held, __ATOMIC_SEQ_CST);
-        if (stale)
-            registry_mark_dirty(sub);   /* the next flush puts the hive itself right */
+        if (stale) {
+            uint64_t flags = reg_enter();
+
+            reg_mark_dirty_locked(sub);   /* the next flush puts the hive itself right */
+            reg_leave(flags);
+        }
         if (rc > 0) {
             loaded++;
             klog(LOG_DEBUG, "registry", "Loaded hive: %s (%d values)",

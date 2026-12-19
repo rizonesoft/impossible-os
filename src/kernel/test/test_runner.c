@@ -1014,6 +1014,7 @@ extern void test_register_sched(void);
 extern void test_register_proc_ext(void);
 extern void test_register_kworker(void);
 extern void test_register_registry(void);
+extern void test_register_registry_smp(void);
 extern void test_register_boot_init(void);
 extern void test_register_smp_lifecycle(void);
 extern void test_register_smp_rendezvous(void);
@@ -1243,6 +1244,7 @@ static void test_runner_register_all(void)
 
     /* ABI */
     test_register_registry();
+    test_register_registry_smp();
 
     /* Boot */
     test_register_boot_init();

@@ -289,26 +289,14 @@ static __attribute__((noreturn)) void ke_bugcheck_emit(
 
     /* Write last bugcheck to registry for cross-boot persistence.
      * This is best-effort -- registry may not be available during
-     * early boot crashes. No lock -- we're about to halt. Gated on
-     * persist_registry: the frame-aware fault terminal passes 0 because
-     * RegSetValueEx here (locks + heap) can deadlock or refault when the
-     * interrupted thread was mid-registry-op or the heap is corrupt. */
+     * early boot crashes, and the lock may be held by a CPU that has
+     * stopped: registry_record_stop() waits a bounded time for it. Gated
+     * on persist_registry: the frame-aware fault terminal passes 0 because
+     * a walk of the tree can refault when memory is corrupt. */
     if (persist_registry && kernel_subsystem_ready(SUBSYS_REGISTRY)) {
-        HKEY hk = (HKEY)0;
-        uint32_t disp = 0;
-        if (RegCreateKeyEx((HKEY)(uintptr_t)0x80000002,  /* HKLM */
-                           "SYSTEM\\LastBugCheck", 0, (void *)0, 0, 0,
-                           (void *)0, &hk, &disp) == 0 && hk) {
-            RegSetValueEx(hk, "Code", 0, 4,  /* REG_DWORD */
-                          (const uint8_t *)&code, sizeof(code));
-            uint32_t p1_32 = (uint32_t)p1, p2_32 = (uint32_t)p2;
-            uint32_t p3_32 = (uint32_t)p3, p4_32 = (uint32_t)p4;
-            RegSetValueEx(hk, "Param1", 0, 4, (const uint8_t *)&p1_32, 4);
-            RegSetValueEx(hk, "Param2", 0, 4, (const uint8_t *)&p2_32, 4);
-            RegSetValueEx(hk, "Param3", 0, 4, (const uint8_t *)&p3_32, 4);
-            RegSetValueEx(hk, "Param4", 0, 4, (const uint8_t *)&p4_32, 4);
-            RegCloseKey(hk);
-        }
+        const uint64_t params[4] = { p1, p2, p3, p4 };
+
+        registry_record_stop(code, params, g_last_bugcheck.timestamp * 10000000ULL);
     }
 
     /* Build description string for panic_screen. Includes ALL FOUR bugcheck

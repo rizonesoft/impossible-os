@@ -970,7 +970,7 @@ static void test_registry_rename_separator(void)
     TEST_ASSERT(rc == ERROR_ACCESS_DENIED, "rename of hive root SYSTEM rejected");
 
     /* The HKCR backing key HKLM\SOFTWARE\Classes cannot be renamed either --
-     * reg_resolve_hkcr finds it by name, so a rename would break HKCR. */
+     * reg_hkcr_locked finds it by name, so a rename would break HKCR. */
     rc = RegRenameKey(HKEY_LOCAL_MACHINE, "SOFTWARE\\Classes", "Classes2");
     TEST_ASSERT(rc == ERROR_ACCESS_DENIED, "rename of HKLM\\SOFTWARE\\Classes rejected");
     {
@@ -1083,7 +1083,7 @@ static void test_registry_notify_basic(void)
     RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\NotifyBasic");
 }
 
-/* Subtree vs non-subtree scope; reg_is_descendant primitive. */
+/* Subtree vs non-subtree scope. */
 static void test_registry_notify_subtree(void)
 {
     HKEY hpar, hchild;
@@ -1223,7 +1223,7 @@ static void notify_reentrant_cb(const char *key_path, uint32_t change_type,
     uint32_t v = 1;
     (void)key_path; (void)change_type; (void)value_name; (void)ctx;
     s_notify_fires++;
-    /* Write the watched key again -- this re-enters reg_dispatch_notify. */
+    /* Write the watched key again -- this re-enters the notifications. */
     RegSetValueEx(s_reentrant_key, "R", 0, REG_DWORD, (const uint8_t *)&v, sizeof(v));
 }
 
@@ -1401,6 +1401,152 @@ static void test_registry_notify_deletetree_values(void)
     RegUnregisterNotify(id);
     RegCloseKey(hk);
     RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\NotifyDTV");
+}
+
+/* Each watcher hears once of each kind of change a call made, wherever below it that
+ * was: a copy into a key that was there, and a clear that takes keys and values. */
+static void test_registry_notify_every_change(void)
+{
+    static const uint8_t one = 1;
+    HKEY base = (HKEY)0, k = (HKEY)0;
+    uint64_t name, set, in;
+
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\NotifyAll\\Src\\Kid", 0, NULL, 0, KEY_ALL_ACCESS,
+                         NULL, &k, NULL);
+    (void)RegSetValueEx(k, "V", 0, REG_BINARY, &one, 1);
+    (void)RegCloseKey(k);
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\NotifyAll\\Dst\\Kid", 0, NULL, 0, KEY_ALL_ACCESS,
+                         NULL, &k, NULL);
+    in = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, notify_test_cb, NULL, 0);
+    (void)RegCloseKey(k);
+    TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\NotifyAll\\Dst", 0, KEY_ALL_ACCESS, &base),
+                   ERROR_SUCCESS, "a key to copy into");
+    s_notify_fires = 0;
+    TEST_ASSERT_EQ(RegCopyTree(HKEY_LOCAL_MACHINE, "Software\\NotifyAll\\Src", base), ERROR_SUCCESS,
+                   "a tree is copied");
+    TEST_ASSERT_EQ(s_notify_fires, 1, "a watcher of a key below that was there hears of its value");
+    (void)RegUnregisterNotify(in);
+
+    name = reg_notify_register(base, REG_NOTIFY_CHANGE_NAME, 0, notify_test_cb, NULL, 0);
+    (void)RegSetValueEx(base, "V", 0, REG_BINARY, &one, 1);
+    s_notify_fires = 0;
+    TEST_ASSERT_EQ(RegDeleteTree(base, NULL), ERROR_SUCCESS, "the key is cleared");
+    TEST_ASSERT_EQ(s_notify_fires, 1, "a watcher of names hears of it");
+    (void)RegUnregisterNotify(name);
+    (void)RegCreateKeyEx(base, "Kid", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    (void)RegCloseKey(k);
+    (void)RegSetValueEx(base, "V", 0, REG_BINARY, &one, 1);
+    set = reg_notify_register(base, REG_NOTIFY_CHANGE_LAST_SET, 0, notify_test_cb, NULL, 0);
+    s_notify_fires = 0;
+    (void)RegDeleteTree(base, NULL);
+    TEST_ASSERT_EQ(s_notify_fires, 1, "and so does one of values");
+    (void)RegUnregisterNotify(set);
+    (void)RegCloseKey(base);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\NotifyAll");
+}
+
+/* A value is found through the index: one name compared for each, however many the
+ * key holds and however alike their names begin. */
+static void test_registry_value_index(void)
+{
+    char name[] = "AValueWhoseNameBeginsLikeEveryOther000";
+    uint32_t mark = registry_test_value_pool_swap(0), n, pass, missing = 0;
+    const uint32_t count = 200u;
+    HKEY k = (HKEY)0;
+
+    (void)registry_test_value_pool_swap(mark);
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\ManyValues", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) !=
+        ERROR_SUCCESS) {
+        TEST_ASSERT(0, "a key");
+        return;
+    }
+    for (pass = 0; pass < 2u; pass++) {
+        (void)registry_test_value_compares();
+        for (n = 0; n < count; n++) {
+            uint32_t at = sizeof(name) - 2u, got = 0, size = sizeof(got), type, left = n;
+
+            for (; at > sizeof(name) - 5u; at--, left /= 10u)
+                name[at] = (char)('0' + left % 10u);
+            if (pass == 0)
+                missing += RegSetValueEx(k, name, 0, REG_DWORD, (const uint8_t *)&n, 4) != ERROR_SUCCESS;
+            else
+                missing += RegQueryValueEx(k, name, NULL, &type, (uint8_t *)&got, &size) != ERROR_SUCCESS || got != n;
+        }
+        TEST_ASSERT_EQ(missing, 0u, pass ? "every value is found" : "two hundred values are set");
+        TEST_ASSERT(registry_test_value_compares() <= count + 8u, pass ? "comparing one name each" : "comparing few");
+    }
+    TEST_ASSERT_EQ(RegDeleteValue(k, "avaluewhosenamebeginslikeeveryother007"), ERROR_SUCCESS, "one goes, in any case");
+    TEST_ASSERT_EQ(RegDeleteValue(k, "AValueWhoseNameBeginsLikeEveryOther007"), ERROR_FILE_NOT_FOUND, "and is gone");
+    (void)RegCloseKey(k);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "Software\\ManyValues");
+    (void)registry_test_value_pool_swap(mark);
+}
+
+static uint32_t stop_record_value(const char *name)
+{
+    uint32_t v = 0, size = sizeof(v), type = 0;
+
+    (void)RegReadKeyValue(HKEY_LOCAL_MACHINE, "SYSTEM\\LastBugCheck", name, &type, (uint8_t *)&v, &size);
+    return v;
+}
+
+/* What stopped the system is recorded, and a lock that is never let go does not stop
+ * the stop screen: the record is left out. */
+static void test_registry_stop_record(void)
+{
+    const uint64_t params[4] = { 0x11u, 0x22u, 0x33u, 0x144444444ULL };
+    uint64_t flags;
+    uint32_t v = 0;
+
+    registry_record_stop(0xABCDu, params, 1u);
+    TEST_ASSERT(stop_record_value("Code") == 0xABCDu &&
+                    stop_record_value("Param1") == 0x11u &&
+                    stop_record_value("Param4") == 0x44444444u,
+                "the code and its parameters are kept");
+    flags = registry_test_lock();
+    registry_record_stop(0xFFFFu, params, 1u);
+    registry_test_unlock(flags);
+    v = stop_record_value("Code");
+    TEST_ASSERT_EQ(v, 0xABCDu, "with the lock held it writes nothing, and comes back");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\LastBugCheck");
+}
+
+/* The NT services work on the key a handle is open on: its name and counts in one
+ * answer, a predefined key by its real name, and no delete of one with keys below. */
+static void test_nt_key_by_handle(void)
+{
+    uint8_t buf[sizeof(KEY_BASIC_INFORMATION) + 64u];
+    KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)buf;
+    uint32_t len = 0;
+    static char longer[REG_MAX_VALUE_NAME + 2];
+    UNICODE_STRING us = {0};
+    HKEY k = (HKEY)0, kid = (HKEY)0, next[2] = { (HKEY)0, (HKEY)0 };
+
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch(SSDT_NtQueryKey, (uint64_t)(uintptr_t)HKEY_CLASSES_ROOT, KeyBasicInformation,
+                                           (uint64_t)(uintptr_t)buf, sizeof(buf), (uint64_t)(uintptr_t)&len, 0),
+                   (uint32_t)STATUS_SUCCESS, "HKCR is asked its name");
+    TEST_ASSERT(info->NameLength == 7u && ((const char *)info->Name)[0] == 'C', "which is Classes");
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "Software\\ByHandle\\Kid", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &kid, NULL);
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software\\ByHandle", 0, KEY_ALL_ACCESS, &k);
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch(SSDT_NtDeleteKey, (uint64_t)(uintptr_t)k, 0, 0, 0, 0, 0),
+                   (uint32_t)STATUS_KEY_HAS_CHILDREN, "a key with one below it is not deleted");
+    __builtin_memset(longer, 'L', sizeof(longer));
+    longer[sizeof(longer) - 1u] = '\0';
+    us.Buffer = (uint16_t *)(uintptr_t)longer;
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch(SSDT_NtRenameKey, (uint64_t)(uintptr_t)kid, (uint64_t)(uintptr_t)&us,
+                                           0, 0, 0, 0),
+                   (uint32_t)STATUS_INVALID_PARAMETER, "a name too long is refused, not cut short");
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch(SSDT_NtDeleteKey, (uint64_t)(uintptr_t)kid, 0, 0, 0, 0, 0),
+                   (uint32_t)STATUS_SUCCESS, "one without is");
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch(SSDT_NtDeleteKey, (uint64_t)(uintptr_t)k, 0, 0, 0, 0, 0),
+                   (uint32_t)STATUS_SUCCESS, "and then the first");
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch(SSDT_NtDeleteKey, (uint64_t)(uintptr_t)k, 0, 0, 0, 0, 0),
+                   (uint32_t)STATUS_INVALID_HANDLE, "its handle gone with it");
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software", 0, KEY_READ, &next[0]);
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, "Software", 0, KEY_READ, &next[1]);
+    TEST_ASSERT(next[0] == kid && next[1] == k, "and the next two keys opened get the two slots");
+    (void)RegCloseKey(next[0]);
+    (void)RegCloseKey(next[1]);
 }
 
 static void hive_test_put_u16(uint8_t *buf, uint32_t *pos, uint16_t v)
@@ -1786,6 +1932,10 @@ void test_register_registry(void)
     test_suite_register_cat("Registry: notify rename", test_registry_notify_rename, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify callback mutation", test_registry_notify_callback_mutation, TEST_CAT_ABI);
     test_suite_register_cat("Registry: notify deletetree values", test_registry_notify_deletetree_values, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: notify every change", test_registry_notify_every_change, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: values are found by an index", test_registry_value_index, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: the stop screen's record", test_registry_stop_record, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: NT services by handle", test_nt_key_by_handle, TEST_CAT_ABI);
     test_suite_register_cat("Registry: access enforcement", test_registry_access_enforcement, TEST_CAT_ABI);
     test_suite_register_cat("Registry: API limits", test_registry_api_limits, TEST_CAT_ABI);
     test_suite_register_cat("Registry: reg_check_access", test_reg_check_access_basic, TEST_CAT_ABI);

@@ -17,6 +17,7 @@
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/klog.h"
+#include "kernel/mm/heap.h"
 #include "kernel/sched/task.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_file.h"
@@ -141,18 +142,82 @@ static HKEY nt_reg_resolve_path(const char *nt_path, const char **subpath)
     return (HKEY)0;
 }
 
-/* ---- Helper: extract path from OBJECT_ATTRIBUTES ----------------------- */
+/* ---- Names and paths from a caller ---------------------------------------
+ *
+ * Copied before they are used: the registry reads a name with its lock held and
+ * interrupts off, where a page of the caller's that is not there may not be
+ * touched, and what was checked has to be what is used. */
 
-static const char *reg_oa_path(OBJECT_ATTRIBUTES *oa)
+#define REG_PATH_BYTES 2048u    /* the longest path a service takes, its NUL included */
+
+/* The text at SRC, up to its NUL. Longer than CAP is STATUS_INVALID_PARAMETER, as the
+ * registry says of a name past its limits. */
+static NTSTATUS reg_get_text(char *dst, const char *src, uint32_t cap)
 {
-    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer)
-        return (const char *)0;
-    return (const char *)oa->ObjectName->Buffer;
+    uint32_t pos = 0;
+
+    while (pos < cap) {
+        /* Never past the end of a page: the text may end on the last one there is. */
+        uint32_t n = 64u - (uint32_t)((uintptr_t)(src + pos) & 63u);
+        NTSTATUS st;
+
+        if (n > cap - pos)
+            n = cap - pos;
+        st = nt_get(dst + pos, src + pos, n);
+        if (!NT_SUCCESS(st))
+            return st;
+        for (; n > 0; n--, pos++)
+            if (dst[pos] == '\0')
+                return STATUS_SUCCESS;
+    }
+    return STATUS_INVALID_PARAMETER;
 }
 
-/* ---- Helper: tombstone-aware HKEY resolver (shared by and) ----
- * Forward-declared here; implementation in the block at file-end. */
-static reg_key_t *resolve_hkey(HKEY hkey);
+/* A value or key name; "" when the caller gives none. */
+static NTSTATUS reg_get_name(char name[REG_MAX_VALUE_NAME + 1], const UNICODE_STRING *from)
+{
+    UNICODE_STRING us;
+    NTSTATUS st;
+
+    name[0] = '\0';
+    if (!from)
+        return STATUS_SUCCESS;
+    st = nt_get(&us, from, sizeof(us));
+    if (!NT_SUCCESS(st) || !us.Buffer)
+        return st;
+    return reg_get_text(name, (const char *)us.Buffer, REG_MAX_VALUE_NAME + 1);
+}
+
+/* The path an OBJECT_ATTRIBUTES names, in memory the caller of this frees. */
+static NTSTATUS reg_get_path(char **path, const OBJECT_ATTRIBUTES *from)
+{
+    OBJECT_ATTRIBUTES oa;
+    UNICODE_STRING us;
+    NTSTATUS st;
+
+    *path = (char *)0;
+    if (!from)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_get(&oa, from, sizeof(oa));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (!oa.ObjectName)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_get(&us, oa.ObjectName, sizeof(us));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (!us.Buffer)
+        return STATUS_INVALID_PARAMETER;
+    *path = (char *)kmalloc(REG_PATH_BYTES);
+    if (!*path)
+        return STATUS_NO_MEMORY;
+    st = reg_get_text(*path, (const char *)us.Buffer, REG_PATH_BYTES);
+    if (!NT_SUCCESS(st)) {
+        kfree(*path);
+        *path = (char *)0;
+    }
+    return st;
+}
 
 /* ---- Helper: convert Win32 error to NTSTATUS ---------------------------- */
 
@@ -168,6 +233,7 @@ static NTSTATUS reg_win32_to_nt(long err)
     case ERROR_MORE_DATA:        return STATUS_BUFFER_TOO_SMALL;
     case ERROR_NO_MORE_ITEMS:    return STATUS_NO_MORE_ENTRIES;
     case ERROR_KEY_DELETED:      return STATUS_KEY_DELETED;
+    case ERROR_KEY_HAS_CHILDREN: return STATUS_KEY_HAS_CHILDREN;
     case ERROR_BADDB:            return STATUS_REGISTRY_CORRUPT;
     case ERROR_REGISTRY_IO_FAILED: return STATUS_REGISTRY_IO_FAILED;
     case ERROR_ALREADY_EXISTS:   return STATUS_OBJECT_NAME_COLLISION;
@@ -195,7 +261,7 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
     uint32_t create_options = (uint32_t)a6;
     uint32_t desired_access = (uint32_t)a2;
-    const char *nt_path;
+    char *path;
     const char *subpath;
     HKEY root, result_key;
     uint32_t disp = 0;
@@ -207,23 +273,21 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     if (!out)
         return STATUS_INVALID_PARAMETER;
 
-    nt_path = reg_oa_path(oa);
-    if (!nt_path)
-        return STATUS_INVALID_PARAMETER;
-
     st = a7 ? ProbeForWriteIfUser((void *)a7, sizeof(disp), sizeof(disp)) : STATUS_SUCCESS;
     if (!NT_SUCCESS(st))
         return st;
-
-    root = nt_reg_resolve_path(nt_path, &subpath);
-    if (!root)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
+    st = reg_get_path(&path, oa);
+    if (!NT_SUCCESS(st))
+        return st;
 
     /* Grant the caller-requested DesiredAccess on the returned handle (not a
      * blanket KEY_ALL_ACCESS); per-operation checks enforce it thereafter. */
-    rc = RegCreateKeyEx(root, subpath, 0, (const char *)0,
-                        create_options, desired_access, (void *)0,
-                        &result_key, &disp);
+    root = nt_reg_resolve_path(path, &subpath);
+    rc = !root ? ERROR_FILE_NOT_FOUND
+               : RegCreateKeyEx(root, subpath, 0, (const char *)0,
+                                create_options, desired_access, (void *)0,
+                                &result_key, &disp);
+    kfree(path);
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);
 
@@ -247,25 +311,24 @@ static NTSTATUS NtOpenKey_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
-    const char *nt_path;
+    char *path;
     const char *subpath;
     HKEY root, result_key;
     uint32_t desired_access = (uint32_t)a2;
+    NTSTATUS st;
     long rc;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
 
-    nt_path = reg_oa_path(oa);
-    if (!nt_path)
-        return STATUS_INVALID_PARAMETER;
-
-    root = nt_reg_resolve_path(nt_path, &subpath);
-    if (!root)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
+    st = reg_get_path(&path, oa);
+    if (!NT_SUCCESS(st))
+        return st;
 
     /* Grant the caller-requested DesiredAccess on the returned handle. */
-    rc = RegOpenKeyEx(root, subpath, 0, desired_access, &result_key);
+    root = nt_reg_resolve_path(path, &subpath);
+    rc = root ? RegOpenKeyEx(root, subpath, 0, desired_access, &result_key) : ERROR_FILE_NOT_FOUND;
+    kfree(path);
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);
 
@@ -286,7 +349,7 @@ static NTSTATUS NtOpenKeyEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                     uint64_t a4)
 {
     /* OpenOptions adds REG_OPTION_OPEN_LINK support; for now, delegate
-     * to the same NtOpenKey path (link following is handled by reg_walk_path). */
+     * to the same NtOpenKey path (link following is handled by the path walk). */
     (void)a4;
     return NtOpenKey_handler(a1, a2, a3);
 }
@@ -300,8 +363,6 @@ static NTSTATUS NtOpenKeyEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 static NTSTATUS NtDeleteKey_handler(uint64_t a1)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
-    reg_key_t *key;
-    long rc;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -310,28 +371,9 @@ static NTSTATUS NtDeleteKey_handler(uint64_t a1)
     if (RegIsPredefinedKey(hkey))
         return STATUS_ACCESS_DENIED;
 
-    /* NtDeleteKey takes a handle to the key itself (not parent + subkey).
-     * Route through resolve_hkey for tombstone-aware liveness check. */
-    key = resolve_hkey(hkey);
-    if (!key)
-        return STATUS_INVALID_HANDLE;
-
-    /* The direct-pointer NT path bypasses the Win32 RegDeleteKey chokepoint;
-     * enforce DELETE access on the handle so a read-only handle cannot delete. */
-    if (reg_check_access(hkey, DELETE) != ERROR_SUCCESS)
-        return STATUS_ACCESS_DENIED;
-
-    /* Return the specific NT status for children before the generic delete */
-    if (key->child_count > 0)
-        return STATUS_KEY_HAS_CHILDREN;
-
-    rc = RegDeleteKeyDirect(key);
-    if (rc != ERROR_SUCCESS)
-        return reg_win32_to_nt(rc);
-
-    /* Close the handle */
-    RegCloseKey(hkey);
-    return STATUS_SUCCESS;
+    /* The handle, its rights, the key's children and the delete in one step; the
+     * handle goes with the key. */
+    return reg_win32_to_nt(reg_delete_key(hkey));
 }
 
 /* ======================================================================== */
@@ -354,7 +396,7 @@ static NTSTATUS NtSetValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const uint8_t *data = (const uint8_t *)a5;
     uint32_t data_size = (uint32_t)a6;
     uint8_t value[REG_MAX_VALUE_SIZE];
-    const char *name_str;
+    char name[REG_MAX_VALUE_NAME + 1];
     NTSTATUS st;
     long rc;
 
@@ -363,10 +405,11 @@ static NTSTATUS NtSetValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    name_str = (vname && vname->Buffer) ? (const char *)vname->Buffer : "";
-
     if (!data && data_size > 0)
         return STATUS_ACCESS_VIOLATION;
+    st = reg_get_name(name, vname);
+    if (!NT_SUCCESS(st))
+        return st;
     /* An over-long value is refused before its data is read. */
     if (data && data_size <= sizeof(value)) {
         st = nt_get(value, data, data_size);
@@ -374,7 +417,7 @@ static NTSTATUS NtSetValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             return st;
         data = value;
     }
-    rc = RegSetValueEx(hkey, name_str, 0, type, data, data_size);
+    rc = RegSetValueEx(hkey, name, 0, type, data, data_size);
     return reg_win32_to_nt(rc);
 }
 
@@ -398,31 +441,25 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     void *buffer = (void *)a4;
     uint32_t buf_len = (uint32_t)a5;
     uint32_t *result_len = (uint32_t *)a6;
-    const char *name_str;
     uint32_t type = 0;
     uint8_t data[REG_MAX_VALUE_SIZE];
     uint32_t data_size = REG_MAX_VALUE_SIZE;
     _Alignas(8) uint8_t out[REG_REPLY_MAX];
     char name[REG_MAX_VALUE_NAME + 1];
-    long rc;
     uint32_t name_len;
+    NTSTATUS st;
+    long rc;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    name_str = (vname && vname->Buffer) ? (const char *)vname->Buffer : "";
-    /* One copy, so the name that is found is the name that is reported. */
-    for (name_len = 0; name_len <= REG_MAX_VALUE_NAME; name_len++) {
-        name[name_len] = name_str[name_len];
-        if (!name[name_len])
-            break;
-    }
-    if (name_len > REG_MAX_VALUE_NAME)
-        return STATUS_INVALID_PARAMETER;
-    name_str = name;
+    st = reg_get_name(name, vname);
+    if (!NT_SUCCESS(st))
+        return st;
+    name_len = nt_reg_strlen(name);
 
     /* Query the value via Win32 API */
-    rc = RegQueryValueEx(hkey, name_str, (uint32_t *)0, &type, data, &data_size);
+    rc = RegQueryValueEx(hkey, name, (uint32_t *)0, &type, data, &data_size);
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);
 
@@ -436,7 +473,7 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             info->Type = type;
             info->NameLength = name_len;
             if (name_len > 0)
-                nt_reg_memcpy(info->Name, name_str, name_len);
+                nt_reg_memcpy(info->Name, name, name_len);
         }
         return reg_reply(buffer, buf_len, result_len, out, needed);
     }
@@ -451,7 +488,7 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             info->DataOffset = (uint32_t)(__builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len);
             info->DataLength = data_size;
             if (name_len > 0)
-                nt_reg_memcpy(info->Name, name_str, name_len);
+                nt_reg_memcpy(info->Name, name, name_len);
             if (data_size > 0)
                 nt_reg_memcpy(out + info->DataOffset, data, data_size);
         }
@@ -486,16 +523,69 @@ static NTSTATUS NtDeleteValueKey_handler(uint64_t a1, uint64_t a2)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     UNICODE_STRING *vname = (UNICODE_STRING *)a2;
-    const char *name_str;
-    long rc;
+    char name[REG_MAX_VALUE_NAME + 1];
+    NTSTATUS st;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    name_str = (vname && vname->Buffer) ? (const char *)vname->Buffer : "";
+    st = reg_get_name(name, vname);
+    return NT_SUCCESS(st) ? reg_win32_to_nt(RegDeleteValue(hkey, name)) : st;
+}
 
-    rc = RegDeleteValue(hkey, name_str);
-    return reg_win32_to_nt(rc);
+/* ---- A key's record, for NtEnumerateKey and NtQueryKey ------------------- */
+
+/* Only a full record that will be written needs the longest names, which walk every
+ * child and value. */
+static int reg_wants_longest(KEY_INFORMATION_CLASS info_class, const void *buffer, uint32_t buf_len)
+{
+    return info_class == KeyFullInformation && buffer && buf_len >= (uint32_t)sizeof(KEY_FULL_INFORMATION);
+}
+
+static NTSTATUS reg_key_reply(KEY_INFORMATION_CLASS info_class, const reg_key_info_t *key,
+                              void *buffer, uint32_t buf_len, uint32_t *result_len)
+{
+    _Alignas(8) uint8_t out[REG_REPLY_MAX];
+    uint32_t name_len = nt_reg_strlen(key->name);
+    uint32_t needed;
+
+    nt_reg_memset(out, 0, sizeof(KEY_FULL_INFORMATION));
+    switch (info_class) {
+    case KeyBasicInformation: {
+        KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)out;
+
+        needed = __builtin_offsetof(KEY_BASIC_INFORMATION, Name) + name_len;
+        info->LastWriteTime = key->last_write;
+        info->NameLength = name_len;
+        nt_reg_memcpy(info->Name, key->name, name_len);
+        break;
+    }
+    case KeyNameInformation: {
+        KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)out;
+
+        needed = __builtin_offsetof(KEY_NAME_INFORMATION, Name) + name_len;
+        info->NameLength = name_len;
+        nt_reg_memcpy(info->Name, key->name, name_len);
+        break;
+    }
+    case KeyFullInformation: {
+        KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)out;
+
+        needed = sizeof(KEY_FULL_INFORMATION);
+        info->LastWriteTime = key->last_write;
+        info->ClassOffset = (uint32_t)-1;  /* no class string */
+        info->SubKeys = key->sub_keys;
+        info->MaxNameLen = key->max_subkey_len;
+        info->Values = key->values;
+        info->MaxValueNameLen = key->max_value_name;
+        info->MaxValueDataLen = key->max_value_data;
+        break;
+    }
+    case KeyNodeInformation:
+    default:
+        return STATUS_INVALID_PARAMETER;
+    }
+    return reg_reply(buffer, buf_len, result_len, out, needed);
 }
 
 /* ======================================================================== */
@@ -518,91 +608,17 @@ static NTSTATUS NtEnumerateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     void *buffer = (void *)a4;
     uint32_t buf_len = (uint32_t)a5;
     uint32_t *result_len = (uint32_t *)a6;
-    char name[REG_MAX_KEY_NAME + 1];
-    uint32_t name_size = REG_MAX_KEY_NAME + 1;
-    uint64_t last_write = 0;
-    _Alignas(8) uint8_t out[REG_REPLY_MAX];
+    reg_key_info_t info;
     long rc;
-    uint32_t name_len;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    /* Only the basic record carries this time; the full one reads its own. */
-    rc = RegEnumKeyEx(hkey, index, name, &name_size, (uint32_t *)0, (char *)0, (uint32_t *)0,
-                      info_class == KeyBasicInformation ? &last_write : (uint64_t *)0);
-    if (rc == ERROR_NO_MORE_ITEMS)
-        return STATUS_NO_MORE_ENTRIES;
-    if (rc != ERROR_SUCCESS)
-        return reg_win32_to_nt(rc);
-
-    name_len = nt_reg_strlen(name);
-
-    switch (info_class) {
-    case KeyBasicInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_BASIC_INFORMATION, Name) + name_len;
-        {
-            KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->LastWriteTime = last_write;
-            info->TitleIndex = 0;
-            info->NameLength = name_len;
-            if (name_len > 0)
-                nt_reg_memcpy(info->Name, name, name_len);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyNameInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_NAME_INFORMATION, Name) + name_len;
-        {
-            KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->NameLength = name_len;
-            if (name_len > 0)
-                nt_reg_memcpy(info->Name, name, name_len);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyFullInformation: {
-        /* Read the child's metadata directly under the parent's enumeration
-         * right -- an access-capped re-open of the child would spuriously fail
-         * for an enumeration-only handle and would convert LastWriteTime twice. */
-        uint32_t needed = sizeof(KEY_FULL_INFORMATION);
-
-        /* A record that cannot be written needs no walk of the child. */
-        if (!buffer || buf_len < needed)
-            return reg_reply(buffer, buf_len, result_len, out, needed);
-        {
-            uint32_t sub_keys = 0, child_values = 0;
-            uint32_t max_subkey_len = 0, max_value_name_len = 0, max_value_data_len = 0;
-            uint64_t child_last_write = 0;
-            long q_rc = reg_query_child_full_info(hkey, name,
-                            &sub_keys, &child_values, &max_subkey_len,
-                            &max_value_name_len, &max_value_data_len,
-                            &child_last_write);
-            if (q_rc != ERROR_SUCCESS)
-                return reg_win32_to_nt(q_rc);
-            {
-                KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)out;
-                nt_reg_memset(out, 0, needed);
-                info->LastWriteTime = child_last_write;
-                info->TitleIndex = 0;
-                info->ClassOffset = (uint32_t)-1;
-                info->ClassLength = 0;
-                info->SubKeys = sub_keys;
-                info->MaxNameLen = max_subkey_len;
-                info->MaxClassLen = 0;
-                info->Values = child_values;
-                info->MaxValueNameLen = max_value_name_len;
-                info->MaxValueDataLen = max_value_data_len;
-            }
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyNodeInformation:
-    default:
-        return STATUS_INVALID_PARAMETER;
-    }
+    /* The child is described under the right to list its parent: opening it would fail
+     * for a handle that may only list. */
+    rc = reg_enum_key(hkey, index, reg_wants_longest(info_class, buffer, buf_len), &info);
+    return rc == ERROR_SUCCESS ? reg_key_reply(info_class, &info, buffer, buf_len, result_len)
+                               : reg_win32_to_nt(rc);
 }
 
 /* ======================================================================== */
@@ -713,112 +729,20 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     void *buffer = (void *)a3;
     uint32_t buf_len = (uint32_t)a4;
     uint32_t *result_len = (uint32_t *)a5;
-    uint32_t sub_keys = 0, values = 0;
-    uint32_t max_subkey_len = 0, max_value_name_len = 0, max_value_data_len = 0;
-    uint64_t last_write = 0;
-    _Alignas(8) uint8_t out[REG_REPLY_MAX];
+    reg_key_info_t info;
     long rc;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    /* Only a full record that will be written needs the longest names, which
-     * walk every child and value; only a record that holds the time reads it. */
-    {
-        int full = info_class == KeyFullInformation && buffer &&
-                   buf_len >= (uint32_t)sizeof(KEY_FULL_INFORMATION);
-
-        rc = RegQueryInfoKey(hkey, (char *)0, (uint32_t *)0, (uint32_t *)0,
-                             &sub_keys, full ? &max_subkey_len : (uint32_t *)0, (uint32_t *)0,
-                             &values, full ? &max_value_name_len : (uint32_t *)0,
-                             full ? &max_value_data_len : (uint32_t *)0, (uint32_t *)0,
-                             info_class == KeyBasicInformation || full ? &last_write : (uint64_t *)0);
-    }
-    if (rc != ERROR_SUCCESS)
-        return reg_win32_to_nt(rc);
-
-    /* Resolve HKEY to reg_key_t* safely: handles predefined sentinels
-     * and tombstoned user handles uniformly via resolve_hkey. */
-    {
-        reg_key_t *resolved_key = resolve_hkey(hkey);
-
-    switch (info_class) {
-    case KeyBasicInformation: {
-        uint32_t name_len = resolved_key ? nt_reg_strlen(resolved_key->name) : 0;
-        uint32_t needed = __builtin_offsetof(KEY_BASIC_INFORMATION, Name) + name_len;
-        {
-            KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->LastWriteTime = last_write;
-            info->TitleIndex = 0;
-            info->NameLength = name_len;
-            if (name_len > 0 && resolved_key)
-                nt_reg_memcpy(info->Name, resolved_key->name, name_len);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyFullInformation: {
-        uint32_t needed = sizeof(KEY_FULL_INFORMATION);
-        {
-            KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->LastWriteTime = last_write;
-            info->TitleIndex = 0;
-            info->ClassOffset = (uint32_t)-1;  /* no class string */
-            info->ClassLength = 0;
-            info->SubKeys = sub_keys;
-            info->MaxNameLen = max_subkey_len;
-            info->MaxClassLen = 0;
-            info->Values = values;
-            info->MaxValueNameLen = max_value_name_len;
-            info->MaxValueDataLen = max_value_data_len;
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyNameInformation: {
-        uint32_t name_len = resolved_key ? nt_reg_strlen(resolved_key->name) : 0;
-        uint32_t needed = __builtin_offsetof(KEY_NAME_INFORMATION, Name) + name_len;
-        {
-            KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->NameLength = name_len;
-            if (name_len > 0 && resolved_key)
-                nt_reg_memcpy(info->Name, resolved_key->name, name_len);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    default:
-        return STATUS_INVALID_PARAMETER;
-    }
-    } /* end resolved_key block */
+    rc = reg_query_key(hkey, reg_wants_longest(info_class, buffer, buf_len), &info);
+    return rc == ERROR_SUCCESS ? reg_key_reply(info_class, &info, buffer, buf_len, result_len)
+                               : reg_win32_to_nt(rc);
 }
 
 /* ============================================================================
  * Advanced Registry Operations
  * ============================================================================ */
-
-/* ---- Helper: resolve HKEY handle to reg_key_t safely -------------------- */
-
-/* Returns NULL for NULL/invalid/tombstoned handles. Tombstoned keys have
- * name[0] == '\0' after delete/unload, which we treat as "stale handle"
- * and refuse to return (minimal handle-liveness enforcement pending full
- * refcount tracking -> XREF: 02-kernel-core/TODO-14-registry-completion.md
- * (registry syscalls)). */
-static reg_key_t *resolve_hkey(HKEY hkey)
-{
-    reg_key_t *k;
-
-    if (!hkey)
-        return (reg_key_t *)0;
-    if (RegIsPredefinedKey(hkey))
-        return reg_resolve_predefined(hkey);
-    k = hkey->key;
-    if (!k || k->name[0] == '\0')  /* tombstone check */
-        return (reg_key_t *)0;
-    return k;
-}
-
-/* ---- Helper: resolve FILE handle from current task to VFS path --------- */
 
 /* ======================================================================== */
 /* NtFlushKey (SSDT 0x009C)                                                */
@@ -833,23 +757,17 @@ static reg_key_t *resolve_hkey(HKEY hkey)
 static NTSTATUS NtFlushKey_handler(uint64_t a1)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
-    reg_key_t *key;
     long wrc;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    key = resolve_hkey(hkey);
-    if (!key)
-        return STATUS_INVALID_HANDLE;
-
     /* Per-hive flush: only the hive containing hkey is saved, so an unrelated
      * dirty hive's I/O error cannot fail this call. */
     wrc = RegFlushKey(hkey);
-    /* ERROR_INVALID_HANDLE here means C: is not mounted (the handle was already
-     * validated above) -- treat as a no-op success.  Every other non-success
-     * (ACCESS_DENIED, REGISTRY_IO_FAILED) is surfaced. */
-    if (wrc == ERROR_SUCCESS || wrc == ERROR_INVALID_HANDLE)
+    /* With C: not mounted there is nowhere to flush to: a no-op success. Every
+     * other failure (a handle closed meanwhile included) is surfaced. */
+    if (wrc == ERROR_SUCCESS || wrc == ERROR_NOT_READY)
         return STATUS_SUCCESS;
     return reg_win32_to_nt(wrc);
 }
@@ -879,29 +797,18 @@ static NTSTATUS NtRenameKey_handler(uint64_t a1, uint64_t a2)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     UNICODE_STRING *nn = (UNICODE_STRING *)a2;
-    reg_key_t *key;
-    const char *name_str;
-    long rc;
+    char name[REG_MAX_VALUE_NAME + 1];
+    NTSTATUS st;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
-    if (!nn || !nn->Buffer)
+    if (!nn)
         return STATUS_INVALID_PARAMETER;
     if (RegIsPredefinedKey(hkey))
         return STATUS_ACCESS_DENIED;
 
-    key = resolve_hkey(hkey);
-    if (!key)
-        return STATUS_INVALID_HANDLE;
-
-    /* Direct-pointer path bypasses the Win32 chokepoint; renaming destroys the
-     * old key name, so require DELETE on the handle. */
-    if (reg_check_access(hkey, DELETE) != ERROR_SUCCESS)
-        return STATUS_ACCESS_DENIED;
-
-    name_str = (const char *)nn->Buffer;
-    rc = RegRenameKeyDirect(key, name_str);
-    return reg_win32_to_nt(rc);
+    st = reg_get_name(name, nn);
+    return NT_SUCCESS(st) ? reg_win32_to_nt(RegRenameKey(hkey, (const char *)0, name)) : st;
 }
 
 /* ======================================================================== */
@@ -917,15 +824,11 @@ static NTSTATUS NtRenameKey_handler(uint64_t a1, uint64_t a2)
 static NTSTATUS NtSaveKey_handler(uint64_t a1, uint64_t a2)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
-    reg_key_t *key;
+    long rc;
 
     (void)a2;
 
     if (!hkey)
-        return STATUS_INVALID_HANDLE;
-
-    key = resolve_hkey(hkey);
-    if (!key)
         return STATUS_INVALID_HANDLE;
 
     /* Subtree export is gated on SeBackupPrivilege (mirrors the Win32
@@ -933,8 +836,9 @@ static NTSTATUS NtSaveKey_handler(uint64_t a1, uint64_t a2)
      * is deferred to the registry save/restore completion work, so a caller
      * that passes the privilege gate gets STATUS_NOT_SUPPORTED, not a spurious
      * privilege denial. */
-    if (reg_check_access(hkey, KEY_READ) != ERROR_SUCCESS)
-        return STATUS_ACCESS_DENIED;
+    rc = reg_check_access(hkey, KEY_READ);
+    if (rc != ERROR_SUCCESS)
+        return reg_win32_to_nt(rc);
     if (!SeSinglePrivilegeCheck(&SeBackupPrivilege, ssdt_previous_mode()))
         return STATUS_PRIVILEGE_NOT_HELD;
     return STATUS_NOT_SUPPORTED;   /* FileHandle->hive body deferred */
@@ -953,23 +857,20 @@ static NTSTATUS NtSaveKey_handler(uint64_t a1, uint64_t a2)
 static NTSTATUS NtRestoreKey_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
-    reg_key_t *key;
+    long rc;
 
     (void)a2; (void)a3;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    key = resolve_hkey(hkey);
-    if (!key)
-        return STATUS_INVALID_HANDLE;
-
     /* Subtree import is gated on SeRestorePrivilege (mirrors the Win32
      * RegRestoreKey ordering). The FileHandle-to-path resolution + atomic
      * replace body is deferred to the registry save/restore completion work, so
      * a caller past the privilege gate gets STATUS_NOT_SUPPORTED. */
-    if (reg_check_access(hkey, KEY_WRITE) != ERROR_SUCCESS)
-        return STATUS_ACCESS_DENIED;
+    rc = reg_check_access(hkey, KEY_WRITE);
+    if (rc != ERROR_SUCCESS)
+        return reg_win32_to_nt(rc);
     if (!SeSinglePrivilegeCheck(&SeRestorePrivilege, ssdt_previous_mode()))
         return STATUS_PRIVILEGE_NOT_HELD;
     return STATUS_NOT_SUPPORTED;   /* FileHandle->hive body deferred */
@@ -986,30 +887,29 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
 {
     OBJECT_ATTRIBUTES *target_oa = (OBJECT_ATTRIBUTES *)a1;
     OBJECT_ATTRIBUTES *source_oa = (OBJECT_ATTRIBUTES *)a2;
-    const char *target_path;
-    const char *source_path;
-    const char *subpath;
+    char *target, *source;
+    const char *subpath, *file;
+    NTSTATUS st;
     HKEY root;
+    long rc;
 
-    if (!target_oa || !target_oa->ObjectName || !target_oa->ObjectName->Buffer)
-        return STATUS_INVALID_PARAMETER;
-    if (!source_oa || !source_oa->ObjectName || !source_oa->ObjectName->Buffer)
-        return STATUS_INVALID_PARAMETER;
-
-    target_path = (const char *)target_oa->ObjectName->Buffer;
-    source_path = (const char *)source_oa->ObjectName->Buffer;
+    st = reg_get_path(&target, target_oa);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = reg_get_path(&source, source_oa);
+    if (!NT_SUCCESS(st)) {
+        kfree(target);
+        return st;
+    }
 
     /* Strip \??\ device namespace prefix from source path if present */
-    if (source_path[0] == '\\' && source_path[1] == '?' &&
-        source_path[2] == '?' && source_path[3] == '\\')
-        source_path += 4;
+    file = nt_reg_prefix(source, "\\??\\") ? source + 4 : source;
 
-    /* Resolve target registry path to a root + subpath */
-    root = nt_reg_resolve_path(target_path, &subpath);
-    if (!root)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-
-    return reg_win32_to_nt(hive_load_key(source_path, root, subpath));
+    root = nt_reg_resolve_path(target, &subpath);
+    rc = root ? hive_load_key(file, root, subpath) : ERROR_FILE_NOT_FOUND;
+    kfree(source);
+    kfree(target);
+    return reg_win32_to_nt(rc);
 }
 
 /* ======================================================================== */
@@ -1021,38 +921,22 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
 static NTSTATUS NtUnloadKey_handler(uint64_t a1)
 {
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a1;
-    const char *nt_path;
     const char *subpath;
-    HKEY root, key;
-    reg_key_t *rk;
+    NTSTATUS st;
+    char *path;
+    HKEY root;
     long rc;
 
-    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer)
-        return STATUS_INVALID_PARAMETER;
-
-    nt_path = (const char *)oa->ObjectName->Buffer;
-    root = nt_reg_resolve_path(nt_path, &subpath);
-    if (!root)
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-
+    st = reg_get_path(&path, oa);
+    if (!NT_SUCCESS(st))
+        return st;
+    root = nt_reg_resolve_path(path, &subpath);
     /* Must specify a specific subkey; cannot unload a root */
-    if (!subpath || subpath[0] == '\0')
-        return STATUS_ACCESS_DENIED;
-
-    rc = RegOpenKeyEx(root, subpath, 0, KEY_ALL_ACCESS, &key);
-    if (rc != ERROR_SUCCESS)
-        return reg_win32_to_nt(rc);
-
-    rk = key->key;
-    if (!rk) {
-        RegCloseKey(key);
-        return STATUS_INVALID_HANDLE;
-    }
-
-    rc = RegUnloadHive(rk);
-
-    /* Close the handle; the underlying key is gone after unload */
-    RegCloseKey(key);
+    if (!root)
+        rc = ERROR_FILE_NOT_FOUND;
+    else
+        rc = subpath[0] == '\0' ? ERROR_ACCESS_DENIED : reg_unload_key(root, subpath);
+    kfree(path);
     return reg_win32_to_nt(rc);
 }
 

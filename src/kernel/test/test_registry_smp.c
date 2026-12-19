@@ -1,0 +1,490 @@
+/* ============================================================================
+ * test_registry_smp.c -- the registry used from two CPUs at once
+ *
+ * The other CPU runs its side in a deferred call aimed at it. A round that has to
+ * collide starts both sides from one barrier. The key pool never gives a slot back,
+ * so a test returns its mark to where it found it once its keys are gone and the
+ * other CPU is done.
+ * ============================================================================ */
+
+#ifdef KERNEL_TESTS
+
+#include "kernel/test/test.h"
+#include "kernel/types.h"
+#include "kernel/nt/nt_types.h"
+#include "kernel/nt/ntstatus.h"
+#include "kernel/nt/service_numbers.h"
+#include "kernel/nt/ssdt.h"
+#include "kernel/sched/dpc.h"
+#include "kernel/sched/irql.h"
+#include "kernel/smp.h"
+#include "registry.h"
+#include "test_two_cpus.h"
+
+#define RS_BASE     "Software\\SmpTest"
+#define RS_SPINS    400000000u          /* a wait that gives up: seconds, never reached */
+#define RS_BATCHES  40u
+#define RS_ROUNDS   25u                 /* a batch: at most four keys a round */
+
+typedef void (*rs_side_fn)(void);
+
+static KDPC       s_rs_dpc;
+static rs_side_fn  s_rs_side;
+static uint32_t    s_rs_done;           /* the other CPU's side has returned */
+static uint32_t    s_rs_over;           /* this CPU's side is at its end */
+static uint32_t    s_rs_lost;           /* one never did: its state is still in use */
+static uint32_t    s_rs_at[2];          /* the last barrier each side reached */
+static uint32_t    s_rs_stop;           /* a side gave up waiting: both leave */
+
+static void rs_dpc(KDPC *dpc, void *context, void *arg1, void *arg2)
+{
+    (void)dpc; (void)context; (void)arg1; (void)arg2;
+    s_rs_side();
+    __atomic_store_n(&s_rs_done, 1u, __ATOMIC_RELEASE);
+}
+
+static int rs_wait(const uint32_t *word, uint32_t want)
+{
+    uint32_t spins = 0;
+
+    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) < want) {
+        if (++spins == RS_SPINS || __atomic_load_n(&s_rs_stop, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&s_rs_stop, 1u, __ATOMIC_RELEASE);
+            return 0;
+        }
+        __asm__ volatile ("pause");
+    }
+    return 1;
+}
+
+/* Both sides meet at step `n`, counted from 1. 0: the other did not come. */
+static int rs_meet(uint32_t side, uint32_t n)
+{
+    __atomic_store_n(&s_rs_at[side], n, __ATOMIC_RELEASE);
+    return rs_wait(&s_rs_at[side ^ 1u], n);
+}
+
+/* Run `fn` on another CPU. 0 (and a skip) when there is none. */
+int test_other_cpu_start(rs_side_fn fn)
+{
+    uint32_t slot, me = smp_this_cpu()->cpu_id;
+
+    if (__atomic_load_n(&s_rs_lost, __ATOMIC_ACQUIRE)) {
+        TEST_ASSERT(0, "the other CPU never came back from an earlier test");
+        return 0;
+    }
+    for (slot = 0; slot < MAX_CPUS; slot++)
+        if (slot != me && smp_cpu_is_online(slot))
+            break;
+    if (slot == MAX_CPUS) {
+        TEST_SKIP("one CPU");
+        return 0;
+    }
+    s_rs_side = fn;
+    s_rs_done = s_rs_stop = s_rs_over = 0;
+    s_rs_at[0] = s_rs_at[1] = 0;
+    KeInitializeDpc(&s_rs_dpc, rs_dpc, (void *)0);
+    KeSetTargetProcessorDpc(&s_rs_dpc, (uint8_t)slot);
+    (void)KeInsertQueueDpc(&s_rs_dpc, (void *)0, (void *)0);
+    return 1;
+}
+
+int test_other_cpu_wanted(void)
+{
+    return !__atomic_load_n(&s_rs_over, __ATOMIC_ACQUIRE);
+}
+
+int test_other_cpu_finish(void)
+{
+    uint32_t spins = 0;
+
+    __atomic_store_n(&s_rs_over, 1u, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&s_rs_done, __ATOMIC_ACQUIRE) && ++spins < RS_SPINS)
+        __asm__ volatile ("pause");
+    if (!__atomic_load_n(&s_rs_done, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&s_rs_lost, 1u, __ATOMIC_RELEASE);
+    TEST_ASSERT(s_rs_done && !s_rs_stop, "the other CPU did its part");
+    return !s_rs_lost;
+}
+
+static uint32_t rs_pool_mark(void)
+{
+    uint32_t mark = registry_test_key_pool_swap(0);
+
+    (void)registry_test_key_pool_swap(mark);
+    return mark;
+}
+
+/* Make HKLM\Software\SmpTest\<name>, or open it, and close it again. 1: made here. */
+static int rs_make(const char *path, uint32_t options)
+{
+    uint32_t disp = 0;
+    HKEY k = (HKEY)0;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, NULL, options, KEY_ALL_ACCESS, NULL, &k, &disp) != ERROR_SUCCESS)
+        return 0;
+    (void)RegCloseKey(k);
+    return disp == REG_CREATED_NEW_KEY;
+}
+
+/* ---- Making, listing and deleting ---- */
+
+static uint32_t s_rs_made[2], s_rs_bad[2];
+
+static void rs_churn(uint32_t side)
+{
+    static const char *const own[2] = { RS_BASE "\\Cpu0", RS_BASE "\\Cpu1" };
+    static const uint8_t data[4] = { 1, 2, 3, 4 };
+    uint32_t i;
+
+    if (!rs_meet(side, 1u))
+        return;
+    for (i = 0; i < RS_ROUNDS; i++) {
+        char name[REG_MAX_KEY_NAME + 1];
+        uint32_t len = sizeof(name), n, type, size = 4;
+        uint8_t got[4] = { 0 };
+        HKEY k = (HKEY)0, base = (HKEY)0;
+
+        s_rs_made[side] += (uint32_t)rs_make(own[side], 0);
+        s_rs_made[side] += (uint32_t)rs_make(RS_BASE "\\Both", 0);
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, own[side], 0, KEY_ALL_ACCESS, &k) != ERROR_SUCCESS ||
+            RegSetValueEx(k, "V", 0, REG_BINARY, data, 4) != ERROR_SUCCESS ||
+            RegQueryValueEx(k, "V", NULL, &type, got, &size) != ERROR_SUCCESS || size != 4 || got[3] != 4)
+            s_rs_bad[side]++;           /* nobody else touches this key */
+        (void)RegCloseKey(k);
+        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, RS_BASE, 0, KEY_READ, &base) != ERROR_SUCCESS ||
+            RegQueryInfoKey(base, NULL, NULL, NULL, &n, NULL, NULL, NULL, NULL, NULL, NULL, NULL) != ERROR_SUCCESS ||
+            n == 0 || n > 3u || RegEnumKeyEx(base, 0, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            s_rs_bad[side]++;           /* its own key is there, so one to three are */
+        (void)RegCloseKey(base);
+        (void)RegDeleteKey(HKEY_LOCAL_MACHINE, RS_BASE "\\Both");
+        if (RegDeleteKey(HKEY_LOCAL_MACHINE, own[side]) != ERROR_SUCCESS)
+            s_rs_bad[side]++;
+    }
+}
+
+static void rs_churn_other(void) { rs_churn(1u); }
+
+/* Two CPUs make, fill, list and delete keys under one parent, a key of their own and
+ * one both want: no change is lost, and no slot of the pool is given out twice. */
+static void test_registry_smp_churn(void)
+{
+    uint32_t batch, made = 0, used = 0, bad = 0, keys = 0, values = 0;
+    HKEY base = (HKEY)0;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &base, NULL) != ERROR_SUCCESS) {
+        TEST_ASSERT(0, "a key to work under");
+        return;
+    }
+    for (batch = 0; batch < RS_BATCHES; batch++) {
+        uint32_t mark = rs_pool_mark();
+        uint32_t vmark = registry_test_value_pool_swap(0);
+
+        (void)registry_test_value_pool_swap(vmark);
+        s_rs_made[0] = s_rs_made[1] = s_rs_bad[0] = s_rs_bad[1] = 0;
+        if (!test_other_cpu_start(rs_churn_other))
+            break;
+        rs_churn(0);
+        if (!test_other_cpu_finish())
+            return;
+        (void)RegDeleteKey(HKEY_LOCAL_MACHINE, RS_BASE "\\Both");
+        made += s_rs_made[0] + s_rs_made[1];
+        bad += s_rs_bad[0] + s_rs_bad[1];
+        used += registry_test_key_pool_swap(mark) - mark;
+        (void)registry_test_value_pool_swap(vmark);
+    }
+    if (batch == RS_BATCHES) {
+        TEST_ASSERT_EQ(bad, 0u, "every call on a key of its own does what it says");
+        TEST_ASSERT(made >= 2u * RS_BATCHES * RS_ROUNDS, "each made its own every time");
+        TEST_ASSERT_EQ(used, made, "and each key made took one slot");
+        TEST_ASSERT_EQ(RegQueryInfoKey(base, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL),
+                       ERROR_SUCCESS, "the parent is asked");
+        TEST_ASSERT(keys == 0 && values == 0 && RegEnumKeyEx(base, 0, (char[8]){0}, &(uint32_t){8}, NULL, NULL, NULL,
+                                                             NULL) == ERROR_NO_MORE_ITEMS,
+                    "and none is left");
+    }
+    (void)RegCloseKey(base);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
+/* ---- Two calls that want the same key ---- */
+
+#define RS_RACES 60u
+
+enum rs_race { RS_RACE_CREATE, RS_RACE_RENAME, RS_RACE_DELETE, RS_RACE_REUSE, RS_RACE_KINDS };
+
+static enum rs_race s_rs_race;
+static long         s_rs_rc[2];
+static HKEY         s_rs_handle;
+static HKEY         s_rs_again;         /* opened in its slot, until the race is judged */
+
+static void rs_race_one(uint32_t side)
+{
+    switch (s_rs_race) {
+    case RS_RACE_CREATE:                /* one wants it kept, the other volatile */
+        s_rs_rc[side] = rs_make(RS_BASE "\\Race", side ? REG_OPTION_VOLATILE : 0u);
+        break;
+    case RS_RACE_RENAME:                /* two keys want one name */
+        s_rs_rc[side] = RegRenameKey(HKEY_LOCAL_MACHINE, side ? RS_BASE "\\B" : RS_BASE "\\A", "Race");
+        break;
+    case RS_RACE_DELETE:                /* a key renamed while it is deleted */
+        s_rs_rc[side] = side ? RegDeleteKey(HKEY_LOCAL_MACHINE, RS_BASE "\\A")
+                             : RegRenameKey(HKEY_LOCAL_MACHINE, RS_BASE "\\A", "Race");
+        break;
+    case RS_RACE_REUSE:                 /* a handle closed and its slot given to another key */
+        if (side) {
+            (void)RegCloseKey(s_rs_handle);
+            (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\B", 0, KEY_READ, &s_rs_again);
+        } else {
+            s_rs_rc[0] = reg_delete_key(s_rs_handle);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void rs_race_other(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < RS_RACES; i++) {
+        if (!rs_meet(1u, 2u * i + 1u))
+            return;
+        rs_race_one(1u);
+        if (!rs_meet(1u, 2u * i + 2u))
+            return;
+    }
+}
+
+static int rs_there(const char *path)
+{
+    HKEY k = (HKEY)0;
+
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return 0;
+    (void)RegCloseKey(k);
+    return 1;
+}
+
+/* Whether the race just run ended as one call after the other would. */
+static int rs_race_is_right(void)
+{
+    int right = 1;
+    HKEY k = (HKEY)0;
+
+    switch (s_rs_race) {
+    case RS_RACE_CREATE:                /* one made it, and what that one asked for holds */
+        (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Race", 0, KEY_READ, &k);
+        right = s_rs_rc[0] + s_rs_rc[1] == 1 && k &&
+                ((k->key->flags & REG_FLAG_VOLATILE) != 0) == (s_rs_rc[1] != 0);
+        (void)RegCloseKey(k);
+        break;
+    case RS_RACE_RENAME:
+        right = (s_rs_rc[0] == ERROR_SUCCESS && s_rs_rc[1] == ERROR_ALREADY_EXISTS) ||
+                (s_rs_rc[1] == ERROR_SUCCESS && s_rs_rc[0] == ERROR_ALREADY_EXISTS);
+        right = right && rs_there(RS_BASE "\\Race") && rs_there(RS_BASE "\\A") != rs_there(RS_BASE "\\B");
+        break;
+    case RS_RACE_DELETE:
+        right = (s_rs_rc[0] == ERROR_SUCCESS) != (s_rs_rc[1] == ERROR_SUCCESS) && !rs_there(RS_BASE "\\A") &&
+                rs_there(RS_BASE "\\Race") == (s_rs_rc[0] == ERROR_SUCCESS);
+        break;
+    case RS_RACE_REUSE:                 /* the key it was opened on goes, or none does */
+        right = rs_there(RS_BASE "\\B") && rs_there(RS_BASE "\\A") == (s_rs_rc[0] != ERROR_SUCCESS);
+        break;
+    default:
+        break;
+    }
+    return right;
+}
+
+static void test_registry_smp_races(void)
+{
+    static const char *const what[RS_RACE_KINDS] = {
+        "a key two calls make is made once, as the one that made it asked",
+        "of two keys renamed to one name, one gets it",
+        "a key is renamed or deleted, never both",
+        "a delete by a handle takes the key the handle's rights are for",
+    };
+
+    for (s_rs_race = RS_RACE_CREATE; s_rs_race < RS_RACE_KINDS; s_rs_race++) {
+        uint32_t i, wrong = 0, mark;
+
+        (void)rs_make(RS_BASE, 0);
+        mark = rs_pool_mark();
+        if (!test_other_cpu_start(rs_race_other))
+            break;
+        for (i = 0; i < RS_RACES; i++) {
+            s_rs_rc[0] = s_rs_rc[1] = 0;
+            s_rs_handle = s_rs_again = (HKEY)0;
+            if (s_rs_race != RS_RACE_CREATE) {
+                (void)rs_make(RS_BASE "\\A", 0);
+                (void)rs_make(RS_BASE "\\B", 0);
+            }
+            if (s_rs_race == RS_RACE_REUSE)
+                (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\A", 0, KEY_ALL_ACCESS, &s_rs_handle);
+            if (!rs_meet(0, 2u * i + 1u))
+                break;
+            rs_race_one(0);
+            if (!rs_meet(0, 2u * i + 2u))
+                break;
+            wrong += !rs_race_is_right();
+            (void)RegCloseKey(s_rs_again);
+            (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE "\\A");
+            (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE "\\B");
+            (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE "\\Race");
+        }
+        if (!test_other_cpu_finish())
+            return;
+        TEST_ASSERT_EQ(wrong, 0u, what[s_rs_race]);
+        (void)registry_test_key_pool_swap(mark);
+    }
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
+/* ---- A watcher that is being called ---- */
+
+static uint32_t s_rs_inside;            /* the callback has begun */
+static uint32_t s_rs_leave;             /* it may end */
+static uint32_t s_rs_left;              /* it has ended */
+
+/* Stays a while after it may end, reading its context as a real one does. */
+static void rs_slow_callback(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    uint32_t i;
+
+    (void)path; (void)change; (void)value;
+    __atomic_store_n(&s_rs_inside, 1u, __ATOMIC_RELEASE);
+    (void)rs_wait(&s_rs_leave, 1u);
+    for (i = 0; i < 2000000u; i++)
+        __asm__ volatile ("pause");
+    __atomic_store_n((uint32_t *)ctx, 1u, __ATOMIC_RELEASE);
+}
+
+static void rs_write_watched(void)
+{
+    HKEY k = (HKEY)0;
+
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Watched", 0, KEY_ALL_ACCESS, &k) == ERROR_SUCCESS) {
+        (void)RegSetDword(k, "V", 1);
+        (void)RegCloseKey(k);
+    }
+}
+
+/* Once a watcher is taken off, its context may be freed: the call waits for a callback
+ * that is running on another CPU, also when the key's deletion took the watcher off
+ * first, and says so where it cannot wait. */
+static void test_registry_smp_unregister_waits(void)
+{
+    uint32_t deleted;
+
+    for (deleted = 0; deleted < 2u; deleted++) {
+        uint64_t id;
+        uint32_t left;
+        HKEY k = (HKEY)0;
+        long early, rc;
+        KIRQL old;
+
+        if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Watched", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) !=
+            ERROR_SUCCESS) {
+            TEST_ASSERT(0, "a key to watch");
+            return;
+        }
+        s_rs_inside = s_rs_leave = s_rs_left = 0;
+        id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_slow_callback, &s_rs_left, 0);
+        (void)RegCloseKey(k);
+        if (!test_other_cpu_start(rs_write_watched)) {
+            (void)RegUnregisterNotify(id);
+            break;
+        }
+        TEST_ASSERT(rs_wait(&s_rs_inside, 1u), "the other CPU is in the callback");
+        if (deleted)
+            TEST_ASSERT_EQ(RegDeleteKey(HKEY_LOCAL_MACHINE, RS_BASE "\\Watched"), ERROR_SUCCESS, "the key goes");
+        KeRaiseIrql(DISPATCH_LEVEL, &old);
+        early = RegUnregisterNotify(id);
+        left = __atomic_load_n(&s_rs_left, __ATOMIC_ACQUIRE);
+        KeLowerIrql(old);
+        __atomic_store_n(&s_rs_leave, 1u, __ATOMIC_RELEASE);
+        rc = RegUnregisterNotify(id);
+        TEST_ASSERT(early == ERROR_IO_PENDING && left == 0, "where it cannot wait it says a call still runs");
+        TEST_ASSERT_EQ(__atomic_load_n(&s_rs_left, __ATOMIC_ACQUIRE), 1u, "where it can, the callback has ended");
+        TEST_ASSERT_EQ(rc, ERROR_FILE_NOT_FOUND, "and the watcher was off already");
+        if (!test_other_cpu_finish())
+            return;
+    }
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
+/* ---- Callbacks inside callbacks ---- */
+
+static uint32_t s_rs_fires[2];          /* by side: calls of the one that writes again */
+static uint32_t s_rs_quiet;             /* calls of the others */
+static uint32_t s_rs_first;             /* each side is in its first callback */
+static uint32_t s_rs_side0_cpu;
+
+static void rs_again(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    uint32_t side = smp_this_cpu()->cpu_id != s_rs_side0_cpu;
+
+    (void)path; (void)change; (void)value;
+    if (__atomic_fetch_add(&s_rs_fires[side], 1u, __ATOMIC_SEQ_CST) == 0) {
+        __atomic_fetch_add(&s_rs_first, 1u, __ATOMIC_SEQ_CST);
+        (void)rs_wait(&s_rs_first, 2u); /* both are one deep from here */
+    }
+    if (s_rs_fires[side] < 32u)         /* a lost bound must not take the stack */
+        (void)RegSetDword((HKEY)ctx, "V", s_rs_fires[side]);
+}
+
+static void rs_count(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)value; (void)ctx;
+    __atomic_fetch_add(&s_rs_quiet, 1u, __ATOMIC_SEQ_CST);
+}
+
+/* A callback that writes the key it watches is called four deep, and no more, with
+ * every watcher in use; another CPU's callbacks do not count. */
+static void test_registry_smp_callback_depth(void)
+{
+    uint64_t ids[REG_WATCHER_POOL_SIZE];
+    uint32_t n = 0, i;
+    HKEY k = (HKEY)0;
+
+    if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Watched", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) !=
+        ERROR_SUCCESS) {
+        TEST_ASSERT(0, "a key to watch");
+        return;
+    }
+    s_rs_side0_cpu = smp_this_cpu()->cpu_id;
+    s_rs_fires[0] = s_rs_fires[1] = s_rs_quiet = s_rs_first = 0;
+    ids[n++] = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_again, k, 0);
+    while (n < REG_WATCHER_POOL_SIZE) {
+        ids[n] = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_count, (void *)0, 0);
+        if (ids[n] == 0)
+            break;
+        n++;
+    }
+    if (test_other_cpu_start(rs_write_watched)) {
+        rs_write_watched();
+        (void)test_other_cpu_finish();
+        TEST_ASSERT(s_rs_fires[0] == 4u && s_rs_fires[1] == 4u, "four deep on each CPU");
+        TEST_ASSERT(n > 32u && s_rs_quiet == 8u * (n - 1u), "and every other watcher hears of each of the eight");
+    }
+    if (!s_rs_lost) {
+        for (i = 0; i < n; i++)
+            (void)RegUnregisterNotify(ids[i]);
+        (void)RegCloseKey(k);
+        (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+    }
+}
+
+void test_register_registry_smp(void)
+{
+    test_suite_register_cat("Registry: two CPUs make, list and delete", test_registry_smp_churn, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: two CPUs want one key", test_registry_smp_races, TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a watcher taken off while it is called", test_registry_smp_unregister_waits,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("Registry: callbacks inside callbacks on two CPUs", test_registry_smp_callback_depth,
+                            TEST_CAT_ABI);
+}
+
+#endif /* KERNEL_TESTS */
