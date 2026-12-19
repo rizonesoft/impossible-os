@@ -440,7 +440,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none       |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    10 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    13 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |     7 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none       |    10 |

@@ -977,6 +977,12 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
   - P3, performance pass 12 of section 17, `src/kernel/registry.c` `hive_back_up`
 - [ ] A repeat save opens its three files by the folder index, and reads the folder through only to make a new one
   - P3, performance pass 13 of section 17, `src/kernel/registry.c` `hive_open_write`, which asks for a create first
+- [ ] A run of free blocks is looked for from the first free block of each group, not from its first block
+  - P3, performance pass of TODO-35 section 1 at `40f69c211`, `src/kernel/fs/ixfs/ixfs_alloc.c` `ixfs_alloc_block_after`: it uses the hint of the first group only
+- [ ] A save whose hive keeps growing meanwhile stops after a bounded copy, and takes no memory it will not use
+  - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`: each of four tries may write up to 1 MiB with the lock held before it finds no room; leave headroom after the first miss
+- [ ] The saving thread passes over a held hive, which nothing can save before a restart
+  - P3, the same pass, `hive_flush_locked`: a flush someone asks for and the last one still report it
 - [ ] A save computes the checksum of its own copy once
   - P3, the same pass, `src/kernel/registry.c` `hive_snapshot`, whose check of the finished image computes it again
 - [ ] A hive folder's name is left alone when another caller fills it between the check and the repair, or when it cannot be read again
