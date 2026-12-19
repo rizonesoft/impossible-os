@@ -232,6 +232,7 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
         return;
     }
     dh->node_count = 0;
+    dh->partial = 0;
     dh->node_capacity = total_entries;
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
@@ -251,16 +252,14 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
         uint32_t bucket_idx;
         uint32_t ni;
 
-        /* An index covers every entry or none: one built past a block it
-         * could not read would answer "absent" for the names in that block
-         * until the folder changed. */
+        /* An index that stops at a block it could not read says so, and
+         * ixfs_name_find keeps it for one lookup only: kept longer, it would
+         * hide the names past that block until the folder changed. */
         if (blk_off == 0) {
             disk_block = ixfs_get_block(vol, &v->inode, blk_idx);
             if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0) {
-                kfree(data_buf);
-                kfree(dh->nodes);
-                kfree(dh);
-                return;
+                dh->partial = 1u;
+                break;
             }
         }
 
@@ -283,8 +282,8 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
 
 /* Look a name up in the hash index: 1 when the folder has it, with its entry's
  * index in *slot and that entry's block in data_buf; 0 when it has not, which
- * an index proves because it covers every entry; -1 with no index, or when an
- * entry that may be it cannot be read. */
+ * an index that covers every entry proves; -1 with no index, with a partial
+ * one that lacks the name, or when an entry that may be it cannot be read. */
 int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *name,
                      uint8_t *data_buf, uint32_t *slot)
 {
@@ -321,7 +320,7 @@ int ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *
         ni = dh->nodes[ni].next;
     }
 
-    return 0;
+    return dh->partial ? -1 : 0;
 }
 
 /* Whether a retired slot (`ixfs_unlink` set its ino to 0) can take another

@@ -652,14 +652,21 @@ static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const 
 }
 
 /* ixfs_name_scan's answer, from the folder's index when it has one. Past
- * IXFS_HASH_THRESHOLD entries one is made; with no memory for it, or a block
- * it could not read, the folder is scanned. */
+ * IXFS_HASH_THRESHOLD entries one is made; with no memory for it the folder
+ * is scanned, and one cut short by a bad block serves this lookup only. */
 static int ixfs_name_find(struct ixfs_volume *vol, struct ixfs_vnode *v, const char *name,
                           uint8_t *buf, uint32_t *slot)
 {
+    int found;
+
     if (!v->dir_hash && v->inode.i_size / sizeof(struct ixfs_dir_entry) > IXFS_HASH_THRESHOLD)
         ixfs_hash_build(vol, v);
-    return v->dir_hash ? ixfs_hash_lookup(vol, v, name, buf, slot) : ixfs_name_scan(vol, v, name, buf, slot);
+    if (!v->dir_hash)
+        return ixfs_name_scan(vol, v, name, buf, slot);
+    found = ixfs_hash_lookup(vol, v, name, buf, slot);
+    if (v->dir_hash->partial)
+        ixfs_hash_free(v);
+    return found;
 }
 
 static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
@@ -699,23 +706,21 @@ static int ixfs_name_state(struct vfs_node *node, const char *name)
 {
     struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
     struct ixfs_inode inode;
-    uint32_t slot;
-    int found, rc = VFS_NAME_UNKNOWN;
+    uint32_t slot, d_ino = 0;
+    int found;
     uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
 
     if (!buf)
         return VFS_NAME_UNKNOWN;
     found = ixfs_name_find(v->vol, v, name, buf, &slot);
-    if (found == 0) {
-        rc = VFS_NAME_ABSENT;
-    } else if (found > 0) {
-        const struct ixfs_dir_entry *de = (const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK;
-
-        if (ixfs_read_inode(v->vol, de->d_inode, &inode) == 0)
-            rc = ixfs_inode_is_free(&inode) ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;
-    }
-    kfree(buf);
-    return rc;
+    if (found == 1)
+        d_ino = ((const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK)->d_inode;
+    kfree(buf);                             /* the inode read takes a block of its own */
+    if (found == 0)
+        return VFS_NAME_ABSENT;
+    if (found < 0 || ixfs_read_inode(v->vol, d_ino, &inode) != 0)
+        return VFS_NAME_UNKNOWN;
+    return ixfs_inode_is_free(&inode) ? VFS_NAME_ABSENT : VFS_NAME_PRESENT;
 }
 
 /* Make `name` in the folder `parent` and return its node holding one

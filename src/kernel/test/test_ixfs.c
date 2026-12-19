@@ -1825,7 +1825,11 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     v->inode.i_size = 5u * IXFS_BLOCK_SIZE;
     TEST_ASSERT(5u * IXFS_DIRENTS_PER_BLOCK > IXFS_HASH_THRESHOLD, "(the folder is past the hash threshold)");
 
+    vol->test_block_reads = 0;
     TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "zz") == (struct vfs_node *)0, "with a hole, zz is not found");
+    TEST_ASSERT_EQ(vol->test_block_reads, 3u, "reading the blocks before the hole once");
+    TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "zz"), VFS_NAME_UNKNOWN, "nor called missing");
+    TEST_ASSERT(ixfs_dir_ops.finddir(&v->node, "c0b") != (struct vfs_node *)0, "a name before the hole is found");
     TEST_ASSERT(v->dir_hash == (struct ixfs_dir_hash *)0, "and no partial index is kept");
     TEST_ASSERT(ixfs_extent_map(&v->inode, 3u, 103u) == 0, "the hole is mapped");
     /* The third allocation is the index's entries; the first is the lookup's own buffer. */
@@ -1842,6 +1846,13 @@ static void test_ixfs_hash_index_covers_every_entry(void)
         heap_test_scrub_observer = ixfs_note_first_block_free;
         n = ixfs_dir_ops.finddir(&v->node, k ? "LIQUID" : "Costarring");
         heap_test_scrub_observer = 0;
+        if (k == 0u) {
+            s_fb_reads = 0xFFFFFFFFu;
+            heap_test_scrub_observer = ixfs_note_first_block_free;
+            TEST_ASSERT_EQ(ixfs_dir_ops.name_state(&v->node, "liquid"), VFS_NAME_PRESENT, "the other is there");
+            heap_test_scrub_observer = 0;
+            TEST_ASSERT(s_fb_reads < vol->test_block_reads, "and its folder's block freed before its inode is read");
+        }
         if (k == 1u)                        /* inode 6 is in memory already, 7 is read */
             TEST_ASSERT(s_fb_reads < vol->test_block_reads, "the folder's block is freed before the inode's is read");
         TEST_ASSERT(n && ((struct ixfs_vnode *)n->fs_data)->ino == 6u + k, "each is found as its own file");

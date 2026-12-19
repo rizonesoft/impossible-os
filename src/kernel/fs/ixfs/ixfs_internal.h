@@ -50,6 +50,7 @@ struct ixfs_dir_hash {
     struct ixfs_hash_node *nodes;
     uint32_t node_count;
     uint32_t node_capacity;
+    uint32_t partial;            /* a block was not read: a name it lacks may be there */
 };
 
 /* Per-file/directory in-memory node */
