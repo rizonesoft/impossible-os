@@ -2218,7 +2218,7 @@ static int reg_is_structural_key(const reg_key_t *key)
 static long reg_rename_locked(reg_changes_t *ch, reg_key_t *key, const char *new_name)
 {
     reg_key_t *parent = key->parent, *existing;
-    uint32_t len = 0;
+    uint32_t len = 0, room;
     int affects;
 
     if (!parent || reg_is_structural_key(key))
@@ -2238,6 +2238,12 @@ static long reg_rename_locked(reg_changes_t *ch, reg_key_t *key, const char *new
     /* What is in it would be a fact at the next start, and left out. */
     if (!existing && !reg_is_volatile_locked(key) && reg_is_fact_locked(parent, new_name, 1))
         return ERROR_ACCESS_DENIED;
+
+    /* The next start may make the old name again, beside what is saved of this one. A
+     * hive with room left has enough for all that a start makes; a full one has not. */
+    room = reg_key_state_locked(key) % REG_ROOMS;
+    if (!existing && room != REG_ROOM_UNSAVED && (reg_keys_left(room) == 0 || reg_values_left(room) == 0))
+        return ERROR_OUTOFMEMORY;
 
     affects = reg_key_affects_panic_policy_locked(key);
     reg_remove_child(parent, key);
@@ -4612,11 +4618,33 @@ static uint8_t s_hives_unavailable = 0;
 /* Set when the last save begins: the saving thread stops. */
 static event_t s_saving_ended = EVENT_INIT("registry_end", EVENT_MANUAL_RESET, 0);
 
+/* Count each key and value there is in the room of the hive that saves it: those of
+ * before persistence was on are saved like any other. A key taken out has no name. */
+static void reg_count_rooms_locked(void)
+{
+    uint32_t i, room;
+
+    reg_memset(&s_reg_used, 0, sizeof(s_reg_used));
+    for (i = 0; i < reg_key_pool_next; i++) {
+        const reg_key_t *key = &reg_key_pool[i];
+
+        if (reg_key_is_detached_locked(key))
+            continue;
+        room = reg_key_state_locked(key) % REG_ROOMS;
+        s_reg_used.keys[room]++;
+        s_reg_used.values[room] += key->value_count;
+    }
+}
+
 static void hive_table_init(void)
 {
-    if (hive_table_inited) return;
+    uint64_t flags = reg_enter();
 
-    hive_table_inited = 1;
+    if (!hive_table_inited) {
+        hive_table_inited = 1;
+        reg_count_rooms_locked();
+    }
+    reg_leave(flags);
 }
 
 /* Find the sub-key pointer for a hive descriptor. Needs reg_lock. */
@@ -4943,6 +4971,7 @@ int registry_test_hive_wire(int on)
         hive_table_init();
     else
         hive_table_inited = 0;
+    reg_count_rooms_locked();
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         hive_table[i].ended = 0;
         hive_table[i].wait_ms = 0;
@@ -4950,7 +4979,6 @@ int registry_test_hive_wire(int on)
     }
     s_reg_closed = 0;
     s_defaults_in = 0;
-    reg_memset(&s_reg_used, 0, sizeof(s_reg_used));
     event_reset(&s_saving_ended);
     return was;
 }

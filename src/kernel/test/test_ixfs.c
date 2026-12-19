@@ -4805,6 +4805,17 @@ static void test_hive_takes_what_it_can_save(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom");
     (void)RegDeleteTree(HKEY_USERS, "CopyFrom");
 
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Old", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    (void)RegSetDword(k, "Old", 1u);
+    RegCloseKey(k);
+    k = (HKEY)0;
+    own[0] = own[1] = 0;
+    (void)registry_test_hive_wire(0);
+    (void)registry_test_hive_wire(1);
+    registry_test_room_swap(0, &own[0], &own[1]);
+    TEST_ASSERT(own[0] >= 4u && own[1] != 0,
+                "what was there before saving was on is counted as well");
+    registry_test_room_swap(0, &own[0], &own[1]);
     keys = REG_KEYS_HIVE + REG_KEYS_DEFAULTS - 1u;
     values = 0;
     registry_test_room_swap(0, &keys, &values);
@@ -4847,7 +4858,12 @@ static void test_hive_takes_what_it_can_save(void)
                     ERROR_SUCCESS && RegSetDword(k, "Room", 1u) == ERROR_SUCCESS, "and so has a fact");
     RegCloseKey(k);
     k = (HKEY)0;
+    TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Old", "New"), ERROR_OUTOFMEMORY,
+                   "nor is a key renamed: a start may make the old name again");
+    TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Old", "OLD"), ERROR_SUCCESS, "its own name it may have");
     registry_test_room_swap(0, &own[0], &own[1]);
+    TEST_ASSERT_EQ(RegRenameKey(HKEY_LOCAL_MACHINE, "SYSTEM\\Old", "New"), ERROR_SUCCESS, "with room it is");
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, "SYSTEM\\New");
 
     /* What the machine reports takes none of the settings' room, nor they of its. */
     keys = REG_KEYS_UNSAVED;

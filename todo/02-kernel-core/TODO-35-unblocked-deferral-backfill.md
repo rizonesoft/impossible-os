@@ -129,6 +129,7 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] Recovering an older backup can disable persistence for an intact hive: no longer, each has its own room (round 3)
 - [x] One walk decides whether a load fits, by the keys it lands in, so one that is refused changes nothing (redesign plan pass)
 - [x] The depth a load may have counts only the keys a hive saves (redesign plan pass)
+- [x] Renaming precreated fact ancestors can grow SYSTEM beyond its reload capacity: keys made before saving starts are counted, and a key of a full hive keeps its name (redesign plan pass)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
