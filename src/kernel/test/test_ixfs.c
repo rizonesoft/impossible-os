@@ -4808,6 +4808,7 @@ static void test_hive_marks_once(void)
             TEST_ASSERT_EQ(hive_load_key(with, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_SUCCESS, "whole again");
         }
         {
+            static char wide[REG_MAX_KEY_NAME + 2u];
             char gone[] = "?:\\GONE";
             uint32_t reads;
 
@@ -4818,6 +4819,11 @@ static void test_hive_marks_once(void)
             vol->test_block_reads = 0;
             TEST_ASSERT_EQ(hive_load_key(gone, HKEY_LOCAL_MACHINE, "SYSTEM\\MarkL"), ERROR_BADDB, "does not load");
             TEST_ASSERT(reads != 0 && vol->test_block_reads == reads, "and its folder is read once to know it");
+            __builtin_memset(wide, 'W', sizeof(wide) - 1u);
+            wide[sizeof(wide) - 1u] = '\0';
+            vol->test_block_reads = 0;
+            TEST_ASSERT_EQ(hive_load_key(file, HKEY_LOCAL_MACHINE, wide), ERROR_INVALID_PARAMETER, "too long a name");
+            TEST_ASSERT_EQ(vol->test_block_reads, 0u, "is refused before the file is read");
         }
         (void)registry_test_hive_dirty_swap(0, 0);
         from_name.Buffer = (uint16_t *)(uintptr_t)none;

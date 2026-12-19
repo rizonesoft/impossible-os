@@ -4635,8 +4635,8 @@ static long hive_load_key_at(const char *filepath, HKEY root, const char *path)
     for (p = path; *p; p++)
         if (*p == '\\' && (p == path || p[1] == '\\' || p[1] == '\0'))
             return ERROR_INVALID_PARAMETER;
-    if (p == path)
-        return ERROR_INVALID_PARAMETER;
+    if (p == path || reg_validate_path_limits(path) != ERROR_SUCCESS)
+        return ERROR_INVALID_PARAMETER;         /* before the file is read */
     if (!vfs_is_mounted(filepath[0]) || hive_read_file(filepath, &img) != HIVE_WHOLE)
         return ERROR_BADDB;
     base = reg_resolve_key(root);
