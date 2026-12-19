@@ -1757,6 +1757,18 @@ static void test_ixfs_damaged_superblock_has_no_sizes(void)
         kfree(vol->refcount_table);
 }
 
+/* Notes how many blocks s_fb_vol had read when the first block-sized buffer
+ * was freed. Another CPU's free can only make the figure smaller. */
+static const struct ixfs_volume *s_fb_vol;
+static uint32_t s_fb_reads;
+
+static void ixfs_note_first_block_free(const void *payload, size_t bytes)
+{
+    (void)payload;
+    if (bytes >= IXFS_BLOCK_SIZE && s_fb_reads == 0xFFFFFFFFu)
+        s_fb_reads = s_fb_vol->test_block_reads;
+}
+
 /* A folder's hash index covers every entry or is not kept: one built past a
  * block it could not reach would call a name in a later block absent. */
 static void test_ixfs_hash_index_covers_every_entry(void)
@@ -1825,7 +1837,13 @@ static void test_ixfs_hash_index_covers_every_entry(void)
     TEST_ASSERT(v->dir_hash != (struct ixfs_dir_hash *)0, "with an index");
     TEST_ASSERT_EQ(ixfs_fnv1a("costarring"), ixfs_fnv1a("liquid"), "two names of one hash");
     for (k = 0; k < 2u; k++) {
+        s_fb_vol = vol;
+        s_fb_reads = 0xFFFFFFFFu;
+        heap_test_scrub_observer = ixfs_note_first_block_free;
         n = ixfs_dir_ops.finddir(&v->node, k ? "LIQUID" : "Costarring");
+        heap_test_scrub_observer = 0;
+        if (k == 1u)                        /* inode 6 is in memory already, 7 is read */
+            TEST_ASSERT(s_fb_reads < vol->test_block_reads, "the folder's block is freed before the inode's is read");
         TEST_ASSERT(n && ((struct ixfs_vnode *)n->fs_data)->ino == 6u + k, "each is found as its own file");
         TEST_ASSERT(n && n->name[0] == (k ? 'l' : 'c'), "with its own spelling");
     }

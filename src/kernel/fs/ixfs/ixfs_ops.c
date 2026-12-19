@@ -665,9 +665,14 @@ static int ixfs_name_find(struct ixfs_volume *vol, struct ixfs_vnode *v, const c
 static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
 {
     struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
-    struct vfs_node *result = (struct vfs_node *)0;
     struct ixfs_vnode *found;
-    uint32_t slot;
+    /* The entry's own spelling: a lookup is case-insensitive, so the caller's
+     * is not the file's name. The node found also records this directory as
+     * its parent, the one a delete-on-close unlinks through (vfs_release);
+     * ixfs_vnode_reusable keeps a directory's slot while a child in use names
+     * it. */
+    char stored[IXFS_MAX_NAME];
+    uint32_t slot, d_ino = 0;
     uint8_t *buf;
 
     if (!v)
@@ -678,17 +683,14 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
     if (ixfs_name_find(v->vol, v, name, buf, &slot) == 1) {
         const struct ixfs_dir_entry *de = (const struct ixfs_dir_entry *)buf + slot % IXFS_DIRENTS_PER_BLOCK;
 
-        /* The entry's own spelling: a lookup is case-insensitive, so the
-         * caller's is not the file's name. The node found also records this
-         * directory as its parent, the one a delete-on-close unlinks through
-         * (vfs_release); ixfs_vnode_reusable keeps a directory's slot while a
-         * child in use names it. `de` is in buf, so buf is freed last. */
-        found = ixfs_get_vnode(v->vol, de->d_inode);
-        if (found)
-            result = ixfs_named_node(node, found, de->d_name);
+        d_ino = de->d_inode;
+        ixfs_strcpy(stored, de->d_name, IXFS_MAX_NAME);
     }
+    /* Freed before the inode is read: that takes a block of its own, and with
+     * memory for only one the file would read as missing. */
     kfree(buf);
-    return result;
+    found = d_ino != 0 ? ixfs_get_vnode(v->vol, d_ino) : (struct ixfs_vnode *)0;
+    return found ? ixfs_named_node(node, found, stored) : (struct vfs_node *)0;
 }
 
 /* VFS_NAME_* for `name` in `node`. A name whose inode is free has no file
