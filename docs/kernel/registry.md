@@ -48,7 +48,7 @@ Kernel code reads and writes through the `RegXxx` functions directly (`RegGetDwo
 
 ## How is it shared between CPUs?
 
-One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards the key tree, the values, the handles, the path cache, the watchers and the marks that say a hive needs saving. Every public function takes it once, does all its work, and lets go, so a rename, a tree copy, a delete or a hive load is seen whole or not at all. It is taken with interrupts off, because an interrupt may read a setting. Only a thread changes the registry, since a change calls watchers: a disk's hot-plug interrupt leaves its write to the system worker thread. A CPU that runs no threads yet may change it in a deferred call. Nothing waits while it is held: files are read and written, log lines printed and callbacks run before or after.
+One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards the key tree, the values, the handles, the path cache, the watchers and the marks that say a hive needs saving. What one call changes, it changes while it holds the lock once, so a rename, a tree copy, a delete or a hive load is seen whole or not at all. A look before the change, the calls to watchers and a last look at the key after them take it again. It is taken with interrupts off, because an interrupt may read a setting. Only a thread changes the registry, since a change calls watchers: a disk's hot-plug interrupt leaves its write to the system worker thread. A CPU that runs no threads yet may change it in a deferred call. Nothing waits while it is held: files are read and written, log lines printed and callbacks run before or after.
 
 | Order | Lock | Held for |
 |---|---|---|
@@ -60,7 +60,7 @@ A lock of the file system, the Object Manager or the page allocator is never tak
 
 A change tells its watchers once the lock is free:
 
-- A watcher hears once of each kind of change (a name, a value) that one call made, with the path of the first key it concerned. The path is empty when that key has gone since.
+- A watcher hears once of each kind of change (a name, a value) that one call made, with the path of the first key it concerned. One that asked for a coalescing window hears once in that time, whatever the kind. The path is empty when that key has gone since.
 - A callback may use the registry. What callbacks change is told in rounds: a watcher whose turn in this round is still to come hears of it in that call, the others in the next round, without a value name. A round calls a watcher once for names and once for values at most. After four rounds further changes tell nobody. Callbacks never run inside each other, so watchers that write what they watch cost a round, not a call for every call; those of other threads and CPUs do not count.
 - `RegUnregisterNotify()` waits for a callback that is still running elsewhere, so the caller may free its context afterwards. Where it cannot wait (inside a callback, or at raised IRQL) it returns `ERROR_IO_PENDING`: the watcher is off, and asking again from outside a callback waits for that last call. A callback that takes itself off gets this answer too. A callback has to return. When another thread ends its thread inside it, the call is over and what was still to tell is not told, and a hive load holds no memory by then.
 
