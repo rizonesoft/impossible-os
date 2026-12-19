@@ -889,6 +889,9 @@ def render_units(
     ]
     state_home = _resolved_state_home()
     env_line = f"Environment={_escape_systemd_env_value(f'XDG_STATE_HOME={state_home}')}"
+    # The job commits and pushes through the hooks, and systemd's own PATH has none of the tools a person installs for
+    # themselves: from 2026-12-18 14:55 every run failed on "ruff is not installed".
+    path_line = f"Environment={_escape_systemd_env_value(f'PATH={Path.home()}/.local/bin:{Path.home()}/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin')}"
     service = "\n".join([
         "[Unit]",
         "Description=Impossible OS automatic program and SDK needs filing job",
@@ -896,6 +899,7 @@ def render_units(
         "[Service]",
         "Type=oneshot",
         env_line,
+        path_line,
         f"ExecStart={' '.join(exec_parts)}",
         "",
     ])
