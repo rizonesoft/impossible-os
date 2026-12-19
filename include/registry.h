@@ -79,7 +79,7 @@
 #define MAXIMUM_ALLOWED    0x02000000   /* samDesired: grant the maximum the DACL permits */
 #define REG_MAX_KEY_DEPTH  512          /* Max key path depth (backslash-separated levels) */
 /* Recursion cap for the on-disk hive parser (walk_key, registry_hive_parse.c), which
- * runs on an 8 KiB kernel stack, also inside a callback inside others: its frames hold
+ * runs on an 8 KiB kernel stack, also inside a watcher's callback: its frames hold
  * no name, and a hive that nests deeper is refused. Realistic paths are far shallower. */
 #define HIVE_MAX_PARSE_DEPTH 12
 /* GENERIC_* rights (mapped onto KEY_* by reg_effective_access); guarded so a
@@ -343,8 +343,10 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses);
  * watch_subtree).  filter is a REG_NOTIFY_CHANGE_* bitmask; coalesce_ms rate-
  * limits fires (0 = every change).  Returns a non-zero watcher id, or 0 on a
  * bad handle / exhausted 64-slot pool.  A call of the registry tells a watcher
- * once per kind of change, when the change is complete.  Kernel-internal: no
- * KEY_NOTIFY check (the Win32 hKey path enforces access). */
+ * once per kind of change, when the change is complete.  What callbacks change is
+ * told when they have returned, all of it together and with no value name, in up to
+ * three more rounds.  Kernel-internal: no KEY_NOTIFY check (the Win32 hKey path
+ * enforces access). */
 uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
                              reg_notify_fn callback, void *ctx,
                              uint64_t coalesce_ms);

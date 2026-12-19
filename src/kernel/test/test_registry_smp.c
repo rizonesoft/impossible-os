@@ -576,8 +576,8 @@ static void rs_inner_callback(const char *path, uint32_t change, const char *val
     s_rs_off[1] = RegUnregisterNotify(s_rs_inner);
 }
 
-/* A callback that takes off a watcher whose call it runs inside of, its own or the one
- * around it, is told that the call still runs. */
+/* A callback that takes itself off is told that the call still runs. What it changed is
+ * told once it has returned, so a watcher told of that finds it ended. */
 static void test_registry_unregister_from_inside(void)
 {
     HKEY out = (HKEY)0, in = (HKEY)0;
@@ -589,8 +589,8 @@ static void test_registry_unregister_from_inside(void)
     s_rs_off[0] = s_rs_off[1] = ERROR_SUCCESS;
     TEST_ASSERT(s_rs_outer != 0 && s_rs_inner != 0, "two keys are watched");
     (void)RegSetDword(out, "V", 1);
-    TEST_ASSERT_EQ(s_rs_off[0], ERROR_IO_PENDING, "the call around this one still runs");
-    TEST_ASSERT_EQ(s_rs_off[1], ERROR_IO_PENDING, "and so does this one");
+    TEST_ASSERT_EQ(s_rs_off[0], ERROR_SUCCESS, "the one that made the change has ended");
+    TEST_ASSERT_EQ(s_rs_off[1], ERROR_IO_PENDING, "the one that asks still runs");
     TEST_ASSERT(RegUnregisterNotify(s_rs_outer) == ERROR_FILE_NOT_FOUND &&
                     RegUnregisterNotify(s_rs_inner) == ERROR_FILE_NOT_FOUND,
                 "both are off and have ended");
@@ -599,7 +599,7 @@ static void test_registry_unregister_from_inside(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
-/* ---- Callbacks inside callbacks ---- */
+/* ---- Callbacks that change what is watched ---- */
 
 static uint32_t s_rs_fires[2];          /* by side: calls of the one that writes again */
 static uint32_t s_rs_quiet;             /* calls of the others */
@@ -613,7 +613,7 @@ static void rs_again(const char *path, uint32_t change, const char *value, void 
     (void)path; (void)change; (void)value;
     if (__atomic_fetch_add(&s_rs_fires[side], 1u, __ATOMIC_SEQ_CST) == 0) {
         __atomic_fetch_add(&s_rs_first, 1u, __ATOMIC_SEQ_CST);
-        (void)rs_wait(&s_rs_first, 2u); /* both are one deep from here */
+        (void)rs_wait(&s_rs_first, 2u); /* both are in a callback from here */
     }
     if (s_rs_fires[side] < 32u)         /* a lost bound must not take the stack */
         (void)RegSetDword((HKEY)ctx, "V", s_rs_fires[side]);
@@ -625,9 +625,9 @@ static void rs_count(const char *path, uint32_t change, const char *value, void 
     __atomic_fetch_add(&s_rs_quiet, 1u, __ATOMIC_SEQ_CST);
 }
 
-/* A callback that writes the key it watches is called four deep, and no more, with
+/* A callback that writes the key it watches is called in four rounds, and no more, with
  * every watcher in use; another CPU's callbacks do not count. */
-static void test_registry_smp_callback_depth(void)
+static void test_registry_smp_callback_rounds(void)
 {
     uint64_t ids[REG_WATCHER_POOL_SIZE];
     uint32_t n = 0, i;
@@ -653,7 +653,7 @@ static void test_registry_smp_callback_depth(void)
     if (test_other_cpu_start(rs_write_watched)) {
         rs_write_watched();
         (void)test_other_cpu_finish();
-        TEST_ASSERT(s_rs_fires[0] == 4u && s_rs_fires[1] == 4u, "four deep on each CPU");
+        TEST_ASSERT(s_rs_fires[0] == 4u && s_rs_fires[1] == 4u, "four rounds on each CPU");
         TEST_ASSERT_EQ(s_rs_quiet, 8u * (REG_WATCHER_POOL_SIZE - 1u), "and every other hears of each of the eight");
     }
     if (!s_rs_lost) {
@@ -662,6 +662,82 @@ static void test_registry_smp_callback_depth(void)
         (void)RegCloseKey(k);
         (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
     }
+}
+
+static HKEY     s_rs_fan_key;
+static uint32_t s_rs_fan_calls, s_rs_fan_in, s_rs_fan_nested;
+
+static void rs_fan(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)value; (void)ctx;
+    s_rs_fan_nested += s_rs_fan_in++;
+    if (++s_rs_fan_calls < 1024u)       /* a lost bound must end */
+        (void)RegSetDword(s_rs_fan_key, "V", s_rs_fan_calls);
+    s_rs_fan_in--;
+}
+
+/* Every watcher there can be writes what all of them watch: each hears of it once a
+ * round, not once for every call of another, and never inside one. */
+static void test_registry_callback_fan_out(void)
+{
+    uint64_t ids[REG_WATCHER_POOL_SIZE];
+    uint32_t n = 0;
+
+    s_rs_fan_key = (HKEY)0;
+    s_rs_fan_calls = s_rs_fan_in = s_rs_fan_nested = 0;
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Fan", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &s_rs_fan_key,
+                         NULL);
+    while (n < REG_WATCHER_POOL_SIZE) {
+        ids[n] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_fan, (void *)0, 0);
+        if (ids[n] == 0)
+            break;
+        n++;
+    }
+    TEST_ASSERT_EQ(n, (uint32_t)REG_WATCHER_POOL_SIZE, "every watcher there can be is in use");
+    (void)RegSetDword(s_rs_fan_key, "V", 0);
+    TEST_ASSERT_EQ(s_rs_fan_calls, 4u * n, "four rounds of one call each");
+    TEST_ASSERT_EQ(s_rs_fan_nested, 0u, "none inside another");
+    while (n > 0)
+        (void)RegUnregisterNotify(ids[--n]);
+    (void)RegCloseKey(s_rs_fan_key);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
+}
+
+static uint64_t s_rs_swap_ids[2];
+static uint32_t s_rs_swap_calls, s_rs_swap_heard;
+
+static void rs_swap(const char *path, uint32_t change, const char *value, void *ctx)
+{
+    (void)path; (void)change; (void)value; (void)ctx;
+    if (++s_rs_swap_calls > 1u)
+        return;
+    (void)RegSetDword(s_rs_fan_key, "V", 1);
+    (void)RegUnregisterNotify(s_rs_swap_ids[1]);
+    s_rs_swap_ids[1] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_heard, &s_rs_swap_heard,
+                                           0);
+}
+
+/* A watcher taken off between a change and its round is not told, nor is the new one
+ * that has its place. */
+static void test_registry_callback_swaps_watcher(void)
+{
+    uint32_t gone = 0;
+
+    s_rs_fan_key = (HKEY)0;
+    s_rs_swap_calls = s_rs_swap_heard = 0;
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, RS_BASE "\\Swap", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &s_rs_fan_key,
+                         NULL);
+    s_rs_swap_ids[1] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_heard, &gone, 0);
+    s_rs_swap_ids[0] = reg_notify_register(s_rs_fan_key, REG_NOTIFY_CHANGE_LAST_SET, 0, rs_swap, (void *)0, 0);
+    (void)RegSetDword(s_rs_fan_key, "V", 0);
+    TEST_ASSERT_EQ(s_rs_swap_calls, 2u, "the writer is told of its own change");
+    TEST_ASSERT(gone == 0 && s_rs_swap_heard == 0, "neither the old nor the new one hears of it");
+    (void)RegSetDword(s_rs_fan_key, "V", 2);
+    TEST_ASSERT_EQ(s_rs_swap_heard, 1u, "the new one hears of the next");
+    (void)RegUnregisterNotify(s_rs_swap_ids[0]);
+    (void)RegUnregisterNotify(s_rs_swap_ids[1]);
+    (void)RegCloseKey(s_rs_fan_key);
+    (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
 void test_register_registry_smp(void)
@@ -680,7 +756,11 @@ void test_register_registry_smp(void)
                             test_registry_smp_stop_gives_up, TEST_CAT_ABI);
     test_suite_register_cat("Registry: a watcher taken off from inside its callback",
                             test_registry_unregister_from_inside, TEST_CAT_ABI);
-    test_suite_register_cat("Registry: callbacks inside callbacks on two CPUs", test_registry_smp_callback_depth,
+    test_suite_register_cat("Registry: callbacks that write, on two CPUs", test_registry_smp_callback_rounds,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("Registry: every watcher writes what all watch", test_registry_callback_fan_out,
+                            TEST_CAT_ABI);
+    test_suite_register_cat("Registry: a watcher replaced before its round", test_registry_callback_swaps_watcher,
                             TEST_CAT_ABI);
 }
 

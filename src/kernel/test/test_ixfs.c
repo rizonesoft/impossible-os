@@ -4730,6 +4730,17 @@ static void test_hive_marks_once(void)
                    ERROR_SUCCESS, "four new keys in one call");
     TEST_ASSERT_EQ(registry_test_mark_count(), 1u, "mark their hive once");
     TEST_ASSERT_EQ(registry_test_hive_dirty_swap(0, 0), HIVE_MARK_DIRTY, "which is marked");
+    for (i = 0; i < 5u; i++) {
+        char kid[2] = { (char)('D' + i), '\0' };
+        HKEY made = (HKEY)0;
+
+        (void)RegCreateKeyEx(k, kid, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &made, NULL);
+        (void)RegCloseKey(made);
+    }
+    (void)registry_test_mark_count();
+    TEST_ASSERT_EQ(RegDeleteTree(k, NULL), ERROR_SUCCESS, "a key with five below it is emptied");
+    TEST_ASSERT_EQ(registry_test_mark_count(), 1u, "and marks its hive once, not for each");
+    (void)registry_test_hive_dirty_swap(0, 0);
     if (k)
         (void)RegCloseKey(k);
 

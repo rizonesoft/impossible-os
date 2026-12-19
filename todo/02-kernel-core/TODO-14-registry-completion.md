@@ -711,7 +711,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - **No caller memory faults under the lock.** The NT handlers copy names and paths in first, as they do values already. A handle is checked by address and use before it is read.
 > - **A watcher hears once of each kind of change a call made.** While it works, a call notes each changed key against the watchers that see it: per watcher and kind (name, value), the first key that matched. After release each callback runs with nothing held, newest registration first, its path built then and empty if the key has gone. A watcher registered after the change does not see it.
 > - **Watcher lifetime.** A running callback is on a list (watcher id, thread), whatever happened to its watcher since. `RegUnregisterNotify` waits by that id for runs on other threads, also when the key's deletion had already removed the watcher, so the context may be freed once it returns. From inside a callback, or where a thread cannot sleep, it returns `ERROR_IO_PENDING` instead while a run remains, and is called again.
-> - **Depth** is the number of runs on that list for the calling thread, with interrupts on a CPU counted apart. A level takes about 1 KiB of the stack; a test runs four deep with all 64 watchers in use.
+> - **Rounds (changed after the performance pass):** a change made inside a callback joins the call that is telling, and is told when the round is over: once to each watcher, in four rounds at most. Callbacks never nest, so 64 watchers that each write what all watch cost 256 calls; nested four deep they cost 17 million.
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
 > - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold. The parent of the topmost key made is reported, and a load whose key a callback then removed returns `ERROR_KEY_DELETED`.
 > - **The NT handlers hold no key pointer.** Delete, rename and unload work by handle or path in one hold, rights included, and a query copies the name and the counts together.
@@ -729,8 +729,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - A watcher of a key below a copy, and watchers of names and of values at a clear, each hear of it (plan finding)
 - [x] `RegUnregisterNotify` waits for a callback running elsewhere, also when the key's deletion took the watcher off (plan finding)
   - Inside a callback or at raised IRQL it returns `ERROR_IO_PENDING`, and asking again waits
-- [x] Notification engine: callbacks four deep are counted for each thread or CPU, not for the whole system. -> XREF: 02-kernel-core/TODO-14 §3
-  - Each level takes about 1 KiB of the 8 KiB kernel stack; the test runs four deep on two CPUs with all 64 watchers in use (plan finding)
+- [x] What callbacks change is told in rounds, four at most, never inside another callback, for each thread or CPU apart. -> XREF: 02-kernel-core/TODO-14 §3
+  - Test: every one of the 64 watchers writes what all of them watch; each is called four times (performance pass)
 - [x] Hive files are read and written without the lock; only serializing into memory and applying a checked image hold it
   - Test: a value swapped between two patterns while its hive is saved; each file holds one whole value
 - [x] A hive load is one hold from looking up its path to its last value, with its room counted in the same hold. -> XREF: 02-kernel-core/TODO-14 §8
@@ -776,6 +776,8 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 
 - [x] An expanded value has one type and one size, whatever the room it is read into (redesign plan pass)
 - [x] A task that ends takes its threads' calls to watchers with it, with a test of its own (round 4)
+- [x] Shorter holds: the watchers in order in one pass, a clear tells its key once, a new key's path is walked once (performance pass)
+  - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 
 ---
 

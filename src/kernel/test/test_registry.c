@@ -1216,7 +1216,7 @@ static void test_registry_notify_deep_path(void)
 }
 
 /* Re-entrant callback that writes the watched key -- must terminate (bounded by
- * the dispatch depth guard), never recurse the stack to death. */
+ * REG_NOTIFY_MAX_ROUNDS), and is never called inside itself. */
 static HKEY  s_reentrant_key;
 static void notify_reentrant_cb(const char *key_path, uint32_t change_type,
                                 const char *value_name, void *ctx)
@@ -1224,7 +1224,7 @@ static void notify_reentrant_cb(const char *key_path, uint32_t change_type,
     uint32_t v = 1;
     (void)key_path; (void)change_type; (void)value_name; (void)ctx;
     s_notify_fires++;
-    /* Write the watched key again -- this re-enters the notifications. */
+    /* Told in the next round. */
     RegSetValueEx(s_reentrant_key, "R", 0, REG_DWORD, (const uint8_t *)&v, sizeof(v));
 }
 
@@ -1241,9 +1241,7 @@ static void test_registry_notify_reentrant(void)
     TEST_ASSERT(id != 0, "reentrant watcher registered");
     s_notify_fires = 0;
     RegSetValueEx(hk, "R", 0, REG_DWORD, (const uint8_t *)&val, sizeof(val));
-    /* Bounded by REG_NOTIFY_MAX_DEPTH (4) -- terminated, did not hang. */
-    TEST_ASSERT(s_notify_fires >= 1 && s_notify_fires <= 4,
-                "reentrant callback terminates within the depth guard");
+    TEST_ASSERT_EQ(s_notify_fires, 4, "a callback that always writes is called in four rounds");
 
     RegUnregisterNotify(id);
     RegCloseKey(hk);

@@ -650,33 +650,39 @@ static uint32_t reg_text_len(const reg_value_t *v)
     return n;
 }
 
-/* An environment variable from HKLM\System\Environment, NULL when not set there. */
-static const reg_value_t *reg_lookup_env_var(const char *var_name)
+static reg_key_t *reg_env_key(void)
 {
     reg_key_t *key = reg_root_hklm ? reg_find_child(reg_root_hklm, "System") : (reg_key_t *)0;
-    reg_value_t *v;
 
-    if (key)
-        key = reg_find_child(key, "Environment");
-    v = key ? reg_find_value(key, var_name) : (reg_value_t *)0;
-    return v && (v->type == REG_SZ || v->type == REG_EXPAND_SZ) ? v : (const reg_value_t *)0;
+    return key ? reg_find_child(key, "Environment") : (reg_key_t *)0;
 }
 
-/* The bytes the whole expansion takes, its NUL included. Writes what fits in dst_size,
- * always ended; a size of 0 only measures. */
+/* Put N bytes at AT, as far as they fit before a NUL; returns where the next ones go. */
+static uint32_t reg_put_text(char *dst, uint32_t dst_size, uint32_t at, const void *src, uint32_t n)
+{
+    if (at + 1 < dst_size)
+        reg_memcpy(dst + at, src, n < dst_size - 1 - at ? n : dst_size - 1 - at);
+    return at + n;
+}
+
+/* The bytes the whole expansion takes, its NUL included, with the variables of
+ * HKLM\System\Environment. Writes what fits in dst_size, always ended; a size of 0
+ * only measures. */
 static uint32_t reg_expand_sz_locked(const char *src, uint32_t src_len, char *dst, uint32_t dst_size)
 {
-    uint32_t di = 0, i, len;
+    uint32_t di = 0;
     const char *p = src;
     const char *const stop = src + src_len;
+    const reg_key_t *env = (const reg_key_t *)0;
+    int env_known = 0;
 
     while (p < stop) {
         const char *end = p + 1;
         const reg_value_t *var = (const reg_value_t *)0;
 
+        while (end < stop && *end != '%')
+            end++;
         if (*p == '%') {
-            while (end < stop && *end != '%')
-                end++;
             /* A name longer than a value's can be no variable: it stays as written. */
             if (end < stop && end > p + 1 && end - (p + 1) <= REG_MAX_VALUE_NAME) {
                 char var_name[REG_MAX_VALUE_NAME + 1];
@@ -684,23 +690,20 @@ static uint32_t reg_expand_sz_locked(const char *src, uint32_t src_len, char *ds
 
                 reg_memcpy(var_name, p + 1, n);
                 var_name[n] = '\0';
-                var = reg_lookup_env_var(var_name);
+                if (!env_known)
+                    env = reg_env_key();
+                env_known = 1;
+                var = env ? reg_find_value(env, var_name) : (const reg_value_t *)0;
+                if (var && var->type != REG_SZ && var->type != REG_EXPAND_SZ)
+                    var = (const reg_value_t *)0;
             }
             if (end < stop && end > p + 1)
                 end++;
             else
                 end = p + 1;        /* no name, or no closing %: one character */
         }
-        if (!var) {
-            for (; p < end; p++, di++)
-                if (di + 1 < dst_size)
-                    dst[di] = *p;
-            continue;
-        }
-        len = reg_text_len(var);
-        for (i = 0; i < len; i++, di++)
-            if (di + 1 < dst_size)
-                dst[di] = (char)var->data[i];
+        di = var ? reg_put_text(dst, dst_size, di, var->data, reg_text_len(var))
+                 : reg_put_text(dst, dst_size, di, p, (uint32_t)(end - p));
         p = end;
     }
     if (dst_size)
@@ -1164,28 +1167,31 @@ static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char
  * notes the watchers it concerns while it holds the lock (reg_note) and calls them
  * once the lock is free (reg_leave_tell), so a callback may use the registry.
  *
- * A callback that is running has a run record, linked under the lock. The records
- * say two things: how deep one kernel stack is in callbacks (a callback may write the
- * key it watches), and whether a watcher taken off is still
- * at work elsewhere, so its owner does not free what the callback reads.
+ * A call that tells watchers has a run record, linked under the lock. The records say
+ * two things: whether a watcher taken off is still at work elsewhere, so its owner does
+ * not free what the callback reads, and whether a change is made inside a callback. Such
+ * a change is told by the run around it, in its next round, all that a round changed
+ * together: callbacks never nest, and watchers that write what they watch cost a round,
+ * not a call each for every call.
  *
  * The Win32-facing event/semaphore RegNotifyChangeKeyValue + NtNotifyChangeKey
  * path (KEY_NOTIFY enforcement + referenced hEvent objects + synchronous
  * completion status) lands with the registry syscall work; this is the
  * callback engine kernel subsystems register against directly. */
-#define REG_NOTIFY_MAX_DEPTH  4u        /* callbacks inside callbacks, each on the same
-                                         * kernel stack; a change made deeper than this
-                                         * tells nobody */
+#define REG_NOTIFY_MAX_ROUNDS 4u        /* of one change and what its watchers change; what
+                                         * the last round changes is told to nobody */
 
 typedef struct reg_run {
     struct reg_run *next;
-    uint64_t        id;        /* the watcher that is called       */
+    uint64_t        id;        /* the watcher that is called, 0 between calls */
     const void     *owner;     /* whose stack it is on: reg_runner() */
+    reg_changes_t   pending;   /* changed inside its callbacks: the next round */
 } reg_run_t;
 
 static reg_watcher_t reg_watcher_pool[REG_WATCHER_POOL_SIZE];
 static uint64_t      reg_watcher_next_id = 1;   /* 64-bit: never wraps/reuses; 0 invalid */
 static uint32_t      reg_watchers_live;         /* slots in use */
+static uint8_t       reg_watcher_order[REG_WATCHER_POOL_SIZE];  /* those slots, the oldest first */
 static reg_run_t    *reg_runs;                  /* callbacks running now, on their stacks */
 static DEFINE_EVENT(reg_never, EVENT_MANUAL_RESET, 0);     /* never set: a wait on it is a blocked pause */
 
@@ -1268,91 +1274,111 @@ static void reg_build_key_path(const reg_key_t *key, char *buf, uint32_t size)
     __builtin_memmove(buf, buf + pos, size - pos);
 }
 
-/* Call the watchers of one kind, the newest first. Each is looked at again under the
- * lock just before its turn: one taken off since, or a new one in its slot (an id not
- * below `before`), is not called. */
-static __attribute__((noinline)) void reg_tell(const reg_changes_t *ch, uint32_t kind, uint64_t before,
-                                               const char *value_name)
+/* Call the watchers of one kind, the newest first. Entered with the lock, which is free during each call.
+ * A watcher is looked at again just before its turn: one taken off since, or a new one
+ * in its slot (an id not below `before`), is not called. */
+static void reg_tell_kind(reg_run_t *run, const reg_changes_t *ch, uint32_t kind, const char *value_name,
+                          char path[REG_MAX_PATH], uint64_t *flags)
 {
-    char path[REG_MAX_PATH];
-    reg_run_t run;
-    uint64_t left = ch->mask[kind];
-    uint64_t last = before;
-    uint64_t flags;
+    uint8_t slots[REG_WATCHER_POOL_SIZE];
+    uint32_t n = 0;
+    uint64_t now_ms;
 
-    flags = reg_enter();
-    run.owner = reg_runner();
-    for (;;) {
-        reg_watcher_t *w = (reg_watcher_t *)0;
-        const reg_key_t *key;
-        reg_notify_fn callback;
-        reg_run_t **at;
-        uint64_t now_ms;
-        void *ctx;
+    for (uint32_t i = reg_watchers_live; i-- > 0; )
+        if (ch->mask[kind] & (1ULL << reg_watcher_order[i]))
+            slots[n++] = reg_watcher_order[i];
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t slot = slots[i];
+        reg_watcher_t *w = &reg_watcher_pool[slot];
+        const reg_key_t *key = &reg_key_pool[ch->key[kind][slot]];
+        reg_notify_fn callback = w->callback;
+        void *ctx = w->ctx;
 
-        for (uint64_t m = left; m; m &= m - 1) {
-            reg_watcher_t *c = &reg_watcher_pool[__builtin_ctzll(m)];
-
-            if (c->active && c->watcher_id < last && (!w || c->watcher_id > w->watcher_id))
-                w = c;
-        }
-        if (!w)
-            break;
-        left &= ~(1ULL << (w - reg_watcher_pool));
-        last = w->watcher_id;
+        if (!w->active || w->watcher_id >= ch->before)
+            continue;
         now_ms = uptime_ns() / 1000000ULL;
         if (w->coalesce_ms > 0 && w->last_fired_ms != 0 && now_ms - w->last_fired_ms < w->coalesce_ms)
             continue;
         w->last_fired_ms = now_ms;
         w->hit_count++;
-        key = &reg_key_pool[ch->key[kind][w - reg_watcher_pool]];
         if (key->name[0])
-            reg_build_key_path(key, path, sizeof(path));
+            reg_build_key_path(key, path, REG_MAX_PATH);
         else
             path[0] = '\0';            /* deleted since: there is no path to give */
-        callback = w->callback;
-        ctx = w->ctx;
-        run.id = last;
-        run.next = reg_runs;
-        reg_runs = &run;
-        reg_leave(flags);
+        run->id = w->watcher_id;
+        reg_leave(*flags);
 
         callback(path, kind == REG_TELL_NAME ? REG_NOTIFY_CHANGE_NAME : REG_NOTIFY_CHANGE_LAST_SET,
                  value_name, ctx);
 
-        flags = reg_enter();
-        for (at = &reg_runs; *at != &run; at = &(*at)->next)
-            ;
-        *at = run.next;
+        *flags = reg_enter();
+        run->id = 0;
     }
-    reg_leave(flags);
 }
 
-/* The changes are all noted: settle, in the same hold, who is told of them. */
+static int reg_changes_any(const reg_changes_t *ch)
+{
+    return (ch->mask[REG_TELL_NAME] | ch->mask[REG_TELL_LAST_SET]) != 0;
+}
+
+/* The changes are all noted: settle, in the same hold, who is told of them. Made inside
+ * a callback, they are handed to the run that called it, and none are left to tell. */
 static void reg_changes_close_locked(reg_changes_t *ch)
 {
-    uint32_t depth = 0;
+    const void *me;
 
     ch->before = reg_watcher_next_id;
-    if (ch->mask[REG_TELL_NAME] | ch->mask[REG_TELL_LAST_SET]) {
-        const void *me = reg_runner();
+    if (!reg_changes_any(ch) || !reg_runs)
+        return;
+    me = reg_runner();
+    for (reg_run_t *r = reg_runs; r; r = r->next) {
+        if (r->owner != me)
+            continue;
+        for (uint32_t kind = 0; kind < REG_TELL_KINDS; kind++) {
+            for (uint64_t m = ch->mask[kind] & ~r->pending.mask[kind]; m; m &= m - 1) {
+                uint32_t slot = (uint32_t)__builtin_ctzll(m);
 
-        for (const reg_run_t *r = reg_runs; r; r = r->next)
-            depth += r->owner == me;
-    }
-    if (depth >= REG_NOTIFY_MAX_DEPTH)
+                r->pending.key[kind][slot] = ch->key[kind][slot];
+            }
+            r->pending.mask[kind] |= ch->mask[kind];
+        }
         reg_changes_init(ch);
+        return;
+    }
 }
 
-/* Call the watchers closed changes concern, without the lock. A thread may be ended in
- * a callback and never come back, so the caller holds nothing it has to give back.
- * `value_name` is the one value that changed, NULL when there is no single one. */
-static void reg_tell_changes(const reg_changes_t *ch, const char *value_name)
+/* Call the watchers closed changes concern, without the lock, and then those of what
+ * they changed. A thread may be ended in a callback and never come back, so the caller
+ * holds nothing it has to give back. `value_name` is the one value that changed, NULL
+ * when there is no single one, as for what a callback changed. */
+static __attribute__((noinline)) void reg_tell_changes(reg_changes_t *ch, const char *value_name)
 {
-    if (ch->mask[REG_TELL_NAME])
-        reg_tell(ch, REG_TELL_NAME, ch->before, (const char *)0);
-    if (ch->mask[REG_TELL_LAST_SET])
-        reg_tell(ch, REG_TELL_LAST_SET, ch->before, value_name);
+    char path[REG_MAX_PATH];
+    reg_run_t run, **at;
+    uint64_t flags;
+
+    if (!reg_changes_any(ch))
+        return;
+    reg_changes_init(&run.pending);
+    run.id = 0;
+    flags = reg_enter();
+    run.owner = reg_runner();
+    run.next = reg_runs;
+    reg_runs = &run;
+    for (uint32_t round = 1; ; round++) {
+        reg_tell_kind(&run, ch, REG_TELL_NAME, (const char *)0, path, &flags);
+        reg_tell_kind(&run, ch, REG_TELL_LAST_SET, value_name, path, &flags);
+        if (round == REG_NOTIFY_MAX_ROUNDS || !reg_changes_any(&run.pending))
+            break;
+        *ch = run.pending;
+        ch->before = reg_watcher_next_id;
+        reg_changes_init(&run.pending);
+        value_name = (const char *)0;
+    }
+    for (at = &reg_runs; *at != &run; at = &(*at)->next)
+        ;
+    *at = run.next;
+    reg_leave(flags);
 }
 
 static void reg_leave_tell(uint64_t flags, reg_changes_t *ch, const char *value_name)
@@ -1391,7 +1417,7 @@ uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
             w->active        = 1;
             w->next          = key->watchers;
             key->watchers    = w;
-            reg_watchers_live++;
+            reg_watcher_order[reg_watchers_live++] = (uint8_t)i;
             break;
         }
     }
@@ -1399,12 +1425,21 @@ uint64_t reg_notify_register(HKEY hKey, uint32_t filter, int watch_subtree,
     return id;
 }
 
+/* What is still to be told to it goes with it: its slot may have a new watcher by then. */
 static void reg_watcher_retire(reg_watcher_t *w)
 {
+    uint32_t slot = (uint32_t)(w - reg_watcher_pool), at = 0;
+
+    for (reg_run_t *r = reg_runs; r; r = r->next)
+        for (uint32_t kind = 0; kind < REG_TELL_KINDS; kind++)
+            r->pending.mask[kind] &= ~(1ULL << slot);
     w->active = 0;
     w->key    = (reg_key_t *)0;
     w->next   = (reg_watcher_t *)0;
+    while (reg_watcher_order[at] != slot)
+        at++;
     reg_watchers_live--;
+    __builtin_memmove(&reg_watcher_order[at], &reg_watcher_order[at + 1], reg_watchers_live - at);
 }
 
 /* Take a watcher off. Once this returns ERROR_SUCCESS or ERROR_FILE_NOT_FOUND, nobody
@@ -1601,6 +1636,7 @@ static long reg_create_locked(reg_changes_t *ch, HKEY hKey, const char *path, ui
                               uint32_t sam, HKEY *out, int *made_last)
 {
     reg_key_t *base, *key, *made = (reg_key_t *)0;
+    const char *rest = "";
     long rc = reg_handle_key_locked(hKey, 0, &base);
 
     if (rc != ERROR_SUCCESS)
@@ -1609,8 +1645,10 @@ static long reg_create_locked(reg_changes_t *ch, HKEY hKey, const char *path, ui
     if (rc != ERROR_SUCCESS)
         return rc;
 
-    key = reg_find_path(base, path);
-    if (!key) {
+    key = path ? reg_walk(base, path, &rest) : base;
+    if (!key)
+        return ERROR_FILE_NOT_FOUND;
+    if (*rest) {
         /* Making a key needs KEY_CREATE_SUB_KEY on the parent handle; opening one that
          * exists does not. Nothing is made without a handle to give back. */
         rc = reg_handle_key_locked(hKey, KEY_CREATE_SUB_KEY, &base);
@@ -1618,7 +1656,7 @@ static long reg_create_locked(reg_changes_t *ch, HKEY hKey, const char *path, ui
             return rc;
         if (!reg_handle_room())
             return ERROR_OUTOFMEMORY;
-        rc = reg_make_path_locked(ch, base, path, (options & REG_OPTION_VOLATILE) ? REG_FLAG_VOLATILE : 0u,
+        rc = reg_make_path_locked(ch, key, rest, (options & REG_OPTION_VOLATILE) ? REG_FLAG_VOLATILE : 0u,
                                   &key, &made);
         if (rc != ERROR_SUCCESS)
             return rc;
@@ -1852,16 +1890,14 @@ static uint32_t reg_push_children(const reg_key_t *key, uint32_t sp)
 
 /* Take a key and everything below it out of the tree, in the caller's one hold: each
  * loses its name, values, watchers and cache entries, so a handle still open on any of
- * them is refused from here on. Marks the hives, publishes the policy, notes the name
- * that went from the parent. */
-static void reg_remove_tree_locked(reg_changes_t *ch, reg_key_t *key)
+ * them is refused from here on. What the parent has to show for it is the caller's:
+ * reg_lost_names_locked(). Returns whether the panic policy may have changed. */
+static int reg_take_tree_out_locked(reg_key_t *key)
 {
-    reg_key_t *parent = key->parent;
     int affects = reg_key_affects_panic_policy_locked(key);
     uint32_t sp = 0;
 
-    reg_mark_dirty_locked(key);        /* while the way up still exists */
-    reg_remove_child(parent, key);
+    reg_remove_child(key->parent, key);
     reg_worklist[sp++] = (uint16_t)(key - reg_key_pool);
     while (sp > 0) {
         reg_key_t *cur = &reg_key_pool[reg_worklist[--sp]];
@@ -1877,10 +1913,24 @@ static void reg_remove_tree_locked(reg_changes_t *ch, reg_key_t *key)
         cur->name[0] = '\0';
         cur->flags = 0;
     }
+    return affects;
+}
+
+/* Keys below `parent` went, one or all: published, stamped and noted once. */
+static void reg_lost_names_locked(reg_changes_t *ch, reg_key_t *parent, int affects)
+{
     parent->last_write_time = uptime_ns();
     if (affects)
         reg_publish_panic_policy_locked();
     reg_note(ch, parent, REG_TELL_NAME);
+}
+
+static void reg_remove_tree_locked(reg_changes_t *ch, reg_key_t *key)
+{
+    reg_key_t *parent = key->parent;
+
+    reg_mark_dirty_locked(key);        /* while the way up still exists */
+    reg_lost_names_locked(ch, parent, reg_take_tree_out_locked(key));
 }
 
 /* ---- RegDeleteKey ---- */
@@ -2038,9 +2088,15 @@ static long reg_clear_locked(reg_changes_t *ch, reg_key_t *key)
 {
     if (hive_is_parent(key))
         return ERROR_ACCESS_DENIED;
-    for (uint32_t b = 0; b < REG_CHILD_BUCKETS; b++)
-        while (key->children[b])
-            reg_remove_tree_locked(ch, key->children[b]);
+    if (key->child_count > 0) {
+        int affects = 0;
+
+        reg_mark_dirty_locked(key);
+        for (uint32_t b = 0; b < REG_CHILD_BUCKETS; b++)
+            while (key->children[b])
+                affects |= reg_take_tree_out_locked(key->children[b]);
+        reg_lost_names_locked(ch, key, affects);
+    }
     if (key->values) {
         reg_drop_values(key);
         key->last_write_time = uptime_ns();
@@ -2545,7 +2601,7 @@ static const reg_key_t *reg_child_at(const reg_key_t *key, uint32_t index)
 
 static const reg_value_t *reg_value_at(const reg_key_t *key, uint32_t index)
 {
-    const reg_value_t *v = key->values;
+    const reg_value_t *v = index < key->value_count ? key->values : (const reg_value_t *)0;
 
     while (v && index-- > 0)
         v = v->next;

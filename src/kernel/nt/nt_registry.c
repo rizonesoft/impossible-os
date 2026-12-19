@@ -459,7 +459,8 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     name_len = nt_reg_strlen(name);
 
     /* Query the value via Win32 API */
-    rc = RegQueryValueEx(hkey, name, (uint32_t *)0, &type, data, &data_size);
+    rc = RegQueryValueEx(hkey, name, (uint32_t *)0, &type,
+                         info_class == KeyValueBasicInformation ? (uint8_t *)0 : data, &data_size);
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);
 
@@ -654,7 +655,8 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
         return STATUS_INVALID_HANDLE;
 
     rc = RegEnumValue(hkey, index, vname, &vname_size,
-                      (uint32_t *)0, &type, data, &data_size);
+                      (uint32_t *)0, &type, info_class == KeyValueBasicInformation ? (uint8_t *)0 : data,
+                      &data_size);
     if (rc == ERROR_NO_MORE_ITEMS)
         return STATUS_NO_MORE_ENTRIES;
     if (rc != ERROR_SUCCESS)
