@@ -4323,61 +4323,51 @@ int hive_validate_payload_for_test(const uint8_t *data, uint32_t data_size,
 
 /* ---- Which copy to load ---- */
 
-enum hive_copy { HIVE_COPY_LOG, HIVE_COPY_MAIN, HIVE_COPY_BAK };
+/* In the order they are tried: a journal holds the newest save. */
+enum hive_copy { HIVE_COPY_LOG, HIVE_COPY_MAIN, HIVE_COPY_BAK, HIVE_COPIES };
+static const char *const hive_suffix[HIVE_COPIES] = { ".log", "", ".bak" };
 
-/* The best whole copy of the hive at FILEPATH, read into IMG, and which it is:
- * 0, or -1 when none is whole. *UNREAD when a copy that would have come before
- * it could not be read. Writes nothing: the next save finishes a journal and
- * replaces a damaged hive. */
-static int hive_pick(const char *filepath, hive_image_t *img, enum hive_copy *which, uint8_t *unread)
+/* The best whole copy of the hive at FILEPATH from *WHICH on, read into IMG, and
+ * which it is: 0, or -1 when none is whole. *UNREAD when one before it, or the hive a
+ * journal is for, could not be read. Writes nothing: the next save finishes a journal and replaces a damaged hive. */
+static int hive_pick(const char *filepath, hive_image_t *img, uint32_t *which, uint8_t *unread)
 {
-    hive_image_t log;
     char path[HIVE_PATH_MAX];
-    int log_rc, rc;
+    hive_image_t hive;
+    int rc;
 
-    *unread = 0;
     if (!hive_path_fits(filepath))
         return -1;
-    hive_str_append(path, sizeof(path), filepath, ".log");
-    log_rc = hive_read_image(path, &log);
-    rc = hive_read_image(filepath, img);
-    if (log_rc == HIVE_UNREAD || rc == HIVE_UNREAD)
-        *unread = 1;
-    if (log_rc == HIVE_WHOLE) {
-        klog(LOG_WARN, "hive", "Loading the journal of a save that was cut short: %s", path);
-        hive_image_free(img);
-        *img = log;
-        *which = HIVE_COPY_LOG;
-        return 0;
+    for (; *which < HIVE_COPIES; ++*which) {
+        hive_str_append(path, sizeof(path), filepath, hive_suffix[*which]);
+        rc = hive_read_image(path, img);
+        if (rc == HIVE_WHOLE) {
+            if (*which == HIVE_COPY_LOG) {
+                klog(LOG_WARN, "hive", "Loading the journal of a save that was cut short: %s", path);
+                if (hive_read_image(filepath, &hive) == HIVE_UNREAD)
+                    *unread = 1;
+                hive_image_free(&hive);
+            } else if (*which == HIVE_COPY_BAK)
+                klog(LOG_WARN, "hive", "Main hive missing or damaged, using backup: %s", path);
+            return 0;
+        }
+        if (rc == HIVE_UNREAD)
+            *unread = 1;
     }
-    hive_image_free(&log);
-    if (rc == HIVE_WHOLE) {
-        *which = HIVE_COPY_MAIN;
-        return 0;
-    }
-    hive_str_append(path, sizeof(path), filepath, ".bak");
-    rc = hive_read_image(path, img);
-    if (rc == HIVE_UNREAD)
-        *unread = 1;
-    if (rc != HIVE_WHOLE)
-        return -1;
-    klog(LOG_WARN, "hive", "Main hive missing or damaged, using backup: %s", path);
-    *which = HIVE_COPY_BAK;
-    return 0;
+    return -1;
 }
 
 #ifdef KERNEL_TESTS
 const char *hive_source_for_test(const char *path, char *out)
 {
-    static const char *const suffix[] = { ".log", "", ".bak" };
-    enum hive_copy which;
+    uint32_t which = HIVE_COPY_LOG;
     hive_image_t img;
     uint8_t unread;
 
     if (hive_pick(path, &img, &which, &unread) != 0)
         return (const char *)0;
     hive_image_free(&img);
-    hive_str_append(out, 160, path, suffix[which]);
+    hive_str_append(out, 160, path, hive_suffix[which]);
     return out;
 }
 #endif
@@ -4681,13 +4671,16 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey)
 
 int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale)
 {
-    enum hive_copy which = HIVE_COPY_MAIN;
+    char copy[HIVE_PATH_MAX];
+    uint32_t which;
     hive_image_t img;
     int rc = -1;
 
-    *stale = 0;
-    if (hive_pick(path, &img, &which, held) == 0) {
-        rc = hive_load_image(&img, path, root);
+    *held = *stale = 0;
+    /* Only the load knows whether a whole copy has room; if not, the next may. */
+    for (which = HIVE_COPY_LOG; rc < 0 && hive_pick(path, &img, &which, held) == 0; which++) {
+        hive_str_append(copy, sizeof(copy), path, hive_suffix[which]);
+        rc = hive_load_image(&img, copy, root);
         if (rc < 0)
             *held = 1;
         *stale = which != HIVE_COPY_MAIN;

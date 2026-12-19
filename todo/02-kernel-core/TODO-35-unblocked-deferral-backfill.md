@@ -154,6 +154,7 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] A hive copy of more names than the registry holds is passed over by its header, unread, and is kept (reconciliation)
 - [x] The host fuzzer runs the check for double names against a comparison of every pair (reconciliation)
 - [x] The check for double names sorts their hashes, so no set of names in a file makes it slow (performance pass)
+- [x] A whole copy of a hive that has no room gives way to the next one, and is not saved over (reconciliation)
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.

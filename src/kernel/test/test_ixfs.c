@@ -4869,6 +4869,77 @@ static void test_hive_refuses_double_names(void)
     ixfs_mc_release(vol);
 }
 
+/* A whole copy there is no room for does not stop the next one from loading, and the
+ * hive is then not saved. */
+static void test_hive_load_tries_next_copy(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(val_mem, 2u * sizeof(reg_value_t));
+    static reg_key_t top;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    reg_value_t *val = (reg_value_t *)val_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    HKEY k = (HKEY)0;
+    uint32_t writes = 0, slots, i;
+    uint8_t held = 9, stale = 9;
+    char a[] = "Z:\\A.HIV", a_log[] = "Z:\\A.HIV.log", b[] = "Z:\\B.HIV", b_bak[] = "Z:\\B.HIV.bak";
+    int got;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(&top, 0, sizeof(top));
+    __builtin_memset(val, 0, 2u * sizeof(reg_value_t));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    a[0] = a_log[0] = b[0] = b_bak[0] = ixfs_hv_letter(vol);
+    if (!a[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    ixfs_strcpy(top.name, "NextCopy", (uint32_t)sizeof(top.name));
+    for (i = 0; i < 2u; i++) {
+        ixfs_strcpy(val[i].name, i ? "Second" : "First", (uint32_t)sizeof(val[i].name));
+        val[i].type = REG_DWORD;
+        val[i].data_size = 4u;
+    }
+    top.values = &val[0];
+    top.value_count = 1u;
+    val[0].data[0] = 1u;
+    TEST_ASSERT_EQ(hive_save(&top, a), 0, "a hive of one value");
+    val[0].data[0] = 2u;
+    TEST_ASSERT_EQ(hive_save(&top, b_bak), 0, "a backup of one value");
+    val[0].data[0] = 3u;
+    val[0].next = &val[1];
+    top.value_count = 2u;
+    TEST_ASSERT(hive_save(&top, a_log) == 0 && hive_save(&top, b) == 0, "a journal and a hive of two");
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "NextCopyTest", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
+                                  NULL, &k, NULL), ERROR_SUCCESS, "a key to load into");
+    if (k) {
+        slots = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - 1u);
+        TEST_KLOG_EXPECT("hive", "A.HIV' was not loaded whole");
+        got = hive_load_best(a, k->key, &held, &stale);
+        TEST_ASSERT(got == 1 && k->key->values && k->key->values->data[0] == 1u, "the hive, not its large journal");
+        TEST_ASSERT(held == 1u && stale == 0, "not to be saved over the journal");
+        (void)registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
+        TEST_KLOG_EXPECT("hive", "B.HIV' was not loaded whole");
+        got = hive_load_best(b, k->key, &held, &stale);
+        TEST_ASSERT(got == 1 && k->key->values && k->key->values->data[0] == 2u, "the backup, not the large hive");
+        TEST_ASSERT(held == 1u && stale == 1u, "not to be saved over the hive");
+        (void)registry_test_value_pool_swap(slots);
+        got = hive_load_best(a, k->key, &held, &stale);
+        TEST_ASSERT(got == 2 && held == 0 && RegGetDword(k, "First", &i) == ERROR_SUCCESS && i == 3u,
+                    "with room, the journal is still there");
+        (void)RegCloseKey(k);
+        TEST_ASSERT_EQ(RegDeleteKey(HKEY_LOCAL_MACHINE, "NextCopyTest"), ERROR_SUCCESS, "cleanup");
+    }
+    (void)vfs_unmount(a[0]);
+    ixfs_mc_release(vol);
+}
+
 /* A run is looked for past groups that are full, not only in the first blocks of the disk. */
 static void test_ixfs_alloc_skips_full_groups(void)
 {
@@ -7404,6 +7475,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a file's next block goes on from its last", test_ixfs_alloc_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a run is found past full groups", test_ixfs_alloc_skips_full_groups, TEST_CAT_FS);
     test_suite_register_cat("Registry: a save does its work once", test_hive_work_is_bounded, TEST_CAT_FS);
+    test_suite_register_cat("Registry: a copy with no room gives way", test_hive_load_tries_next_copy, TEST_CAT_FS);
     test_suite_register_cat("Registry: no name twice in a key of a hive", test_hive_refuses_double_names, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a hive save after a failed device flush",

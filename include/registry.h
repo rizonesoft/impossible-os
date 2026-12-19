@@ -595,10 +595,10 @@ int hive_load(const char *filepath, reg_key_t *root);
 long hive_load_key(const char *filepath, HKEY root, const char *subkey);
 
 /* Load the best whole copy of the hive at PATH: the journal of an interrupted
- * save, else the hive, else its backup. Writes nothing. Returns the number of
- * values loaded, or -1 when no copy is whole. *HELD is set when the tree may be
- * older than a copy that could not be read, or is only part of one: saved, it
- * would replace the better copy. *STALE is set when the tree did not come from
+ * save, else the hive, else its backup; one there is no room for is passed over.
+ * Writes nothing. Returns the number of values loaded, or -1 when no copy loads.
+ * *HELD is set when the tree may be older than a copy that could not be read or had
+ * no room: saved, it would replace the better copy. *STALE is set when the tree did not come from
  * the hive itself, which the next save puts right. */
 int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale);
 
