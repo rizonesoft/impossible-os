@@ -38,6 +38,10 @@ OPEN_H, TAKEN_H, ADOPT_H, FINDING_H = 1, 24, 72, 24              # one hour unre
 ID = re.compile(r"\b\d{16}-[0-9a-f]{6}\b")
 
 
+def when(stamp):
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
 def head(path):
     """The `key: value` lines of one store file, to its first empty line."""
     out = {}
@@ -71,7 +75,8 @@ def requests(store, since):
     for post in store.glob("*.post"):                  # an answer names the request it belongs to
         h = head(post)
         r = found.get(h.get("re", ""))
-        if r and h.get("from") == r["to"] and r["closed"] and h["time"] > r["closed"]:
+        # An earlier answer says it is planned; the one sent as the request was closed says it shipped, in either order.
+        if r and h.get("from") == r["to"] and r["closed"] and when(h["time"]) > when(r["closed"]) - datetime.timedelta(minutes=10):
             r["answered"] = True
     return [r for r in found.values() if r["sent"] >= since or r["state"] in ("open", "taken")]
 

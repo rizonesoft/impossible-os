@@ -109,6 +109,16 @@ def test_an_order_number_is_never_taken_for_the_section(world):
     assert rl.ticked("| x | 34 | it | -- | [x] |\n", 34) and not rl.ticked("| 34 | 9 | it | -- | [x] |\n", 34)
 
 
+def test_the_answer_sent_just_before_the_close_tells_the_sender(world):
+    """2026-12-19: Heliograph answered, then closed the request, and was still named as not having told anyone."""
+    world.row("SDK", "x")
+    world.post("1797448269313114-aaaaaa", "impossible/apps", "impossible/calculator", "answer", "11:00", ID)
+    world.step("done", "13:00")
+    assert "was not told" in world.stale()[0]              # two hours before: that one said it was planned
+    world.post("1797448269313114-bbbbbb", "impossible/apps", "impossible/calculator", "answer", "12:58", ID)
+    assert not [a for a in world.stale() if "was not told" in a]
+
+
 def test_what_needs_a_follow_up(world):
     assert world.stale()[0].startswith("unread 24 h: impossible/apps")
     world.step("taken", "11:00")
