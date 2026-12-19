@@ -711,7 +711,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - **No caller memory faults under the lock.** The NT handlers copy names and paths in first, as they do values already. A handle is checked by address and use before it is read.
 > - **A watcher hears once of each kind of change a call made.** While it works, a call notes each changed key against the watchers that see it: per watcher and kind (name, value), the first key that matched. After release each callback runs with nothing held, newest registration first, its path built then and empty if the key has gone. A watcher registered after the change does not see it.
 > - **Watcher lifetime.** A running callback is on a list (watcher id, thread), whatever happened to its watcher since. `RegUnregisterNotify` waits by that id for runs on other threads, also when the key's deletion had already removed the watcher, so the context may be freed once it returns. From inside a callback, or where a thread cannot sleep, it returns `ERROR_IO_PENDING` instead while a run remains, and is called again.
-> - **Rounds (changed after the performance pass):** a change made inside a callback joins the call that is telling, and is told when the round is over: once to each watcher, in four rounds at most. Callbacks never nest, so 64 watchers that each write what all watch cost 256 calls; nested four deep they cost 17 million. The record of a change is on one list from the hold that makes it to its last callback; a watcher taken off takes its bits out of every record.
+> - **Rounds (changed after the performance pass):** a change made inside a callback joins the call that is telling, and goes into the call of a watcher whose turn in the round is still to come, and is told to the others in the next: once to each watcher for each kind of change, in four rounds at most. Callbacks never nest, so 64 watchers that each write a value all watch cost 256 calls at most; nested four deep they cost 17 million. The record of a change is on one list from the hold that makes it to its last callback; a watcher taken off takes its bits out of every record.
 > - **Deletes, unloads and tree copies** are one hold. Their work is bounded by the pools (512 keys, 1,024 values of 512 bytes).
 > - **Hive load:** read and check the file unlocked, then in one hold resolve the path, count what is missing against the pools and the depth limit, make and fill, and mark the hive. Nothing after the count can fail, so a load is whole or changes nothing. An image with more keys or values than the pools hold is refused before the hold. The parent of the topmost key made is reported, and a load whose key a callback then removed returns `ERROR_KEY_DELETED`.
 > - **The NT handlers hold no key pointer.** Delete, rename and unload work by handle or path in one hold, rights included, and a query copies the name and the counts together.
@@ -738,7 +738,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 - [x] A hive load tells a watcher once of names and once of values, not once for each. -> XREF: 00-infrastructure/TODO-01 §16
 - [x] A load whose key, or a key above it, is unloaded by a callback returns `ERROR_KEY_DELETED` (plan finding)
 - [x] A value is found through an index of key and name: one name compared for a lookup, where it was every name in the key
-- [x] NT delete, rename and unload check access and change the key in one hold (plan finding)
+- [x] NT delete and rename check access and change the key in one hold; an unload finds and removes its key in one, its rights are an open item of §4 (plan finding)
   - Test: the handle's slot is given to another key during the delete; 57 of 60 rounds deleted the wrong key with the hold split
 - [x] NT queries copy the name and the counts of a key together, then write to the caller's memory with the lock free (plan finding)
 - [x] The stop screen's record waits a bounded time for the lock, then goes without; it calls nobody and reads no clock
@@ -783,6 +783,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - Also: an expansion finds the Environment key once, and a value asked for without its data is not copied
 
 - [x] Only a thread changes the registry: a disk's hot-plug interrupt only counts; the worker thread compares each port with what the registry last took and writes what differs (rounds 8 to 10)
+- [x] A machine with no memory for the worker thread at boot has none of its periodic jobs, the disks' entries included: the log and the registry page say so (completion pass)
 - [x] The path a callback gets is the end of the key's, as much as 511 characters hold; registry.h says so (rounds 8 and 9)
 
 - [x] A reinserted drive is not seen by the AHCI interrupt: a defect of the driver, handed to the open item in 04-drivers-hardware/TODO-13 (redesign plan pass 5)

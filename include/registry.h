@@ -344,8 +344,9 @@ void reg_kcb_get_stats(uint64_t *hits, uint64_t *misses);
  * watch_subtree).  filter is a REG_NOTIFY_CHANGE_* bitmask; coalesce_ms rate-
  * limits fires (0 = every change).  Returns a non-zero watcher id, or 0 on a
  * bad handle / exhausted 64-slot pool.  A call of the registry tells a watcher
- * once per kind of change, when the change is complete.  What callbacks change is
- * told when they have returned, all of it together and with no value name, in up to
+ * once per kind of change (names, values), when the change is complete.  What
+ * callbacks change goes into the call of a watcher whose turn in this round is still
+ * to come; the others are told when all have returned, with no value name, in up to
  * three more rounds.  A callback has to return: it must not end its thread.
  * So only a thread changes the registry: an interrupt leaves it to a thread.
  * A CPU that runs no threads yet may do it in a deferred call, which is all it runs.

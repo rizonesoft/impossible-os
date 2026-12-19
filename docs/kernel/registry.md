@@ -61,8 +61,10 @@ A lock of the file system, the Object Manager or the page allocator is never tak
 A change tells its watchers once the lock is free:
 
 - A watcher hears once of each kind of change (a name, a value) that one call made, with the path of the first key it concerned. The path is empty when that key has gone since.
-- A callback may use the registry. What callbacks change is told after they have returned: each watcher hears once of all that a round of callbacks changed, without a value name. After four rounds further changes tell nobody. Callbacks never run inside each other, so watchers that write what they watch cost a round, not a call for every call; those of other threads and CPUs do not count.
+- A callback may use the registry. What callbacks change is told in rounds: a watcher whose turn in this round is still to come hears of it in that call, the others in the next round, without a value name. A round calls a watcher once for names and once for values at most. After four rounds further changes tell nobody. Callbacks never run inside each other, so watchers that write what they watch cost a round, not a call for every call; those of other threads and CPUs do not count.
 - `RegUnregisterNotify()` waits for a callback that is still running elsewhere, so the caller may free its context afterwards. Where it cannot wait (inside a callback, or at raised IRQL) it returns `ERROR_IO_PENDING`: the watcher is off, and asking again from outside a callback waits for that last call. A callback that takes itself off gets this answer too. A callback has to return. When another thread ends its thread inside it, the call is over and what was still to tell is not told, and a hive load holds no memory by then.
+
+What the disks have for the registry (drives that come and go, error counts) is written by the system worker thread, once a second and only what differs. A machine that had no memory for that thread at boot has none of its periodic jobs; the log says so.
 
 A stop screen writes its record through `registry_record_stop()`, which gives up after a bounded wait when the CPU that holds the lock has stopped.
 
