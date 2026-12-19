@@ -796,6 +796,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Test: an open completed between the VFS check and the driver call; the unlink fails and the handle still reads its own bytes.
   - Section 24 put the recheck in the driver (`fat32_entry_in_use`, `src/kernel/fs/fat32/fat32_write.c`), for an open that has its reference; the window before the reference is what is left (plan pass of section 24, P1).
   - IXFS has the same window and no recheck in its driver at all (`ixfs_unlink`, `src/kernel/fs/ixfs/ixfs_ops.c`): a retired node slot can be reused while the open still holds it, so its writes reach another file. Cover both file systems, each with the test.
+  - IXFS needs no race for it: `vfs_unlink` goes on when its own lookup fails for want of memory, and the driver frees the open file's blocks (P1, reconciliation 3 of 02-kernel-core/TODO-14 §17). The driver check must know the last close of a delete-pending file from any other delete, as FAT32 does.
+  - Test: a file held open, the first allocation of the unlink refused; the unlink fails and the file keeps its inode and blocks.
 - [ ] The last close of a node is elected once, so two closes of a delete-pending file cannot both see another open and skip the delete
   - P2, round 1 of section 17: `vfs_release` (`src/kernel/fs/vfs.c:739-756`) reads `ref_count` before the driver close and decrements after it, unlocked; a close now waits on the volume lock, which widens the window.
   - Test: two opens of a delete-pending file closed together against an occupied volume lock; the file is gone and new opens are not refused as delete-pending.
@@ -804,6 +806,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Done when: the query reads one copy taken under a lock the rename takes too, and a test renames between the two steps.
 - [ ] `vfs_name_state` treats a path with a trailing separator as the same path without it: one pass over the folder, and the same answer when the lookup fails
   - P3, round 4 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/vfs.c:1103`; no hive path ends in a separator
+- [ ] A name found through an index that stops at a bad block is read once, and building a folder's index needs one block buffer, not two
+  - P3, performance pass 6 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/ixfs/ixfs_ops.c`: the lookup rereads the block the build just read, and holds its own buffer while the build takes another
 - [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.

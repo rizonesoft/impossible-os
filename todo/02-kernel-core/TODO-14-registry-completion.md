@@ -716,6 +716,7 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - Also found by the 02-kernel-core/TODO-12 §51 review (round 13): a child that fails mid-apply (an empty key name) leaves an existing subtree part-overwritten, and NtLoadKey rolls back only a new mountpoint
   - §17 round 2: the room checked before a load is not reserved, so a notification callback or another CPU can use it up mid-load; reserve it, apply, then notify
   - Counting what is missing is done (§17); holding that room until the load is applied is not
+  - §17 performance pass 11 (P3): the load walks its target path before it knows the count is needed; under the lock one walk serves the count and the load
 - [ ] Loading a hive fires no change notifications (`hive_apply_value`/`hive_apply_key`; marking none is done, §17). -> XREF: 00-infrastructure/TODO-01 §16
 - [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
