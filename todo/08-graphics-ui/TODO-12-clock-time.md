@@ -59,7 +59,7 @@ The API reads UTC seconds from the existing FILETIME wall clock. Local seconds u
 
 **Files:** `include/kernel/time.h`, `include/kernel/klog.h`, `src/kernel/klog.c`, `abi/generated/abi_contract.h`, `src/kernel/time.c`, `include/kernel/time/timezone.h`, `src/kernel/time/timezone.c`, `include/kernel/nt/kusd.h`, `user/include/kusd.h`, `src/kernel/main/boot_storage.c`, `src/kernel/registry.c`, `include/kernel/sched/syscall.h`, `src/kernel/sched/syscall.c`, `src/kernel/nt/pledge.c`, `user/include/syscall.h`, `src/kernel/test/test_time.c`, `user/test/test_syscall.c`
 
-Changes to `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` last for this session. Cross-boot persistence depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md). Before claiming persistence, save a negative offset, reboot on the same writable volume and verify both the signed DWORD and the active zone.
+Changes to `HKLM\SYSTEM\DateTime\TimezoneOffsetMin` are kept across restarts ([D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md)): the hives load before `timezone_init()` reads the value.
 
 - [x] `typedef int64_t time_t;` in `include/kernel/time.h`
 - [x] `struct datetime { uint16_t year; uint8_t month, day, hour, minute, second, weekday; int16_t tz_offset_min; };`

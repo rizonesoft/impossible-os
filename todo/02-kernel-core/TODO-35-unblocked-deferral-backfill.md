@@ -209,8 +209,13 @@ triage. Grouped because none is large enough to carry a section alone, not becau
 
 > **Spawned-by:** §1 (split)
 
-A hive is saved through one journal today, and a whole copy of the hive is written each time. Windows NT keeps two logs and writes only what changed, so a save that is cut short never costs the last good state and a small change costs a small write.
+A hive file the disk cannot read keeps that hive unsaved, so every change to it is lost at each restart. And a hive is saved through one journal today, and a whole copy of the hive is written each time. Windows NT keeps two logs and writes only what changed, so a save that is cut short never costs the last good state and a small change costs a small write.
 
+- [ ] A hive or journal no restart can read keeps its hive unsaved for good: set the file aside under another name, save, and tell the user which settings may be older
+  - Since 02-kernel-core/TODO-14 §17 such a hive is held (`hive_desc_t.held`): its changes are lost at each restart, with only a log line
+  - A transient failure must not set a file aside: only one that fails again after a restart
+  - Test: unreadable on one load is held, readable on the next loads; unreadable on both is set aside and saved
+  - Kept per file, beside the hives: which copy failed, in which boot. Running out of memory is no failed read (plan pass of section 1)
 - [ ] Two alternating journal files `SYSTEM.hive.log1`/`log2` with sequence numbers, matching the Windows NT dual-log scheme.
 - [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
 - [ ] Journal recovery on mount: check both logs for a valid commit marker, higher sequence number wins, torn write loses.

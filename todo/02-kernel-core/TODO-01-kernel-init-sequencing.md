@@ -233,9 +233,9 @@ Storage, VFS, filesystem mount, registry, network, and AP bringup. BOOT_FATAL on
 - [x] Remove `HV_BAR` macro from `boot_storage.c` if present -- already removed in prior commit
 - [x] Add `boot_progress(2, "step-name", postcode)` at each step
 - [/] Enforce typed fatal/degraded decisions from Phase 2 init return values (current gap: several Phase 2 init APIs are still `void` and have no boot_result_t propagation):
-      - PARTIAL: `registry_init()` is typed and `boot_storage.c:1075` already acts on `BOOT_FATAL`. Still void: `vfs_init()`, owned by the first XREF below, and hive-mount semantics, owned by `02-kernel-core/TODO-35 §1`.
+      - PARTIAL: `registry_init()` is typed and `boot_storage.c:1075` already acts on `BOOT_FATAL`. Still void: `vfs_init()`, owned by the first XREF below, while a boot without its hives logs it and goes on (`02-kernel-core/TODO-35 §1`).
   - `vfs_init()` return-path ownership → [05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §2](../05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md)
-  - `registry_init()` return-path: `void`→`boot_result_t` SHIPPED (TODO-14 §8, root-key alloc fatal); remaining hive-mount-failure semantics defer with `registry_load_hives()` boot wiring → [TODO-35 §1](./TODO-35-unblocked-deferral-backfill.md)
+  - `registry_init()` return-path: `void`→`boot_result_t` SHIPPED (TODO-14 §8, root-key alloc fatal); a boot without its hives logs it, keeps its settings in memory and goes on → [TODO-35 §1](./TODO-35-unblocked-deferral-backfill.md)
 - [ ] Validate the root mount: `partition_mount_filesystems()` returns `void` (`partition.c:781`), so `boot_storage.c:610` cannot tell a rootless boot from a good one, and it reaches the desktop
   - No outside owner. Decide fatal or degraded here, route fatal through the recovery screen as §9 already does for the prerequisite guards, and test it with injected mount failure.
 

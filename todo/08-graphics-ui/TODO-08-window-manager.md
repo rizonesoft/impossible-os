@@ -81,7 +81,7 @@ Add `WM_FLAG_MINIMIZED=0x40`, `WM_FLAG_MAXIMIZED=0x80`, `WM_FLAG_SNAPPED=0x100` 
 - [/] `wm_handle_mouse()`: double-click on titlebar (two clicks within 300 ms) → `wm_maximize/restore`
 - [/] `#define TASKBAR_H 48` in `wm.h` (placeholder; overridden by taskbar init in `TODO-10`)
 - [/] Registry persist: write state + rect on change; read on desktop restart
-  - Same-session HKCU atomic `Placement` record + DWORDs live in `wm.c`; durable reboot persistence awaits hive load/flush wiring in `TODO-35 §1`
+  - Same-session HKCU atomic `Placement` record + DWORDs live in `wm.c`; hives load at boot since `02-kernel-core/TODO-35 §1`; the reboot proof is in §13
   - Out-of-lease follow-ups from round review: startup focus vs activation in `terminal.c:309-310`/`gallery.c:168-170`, taskbar overflow (`TODO-10` / `§6`), terminal viewport resize reflow (`09-desktop-shell/TODO-08`), and compositor mouse-edge batching (`§8`)
 - [/] Log: `[wm] window %d: minimize → maximized rect saved [%d %d %u %u]`
 - [/] Make `wm_destroy_window()` tear down per-window state (`wm.c:325-357`): it clears neither `dragging`/`drag_active` nor the slot's controls (`ctrl_destroy_all()` has no production caller)
@@ -822,6 +822,7 @@ Section 1 (Minimize / Maximize / Restore) tracks out-of-lease follow-up items he
 - [ ] [integration] Placement does not survive reboot
   - P2, round pass at `eb17bb762`, `src/kernel/registry.c:4512-4518`
   - Recommendation: Load persistent hives before desktop creation, flush placement changes and verify replay across an actual reboot.
+  - The hives load before the desktop and changes are saved since `02-kernel-core/TODO-35 §1`; left here: the proof that a window comes back where it was after a restart.
 - [ ] [integration] VirtualBox button edges capture stale absolute coordinates
   - P2, reconciliation pass at `f6ab9fab8`, `src/kernel/drivers/vbox_mouse.c`
   - Recommendation: Synchronize VirtualBox VMMDev absolute position with PS/2 button-edge publication at the producer boundary and add an absolute-move + PS/2 click regression.

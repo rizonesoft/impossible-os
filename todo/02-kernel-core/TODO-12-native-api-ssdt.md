@@ -3359,7 +3359,7 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
   - `hive_is_root`, `hive_is_parent`: `ERROR_ACCESS_DENIED` from all five paths; `test_hive_root_is_not_removed`
 - [x] Making, changing or deleting a volatile key had its whole hive written to disk again (performance)
   - `hive_mask_of` finds no hive for it, `reg_walk_path_ex` marks each lasting key made; `test_hive_volatile_key_marks_nothing`
-  - The save itself still runs on the desktop thread: the lazy writer item of 02-kernel-core/TODO-35 §1 moves it
+  - The save itself left the desktop thread with 02-kernel-core/TODO-35 §1
 - [x] Section 51 still described single reads, its stamp named a moved item, and the hive claims left out that saving is not on yet (completion)
   - The test that fails a real running save under a waiting flush goes with the hive tests of 02-kernel-core/TODO-14 §17
 - [x] The mount check and the repair tool treated an unreadable file block differently

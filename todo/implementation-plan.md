@@ -437,7 +437,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                                  | none       |    14 |
 | [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                                 | none       |     6 |
 | [ ]  | `D02 T14 §21` | Review follow-up: Registry SMP Synchronization                                                       | none       |     2 |
-| [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none       |     5 |
+| [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none       |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    10 |

@@ -492,9 +492,9 @@ title: "TODO-14 -- Registry System Completion"
 - [x] `hive_load` is transactional: the image is validated, its room counted, and the tree filled in one hold of the registry lock, so it loads whole or changes nothing. -> XREF: 02-kernel-core/TODO-14 §14
 - [x] `hive_validate_file` checks only the header CRC, then `hive_best_source` promotes a header-valid `.hive.log` over a good main hive before any data parse (`registry.c:2265-2305`). Validate the full candidate before promotion. XREF: TODO-12 §15.
 - [/] DEFERRED: hive_parse_key recursion capped at HIVE_MAX_PARSE_DEPTH (12) for 8 KiB stack safety; full-depth support needs an iterative parser. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Iterative/heap-backed hive parser" at the §10 checklist)
-- [/] DEFERRED (boot-mount coupled, GPF history): wire `registry_load_hives()` into boot after defaults (needs C:); loads on-disk `ExternalEntropy`, so secure-delete MUST land together. -> XREF: `02-kernel-core/TODO-35 §1`
+- [x] Boot loads the hives: before the defaults, once `C:` is mounted; shipped with 02-kernel-core/TODO-35 §1
 - [/] DEFERRED (with load trio): secure one-shot deletion across main + journal + `.bak` before cross-reboot absorb; then drop the `registry_persistence_active()` gate. -> XREF: `02-kernel-core/TODO-35 §8`
-- [/] DEFERRED (with load trio): per-hive flush status (`registry_flush_hive_checked()`) so an unrelated dirty hive failing can't discard a persisted SYSTEM one-shot. -> XREF: `02-kernel-core/TODO-35 §1`
+- [x] A flush says which hive failed: `RegFlushKey` saves and reports one hive, and the checked flush tries them all; shipped with 02-kernel-core/TODO-35 §1
 - [/] DEFERRED (needs secure-delete above): recovery tests -- post-consume corruption must NOT reintroduce `ExternalEntropy`; unrelated-hive flush failure must NOT discard a one-shot. -> XREF: `02-kernel-core/TODO-35 §8`
 - [x] `registry_load_hives` reads each hive once: the image that was checked is the one loaded (`hive_load_best`, shipped with §17)
 - [/] DEFERRED (recovery path needs the boot-mount wiring above): two alternating journal files `SYSTEM.hive.log1`/`log2`; active log tracked in hive header `active_log` byte (0=log1, 1=log2). -> XREF: `02-kernel-core/TODO-35 §7`
@@ -505,7 +505,7 @@ title: "TODO-14 -- Registry System Completion"
 - [/] DEFERRED (with the delta flush): `uint8_t dirty_bitmap[HIVE_MAX_PAGES / 8]` on the hive struct, bit per 4 KiB page, set on every mutation. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
 - [/] DEFERRED (needs dirty_bitmap): `hive_flush_incremental()` writes only dirty pages (seek+write each dirty 4 KiB page), clears bitmap. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
 - [/] DEFERRED (with delta-flush): speedup -- a single `RegSetValueEx` on a 10 MiB hive flushes 4 KiB not 10 MiB; critical for fast boot. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
-- [/] DEFERRED (with delta-flush): lazy writer -- call `hive_flush_incremental` every 5 s from a timer DPC, plus `RegFlushKey`/shutdown paths (DPC infra ready). -> XREF: 02-kernel-core/TODO-35 §1 (item: "Lazy writer")
+- [x] Lazy writer: a kernel thread saves marked hives every 5 s, besides `RegFlushKey` and shutdown; shipped with 02-kernel-core/TODO-35 §1
 
 - [/] DEFERRED (user-mode shell has no registry/hive parse surface; same block as §7 regedit -- needs advapi32 trampoline / user-mode hive parser) -> XREF: 02-kernel-core/TODO-14 §16 (item: "`chkregistry`") -- `chkregistry <hive_path>` shell command:
   - Open hive file directly (not via the live registry)
