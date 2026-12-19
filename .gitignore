@@ -94,6 +94,8 @@ src/boot/uefi/bootx64.so
 # leaves the temp, which made every review read the tree as unclean.
 src/boot/uefi/bootx64.so.tmp*
 src/boot/uefi/*.o
+# The compiler leaves an empty temporary beside each object.
+src/boot/uefi/*.o.tmp
 src/boot/uefi/.uefi-cflags.stamp
 
 # .claude/overnight/ -- overnight-runner CLI runtime state (never committed).
