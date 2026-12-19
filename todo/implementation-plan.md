@@ -462,7 +462,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                                  | none       |    18 |
 | [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                          | none       |     8 |
 | [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                        | none       |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    19 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                         | none       |    21 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                                | none       |    18 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                            | none       |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none       |    37 |

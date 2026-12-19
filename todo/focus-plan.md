@@ -80,7 +80,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                            | none  |    18 |
 | [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                    | none  |     8 |
 | [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    19 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    21 |
 | [ ]  | `D02 T35 §1`  | Registry Tree SMP Synchronization and Hive Durability                                          | none  |    18 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                      | none  |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                            | none  |    37 |
@@ -284,4 +284,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=7a608ae680b7d0f381a389be77fe6246e087aeab4b86f8e9aff394617d65708b -->
+<!-- track: end sha256=a01d72a4730315fb5d69e52c1f9189731dcbc5fa270c82b53adead6725df988e -->

@@ -718,6 +718,11 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
   - Counting what is missing is done (§17); holding that room until the load is applied is not
   - §17 performance pass 11 (P3): the load walks its target path before it knows the count is needed; under the lock one walk serves the count and the load
 - [ ] Loading a hive fires no change notifications (`hive_apply_value`/`hive_apply_key`; marking none is done, §17). -> XREF: 00-infrastructure/TODO-01 §16
+- [ ] A hive load and an unload of its key on another CPU: the load holds the tree from making the key to its last value, so it ends whole or not at all
+  - From §17 (P1 at `f9589b881`): the parent was read after the insert; the insert stamps it now, and the rest of the load still runs unlocked
+- [ ] A load whose key is unloaded meanwhile says so (`ERROR_KEY_DELETED`), also when a key above the one asked for went
+  - From §17 (P2 at `2897e63ed`): the key itself is done; with a key above it gone the load still returns no memory
+  - Test: a watcher unloads `SYSTEM\MarkU` as a load into `SYSTEM\MarkU\In` makes it
 - [ ] This lock is the only one for the tree, and 02-kernel-core/TODO-35 §1, which switches hive saving on, waits for it: document its order against the VFS and object-manager locks
 - [ ] SMP stress tests -- concurrent create/delete/enum; unregister-during-dispatch (UAF); unrelated-CPU dispatch depth; RegRenameKey racing delete/rename. WHPX 2 vCPU.
   - §17 completion pass (P3): a writer swaps a value between two whole patterns while a hive is saved; the saved file holds one pattern, never a mix
