@@ -4783,7 +4783,6 @@ static void test_hive_refuses_double_names(void)
     TEST_SCRATCH_KBUF(many_mem, MANY * sizeof(reg_key_t));
     static reg_key_t top, kid[2];
     reg_key_t *many = (reg_key_t *)many_mem;
-    uint32_t work[REG_WORK_COUNT];
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     reg_value_t *val = (reg_value_t *)val_mem;
     struct ixfs_mc_disk m = {0};
@@ -4843,7 +4842,7 @@ static void test_hive_refuses_double_names(void)
     TEST_ASSERT(src && ixfs_strcmp(src, file), "does not either");
     TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "nor load");
 
-    /* One of more keys than there can be is not looked through for names. */
+    /* Nor one of more keys than the registry holds: too large to load is not whole. */
     top.values = (reg_value_t *)0;
     top.value_count = 0;
     __builtin_memset(many, 0, MANY * sizeof(reg_key_t));
@@ -4854,11 +4853,14 @@ static void test_hive_refuses_double_names(void)
         many[i].name[2] = (char)('A' + i % 26u);
         many[i].hash_next = i + 1u < MANY ? &many[i + 1u] : (reg_key_t *)0;
     }
-    TEST_ASSERT_EQ(hive_save(&top, log), 0, "a file of more keys than the registry holds");
-    registry_test_work_begin();
+    TEST_ASSERT_EQ(hive_save(&top, log), 0, "a journal of more keys than the registry holds");
     TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_OUTOFMEMORY, "has no room");
-    (void)registry_test_work_end(work);
-    TEST_ASSERT_EQ(work[REG_WORK_NAME_TABLE], 0u, "and takes no table of its names");
+    many[MANY - 1u].name[0] = 'a';
+    many[MANY - 1u].name[1] = many[MANY - 1u].name[2] = 'A';
+    TEST_ASSERT_EQ(hive_save(&top, log), 0, "and with a name twice in it");
+    src = hive_source_for_test(file, from);
+    TEST_ASSERT(src && ixfs_strcmp(src, file), "does not go over the whole hive either");
+    TEST_ASSERT_EQ(hive_load_key(log, HKEY_USERS, "Twice"), ERROR_BADDB, "and is damaged");
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }

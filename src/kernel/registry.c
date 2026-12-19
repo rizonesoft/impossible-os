@@ -3853,12 +3853,8 @@ static int hive_names_ok(const hive_image_t *img)
     uint64_t *slot;
     int rc;
 
-    /* No load takes one of more than the pools hold (hive_image_fits_locked). */
-    if (hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE)
-        return HIVE_WHOLE;
     while (slots < 2u * records)
         slots *= 2u;
-    REG_WORK(REG_WORK_NAME_TABLE);
     pages = slots / 512u;
     _Static_assert(PMM_FRAME_SIZE == 512u * sizeof(uint64_t), "a page holds 512 names");
     slot = (uint64_t *)pmm_alloc_run(pages);

@@ -654,7 +654,7 @@ const char *hive_source_for_test(const char *path, char *out);
 uint32_t registry_test_mark_count(void);
 /* What the calling thread has the registry do, counted from _begin on. */
 enum reg_work { REG_WORK_CHILD_COMPARE, REG_WORK_MEASURE, REG_WORK_CRC, REG_WORK_HIVE_ROOT, REG_WORK_HIVE_DIR,
-                REG_WORK_NAME_TABLE, REG_WORK_COUNT };
+                REG_WORK_COUNT };
 void registry_test_work_begin(void);
 uint32_t registry_test_work_end(uint32_t out[REG_WORK_COUNT]);     /* all of it together */
 uint32_t registry_test_name_hash(const char *name);
