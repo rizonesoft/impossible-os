@@ -1580,7 +1580,9 @@ class Imports(unittest.TestCase):
         self.assertIn(str(os_local / "scripts" / "imports_needs_job.py"), svc)
         self.assertIn('Environment="XDG_STATE_HOME=', svc)
         # The commit hook needs the tools in a person's own folders; systemd's PATH has neither (2026-12-18).
-        self.assertIn(f'Environment="PATH={Path.home()}/.local/bin:{Path.home()}/bin:/usr/local/bin:/usr/bin:', svc)
+        self.assertIn(f'Environment="PATH={Path.home()}/.local/bin:{Path.home()}/bin:', svc)
+        for folder in ("/usr/sbin", "/usr/bin", "/snap/bin"):      # mkfs.fat, the compiler, node packages
+            self.assertIn(f":{folder}", svc)
         self.assertIn("custom-state%%2$y", svc)
         self.assertNotIn("custom-state%%2$$y", svc)
         self.assertIn("repos%%1$$x", svc)

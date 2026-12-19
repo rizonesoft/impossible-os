@@ -722,7 +722,8 @@ def run_locked(
                     lock_bound=True,
                 )
                 if pushed.returncode != 0:
-                    detail = (pushed.stderr or pushed.stdout).decode(errors="replace").strip()
+                    # A refusing hook says why on standard output; git's own line on standard error says only that it refused.
+                    detail = (pushed.stdout[-2000:] + b"\n" + pushed.stderr[-1000:]).decode(errors="replace").strip()
                     raise SystemExit(f"needs-job: git push {remote} HEAD:{branch} failed: {detail}")
 
                 print(f"needs-job: filed {len(found)} need(s) and pushed to {remote}/{branch}")
@@ -890,8 +891,8 @@ def render_units(
     state_home = _resolved_state_home()
     env_line = f"Environment={_escape_systemd_env_value(f'XDG_STATE_HOME={state_home}')}"
     # The job commits and pushes through the hooks, and systemd's own PATH has none of the tools a person installs for
-    # themselves: from 2026-12-18 14:55 every run failed on "ruff is not installed".
-    path_line = f"Environment={_escape_systemd_env_value(f'PATH={Path.home()}/.local/bin:{Path.home()}/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin')}"
+    # themselves: from 2026-12-18 14:55 every run failed on "ruff is not installed". The push builds the image, and mkfs.fat is in an sbin folder.
+    path_line = f"Environment={_escape_systemd_env_value(f'PATH={Path.home()}/.local/bin:{Path.home()}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin')}"
     service = "\n".join([
         "[Unit]",
         "Description=Impossible OS automatic program and SDK needs filing job",
