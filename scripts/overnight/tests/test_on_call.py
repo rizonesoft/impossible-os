@@ -397,6 +397,18 @@ def test_an_idle_open_runner_is_woken_where_it_is(desk, engine, enabled):
     assert len(world.woken) == 2 and " b." in world.woken[1]
 
 
+def test_a_request_of_the_watcher_wakes_an_open_runner_and_never_starts_one(desk):
+    """2026-12-20: Heliograph's runner sat idle for an hour and a half under the watcher's request, which the timer left out
+    as no project's, until the operator saw it. Who may start a stopped runner is the operator's list, and stays so."""
+    world, _state, _projects, passes = desk
+    world.ask("w", sender="impossible/watcher", age=500)
+    passes(3)
+    assert "start" not in world.calls and not world.told
+    world.live, world.ours, world.wakes = True, False, "sent"
+    passes(3)
+    assert len(world.woken) == 1 and "w" in world.woken[0] and "start" not in world.calls
+
+
 def test_an_open_runner_without_usage_is_left_and_oliver_writes(desk):
     world, _state, _projects, passes = desk
     world.live, world.ours, world.wakes = True, False, "sent"

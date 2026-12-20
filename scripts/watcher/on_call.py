@@ -51,6 +51,7 @@ LONG_MIN = 360
 KEEP_DAYS = 30
 WAITS = ("wait", "left")                               # the keys of a notification about a request nobody has taken
 STARTING_MIN = 240                                     # a campaign checks its project first, in its window: Brand for hours
+WATCHER = "impossible/watcher"                         # its requests wake an open runner and never start a stopped one
 LEAST = 20                                             # percent of its usage a runner must have left to be started
 # No floor until then, in the operator's own time (operator, 2026-12-19, Telegram: "for the next week, please ignore the 20% for
 # Codex limit"; past its limit Codex runs on credits he holds for it). It ends by itself.
@@ -533,7 +534,7 @@ def consider(world, p, state, reqs):
         rc, _out = world.launcher(p["path"], "free")
         if rc:
             beside(world, p, state, fresh)
-        elif p["enabled"]:
+        elif p["enabled"] and (fresh := [r for r in fresh if r["from"] != WATCHER]):
             left = world.unfinished(p["path"]) or world.interrupted(p["path"])
             usage = {} if left else world.usage()
             if left:
@@ -544,15 +545,15 @@ def consider(world, p, state, reqs):
                 out_of_usage(world, p, state, fresh, usage)
             else:
                 return begin(world, p, state, fresh, choose(usage, world.now()))
-    report_waits(world, p, state, waiting)
+    report_waits(world, p, state, [r for r in waiting if r["from"] != WATCHER])      # it follows its own
 
 
 def tick(world, projects, state):
-    lanes = {p["lane"] for p in projects}              # only these projects may ask for a start
+    lanes = {p["lane"] for p in projects}              # only these projects may ask for a start, and the watcher for a wake
     waiting, read = set(), True
     for p in projects:
         try:
-            reqs = [r for r in world.requests(p["lane"]) if r["from"] in lanes]
+            reqs = [r for r in world.requests(p["lane"]) if r["from"] in lanes or r["from"] == WATCHER]
             waiting |= {r["id"] for r in reqs if r["state"] == "open"}
             (follow if p["name"] in state["active"] else consider)(world, p, state, reqs)
         except Exception as exc:  # one project's fault never hides another's request
