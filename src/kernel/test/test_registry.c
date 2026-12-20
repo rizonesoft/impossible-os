@@ -2289,6 +2289,10 @@ static void test_registry_put_values(void)
     reg_get_t got[3] = { { .name = "a", .flags = RRF_RT_REG_SZ, .data = text, .size = sizeof(text) },
                          { .name = "B", .flags = RRF_RT_REG_SZ },
                          { .name = "C", .flags = RRF_RT_ANY } };
+    uint32_t number = 0;
+    reg_get_t mixed[3] = { { .name = "C", .rc = -1, .flags = RRF_RT_ANY },
+                           { .name = "A", .rc = -1, .flags = RRF_RT_REG_EXPAND_SZ },
+                           { .name = "B", .rc = -1, .flags = RRF_RT_ANY, .data = &number, .size = sizeof(number) } };
     HKEY k = (HKEY)0;
     uint64_t id;
 
@@ -2319,11 +2323,10 @@ static void test_registry_put_values(void)
     TEST_ASSERT(got[0].rc == ERROR_SUCCESS && got[0].size == 4u && strcmp(text, "one") == 0, "the first is given");
     TEST_ASSERT(got[1].rc == ERROR_FILE_NOT_FOUND && got[2].rc == ERROR_FILE_NOT_FOUND,
                 "one of another type and one that is not there each say so");
-    got[0].size = sizeof(text);
-    got[1].flags = RRF_RT_REG_EXPAND_SZ;
-    TEST_ASSERT(reg_get_values(k, "New", got, 3u) == ERROR_SUCCESS && got[0].rc == ERROR_SUCCESS &&
-                    got[1].rc == ERROR_INVALID_PARAMETER && got[2].rc == ERROR_FILE_NOT_FOUND,
-                "and one asked for wrongly, beside one that is given");
+    TEST_ASSERT(reg_get_values(k, "New", mixed, 3u) == ERROR_SUCCESS && mixed[0].rc == ERROR_FILE_NOT_FOUND &&
+                    mixed[1].rc == ERROR_INVALID_PARAMETER, "and so does one asked for wrongly");
+    TEST_ASSERT(mixed[2].rc == ERROR_SUCCESS && mixed[2].type == REG_DWORD && mixed[2].size == 4u && number == 7u,
+                "the one after it is given");
 
     /* Values there already take no room, and one of them goes. */
     put[0] = reg_put_string("A", "six");

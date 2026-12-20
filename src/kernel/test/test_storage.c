@@ -1843,6 +1843,7 @@ static void test_ahci_registry_told(void)
 {
     static struct ahci_port port;
     struct ahci_told told = { 0 };
+    char event[16] = "";
     uint32_t was;
     uint64_t id;
     HKEY k = (HKEY)0;
@@ -1895,9 +1896,15 @@ static void test_ahci_registry_told(void)
     (void)RegCloseKey(k);
 
     port.errors.link_resets++;
+    was = port.changes;
     ahci_port_retire(&port);        /* as after a command that would not end */
+    TEST_ASSERT(!port.active && port.retired == 1u && port.changes == was + 1u, "out of use for good, one change");
+    TEST_ASSERT_EQ(port_issue_cmd(&port, 3), -1, "it takes no command");
     ahci_tell_port(&port, &told);
-    TEST_ASSERT(told_level(&port), "a port out of use is told too");
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\HotPlug", 0, KEY_READ, &k);
+    TEST_ASSERT(RegGetString(k, "Event", event, sizeof(event)) == ERROR_SUCCESS && strcmp(event, "Removed") == 0 &&
+                    told_level(&port), "its drive is gone");
+    (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, TOLD_PORT);
     ahci_tell_port(&port, &told);
     TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT, 0, KEY_READ, &k) != ERROR_SUCCESS,

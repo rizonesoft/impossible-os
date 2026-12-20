@@ -346,6 +346,8 @@ size_t env_block_safe_foreign_prefix(const void *addr, size_t max_bytes,
 int env_block_reg_gen_changed(uint64_t gen);
 #ifdef KERNEL_TESTS
 void env_block_test_bump_gen(void);
+/* Have the next `tries` reads of the registry find more than there is room for. */
+void env_test_snapshot_short(uint32_t tries);
 #endif
 
 #ifdef KERNEL_TESTS
@@ -639,9 +641,8 @@ int env_create_block(struct task *caller, const void *htoken, int inherit,
  * WHY THIS IS NOT env_create_block(inherit == 0): the two zeroes mean different
  * things. `inherit == 0` is the Win32 userenv CreateEnvironmentBlock(bInherit =
  * FALSE) form, which must produce a fresh REGISTRY-DERIVED block for the token's
- * identity -- it is refused above precisely because that needs an SMP-safe runtime
- * Registry snapshot, and quietly returning an EMPTY block instead would be a wrong
- * answer, not a deferral. The ntdll RtlCreateEnvironment(CloneCurrent = FALSE) form
+ * identity -- with no token it gives the machine's variables, and with one it is
+ * refused; an EMPTY block would be a wrong answer to either. The ntdll RtlCreateEnvironment(CloneCurrent = FALSE) form
  * genuinely means EMPTY (ntdll walks no Registry). Separate entries keep each
  * contract honest while sharing one block format and one free path.
  *

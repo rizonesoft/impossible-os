@@ -3346,6 +3346,30 @@ struct env_snapshot {
 #define ENV_SNAPSHOT_ROOM  4000u   /* holds the machine's keys as they ship */
 #define ENV_SNAPSHOT_TRIES 8u
 
+#ifdef KERNEL_TESTS
+static uint32_t s_env_snapshot_short;
+
+void env_test_snapshot_short(uint32_t tries)
+{
+    __atomic_store_n(&s_env_snapshot_short, tries, __ATOMIC_RELAXED);
+}
+
+/* For that many tries the keys have grown past the room by the time they are read. */
+static uint32_t env_snapshot_room(uint32_t room)
+{
+    uint32_t n = __atomic_load_n(&s_env_snapshot_short, __ATOMIC_RELAXED);
+
+    if (n)
+        __atomic_store_n(&s_env_snapshot_short, n - 1u, __ATOMIC_RELAXED);
+    return n ? 0u : room;
+}
+#else
+static uint32_t env_snapshot_room(uint32_t room)
+{
+    return room;
+}
+#endif
+
 /* Copy the first `n` sources. The room is taken outside the registry's lock, so the
  * keys may have grown past it by the time they are copied: then with more. */
 static int env_snapshot_take(struct env_snapshot *snap, uint32_t n)
@@ -3363,7 +3387,7 @@ static int env_snapshot_take(struct env_snapshot *snap, uint32_t n)
         snap->buf = env_buf_alloc(snap->room);
         if (!snap->buf)
             break;
-        if (reg_snapshot_values(sources, n, snap->buf, snap->room, &snap->used) == ERROR_SUCCESS)
+        if (reg_snapshot_values(sources, n, snap->buf, env_snapshot_room(snap->room), &snap->used) == ERROR_SUCCESS)
             return ENV_OK;
         env_buf_free(snap->buf, snap->room);
         snap->room = snap->used + snap->used / 4u;
@@ -3471,8 +3495,8 @@ static void env_synth_base(struct task *t, const struct env_snapshot *snap, int 
 
 /* PATH overlay from a user key: append user PATH to the existing base with ';'.
  * env_set enforces ENV_VALUE_MAX; an over-long join is rejected there, keeping
- * the base PATH intact. */
-static int env_path_append(struct task *t, const char *user_path)
+ * the base PATH intact. *at is where the user's part begins. */
+static int env_path_append(struct task *t, const char *user_path, uint32_t *at)
 {
     char probe[1];
     int plen, rc;
@@ -3497,6 +3521,7 @@ static int env_path_append(struct task *t, const char *user_path)
     p = base_len;
     if (base_len)
         joined[p++] = ';';
+    *at = p;
     for (i = 0; i < ulen; i++)
         joined[p++] = user_path[i];
     joined[p] = '\0';
@@ -3513,45 +3538,55 @@ static int env_path_append(struct task *t, const char *user_path)
  * history, and make a retry produce a different result). Expanding once at the
  * end against the fully-assembled environment is deterministic and independent of
  * enumeration order. */
+struct env_expand_mark {
+    char    *name;
+    uint32_t from, to; /* the part of its value that is expanded: a joined PATH has one that is not */
+};
+
 struct env_expand_list {
-    char   **names;    /* env_strdup'd REG_EXPAND_SZ names */
+    struct env_expand_mark *marks;
     uint32_t count;
     uint32_t cap;
     int      err;      /* first failure (NOMEM) sticks */
 };
 
 /* Index of `name` in the list (case-insensitive), or -1. */
-static int env_expand_list_find(struct env_expand_list *l, const char *name)
+static int env_expand_list_find(const struct env_expand_list *l, const char *name)
 {
-    uint32_t i;
-    for (i = 0; i < l->count; i++)
-        if (l->names[i] && env_name_ci_eq(l->names[i], name))
+    for (uint32_t i = 0; i < l->count; i++)
+        if (env_name_ci_eq(l->marks[i].name, name))
             return (int)i;
     return -1;
 }
 
-/* Mark a REG_EXPAND_SZ name for the later expansion pass. Idempotent: a name is
- * recorded once (dedup), so a duplicate registry record cannot expand it twice. */
-static void env_expand_list_add(struct env_expand_list *l, const char *name)
+/* Mark the part of a name's value that the later pass expands. A name is recorded once. */
+static void env_expand_list_add(struct env_expand_list *l, const char *name, uint32_t from, uint32_t to)
 {
-    if (env_expand_list_find(l, name) >= 0)
-        return;                               /* already marked */
+    int idx = env_expand_list_find(l, name);
+    char *copy;
+
+    if (idx >= 0) {
+        l->marks[idx].from = from;
+        l->marks[idx].to = to;
+        return;
+    }
     if (l->count >= l->cap) {
         uint32_t newcap = l->cap ? (l->cap * 2u) : 8u;
-        char **grown = (char **)krealloc(l->names, newcap * sizeof(char *));
+        struct env_expand_mark *grown = (struct env_expand_mark *)krealloc(l->marks, newcap * sizeof(*grown));
+
         if (!grown) {
             env_note(&l->err, ENV_ERR_NOMEM);
             return;
         }
-        l->names = grown;
+        l->marks = grown;
         l->cap = newcap;
     }
-    l->names[l->count] = env_strdup(name);
-    if (!l->names[l->count]) {
+    copy = env_strdup(name);
+    if (!copy) {
         env_note(&l->err, ENV_ERR_NOMEM);
         return;
     }
-    l->count++;
+    l->marks[l->count++] = (struct env_expand_mark){ copy, from, to };
 }
 
 /* Unmark a name: a later layer overwrote it with a REG_SZ (non-expandable)
@@ -3561,26 +3596,33 @@ static void env_expand_list_add(struct env_expand_list *l, const char *name)
 static void env_expand_list_remove(struct env_expand_list *l, const char *name)
 {
     int idx = env_expand_list_find(l, name);
-    uint32_t i;
+
     if (idx < 0)
         return;
-    env_str_free(l->names[idx], env_strlen(l->names[idx]) + 1u);
-    for (i = (uint32_t)idx; i + 1u < l->count; i++)
-        l->names[i] = l->names[i + 1u];
+    env_str_free(l->marks[idx].name, env_strlen(l->marks[idx].name) + 1u);
+    for (uint32_t i = (uint32_t)idx; i + 1u < l->count; i++)
+        l->marks[i] = l->marks[i + 1u];
     l->count--;
 }
 
 static void env_expand_list_free(struct env_expand_list *l)
 {
-    uint32_t i;
-    for (i = 0; i < l->count; i++)
-        if (l->names[i])
-            env_str_free(l->names[i], env_strlen(l->names[i]) + 1u);
-    if (l->names)
-        kfree(l->names);
-    l->names = NULL;
+    for (uint32_t i = 0; i < l->count; i++)
+        env_str_free(l->marks[i].name, env_strlen(l->marks[i].name) + 1u);
+    if (l->marks)
+        kfree(l->marks);
+    l->marks = NULL;
     l->count = 0;
     l->cap = 0;
+}
+
+/* Mark a PATH the user's part was joined to at AT: each part is expanded by its own type. */
+static void env_expand_list_join(struct env_expand_list *l, const char *name, uint32_t at, int expand)
+{
+    int base = env_expand_list_find(l, name) >= 0;
+
+    if (base || expand)
+        env_expand_list_add(l, name, base ? 0u : at, expand ? ENV_VALUE_MAX : at);
 }
 
 /* Layers 2/3: overlay every REG_SZ/REG_EXPAND_SZ value of one source via
@@ -3597,6 +3639,7 @@ static void env_overlay_key(struct task *t, const struct env_snapshot *snap, uin
     while ((r = env_snapshot_next(snap, r)) != NULL) {
         const char *name = reg_record_name(r), *value = (const char *)reg_record_data(r);
         int join = path_append && env_name_ci_eq(name, "PATH");
+        uint32_t at = 0;
         int rc;
 
         if (r->source != source || (r->type != REG_SZ && r->type != REG_EXPAND_SZ))
@@ -3605,19 +3648,20 @@ static void env_overlay_key(struct task *t, const struct env_snapshot *snap, uin
             continue;                             /* skip the unnamed default value */
         if (join && !value[0])
             continue;                             /* nothing to join: PATH stays what it was */
-        rc = join ? env_path_append(t, value) : env_set(t, name, value);
+        rc = join ? env_path_append(t, value, &at) : env_set(t, name, value);
         env_note(err, rc);
         /* Track the WINNING value's type (last write wins), but ONLY when the
          * value was actually STORED. Recording a name whose env_set hit the
          * entry/block cap would let the collector -- and the results[] array it
          * later sizes -- grow past the stored-var count.
-         * A PATH is JOINED, not replaced: a REG_SZ must NOT unmark it, because the
-         * base half may still hold %refs from an earlier REG_EXPAND_SZ layer. */
+         * A PATH is JOINED, not replaced, so each of its parts keeps its own type. */
         if (rc != ENV_OK)
             continue;
-        if (r->type == REG_EXPAND_SZ)
-            env_expand_list_add(exlist, name);
-        else if (!join)
+        if (join)
+            env_expand_list_join(exlist, name, at, r->type == REG_EXPAND_SZ);
+        else if (r->type == REG_EXPAND_SZ)
+            env_expand_list_add(exlist, name, 0u, ENV_VALUE_MAX);
+        else
             env_expand_list_remove(exlist, name);
     }
 }
@@ -3655,12 +3699,12 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
 
     /* Phase 1: expand each raw value against the still-raw environment. */
     for (i = 0; i < l->count; i++) {
-        const char *name = l->names[i];
+        const char *name = l->marks[i].name;
+        uint32_t from = l->marks[i].from, to;
         int rawlen;
-        char *raw, *out;
+        char *raw, *out, end;
+
         results[i] = NULL;
-        if (!name)
-            continue;
         rawlen = env_get_copy(t, name, probe, sizeof(probe));   /* full length */
         if (rawlen <= 0)
             continue;                                 /* absent/empty -> nothing to do */
@@ -3673,13 +3717,24 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
             continue;
         }
         if (env_get_copy(t, name, raw, (uint32_t)rawlen + 1u) > 0) {
-            int len = env_expand(t, raw, out, ENV_VALUE_MAX + 1u);
+            int len;
+
+            /* What is before and after the marked part is kept as it is. */
+            to = l->marks[i].to < (uint32_t)rawlen ? l->marks[i].to : (uint32_t)rawlen;
+            end = raw[to];
+            raw[to] = '\0';
+            __builtin_memcpy(out, raw, from);
+            len = env_expand(t, raw + from, out + from, ENV_VALUE_MAX + 1u - from);
+            raw[to] = end;
+            if (len >= 0)
+                len += (int)(from + (uint32_t)rawlen - to);
 
             /* One that is too long, or too much work, keeps its unexpanded text: an
              * empty or a cut value would silently replace one that is still held. */
             if (len == ENV_EXPAND_OVER_BUDGET || len > (int)ENV_VALUE_MAX) {
                 env_note(err, ENV_ERR_TOOLONG);
             } else {
+                __builtin_memcpy(out + (uint32_t)len - ((uint32_t)rawlen - to), raw + to, (uint32_t)rawlen - to + 1u);
                 results[i] = env_strdup(out);         /* keep the expanded result */
                 if (!results[i])
                     env_note(err, ENV_ERR_NOMEM);
@@ -3692,7 +3747,7 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
     /* Phase 2: publish every computed result (now the environment mutates). */
     for (i = 0; i < l->count; i++) {
         if (results[i]) {
-            env_note(err, env_set(t, l->names[i], results[i]));
+            env_note(err, env_set(t, l->marks[i].name, results[i]));
             env_str_free(results[i], env_strlen(results[i]) + 1u);
         }
     }
@@ -3702,7 +3757,7 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
 /* The defaults, with the user's layer or without it. */
 static int env_apply_defaults(struct task *t, int user)
 {
-    struct env_expand_list ex = { (char **)0, 0u, 0u, ENV_OK };
+    struct env_expand_list ex = { (struct env_expand_mark *)0, 0u, 0u, ENV_OK };
     struct env_snapshot snap;
     int err = env_snapshot_take(&snap, user ? ENV_SRC_COUNT : ENV_SRC_USER);
 

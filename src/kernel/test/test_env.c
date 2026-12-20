@@ -3538,8 +3538,8 @@ static void test_rtlenv_empty_value(void)
     env_unset(t, "RTLENV_EMPTY");
 }
 
-/* RtlCreateEnvironment(0) is EMPTY -- the ntdll contract -- not the Registry-derived
- * block env_create_block(inherit == 0) refuses. */
+/* RtlCreateEnvironment(0) is EMPTY -- the ntdll contract -- not the block of the
+ * machine's variables that env_create_block(inherit == 0) gives. */
 static void test_rtlenv_create_empty(void)
 {
     void *env = (void *)0;
@@ -4165,6 +4165,15 @@ static void test_env_create_block_machine(void)
         env_destroy_block(block);
         TEST_ASSERT_EQ(pmm_get_free_frames(), frames, "and every frame is back");
     }
+    /* Keys that keep growing are read again, eight times in all. */
+    block = NULL;
+    env_test_snapshot_short(7u);
+    TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_OK && block, "the eighth read is whole");
+    env_destroy_block(block);
+    block = (void *)0x1;
+    env_test_snapshot_short(8u);
+    TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_ERR_NOMEM && !block, "there is no ninth");
+    env_test_snapshot_short(0);
     for (i = 0; i < 10u; i++) {
         name[5] = (char)('0' + i);
         (void)RegDeleteValue(hk, name);
@@ -4174,16 +4183,24 @@ static void test_env_create_block_machine(void)
     env_free(&s_env_fixture);
 }
 
-/* An empty PATH of the user's adds nothing to the machine's, nor makes it expand. */
-static void test_env_defaults_empty_user_path(void)
+/* The user's PATH is joined to the machine's, and each is expanded by its own type. An
+ * empty one adds nothing. */
+static void test_env_defaults_path_types(void)
 {
+    static const struct { uint32_t machine, user; const char *text, *expect; } rows[] = {
+        { REG_SZ, REG_EXPAND_SZ, "", "C:\\%OS%" },
+        { REG_EXPAND_SZ, REG_SZ, "", "C:\\Impossible_OS" },
+        { REG_SZ, REG_SZ, "D:\\%OS%", "C:\\%OS%;D:\\%OS%" },
+        { REG_SZ, REG_EXPAND_SZ, "D:\\%OS%", "C:\\%OS%;D:\\Impossible_OS" },
+        { REG_EXPAND_SZ, REG_SZ, "D:\\%OS%", "C:\\Impossible_OS;D:\\%OS%" },
+        { REG_EXPAND_SZ, REG_EXPAND_SZ, "D:\\%OS%", "C:\\Impossible_OS;D:\\Impossible_OS" },
+    };
     const char *const key = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
-    const reg_put_t none[1] = { { .name = "PATH", .type = REG_EXPAND_SZ, .data = "", .size = 1u } };
-    const reg_put_t literal[1] = { reg_put_string("PATH", "C:\\%OS%") };
     static char had[REG_MAX_VALUE_SIZE];
     reg_get_t got = { .name = "PATH", .flags = RRF_RT_ANY | RRF_NOEXPAND, .data = had, .size = sizeof(had) };
-    reg_put_t back[1] = { reg_put_string("PATH", NULL) };
+    reg_put_t put = reg_put_string("PATH", NULL);
     char out[64];
+    uint32_t i;
 
     if (!kernel_subsystem_ready(SUBSYS_REGISTRY)) {
         TEST_SKIP("registry not ready");
@@ -4193,18 +4210,25 @@ static void test_env_defaults_empty_user_path(void)
         TEST_SKIP("the user has a PATH of their own");
         return;
     }
-    if (reg_get_values(HKEY_LOCAL_MACHINE, key, &got, 1u) == ERROR_SUCCESS && got.rc == ERROR_SUCCESS)
-        back[0] = (reg_put_t){ .name = "PATH", .type = got.type, .data = had, .size = got.size };
-    (void)reg_put_values(HKEY_LOCAL_MACHINE, key, literal, 1u);
-    (void)reg_put_values(HKEY_CURRENT_USER, "Environment", none, 1u);
-    env_fixture_reset();
-    (void)env_init_defaults(&s_env_fixture);
-    TEST_ASSERT(env_get_copy(&s_env_fixture, "PATH", out, sizeof(out)) == 7 && env_streq(out, "C:\\%OS%"),
-                "the machine's PATH is as it was written");
-    env_free(&s_env_fixture);
-    (void)reg_put_values(HKEY_LOCAL_MACHINE, key, back, 1u);
-    back[0] = reg_put_string("PATH", NULL);
-    (void)reg_put_values(HKEY_CURRENT_USER, "Environment", back, 1u);
+    (void)reg_get_values(HKEY_LOCAL_MACHINE, key, &got, 1u);
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        put = reg_put_string("PATH", "C:\\%OS%");
+        put.type = rows[i].machine;
+        TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "the machine's");
+        put = reg_put_string("PATH", rows[i].text);
+        put.type = rows[i].user;
+        TEST_ASSERT_EQ(reg_put_values(HKEY_CURRENT_USER, "Environment", &put, 1u), ERROR_SUCCESS, "the user's");
+        env_fixture_reset();
+        TEST_ASSERT_EQ(env_init_defaults(&s_env_fixture), ENV_OK, "the defaults");
+        TEST_ASSERT(env_get_copy(&s_env_fixture, "PATH", out, sizeof(out)) > 0 && env_streq(out, rows[i].expect),
+                    rows[i].expect);
+        env_free(&s_env_fixture);
+    }
+    put = reg_put_string("PATH", NULL);
+    TEST_ASSERT_EQ(reg_put_values(HKEY_CURRENT_USER, "Environment", &put, 1u), ERROR_SUCCESS, "the user's goes");
+    if (got.rc == ERROR_SUCCESS)
+        put = (reg_put_t){ .name = "PATH", .type = got.type, .data = had, .size = got.size };
+    TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "the machine's is put back");
 }
 
 /* A value whose expansion is too long keeps its text: it is not cut to size. */
@@ -7298,7 +7322,7 @@ void test_register_env(void)
     test_suite_register_cat("Env: create block empty double-NUL",
                             test_env_create_block_empty, TEST_CAT_ABI);
     test_suite_register_cat("Env: a block of the machine's variables", test_env_create_block_machine, TEST_CAT_ABI);
-    test_suite_register_cat("Env: an empty PATH of the user", test_env_defaults_empty_user_path, TEST_CAT_ABI);
+    test_suite_register_cat("Env: a PATH of two types", test_env_defaults_path_types, TEST_CAT_ABI);
     test_suite_register_cat("Env: an expansion that is too long", test_env_defaults_expansion_too_long, TEST_CAT_ABI);
     test_suite_register_cat("Env: create block deferred branches refused",
                             test_env_create_block_deferred_branches, TEST_CAT_ABI);

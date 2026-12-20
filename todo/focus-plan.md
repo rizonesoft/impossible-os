@@ -55,7 +55,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                  | none  |    13 |
 | [x]  | `D02 T14 §14` | Registry SMP Synchronization                                                                   | none  |    56 |
 | [x]  | `D02 T35 §1`  | Registry Settings Survive a Restart                                                            | none  |    61 |
-| [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     7 |
+| [ ]  | `D02 T14 §20` | Registry Writes That Belong Together                                                           | none  |     8 |
 | [ ]  | `D02 T14 §21` | Review follow-up: Registry SMP Synchronization                                                 | none  |     2 |
 | [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                              | none  |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                              | none  |     5 |
@@ -288,4 +288,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=dc76f66d84731e78bef1a8e4b681ec534dfd15a4a1a4a37eb64f3a4d4ff05183 -->
+<!-- track: end sha256=fb578ffe1859747aaf58b1b842842e92a175b927292150a13bcc86d0e5c2d925 -->
