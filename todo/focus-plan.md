@@ -135,7 +135,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                                        | none  |     7 |
 | [ ]  | `D03 T07 §1`  | SMP-Safe Atomics Audit + `smp_mb` Barriers                                               | none  |    10 |
 | [ ]  | `D03 T07 §9`  | CPU Feature Intersection at AP Bringup                                                   | none  |     7 |
-| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                       | none  |    16 |
+| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                       | none  |    17 |
 | [ ]  | `D03 T07 §6`  | Per-CPU RCU Upgrade                                                                      | none  |     7 |
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                              | none  |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                      | none  |     5 |
@@ -288,4 +288,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=bf9b402393d8519e9202117c72fe1713fd30b00ba8a3efa622d20684c6d35695 -->
+<!-- track: end sha256=155aa7e8a3ab194ea0d36189385809300cb8709eb6fec88da71fe4839858bfad -->

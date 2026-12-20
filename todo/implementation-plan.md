@@ -498,7 +498,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                                                    | none       |     7 |
 | [ ]  | `D03 T07 §1`  | SMP-Safe Atomics Audit + `smp_mb` Barriers                                                           | none       |    10 |
 | [ ]  | `D03 T07 §9`  | CPU Feature Intersection at AP Bringup                                                               | none       |     7 |
-| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                                   | none       |    16 |
+| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                                                   | none       |    17 |
 | [ ]  | `D03 T07 §6`  | Per-CPU RCU Upgrade                                                                                  | none       |     7 |
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                          | none       |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                                  | none       |     5 |

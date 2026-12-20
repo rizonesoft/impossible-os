@@ -534,7 +534,7 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 - [/] `ExpandEnvironmentStringsForUser()` -- Win32 `ExpandEnvironmentStringsForUserW` (`nt_rtlenv.c`): `htoken==NULL` expands the caller block via `RtlExpandEnvironmentStrings_U`; `htoken!=NULL` returns `STATUS_NOT_SUPPORTED`.
 - [x] **Profile-load policy honored:** a token needing HKCU vars without a loaded profile returns documented failure (`ENV_ERR_UNSUPPORTED`/`STATUS_NOT_SUPPORTED`); no profile path invented (MS Learn: user vars apply only after `LoadUserProfile`).
 - [/] Per-user block/expansion (`htoken!=NULL`): token-SID -> `HKEY_USERS` hive + `LoadUserProfile` + HANDLE `granted_access` check. -> XREF: 02-kernel-core/TODO-15 §5 (item: "Enforce per-handle `granted_access` on token mutation syscalls")
-- [/] `htoken==NULL` system-only / no-inherit fresh block: needs a runtime Registry snapshot (`env_init_defaults` is boot-only). -> XREF: 02-kernel-core/TODO-14 §20 (item: "An environment block for no token and without inheritance")
+- [x] `htoken==NULL` system-only / no-inherit fresh block: made from one snapshot of the registry, at any time -> XREF: 02-kernel-core/TODO-14 §20
 - [/] User-mode `userenv.dll` export wiring: kernel returns kernel-resident blocks today (like the unwired `RtlExpandEnvironmentStrings_U`); needs a user heap -> XREF: 12-user-platform-sdk/TODO-04 §2 (item: "`RtlAllocateHeap`")
 
 - [x] Commit: `"kernel/env: CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsForUser"`
@@ -665,12 +665,11 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 > **Test runner:** `scripts\debug\kernel\run-abi-tests.bat` (SUITE=abi) | 5 App Paths suites, 0 failures.
 > **Notes:**
 > - **What shipped** -- `src/kernel/env_apppaths.c` + `include/kernel/env_apppaths.h`: `app_paths_lookup` / `app_paths_register` over the registry API; 5 suites in `src/kernel/test/test_env.c` (TEST_CAT_ABI).
-> - **How it runs** -- plain kernel-C callables (NOT SSDT syscalls / pe.c exports); read/write the HKLM|HKCU App Paths subkeys; no allocation; consumers of the lock-free registry (registry-wide SMP sync is TODO-14 §14, atomic multi-value writes TODO-14 §20).
+> - **How it runs** -- plain kernel-C callables (NOT SSDT syscalls / pe.c exports); read/write the HKLM|HKCU App Paths subkeys; no allocation; consumers of the registry (registry-wide SMP sync is TODO-14 §14, atomic multi-value writes TODO-14 §20).
 > - **Downstream effects** -- provides the App Paths fallback primitive §7's shell wiring calls and the registration TODO-03 consumes; design-review adoptions (elevation-bound precedence, rich status, retry-safe Path) in the commit.
 > - **Canonical doc** -- `include/kernel/env_apppaths.h` (full contract + security posture).
 > - **Scope boundary** -- §17 owns the lookup/register primitives; §7 owns the shell `shell_find_command` wiring; TODO-03 owns installer callers; TODO-15 §5 owns real registry-DACL authorization (elevation gate stands in until it lands).
 > **Verified:** 2026-07-15 | commit `2ca1683f` | 4/5 items | build OK | tests 5 App Paths suites PASS
-> **Accepted:** [H] non-atomic default+`Path` pair (concurrent register/lookup can interleave -- lock-free-registry class) -> XREF: 02-kernel-core/TODO-14 §20 (item: "Batched atomic multi-value write under one `reg_lock` hold" at line 966)
 > **Deferred:** [M] `shell_find_command` App Paths fallback wiring (no kernel shell exists yet) -> XREF: 02-kernel-core/TODO-22 §7 (item: "`shell_find_command(name, out_path, max)`" at line 329)
 > **Quality reviewed:** 2026-07-15 | Codex 9x (design + adversarial + consistency + perf + re-adversarial) | 5H+6M+1L fixed, 1H accepted-XREF | scope: kernel-code-quality
 

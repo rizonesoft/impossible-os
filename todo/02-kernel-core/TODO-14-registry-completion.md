@@ -756,7 +756,6 @@ Basic `REG_LINK` type, `REG_FLAG_LINK` flag, and transparent symlink resolution 
 > - Scope boundary: no reader and writer lock; a spinlock held for a lookup is short, and no interrupt writes. A worker that cannot start at boot is §21.
 > **Verified:** 2026-12-19 | commit `305727d88` | 56/56 items | build OK | tests 96198 kernel PASS, CI parity 96166 PASS | boot matrix 50/50 legs PASS
 > **Accepted:** [M] A worker thread that could not be made at boot is not made later, so the disks write nothing to the registry (reason: infra) -> XREF: 02-kernel-core/TODO-14 §21 (item: "AHCI registry publication can stop permanently at boot" at line 1049)
-> **Accepted:** [L] Five costs under the lock that could be saved (reason: scope) -> XREF: 02-kernel-core/TODO-14 §20 (item: "Less work while the lock is held" at line 1029)
 > **Accepted:** [L] A save walks its tree three times (reason: scope) -> XREF: 02-kernel-core/TODO-14 §18 (item: "A save walks the tree once, not three times" at line 989)
 > **Quality reviewed:** 2026-12-19 | Astra, 30 passes (14 plan, 11 round, 3 performance, 2 completion) | round 11 clean at `22b3848c3`, performance clean and completion P3 (records, corrected) at `305727d88`; the spiral detector stopped the chain, its findings are ticked above or §21 | scope: kernel-code-quality
 
