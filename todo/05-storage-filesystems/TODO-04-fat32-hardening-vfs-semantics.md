@@ -626,6 +626,7 @@ From the TODO-10 §26 docs pass (2026-09-30), measured on the image the smoke te
 - [ ] `scache_flush` writes dirty sectors in cache-slot order, so metadata dependencies are not ordered on the way to disk
   - A cached dirent or FAT link can reach the disk before what it references. Directory extension, rename and truncate now order their phases with flushes; `fat32_create_dir_vol`'s dot entries and other publish paths do not.
   - The device's volatile cache is also unordered: the device sync's `sync_mutex` is never taken under `vol->lock` (a flush callback may take the volume lock), so replace and rename order writes only as far as the device. Since section 17 the volume lock is sleepable, so a barrier is a `blkdev_sync` under it that bypasses `sync_mutex`'s dirty gate.
+  - Who needs it: a power cut in a rename to a free name can lose both names, so a registry hive on a FAT32 volume that is being renamed to be kept is lost (review of 02-kernel-core/TODO-35 §7, 2026-12-20). Test: two entries in two sectors, and a drive cache that stores the removal first.
   - Also confirmed on disk: the `~1` collision in the rename item above. LFN `boot-trend.json.tmp` sits over SFN `BOOT-T~1.JSO` with a wrong checksum, and `X:\Perf\boot-timeline.json` is absent.
 - [ ] Mount FAT32 volumes with 1024-, 2048- and 4096-byte logical sectors (4Kn disks and large USB drives formatted by Windows)
   - Done when a 4Kn FAT32 image mounts, reads, writes and passes `fsck.fat -n`, with a unit test on a 4096-byte fixture.
