@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """The recorder's loop detector: a numbered chain of the same commit reads as one repeated subject."""
+import contextlib
+import io
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import on_call  # noqa: E402
 import record  # noqa: E402
 
 
@@ -275,6 +283,83 @@ class IdleAlerts(unittest.TestCase):
 
     def test_other_engines_are_not_judged(self):
         self.assertEqual(record.idle_alerts("main", "❯ \n  OS · Opus 5.5 · CTX 82%\n"), [])
+
+
+class ParkedRunner(unittest.TestCase):
+    """2026-12-19: Calculator, Minesweeper and Sudoku had only rows that wait for the SDK and were called idle every ten
+    minutes. The closing words are theirs; the plan decides, so no wording silences a runner that has work."""
+    WORDS = ("  The working tree is clean. No rows are ready, so the runner is idle.",
+             "  main is clean and synchronized. The runner found no open requests or currently eligible rows.",
+             "           supplies local dates. The title bar still awaits SDK title-bar support. No rows are ready.")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        (self.repo / "scripts").mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        self.plan("print('[]')")
+
+    def plan(self, body):
+        """The program's plan tool, answering `query ready --have auto` with BODY."""
+        (self.repo / "scripts/todo-graph.py").write_text(
+            "import pathlib, sys\nassert sys.argv[1:] == ['query', 'ready', '--have', 'auto']\n" + body + "\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "x"],
+                       cwd=self.repo, check=True)
+
+    def said(self, words):
+        """What a whole pass of the recorder says about one runner at rest with WORDS on its screen."""
+        def screens(root, repos):
+            repos["x-codex"] = str(self.repo)
+            return {"x-codex": words + "\n" + IdleAlerts.COMPOSER}
+        out = io.StringIO()
+        quiet = {n: mock.DEFAULT for n in ("sh", "git")}
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(record, D=Path(d), pane_screens=screens, **quiet) as m, \
+                contextlib.redirect_stdout(out):
+            m["sh"].return_value = m["git"].return_value = ""
+            record.main()
+        return [line for line in out.getvalue().splitlines() if "idle?" in line]
+
+    def test_a_runner_whose_plan_has_nothing_ready_is_quiet_whatever_it_wrote(self):
+        for words in self.WORDS + ("• Done.",):
+            self.assertEqual(self.said(words), [], words)
+
+    def test_the_alert_is_back_once_what_it_waits_for_has_landed(self):
+        self.plan("""print('[]' if not pathlib.Path('../landed-' + pathlib.Path.cwd().name).exists() else '[{"ref": "the title bar"}]')""")
+        mark = self.repo.parent / ("landed-" + self.repo.name)
+        self.addCleanup(mark.unlink, missing_ok=True)
+        self.assertEqual(self.said(self.WORDS[0]), [])
+        mark.touch()
+        self.assertEqual(len(self.said(self.WORDS[0])), 1)
+
+    def test_a_runner_with_work_is_called_idle_whatever_it_wrote(self):
+        self.plan("""print('[{"ref": "a row"}]')""")
+        for words in self.WORDS:                    # an old recap still on the screen, or a wrong one
+            self.assertEqual(len(self.said(words)), 1, words)
+
+    def test_the_plan_is_asked_with_a_way_into_windows(self):
+        """The recorder is a service, without WSL_INTEROP: a Need probed on Windows would never be met."""
+        self.plan("import os; print('[]' if os.environ.get('WSL_INTEROP') else '[1]')")
+        with mock.patch.object(on_call, "windows_env", lambda: dict(os.environ, WSL_INTEROP="/run/WSL/1_interop")):
+            self.assertTrue(record.parked(str(self.repo)))
+
+    def test_unfinished_work_or_a_plan_that_does_not_answer_is_not_parked(self):
+        (self.repo / "half.c").write_text("x")
+        self.assertEqual(len(self.said(self.WORDS[0])), 1)
+        (self.repo / "half.c").unlink()
+        for body in ("sys.exit(2)", "print('no plan')", "print('{}')"):
+            self.plan(body)
+            self.assertEqual(len(self.said(self.WORDS[0])), 1, body)
+        self.plan("import time; time.sleep(30); print('[]')")
+        began = time.monotonic()
+        self.assertFalse(record.parked(str(self.repo), 1))
+        self.assertLess(time.monotonic() - began, 10)
+        self.plan("print('[]')")
+        self.assertTrue(record.parked(str(self.repo)))
+        self.assertFalse(record.parked(str(self.repo), 0))  # the budget of the pass is used up
+        self.assertFalse(record.parked(""))
+        self.assertFalse(record.parked("/nonexistent"))
 
 
 class JudgeAlertTest(unittest.TestCase):

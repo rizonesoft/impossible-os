@@ -295,13 +295,32 @@ def idle_alerts(name: str, screen: str) -> list[str]:
     return [f"ALERT idle? {name}: Codex turn ended{' at ' + since if since else ''} and nothing is running"]
 
 
+def parked(repo: str, seconds: float = 60) -> bool:
+    """Whether a runner at rest in REPO has nothing it could do: its plan has no ready row (the question its own prompt
+    asks) and no work is left uncommitted. Three programs waited for the SDK like this on 2026-12-19 and were called
+    idle every ten minutes. The plan is asked, not the runner's closing words, which differ every time. It cannot stay
+    quiet past its time: a row's Needs are probed afresh at every look (tools/sdk_ready.py reads the SDK's main), so the
+    row is ready, and the alert back, once the part it waits for has landed; a new request is typed into its window by
+    on_call.py. Any doubt, such as a plan that does not answer within SECONDS, leaves the alert standing. The probes reach
+    Windows as they do for the runner (windows_env): without it a Need that looks there reads as never met."""
+    import on_call  # here, for the one question that needs it
+    if not repo or seconds <= 0 or not (Path(repo) / "scripts/todo-graph.py").is_file():
+        return False
+    rc, ready = on_call.run(["python3", "scripts/todo-graph.py", "query", "ready", "--have", "auto"], timeout=seconds, cwd=repo,
+                            env=on_call.windows_env())
+    if rc or ready != "[]":
+        return False
+    return on_call.run(["git", "status", "--porcelain"], timeout=20, cwd=repo) == (0, "")
+
+
 _NO_PANE = re.compile(r"session (\S+) recorded no writer pane")
 
 
-def pane_screens(root: Path) -> dict[str, str]:
+def pane_screens(root: Path, repos: dict[str, str] | None = None) -> dict[str, str]:
     """name -> the last 60 lines of each live writer's screen. A resolved writer is read from its own pane
     (scripts/watcher/panes.py --status); a session started before its launcher recorded a pane is read from its
-    session, since reading moves nothing (steers still go only to a resolved pane)."""
+    session, since reading moves nothing (steers still go only to a resolved pane). REPOS, when given, gets the folder
+    each resolved pane works in."""
     out = {}
     for row in sh("python3", "scripts/watcher/panes.py", "--status-automated", cwd=root, timeout=20).splitlines():
         f = row.split("\t")
@@ -309,6 +328,8 @@ def pane_screens(root: Path) -> dict[str, str]:
             continue
         if f[2] == "live" and f[4]:
             out[f[0]] = sh("tmux", "-S", f[3], "capture-pane", "-p", "-S", "-60", "-t", f[4], timeout=5)
+            if repos is not None:
+                repos[f[0]] = sh("tmux", "-S", f[3], "display-message", "-p", "-t", f[4], "#{pane_current_path}", timeout=5).strip()
         elif (m := _NO_PANE.search(f[2])):
             out[f[0]] = sh("tmux", "capture-pane", "-p", "-S", "-60", "-t", f"={m.group(1)}:", timeout=5)
     return out
@@ -387,8 +408,11 @@ def main() -> int:
         print(a)
     for a in stash_alerts(git("stash", "list", "--format=%ct%x09%gs"), now):
         print(a)
-    for name, screen in pane_screens(ROOT).items():
-        for a in park_alerts(name, screen) + idle_alerts(name, screen):
+    repos: dict[str, str] = {}
+    ask_until = time.monotonic() + 60               # for all of them together: loop.sh ends a pass after 300 s, alerts and all
+    for name, screen in pane_screens(ROOT, repos).items():
+        idle = idle_alerts(name, screen)
+        for a in park_alerts(name, screen) + ([] if idle and parked(repos.get(name, ""), ask_until - time.monotonic()) else idle):
             print(a)
     a = image_alert(img)
     if a:
