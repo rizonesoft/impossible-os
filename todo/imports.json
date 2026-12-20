@@ -1673,6 +1673,12 @@
       "source": "impossible-sdk",
       "what": "2 more Windows function(s) of tier 0",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §20"
+    },
+    {
+      "id": "impossible-sdk-tier-1-enumdisplaysettingsw",
+      "source": "impossible-sdk",
+      "what": "6 more Windows function(s) of tier 1",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §21"
     }
   ],
   "removed": [

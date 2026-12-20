@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     728 |     189414 |
-| **JSON** (`.json`)          |      95 |      32311 |
+| **Markdown** (`.md`)        |     728 |     189434 |
+| **JSON** (`.json`)          |      95 |      32317 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **866** | **228354** |
+| **Subtotal**                | **866** | **228380** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1720** |  **983420** |
-| **Supporting text + metadata**                       |  **866** |  **228354** |
-| **Written here**                                     | **2586** | **1211774** |
+| **Supporting text + metadata**                       |  **866** |  **228380** |
+| **Written here**                                     | **2586** | **1211800** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3201** | **1702294** |
+| **All lines in tree**                                | **3201** | **1702320** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,702,294 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,702,320 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 19 day(s) |
 
@@ -88,4 +88,4 @@
 
 ---
 
-*Last updated: 2026-12-20 20:33 · commit `4fd9c2f1e`*
+*Last updated: 2026-12-20 22:27 · commit `2e8588dfd`*
