@@ -330,6 +330,8 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
   - Cannot happen: the mark and the sequence are in one 512-byte sector, which a disk writes whole. A `_Static_assert` in `include/registry.h` keeps them there
 - [x] A power cut during rename can leave a protected hive with neither name
   - On FAT32 only, in its rename: added to the write-order item there -> XREF: 05-storage-filesystems/TODO-04 §18 (item: "`scache_flush` writes dirty sectors in cache-slot order")
+- [x] An interrupted installation can undo a manual hive restore
+  - Decided: the files are then what a cut save leaves, and finishing that save is what the journal is for. `docs/kernel/registry.md` says to delete both journals with such a restore (`todo/answers.md` Q175)
 - [x] Removing two-journal recovery can roll back a complete save
   - Decided: no state rests on two journals. One damaged file costs nothing; it takes two, damaged after the save (`todo/answers.md` Q175)
 - [x] Removing an environment variable gives back its slot in the array
