@@ -736,6 +736,23 @@ void reg_set_current_user(const char *username)
 static long reg_make_path_locked(reg_changes_t *ch, reg_key_t *start, const char *path, uint32_t final_flags,
                                  reg_key_t **out, reg_key_t **first_made);
 
+/* The frames of both pools, or of neither: the first is given back when there are none
+ * for the second, and *pools is then empty. */
+int registry_make_pools(reg_pools_t *pools, uint64_t key_bytes, uint64_t value_bytes, reg_frames_alloc_fn alloc,
+                        reg_frames_free_fn give_back)
+{
+    reg_memset(pools, 0, sizeof(*pools));
+    pools->keys = alloc(key_bytes, &pools->keys_phys, &pools->keys_pages);
+    if (!pools->keys)
+        return 0;
+    pools->values = alloc(value_bytes, &pools->values_phys, &pools->values_pages);
+    if (pools->values)
+        return 1;
+    (void)give_back(pools->keys_phys, pools->keys_pages);
+    reg_memset(pools, 0, sizeof(*pools));
+    return 0;
+}
+
 boot_result_t registry_init(void)
 {
     reg_key_t *sw, *fact, *made;
@@ -749,7 +766,7 @@ boot_result_t registry_init(void)
      * Allocation failure is fatal: without pools there is no tree to serve, so
      * the caller branches to boot recovery on BOOT_FATAL.
      *
-     * Each pool is zeroed through a LOCAL and published LAST: pmm_alloc_pages_hhdm
+     * The pools are zeroed through LOCALS and published LAST: pmm_alloc_pages_hhdm
      * does not zero, so assigning the global first would briefly expose a pool of
      * stale frame contents. Unreachable today (nothing reaches a pool before the
      * root keys exist, and x86 is TSO), but this file is arch-neutral and the
@@ -764,41 +781,22 @@ boot_result_t registry_init(void)
         (uint32_t)((uint64_t)REG_VALUE_POOL_SIZE * sizeof(reg_value_t));
 
     if (!reg_key_pool) {
-        uintptr_t phys = 0;
-        uint64_t  pages = 0;
-        reg_key_t *kp = (reg_key_t *)pmm_alloc_pages_hhdm(key_bytes, &phys, &pages);
-        if (!kp) {
-            klog(LOG_ERROR, "registry", "Registry: failed to allocate key pool");
+        reg_pools_t pools;
+
+        if (!registry_make_pools(&pools, key_bytes, value_bytes, pmm_alloc_pages_hhdm, pmm_free_contiguous)) {
+            klog(LOG_ERROR, "registry", "Registry: failed to allocate the key and value pools");
             return BOOT_FATAL;
         }
-        reg_memset(kp, 0, key_bytes);
-        reg_key_pool_phys  = phys;
-        reg_key_pool_pages = pages;
-        reg_key_pool = kp;
+        reg_memset(pools.keys, 0, key_bytes);
+        reg_memset(pools.values, 0, value_bytes);
+        reg_key_pool_phys    = pools.keys_phys;
+        reg_key_pool_pages   = pools.keys_pages;
+        reg_value_pool_phys  = pools.values_phys;
+        reg_value_pool_pages = pools.values_pages;
+        reg_value_pool = (reg_value_t *)pools.values;
+        reg_key_pool = (reg_key_t *)pools.keys;
     } else {
         reg_memset(reg_key_pool, 0, key_bytes);
-    }
-
-    if (!reg_value_pool) {
-        uintptr_t phys = 0;
-        uint64_t  pages = 0;
-        reg_value_t *vp = (reg_value_t *)pmm_alloc_pages_hhdm(value_bytes, &phys, &pages);
-        if (!vp) {
-            klog(LOG_ERROR, "registry", "Registry: failed to allocate value pool");
-            /* Roll back the key pool completely, and clear its bookkeeping with
-             * it -- leaving phys/pages set would park a double-free primitive in
-             * a static for whoever adds a registry teardown path. */
-            pmm_free_contiguous(reg_key_pool_phys, reg_key_pool_pages);
-            reg_key_pool       = (reg_key_t *)0;
-            reg_key_pool_phys  = 0;
-            reg_key_pool_pages = 0;
-            return BOOT_FATAL;
-        }
-        reg_memset(vp, 0, value_bytes);
-        reg_value_pool_phys  = phys;
-        reg_value_pool_pages = pages;
-        reg_value_pool = vp;
-    } else {
         reg_memset(reg_value_pool, 0, value_bytes);
     }
 
@@ -1579,10 +1577,9 @@ static void reg_note(reg_changes_t *ch, reg_key_t *key, uint32_t kind)
     }
 }
 
-/* Build the root-to-leaf backslash path of `key` into buf (bounded, always
- * NUL-terminated). Fills from the back of the buffer walking up, then moves the
- * result to the front; a path that does not fit loses its start. */
-static void reg_build_key_path(const reg_key_t *key, char *buf, uint32_t size)
+/* The root-to-leaf backslash path of `key`, built in buf from its end walking up: where
+ * it starts. A path that does not fit loses its start. */
+static const char *reg_build_key_path(const reg_key_t *key, char *buf, uint32_t size)
 {
     uint32_t pos = size;
 
@@ -1600,7 +1597,7 @@ static void reg_build_key_path(const reg_key_t *key, char *buf, uint32_t size)
             buf[--pos] = '\\';
         }
     }
-    __builtin_memmove(buf, buf + pos, size - pos);
+    return buf + pos;
 }
 
 /* Call the watchers of one kind, the newest first. Entered with the lock, which is free
@@ -1612,6 +1609,8 @@ static void reg_tell_kind(reg_changes_t *ch, uint32_t kind, const char *value_na
     uint32_t n = 0;
     uint64_t now_ms;
 
+    if (!ch->now[kind])
+        return;
     for (uint32_t i = reg_watchers_live; i-- > 0; )
         if (ch->now[kind] & (1ULL << reg_watcher_order[i]))
             slots[n++] = reg_watcher_order[i];
@@ -1621,7 +1620,7 @@ static void reg_tell_kind(reg_changes_t *ch, uint32_t kind, const char *value_na
         const reg_key_t *key = &reg_key_pool[ch->key[kind][slots[i]]];
         reg_notify_fn callback = w->callback;
         void *ctx = w->ctx;
-        const char *one;
+        const char *one, *where = "";      /* deleted since: there is no path to give */
 
         if (!(ch->now[kind] & bit))
             continue;
@@ -1632,14 +1631,12 @@ static void reg_tell_kind(reg_changes_t *ch, uint32_t kind, const char *value_na
         w->last_fired_ms = now_ms;
         w->hit_count++;
         if (key->name[0])
-            reg_build_key_path(key, path, REG_MAX_PATH);
-        else
-            path[0] = '\0';            /* deleted since: there is no path to give */
+            where = reg_build_key_path(key, path, REG_MAX_PATH);
         ch->calling = w->watcher_id;
         one = ch->round == 1 && !(ch->joined[kind] & bit) ? value_name : (const char *)0;
         reg_leave(*flags);
 
-        callback(path, kind == REG_TELL_NAME ? REG_NOTIFY_CHANGE_NAME : REG_NOTIFY_CHANGE_LAST_SET,
+        callback(where, kind == REG_TELL_NAME ? REG_NOTIFY_CHANGE_NAME : REG_NOTIFY_CHANGE_LAST_SET,
                  one, ctx);
 
         *flags = reg_enter();
@@ -2777,21 +2774,34 @@ static long reg_give_value_locked(const reg_value_t *v, uint32_t *type, uint8_t 
     return rc;
 }
 
-/* The value `name` of the key `path` names below a handle, NULL *v when it fails. */
-static long reg_locate_value_locked(HKEY hKey, const char *path, const char *name, const reg_value_t **v)
+/* The key `path` names below a handle, to read its values. */
+static long reg_locate_key_locked(HKEY hKey, const char *path, reg_key_t **key)
 {
-    reg_key_t *key;
-    long rc = reg_handle_key_locked(hKey, KEY_QUERY_VALUE, &key);
+    long rc = reg_handle_key_locked(hKey, KEY_QUERY_VALUE, key);
 
-    *v = (const reg_value_t *)0;
     if (rc == ERROR_SUCCESS)
         rc = reg_validate_path_limits(path);
     if (rc != ERROR_SUCCESS)
         return rc;
-    key = reg_find_path(key, path);
-    if (key)
-        *v = reg_find_value(key, name ? name : "");
-    return *v ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+    *key = reg_find_path(*key, path);
+    return *key ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+}
+
+long RegReadKeyValue(HKEY hRootKey, const char *lpPath,
+                     const char *lpValueName, uint32_t *lpType,
+                     uint8_t *lpData, uint32_t *lpcbData)
+{
+    uint64_t flags = reg_enter();
+    const reg_value_t *v;
+    reg_key_t *key;
+    long rc = reg_locate_key_locked(hRootKey, lpPath, &key);
+
+    if (rc == ERROR_SUCCESS) {
+        v = reg_find_value(key, lpValueName ? lpValueName : "");
+        rc = v ? reg_give_value_locked(v, lpType, lpData, lpcbData) : ERROR_FILE_NOT_FOUND;
+    }
+    reg_leave(flags);
+    return rc;
 }
 
 long RegQueryValueEx(HKEY hKey, const char *lpValueName,
@@ -2799,16 +2809,8 @@ long RegQueryValueEx(HKEY hKey, const char *lpValueName,
                      uint32_t *lpType, uint8_t *lpData,
                      uint32_t *lpcbData)
 {
-    uint64_t flags = reg_enter();
-    const reg_value_t *v;
-    long rc = reg_locate_value_locked(hKey, (const char *)0, lpValueName, &v);
-
     (void)lpReserved;
-
-    if (rc == ERROR_SUCCESS)
-        rc = reg_give_value_locked(v, lpType, lpData, lpcbData);
-    reg_leave(flags);
-    return rc;
+    return RegReadKeyValue(hKey, (const char *)0, lpValueName, lpType, lpData, lpcbData);
 }
 
 /* ---- RegGetValue ---- */
@@ -2841,48 +2843,118 @@ static uint32_t reg_missing_ends(const reg_value_t *v)
     return need - n;
 }
 
+/* Give one value as RegGetValue does: V says what is wanted and where it goes, and is
+ * told its type, its whole length and how it went. */
+static void reg_get_one_locked(const reg_value_t *v, reg_get_t *g)
+{
+    uint8_t *out = (uint8_t *)g->data;
+    int expand = v->type == REG_EXPAND_SZ && !(g->flags & RRF_NOEXPAND);
+    uint32_t type = expand ? REG_SZ : v->type, room = out ? g->size : 0u;
+
+    if (!reg_type_wanted(type, g->flags)) {
+        g->rc = ERROR_FILE_NOT_FOUND;
+        return;
+    }
+    g->type = type;
+    if (expand) {
+        /* One walk writes and measures. What was cut short is no text to use. */
+        g->size = reg_expand_sz_locked((const char *)v->data, reg_text_len(v), (char *)out, room);
+        if (room && room < g->size)
+            out[0] = '\0';
+    } else {
+        g->size = v->data_size + reg_missing_ends(v);
+        if (out && room >= g->size) {
+            reg_memcpy(out, v->data, v->data_size);
+            reg_memset(out + v->data_size, 0, g->size - v->data_size);
+        }
+    }
+    g->rc = out && room < g->size ? ERROR_MORE_DATA : ERROR_SUCCESS;
+}
+
+long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n)
+{
+    const reg_value_t *v;
+    uint64_t flags;
+    reg_key_t *key;
+    uint32_t i;
+    long rc;
+
+    for (i = 0; i < n; i++) {
+        uint32_t want = values[i].flags & RRF_RT_ANY;
+
+        /* What is expanded is a REG_SZ, so REG_EXPAND_SZ is asked for unexpanded. */
+        if ((want & RRF_RT_REG_EXPAND_SZ) && want != RRF_RT_ANY && !(values[i].flags & RRF_NOEXPAND))
+            return ERROR_INVALID_PARAMETER;
+    }
+    flags = reg_enter();
+    rc = reg_locate_key_locked(hKey, subkey, &key);
+    for (i = 0; i < n && rc == ERROR_SUCCESS; i++) {
+        v = reg_find_value(key, values[i].name ? values[i].name : "");
+        if (v)
+            reg_get_one_locked(v, &values[i]);
+        else
+            values[i].rc = ERROR_FILE_NOT_FOUND;
+    }
+    reg_leave(flags);
+    return rc;
+}
+
 long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                  uint32_t dwFlags, uint32_t *pdwType,
                  void *pvData, uint32_t *pcbData)
 {
-    uint32_t want = dwFlags & RRF_RT_ANY, type, len;
-    uint8_t *out = (uint8_t *)pvData;
-    const reg_value_t *v;
-    uint64_t flags;
-    int expand;
+    reg_get_t one = { .name = lpValue, .flags = dwFlags, .data = pvData, .size = pcbData ? *pcbData : 0u };
     long rc;
 
-    /* What is expanded is a REG_SZ, so REG_EXPAND_SZ is asked for unexpanded. */
-    if ((pvData && !pcbData) ||
-        ((want & RRF_RT_REG_EXPAND_SZ) && want != RRF_RT_ANY && !(dwFlags & RRF_NOEXPAND)))
+    if (pvData && !pcbData)
         return ERROR_INVALID_PARAMETER;
-    flags = reg_enter();
-    rc = reg_locate_value_locked(hKey, lpSubKey, lpValue, &v);
-    if (rc == ERROR_SUCCESS) {
-        expand = v->type == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND);
-        type = expand ? REG_SZ : v->type;
-        if (!reg_type_wanted(type, dwFlags))
-            rc = ERROR_FILE_NOT_FOUND;
-    }
-    if (rc == ERROR_SUCCESS) {
-        len = expand ? reg_expand_sz_locked((const char *)v->data, reg_text_len(v), (char *)0, 0)
-                     : v->data_size + reg_missing_ends(v);
-        if (out && *pcbData < len) {
-            rc = ERROR_MORE_DATA;
-        } else if (out && expand) {
-            (void)reg_expand_sz_locked((const char *)v->data, reg_text_len(v), (char *)out, len);
-        } else if (out) {
-            reg_memcpy(out, v->data, v->data_size);
-            for (uint32_t i = v->data_size; i < len; i++)
-                out[i] = '\0';
-        }
+    rc = reg_get_values(hKey, lpSubKey, &one, 1u);
+    if (rc == ERROR_SUCCESS)
+        rc = one.rc;
+    if (rc == ERROR_SUCCESS || rc == ERROR_MORE_DATA) {
         if (pdwType)
-            *pdwType = type;
+            *pdwType = one.type;
         if (pcbData)
-            *pcbData = len;
+            *pcbData = one.size;
+    }
+    return rc;
+}
+
+/* ---- All the values of several keys ---- */
+
+long reg_snapshot_values(const reg_source_t *sources, uint32_t n, void *buf, uint32_t size, uint32_t *needed)
+{
+    uint64_t flags = reg_enter();
+    uint32_t at = 0;
+
+    for (uint32_t i = 0; i < n; i++) {
+        reg_key_t *key;
+
+        if (reg_locate_key_locked(sources[i].root, sources[i].path, &key) != ERROR_SUCCESS)
+            continue;
+        for (const reg_value_t *v = key->values; v; v = v->next) {
+            uint32_t name_len = reg_strlen(v->name);
+            uint32_t len = (uint32_t)(sizeof(reg_record_t) + name_len + 1u + v->data_size + 1u + 7u) & ~7u;
+
+            if (at + len <= size) {
+                reg_record_t *r = (reg_record_t *)((uint8_t *)buf + at);
+                uint8_t *data = (uint8_t *)(r + 1) + name_len + 1u;
+
+                r->length = len;
+                r->source = i;
+                r->type = v->type;
+                r->name_len = name_len;
+                r->size = v->data_size;
+                reg_memcpy(r + 1, v->name, name_len + 1u);
+                reg_memcpy(data, v->data, v->data_size);
+                data[v->data_size] = '\0';
+            }
+            at += len;
+        }
     }
     reg_leave(flags);
-    return rc;
+    *needed = at;
+    return at > size ? ERROR_MORE_DATA : ERROR_SUCCESS;
 }
 
 /* ---- RegDeleteValue ---- */
@@ -2928,6 +3000,103 @@ long RegDeleteValue(HKEY hKey, const char *lpValueName)
         rc = reg_delete_value_locked(&ch, key, lpValueName ? lpValueName : "");
     reg_leave_tell(flags, &ch, lpValueName);
     return rc;
+}
+
+/* ---- Several values of one key ---- */
+
+/* Whether all of VALUES can be put in a key: nothing has changed when the answer is no. */
+static long reg_puts_fit(const reg_put_t *values, uint32_t n)
+{
+    if (n == 0 || n > REG_PUT_MAX)
+        return ERROR_INVALID_PARAMETER;
+    for (uint32_t i = 0; i < n; i++) {
+        const char *name = values[i].name ? values[i].name : "";
+
+        if (reg_strlen(name) > REG_MAX_VALUE_NAME || values[i].size > REG_MAX_VALUE_SIZE ||
+            (!values[i].data && values[i].size > 0))
+            return ERROR_INVALID_PARAMETER;
+        for (uint32_t j = 0; j < i; j++)
+            if (reg_stricmp(name, values[j].name ? values[j].name : "") == 0)
+                return ERROR_INVALID_PARAMETER;
+    }
+    return ERROR_SUCCESS;
+}
+
+static long reg_put_values_locked(reg_changes_t *ch, HKEY hKey, const char *subkey, const reg_put_t *values,
+                                  uint32_t n)
+{
+    const char *rest = "";
+    reg_key_t *base, *key, *made;
+    reg_rooms_t left;
+    uint32_t state, sets = 0, i;
+    long rc = reg_handle_key_locked(hKey, KEY_SET_VALUE, &base);
+
+    if (rc == ERROR_SUCCESS)
+        rc = reg_validate_path_limits(subkey);
+    if (rc != ERROR_SUCCESS)
+        return rc;
+    key = subkey ? reg_walk(base, subkey, &rest) : base;
+    if (!key)
+        return ERROR_FILE_NOT_FOUND;
+    if (reg_key_is_detached_locked(key))
+        return ERROR_INVALID_HANDLE;
+
+    /* Slots are not given back, so what does not fit whole is not begun. */
+    for (i = 0; i < n; i++)
+        sets += !values[i].remove && (*rest || !reg_find_value(key, values[i].name ? values[i].name : ""));
+    reg_rooms_left(&left);
+    state = reg_key_state_locked(key);
+    if (*rest) {
+        if (sets == 0)
+            return ERROR_SUCCESS;           /* nothing to take out of a key that is not there */
+        rc = reg_handle_key_locked(hKey, KEY_CREATE_SUB_KEY, &base);
+        if (rc == ERROR_SUCCESS)
+            rc = reg_path_fits_locked(key, rest, 0, &left, &state);
+        if (rc != ERROR_SUCCESS)
+            return rc;
+    }
+    if (!reg_take_room(left.values, state, sets))
+        return ERROR_OUTOFMEMORY;
+
+    rc = reg_make_path_locked(ch, key, rest, 0, &key, &made);
+    for (i = 0; i < n && rc == ERROR_SUCCESS; i++) {
+        const char *name = values[i].name ? values[i].name : "";
+
+        if (!values[i].remove)
+            rc = reg_put_value_locked(ch, key, name, values[i].type, (const uint8_t *)values[i].data,
+                                      values[i].size);
+        else if (reg_find_value(key, name))
+            rc = reg_delete_value_locked(ch, key, name);
+    }
+    return rc;
+}
+
+long reg_put_values(HKEY hKey, const char *subkey, const reg_put_t *values, uint32_t n)
+{
+    reg_changes_t ch;
+    uint64_t flags;
+    long rc = reg_puts_fit(values, n);
+
+    if (rc != ERROR_SUCCESS)
+        return rc;
+    reg_changes_init(&ch);
+    flags = reg_enter();
+    rc = reg_put_values_locked(&ch, hKey, subkey, values, n);
+    reg_leave_tell(flags, &ch, n == 1u ? values[0].name : (const char *)0);
+    return rc;
+}
+
+reg_put_t reg_put_string(const char *name, const char *text)
+{
+    reg_put_t put = { .name = name, .type = REG_SZ, .data = text, .remove = !text };
+
+    put.size = text ? reg_strlen(text) + 1u : 0u;
+    return put;
+}
+
+reg_put_t reg_put_dword(const char *name, const uint32_t *value)
+{
+    return (reg_put_t){ .name = name, .type = REG_DWORD, .data = value, .size = 4u };
 }
 
 /* ============================================================================
@@ -3254,22 +3423,6 @@ long RegSetQword(HKEY hKey, const char *lpValueName, uint64_t qwValue)
 {
     return RegSetValueEx(hKey, lpValueName, 0, REG_QWORD,
                          (const uint8_t *)&qwValue, sizeof(uint64_t));
-}
-
-/* ---- One-shot read ---- */
-
-long RegReadKeyValue(HKEY hRootKey, const char *lpPath,
-                     const char *lpValueName, uint32_t *lpType,
-                     uint8_t *lpData, uint32_t *lpcbData)
-{
-    uint64_t flags = reg_enter();
-    const reg_value_t *v;
-    long rc = reg_locate_value_locked(hRootKey, lpPath, lpValueName, &v);
-
-    if (rc == ERROR_SUCCESS)
-        rc = reg_give_value_locked(v, lpType, lpData, lpcbData);
-    reg_leave(flags);
-    return rc;
 }
 
 /* ============================================================================

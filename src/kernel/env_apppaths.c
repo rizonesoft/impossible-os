@@ -4,12 +4,8 @@
  * See include/kernel/env_apppaths.h for the contract and security posture.
  * Arch-neutral: depends only on env (elevation gate) + registry; no
  * gdt/idt/msr/cpuid. Post-Phase-3 code (no POST16). Holds no locks and does no
- * allocation -- all state lives in caller buffers and the registry. The registry
- * (registry.c) is deliberately LOCK-FREE, so these functions inherit its
- * registry-wide SMP-synchronization gap: concurrent key/value mutation can race,
- * and the two-value register (default + "Path") is not written or read as an
- * atomic pair. App Paths is as SMP-safe as every other RegXxx consumer today;
- * registry-wide locking + batched multi-value writes are owned by TODO-14 s14.
+ * allocation: all state lives in caller buffers and the registry. An entry's two
+ * values (default + "Path") are written in one registry step and read in one.
  * ============================================================================ */
 
 #include "kernel/env_apppaths.h"
@@ -85,19 +81,18 @@ static long ap_build_subkey(const char *name, char *out, uint32_t out_size)
     return ERROR_SUCCESS;
 }
 
-/* Read a string value (the default value when value_name is NULL) from root\subkey into
- * `out`, with its NUL. *out_needed: the size it takes. With no room at all that size is
- * all there is to tell: ERROR_MORE_DATA. A value of another type is not there. */
-static long ap_read_str(HKEY root, const char *subkey, const char *value_name,
-                        char *out, uint32_t out_size, uint32_t *out_needed)
+/* One string of an entry into `out`, with its NUL; with no room, only its size. */
+static reg_get_t ap_get(const char *value_name, char *out, uint32_t out_size)
 {
-    uint32_t cb = out ? out_size : 0;
-    int room = cb != 0;
-    long rc = RegGetValue(root, subkey, value_name, RRF_RT_STRING, (uint32_t *)0, room ? out : (char *)0, &cb);
+    return (reg_get_t){ .name = value_name, .flags = RRF_RT_STRING, .data = out_size ? out : (char *)0,
+                        .size = out ? out_size : 0u, .rc = ERROR_FILE_NOT_FOUND };
+}
 
-    if (out_needed)
-        *out_needed = rc == ERROR_SUCCESS || rc == ERROR_MORE_DATA ? cb : 0;
-    return rc == ERROR_SUCCESS && !room ? ERROR_MORE_DATA : rc;
+/* How reading it went: a size with nothing given is ERROR_MORE_DATA. */
+static long ap_got(const reg_get_t *g, uint32_t *needed)
+{
+    *needed = g->rc == ERROR_SUCCESS || g->rc == ERROR_MORE_DATA ? g->size : 0u;
+    return g->rc == ERROR_SUCCESS && !g->data ? ERROR_MORE_DATA : g->rc;
 }
 
 long app_paths_lookup(struct task *caller, const char *name,
@@ -135,9 +130,22 @@ long app_paths_lookup(struct task *caller, const char *name,
     }
 
     for (i = 0; i < nroots; ++i) {
-        uint32_t need = 0;
-        rc = ap_read_str(roots[i], subkey, (const char *)0 /* default value */,
-                         out_path, out_path_size, &need);
+        /* Both in one hold: the Path is the one registered with this executable. */
+        reg_get_t entry[2] = { ap_get((const char *)0, out_path, out_path_size),
+                               ap_get("Path", out_additional, out_add_size) };
+        uint32_t need, anp;
+        long arc;
+
+        rc = reg_get_values(roots[i], subkey, entry, 2u);
+        if (rc == ERROR_SUCCESS)
+            rc = ap_got(&entry[0], &need);
+        else
+            need = 0;
+        arc = ap_got(&entry[1], &anp);
+        /* The optional Path is independent: absence or a too-small/failed
+         * read must not erase the valid executable result. */
+        if (out_additional && out_add_size > 0 && (rc != ERROR_SUCCESS || arc != ERROR_SUCCESS))
+            out_additional[0] = '\0';
         if (rc == ERROR_FILE_NOT_FOUND)
             continue;                         /* not in this root -- try next */
 
@@ -146,18 +154,8 @@ long app_paths_lookup(struct task *caller, const char *name,
          * never downgraded to a lower-precedence root or to not-found. */
         if (out_path_needed)
             *out_path_needed = need;
-
-        if (rc == ERROR_SUCCESS && (out_additional || out_add_needed)) {
-            uint32_t anp = 0;
-            long arc = ap_read_str(roots[i], subkey, "Path",
-                                   out_additional, out_add_size, &anp);
-            if (out_add_needed)
-                *out_add_needed = (arc == ERROR_FILE_NOT_FOUND) ? 0u : anp;
-            /* The optional Path is independent: absence or a too-small/failed
-             * read must not erase the valid executable result. */
-            if (out_additional && out_add_size > 0 && arc != ERROR_SUCCESS)
-                out_additional[0] = '\0';
-        }
+        if (rc == ERROR_SUCCESS && out_add_needed)
+            *out_add_needed = anp;
         return rc;
     }
 
@@ -168,8 +166,6 @@ long app_paths_register(struct task *caller, HKEY root, const char *name,
                         const char *full_path, const char *additional_path)
 {
     char subkey[APP_PATHS_SUBKEY_MAX];
-    HKEY hKey = (HKEY)0;
-    uint32_t disp = 0;
     long rc;
 
     if (!full_path)
@@ -193,27 +189,14 @@ long app_paths_register(struct task *caller, HKEY root, const char *name,
     if (root == HKEY_LOCAL_MACHINE && !env_is_proven_elevated(caller))
         return ERROR_ACCESS_DENIED;
 
-    rc = RegCreateKeyEx(root, subkey, 0, (const char *)0, 0, KEY_WRITE,
-                        (void *)0, &hKey, &disp);
-    if (rc != ERROR_SUCCESS)
-        return rc;
+    /* One step, so no lookup meets this executable with another's Path. With none
+     * given the old one goes: a repair must not retain a stale search directory. */
+    {
+        const reg_put_t entry[] = {
+            reg_put_string((const char *)0 /* default value */, full_path),
+            reg_put_string("Path", additional_path),
+        };
 
-    rc = RegSetString(hKey, (const char *)0 /* default value */, full_path);
-    if (rc != ERROR_SUCCESS) {
-        RegCloseKey(hKey);
-        return rc;
+        return reg_put_values(root, subkey, entry, 2u);
     }
-
-    /* Deterministic Path replacement: set when provided, else DELETE any existing
-     * value so a repair re-registration cannot retain a stale search directory. */
-    if (additional_path) {
-        rc = RegSetString(hKey, "Path", additional_path);
-    } else {
-        rc = RegDeleteValue(hKey, "Path");
-        if (rc == ERROR_FILE_NOT_FOUND)
-            rc = ERROR_SUCCESS;               /* nothing to delete is success */
-    }
-
-    RegCloseKey(hKey);
-    return rc;
 }

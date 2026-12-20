@@ -1260,3 +1260,9 @@ A: (run decision, 2026-12-19) One redo journal for all metadata. A transaction i
 Every default was written without looking at each boot, and hardware facts sat in saved hives. Loading hives into that would undo a changed setting, or show the disks and firmware of an earlier boot.
 
 A: (run decision, 2026-12-19) The hives load first and a default is added only where there is no value. Facts of this boot go into volatile keys and are never saved; `HKLM\HARDWARE` stops being a hive, as on Windows. The automatic heap limit is not stored. A boot that runs the kernel tests neither loads nor saves, because the tests change settings at will. Cost: a default the user deletes comes back at the next start; a version number of the defaults in each hive would close that. Reversal: one table row for `HARDWARE` and the volatile option at each writer; no disk format changes.
+
+## Q174 (02-kernel-core/TODO-14 section 20): do registry readers need a shared lock?
+
+One exclusive lock guards the registry, taken with interrupts off. A reader/writer lock would let readers on several CPUs go at once, at the price of a dearer take for everyone and a rule for writers that wait.
+
+A: (run decision, 2026-12-20) No. Measured with a counter patch that does not ship, under KVM on an i5-11600K, over a boot to the desktop and a minute after it: 468 takes on 2 CPUs and 496 on 4, none of which found the lock held; the lock was held 2.2 ms and 1.6 ms in all, and 0.22 ms and 0.18 ms at the longest. Every take was on the first CPU, because the other CPUs run no scheduled threads yet, so this says the load is small, not that it never meets. The same numbers are taken again once threads run on every CPU (03-memory-concurrency/TODO-07 section 3), and a wait that matters there reopens the question. Reversal: `reg_enter()` and `reg_leave()` are the only two places that know the kind of lock.

@@ -59,9 +59,7 @@ struct task;
  *                           to bytes-incl-NUL written.
  *   ERROR_MORE_DATA         entry exists but out_path too small; *out_path_needed
  *                           = required bytes incl NUL; out_path holds no valid
- *                           result (untouched, except a malformed non-terminated
- *                           exact-fit value may leave partial bytes). Never
- *                           silently falls through to a lower-precedence root or
+ *                           result. Never silently falls through to a lower-precedence root or
  *                           reports not-found -- a too-small buffer must not
  *                           masquerade as absence and resolve a different binary.
  *   ERROR_FILE_NOT_FOUND    no App Paths entry for name in the consulted root(s).
@@ -98,11 +96,8 @@ long app_paths_lookup(struct task *caller, const char *name,
  * additional_path is non-NULL the "Path" value is set to it, and when
  * additional_path is NULL any existing "Path" value is DELETED -- a repair
  * re-registration cannot leave a stale, possibly attacker-controlled search
- * directory behind. The first underlying registry error is propagated. The
- * default and "Path" writes are two SEPARATE registry operations, NOT an atomic
- * pair: on the lock-free registry a concurrent registration can interleave, and a
- * failure after the default write leaves the new executable with the prior Path.
- * Batched atomic multi-value writes are owned by TODO-14 s14. `name` follows the
+ * directory behind. Both are one step: a lookup on another CPU gets the old pair or
+ * the new one, and a registration that fails changes nothing. `name` follows the
  * same .exe-append and no-separator rules as app_paths_lookup; full_path must be
  * non-NULL. */
 long app_paths_register(struct task *caller, HKEY root, const char *name,

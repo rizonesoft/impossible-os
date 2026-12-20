@@ -72,6 +72,77 @@ static NTSTATUS reg_reply(void *buffer, uint32_t buf_len, uint32_t *result_len,
     return buffer ? nt_put(buffer, out, needed) : STATUS_ACCESS_VIOLATION;
 }
 
+/* ---- A value's record, for NtQueryValueKey and NtEnumerateValueKey -------- */
+
+/* Where what follows the fixed part of a value's record begins; 0 for no such record. */
+static uint32_t reg_record_head(KEY_VALUE_INFORMATION_CLASS info_class)
+{
+    switch (info_class) {
+    case KeyValueBasicInformation:   return __builtin_offsetof(KEY_VALUE_BASIC_INFORMATION, Name);
+    case KeyValueFullInformation:    return __builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name);
+    case KeyValuePartialInformation: return __builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data);
+    default:                         return 0;
+    }
+}
+
+static int reg_record_has_data(KEY_VALUE_INFORMATION_CLASS info_class)
+{
+    return info_class == KeyValueFullInformation || info_class == KeyValuePartialInformation;
+}
+
+/* How much data to ask the registry for: what the caller's buffer holds from AT on.
+ * Data that is not given for want of room makes a record that does not fit either. */
+static uint32_t reg_record_room(KEY_VALUE_INFORMATION_CLASS info_class, uint32_t at, const void *buffer,
+                                uint32_t buf_len)
+{
+    if (!reg_record_has_data(info_class) || !buffer || buf_len <= at)
+        return 0;
+    return buf_len - at < REG_MAX_VALUE_SIZE ? buf_len - at : REG_MAX_VALUE_SIZE;
+}
+
+/* Complete the record in `out`, whose data is in place, and hand it to the caller. */
+static NTSTATUS reg_value_reply(KEY_VALUE_INFORMATION_CLASS info_class, void *buffer, uint32_t buf_len,
+                                uint32_t *result_len, uint8_t *out, const char *name, uint32_t type,
+                                uint32_t data_size)
+{
+    uint32_t head = reg_record_head(info_class), name_len = nt_reg_strlen(name), needed;
+
+    nt_reg_memset(out, 0, head);
+    switch (info_class) {
+    case KeyValueBasicInformation: {
+        KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)out;
+
+        info->Type = type;
+        info->NameLength = name_len;
+        nt_reg_memcpy(info->Name, name, name_len);
+        needed = head + name_len;
+        break;
+    }
+    case KeyValueFullInformation: {
+        KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)out;
+
+        info->Type = type;
+        info->NameLength = name_len;
+        info->DataOffset = head + name_len;
+        info->DataLength = data_size;
+        nt_reg_memcpy(info->Name, name, name_len);
+        needed = head + name_len + data_size;
+        break;
+    }
+    case KeyValuePartialInformation: {
+        KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)out;
+
+        info->Type = type;
+        info->DataLength = data_size;
+        needed = head + data_size;
+        break;
+    }
+    default:
+        return STATUS_INVALID_PARAMETER;
+    }
+    return reg_reply(buffer, buf_len, result_len, out, needed);
+}
+
 /* Case-insensitive prefix match.  Returns 1 if 's' starts with 'prefix'. */
 static int nt_reg_prefix(const char *s, const char *prefix)
 {
@@ -443,12 +514,9 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     void *buffer = (void *)a4;
     uint32_t buf_len = (uint32_t)a5;
     uint32_t *result_len = (uint32_t *)a6;
-    uint32_t type = 0;
-    uint8_t data[REG_MAX_VALUE_SIZE];
-    uint32_t data_size = REG_MAX_VALUE_SIZE;
+    uint32_t type = 0, at, data_size;
     _Alignas(8) uint8_t out[REG_REPLY_MAX];
     char name[REG_MAX_VALUE_NAME + 1];
-    uint32_t name_len;
     NTSTATUS st;
     long rc;
 
@@ -458,61 +526,14 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     st = reg_get_name(name, vname);
     if (!NT_SUCCESS(st))
         return st;
-    name_len = nt_reg_strlen(name);
 
-    /* Query the value via Win32 API */
+    at = reg_record_head(info_class) + (info_class == KeyValueFullInformation ? nt_reg_strlen(name) : 0u);
+    data_size = reg_record_room(info_class, at, buffer, buf_len);
     rc = RegQueryValueEx(hkey, name, (uint32_t *)0, &type,
-                         info_class == KeyValueBasicInformation ? (uint8_t *)0 : data, &data_size);
-    if (rc != ERROR_SUCCESS)
+                         reg_record_has_data(info_class) ? out + at : (uint8_t *)0, &data_size);
+    if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA)
         return reg_win32_to_nt(rc);
-
-    switch (info_class) {
-    case KeyValueBasicInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_VALUE_BASIC_INFORMATION, Name) + name_len;
-        {
-            KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->TitleIndex = 0;
-            info->Type = type;
-            info->NameLength = name_len;
-            if (name_len > 0)
-                nt_reg_memcpy(info->Name, name, name_len);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyValueFullInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len + data_size;
-        {
-            KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->TitleIndex = 0;
-            info->Type = type;
-            info->NameLength = name_len;
-            info->DataOffset = (uint32_t)(__builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len);
-            info->DataLength = data_size;
-            if (name_len > 0)
-                nt_reg_memcpy(info->Name, name, name_len);
-            if (data_size > 0)
-                nt_reg_memcpy(out + info->DataOffset, data, data_size);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyValuePartialInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data) + data_size;
-        {
-            KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->TitleIndex = 0;
-            info->Type = type;
-            info->DataLength = data_size;
-            if (data_size > 0)
-                nt_reg_memcpy(info->Data, data, data_size);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    default:
-        return STATUS_INVALID_PARAMETER;
-    }
+    return reg_value_reply(info_class, buffer, buf_len, result_len, out, name, type, data_size);
 }
 
 /* ======================================================================== */
@@ -646,73 +667,26 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
     uint32_t *result_len = (uint32_t *)a6;
     char vname[REG_MAX_VALUE_NAME + 1];
     uint32_t vname_size = REG_MAX_VALUE_NAME + 1;
-    uint32_t type = 0;
-    uint8_t data[REG_MAX_VALUE_SIZE];
-    uint32_t data_size = REG_MAX_VALUE_SIZE;
+    uint32_t type = 0, head = reg_record_head(info_class), at, data_size;
     _Alignas(8) uint8_t out[REG_REPLY_MAX];
     long rc;
-    uint32_t name_len;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    rc = RegEnumValue(hkey, index, vname, &vname_size,
-                      (uint32_t *)0, &type, info_class == KeyValueBasicInformation ? (uint8_t *)0 : data,
-                      &data_size);
+    /* In a full record the data follows a name that is not known yet: it is put behind
+     * the longest one, and moved up to its own. */
+    at = head + (info_class == KeyValueFullInformation ? REG_MAX_VALUE_NAME : 0u);
+    data_size = reg_record_room(info_class, head, buffer, buf_len);
+    rc = RegEnumValue(hkey, index, vname, &vname_size, (uint32_t *)0, &type,
+                      reg_record_has_data(info_class) ? out + at : (uint8_t *)0, &data_size);
     if (rc == ERROR_NO_MORE_ITEMS)
         return STATUS_NO_MORE_ENTRIES;
-    if (rc != ERROR_SUCCESS)
+    if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA)
         return reg_win32_to_nt(rc);
-
-    name_len = nt_reg_strlen(vname);
-
-    switch (info_class) {
-    case KeyValueBasicInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_VALUE_BASIC_INFORMATION, Name) + name_len;
-        {
-            KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->TitleIndex = 0;
-            info->Type = type;
-            info->NameLength = name_len;
-            if (name_len > 0)
-                nt_reg_memcpy(info->Name, vname, name_len);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyValueFullInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len + data_size;
-        {
-            KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->TitleIndex = 0;
-            info->Type = type;
-            info->NameLength = name_len;
-            info->DataOffset = (uint32_t)(__builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len);
-            info->DataLength = data_size;
-            if (name_len > 0)
-                nt_reg_memcpy(info->Name, vname, name_len);
-            if (data_size > 0)
-                nt_reg_memcpy(out + info->DataOffset, data, data_size);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    case KeyValuePartialInformation: {
-        uint32_t needed = __builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data) + data_size;
-        {
-            KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)out;
-            nt_reg_memset(out, 0, needed);
-            info->TitleIndex = 0;
-            info->Type = type;
-            info->DataLength = data_size;
-            if (data_size > 0)
-                nt_reg_memcpy(info->Data, data, data_size);
-        }
-        return reg_reply(buffer, buf_len, result_len, out, needed);
-    }
-    default:
-        return STATUS_INVALID_PARAMETER;
-    }
+    if (rc == ERROR_SUCCESS && info_class == KeyValueFullInformation)
+        __builtin_memmove(out + head + nt_reg_strlen(vname), out + at, data_size);
+    return reg_value_reply(info_class, buffer, buf_len, result_len, out, vname, type, data_size);
 }
 
 /* ======================================================================== */

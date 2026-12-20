@@ -20,7 +20,10 @@
 #include "kernel/sched/sched.h"
 #include "kernel/sched/task.h"
 #include "kernel/smp.h"
+#include "kernel/env_apppaths.h"
+#include "kernel/security/mic.h"
 #include "registry.h"
+#include "libc/string.h"
 #include "test_two_cpus.h"
 
 #define RS_BASE     "Software\\SmpTest"
@@ -793,8 +796,57 @@ static void test_registry_callback_swaps_watcher(void)
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, RS_BASE);
 }
 
+static struct task s_rs_user;
+
+/* Both have a Path: one that is taken out and put back takes a new slot each time. */
+static void rs_register_pairs(void)
+{
+    uint32_t n = 0;
+
+    while (test_other_cpu_wanted())
+        if (n++ & 1u)
+            (void)app_paths_register(&s_rs_user, HKEY_CURRENT_USER, "pair.exe", "C:\\New\\pair.exe", "C:\\New");
+        else
+            (void)app_paths_register(&s_rs_user, HKEY_CURRENT_USER, "pair.exe", "C:\\Old\\pair.exe", "C:\\Old");
+}
+
+/* One CPU registers a program here and there in turn; another looks it up. */
+static void test_registry_smp_app_paths(void)
+{
+    static ACCESS_TOKEN token;
+    char path[32], more[32];
+    uint32_t i, old = 0, new = 0, mixed = 0, absent = 0;
+
+    __builtin_memset(&token, 0, sizeof(token));
+    token.IntegrityLevelSid = (SID *)SeILMedium;
+    s_rs_user.token = &token;
+    (void)app_paths_register(&s_rs_user, HKEY_CURRENT_USER, "pair.exe", "C:\\Old\\pair.exe", "C:\\Old");
+    if (test_other_cpu_start(rs_register_pairs)) {
+        for (i = 0; i < 200000u && (i < 20000u || !old || !new); i++) {
+            if (app_paths_lookup(&s_rs_user, "pair", path, sizeof(path), NULL, more, sizeof(more), NULL) !=
+                ERROR_SUCCESS)
+                absent++;
+            else if (strcmp(path, "C:\\Old\\pair.exe") == 0 && strcmp(more, "C:\\Old") == 0)
+                old++;
+            else if (strcmp(path, "C:\\New\\pair.exe") == 0 && strcmp(more, "C:\\New") == 0)
+                new++;
+            else
+                mixed++;
+        }
+        if (test_other_cpu_finish()) {
+            TEST_ASSERT_EQ(mixed, 0u, "each is found as it was registered");
+            TEST_ASSERT_EQ(absent, 0u, "and at any time");
+            TEST_ASSERT(old && new, "both were seen");
+        }
+    }
+    s_rs_user.token = NULL;
+    (void)RegDeleteTree(HKEY_CURRENT_USER, APP_PATHS_BASE "\\pair.exe");
+}
+
 void test_register_registry_smp(void)
 {
+    test_suite_register_cat("Registry: a program registered while it is looked up", test_registry_smp_app_paths,
+                            TEST_CAT_ABI);
     test_suite_register_cat("Registry: two CPUs make, list and delete", test_registry_smp_churn, TEST_CAT_ABI);
     test_suite_register_cat("Registry: a task that ends inside callbacks", test_registry_task_ends_in_callback,
                             TEST_CAT_ABI);

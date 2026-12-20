@@ -1030,18 +1030,31 @@ A program may store a value name of 16,383 characters and 1 MiB of data, as on W
 
 A program that registers itself writes several values that only make sense as a set; a reader on another CPU can see the first without the second. This needs the registry lock (§14) and nothing else of it.
 
-- [ ] Batched atomic multi-value write under one `reg_lock` hold (default + `Path` pair) so `app_paths_register`/`app_paths_lookup` (TODO-22 §17) get an atomic write + consistent read snapshot -> XREF: 02-kernel-core/TODO-22 §17
-- [ ] An environment block for no token and without inheritance is read from the registry in one hold, at any time, not only at boot -> XREF: 02-kernel-core/TODO-22 §13
-- [ ] Extract the `registry_init` two-pool allocation into a pure transaction helper with injectable alloc/free, so the partial-rollback branch (value pool fails after key pool succeeds) gets coverage -> XREF: `02-kernel-core/TODO-33 §10`
-- [ ] Less work while the lock is held (five P3 costs, second performance pass of section 14):
-  - `RegGetValue` expands a string once: the second pass uses the lengths and the environment key of the first
-  - a size query through `NtQueryValueKey` and `NtEnumerateValueKey` copies no data, and the two handlers keep one buffer, not two
-  - a round of telling skips a kind of change nobody waits for, and gives the path where it was built, without moving it
-  - the AHCI job copies a drive's names only when a drive has come or gone
-- [ ] Measure the wait for the registry lock on 2 and 4 CPUs with a desktop logged in, and settle in `todo/answers.md` whether readers need a shared lock
-- [ ] Commit: `"kernel/registry: values that belong together are written in one step"`
+**Approach:**
 
-**Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed.
+- `reg_put_values(key, subkey, values, n)` makes the key when it is missing and sets or deletes each named value, in one hold. Names, sizes and room (keys and values together, as `RegCopyTree` counts them) are checked first, so it does all of it or nothing. Deleting a value that is not there succeeds; one name given twice is refused. Watchers hear of it once per kind of change, with no value named when there were several.
+- The user's own key behind `HKEY_CURRENT_USER` is made by any lookup that finds it gone, this one included; that is not part of what the call does or undoes.
+- `reg_get_values(key, subkey, values, n)` gives several values of one key in one hold, each with its own result, by the rules of `RegGetValue`. App Paths registers and looks up with this pair; a root is still passed over only when it has no default value.
+- `reg_snapshot_values(sources, n, buffer, size, needed)` copies every value of several keys in one hold, as records: source, type, name and its length, data and its length. A missing key gives no records. With too little room it gives the size and no records are used. The caller allocates outside the lock and asks again when the keys have grown since, at most eight times, and then fails as out of memory.
+- `env_init_defaults` takes everything it reads from one such snapshot. `env_create_block` with no token and no inheritance builds the base and the machine layer (no user layer, as on Windows) in a store of its own, allocated and freed by the call, and wraps it like the inherited form. Running out of memory fails the call, also when a value was refused before; a value the environment refuses is left out, and one whose expansion is too long keeps its unexpanded text instead of a cut one.
+- The two pools are made by one helper that takes its allocator and its release as arguments and returns both or neither; `registry_init` publishes them.
+- `RegGetValue` expands straight into the caller's buffer and reports the whole length, so one walk does both. With too little room the buffer holds an empty string.
+- The two value queries build their reply in one buffer, where the registry puts the data in one hold, and ask for data only as far as the caller has room for it. Too little room still reports the length of the whole record.
+- A round of telling leaves out a kind nobody has to hear of, and gives the path where it was built in the buffer. The AHCI job copies a drive's names in the same interrupts-off state as its change count, and only when that count differs from what was told; it writes each port's values with `reg_put_values`.
+- The wait for the lock is measured with a counter patch that does not ship, over a boot to the logged-in desktop on 2 and on 4 CPUs: how many takes, how many waited, the longest and the summed wait and hold. The numbers and the decision go to `todo/answers.md`.
+
+- [x] Values of one key are set, taken out and read together in one hold; App Paths registers and looks up with it -> XREF: 02-kernel-core/TODO-22 §17
+- [x] An environment block for no token and without inheritance is made from one copy of the registry's values, at any time -> XREF: 02-kernel-core/TODO-22 §13
+- [x] Both pools are allocated by one helper, or neither; its test fails the second allocation -> XREF: `02-kernel-core/TODO-33 §10`
+- [x] Less work while the lock is held (five P3 costs, second performance pass of section 14):
+  - a string is expanded once, straight into the caller's buffer
+  - a size query copies no data, and the two value queries keep one buffer each
+  - a round of telling skips a kind of change nobody waits for, and gives the path where it was built
+  - the AHCI job copies a drive's names only when a drive has come or gone, and writes each key in one step
+- [x] The wait for the lock is measured on 2 and 4 CPUs at the desktop: nobody waited, so readers get no shared lock (`todo/answers.md` Q174)
+- [x] Commit: `"kernel/registry: values that belong together are written in one step"`
+
+**Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed. A batch that does not fit changes nothing. A block for no token holds the machine's values and none of the caller's or the user's. A value query with no room, one byte too few and the exact room reports the same length.
 
 ---
 

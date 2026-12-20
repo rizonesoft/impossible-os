@@ -409,13 +409,81 @@ long RegQueryValueEx(HKEY hKey, const char *lpValueName, uint32_t *lpReserved,
 /* Convenience: open subKey + query value + optional REG_EXPAND_SZ expansion.
  * dwFlags: RRF_RT_* for type filtering, RRF_NOEXPAND to skip expansion. An expanded
  * value is a REG_SZ, so RRF_RT_REG_EXPAND_SZ needs RRF_NOEXPAND. A string is given with
- * its NUL and a REG_MULTI_SZ with both, also when the value was stored without. */
+ * its NUL and a REG_MULTI_SZ with both, also when the value was stored without.
+ * ERROR_MORE_DATA leaves nothing to use in pvData: an expanded value is then empty. */
 long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                  uint32_t dwFlags, uint32_t *pdwType,
                  void *pvData, uint32_t *pcbData);
 
 /* Delete a named value from hKey. */
 long RegDeleteValue(HKEY hKey, const char *lpValueName);
+
+/* ---- Values that belong together ----
+ *
+ * Each call is one hold of the registry: no other CPU sees, or makes, half of it.
+ * The key is the one `subkey` names below hKey, or hKey itself when it is NULL. */
+
+#define REG_PUT_MAX 16u             /* values in one reg_put_values */
+
+typedef struct {
+    const char *name;               /* NULL or empty: the unnamed value */
+    uint32_t    type;
+    const void *data;
+    uint32_t    size;
+    int         remove;             /* take the value out; none of that name is no error */
+} reg_put_t;
+
+/* Set and take out values of one key, which is made when it is missing: all of them,
+ * or nothing when one is not valid or there is no room for all. One name twice is
+ * ERROR_INVALID_PARAMETER. Watchers hear of it once per kind of change. */
+long reg_put_values(HKEY hKey, const char *subkey, const reg_put_t *values, uint32_t n);
+
+/* A REG_SZ, taken out where TEXT is NULL; and a REG_DWORD. Both point at what they are given. */
+reg_put_t reg_put_string(const char *name, const char *text);
+reg_put_t reg_put_dword(const char *name, const uint32_t *value);
+
+typedef struct {
+    const char *name;
+    uint32_t    flags;              /* RRF_*, as for RegGetValue */
+    void       *data;               /* NULL: only its type and size */
+    uint32_t    size;               /* in: the room; out: what the value takes */
+    uint32_t    type;               /* out */
+    long        rc;                 /* out: what RegGetValue would have returned */
+} reg_get_t;
+
+/* Get values of one key. Fails, with no value looked at, only when the key cannot be read. */
+long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n);
+
+typedef struct {
+    HKEY        root;
+    const char *path;
+} reg_source_t;
+
+/* One value in a snapshot. Its name follows, then its data, each with a NUL after it
+ * that is in neither length. */
+typedef struct {
+    uint32_t length;                /* from this record to the next */
+    uint32_t source;                /* index of its key */
+    uint32_t type;
+    uint32_t name_len;
+    uint32_t size;
+    uint32_t reserved;
+} reg_record_t;
+
+static inline const char *reg_record_name(const reg_record_t *r)
+{
+    return (const char *)(r + 1);
+}
+
+static inline const uint8_t *reg_record_data(const reg_record_t *r)
+{
+    return (const uint8_t *)(r + 1) + r->name_len + 1u;
+}
+
+/* Copy every value of several keys into BUF, which is aligned to 8. A key that is not
+ * there, or cannot be read, has none. *needed is what they take; ERROR_MORE_DATA when that is more than
+ * SIZE, and then BUF holds nothing to use. */
+long reg_snapshot_values(const reg_source_t *sources, uint32_t n, void *buf, uint32_t size, uint32_t *needed);
 
 /* A key as it stood at one moment. */
 typedef struct {
@@ -605,6 +673,19 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
 /* A thread is dead: a callback it was in is over (sched.c). */
 struct thread;
 void registry_thread_gone(const struct thread *thr);
+
+/* The frames of the key and value pools, both or neither (registry_init). */
+typedef struct {
+    void     *keys, *values;
+    uintptr_t keys_phys, values_phys;
+    uint64_t  keys_pages, values_pages;
+} reg_pools_t;
+
+typedef void *(*reg_frames_alloc_fn)(uint64_t bytes, uintptr_t *phys, uint64_t *pages);
+typedef uint64_t (*reg_frames_free_fn)(uintptr_t phys, uint64_t pages);
+
+int registry_make_pools(reg_pools_t *pools, uint64_t key_bytes, uint64_t value_bytes, reg_frames_alloc_fn alloc,
+                        reg_frames_free_fn give_back);
 
 /* Record a stop under HKLM\SYSTEM\LastBugCheck. For a caller about to halt: waits a
  * bounded time for the lock, tells nobody, logs nothing. */

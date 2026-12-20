@@ -1799,13 +1799,17 @@ static void test_partition_extent_rules(void)
  * deleted while it is written. */
 #define TOLD_PORT "HARDWARE\\AHCI\\Port99"
 
-static uint32_t s_told_left;
+static const struct ahci_port *s_told_port;
+static uint32_t s_told_calls, s_told_whole;
 
-static void told_delete_cb(const char *key_path, uint32_t change_type, const char *value_name, void *ctx)
+static int told_level(const struct ahci_port *p);
+
+/* Called after each write: all that is said of the port is of one state of it. */
+static void told_cb(const char *key_path, uint32_t change_type, const char *value_name, void *ctx)
 {
-    (void)change_type; (void)value_name; (void)ctx;
-    if (s_told_left && --s_told_left == 0)
-        (void)RegDeleteKey(HKEY_LOCAL_MACHINE, strstr(key_path, "HARDWARE"));
+    (void)key_path; (void)change_type; (void)value_name; (void)ctx;
+    s_told_calls++;
+    s_told_whole += told_level(s_told_port) != 0;
 }
 
 static int told_level(const struct ahci_port *p)
@@ -1837,11 +1841,9 @@ static int told_level(const struct ahci_port *p)
 
 static void test_ahci_registry_told(void)
 {
-    enum { HANDLES = 512 };
-    static HKEY all[HANDLES];
     static struct ahci_port port;
     struct ahci_told told = { 0 };
-    uint32_t n, i;
+    uint32_t was;
     uint64_t id;
     HKEY k = (HKEY)0;
 
@@ -1862,33 +1864,28 @@ static void test_ahci_registry_told(void)
     port.active = 1;
     port.changes++;
     port.errors = (struct ahci_error_counters){ 1, 2, 3, 4, 5 };
-    for (n = 0; n < HANDLES; n++)
-        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE", 0, KEY_READ, &all[n]) != ERROR_SUCCESS)
-            break;
-    TEST_ASSERT(n && n < HANDLES, "no handle is left");
+    was = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - 4u);
     ahci_tell_port(&port, &told);
-    while (n)
-        (void)RegCloseKey(all[--n]);
+    (void)registry_test_value_pool_swap(was);
     (void)RegCloseKey(k);
-    TEST_ASSERT(!told_level(&port), "so nothing is written");
+    TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\HotPlug", 0, KEY_READ, &k) != ERROR_SUCCESS,
+                "room for four values of five: nothing is said of the drive");
     ahci_tell_port(&port, &told);
     TEST_ASSERT(told_level(&port), "the next run writes the drive, by its own sectors, and the counts");
 
-    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT, 0, KEY_ALL_ACCESS, &k);
-    id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 1, told_delete_cb, NULL, 0);
+    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\HotPlug", 0, KEY_ALL_ACCESS, &k);
+    id = reg_notify_register(k, REG_NOTIFY_CHANGE_LAST_SET, 0, told_cb, NULL, 0);
     TEST_ASSERT(id != 0, "a watcher");
-    for (i = 1; i < 10; i++) {
-        if (i == 5)
-            continue;       /* the last write of a key: nothing is left to fail */
-        port.changes++;
-        port.model[0]++;
-        port.errors.cmd_failures++;
-        s_told_left = i;
-        ahci_tell_port(&port, &told);
-        TEST_ASSERT(s_told_left == 0 && !told_level(&port), "a key deleted while it is written is not level");
-        ahci_tell_port(&port, &told);
-        TEST_ASSERT(told_level(&port), "until the next run");
-    }
+    s_told_port = &port;
+    s_told_calls = s_told_whole = 0;
+    port.changes++;
+    port.model[0]++;
+    port.serial[0]++;
+    ahci_tell_port(&port, &told);
+    TEST_ASSERT(s_told_calls == 1u && s_told_whole == 1u, "another drive is told in one step");
+    port.errors.cmd_failures++;
+    ahci_tell_port(&port, &told);
+    TEST_ASSERT(s_told_calls == 1u && told_level(&port), "a count alone says nothing of the drive");
     (void)RegUnregisterNotify(id);
     (void)RegCloseKey(k);
 

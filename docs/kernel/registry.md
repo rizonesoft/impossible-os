@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,include/registry.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-19 order=14 -->
+<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,include/registry.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-20 order=14 -->
 # Registry
 
 ## What is it?
@@ -27,6 +27,7 @@ flowchart LR
 | --- | --- |
 | `RegOpenKeyEx()`, `RegCreateKeyEx()`, `RegCloseKey()`, `RegDeleteKey()`, `RegDeleteTree()` | Core key lifecycle ([`registry.h`](../../include/registry.h)) |
 | `RegSetValueEx()`, `RegQueryValueEx()`, `RegGetValue()`, `RegDeleteValue()`, `RegEnumValue()` | Value read/write |
+| `reg_put_values()`, `reg_get_values()`, `reg_snapshot_values()` | Values that belong together, in one step (inside the kernel) |
 | `RegEnumKeyEx()`, `RegQueryInfoKey()` | Enumeration and metadata (FILETIME `LastWriteTime`) |
 | `RegCopyTree()`, `RegRenameKey()` | Recursive subtree copy and in-place rename |
 | `RegFlushKey()` | Immediate single-hive save |
@@ -76,6 +77,12 @@ One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards 
 | 2 | `reg_lock` | One registry call, or copying a hive into memory for a save |
 | 3 | The heap's policy lock | Passing on a new heap limit |
 
+Values that only make sense together are written and read together:
+
+- `reg_put_values()` sets and takes out several values of one key, and makes the key when it is missing. It looks first whether every name, size and slot is there, so it does all of it or nothing, and a watcher hears of it once for each kind of change.
+- `reg_get_values()` gives several values of one key, each with its own result. A program's App Paths entry (its file and its `Path`) is registered and looked up with this pair.
+- `reg_snapshot_values()` copies every value of several keys into one buffer. With too little room it tells the size. A task's first environment, and one made for no user, are put together from such a copy.
+
 A lock of the file system, the Object Manager or the page allocator is never taken under `reg_lock`. A caller that holds one of those may use the registry, but a change also runs the callbacks of its watchers, so a callback must not need a lock its writer may hold.
 
 A change tells its watchers once the lock is free:
@@ -84,7 +91,7 @@ A change tells its watchers once the lock is free:
 - A callback may use the registry. What callbacks change is told in rounds: a watcher whose turn in this round is still to come hears of it in that call, the others in the next round, without a value name. A round calls a watcher once for names and once for values at most. After four rounds further changes tell nobody. Callbacks never run inside each other, so watchers that write what they watch cost a round, not a call for every call; those of other threads and CPUs do not count.
 - `RegUnregisterNotify()` waits for a callback that is still running elsewhere, so the caller may free its context afterwards. Where it cannot wait (inside a callback, or at raised IRQL) it returns `ERROR_IO_PENDING`: the watcher is off, and asking again from outside a callback waits for that last call. A callback that takes itself off gets this answer too. A callback has to return. When another thread ends its thread inside it, the call is over and what was still to tell is not told, and a hive load holds no memory by then.
 
-What the disks have for the registry (drives that come and go, error counts) is written by the system worker thread, once a second and only what differs. A machine that had no memory for that thread at boot has none of its periodic jobs; the log says so.
+What the disks have for the registry (drives that come and go, error counts) is written by the system worker thread, once a second and only what differs. What is said of one drive is written in one step. A machine that had no memory for that thread at boot has none of its periodic jobs; the log says so.
 
 A stop screen writes its record through `registry_record_stop()`, which gives up after a bounded wait when the CPU that holds the lock has stopped.
 

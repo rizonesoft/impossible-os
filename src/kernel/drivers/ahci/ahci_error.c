@@ -25,54 +25,40 @@ struct port_state {
     struct ahci_error_counters errors;
 };
 
-static long open_port_key(const struct port_state *port, const char *name, HKEY *key)
+static long put_port(const struct port_state *port, const char *name, const reg_put_t *values, uint32_t n)
 {
     char path[48];
 
     snprintf(path, sizeof(path), "HARDWARE\\AHCI\\Port%d\\%s", port->port_num, name);
-    return RegCreateKeyEx(HKEY_LOCAL_MACHINE, path, 0, (char *)0, 0, KEY_ALL_ACCESS, (void *)0, key, (uint32_t *)0);
+    return reg_put_values(HKEY_LOCAL_MACHINE, path, values, n);
 }
 
+/* What is said of a drive is of one drive: a reader sees the old one or the new one. */
 static long write_drive(const struct port_state *port)
 {
-    HKEY key;
-    long rc = open_port_key(port, "HotPlug", &key);
+    uint32_t mb = (uint32_t)(port->bytes >> 20);
+    const reg_put_t values[] = {
+        reg_put_string("Event", port->active ? "Inserted" : "Removed"),
+        reg_put_string("Model", port->model),
+        reg_put_string("Serial", port->serial),
+        reg_put_dword("SizeMB", &mb),
+        reg_put_string("Type", port->atapi ? "ATAPI" : "SATA"),
+    };
 
-    if (rc != 0)
-        return rc;
-    if (port->active) {
-        rc = RegSetString(key, "Model", port->model);
-        if (rc == 0)
-            rc = RegSetString(key, "Serial", port->serial);
-        if (rc == 0)
-            rc = RegSetDword(key, "SizeMB", (uint32_t)(port->bytes >> 20));
-        if (rc == 0)
-            rc = RegSetString(key, "Type", port->atapi ? "ATAPI" : "SATA");
-    }
-    if (rc == 0)
-        rc = RegSetString(key, "Event", port->active ? "Inserted" : "Removed");
-    RegCloseKey(key);
-    return rc;
+    return put_port(port, "HotPlug", values, port->active ? sizeof(values) / sizeof(values[0]) : 1u);
 }
 
 static long write_errors(const struct port_state *port)
 {
-    HKEY key;
-    long rc = open_port_key(port, "Errors", &key);
+    const reg_put_t values[] = {
+        reg_put_dword("FatalErrors", &port->errors.fatal_errors),
+        reg_put_dword("NonfatalErrors", &port->errors.nonfatal_errors),
+        reg_put_dword("CrcErrors", &port->errors.crc_errors),
+        reg_put_dword("LinkResets", &port->errors.link_resets),
+        reg_put_dword("CmdFailures", &port->errors.cmd_failures),
+    };
 
-    if (rc != 0)
-        return rc;
-    rc = RegSetDword(key, "FatalErrors", port->errors.fatal_errors);
-    if (rc == 0)
-        rc = RegSetDword(key, "NonfatalErrors", port->errors.nonfatal_errors);
-    if (rc == 0)
-        rc = RegSetDword(key, "CrcErrors", port->errors.crc_errors);
-    if (rc == 0)
-        rc = RegSetDword(key, "LinkResets", port->errors.link_resets);
-    if (rc == 0)
-        rc = RegSetDword(key, "CmdFailures", port->errors.cmd_failures);
-    RegCloseKey(key);
-    return rc;
+    return put_port(port, "Errors", values, sizeof(values) / sizeof(values[0]));
 }
 
 /* Bring the registry level with one port, in use or not. One caller at a time: a thread. */
@@ -88,8 +74,10 @@ void ahci_tell_port(const struct ahci_port *port, struct ahci_told *told)
     now.atapi = port->is_atapi;
     now.changes = port->changes;
     now.bytes = port->sectors * port->sector_size;
-    __builtin_memcpy(now.model, port->model, sizeof(now.model));
-    __builtin_memcpy(now.serial, port->serial, sizeof(now.serial));
+    if (now.changes != told->changes) {
+        __builtin_memcpy(now.model, port->model, sizeof(now.model));
+        __builtin_memcpy(now.serial, port->serial, sizeof(now.serial));
+    }
     now.errors = port->errors;
     local_irq_restore(flags);
 
