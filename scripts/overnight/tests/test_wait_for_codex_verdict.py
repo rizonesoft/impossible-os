@@ -20,7 +20,12 @@ REPO = HERE.parent.parent.parent
 TOOL = REPO / "scripts/overnight/wait-for-codex-verdict.sh"
 
 
-def _run(*logs, maxw=5, stale=None, cwd=None):
+# A call that expects a verdict returns as soon as it has one, so its bound is only a ceiling: one second was less than
+# the observer needed to start on a loaded host (2026-12-20, load 35: exit 3, "no observation yet").
+ANSWERED = 20
+
+
+def _run(*logs, maxw=ANSWERED, stale=None, cwd=None):
     args = ["bash", str(TOOL), "--max", str(maxw)]
     if stale is not None:
         args += ["--stale-secs", str(stale)]
@@ -128,7 +133,7 @@ def test_stale_flagged_after_no_growth():
         r1 = _run(log, maxw=1, stale=5, cwd=d)       # first sighting -> running
         assert r1.returncode == 3, (r1.returncode, r1.stdout)
         time.sleep(2)                                 # exceed stale window, no growth
-        r2 = _run(log, maxw=1, stale=1, cwd=d)
+        r2 = _run(log, maxw=ANSWERED, stale=1, cwd=d)
         assert r2.returncode == 4, (r2.returncode, r2.stdout)
         assert "STALE" in r2.stdout and "no growth" in r2.stdout
 
@@ -145,7 +150,7 @@ def test_a_missing_log_whose_sighting_cannot_be_kept_is_missing_at_once():
         state = pathlib.Path(d) / ".claude/state"
         state.mkdir(parents=True)
         (state / "waiter-first-seen").write_text("")     # a file where the directory goes
-        r = _run(pathlib.Path(d) / "never.out", maxw=1, stale=300, cwd=d)
+        r = _run(pathlib.Path(d) / "never.out", maxw=ANSWERED, stale=300, cwd=d)
         assert r.returncode == 5, (r.returncode, r.stdout)
 
 
@@ -156,7 +161,7 @@ def test_an_empty_sighting_left_by_an_interrupted_write_reads_as_missing():
         side = pathlib.Path(d) / ".claude/state/waiter-first-seen" / hashlib.md5(log.encode()).hexdigest()[:16]
         side.parent.mkdir(parents=True)
         side.write_text("")
-        r = _run(pathlib.Path(log), maxw=1, stale=300, cwd=d)
+        r = _run(pathlib.Path(log), maxw=ANSWERED, stale=300, cwd=d)
         assert r.returncode == 5, (r.returncode, r.stdout, r.stderr)
 
 
@@ -165,7 +170,7 @@ def test_a_log_silent_from_the_start_is_stale_in_the_same_call():
     with tempfile.TemporaryDirectory() as d:
         log = pathlib.Path(d) / "r.log"
         log.write_text("streaming...\n")
-        r = _run(log, maxw=2, stale=1, cwd=d)
+        r = _run(log, maxw=ANSWERED, stale=1, cwd=d)
         assert r.returncode == 4, (r.returncode, r.stdout)
 
 
@@ -188,7 +193,7 @@ def test_still_running_reports_activity():
     with tempfile.TemporaryDirectory() as d:
         log = pathlib.Path(d) / "r.log"
         log.write_text("x" * 50)
-        r = _run(log, maxw=1, stale=100, cwd=d)
+        r = _run(log, maxw=5, stale=100, cwd=d)
         assert r.returncode == 3
         assert "bytes" in r.stdout and "last growth" in r.stdout
 
@@ -214,16 +219,16 @@ def test_missing_path_is_reported_as_missing_not_hung():
     still wins as STALE (refusal direction unchanged)."""
     with tempfile.TemporaryDirectory() as d:
         missing = pathlib.Path(d) / "reconstructed-from-jobid.out"
-        _run(missing, maxw=1, stale=1)           # first sight starts the clock
+        _run(missing, maxw=ANSWERED, stale=1)           # first sight starts the clock
         time.sleep(2)
-        r = _run(missing, maxw=1, stale=1)
+        r = _run(missing, maxw=ANSWERED, stale=1)
         assert r.returncode == 5, (r.returncode, r.stdout, r.stderr)
         assert "MISSING:" in r.stdout and "likely hung" not in r.stdout, r.stdout
         real = pathlib.Path(d) / "real.out"
         real.write_text("x")
-        _run(missing, real, maxw=1, stale=1)
+        _run(missing, real, maxw=ANSWERED, stale=1)
         time.sleep(2)
-        r = _run(missing, real, maxw=1, stale=1)
+        r = _run(missing, real, maxw=ANSWERED, stale=1)
         assert r.returncode == 4, (r.returncode, r.stdout)
         assert "STALE:" in r.stdout and "MISSING:" in r.stdout, r.stdout
 
@@ -321,12 +326,12 @@ def test_a_full_stdout_pipe_never_holds_the_waiter_past_its_deadline():
         os.set_blocking(wr, True)
         began = time.monotonic()
         try:
-            r = subprocess.run(["bash", str(TOOL), "--max", "1", str(log)], stdout=wr, stderr=subprocess.DEVNULL,
+            r = subprocess.run(["bash", str(TOOL), "--max", "5", str(log)], stdout=wr, stderr=subprocess.DEVNULL,
                                cwd=d, timeout=30)
         finally:
             os.close(wr)
             os.close(rd)
-        assert r.returncode == 0 and time.monotonic() - began < 1 + 3, (r.returncode, time.monotonic() - began)
+        assert r.returncode == 0 and time.monotonic() - began < 5 + 3, (r.returncode, time.monotonic() - began)
 
 
 def test_setup_runs_no_command_that_could_hold_the_clock():

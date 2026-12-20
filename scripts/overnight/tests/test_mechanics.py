@@ -707,9 +707,11 @@ def test_an_answer_from_a_judge_that_exits_after_the_deadline_is_refused(tmp_pat
 
 def test_an_exit_inside_the_last_moments_of_the_budget_is_accepted(tmp_path):
     """The judge closes its pipes at once and exits about 40 ms before the deadline: the exit is awaited on a pidfd,
-    not slept for, so the answer it gave in time is kept."""
+    not slept for, so the answer it gave in time is kept. On a loaded host the judge itself can start more than 40 ms
+    late and rightly be refused (2026-12-20, load 35), so one of eight tries must land inside the margin."""
     judge = ["sh", "-c", "printf '{}'; exec 1>&- 2>&-; sleep 0.96"]
-    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0)
+    tries = (m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0) for _ in range(8))
+    got = next((g for g in tries if g is not None), None)
     assert got is not None and got[0] == 0 and got[1] == b"{}"
 
 
