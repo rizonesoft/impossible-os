@@ -4276,6 +4276,30 @@ static void test_env_defaults_path_types(void)
     TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "and the empty one goes");
 }
 
+/* With no pages to be had, a value that is empty is no failure, and one that is not
+ * says so and keeps its text. */
+static void test_env_expand_no_pages(void)
+{
+    uint64_t fired = pmm_alloc_fail_injections_triggered();
+    char out[16];
+    int empty, text;
+
+    env_fixture_reset();
+    TEST_ASSERT(env_set(&s_env_fixture, "EnvNone", "") == ENV_OK &&
+                    env_set(&s_env_fixture, "EnvText", "%EnvNone%x") == ENV_OK, "two variables");
+    pmm_alloc_fail_countdown_set(1u);
+    empty = env_test_expand(&s_env_fixture, "EnvNone");
+    TEST_ASSERT(empty == ENV_OK && pmm_alloc_fail_injections_triggered() == fired, "nothing to expand asks for none");
+    text = env_test_expand(&s_env_fixture, "EnvText");
+    pmm_alloc_fail_countdown_clear();
+    TEST_ASSERT(text == ENV_ERR_NOMEM && pmm_alloc_fail_injections_triggered() == fired + 1u, "a text asks once");
+    TEST_ASSERT(env_get_copy(&s_env_fixture, "EnvText", out, sizeof(out)) == 10 && env_streq(out, "%EnvNone%x"),
+                "and is left as it was");
+    TEST_ASSERT(env_test_expand(&s_env_fixture, "EnvText") == ENV_OK &&
+                    env_get_copy(&s_env_fixture, "EnvText", out, sizeof(out)) == 1, "with pages it is expanded");
+    env_free(&s_env_fixture);
+}
+
 /* A value whose expansion is too long keeps its text: it is not cut to size. */
 static void test_env_defaults_expansion_too_long(void)
 {
@@ -7382,6 +7406,7 @@ void test_register_env(void)
     test_suite_register_cat("Env: a block of the machine's variables", test_env_create_block_machine, TEST_CAT_ABI);
     test_suite_register_cat("Env: a PATH of two types", test_env_defaults_path_types, TEST_CAT_ABI);
     test_suite_register_cat("Env: an expansion that is too long", test_env_defaults_expansion_too_long, TEST_CAT_ABI);
+    test_suite_register_cat("Env: an expansion with no pages", test_env_expand_no_pages, TEST_CAT_ABI);
     test_suite_register_cat("Env: create block deferred branches refused",
                             test_env_create_block_deferred_branches, TEST_CAT_ABI);
     test_suite_register_cat("Env: destroy block NULL/foreign no-op",

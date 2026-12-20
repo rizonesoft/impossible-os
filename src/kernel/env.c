@@ -3731,20 +3731,13 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
 {
     uint32_t i;
     char probe[1];
-    char **results, *out;
+    char **results, *out = NULL;                      /* one buffer for every result in turn */
 
     if (l->count == 0u)
         return;
     results = (char **)kmalloc(l->count * sizeof(char *));
     if (!results) {
         env_note(err, ENV_ERR_NOMEM);
-        return;
-    }
-
-    out = env_str_alloc(ENV_EXPAND_ROOM);             /* for every result in turn */
-    if (!out) {
-        env_note(err, ENV_ERR_NOMEM);
-        kfree(results);
         return;
     }
 
@@ -3760,6 +3753,13 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
         rawlen = env_get_copy(t, name, probe, sizeof(probe));   /* full length */
         if (rawlen <= 0)
             continue;                                 /* absent/empty -> nothing to do */
+        if (!out)
+            out = env_str_alloc(ENV_EXPAND_ROOM);
+        if (!out) {                                   /* the first with text: no result is held yet */
+            env_note(err, ENV_ERR_NOMEM);
+            kfree(results);
+            return;
+        }
         raw = env_str_alloc((uint32_t)rawlen + 1u);
         if (!raw) {
             env_note(err, ENV_ERR_NOMEM);
@@ -3782,7 +3782,8 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
         }
         env_str_free(raw, (uint32_t)rawlen + 1u);
     }
-    env_str_free(out, ENV_EXPAND_ROOM);
+    if (out)
+        env_str_free(out, ENV_EXPAND_ROOM);
 
     /* Phase 2: publish every computed result (now the environment mutates). */
     for (i = 0; i < l->count; i++) {
@@ -3793,6 +3794,20 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
     }
     kfree(results);
 }
+
+#ifdef KERNEL_TESTS
+int env_test_expand(struct task *t, const char *name)
+{
+    struct env_expand_list l = { .err = ENV_OK };
+    int err = ENV_OK;
+
+    env_expand_list_add(&l, name);
+    env_note(&err, l.err);
+    env_expand_reg_values(t, &l, &err);
+    env_expand_list_free(&l);
+    return err;
+}
+#endif
 
 /* The defaults, with the user's layer or without it. */
 static int env_apply_defaults(struct task *t, int user)

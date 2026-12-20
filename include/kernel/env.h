@@ -348,6 +348,8 @@ int env_block_reg_gen_changed(uint64_t gen);
 void env_block_test_bump_gen(void);
 /* Have the next `tries` reads of the registry find more than there is room for. */
 void env_test_snapshot_short(uint32_t tries);
+/* Expand one variable of T as if the registry had given it as REG_EXPAND_SZ. */
+int env_test_expand(struct task *t, const char *name);
 #endif
 
 #ifdef KERNEL_TESTS
