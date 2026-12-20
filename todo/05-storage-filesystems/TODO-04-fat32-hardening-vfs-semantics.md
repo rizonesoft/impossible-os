@@ -742,6 +742,9 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] An append-only open (FILE_APPEND_DATA alone) writes, each write at the end of the file under the node's write lock, and never truncates (XREF: 02-kernel-core/TODO-12 section 43).
 - [x] A refused open says why: a share conflict is STATUS_SHARING_VIOLATION and a pending delete STATUS_DELETE_PENDING through NtCreateFile (built in 02-kernel-core/TODO-12 section 43: `VFS_OPEN_E*`).
 - [ ] Raw `vfs_open`/`vfs_close` keep an open identity: two raw opens of one file with different access close their own share slots in either order (XREF: 02-kernel-core/TODO-12 section 43).
+- [ ] Two opens at once never get one share slot: the share check, the slot and the reference count change in one hold (XREF: 02-kernel-core/TODO-35 section 7)
+  - `vfs_open_node` in `src/kernel/fs/vfs.c` looks for an inactive slot and marks it active without a lock, so two CPUs can take the same one, and either close gives up the other's
+  - Done when a two-CPU test of opens and closes of one file never loses a sharing refusal
 - [ ] Delete-on-close deletes on IXFS, the system drive: IXFS nodes name no directory (`node.parent` is NULL), so `vfs_close_as` cannot unlink them
   - Found in 02-kernel-core/TODO-12 section 43. Done when a delete-on-close file on C: is gone after its last handle closes.
 - [ ] One final closer: two closes of a delete-pending file cannot both skip the unlink; the last reference is chosen once and pins the node through unlink and driver close (XREF: 02-kernel-core/TODO-12 section 43)
