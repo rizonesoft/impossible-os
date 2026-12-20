@@ -1811,19 +1811,21 @@ if [ "$BOOT_PASSED" = true ] && [ "$SHUTDOWN" = "1" ]; then
     printf "\r"
 elif [ "$HHDM_WRONG" = "1" ]; then
     sleep 1     # a boot that goes on past the refusal has time to say so
-elif [ "$BOOT_PASSED" = true ] && [ "$DEGRADE" = "kworker" ]; then
-    # The retry comes after the prompt: wait for its last line, 20 s at most.
-    for _ in $(seq 1 40); do
-        grep -qaF "waiting jobs run" "$SERIAL_LOG" 2>/dev/null && break
-        sleep 0.5
-    done
-    strip_ansi
 elif [ "$BOOT_PASSED" = true ] && [ -z "${SMOKE_NO_GRACE:-}" ] && [ -z "$CT_END" ]; then
     GRACE_SEC="${SMOKE_GRACE_SEC:-3}"
     printf "  ${DIM}PASS markers detected; waiting %ds for disk flushes...${NC}  " "$GRACE_SEC"
     sleep "$GRACE_SEC"
     strip_ansi
     printf "\r"
+fi
+
+# The worker's retry may come after the prompt: wait for its last line, 20 s at most.
+if [ "$BOOT_PASSED" = true ] && [ "$DEGRADE" = "kworker" ]; then
+    for _ in $(seq 1 40); do
+        grep -qaF "waiting jobs run" "$SERIAL_LOG" 2>/dev/null && break
+        sleep 0.5
+    done
+    strip_ansi
 fi
 
 # A guest that reset sits paused under -no-reboot, its transcript as whole as a halt's.
@@ -2144,16 +2146,20 @@ if [ -n "$DEGRADE" ] && [ "$BOOT_PASSED" = true ]; then
         BOOT_PASSED=false; BOOT_FAILED=true
         FAIL_REASON="SMOKE_DEGRADE=$DEGRADE: the injection never fired (cmdline fixture not applied?)"
     elif [ "$DEGRADE" = "kworker" ]; then
-        # Not a failed subsystem: late. At least two jobs (clock watchdog, time
-        # discipline) are due by then, and one thread runs them.
-        if grep -qF "SecureBoot drift monitor waits for the system worker" "$STRIPPED_LOG" &&
-           grep -qF "system worker made after 1 refusals" "$STRIPPED_LOG" &&
-           [ "$(grep -cF "system worker thread started" "$STRIPPED_LOG")" = "1" ] &&
-           grep -qE "kworker: ([2-9]|1[0-6]) waiting jobs run" "$STRIPPED_LOG"; then
+        # Not a failed subsystem: late. The boot registers four jobs, each once:
+        # Secure Boot check (due after 5 minutes), clock watchdog, time discipline
+        # and disk reports (due after 1 s, so perhaps not yet in the first pass).
+        kw_once() { [ "$(grep -cF "$1" "$STRIPPED_LOG")" = "1" ]; }
+        if kw_once "the system worker could not be made: periodic jobs wait" &&
+           kw_once "SecureBoot drift monitor waits for the system worker" &&
+           kw_once "NTP wall-time discipline applier registered" &&
+           kw_once "system worker made after 1 refusals" &&
+           kw_once "system worker thread started" &&
+           grep -qE "kworker: [23] of 4 waiting jobs run" "$STRIPPED_LOG"; then
             echo -e "  ${GREEN}✓${NC} the system worker was refused, made later, and ran the jobs that waited"
         else
             BOOT_PASSED=false; BOOT_FAILED=true
-            FAIL_REASON="SMOKE_DEGRADE=kworker: the worker was not made later, or ran no waiting jobs"
+            FAIL_REASON="SMOKE_DEGRADE=kworker: the worker was not made later, or the four jobs of the boot did not wait for it once each"
         fi
     elif ! grep -qF "${DEG_UP}: init failed -- degraded" "$STRIPPED_LOG" 2>/dev/null; then
         BOOT_PASSED=false; BOOT_FAILED=true

@@ -221,7 +221,7 @@ static void kworker_main(void)
          (uint64_t)KWORKER_MAX_ENTRIES);
 
     for (;;) {
-        uint32_t ran  = 0;
+        uint32_t ran  = 0, had = 0;
         uint64_t now  = uptime_ns();
         uint64_t next = now + (uint64_t)KWORKER_MAX_SLEEP_MS * NS_PER_MS;
         uint32_t i;
@@ -234,6 +234,7 @@ static void kworker_main(void)
 
             spin_lock_irqsave(&s_kworker_lock, &f);
             if (s_entries[i].active) {
+                had++;
                 if (now >= s_entries[i].deadline_ns) {
                     /* Due: mark running + snapshot UNDER the lock (the rundown
                      * barrier), so unregister cannot slip between the active
@@ -280,7 +281,7 @@ static void kworker_main(void)
         }
 
         if (late) {
-            klog(LOG_INFO, "kworker", "%u waiting jobs run", (uint64_t)ran);
+            klog(LOG_INFO, "kworker", "%u of %u waiting jobs run", (uint64_t)ran, (uint64_t)had);
             late = 0;
         }
 
