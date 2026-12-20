@@ -772,20 +772,24 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
 
 /* ---- Saving ---- */
 
-/* Put in LOG the pages of IMG that the hive on the disk, or OLD, the last whole state, does not
- * have. Both, because the journal may be laid over either: over a hive that is
- * damaged, and over the backup, which gets OLD. All of them when the hive is made anew. What
- * lies behind the part of the hive in use is left of a longer one: a load may not have it. */
-static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, const hive_image_t *main,
-                           const hive_image_t *old)
+/* Put in LOG the pages of IMG that some file in UNDER, N of them, does not have: the journal then
+ * makes IMG of each one alone, and of one that is half way to another. A page behind the part
+ * of a file in use counts as missing, since a load may not have it. */
+static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, const hive_image_t *const *under,
+                           uint32_t n)
 {
     const uint32_t pages = hive_pages_of(img);
-    const uint32_t used = main->buf && main->size >= pages * HIVE_PAGE_SIZE ? hive_used(main->buf) : 0;
-    uint32_t p;
+    uint32_t used = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE, p, i;
 
+    for (i = 0; i < n; i++) {
+        const uint32_t has = under[i]->buf ? hive_used(under[i]->buf) : 0;
+
+        used = has < used ? has : used;
+    }
     for (p = 0; p < pages; p++) {
-        if (p != 0 && p * HIVE_PAGE_SIZE < used && hive_page_same(img, main, p) &&
-            (!old->buf || (p < hive_pages_of(old) && hive_page_same(img, old, p))))
+        for (i = 0; i < n && p != 0 && p * HIVE_PAGE_SIZE < used && hive_page_same(img, under[i], p); i++)
+            ;
+        if (i == n)
             continue;
         log->page[log->page_count++] = (uint16_t)p;
         __builtin_memcpy((uint8_t *)log + log->page_count * HIVE_PAGE_SIZE, img->buf + p * HIVE_PAGE_SIZE,
@@ -843,6 +847,9 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     const uint32_t other = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - to;
     const hive_log_header_t *before = hive_set_log(set, other);
     const uint64_t last = hive_last_sequence(set);
+    /* The hive, and the backup as it will be. As it is, too, when the state before was made by a
+     * journal: this one takes the place of the journal that went with that backup. */
+    const hive_image_t *const under[] = { &set->at[HIVE_COPY_MAIN], old, &set->at[HIVE_COPY_BAK] };
     char path[HIVE_PATH_MAX];
 
     if (last >= ~0ull - 1u) {       /* a state is ranked by its number and one more */
@@ -859,7 +866,7 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     log->sequence = hdr->sequence;
     log->base_checksum = set->at[HIVE_COPY_MAIN].buf ? hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum : 0;
     log->image_len = img->len;
-    hive_log_pages(log, img, &set->at[HIVE_COPY_MAIN], old);
+    hive_log_pages(log, img, under, journal ? 3u : 2u);
     hive_copy_path(set->path, (enum hive_copy)to, path);
     if (hive_write_log(path, log) != 0) {
         klog(LOG_ERROR, "hive", "Journal write failed for '%s'", path);

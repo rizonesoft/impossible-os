@@ -5255,6 +5255,74 @@ static void test_hive_journal_has_what_grows(void)
     ixfs_mc_release(vol);
 }
 
+/* The hive file is lost, and nothing else: no finished save goes with it. Not after two saves
+ * were cut short behind the last one, and not when that save found no whole hive to start from. */
+static void test_hive_outlives_its_file(void)
+{
+    enum { BLOCKS = 160, FILE_MAX = 65536 };
+    static const char *const others[] = { "Z:\\L.HIV.bak", "Z:\\L.HIV.log1", "Z:\\L.HIV.log2" };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(mem, FILE_MAX);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    uint8_t *buf = (uint8_t *)mem;
+    struct blkdev d;
+    char file[] = "Z:\\L.HIV", other[24];
+    uint32_t writes = 0, len, i, gone = 0;
+    reg_key_t *key;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    s_hv_half = 'O';
+    key = ixfs_hv_tree('a');
+    s_hv_half = 0;
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a hive");
+    __builtin_memset(key->values[0].data, 'b', IXFS_HV_BYTES);
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "saved again with its first value changed");
+    __builtin_memset(key->values[20].data, 'c', IXFS_HV_BYTES);
+    registry_test_hive_stop_after_journal();
+    TEST_ASSERT(hive_save(key, file) != 0, "a save of another value, cut short");
+    __builtin_memset(key->values[40].data, 'd', IXFS_HV_BYTES);
+    registry_test_hive_stop_after_journal();
+    TEST_ASSERT(hive_save(key, file) != 0, "and one of a third");
+    TEST_ASSERT_EQ(vfs_unlink(file), 0, "the hive file is lost");
+    len = registry_test_hive_bytes(file, buf, FILE_MAX);
+    TEST_ASSERT(len != 0 && ixfs_hv_find(buf, len, 'b') != 0, "the finished save is not");
+
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a save that is finished");
+    for (i = 0; i < 3u; i++) {
+        __builtin_memcpy(other, others[i], 15);
+        other[0] = file[0];
+        gone += vfs_unlink(other) == 0 ? 1u : 0u;
+    }
+    TEST_ASSERT_EQ(gone, 3u, "then only its file is left");
+    len = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
+    i = ixfs_hv_find(buf, len, 'b');
+    TEST_ASSERT(i != 0, "and one byte of it goes bad");
+    buf[i] ^= 1u;
+    TEST_ASSERT(ixfs_hv_whole_file(file, buf, len, 1) == len && registry_test_hive_bytes(file, buf, FILE_MAX) == 0,
+                "so that nothing is whole");
+    __builtin_memset(key->values[41].data, 'e', IXFS_HV_BYTES);
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a save over that");
+    TEST_ASSERT_EQ(vfs_unlink(file), 0, "the hive file is lost");
+    len = registry_test_hive_bytes(file, buf, FILE_MAX);
+    TEST_ASSERT(len != 0 && ixfs_hv_find(buf, len, 'b') != 0 && ixfs_hv_find(buf, len, 'e') != 0,
+                "that save is not");
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
 /* Whichever allocation a save is refused, a backup of a newer format is there after it: where
  * it is, or under the name it is kept by. */
 static void test_hive_kept_backup_needs_no_memory(void)
@@ -8047,6 +8115,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry hive: a kept backup needs no memory", test_hive_kept_backup_needs_no_memory,
                             TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a journal has what grows", test_hive_journal_has_what_grows, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: it outlives its file", test_hive_outlives_its_file, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a save writes what changed", test_hive_writes_what_changed, TEST_CAT_FS);
     test_suite_register_cat("Registry: no name twice in a key of a hive", test_hive_refuses_double_names, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
