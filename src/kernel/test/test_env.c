@@ -4208,7 +4208,7 @@ static void test_env_defaults_path_types(void)
     static char had[REG_MAX_VALUE_SIZE];
     reg_get_t got = { .name = "PATH", .flags = RRF_RT_ANY | RRF_NOEXPAND, .data = had, .size = sizeof(had) };
     reg_put_t put = reg_put_string("PATH", NULL);
-    static char had_long[REG_MAX_VALUE_SIZE], refs[256];
+    static char had_long[REG_MAX_VALUE_SIZE], refs[REG_MAX_VALUE_SIZE], kept[REG_MAX_VALUE_SIZE];
     char out[64];
     uint32_t i;
 
@@ -4240,25 +4240,32 @@ static void test_env_defaults_path_types(void)
     /* A machine's part as long as a value can be leaves room for an empty one of the
      * user's and for no other: then PATH keeps its text. */
     __builtin_memset(had_long, 'q', sizeof(had_long) - 1u);
-    for (i = 0; i < 64u; i++)
-        __builtin_memcpy(refs + i * 4u, "%Q%;", 4u);
-    refs[255] = '\0';
-    put = reg_put_string("Q", had_long);
+    put = reg_put_string("EnvQ", had_long);
     TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "a long variable");
-    put = reg_put_string("PATH", refs);
-    put.type = REG_EXPAND_SZ;
-    TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "named 64 times");
-    for (i = 0; i < 3u; i++) {
-        put = reg_put_string("PATH", i == 0 ? "%EnvEmpty%" : i == 1u ? "D" : "%OS%");
-        put.type = i == 1u ? REG_SZ : REG_EXPAND_SZ;
+    for (i = 0; i < 4u; i++) {
+        static const char *const texts[4] = { "%EnvEmpty%", "D", "%OS%", "D" };
+        uint32_t k, n = 0;
+
+        for (k = 0; k < 64u; k++) {             /* the last has a ';' less: one too long with "D" */
+            __builtin_memcpy(refs + n, "%EnvQ%;", 7u);
+            n += i == 3u && k == 0 ? 6u : 7u;
+        }
+        refs[n - 1u] = '\0';
+        put = reg_put_string("PATH", refs);
+        put.type = REG_EXPAND_SZ;
+        TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "named 64 times");
+        put = reg_put_string("PATH", texts[i]);
+        put.type = i & 1u ? REG_SZ : REG_EXPAND_SZ;
         TEST_ASSERT_EQ(reg_put_values(HKEY_CURRENT_USER, "Environment", &put, 1u), ERROR_SUCCESS, "the user's");
         env_fixture_reset();
         TEST_ASSERT_EQ(env_init_defaults(&s_env_fixture), i ? ENV_ERR_TOOLONG : ENV_OK, "the longest and no longer");
-        TEST_ASSERT_EQ(env_get_copy(&s_env_fixture, "PATH", out, sizeof(out)),
-                       i ? (int)(256u + put.size - 1u) : (int)ENV_VALUE_MAX, "its length");
+        refs[n - 1u] = ';';
+        __builtin_memcpy(refs + n, texts[i], put.size);
+        k = (uint32_t)env_get_copy(&s_env_fixture, "PATH", kept, sizeof(kept));
+        TEST_ASSERT(i ? k == n + put.size - 1u && env_streq(kept, refs) : k == ENV_VALUE_MAX, "PATH");
         env_free(&s_env_fixture);
     }
-    put = reg_put_string("Q", NULL);
+    put = reg_put_string("EnvQ", NULL);
     TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "the long one goes");
     put = reg_put_string("PATH", NULL);
     TEST_ASSERT_EQ(reg_put_values(HKEY_CURRENT_USER, "Environment", &put, 1u), ERROR_SUCCESS, "the user's goes");

@@ -3692,9 +3692,12 @@ static int env_expand_part(struct task *t, char *raw, uint32_t from, uint32_t to
  * between two that are not empty. */
 static int env_expand_path(struct task *t, const struct env_expand_list *l, char *raw, uint32_t end, char *out)
 {
-    uint32_t at = l->user_at < end ? l->user_at : end;
-    int len = env_expand_part(t, raw, 0, at ? at - 1u : 0u, l->base_expand, out, 0), sep, all;
+    uint32_t at = l->user_at;
+    int len, sep, all;
 
+    if (at > end || (at && raw[at - 1u] != ';'))
+        return env_expand_part(t, raw, 0, end, 0, out, 0);      /* not what was joined: left alone */
+    len = env_expand_part(t, raw, 0, at ? at - 1u : 0u, l->base_expand, out, 0);
     if (len < 0 || len > (int)ENV_VALUE_MAX)
         return len;
     sep = len > 0;
