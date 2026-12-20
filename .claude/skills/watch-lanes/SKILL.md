@@ -47,6 +47,7 @@ Keeping the Impossible projects' Heliograph messages moving is the watcher's job
 | its row shipped and the sender was not told | Ask the owner to answer, and to send an adopt request when the sender has something to do. |
 | no repository has the lane | Find who owns that work now and send it there; when the work is gone, close it with a note that says why. |
 | finding(s) from a lane to itself | It met something it may not touch, usually a fault in its own gate, and parked. Fix it in a throwaway worktree of that repository, with a test and a review, or find who may; then tell the session. |
+| `ALERT need never asked`: programs wait for an SDK section nobody requested (from their Needs lines and `tools/sdk_needs.json`) | Ask `impossible/apps` for it, with how many sections wait, so it gets its place in the order. |
 | finding(s) not opened | Judge whether it still matters. If so, pass the point on to the session; if it is out of date, leave it. |
 
 One reminder for each case; the second time, type it; the third time, find the mechanism that keeps dropping it and fix it. Never send the request again, never answer in another project's name, and never decide the request itself: that is its owner's.

@@ -215,6 +215,39 @@ def stale(reqs, now, view=inbox):
                     yield f"published, {lane} still pins an older SDK: {what}"
 
 
+def unasked(base, store=None):
+    """One line for each SDK section that open sections of the programs wait for, that is not built and that nobody asked for.
+    A program names its waits on its Needs lines and ties them to SDK sections in tools/sdk_needs.json; the SDK puts a row
+    first only when it was asked for. On 2026-12-20 nine sections of three programs waited for menus and dialogs, Minesweeper
+    had nothing else left, and no request had ever been sent."""
+    sdk, waits = base / "SDK", {}
+    for conf in sorted(base.glob("*/tools/sdk_needs.json")):
+        repo, needs = conf.parents[1], json.loads(conf.read_text(encoding="utf-8"))
+        for path in sorted(repo.glob("todo/*/TODO-*.md")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for n, _, lines in todo_fence.section_blocks(text, unmasked=True):
+                said = next((m[1] for line in lines if (m := re.match(r"\*\*Needs:\*\* (.+)", line))), "")
+                if not said or not re.search(rf"^\|[^|\n]*\|\s*\u00a7{n}\s*\|[^\n]*\[ \]\s*\|\s*$", text, re.M):
+                    continue
+                for ref in {s for k in said.split(",") for s in needs.get(k.strip(), {}).get("sections", [])}:
+                    waits.setdefault(ref, {}).setdefault(repo.name, set()).add(f"{path.name[:7]} {n}")
+    asked = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (store or base / "Heliograph-signals/messages").glob("*.post")
+                      if head(p).get("kind") == "request" and head(p).get("to") == "impossible/apps")
+    for ref, by in sorted(waits.items(), key=lambda w: (-sum(map(len, w[1].values())), w[0])):
+        m = re.fullmatch(r"D(\d\d) T(\d\d) \u00a7(\d+)", ref)
+        path = next(iter(sdk.glob(f"todo/{m[1]}-*/TODO-{m[2]}-*.md")), None) if m else None
+        if path is None:
+            yield f"never asked: {ref} is named by {', '.join(by)} and the SDK has no such section"
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        body = next(("\n".join(lines) for n, _, lines in todo_fence.section_blocks(text, unmasked=True) if n == int(m[3])), "")
+        if ticked(text, int(m[3])) or "**Requested-by:**" in body or re.search(
+                rf"D{m[1]} T{m[2]} (?:\u00a7|s|section ){m[3]}(?!\d)", asked):
+            continue
+        yield (f"never asked: {sum(map(len, by.values()))} open section(s) of {', '.join(sorted(by))} wait for SDK {ref}, "
+               "which is not built, and no request names it")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="where each request between the Impossible projects stands")
     ap.add_argument("--since", default=START)
@@ -228,6 +261,8 @@ def main(argv=None):
             print(f"ALERT request {line}")
         for line in unread_findings(BASE / "Heliograph-signals/messages", args.since, now):
             print(f"ALERT message {line}")
+        for line in unasked(BASE):
+            print(f"ALERT need {line}")
     elif args.json:
         print(json.dumps(reqs, indent=1))
     else:

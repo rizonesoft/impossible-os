@@ -175,6 +175,29 @@ def test_a_request_to_a_lane_nobody_has_is_named(world):
     assert [a for a in world.stale() if "nobody will read it: impossible/lane-10" in a]
 
 
+def test_what_programs_wait_for_and_nobody_asked_for_is_named(world):
+    sdk_ref = "D05 " + "T01 \u00a7"
+    row = "| P | 1 | \u00a7{} | it | -- | [{}] |\n"
+    (world.base / "Calculator/tools").mkdir()
+    (world.base / "Calculator/tools/sdk_needs.json").write_text(json.dumps(
+        {"menus": {"sections": [sdk_ref + "12"]}, "text": {"sections": [sdk_ref + "11"]}}))
+    (world.base / "Calculator/todo/01-x/TODO-01-y.md").write_text(
+        row.format(3, " ").replace("| P |", "|", 1) + row.format(4, "x").replace("| P |", "|", 1)
+        + "\n## 3. Paste\n\n**Needs:** display-session, menus, text\n\n## 4. Done\n\n**Needs:** menus\n")
+    sdk = world.base / "SDK/todo/05-c"
+    sdk.mkdir(parents=True)
+
+    def roadmap(line=""):
+        (sdk / "TODO-01-controls.md").write_text(
+            "| 1 | \u00a711 | t | -- | [x] |\n| 2 | \u00a712 | m | -- | [ ] |\n\n## 11. T\n\n## 12. Menus\n\n" + line + "\n")
+        return list(rl.unasked(world.base, world.store))
+    assert roadmap() == ["never asked: 1 open section(s) of Calculator wait for SDK " + sdk_ref + "12, which is not built, and no request names it"]
+    assert roadmap("**Requested-by:** impossible/calculator 1") == []
+    post = world.store / f"{ID}.post"
+    post.write_text(post.read_text() + "please build D05 " + "T01 section 12\n")
+    assert roadmap() == []
+
+
 def test_the_watchers_own_address_is_read(world):
     world.step("done", "13:00")
     world.post("1797448269313114-dddddd", "impossible/main", "impossible/watcher", "request", "12:00")
