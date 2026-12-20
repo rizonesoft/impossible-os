@@ -993,7 +993,8 @@ void mono_clock_watchdog_init(void)
     if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) == MONO_SRC_TSC &&
         mono_source_usable(MONO_SRC_HPET))
         klog(LOG_INFO, "time",
-             "clocksource watchdog: monitoring TSC against HPET reference");
+             "clocksource watchdog: %s TSC against HPET reference",
+             kworker_is_started() ? "monitoring" : "waits for the system worker to check");
 }
 
 #ifdef KERNEL_TESTS

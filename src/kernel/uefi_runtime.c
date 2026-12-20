@@ -2458,7 +2458,8 @@ void uefi_secureboot_register_monitor(void)
         klog(LOG_WARN, "UEFI",
              "SecureBoot drift monitor not registered (no kworker slot)");
     else
-        klog(LOG_INFO, "UEFI", "SecureBoot drift monitor armed (5 min cadence)");
+        klog(LOG_INFO, "UEFI", "SecureBoot drift monitor %s (5 min cadence)",
+             kworker_is_started() ? "armed" : "waits for the system worker");
 }
 
 /* Surface QueryVariableInfo() results to HKLM\SYSTEM\SecureBoot\Vars

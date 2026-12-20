@@ -10,7 +10,11 @@
  * ============================================================================ */
 
 #include "kernel/test/test.h"
+#include "kernel/test/klog_suppress.h"
 #include "kernel/sched/kworker.h"
+#include "kernel/sched/irql.h"
+#include "kernel/sched/task.h"
+#include "kernel/timer.h"
 
 #define KW_TEST_PERIOD_MS  (3600u * 1000u)   /* 1 hour -- never fires in-test */
 
@@ -91,8 +95,107 @@ static void test_kworker_last_fire_invalid(void)
     TEST_ASSERT_EQ(kworker_last_fire_ns(-1), 0u, "last_fire_ns on a negative token is 0");
 }
 
+/* A maker that refuses the first `left` times; what each call saw. */
+static struct {
+    volatile uint32_t left, calls, high_irql;
+    volatile int ran;                            /* the thread it made runs at once */
+    uint64_t at[8];
+} kw_maker;
+
+static int kw_make(void)
+{
+    uint32_t n = kw_maker.calls;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        kw_maker.high_irql = 1;
+    if (n < 8u)
+        kw_maker.at[n] = uptime_ns();
+    if (kw_maker.left) {
+        kw_maker.left--;
+        kw_maker.calls = n + 1u;
+        return -1;
+    }
+    if (kw_maker.ran)
+        kworker_test_start_ran();
+    kw_maker.calls = n + 1u;
+    return 1;
+}
+
+static void kw_maker_set(uint32_t refuse, int ran)
+{
+    __builtin_memset(&kw_maker, 0, sizeof kw_maker);
+    kw_maker.left = refuse;
+    kw_maker.ran = ran;
+}
+
+static int kw_wait(volatile uint32_t *count, uint32_t want, uint32_t ms)
+{
+    uint64_t end = uptime_ns() + (uint64_t)ms * 1000000ULL;
+
+    while (*count < want && uptime_ns() < end)
+        thread_yield();
+    return *count >= want;
+}
+
+/* A worker that cannot be made is made later, through the timer and the DPC thread. */
+static void test_kworker_start_again(void)
+{
+    uint32_t wait_after;
+
+    kw_maker_set(3u, 1);
+    TEST_KLOG_EXPECT("kworker", "could not be made");
+    TEST_ASSERT(kworker_test_start(kw_make, 100u, 200u, 1000u) < 0, "a refused start is reported");
+    TEST_ASSERT(kworker_test_start(0, 0u, 0u, 0u) < 0, "asking again reports it too");
+    TEST_ASSERT(kw_wait(&kw_maker.calls, 4u, 5000u), "the start is tried until it works");
+    TEST_ASSERT_EQ((uint64_t)kw_maker.high_irql, 0u, "and always where a task may be made");
+    TEST_ASSERT(kw_maker.at[1] - kw_maker.at[0] >= 100000000ULL, "the first retry waits");
+    TEST_ASSERT(kw_maker.at[2] - kw_maker.at[1] >= 200000000ULL, "the second waits twice as long");
+    TEST_ASSERT(kw_maker.at[3] - kw_maker.at[2] >= 200000000ULL, "the third waits too");
+    wait_after = kworker_test_start_wait_ms();
+    TEST_ASSERT_EQ((uint64_t)wait_after, 200u, "and no wait passes the limit");
+    TEST_ASSERT_EQ((uint64_t)kworker_test_start(0, 0u, 0u, 1u), 0u, "then the worker is reported running");
+    TEST_ASSERT(!kw_wait(&kw_maker.calls, 5u, 500u), "and no second one is made");
+}
+
+/* One that was made but has not run yet is waited for, not made again. */
+static void test_kworker_start_slow(void)
+{
+    kw_maker_set(0u, 0);
+    TEST_ASSERT(kworker_test_start(kw_make, 50u, 50u, 10u) < 0, "a thread that has not run is not running");
+    TEST_ASSERT(!kw_wait(&kw_maker.calls, 2u, 300u), "it is not made a second time");
+    TEST_ASSERT(kworker_test_start(0, 0u, 0u, 10u) < 0, "nor by a second caller");
+    TEST_ASSERT_EQ((uint64_t)kw_maker.calls, 1u, "one thread was made");
+    kworker_test_start_ran();
+    TEST_ASSERT_EQ((uint64_t)kworker_test_start(0, 0u, 0u, 1u), 0u, "and it counts once it runs");
+}
+
+static void kw_count(void *ctx)
+{
+    (*(volatile uint32_t *)ctx)++;
+}
+
+/* The machine's own worker runs a job that only waits in its slot. */
+static void test_kworker_job_runs(void)
+{
+    static volatile uint32_t ran;
+    int t;
+
+    ran = 0;
+    t = kworker_register(kw_count, (void *)&ran, 20u);
+    TEST_ASSERT(t >= 0, "registered");
+    TEST_ASSERT(kw_wait(&ran, 2u, 5000u), "the job runs, and runs again");
+    TEST_ASSERT(kworker_last_fire_ns(t) != 0u, "and says when");
+    TEST_ASSERT_EQ((uint64_t)kworker_unregister(t), 0u, "unregistered");
+}
+
 void test_register_kworker(void)
 {
+    test_suite_register_cat("kworker: a worker refused at boot is made later",
+                            test_kworker_start_again, TEST_CAT_SCHED);
+    test_suite_register_cat("kworker: a worker slow to run is made once",
+                            test_kworker_start_slow, TEST_CAT_SCHED);
+    test_suite_register_cat("kworker: a registered job runs",
+                            test_kworker_job_runs, TEST_CAT_SCHED);
     test_suite_register_cat("kworker: register validation",
                             test_kworker_register_validation, TEST_CAT_SCHED);
     test_suite_register_cat("kworker: stale token rejected",

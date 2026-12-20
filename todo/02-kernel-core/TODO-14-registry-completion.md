@@ -1090,20 +1090,17 @@ A program that registers itself writes several values that only make sense as a 
 
 Section 14 (Registry SMP Synchronization) stopped its review chain with this open; the performance pass of section 20 added two costs.
 
-**Approach:** the start of the worker is one attempt that either makes its thread or leaves a timer behind. The timer's DPC runs on the thread for deferred calls, which the boot cannot go on without, so it may make a task. It tries again after 1 s, then twice as long each time, at most 60 s, for as long as the machine runs. The jobs are registered at boot whether the worker started or not: a registration only fills a slot, and a job that is due when the worker starts runs at once. The attempt never waits for the new thread; only the boot's own call does. The state of the worker is one structure, so a test runs the same code on a worker of its own and no task is made.
+**Approach:** the start of the worker is one attempt that either makes its thread or leaves a timer behind. The timer's DPC runs on the thread for deferred calls, which the boot cannot go on without, so it may make a task. It tries again after 1 s, then twice as long each time, at most 60 s, for as long as the machine runs. The jobs are registered at boot whether the worker started or not: a registration only fills a slot, and a job that is due when the worker starts runs at once. Only a refusal is tried again; a thread that was made but has not run yet is waited for, never made twice. The attempt itself never waits, only the boot's own call does.
 
-- [ ] [plan-delivery] AHCI registry publication can stop permanently at boot
-  - P2, completion pass at `dbb4dcb6a`, `src/kernel/main/boot_desktop.c:152-162`
-  - Recommendation: Handle permanent kworker startup failure explicitly, ensure AHCI publication has a running thread, and test the task-creation failure path separately from delayed startup.
-- [ ] Two costs left by the batched registry calls (P3, performance pass of section 20 at `a5e4a3c56`):
-  - an App Paths lookup for the executable alone does not look for `Path` too (`src/kernel/env_apppaths.c:134`)
-  - the registry's copy for an environment is freed before its variables are expanded (`src/kernel/env.c:3822`)
-- [ ] Every job of the boot is registered once, with or without a worker: Secure Boot check, clock watchdog, time discipline, disk reports
-- [ ] The memory-pressure and anti-rollback retries register too when the worker is not there yet, as it comes later
-- [ ] Tests on a worker of their own: first start refused, next one runs a registered job; refusals wait longer, up to the limit; one thread for two callers
-- [ ] Commit: `"kworker: a worker that could not be made at boot is made later"`
+- [x] AHCI registry publication can stop permanently at boot: a worker that could not be made is made later, from a timer
+- [x] Every job of the boot is registered once, with or without a worker: Secure Boot check, clock watchdog, time discipline, disk reports; a monitor says when it waits
+- [x] The memory-pressure and anti-rollback retries still ask for a running worker: one waiting in a slot would switch off the pressure retry on allocation and hide the anti-rollback report
+- [x] An App Paths lookup for the executable alone looks up one value; a request for the size of `Path` still reads both
+- [x] The registry's copy for an environment is freed before its variables are expanded
+- [x] Tests through the real timer and DPC thread: refusals wait longer, up to the limit; a slow thread is made once; the machine's own worker runs a job
+- [x] Commit: `"kworker: a worker that could not be made at boot is made later"`
 
-**Test checkpoint:** with the first task creation refused through a seam, a registered job runs after the next attempt, and each job is registered once.
+**Test checkpoint:** with the first two creations refused in a boot to the desktop, the log shows the refusal, the monitors waiting, and the worker made later; the sched suite passes.
 
 ---
 

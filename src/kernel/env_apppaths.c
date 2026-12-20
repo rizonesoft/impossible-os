@@ -136,7 +136,8 @@ long app_paths_lookup(struct task *caller, const char *name,
         uint32_t need, anp;
         long arc;
 
-        rc = reg_get_values(roots[i], subkey, entry, 2u);
+        /* Nobody asked for the Path: one value is looked up. */
+        rc = reg_get_values(roots[i], subkey, entry, out_additional || out_add_needed ? 2u : 1u);
         if (rc == ERROR_SUCCESS)
             rc = ap_got(&entry[0], &need);
         else

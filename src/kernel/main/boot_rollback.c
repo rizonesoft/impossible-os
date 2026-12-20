@@ -584,14 +584,13 @@ static int boot_rollback_arm_retry(uint32_t period_ms)
      * behind a chain that can never advance -- the silent failure this
      * section exists to remove.
      *
-     * The probe is kworker_is_started(), a pure query, NOT kworker_init().
-     * init is idempotent but it is only CHEAP when the worker already
-     * reached STARTED: on a system whose boot-time kworker_init failed,
-     * it re-runs task_create or yield-spins to KWORKER_START_YIELD_CAP
-     * before returning -1. This path can run on the compositor
-     * first-frame thread (the sys_wq-unavailable fallback), where
-     * spawning a task and stalling presentation on a startup handshake
-     * is exactly the deferred-init hazard the bare-metal rules forbid. */
+     * A worker that could not be made at boot is made later, but nobody
+     * can say when, so the chain still ends, and says so.
+     *
+     * The probe is kworker_is_started(), a pure query, NOT kworker_init(),
+     * which can yield up to KWORKER_START_YIELD_CAP times. This path can
+     * run on the compositor first-frame thread (the sys_wq-unavailable
+     * fallback), which must not wait. */
     if (!kworker_is_started())
         return -1;
 
@@ -771,19 +770,9 @@ static void boot_rollback_raise_worker(void *arg)
     /* NO carrier-startup handshake here, deliberately. A review round
      * proposed calling kworker_init() on this thread so a worker still
      * in STARTING could be waited for rather than reported
-     * unavailable; implementing it produced two worse defects and it
-     * was withdrawn.
-     *
-     * First, kworker_init() can reach task_create(), and this callback
-     * runs after userland and preemptive scheduling are live.
-     * task_create picks its slot with pid = num_tasks and publishes it
-     * by incrementing num_tasks much later (src/kernel/sched/task.c),
-     * with no lock spanning the two, so a concurrent NtCreateProcess
-     * can select the same slot. Trading a rare unraised security floor
-     * for task-table corruption is not a trade worth making, and
-     * fixing the admission race belongs to the scheduler, not here.
-     *
-     * Second, the handshake would run BEFORE the policy check, so on a
+     * unavailable; it was withdrawn. The boot starts the worker and a
+     * timer tries again (kworker.c), so nothing is gained here, and
+     * the handshake would run BEFORE the policy check, so on a
      * degraded system every steady boot would pay it even when the
      * policy is off and no write can happen -- stalling the single
      * sys_wq worker, and with it the A/B mark-good queued immediately

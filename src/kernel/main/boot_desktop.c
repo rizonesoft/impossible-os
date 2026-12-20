@@ -141,25 +141,18 @@ void boot_phase3(void)
             boot_halt("the DPC worker did not start -- no room for a task at boot");
     }
 
-    /* Start the system worker thread pool (long-period periodic monitors) and,
-     * ONLY if the worker actually started, register the post-boot SecureBoot
-     * drift monitor (5-minute cadence) -- otherwise a registered monitor with no
-     * worker would falsely report "armed" while never running. */
+    /* Start the system worker and register the periodic jobs, whether it started or
+     * not: one that could not be made is made later (kworker.c) and runs them then. */
     {
         extern int kworker_init(void);
         extern void uefi_secureboot_register_monitor(void);
         extern void mono_clock_watchdog_init(void);
         extern void ke_ntp_discipline_init(void);
-        if (kworker_init() == 0) {
-            uefi_secureboot_register_monitor();
-            /* Clocksource drift watchdog: demotes an unstable TSC to HPET/PMTMR.
-             * No-op unless TSC is active with an independent reference. */
-            mono_clock_watchdog_init();
-            /* NTP continuous wall-time discipline applier: consumes stored
-             * freq/slew into the wall clock. No-op unless a correction is set. */
-            ke_ntp_discipline_init();
-        }
-        /* Also when the worker has not started: one that starts late runs it. */
+
+        (void)kworker_init();
+        uefi_secureboot_register_monitor();
+        mono_clock_watchdog_init();    /* demotes an unstable TSC to HPET/PMTMR */
+        ke_ntp_discipline_init();      /* steers the wall clock once a correction is set */
         ahci_start_registry_jobs();
     }
 

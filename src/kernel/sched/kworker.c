@@ -41,11 +41,34 @@ struct kworker_entry {
     uint8_t            running;      /* 1 = callback in flight (set under lock)   */
 };
 
-/* startup state: a racing kworker_init caller must never observe "started" while
- * the worker thread is still being created or has just failed. */
-#define KWORKER_STOPPED   0
-#define KWORKER_STARTING  1
+/* Where the start of the worker stands. WAITING belongs to the retry timer: only its
+ * DPC leaves it, so a second caller can neither make a second worker nor set up a
+ * timer that is armed. */
+#define KWORKER_STOPPED   0   /* never asked for */
+#define KWORKER_STARTING  1   /* being made, or made and not yet run */
 #define KWORKER_STARTED   2
+#define KWORKER_WAITING   3   /* could not be made; the timer tries again */
+
+#define KWORKER_RETRY_FIRST_MS  1000u
+#define KWORKER_RETRY_MAX_MS    60000u
+
+struct kworker_start {
+    volatile int   state;
+    int          (*make)(void);     /* makes the thread; negative: it could not */
+    uint32_t       wait_ms;         /* how long the next retry waits */
+    uint32_t       max_ms;
+    uint32_t       refused;
+    uint32_t       yield_cap;       /* how long the caller waits for a thread that was made */
+    kernel_timer_t timer;
+    KDPC           dpc;
+};
+
+static int kworker_make(void);
+
+static struct kworker_start s_start = {
+    .make = kworker_make, .wait_ms = KWORKER_RETRY_FIRST_MS, .max_ms = KWORKER_RETRY_MAX_MS,
+    .yield_cap = KWORKER_START_YIELD_CAP,
+};
 
 static struct kworker_entry s_entries[KWORKER_MAX_ENTRIES];
 static spinlock_t           s_kworker_lock;
@@ -54,7 +77,6 @@ static struct thread       *s_kworker_thread;  /* dispatch THREAD identity for t
                                                /* per-thread id, NOT the task, so a */
                                                /* sibling kthread in the same task  */
                                                /* is not mistaken for the worker    */
-static volatile int         s_kworker_state;
 static event_t              s_kworker_wake_ev;
 static kernel_timer_t       s_kworker_timer;
 static KDPC                 s_kworker_dpc;
@@ -117,7 +139,7 @@ int kworker_register(kworker_callback_t fn, void *ctx, uint32_t period_ms)
     if (token < 0)
         klog(LOG_WARN, "kworker", "register failed: no free slot (max %u)",
              (uint64_t)KWORKER_MAX_ENTRIES);
-    else if (__atomic_load_n(&s_kworker_state, __ATOMIC_ACQUIRE) == KWORKER_STARTED)
+    else if (__atomic_load_n(&s_start.state, __ATOMIC_ACQUIRE) == KWORKER_STARTED)
         event_set(&s_kworker_wake_ev);
     return token;
 }
@@ -190,7 +212,7 @@ static void kworker_main(void)
      * self-unregister, then mark fully started so a racing init returns success
      * only once we actually exist. */
     __atomic_store_n(&s_kworker_thread, thread_current(), __ATOMIC_RELEASE);
-    __atomic_store_n(&s_kworker_state, KWORKER_STARTED, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_start.state, KWORKER_STARTED, __ATOMIC_RELEASE);
 
     klog(LOG_INFO, "kworker", "system worker thread started (%u slots)",
          (uint64_t)KWORKER_MAX_ENTRIES);
@@ -273,70 +295,111 @@ int kworker_is_started(void)
      * STARTED, so a caller that observes started also observes the worker's
      * initialized state. No CAS, no task_create, no spin -- a caller on a
      * latency-sensitive thread can ask this question for free. */
-    return (__atomic_load_n(&s_kworker_state, __ATOMIC_ACQUIRE) == KWORKER_STARTED)
+    return (__atomic_load_n(&s_start.state, __ATOMIC_ACQUIRE) == KWORKER_STARTED)
            ? 1 : 0;
 }
 
-int kworker_init(void)
+static int kworker_make(void)
 {
     extern int task_create(void (*entry)(void), const char *name);
-    int expected = KWORKER_STOPPED;
-    int tid;
 
-    /* CAS stopped -> starting: exactly one caller creates the worker task. A
-     * concurrent caller that loses the CAS does NOT return success while state
-     * is "starting" -- it waits for the terminal state (started or, on failure,
-     * stopped) so it can never falsely report an armed-but-workerless pool. */
-    if (!__atomic_compare_exchange_n(&s_kworker_state, &expected, KWORKER_STARTING,
-                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        /* Another caller owns startup. Wait for a terminal state, BUT bounded --
-         * if the winner's worker is wedged at startup (state stuck at STARTING),
-         * a loser must fail closed, not spin forever. State stays STARTING so a
-         * latent worker can still self-heal to STARTED for later callers. */
-        int st;
-        uint32_t spin = 0;
-        while ((st = __atomic_load_n(&s_kworker_state, __ATOMIC_ACQUIRE))
-               == KWORKER_STARTING) {
-            if (++spin >= KWORKER_START_YIELD_CAP)
-                return -1;
-            yield();
-        }
-        return (st == KWORKER_STARTED) ? 0 : -1;
-    }
-
-    /* Initialize the blocking wake event and timer/DPC BEFORE spawning the
-     * worker thread so kworker_main and concurrent registrations always see
-     * valid synchronization objects. */
+    /* Before the worker exists, so it and every registration see them ready. */
     event_init(&s_kworker_wake_ev, "kworker", EVENT_AUTO_RESET, 0);
     KeInitializeTimer(&s_kworker_timer);
     KeInitializeDpc(&s_kworker_dpc, kworker_timer_dpc, (void *)0);
 
-    /* Own task (NOT kthread_create into the shared kernel task) so the worker's
-     * THREAD pointer is an unambiguous self-identity for the self-unregister
-     * guard -- matches the threaded-DPC worker. kworker_main publishes STARTED. */
-    tid = task_create(kworker_main, "kworker");
-    if (tid < 0) {
-        __atomic_store_n(&s_kworker_state, KWORKER_STOPPED, __ATOMIC_RELEASE);
-        klog(LOG_ERROR, "kworker",
-             "worker task creation FAILED -- periodic monitors will NOT run");
-        return -1;
+    /* Its own task, not a thread of the kernel's. */
+    return task_create(kworker_main, "kworker");
+}
+
+/* One attempt, by the one caller that moved the state to STARTING. A thread that was
+ * made publishes STARTED itself, however late it first runs; only a refusal is tried
+ * again. Never waits: the retry runs on the thread every threaded DPC shares. */
+static void kworker_attempt(struct kworker_start *st)
+{
+    uint32_t wait = st->wait_ms;
+
+    if (st->make() >= 0) {
+        if (st->refused)
+            klog(LOG_INFO, "kworker", "system worker made after %u refusals", (uint64_t)st->refused);
+        return;
+    }
+    if (st->refused++ == 0)
+        klog(LOG_ERROR, "kworker", "the system worker could not be made: periodic jobs wait, next try in %u ms",
+             (uint64_t)wait);
+    st->wait_ms = wait > st->max_ms / 2u ? st->max_ms : wait * 2u;
+    /* WAITING before the timer is armed: its DPC must find it. */
+    __atomic_store_n(&st->state, KWORKER_WAITING, __ATOMIC_RELEASE);
+    KeSetTimerNs(&st->timer, uptime_ns() + (uint64_t)wait * NS_PER_MS, &st->dpc);
+}
+
+static void kworker_retry_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
+{
+    struct kworker_start *st = ctx;
+    int expected = KWORKER_WAITING;
+
+    (void)dpc;
+    (void)arg1;
+    (void)arg2;
+    if (__atomic_compare_exchange_n(&st->state, &expected, KWORKER_STARTING, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        kworker_attempt(st);
+}
+
+static int kworker_start(struct kworker_start *st)
+{
+    int expected = KWORKER_STOPPED;
+    uint32_t spin;
+
+    if (__atomic_compare_exchange_n(&st->state, &expected, KWORKER_STARTING, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        KeInitializeTimer(&st->timer);
+        KeInitializeThreadedDpc(&st->dpc, kworker_retry_dpc, st);   /* making a task needs PASSIVE_LEVEL */
+        kworker_attempt(st);
     }
 
-    /* Wait until the worker actually runs and publishes STARTED, so "success"
-     * means worker-READY (the boot caller arms monitors on this return, and
-     * losing callers already wait for the same terminal state). Bounded so a
-     * wedged-at-startup worker fails closed instead of hanging boot. */
-    {
-        uint32_t spin = 0;
-        while (__atomic_load_n(&s_kworker_state, __ATOMIC_ACQUIRE) != KWORKER_STARTED) {
-            if (++spin >= KWORKER_START_YIELD_CAP) {
-                klog(LOG_ERROR, "kworker",
-                     "worker did not reach STARTED -- periodic monitors disabled");
-                return -1;   /* leave state STARTING: if the worker runs later it */
-                             /* self-heals to STARTED; we just do not arm now      */
-            }
-            yield();
-        }
+    /* Bounded: a thread that does not get to run must not hold up the boot. */
+    for (spin = 0; spin < st->yield_cap; spin++) {
+        int now = __atomic_load_n(&st->state, __ATOMIC_ACQUIRE);
+
+        if (now == KWORKER_STARTED)
+            return 0;
+        if (now == KWORKER_WAITING)
+            return -1;
+        yield();
     }
-    return 0;
+    klog(LOG_WARN, "kworker", "the system worker has not run yet: periodic jobs wait for it");
+    return -1;
 }
+
+int kworker_init(void)
+{
+    return kworker_start(&s_start);
+}
+
+#ifdef KERNEL_TESTS
+static struct kworker_start s_test_start;
+
+int kworker_test_start(int (*make)(void), uint32_t first_ms, uint32_t max_ms, uint32_t yield_cap)
+{
+    if (make) {
+        s_test_start.make = make;
+        s_test_start.wait_ms = first_ms;
+        s_test_start.max_ms = max_ms;
+        s_test_start.refused = 0;
+        s_test_start.yield_cap = yield_cap;
+        __atomic_store_n(&s_test_start.state, KWORKER_STOPPED, __ATOMIC_RELEASE);
+    }
+    return kworker_start(&s_test_start);
+}
+
+void kworker_test_start_ran(void)
+{
+    __atomic_store_n(&s_test_start.state, KWORKER_STARTED, __ATOMIC_RELEASE);
+}
+
+uint32_t kworker_test_start_wait_ms(void)
+{
+    return s_test_start.wait_ms;
+}
+#endif

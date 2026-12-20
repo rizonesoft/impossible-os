@@ -45,23 +45,26 @@ int kworker_register(kworker_callback_t fn, void *ctx, uint32_t period_ms);
  * no further fire occurs. */
 int kworker_unregister(int token);
 
-/* Create the shared kworker thread. Call ONCE from boot Phase 3 (after the
- * scheduler is up). Idempotent. Returns 0 on success (worker running), negative
- * if the worker task could not be created -- callers must NOT register monitors
- * when this fails (no thread would run them). */
+/* Start the shared worker. Called by the boot once the scheduler and the threaded
+ * DPC worker run; a later call reports. 0: it runs. Negative: not yet. One that could
+ * not be made is tried again from a timer (after 1 s, then twice as long each time, at
+ * most 60 s), so register a periodic job either way: it runs once the worker does.
+ * Code that must know that its retry is being carried asks kworker_is_started(). */
 int kworker_init(void);
+
+#ifdef KERNEL_TESTS
+/* The same start on a worker of the test's own. `make` stands for making the thread;
+ * NULL: ask again about the one under way. */
+int kworker_test_start(int (*make)(void), uint32_t first_ms, uint32_t max_ms, uint32_t yield_cap);
+void kworker_test_start_ran(void);              /* the thread that was made runs now */
+uint32_t kworker_test_start_wait_ms(void);      /* how long the next retry would wait */
+#endif
 
 /* Test/diagnostic: last fire time (uptime ns) for a token; 0 if never fired or
  * the token is stale/invalid. */
 uint64_t kworker_last_fire_ns(int token);
 
-/* Non-zero when the shared worker is RUNNING and will service registrations.
- *
- * This is a pure query with NO side effects: unlike kworker_init(), it never
- * creates the worker task and never yield-spins waiting for one to publish
- * STARTED. Use it when a caller needs to know whether registering is
- * worthwhile but must not pay a startup handshake -- notably any path that can
- * run on a latency-sensitive thread, where kworker_init() on a failed-startup
- * system would re-run task_create or spin to KWORKER_START_YIELD_CAP. A caller
- * that legitimately wants to START the worker still calls kworker_init(). */
+/* Non-zero when the shared worker runs. A pure query: use it where a job that only
+ * waits in its slot would be worse than none, as for a retry that must report when
+ * nothing carries it. */
 int kworker_is_started(void);

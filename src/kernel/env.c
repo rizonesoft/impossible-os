@@ -3821,10 +3821,10 @@ static int env_apply_defaults(struct task *t, int user)
     if (user)
         env_overlay_key(t, &snap, ENV_SRC_USER, 1, &err, &ex);      /* layer 3 */
     env_note(&err, ex.err);
+    if (snap.buf)                          /* the list and the environment hold copies */
+        env_buf_free(snap.buf, snap.room);
     env_expand_reg_values(t, &ex, &err);   /* layer 4: deterministic %VAR% expand */
     env_expand_list_free(&ex);
-    if (snap.buf)
-        env_buf_free(snap.buf, snap.room);
     return err;
 }
 
