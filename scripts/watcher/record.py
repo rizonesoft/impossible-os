@@ -313,6 +313,52 @@ def parked(repo: str, seconds: float = 60) -> bool:
     return on_call.run(["git", "status", "--porcelain"], timeout=20, cwd=repo) == (0, "")
 
 
+# A writer can stall in two ways the alerts above miss (Oliver's daily review, 2026-12-21): busy for hours with
+# nothing committed (Fonts ran 27 full quality scans and committed nothing for 11 h), or at rest with rows that are
+# ready except for a Need this runner lacks, which parked() rightly counts as nothing to do here (Minesweeper sat 24 h
+# on two display-session rows, Calculator 11 h). Both get a steer or an owner the same check.
+STALL_S = 6 * 3600
+
+
+def stall_alerts(name: str, screen: str, quiet_s: int, held: list[str]) -> list[str]:
+    """ALERT for a writer with no commit for STALL_S: busy means stalled; at rest with HELD (the Needs of rows ready
+    but for them) means its ready work needs another runner."""
+    if quiet_s < STALL_S:
+        return []
+    h = quiet_s // 3600
+    lines = [ln.strip() for ln in screen.splitlines() if ln.strip()]
+    if any(_CODEX_BUSY.search(ln) for ln in lines[-12:]):
+        return [f"ALERT stalled? {name}: busy and no commit for {h} h"]
+    if held:
+        return [f"ALERT held? {name}: at rest {h} h, its ready rows need {', '.join(held)}, which this runner lacks"]
+    return []
+
+
+def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
+    """(seconds since REPO's newest commit on any branch, the Needs of rows ready but for a Need this runner lacks).
+    The plan is asked only past STALL_S. Any doubt reads as no stall: (0, [])."""
+    import on_call
+    if not repo or not Path(repo).is_dir():
+        return 0, []
+    rc, out = on_call.run(["git", "log", "--all", "-1", "--format=%ct"], timeout=20, cwd=repo)
+    if rc or not out.strip().isdigit():
+        return 0, []  # fail-direction: an unreadable history is not called a stall
+    quiet = int(time.time()) - int(out.strip())
+    if quiet < STALL_S or seconds <= 0 or not (Path(repo) / "scripts/todo-graph.py").is_file():
+        return quiet, []
+    rows = {}
+    for have in ([], ["--have", "auto"]):
+        rc, out = on_call.run(["python3", "scripts/todo-graph.py", "query", "ready", *have], timeout=seconds, cwd=repo,
+                              env=on_call.windows_env())
+        try:
+            rows[bool(have)] = {r["ref"]: r.get("needs", []) for r in json.loads(out)} if rc == 0 else None
+        except (ValueError, TypeError, KeyError):
+            rows[bool(have)] = None
+    if rows[False] is None or rows[True] is None:
+        return quiet, []
+    return quiet, sorted({n for ref, needs in rows[False].items() if ref not in rows[True] for n in needs})
+
+
 _NO_PANE = re.compile(r"session (\S+) recorded no writer pane")
 
 
@@ -413,6 +459,8 @@ def main() -> int:
     for name, screen in pane_screens(ROOT, repos).items():
         idle = idle_alerts(name, screen)
         for a in park_alerts(name, screen) + ([] if idle and parked(repos.get(name, ""), ask_until - time.monotonic()) else idle):
+            print(a)
+        for a in stall_alerts(name, screen, *stall_facts(repos.get(name, ""), ask_until - time.monotonic())):
             print(a)
     a = image_alert(img)
     if a:

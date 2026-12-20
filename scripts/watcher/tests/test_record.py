@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -283,6 +284,48 @@ class IdleAlerts(unittest.TestCase):
 
     def test_other_engines_are_not_judged(self):
         self.assertEqual(record.idle_alerts("main", "❯ \n  OS · Opus 5.5 · CTX 82%\n"), [])
+
+
+class StallAlerts(unittest.TestCase):
+    """2026-12-21, Oliver's daily review: Fonts busy 11 h with no commit, Minesweeper at rest 24 h on rows that need a
+    display session its runner lacks. Neither raised an alert."""
+    COMPOSER = IdleAlerts.COMPOSER
+    H = 3600
+
+    def test_busy_with_no_commit_for_six_hours_is_stalled(self):
+        busy = "• Waiting for background terminal (120h • esc to interrupt)\n" + self.COMPOSER
+        self.assertEqual(record.stall_alerts("fonts-codex", busy, 11 * self.H, []),
+                         ["ALERT stalled? fonts-codex: busy and no commit for 11 h"])
+        self.assertEqual(record.stall_alerts("fonts-codex", busy, 5 * self.H, []), [])
+
+    def test_at_rest_with_rows_held_by_a_need_names_the_need(self):
+        self.assertEqual(record.stall_alerts("minesweeper-codex", self.COMPOSER, 24 * self.H, ["caption", "display-session"]),
+                         ["ALERT held? minesweeper-codex: at rest 24 h, its ready rows need caption, display-session, "
+                          "which this runner lacks"])
+        self.assertEqual(record.stall_alerts("x", self.COMPOSER, 24 * self.H, []), [])  # nothing held: parked or idle? says it
+        self.assertEqual(record.stall_alerts("x", self.COMPOSER, 2 * self.H, ["display-session"]), [])
+
+    def test_facts_read_the_newest_commit_and_the_held_needs(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo)
+        git = lambda *a, **e: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True,
+                                             env=dict(os.environ, **e))
+        git("init", "-q")
+        old = str(int(time.time()) - 8 * self.H)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x",
+            GIT_COMMITTER_DATE=old, GIT_AUTHOR_DATE=old)
+        (repo / "scripts").mkdir()
+        (repo / "scripts/todo-graph.py").write_text(
+            "import sys, json\nauto = 'auto' in sys.argv\n"
+            "rows = [{'ref': 'a', 'needs': ['display-session']}, {'ref': 'b', 'needs': []}]\n"
+            "print(json.dumps([r for r in rows if not auto or not r['needs']]))\n")
+        quiet, held = record.stall_facts(str(repo))
+        self.assertGreaterEqual(quiet, 8 * self.H - 60)
+        self.assertEqual(held, ["display-session"])
+        (repo / "scripts/todo-graph.py").write_text("print('not json')\n")
+        self.assertEqual(record.stall_facts(str(repo))[1], [])      # a plan that does not answer holds nothing
+        self.assertEqual(record.stall_facts(""), (0, []))
+        self.assertEqual(record.stall_facts("/nonexistent"), (0, []))
 
 
 class ParkedRunner(unittest.TestCase):
