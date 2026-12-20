@@ -5198,7 +5198,7 @@ _sm_ctl3=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
 _sm_want="50 2 43 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="43 1 0 512M:tcg 96M:tcg place-retry wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
-if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "${_sm_ctl3#* }" = "0 41 ${_sm_want#* * * }" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
+if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "${_sm_ctl3#* }" = "0 42 ${_sm_want#* * * }" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
     t_pass "smoke_matrix_orchestration  ${_sm_want%% *} boots, each engine's clean-shutdown boot followed by two kept-disk boots (controls: $_sm_ctl; $_sm_ctl3)"
 else
     t_fail "smoke_matrix_orchestration  matrix legs or two-boot order wrong" "got '$_sm_got' (want '$_sm_want', and '$_sm_want_tcg' with SMOKE_FORCE_TCG=1 and tcg:2), controls '$_sm_ctl' and '$_sm_ctl3', tcg:2 '$_sm_tcg', without KVM '$_sm_nokvm' (want no boot)"
