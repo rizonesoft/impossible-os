@@ -86,7 +86,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  17   | Hive recovery proves each copy before it writes                                                              | TODO-12 §51               |  [x]   |
 | 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, D05 T06 §1           |  [ ]   |
 | 💎  |  19   | Registry values of any Windows size (16,383-character names, 1 MiB data)                                     | §1, §14                   |  [ ]   |
-| 💎  |  20   | Registry writes that belong together (several values in one step)                                            | §14                       |  [ ]   |
+| 💎  |  20   | Registry writes that belong together (several values in one step)                                            | §14                       |  [x]   |
 | 💎  |  21   | Review follow-up: Registry SMP Synchronization -- 1 left when its review chain stopped                       | §14                       |  [ ]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
@@ -1057,11 +1057,28 @@ A program that registers itself writes several values that only make sense as a 
   - a program's `Path` and its size are given when only the file name does not fit
   - an empty `PATH` of the user's leaves the machine's as it was written
   - a drive port put out of use after a command that would not end is told to the registry
+- [x] Expandable PATH components can consume each other's percent signs
+  - P2, third review round; fixed in `34c1c6f81`, with the two that followed from it, tested by `test_env_defaults_path_types`
 - [x] Found by the completion pass: a value of a type not asked for is `ERROR_UNSUPPORTED_TYPE`, so an App Paths entry of the user's that is no text no longer runs the machine's
 - [x] Found by the second and third review rounds: the machine's and the user's part of `PATH` are expanded apart, each by its own type, and then joined; a part that comes out empty leaves no `;`
 - [x] Commit: `"kernel/registry: values that belong together are written in one step"`
 
 **Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed. A batch that does not fit changes nothing. A block for no token holds the machine's values and none of the caller's or the user's. A value query with no room, one byte too few and the exact room reports the same length.
+
+> **Test runner:** `scripts/debug/kernel/run-abi-tests.bat` (registry, environment, App Paths), `run-fs-tests.bat` (a batch a hive has no room for) and `run-storage-tests.bat` (what AHCI writes); all PASS.
+
+> **Notes:**
+> - Shipped: `reg_put_values`, `reg_get_values` and `reg_snapshot_values`, each one hold of the registry lock and at most 16 at a time.
+> - Integrates: App Paths, the AHCI job and a task's first environment use them; the two parts of `PATH` are expanded apart and then joined.
+> - Downstream: an environment block for no user is made from the registry; `RegGetValue` gives `ERROR_UNSUPPORTED_TYPE` for a value of another type.
+> - Canonical doc: [Registry](../../docs/kernel/registry.md) and [Environment Variables](../../docs/kernel/environment-variables.md).
+> - Scope boundary: slots are not reused (§16), and readers get no shared lock (`todo/answers.md` Q174).
+> **Verified:** 2026-12-20 | commit `a5e4a3c56` | 10/10 items | build OK | tests 96833 kernel PASS, CI parity 96801 PASS | boot matrix 52/52 legs PASS
+> **Accepted:** [H] A drive taken out can leave its command waiting and its buffer in the controller's hands (reason: disk driver) -> XREF: 05-storage-filesystems/TODO-01 §4 (item: "Hot removal fails the non-queued command in flight" at line 118)
+> **Accepted:** [H] A buffer goes back although the controller did not stop (reason: disk driver) -> XREF: 05-storage-filesystems/TODO-01 §4 (item: "Host-side DMA quiescence after a failed stop" at line 120)
+> **Accepted:** [M] A drive put back is not seen, and a connection change works in the interrupt (reason: disk driver) -> XREF: 04-drivers-hardware/TODO-13 §2 (item: "A drive put back after it was taken out" at line 57)
+> **Accepted:** [L] An App Paths lookup for the file alone looks for `Path` too, and a snapshot is held during the expansion (reason: scope) -> XREF: 02-kernel-core/TODO-14 §21 (item: "Two costs left by the batched registry calls" at line 1096)
+> **Quality reviewed:** 2026-12-20 | Astra, 17 passes (4 plan, 8 round, 3 performance, 1 completion, 1 reconciliation) | last round clean and performance P3 at `a5e4a3c56`; reconciliation P3, two roadmap notes corrected after it | scope: kernel-code-quality
 
 ---
 
@@ -1092,6 +1109,7 @@ Section 14 (Registry SMP Synchronization) stopped its review chain (the spiral d
 | 💎  | Hierarchical typed key/value store    | ✅ Full                      | ⚠️ dconf (GNOME), ini files       | ✅ Done -- `reg_key_t` tree                             |
 | 💎  | Win32 `RegXxx` API                    | ✅ Native                    | ❌ N/A                            | ✅ Done -- complete native API                          |
 | 💎  | Persistent hive + crash-safe WAJ      | ✅ `.LOG1`/`.LOG2`           | ⚠️ dconf binary db, no WAJ        | ✅ `.hive.log` WAJ, payload checksum (§17)              |
+| 💎  | Several values written in one step    | ⚠️ KTM, deprecated           | ❌ N/A                            | ✅ `reg_put_values`, in memory, kernel callers (§20)    |
 | 💎  | Key `LastWriteTime` (FILETIME)        | ✅ Every key                 | ❌ N/A                            | ✅ FILETIME read-time (§1)                              |
 | 💎  | KEY_* access rights enforcement       | ✅ Full                      | ❌ N/A                            | 🔄 handle-mask enforced (§1); DACL SeAccessCheck T15 §5 |
 | 💎  | Registry symlinks (REG_LINK)          | ✅ CurrentControlSet, etc.   | ❌ N/A                            | ⚠️ Resolution done; API ⬜ §12                          |
