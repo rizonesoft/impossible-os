@@ -4200,6 +4200,9 @@ static void test_env_defaults_path_types(void)
         { REG_EXPAND_SZ, REG_SZ, "C:\\%OS%", "D:\\%OS%", "C:\\Impossible_OS;D:\\%OS%" },
         { REG_EXPAND_SZ, REG_EXPAND_SZ, "C:\\%OS%", "D:\\%OS%", "C:\\Impossible_OS;D:\\Impossible_OS" },
         { REG_EXPAND_SZ, REG_EXPAND_SZ, "C:\\100%", "%OS%\\B", "C:\\100%;Impossible_OS\\B" },
+        { REG_SZ, REG_EXPAND_SZ, "C:\\%OS%", "%EnvEmpty%", "C:\\%OS%" },
+        { REG_EXPAND_SZ, REG_SZ, "%EnvEmpty%", "D:\\%OS%", "D:\\%OS%" },
+        { REG_EXPAND_SZ, REG_EXPAND_SZ, "%EnvEmpty%", "%EnvEmpty%", "" },
     };
     const char *const key = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
     static char had[REG_MAX_VALUE_SIZE];
@@ -4217,6 +4220,8 @@ static void test_env_defaults_path_types(void)
         return;
     }
     (void)reg_get_values(HKEY_LOCAL_MACHINE, key, &got, 1u);
+    put = reg_put_string("EnvEmpty", "");
+    TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "a variable with nothing in it");
     for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         put = reg_put_string("PATH", rows[i].base);
         put.type = rows[i].machine;
@@ -4226,7 +4231,7 @@ static void test_env_defaults_path_types(void)
         TEST_ASSERT_EQ(reg_put_values(HKEY_CURRENT_USER, "Environment", &put, 1u), ERROR_SUCCESS, "the user's");
         env_fixture_reset();
         TEST_ASSERT_EQ(env_init_defaults(&s_env_fixture), ENV_OK, "the defaults");
-        TEST_ASSERT(env_get_copy(&s_env_fixture, "PATH", out, sizeof(out)) > 0 && env_streq(out, rows[i].expect),
+        TEST_ASSERT(env_get_copy(&s_env_fixture, "PATH", out, sizeof(out)) >= 0 && env_streq(out, rows[i].expect),
                     rows[i].expect);
         env_free(&s_env_fixture);
     }
@@ -4235,6 +4240,8 @@ static void test_env_defaults_path_types(void)
     if (got.rc == ERROR_SUCCESS)
         put = (reg_put_t){ .name = "PATH", .type = got.type, .data = had, .size = got.size };
     TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "the machine's is put back");
+    put = reg_put_string("EnvEmpty", NULL);
+    TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "and the empty one goes");
 }
 
 /* A value whose expansion is too long keeps its text: it is not cut to size. */

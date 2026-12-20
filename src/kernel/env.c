@@ -3685,6 +3685,25 @@ static int env_expand_part(struct task *t, char *raw, uint32_t from, uint32_t to
     return len < 0 ? len : at + len;
 }
 
+/* Expand the two parts of PATH, then join what came of them: the ';' is there only
+ * between two that are not empty. */
+static int env_expand_path(struct task *t, const struct env_expand_list *l, char *raw, uint32_t end, char *out)
+{
+    uint32_t at = l->user_at < end ? l->user_at : end;
+    int len = env_expand_part(t, raw, 0, at ? at - 1u : 0u, l->base_expand, out, 0), sep, all;
+
+    if (len < 0 || len >= (int)ENV_VALUE_MAX)
+        return len < 0 ? len : (int)ENV_VALUE_MAX + 1;
+    sep = len > 0;
+    if (sep)
+        out[len] = ';';
+    all = env_expand_part(t, raw, at, end, l->user_expand, out, len + sep);
+    if (all != len + sep)
+        return all;
+    out[len] = '\0';
+    return len;
+}
+
 /* Deterministic post-overlay expansion pass for the REG_EXPAND_SZ winners.
  *
  * TWO PHASES so the result is independent of Registry enumeration order and of
@@ -3736,13 +3755,9 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
             continue;
         }
         if (env_get_copy(t, name, raw, (uint32_t)rawlen + 1u) == rawlen) {
-            uint32_t end = (uint32_t)rawlen, at = 0;
-            int len, two = l->joined && env_name_ci_eq(name, "PATH");
-
-            if (two)
-                at = l->user_at < end ? l->user_at : end;
-            len = env_expand_part(t, raw, 0, at, l->base_expand, out, 0);
-            len = env_expand_part(t, raw, at, end, two ? l->user_expand : 1, out, len);
+            int len = l->joined && env_name_ci_eq(name, "PATH")
+                          ? env_expand_path(t, l, raw, (uint32_t)rawlen, out)
+                          : env_expand_part(t, raw, 0, (uint32_t)rawlen, 1, out, 0);
 
             /* One that is too long, or too much work, keeps its unexpanded text: an
              * empty or a cut value would silently replace one that is still held. */

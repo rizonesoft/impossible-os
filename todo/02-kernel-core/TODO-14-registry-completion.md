@@ -1057,7 +1057,7 @@ A program that registers itself writes several values that only make sense as a 
   - a program's `Path` and its size are given when only the file name does not fit
   - an empty `PATH` of the user's leaves the machine's as it was written
   - a drive port put out of use after a command that would not end is told to the registry
-- [x] Found by the second and third review rounds: the machine's and the user's part of `PATH` are expanded apart, each by its own type, and then joined
+- [x] Found by the second and third review rounds: the machine's and the user's part of `PATH` are expanded apart, each by its own type, and then joined; a part that comes out empty leaves no `;`
 - [x] Commit: `"kernel/registry: values that belong together are written in one step"`
 
 **Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed. A batch that does not fit changes nothing. A block for no token holds the machine's values and none of the caller's or the user's. A value query with no room, one byte too few and the exact room reports the same length.
