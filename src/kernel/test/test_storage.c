@@ -1855,11 +1855,16 @@ static void test_ahci_registry_told(void)
     port.is_atapi = 1;
     __builtin_memcpy(port.model, "PLUGGED", 8);
     __builtin_memcpy(port.serial, "S1", 3);
+    was = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - 4u);
+    ahci_tell_port(&port, &told);
+    (void)registry_test_value_pool_swap(was);
+    TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\Errors", 0, KEY_READ, &k) != ERROR_SUCCESS,
+                "room for four counts of five: none is told");
     ahci_tell_port(&port, &told);
     TEST_ASSERT(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\HotPlug", 0, KEY_READ, &k) != ERROR_SUCCESS,
                 "no drive has come or gone: no event");
     TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, TOLD_PORT "\\Errors", 0, KEY_READ, &k), ERROR_SUCCESS,
-                   "the counts are there from the start");
+                   "the counts are there when there is room");
 
     port.active = 1;
     port.changes++;
@@ -1889,9 +1894,8 @@ static void test_ahci_registry_told(void)
     (void)RegUnregisterNotify(id);
     (void)RegCloseKey(k);
 
-    port.active = 0;        /* put out of use by a command that would not end */
     port.errors.link_resets++;
-    port.changes++;
+    ahci_port_retire(&port);        /* as after a command that would not end */
     ahci_tell_port(&port, &told);
     TEST_ASSERT(told_level(&port), "a port out of use is told too");
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, TOLD_PORT);

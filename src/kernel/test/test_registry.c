@@ -2265,9 +2265,24 @@ static uint32_t tg_count(const char *at)
     return (uint32_t)(got[0].rc == ERROR_SUCCESS) + (uint32_t)(got[1].rc == ERROR_SUCCESS);
 }
 
+/* Refused for want of room, a batch leaves the slots, the values and its watchers alone. */
+static long tg_put_in(HKEY k, const char *subkey, const reg_put_t *put, uint32_t n, uint32_t keys, uint32_t values)
+{
+    uint32_t had_keys = registry_test_key_pool_swap(REG_KEY_POOL_SIZE - keys);
+    uint32_t had_values = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - values);
+    uint32_t heard = s_tg_names + s_tg_sets;
+    long rc = reg_put_values(k, subkey, put, n);
+
+    values -= REG_VALUE_POOL_SIZE - registry_test_value_pool_swap(had_values);
+    keys -= REG_KEY_POOL_SIZE - registry_test_key_pool_swap(had_keys);
+    if (rc != ERROR_SUCCESS)
+        TEST_ASSERT(!keys && !values && s_tg_names + s_tg_sets == heard, "refused, it takes no slot and tells nobody");
+    return rc;
+}
+
 static void test_registry_put_values(void)
 {
-    uint32_t seven = 7, was, keys;
+    uint32_t seven = 7;
     reg_put_t put[3] = { reg_put_string("A", "one"), reg_put_dword("B", &seven), reg_put_string("C", NULL) };
     static char big[REG_MAX_VALUE_SIZE + 1u];
     char text[8] = "";
@@ -2288,12 +2303,8 @@ static void test_registry_put_values(void)
     put[2] = (reg_put_t){ .name = "C", .type = REG_BINARY, .data = big, .size = REG_MAX_VALUE_SIZE + 1u };
     TEST_ASSERT_EQ(reg_put_values(k, "New", put, 3u), ERROR_INVALID_PARAMETER, "a last value that is too large");
     TEST_ASSERT_EQ(reg_put_values(k, "New", put, 0u), ERROR_INVALID_PARAMETER, "none at all");
-    was = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - 1u);
-    TEST_ASSERT_EQ(reg_put_values(k, "New", put, 2u), ERROR_OUTOFMEMORY, "room for one value of two");
-    (void)registry_test_value_pool_swap(was);
-    keys = registry_test_key_pool_swap(REG_KEY_POOL_SIZE);
-    TEST_ASSERT_EQ(reg_put_values(k, "New", put, 2u), ERROR_OUTOFMEMORY, "no room for the key");
-    (void)registry_test_key_pool_swap(keys);
+    TEST_ASSERT_EQ(tg_put_in(k, "New", put, 2u, 4u, 1u), ERROR_OUTOFMEMORY, "room for one value of two");
+    TEST_ASSERT_EQ(tg_put_in(k, "New", put, 2u, 0, 4u), ERROR_OUTOFMEMORY, "no room for the key");
     TEST_ASSERT(RegOpenKeyEx(k, "New", 0, KEY_READ, &(HKEY){ 0 }) != ERROR_SUCCESS, "and the key was not made");
     TEST_ASSERT_EQ(s_tg_names + s_tg_sets, 0u, "nobody heard of it");
 
@@ -2308,13 +2319,21 @@ static void test_registry_put_values(void)
     TEST_ASSERT(got[0].rc == ERROR_SUCCESS && got[0].size == 4u && strcmp(text, "one") == 0, "the first is given");
     TEST_ASSERT(got[1].rc == ERROR_FILE_NOT_FOUND && got[2].rc == ERROR_FILE_NOT_FOUND,
                 "one of another type and one that is not there each say so");
+    got[0].size = sizeof(text);
+    got[1].flags = RRF_RT_REG_EXPAND_SZ;
+    TEST_ASSERT(reg_get_values(k, "New", got, 3u) == ERROR_SUCCESS && got[0].rc == ERROR_SUCCESS &&
+                    got[1].rc == ERROR_INVALID_PARAMETER && got[2].rc == ERROR_FILE_NOT_FOUND,
+                "and one asked for wrongly, beside one that is given");
 
     /* Values there already take no room, and one of them goes. */
     put[0] = reg_put_string("A", "six");
     put[1] = reg_put_string("b", NULL);
-    was = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
-    TEST_ASSERT_EQ(reg_put_values(k, "New", put, 2u), ERROR_SUCCESS, "one written over and one taken out");
-    (void)registry_test_value_pool_swap(was);
+    put[2] = reg_put_string("D", "new");
+    TEST_ASSERT_EQ(tg_put_in(k, "New", put, 3u, 0, 0), ERROR_OUTOFMEMORY, "one that is new has no room");
+    got[0].size = sizeof(text);
+    TEST_ASSERT(tg_count(TG_KEY "\\New") == 2u && reg_get_values(k, "New", got, 1u) == ERROR_SUCCESS &&
+                    strcmp(text, "one") == 0, "and the two before it are as they were");
+    TEST_ASSERT_EQ(tg_put_in(k, "New", put, 2u, 0, 0), ERROR_SUCCESS, "one written over and one taken out");
     got[0].size = sizeof(text);
     TEST_ASSERT(tg_count(TG_KEY "\\New") == 1u && reg_get_values(k, "New", got, 1u) == ERROR_SUCCESS &&
                     strcmp(text, "six") == 0, "as asked");
@@ -2340,17 +2359,26 @@ static void test_registry_snapshot_values(void)
     const reg_source_t from[3] = { { HKEY_LOCAL_MACHINE, TG_KEY }, { HKEY_LOCAL_MACHINE, TG_KEY "\\None" },
                                    { HKEY_LOCAL_MACHINE, TG_KEY "\\Sub" } };
     const reg_put_t one[1] = { { .name = "A", .type = REG_SZ, .data = "xy", .size = 2u } };
-    uint32_t seven = 7, need = 0, again = 0;
+    reg_source_t many[REG_SNAPSHOT_MAX + 1u];
+    uint32_t seven = 7, need = 0, again = 0, room, i, wrong = 0;
     const reg_put_t two[1] = { reg_put_dword("Bee", &seven) };
     const reg_record_t *r = (const reg_record_t *)buf;
 
     (void)reg_put_values(HKEY_LOCAL_MACHINE, TG_KEY, one, 1u);
     (void)reg_put_values(HKEY_LOCAL_MACHINE, TG_KEY "\\Sub", two, 1u);
     TEST_ASSERT_EQ(reg_snapshot_values(from, 3u, NULL, 0, &need), ERROR_MORE_DATA, "no room");
-    TEST_ASSERT(need && need <= sizeof(buf), "tells the size");
-    __builtin_memset(buf, 'z', sizeof(buf));
-    TEST_ASSERT_EQ(reg_snapshot_values(from, 3u, buf, need - 1u, &again), ERROR_MORE_DATA, "a byte too little");
-    TEST_ASSERT(again == need && buf[need - 1u] == 'z', "tells the same and stays inside");
+    TEST_ASSERT_EQ(need, 32u + 40u, "tells the size: 24 for a record, name and data with an end each, by eights");
+    for (room = 0; room < 72u; room++) {
+        __builtin_memset(buf, 'z', sizeof(buf));
+        wrong += reg_snapshot_values(from, 3u, buf, room, &again) != ERROR_MORE_DATA || again != 72u;
+        for (i = room < 32u ? 0 : 32u; i < sizeof(buf); i++)
+            wrong += buf[i] != 'z';
+    }
+    TEST_ASSERT_EQ(wrong, 0u, "with less it tells the same, and a record that does not fit whole is not begun");
+    for (i = 0; i <= REG_SNAPSHOT_MAX; i++)
+        many[i] = from[1];
+    TEST_ASSERT_EQ(reg_snapshot_values(many, REG_SNAPSHOT_MAX + 1u, buf, 0, &again), ERROR_INVALID_PARAMETER,
+                   "more keys than one call takes");
     TEST_ASSERT_EQ(reg_snapshot_values(from, 3u, buf, need, &again), ERROR_SUCCESS, "and that much is enough");
     TEST_ASSERT(r->source == 0 && r->type == REG_SZ && r->name_len == 1u && r->size == 2u &&
                     strcmp(reg_record_name(r), "A") == 0 && strcmp((const char *)reg_record_data(r), "xy") == 0,
@@ -2403,45 +2431,72 @@ static void test_registry_make_pools(void)
                     pools.values_pages == 20u && s_frames_back == 0, "each with its own frames");
 }
 
-/* A value's record, for both calls, in every class and every room: the length told is
+/* One value's record in one room: 1 when it is what the caller was promised. `size` is
+ * that of the whole record. */
+static int record_is(HKEY k, int enumerate, uint32_t info, const char *name, const uint8_t *data, uint32_t n,
+                     uint32_t room)
+{
+    static uint8_t buf[20u + REG_MAX_VALUE_NAME + REG_MAX_VALUE_SIZE + 8u];
+    const KEY_VALUE_BASIC_INFORMATION *basic = (const KEY_VALUE_BASIC_INFORMATION *)buf;
+    const KEY_VALUE_FULL_INFORMATION *full = (const KEY_VALUE_FULL_INFORMATION *)buf;
+    const KEY_VALUE_PARTIAL_INFORMATION *part = (const KEY_VALUE_PARTIAL_INFORMATION *)buf;
+    uint32_t len = (uint32_t)strlen(name), told = 0;
+    uint32_t size = info == KeyValueBasicInformation ? 12u + len : info == KeyValueFullInformation ? 20u + len + n
+                                                                                                     : 12u + n;
+    UNICODE_STRING us = { .Length = (uint16_t)len, .MaximumLength = (uint16_t)(len + 1u),
+                          .Buffer = (uint16_t *)(uintptr_t)name };
+    NTSTATUS st;
+
+    if (room >= 10000u)
+        room = size + room - 10001u;        /* 10000: one short; 10001: exact; 10002: one more */
+    __builtin_memset(buf, 'z', sizeof(buf));
+    st = ssdt_dispatch(enumerate ? SSDT_NtEnumerateValueKey : SSDT_NtQueryValueKey, (uint64_t)(uintptr_t)k,
+                       enumerate ? 0 : (uint64_t)(uintptr_t)&us, info, room ? (uint64_t)(uintptr_t)buf : 0, room,
+                       (uint64_t)(uintptr_t)&told);
+    if (told != size)
+        return 0;
+    if (room < size)
+        return st == STATUS_BUFFER_TOO_SMALL && buf[0] == 'z';
+    if (st != STATUS_SUCCESS || buf[size] != 'z' || basic->TitleIndex != 0 || basic->Type != REG_BINARY)
+        return 0;
+    if (info == KeyValueBasicInformation)
+        return basic->NameLength == len && __builtin_memcmp(basic->Name, name, len) == 0;
+    if (info == KeyValuePartialInformation)
+        return part->DataLength == n && __builtin_memcmp(part->Data, data, n) == 0;
+    return full->NameLength == len && __builtin_memcmp(full->Name, name, len) == 0 && full->DataLength == n &&
+           full->DataOffset == 20u + len && __builtin_memcmp(buf + full->DataOffset, data, n) == 0;
+}
+
+/* A value's record, for both calls, in every class and many rooms: the length told is
  * that of the whole record, and it is given when it fits. */
 static void test_nt_value_record_rooms(void)
 {
-    static uint8_t buf[64];
-    static const uint32_t size[3] = { 12u + 4u, 20u + 4u + 6u, 12u + 6u };
-    const reg_put_t put[1] = { { .name = "Name", .type = REG_BINARY, .data = "123456", .size = 6u } };
-    UNICODE_STRING name = { .Length = 4, .MaximumLength = 5, .Buffer = (uint16_t *)(uintptr_t)"Name" };
-    uint32_t call, info, room, wrong[4] = { 0 };
+    static char name[REG_MAX_VALUE_NAME + 1u];
+    static uint8_t data[REG_MAX_VALUE_SIZE];
+    static const uint32_t names[3] = { 0, 4u, REG_MAX_VALUE_NAME }, sizes[3] = { 0, 6u, REG_MAX_VALUE_SIZE };
+    static const uint32_t rooms[] = { 0, 1u, 11u, 12u, 13u, 19u, 20u, 21u, 10000u, 10001u, 10002u };
+    uint32_t at, info, room, i, wrong[3] = { 0 };
     HKEY k = (HKEY)0;
 
-    (void)reg_put_values(HKEY_LOCAL_MACHINE, TG_KEY, put, 1u);
-    (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, TG_KEY, 0, KEY_READ, &k);
-    for (call = 0; call < 2u; call++) {
-        for (info = 0; info < 3u; info++) {
-            for (room = 0; room <= size[info] + 1u; room++) {
-                uint32_t told = 0, at = info == KeyValuePartialInformation ? 12u : 24u;
-                NTSTATUS st;
+    for (i = 0; i < sizeof(data); i++)
+        data[i] = (uint8_t)(i * 7u + i / 256u);
+    (void)RegCreateKeyEx(HKEY_LOCAL_MACHINE, TG_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+    for (at = 0; at < 9u; at++) {
+        uint32_t n = sizes[at % 3u];
 
-                __builtin_memset(buf, 'z', sizeof(buf));
-                st = ssdt_dispatch(call ? SSDT_NtEnumerateValueKey : SSDT_NtQueryValueKey, (uint64_t)(uintptr_t)k,
-                                   call ? 0 : (uint64_t)(uintptr_t)&name, info,
-                                   room ? (uint64_t)(uintptr_t)buf : 0, room, (uint64_t)(uintptr_t)&told);
-                wrong[0] += told != size[info];
-                wrong[1] += st != (room < size[info] ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS);
-                wrong[2] += buf[room < size[info] ? 0 : size[info]] != 'z';
-                if (room < size[info])
-                    continue;
-                if (info != KeyValueBasicInformation)
-                    wrong[3] += __builtin_memcmp(buf + at, "123456", 6) != 0;
-                if (info != KeyValuePartialInformation)
-                    wrong[3] += __builtin_memcmp(buf + at - (info ? 4u : 12u), "Name", 4) != 0;
-            }
-        }
+        __builtin_memset(name, 'n', names[at / 3u]);
+        name[names[at / 3u]] = '\0';
+        TEST_ASSERT_EQ(RegSetValueEx(k, name, 0, REG_BINARY, data, n), ERROR_SUCCESS, "a value");
+        for (info = 0; info < 3u; info++)
+            for (room = 0; room < sizeof(rooms) / sizeof(rooms[0]); room++)
+                for (i = 0; i < 2u; i++)
+                    wrong[info] += !record_is(k, (int)i, info, name, data, n, rooms[room]);
+        if (at % 3u == 2u)
+            (void)RegDeleteValue(k, name);
     }
-    TEST_ASSERT_EQ(wrong[0], 0u, "the length is that of the whole record");
-    TEST_ASSERT_EQ(wrong[1], 0u, "it is given when there is room for it");
-    TEST_ASSERT_EQ(wrong[2], 0u, "nothing is written past it, or when it does not fit");
-    TEST_ASSERT_EQ(wrong[3], 0u, "name and data are in their places");
+    TEST_ASSERT_EQ(wrong[KeyValueBasicInformation], 0u, "its name");
+    TEST_ASSERT_EQ(wrong[KeyValueFullInformation], 0u, "its name and data");
+    TEST_ASSERT_EQ(wrong[KeyValuePartialInformation], 0u, "its data");
     (void)RegCloseKey(k);
     (void)RegDeleteTree(HKEY_LOCAL_MACHINE, TG_KEY);
 }

@@ -247,6 +247,13 @@ void ahci_issue_slot(struct ahci_port *p, int slot)
     port_write(p->regs, AHCI_PxCI, 1U << slot);
 }
 
+void ahci_port_retire(struct ahci_port *p)
+{
+    p->active = 0;
+    __atomic_store_n(&p->retired, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&p->changes, 1u, __ATOMIC_RELAXED);  /* its drive is gone for the registry as well */
+}
+
 int ahci_reclaim_slot(struct ahci_port *p)
 {
     volatile uint8_t *pregs = p->regs;
@@ -263,8 +270,7 @@ int ahci_reclaim_slot(struct ahci_port *p)
     if (!stopped) {
         klog(LOG_ERROR, "ahci", "Port %u: command engine did not stop; port retired",
              (uint64_t)p->port_num);
-        p->active = 0;
-        __atomic_store_n(&p->retired, 1, __ATOMIC_RELEASE);
+        ahci_port_retire(p);
         return -1;
     }
     port_write(pregs, AHCI_PxSERR, port_read(pregs, AHCI_PxSERR));

@@ -103,7 +103,7 @@ long app_paths_lookup(struct task *caller, const char *name,
 {
     char subkey[APP_PATHS_SUBKEY_MAX];
     HKEY roots[2];
-    int nroots, i, hklm_only;
+    int nroots, i, hklm_only, found;
     long rc;
 
     if (out_path_needed)
@@ -142,9 +142,10 @@ long app_paths_lookup(struct task *caller, const char *name,
         else
             need = 0;
         arc = ap_got(&entry[1], &anp);
-        /* The optional Path is independent: absence or a too-small/failed
-         * read must not erase the valid executable result. */
-        if (out_additional && out_add_size > 0 && (rc != ERROR_SUCCESS || arc != ERROR_SUCCESS))
+        /* The entry that has an executable gives its Path, whether or not either fits:
+         * the two results do not depend on each other. */
+        found = rc == ERROR_SUCCESS || rc == ERROR_MORE_DATA;
+        if (out_additional && out_add_size > 0 && (!found || arc != ERROR_SUCCESS))
             out_additional[0] = '\0';
         if (rc == ERROR_FILE_NOT_FOUND)
             continue;                         /* not in this root -- try next */
@@ -154,7 +155,7 @@ long app_paths_lookup(struct task *caller, const char *name,
          * never downgraded to a lower-precedence root or to not-found. */
         if (out_path_needed)
             *out_path_needed = need;
-        if (rc == ERROR_SUCCESS && out_add_needed)
+        if (found && out_add_needed)
             *out_add_needed = anp;
         return rc;
     }

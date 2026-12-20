@@ -833,11 +833,11 @@ static void test_registry_smp_app_paths(void)
             else
                 mixed++;
         }
-        if (test_other_cpu_finish()) {
-            TEST_ASSERT_EQ(mixed, 0u, "each is found as it was registered");
-            TEST_ASSERT_EQ(absent, 0u, "and at any time");
-            TEST_ASSERT(old && new, "both were seen");
-        }
+        if (!test_other_cpu_finish())
+            return;                     /* it may still register with the token */
+        TEST_ASSERT_EQ(mixed, 0u, "each is found as it was registered");
+        TEST_ASSERT_EQ(absent, 0u, "and at any time");
+        TEST_ASSERT(old && new, "both were seen");
     }
     s_rs_user.token = NULL;
     (void)RegDeleteTree(HKEY_CURRENT_USER, APP_PATHS_BASE "\\pair.exe");

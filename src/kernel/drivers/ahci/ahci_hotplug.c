@@ -132,7 +132,7 @@ void ahci_hotplug_insert(int port_idx)
     hotplug_insertions++;
 
     /* Step 7: the worker thread tells the registry (ahci_tell_port) */
-    p->changes++;
+    __atomic_fetch_add(&p->changes, 1u, __ATOMIC_RELAXED);
 
     /* Step 8: Attempt partition probe (if GPT/MBR probing is available)
      * This would call into the block device layer to enumerate partitions.
@@ -240,7 +240,7 @@ void ahci_hotplug_remove(int port_idx)
     hotplug_removals++;
 
     /* Step 7: the worker thread tells the registry (ahci_tell_port) */
-    p->changes++;
+    __atomic_fetch_add(&p->changes, 1u, __ATOMIC_RELAXED);
 
     klog(LOG_INFO, "ahci",
            "Port %u: removal complete -- resources released",

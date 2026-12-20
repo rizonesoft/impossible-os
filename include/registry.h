@@ -423,6 +423,7 @@ long RegDeleteValue(HKEY hKey, const char *lpValueName);
  * Each call is one hold of the registry: no other CPU sees, or makes, half of it.
  * The key is the one `subkey` names below hKey, or hKey itself when it is NULL. */
 
+#define REG_SNAPSHOT_MAX 16u        /* keys in one reg_snapshot_values */
 #define REG_PUT_MAX 16u             /* values in one reg_put_values */
 
 typedef struct {
@@ -451,7 +452,8 @@ typedef struct {
     long        rc;                 /* out: what RegGetValue would have returned */
 } reg_get_t;
 
-/* Get values of one key. Fails, with no value looked at, only when the key cannot be read. */
+/* Get values of one key. Fails, with no value looked at, only when the key cannot be
+ * read; what is wrong with one request is that one's result. */
 long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n);
 
 typedef struct {
@@ -481,8 +483,9 @@ static inline const uint8_t *reg_record_data(const reg_record_t *r)
 }
 
 /* Copy every value of several keys into BUF, which is aligned to 8. A key that is not
- * there, or cannot be read, has none. *needed is what they take; ERROR_MORE_DATA when that is more than
- * SIZE, and then BUF holds nothing to use. */
+ * there, or cannot be read, has none. *needed is what they take; ERROR_MORE_DATA when
+ * that is more than SIZE, and then BUF holds nothing to use. More than REG_SNAPSHOT_MAX
+ * keys are ERROR_INVALID_PARAMETER. */
 long reg_snapshot_values(const reg_source_t *sources, uint32_t n, void *buf, uint32_t size, uint32_t *needed);
 
 /* A key as it stood at one moment. */

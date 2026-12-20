@@ -1051,6 +1051,12 @@ A program that registers itself writes several values that only make sense as a 
   - a round of telling skips a kind of change nobody waits for, and gives the path where it was built
   - the AHCI job copies a drive's names only when a drive has come or gone, and writes each key in one step
 - [x] The wait for the lock is measured on 2 and 4 CPUs at the desktop: nobody waited, so readers get no shared lock (`todo/answers.md` Q174)
+- [x] Found by the first review round:
+  - a computer name stored as `REG_EXPAND_SZ` is the computer's name again
+  - one request of a batch that is asked for wrongly no longer fails the others
+  - a program's `Path` and its size are given when only the file name does not fit
+  - an empty `PATH` of the user's leaves the machine's as it was written
+  - a drive port put out of use after a command that would not end is told to the registry
 - [x] Commit: `"kernel/registry: values that belong together are written in one step"`
 
 **Test checkpoint:** one CPU writes the default and `Path` values of an app path in pairs while another looks them up; every lookup returns a pair that was written. The pool set-up test makes the second allocation fail and finds the first one freed. A batch that does not fit changes nothing. A block for no token holds the machine's values and none of the caller's or the user's. A value query with no room, one byte too few and the exact room reports the same length.

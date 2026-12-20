@@ -3376,18 +3376,20 @@ static int env_snapshot_take(struct env_snapshot *snap, uint32_t n)
 /* The record after R, or the first one when R is NULL. NULL: there are no more. */
 static const reg_record_t *env_snapshot_next(const struct env_snapshot *snap, const reg_record_t *r)
 {
-    const uint8_t *at = r ? (const uint8_t *)r + r->length : (const uint8_t *)snap->buf;
+    const uint8_t *at;
 
+    if (!snap->used)
+        return (const reg_record_t *)0;
+    at = r ? (const uint8_t *)r + r->length : (const uint8_t *)snap->buf;
     return at < (const uint8_t *)snap->buf + snap->used ? (const reg_record_t *)at : (const reg_record_t *)0;
 }
 
-static const reg_record_t *env_snapshot_find(const struct env_snapshot *snap, uint32_t source, const char *name,
-                                             uint32_t type)
+static const reg_record_t *env_snapshot_find(const struct env_snapshot *snap, uint32_t source, const char *name)
 {
     const reg_record_t *r = (const reg_record_t *)0;
 
     while ((r = env_snapshot_next(snap, r)) != NULL)
-        if (r->source == source && r->type == type && env_name_ci_eq(reg_record_name(r), name))
+        if (r->source == source && env_name_ci_eq(reg_record_name(r), name))
             return r;
     return r;
 }
@@ -3418,8 +3420,8 @@ static void env_synth_base(struct task *t, const struct env_snapshot *snap, int 
     uint32_t p;
 
     /* COMPUTERNAME: ActiveComputerName\ComputerName, else the hardcoded default. */
-    r = env_snapshot_find(snap, ENV_SRC_NAME, "ComputerName", REG_SZ);
-    name = r ? (const char *)reg_record_data(r) : "";
+    r = env_snapshot_find(snap, ENV_SRC_NAME, "ComputerName");
+    name = r && (r->type == REG_SZ || r->type == REG_EXPAND_SZ) ? (const char *)reg_record_data(r) : "";
     env_seed(t, "COMPUTERNAME", name[0] && env_strlen(name) < ENV_NAME_MAX ? name : ENV_DEF_COMPUTERNAME, err);
 
     /* USERNAME: the token UserSid -> account-name lookup is owned by the SRM
@@ -3456,8 +3458,8 @@ static void env_synth_base(struct task *t, const struct env_snapshot *snap, int 
     env_seed(t, "PATHEXT", ENV_DEF_PATHEXT, err);
 
     /* NUMBER_OF_PROCESSORS: HARDWARE\CPU\Count (DWORD), else the live CPU count. */
-    r = env_snapshot_find(snap, ENV_SRC_CPU, "Count", REG_DWORD);
-    if (r && r->size == sizeof(ncpu))
+    r = env_snapshot_find(snap, ENV_SRC_CPU, "Count");
+    if (r && r->type == REG_DWORD && r->size == sizeof(ncpu))
         __builtin_memcpy(&ncpu, reg_record_data(r), sizeof(ncpu));
     if (ncpu == 0)
         ncpu = smp_cpu_count();
@@ -3601,6 +3603,8 @@ static void env_overlay_key(struct task *t, const struct env_snapshot *snap, uin
             continue;
         if (!name[0])
             continue;                             /* skip the unnamed default value */
+        if (join && !value[0])
+            continue;                             /* nothing to join: PATH stays what it was */
         rc = join ? env_path_append(t, value) : env_set(t, name, value);
         env_note(err, rc);
         /* Track the WINNING value's type (last write wins), but ONLY when the

@@ -328,7 +328,7 @@ struct ahci_port {
     uint8_t  retired;      /* 1 once a command engine would not stop: no new
                             * command is issued on this port (ahci_reclaim_slot) */
     struct ahci_error_counters errors; /* Error tracking */
-    uint32_t changes;                  /* times a drive came or went since boot */
+    uint32_t changes;                  /* times a drive came, went or was put out of use */
 
     /* NCQ state */
     uint8_t  ncq_supported;        /* 1 if both HBA and device support NCQ */

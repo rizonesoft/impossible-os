@@ -124,6 +124,7 @@ uint32_t ahci_isr_take_pxis(struct ahci_port *p);
  * which aborts the command, so the buffer is free again. 0, or -1 when the
  * engine would not stop (the port is retired). */
 int  ahci_reclaim_slot(struct ahci_port *p);
+void ahci_port_retire(struct ahci_port *p);       /* take it out of use for good */
 /* The panic-only HBA reset count, for ahci_reset_voids_cmd. */
 uint32_t ahci_hba_reset_generation(void);
 

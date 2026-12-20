@@ -642,6 +642,12 @@ static void test_env_computer_name_read(void)
     TEST_ASSERT(env_get_copy(&s_env_fixture, "COMPUTERNAME", out, sizeof(out)) > 0 && out[0] != 'n',
                 "one that does not fit is not cut to size");
     env_free(&s_env_fixture);
+    (void)RegSetValueEx(hk, "ComputerName", 0, REG_EXPAND_SZ, (const uint8_t *)"CRATE", 6);
+    env_fixture_reset();
+    env_init_defaults(&s_env_fixture);
+    TEST_ASSERT(env_get_copy(&s_env_fixture, "COMPUTERNAME", out, sizeof(out)) == 5 && env_streq(out, "CRATE"),
+                "one of the other string type is a name as well");
+    env_free(&s_env_fixture);
     if (had)
         (void)RegSetValueEx(hk, "ComputerName", 0, type, (const uint8_t *)was, size);
     else
@@ -737,6 +743,20 @@ static int env_test_block_has_ascii(const uint16_t *blk, const char *entry)
         i += len + 1u;              /* step past this entry's terminator */
     }
     return 0;
+}
+
+/* Whether the block has NAME with this value. */
+static int env_test_block_has_name(const void *block, const char *name, const char *value)
+{
+    static char entry[ENV_NAME_MAX + REG_MAX_VALUE_SIZE];
+    uint32_t n = env_test_strlen(name), v = env_test_strlen(value);
+
+    if (n + v + 2u > sizeof(entry))
+        return 0;
+    __builtin_memcpy(entry, name, n);
+    entry[n] = '=';
+    __builtin_memcpy(entry + n + 1u, value, v + 1u);
+    return env_test_block_has_ascii((const uint16_t *)block, entry);
 }
 
 /* env_expand: %VAR% substituted; verbatim prefix/suffix preserved. */
@@ -4069,8 +4089,9 @@ static void test_env_create_block_machine(void)
     };
     const reg_put_t back[] = { reg_put_string("EnvMachine", NULL), reg_put_string("EnvBad=Name", NULL) };
     char name[8] = "EnvF00", had_path[REG_MAX_VALUE_SIZE] = "";
-    uint32_t i, n, failed = 0, size = sizeof(had_path);
+    uint32_t i, n, failed, pages, size = sizeof(had_path);
     void *block = (void *)0;
+    uint64_t fired, frames = 0;
     HKEY hk = (HKEY)0;
 
     if (!kernel_subsystem_ready(SUBSYS_REGISTRY)) {
@@ -4083,16 +4104,24 @@ static void test_env_create_block_machine(void)
         return;
     }
     env_fixture_reset();
-    env_set(&s_env_fixture, "EnvCaller", "c");
-    (void)reg_put_values(HKEY_CURRENT_USER, "Environment", user, 2u);
-    (void)reg_put_values(HKEY_LOCAL_MACHINE, key, add, 2u);
+    TEST_ASSERT(env_set(&s_env_fixture, "EnvCaller", "c") == ENV_OK &&
+                    reg_put_values(HKEY_CURRENT_USER, "Environment", user, 2u) == ERROR_SUCCESS &&
+                    reg_put_values(HKEY_LOCAL_MACHINE, key, add, 2u) == ERROR_SUCCESS, "what is to be there");
 
     TEST_ASSERT_EQ(env_create_block(&s_env_fixture, NULL, 0, &block), ENV_OK, "made, less a name that is refused");
     TEST_ASSERT(block && env_test_block_has_ascii(block, "ComSpec=C:\\cmd.exe") &&
                     env_test_block_has_ascii(block, "EnvMachine=Impossible_OS!") &&
                     env_test_block_has_ascii(block, "SYSTEMDRIVE=C:"), "the machine's variables, expanded");
     TEST_ASSERT(block && !env_test_block_has_ascii(block, "EnvCaller=c") &&
-                    !env_test_block_has_ascii(block, "EnvUserOnly=u"), "none of the caller's or the user's");
+                    !env_test_block_has_ascii(block, "EnvUserOnly=u") &&
+                    !env_test_block_has_ascii(block, "EnvBad=Name=x"), "none of the caller's or the user's");
+    TEST_ASSERT_EQ(env_init_defaults(&s_env_fixture), ENV_ERR_INVAL, "the user's own has both, less the same name");
+    TEST_ASSERT(env_get_copy(&s_env_fixture, "PATH", had_path, sizeof(had_path)) > 12, "and a PATH");
+    for (i = 0; had_path[i] && !(had_path[i] == ';' && env_streq(had_path + i, ";C:\\UserOnly")); i++)
+        ;
+    TEST_ASSERT(had_path[i], "that ends in the user's");
+    had_path[i] = '\0';
+    TEST_ASSERT(block && env_test_block_has_name(block, "PATH", had_path), "which the machine's has not");
     env_destroy_block(block);
     (void)reg_put_values(HKEY_CURRENT_USER, "Environment", user_back, 2u);
 
@@ -4101,39 +4130,81 @@ static void test_env_create_block_machine(void)
     (void)RegOpenKeyEx(HKEY_LOCAL_MACHINE, key, 0, KEY_ALL_ACCESS, &hk);
     for (i = 0; i < 10u; i++) {
         name[5] = (char)('0' + i);
-        (void)RegSetString(hk, name, filler);
+        TEST_ASSERT_EQ(RegSetString(hk, name, filler), ERROR_SUCCESS, "a large value");
     }
     block = (void *)0;
     TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_OK && block &&
-                    env_test_block_has_ascii(block, "EnvMachine=Impossible_OS!"), "a key grown large is read whole");
+                    env_test_block_has_ascii(block, "EnvMachine=Impossible_OS!") &&
+                    env_test_block_has_name(block, "EnvF00", filler) &&
+                    env_test_block_has_name(block, "EnvF09", filler), "a key grown large is read whole");
     env_destroy_block(block);
+
+    /* Memory runs out at each point in turn, in the heap and then in the frames, with a
+     * snapshot that has to grow: no block, never a part of one, and nothing kept. */
+    for (pages = 0; pages < 2u; pages++) {
+        failed = 0;
+        frames = pmm_get_free_frames();
+        for (n = 1; n < 400u; n++) {
+            int rc;
+
+            block = (void *)0x1;
+            fired = pages ? pmm_alloc_fail_injections_triggered() : kmalloc_fail_injections_triggered();
+            if (pages)
+                pmm_alloc_fail_countdown_set(n);
+            else
+                kmalloc_fail_countdown_set(n);
+            rc = env_create_block(&s_env_fixture, NULL, 0, &block);
+            pmm_alloc_fail_countdown_clear();
+            kmalloc_fail_countdown_clear();
+            if ((pages ? pmm_alloc_fail_injections_triggered() : kmalloc_fail_injections_triggered()) == fired)
+                break;                      /* past the last allocation */
+            failed += rc == ENV_ERR_NOMEM && block == NULL;
+        }
+        TEST_ASSERT(n > (pages ? 2u : 10u) && n < 400u && failed == n - 1u, "without memory there is no block");
+        TEST_ASSERT(block && env_test_block_has_ascii(block, "EnvMachine=Impossible_OS!"), "with it there is");
+        env_destroy_block(block);
+        TEST_ASSERT_EQ(pmm_get_free_frames(), frames, "and every frame is back");
+    }
     for (i = 0; i < 10u; i++) {
         name[5] = (char)('0' + i);
         (void)RegDeleteValue(hk, name);
     }
     (void)RegCloseKey(hk);
-
-    /* Memory runs out at each point in turn: no block, never a part of one. */
-    for (n = 1; n < 400u; n++) {
-        int rc;
-
-        block = (void *)0x1;
-        kmalloc_fail_countdown_set(n);
-        rc = env_create_block(&s_env_fixture, NULL, 0, &block);
-        kmalloc_fail_countdown_clear();
-        if (rc == ENV_OK)
-            break;
-        failed += rc == ENV_ERR_NOMEM && block == NULL;
-    }
-    TEST_ASSERT(n > 10u && failed == n - 1u, "without memory there is no block");
-    TEST_ASSERT(env_test_block_has_ascii(block, "EnvMachine=Impossible_OS!"), "and with it a whole one");
-    env_destroy_block(block);
-    block = (void *)0x1;
-    pmm_alloc_fail_next();
-    TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_ERR_NOMEM && !block, "nor without frames");
-    pmm_alloc_fail_countdown_clear();
     (void)reg_put_values(HKEY_LOCAL_MACHINE, key, back, 2u);
     env_free(&s_env_fixture);
+}
+
+/* An empty PATH of the user's adds nothing to the machine's, nor makes it expand. */
+static void test_env_defaults_empty_user_path(void)
+{
+    const char *const key = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+    const reg_put_t none[1] = { { .name = "PATH", .type = REG_EXPAND_SZ, .data = "", .size = 1u } };
+    const reg_put_t literal[1] = { reg_put_string("PATH", "C:\\%OS%") };
+    static char had[REG_MAX_VALUE_SIZE];
+    reg_get_t got = { .name = "PATH", .flags = RRF_RT_ANY | RRF_NOEXPAND, .data = had, .size = sizeof(had) };
+    reg_put_t back[1] = { reg_put_string("PATH", NULL) };
+    char out[64];
+
+    if (!kernel_subsystem_ready(SUBSYS_REGISTRY)) {
+        TEST_SKIP("registry not ready");
+        return;
+    }
+    if (RegGetValue(HKEY_CURRENT_USER, "Environment", "PATH", RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS) {
+        TEST_SKIP("the user has a PATH of their own");
+        return;
+    }
+    if (reg_get_values(HKEY_LOCAL_MACHINE, key, &got, 1u) == ERROR_SUCCESS && got.rc == ERROR_SUCCESS)
+        back[0] = (reg_put_t){ .name = "PATH", .type = got.type, .data = had, .size = got.size };
+    (void)reg_put_values(HKEY_LOCAL_MACHINE, key, literal, 1u);
+    (void)reg_put_values(HKEY_CURRENT_USER, "Environment", none, 1u);
+    env_fixture_reset();
+    (void)env_init_defaults(&s_env_fixture);
+    TEST_ASSERT(env_get_copy(&s_env_fixture, "PATH", out, sizeof(out)) == 7 && env_streq(out, "C:\\%OS%"),
+                "the machine's PATH is as it was written");
+    env_free(&s_env_fixture);
+    (void)reg_put_values(HKEY_LOCAL_MACHINE, key, back, 1u);
+    back[0] = reg_put_string("PATH", NULL);
+    (void)reg_put_values(HKEY_CURRENT_USER, "Environment", back, 1u);
 }
 
 /* A value whose expansion is too long keeps its text: it is not cut to size. */
@@ -5347,6 +5418,12 @@ static void test_app_paths_lookup_roundtrip(void)
 
     (void)app_paths_lookup(&s_env_fixture, "iotestapp", (char *)0, 0, &anp, (char *)0, 0, (uint32_t *)0);
     TEST_ASSERT_EQ(anp, need, "asked for with no room, the size is the one it is given with");
+    rc = app_paths_lookup(&s_env_fixture, "iotestapp", (char *)0, 0, &need, (char *)0, 0, &anp);
+    TEST_ASSERT(rc == ERROR_MORE_DATA && anp == ap_slen(add) + 1u, "both sizes are told in one call");
+    add[0] = '\0';
+    rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, 3, &need, add, sizeof add, &anp);
+    TEST_ASSERT(rc == ERROR_MORE_DATA && env_streq(add, "C:\\Apps\\lib") && anp == ap_slen(add) + 1u,
+                "a Path that fits is given beside a file name that does not");
 
     /* A path stored with no end: the size asked for is the size it takes. */
     {
@@ -7221,6 +7298,7 @@ void test_register_env(void)
     test_suite_register_cat("Env: create block empty double-NUL",
                             test_env_create_block_empty, TEST_CAT_ABI);
     test_suite_register_cat("Env: a block of the machine's variables", test_env_create_block_machine, TEST_CAT_ABI);
+    test_suite_register_cat("Env: an empty PATH of the user", test_env_defaults_empty_user_path, TEST_CAT_ABI);
     test_suite_register_cat("Env: an expansion that is too long", test_env_defaults_expansion_too_long, TEST_CAT_ABI);
     test_suite_register_cat("Env: create block deferred branches refused",
                             test_env_create_block_deferred_branches, TEST_CAT_ABI);

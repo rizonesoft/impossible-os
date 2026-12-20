@@ -2871,6 +2871,14 @@ static void reg_get_one_locked(const reg_value_t *v, reg_get_t *g)
     g->rc = out && room < g->size ? ERROR_MORE_DATA : ERROR_SUCCESS;
 }
 
+/* What is expanded is a REG_SZ, so REG_EXPAND_SZ is asked for unexpanded. */
+static int reg_get_flags_ok(uint32_t flags)
+{
+    uint32_t want = flags & RRF_RT_ANY;
+
+    return !(want & RRF_RT_REG_EXPAND_SZ) || want == RRF_RT_ANY || (flags & RRF_NOEXPAND);
+}
+
 long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n)
 {
     const reg_value_t *v;
@@ -2879,16 +2887,13 @@ long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n
     uint32_t i;
     long rc;
 
-    for (i = 0; i < n; i++) {
-        uint32_t want = values[i].flags & RRF_RT_ANY;
-
-        /* What is expanded is a REG_SZ, so REG_EXPAND_SZ is asked for unexpanded. */
-        if ((want & RRF_RT_REG_EXPAND_SZ) && want != RRF_RT_ANY && !(values[i].flags & RRF_NOEXPAND))
-            return ERROR_INVALID_PARAMETER;
-    }
     flags = reg_enter();
     rc = reg_locate_key_locked(hKey, subkey, &key);
     for (i = 0; i < n && rc == ERROR_SUCCESS; i++) {
+        if (!reg_get_flags_ok(values[i].flags)) {
+            values[i].rc = ERROR_INVALID_PARAMETER;
+            continue;
+        }
         v = reg_find_value(key, values[i].name ? values[i].name : "");
         if (v)
             reg_get_one_locked(v, &values[i]);
@@ -2903,10 +2908,10 @@ long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
                  uint32_t dwFlags, uint32_t *pdwType,
                  void *pvData, uint32_t *pcbData)
 {
-    reg_get_t one = { .name = lpValue, .flags = dwFlags, .data = pvData, .size = pcbData ? *pcbData : 0u };
+    reg_get_t one = { .name = lpValue, .flags = dwFlags, .data = pvData, .size = pvData && pcbData ? *pcbData : 0u };
     long rc;
 
-    if (pvData && !pcbData)
+    if ((pvData && !pcbData) || !reg_get_flags_ok(dwFlags))
         return ERROR_INVALID_PARAMETER;
     rc = reg_get_values(hKey, lpSubKey, &one, 1u);
     if (rc == ERROR_SUCCESS)
@@ -2922,11 +2927,20 @@ long RegGetValue(HKEY hKey, const char *lpSubKey, const char *lpValue,
 
 /* ---- All the values of several keys ---- */
 
+/* The length of a record. Every value of as many keys as one call takes fits in 32 bits. */
+#define REG_RECORD_LEN(name_len, size) ((uint32_t)(sizeof(reg_record_t) + (name_len) + 1u + (size) + 1u + 7u) & ~7u)
+_Static_assert((uint64_t)REG_SNAPSHOT_MAX * REG_VALUE_POOL_SIZE *
+               REG_RECORD_LEN(REG_MAX_VALUE_NAME, REG_MAX_VALUE_SIZE) < 0xFFFFFFFFull, "a snapshot's size wraps");
+
 long reg_snapshot_values(const reg_source_t *sources, uint32_t n, void *buf, uint32_t size, uint32_t *needed)
 {
-    uint64_t flags = reg_enter();
     uint32_t at = 0;
+    uint64_t flags;
 
+    *needed = 0;
+    if (n > REG_SNAPSHOT_MAX)
+        return ERROR_INVALID_PARAMETER;
+    flags = reg_enter();
     for (uint32_t i = 0; i < n; i++) {
         reg_key_t *key;
 
@@ -2934,7 +2948,7 @@ long reg_snapshot_values(const reg_source_t *sources, uint32_t n, void *buf, uin
             continue;
         for (const reg_value_t *v = key->values; v; v = v->next) {
             uint32_t name_len = reg_strlen(v->name);
-            uint32_t len = (uint32_t)(sizeof(reg_record_t) + name_len + 1u + v->data_size + 1u + 7u) & ~7u;
+            uint32_t len = REG_RECORD_LEN(name_len, v->data_size);
 
             if (at + len <= size) {
                 reg_record_t *r = (reg_record_t *)((uint8_t *)buf + at);
