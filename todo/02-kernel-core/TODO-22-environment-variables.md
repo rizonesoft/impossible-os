@@ -546,10 +546,10 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 
 > **Notes:**
 > - **What shipped:** `env_create_block` / `env_destroy_block` (`src/kernel/env.c`, self-describing `{magic,wchars}`-header UTF-16 block) + `ExpandEnvironmentStringsForUser` (`src/kernel/nt/nt_rtlenv.c`); 6 tests in `test_env.c`.
-> - **How it runs:** caller-env subset -- snapshots the caller `environ` under its mutex, no runtime Registry walk, no scratch task; a >4 KiB block shares the pre-existing unlocked-PMM exposure (owner: 03-memory-concurrency/TODO-03 PMM bitmap SMP locking). Design + adversarial review adoptions in the commit message.
-> - **Downstream:** honors the profile-load policy (documented failure, no invented paths); per-user / registry-fresh / userenv-export paths deferred with XREFs to TODO-15 §5, TODO-14 §14.
+> - **How it runs:** an inherited block copies the caller's `environ` under its mutex; one for the machine alone is built in a store of its own from one copy of the registry's values (TODO-14 §20); a >4 KiB block shares the pre-existing unlocked-PMM exposure (owner: 03-memory-concurrency/TODO-03 PMM bitmap SMP locking). Design + adversarial review adoptions in the commit message.
+> - **Downstream:** honors the profile-load policy (documented failure, no invented paths); per-user and userenv-export paths deferred with an XREF to TODO-15 §5.
 > - **Canonical doc:** `include/kernel/env.h` (`env_create_block` contract) + `include/kernel/nt/nt_rtlenv.h`.
-> - **Scope boundary:** §13 owns the caller-env block build/free (environ_lock snapshot) + NULL-token expand; per-user token identity is TODO-15 §5 + profile-load infra; runtime Registry snapshot is TODO-14 §14.
+> - **Scope boundary:** §13 owns the caller-env block build/free (environ_lock snapshot) + NULL-token expand; per-user token identity is TODO-15 §5 + profile-load infra; the registry snapshot is TODO-14 §20.
 > **Verified:** 2026-07-15 | commit `b39fe250` | 2/7 items | build OK | tests 1727/1727 PASS
 > **Accepted:** [M] UTF-16 `%=X:%` expansion cannot resolve hidden `=X:` drive vars (Rtl lookup uses the first `=` as separator) -> XREF: 02-kernel-core/TODO-22 §19 (item: "UTF-16 `%=X:%` expansion parity" at line 521)
 > **Quality reviewed:** 2026-07-15 | Codex 6x (design, adversarial, re-adversarial, consistency, perf) | 7H+2M fixed, 0 open, 1M accepted-XREF | scope: kernel-code-quality
