@@ -12792,8 +12792,9 @@ static void test_fat32_hive_sets_unreadable_aside(void)
 {
     static struct hx_fixture h;
     char keep[24], note[24];
-    /* REGU; the hive and the second journal; set 4; the checksum */
-    uint32_t said[4] = { 0x55474552u, (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG2), 4u, 0 };
+    /* REGU; not read; set 4; to be renamed; the checksum */
+    uint32_t said[5] = { 0x55474552u, (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG2), 4u,
+                         (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG2), 0 };
     char with[32];
     uint8_t held = 9, stale = 9;
     uint32_t i;
@@ -12849,7 +12850,7 @@ static void test_fat32_hive_sets_unreadable_aside(void)
     memcpy(with, h.log[1], 13);
     memcpy(with + 13, ".kept4", 7);
     TEST_ASSERT_EQ(vfs_rename(h.hive, keep), 0, "the hive is set aside, the journal not yet");
-    said[3] = kcrc32(said, 12u);
+    said[4] = kcrc32(said, 16u);
     TEST_ASSERT_EQ(hx_write(note, 0, sizeof(said), said), (int)sizeof(said), "as noted before");
     keep[13] = '5';
     TEST_ASSERT_EQ(vfs_unlink(keep), 0, "with one more free");
@@ -12866,8 +12867,10 @@ static void test_fat32_hive_sets_unreadable_aside(void)
 static void test_fat32_hive_set_is_whole(void)
 {
     static struct hx_fixture h;
+    static uint8_t was[HX_FILE];
     char keep[4][24], note[24];
-    uint32_t said[4] = { 0x55474552u, (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG1), 1u, 0 };
+    uint32_t said[5] = { 0x55474552u, (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG1), 1u,
+                         (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG1), 0 };
     uint8_t held = 9, stale = 9;
     uint32_t i, there;
 
@@ -12886,7 +12889,7 @@ static void test_fat32_hive_set_is_whole(void)
     TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
 
     TEST_ASSERT_EQ(vfs_rename(h.hive, keep[0]), 0, "the hive is set aside, its journal not yet");
-    said[3] = kcrc32(said, 12u);
+    said[4] = kcrc32(said, 16u);
     TEST_ASSERT_EQ(hx_write(note, 0, sizeof(said), said), (int)sizeof(said), "as noted");
     h.fx.fail_sync = 1;
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 1 && vfs_name_state(note) == VFS_NAME_PRESENT,
@@ -12910,6 +12913,18 @@ static void test_fat32_hive_set_is_whole(void)
     for (i = there = 0; i < 4u; i++)
         there += vfs_name_state(keep[i]) == VFS_NAME_PRESENT ? 1u : 0u;
     TEST_ASSERT_EQ(there, 4u, "with a copy of each other file");
+
+    /* A hive put back by hand between two renames does not replace the one that is kept. */
+    TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_read(h.hive, 0, HX_FILE, was) == (int)HX_FILE, "a save");
+    keep[0][13] = '3';
+    TEST_ASSERT(vfs_rename(h.hive, keep[0]) == 0 && hx_write(keep[0], HX_VALUE_AT, 1u, "k") == 1, "its hive is kept");
+    said[2] = 3u;
+    said[4] = kcrc32(said, 16u);
+    TEST_ASSERT(hx_write(note, 0, sizeof(said), said) == (int)sizeof(said) &&
+                    hx_write(h.hive, 0, HX_FILE, was) == (int)HX_FILE,
+                "a journal is still to come, and a hive is back");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && h.kept == 3u, "the next start ends that");
+    TEST_ASSERT(hx_at(keep[0]) == 'k' && hx_at(h.hive) == 'R', "and leaves both");
     hx_close(&h);
 }
 
@@ -13077,7 +13092,7 @@ static void test_fat32_hive_newer_backup_is_kept(void)
 {
     static struct hx_fixture h;
     char keep[24];
-    uint32_t version = 0;
+    uint32_t version = 0, i, made = 0;
     uint8_t held = 9, stale = 9;
 
     if (hx_open(&h) != 0)
@@ -13088,7 +13103,15 @@ static void test_fat32_hive_newer_backup_is_kept(void)
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0, "beside a backup of a newer format the hive loads");
     memcpy(keep, h.bak, 12);
     memcpy(keep + 12, ".kept1", 7);
-    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0, "and saves");
+    for (i = 1u; i <= 9u; i++) {
+        keep[17] = (char)('0' + i);
+        made += hx_write(keep, 0, 1u, "k") == 1 ? 1u : 0u;
+    }
+    TEST_ASSERT_EQ(made, 9u, "with every name to keep it by taken");
+    TEST_ASSERT(hx_save(&h, 'Q') != 0 && hx_at(h.hive) == 'P' && hx_at(h.bak) == 'O', "a save fails, and leaves it");
+    keep[17] = '1';
+    TEST_ASSERT_EQ(vfs_unlink(keep), 0, "with one name free");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0, "the next one succeeds");
     TEST_ASSERT(hx_read(keep, 4u, 4u, &version) == 4 && version == HIVE_VERSION + 1u && hx_at(keep) == 'O',
                 "which is kept as it was");
     TEST_ASSERT(hx_at(h.bak) == 'Q', "beside a new one");

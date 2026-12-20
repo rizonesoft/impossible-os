@@ -444,10 +444,16 @@ static int hive_write_log(const char *path, hive_log_header_t *log)
 #define HIVE_NOTE_MAGIC 0x55474552U     /* "REGU" in little-endian */
 typedef struct {
     uint32_t magic;
-    uint32_t files;         /* a bit for each enum hive_copy */
-    uint32_t kept;          /* the number of the set they are being renamed into, or 0 */
-    uint32_t checksum;      /* CRC32 of the three above */
+    uint32_t files;         /* not read at the last start: a bit for each enum hive_copy */
+    uint32_t kept;          /* the number of the set that is being kept, or 0 */
+    uint32_t moves;         /* the files that set takes by renaming them */
+    uint32_t checksum;      /* CRC32 of the four above */
 } hive_note_t;
+
+static uint32_t hive_note_sum(const hive_note_t *note)
+{
+    return kcrc32(note, (uint32_t)__builtin_offsetof(hive_note_t, checksum));
+}
 
 /* What the last start noted, in NOTE: 0, or -1 with nothing in it when a note is there that
  * does not say. */
@@ -461,8 +467,8 @@ static int hive_note_read(const char *path, hive_note_t *note)
         return vfs_name_state(path) == VFS_NAME_ABSENT ? 0 : -1;
     n = vfs_read(f.node, 0, sizeof(*note), (uint8_t *)note);
     hive_close(&f);
-    if (n == (int)sizeof(*note) && note->magic == HIVE_NOTE_MAGIC && note->checksum == kcrc32(note, 12u) &&
-        note->kept <= HIVE_KEPT_MAX)
+    if (n == (int)sizeof(*note) && note->magic == HIVE_NOTE_MAGIC && note->kept <= HIVE_KEPT_MAX &&
+        note->checksum == hive_note_sum(note))
         return 0;
     __builtin_memset(note, 0, sizeof(*note));
     return -1;
@@ -475,7 +481,7 @@ static int hive_note_write(const char *path, hive_note_t *note)
     int rc;
 
     note->magic = HIVE_NOTE_MAGIC;
-    note->checksum = kcrc32(note, 12u);
+    note->checksum = hive_note_sum(note);
     rc = hive_write_file(path, note, sizeof(*note));
     if (note->files == 0 && note->kept == 0)
         rc &= vfs_unlink(path);
@@ -484,60 +490,77 @@ static int hive_note_write(const char *path, hive_note_t *note)
     return rc;
 }
 
-/* *N is the first number no file of the hive at PATH is kept under, 0 when all are taken.
- * 0, or -1 when the folder could not be read. */
-static int hive_kept_free(const char *path, uint32_t *n)
+/* The first number no file of the hive at PATH is kept under; 0 when all are taken, or when
+ * the folder could not be read. */
+static uint32_t hive_kept_free(const char *path)
 {
     char at[HIVE_PATH_MAX];
-    uint32_t c;
+    uint32_t n, c;
 
-    for (*n = 1u; *n <= HIVE_KEPT_MAX; (*n)++) {
+    for (n = 1u; n <= HIVE_KEPT_MAX; n++) {
         for (c = 0; c < HIVE_COPIES; c++) {
             int state;
 
-            hive_kept_path(path, (enum hive_copy)c, *n, at);
-            state = (int)vfs_name_state(at);
-            if (state == (int)VFS_NAME_PRESENT)
+            hive_kept_path(path, (enum hive_copy)c, n, at);
+            state = vfs_name_state(at);
+            if (state == VFS_NAME_PRESENT)
                 break;
-            if (state != (int)VFS_NAME_ABSENT)
-                return -1;
+            if (state != VFS_NAME_ABSENT)
+                return 0;
         }
         if (c == HIVE_COPIES)
-            return 0;
+            return n;
     }
-    *n = 0;
     return 0;
 }
 
-/* Keep the files of SET under new names: those in FILES, which cannot be read, by renaming
- * them, the others as copies, because a file that reads again some day may make sense only
- * with them. The number the names end in, or 0 when it is not all done. The number is in
- * the note at PATH before anything has a name with it, and stays there until the set is
- * whole: a start that finds it does all that is left, and no save comes between. */
-static uint32_t hive_set_aside(hive_set_t *set, uint32_t files, hive_note_t *note, const char *path)
+/* Keep the files of SET under new names: those that cannot be read, now and at the last
+ * start, by renaming them, the others as copies, because a file that reads again some day
+ * may make sense only with them. The number the names end in, or 0 when it is not all done.
+ * NOTE, at PATH, has the number and the files to rename before anything has a name with it,
+ * until the set is whole: a start that finds it does all that is left, and no save comes
+ * between. A file that has its new name is never written again. */
+static uint32_t hive_set_aside(hive_set_t *set, uint32_t unread, hive_note_t *note, const char *path)
 {
+    const uint32_t moves = note->moves;
     char from[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
-    uint32_t c;
+    uint32_t c, done = 0;
 
     for (c = 0; c < HIVE_COPIES; c++)
-        if (!(files & (1u << c)) && (set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY))
+        if (set->rc[c] == HIVE_NO_MEMORY || ((unread & (1u << c)) && !(note->files & (1u << c))))
             return 0;
     if (note->kept == 0) {
-        if (hive_kept_free(set->path, &note->kept) != 0)
-            note->kept = 0;
+        note->kept = hive_kept_free(set->path);
         if (note->kept == 0)
             return 0;
-        note->files = files;
+        note->moves = unread;
         if (hive_note_write(path, note) != 0)
             return 0;               /* it may be on the disk all the same */
+    } else {
+        for (c = 0; c < HIVE_COPIES; c++) {
+            int state;
+
+            if (!(moves & (1u << c)))
+                continue;
+            hive_kept_path(set->path, (enum hive_copy)c, note->kept, to);
+            state = vfs_name_state(to);
+            if (state == VFS_NAME_PRESENT)
+                done |= 1u << c;
+            else if (state != VFS_NAME_ABSENT)
+                return 0;
+            else if (set->at[c].buf)
+                note->moves &= ~(1u << c);      /* it reads after all: a copy will do */
+        }
+        if (note->moves != moves && hive_note_write(path, note) != 0)
+            return 0;
     }
     for (c = 0; c < HIVE_COPIES; c++) {
         hive_kept_path(set->path, (enum hive_copy)c, note->kept, to);
-        if (set->at[c].buf && hive_write_file(to, set->at[c].buf, set->at[c].have) != 0)
+        if (set->at[c].buf && !(done & (1u << c)) && hive_write_file(to, set->at[c].buf, set->at[c].have) != 0)
             return 0;
     }
     for (c = 0; c < HIVE_COPIES; c++) {
-        if (!(files & (1u << c)))
+        if (!(note->moves & ~done & (1u << c)) || set->rc[c] != HIVE_UNREAD)
             continue;
         hive_copy_path(set->path, (enum hive_copy)c, from);
         hive_kept_path(set->path, (enum hive_copy)c, note->kept, to);
@@ -574,12 +597,12 @@ static uint32_t hive_keep_unread(hive_set_t *set)
         return 0;                   /* no memory to read it: it stays for the next start */
     last = note.files;
     if ((unread & last) || note.kept != 0)
-        n = hive_set_aside(set, unread & last, &note, path);
+        n = hive_set_aside(set, unread, &note, path);
     left = hive_unread_files(set);
     if (left != last || n != 0 || noted != 0) {
         note.files = left;
         if (n != 0)
-            note.kept = 0;
+            note.kept = note.moves = 0;
         if (hive_note_write(path, &note) != 0)
             note.kept |= n;
     }
@@ -830,28 +853,29 @@ static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, cons
 }
 
 /* Put the last whole state in the backup: 0, or -1, and then the hive is not to be touched.
- * One that has to be kept is renamed first, while there is a free name for it; one that
- * cannot be written over is made anew. The new journal is on the device, so a crash between
- * the two costs nothing. */
+ * One that has to be kept is renamed first, and stays when there is no free name for it;
+ * one that cannot be written over is made anew. The new journal is on the device, so a crash
+ * between the two costs nothing. */
 static int hive_back_up(const hive_set_t *set, const hive_image_t *old)
 {
     const hive_image_t none = { 0 };
-    const int keep = hive_bak_kept(set);
     char path[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
-    uint32_t n = 0;
 
-    if (keep && hive_kept_free(set->path, &n) != 0)
-        return -1;
     hive_copy_path(set->path, HIVE_COPY_BAK, path);
-    if (n != 0) {
+    if (hive_bak_kept(set)) {
+        const uint32_t n = hive_kept_free(set->path);
+
         hive_kept_path(set->path, HIVE_COPY_BAK, n, to);
-        if (vfs_rename(path, to) != 0)
+        if (n == 0 || vfs_rename(path, to) != 0) {
+            klog(LOG_ERROR, "hive", "No other name for the backup '%s', which has to be kept", path);
             return -1;
+        }
         klog(LOG_WARN, "hive", "Backup '%s' kept as '%s'", path, to);
-    }
-    if (!keep && hive_write_over(path, old, &set->at[HIVE_COPY_BAK]) == 0)
+    } else if (hive_write_over(path, old, &set->at[HIVE_COPY_BAK]) == 0) {
         return 0;
-    (void)vfs_unlink(path);
+    } else {
+        (void)vfs_unlink(path);
+    }
     return hive_write_over(path, old, &none);
 }
 
