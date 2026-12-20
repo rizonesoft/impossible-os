@@ -1088,7 +1088,9 @@ A program that registers itself writes several values that only make sense as a 
 
 > **User impact:** on a machine with no memory for one more thread at that moment of the boot, the system worker never starts: no drive or error counts in the registry, no clock drift watch, no NTP discipline and no Secure Boot check until a restart.
 
-Section 14 (Registry SMP Synchronization) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 14 (Registry SMP Synchronization) stopped its review chain with this open; the performance pass of section 20 added two costs.
+
+**Approach:** the start of the worker is one attempt that either makes its thread or leaves a timer behind. The timer's DPC runs on the thread for deferred calls, which the boot cannot go on without, so it may make a task. It tries again after 1 s, then twice as long each time, at most 60 s, for as long as the machine runs. The jobs are registered at boot whether the worker started or not: a registration only fills a slot, and a job that is due when the worker starts runs at once. The attempt never waits for the new thread; only the boot's own call does. The state of the worker is one structure, so a test runs the same code on a worker of its own and no task is made.
 
 - [ ] [plan-delivery] AHCI registry publication can stop permanently at boot
   - P2, completion pass at `dbb4dcb6a`, `src/kernel/main/boot_desktop.c:152-162`
@@ -1096,6 +1098,9 @@ Section 14 (Registry SMP Synchronization) stopped its review chain (the spiral d
 - [ ] Two costs left by the batched registry calls (P3, performance pass of section 20 at `a5e4a3c56`):
   - an App Paths lookup for the executable alone does not look for `Path` too (`src/kernel/env_apppaths.c:134`)
   - the registry's copy for an environment is freed before its variables are expanded (`src/kernel/env.c:3822`)
+- [ ] Every job of the boot is registered once, with or without a worker: Secure Boot check, clock watchdog, time discipline, disk reports
+- [ ] The memory-pressure and anti-rollback retries register too when the worker is not there yet, as it comes later
+- [ ] Tests on a worker of their own: first start refused, next one runs a registered job; refusals wait longer, up to the limit; one thread for two callers
 - [ ] Commit: `"kworker: a worker that could not be made at boot is made later"`
 
 **Test checkpoint:** with the first task creation refused through a seam, a registered job runs after the next attempt, and each job is registered once.
