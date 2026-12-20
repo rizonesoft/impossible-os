@@ -53,7 +53,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 | ⭐  | Order | Deliverable                                              | Depends On       | Status |
 | --- | :---: | -------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                      | TODO-14 §14, §17 |  [/]   |
+| ⭐  |   1   | Registry settings survive a restart                      | TODO-14 §14, §17 |  [x]   |
 | 💎  |   2   | Registry save/restore hive bodies and transactional load | §1               |  [ ]   |
 | 💎  |   3   | Quota enforcement and job memory accounting              | --               |  [ ]   |
 | 💎  |   4   | Module identity and ELF unwind registration              | --               |  [ ]   |
@@ -158,6 +158,20 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 - [x] Commit: `"registry: settings survive a restart"`
 
 **Test checkpoint:** a setting written before a restart is read after it and after a power cut; the lazy writer saves without the desktop waiting. Test on: QEMU TCG (timing-sensitive ordering), QEMU KVM, bare metal.
+
+> **Test runner:** `scripts/debug/kernel/run-abi-tests.bat` and `scripts/debug/kernel/run-fs-tests.bat`; all PASS. The restart itself is proven by the trend legs of `scripts/test-smoke-matrix.sh`, which start one machine three times.
+> **Notes:**
+> - Shipped: boot loads the hives, then adds the defaults that are missing; a kernel thread saves what changed every 5 s; shutdown saves the rest; each boot is numbered (`BootId`).
+> - Integrates: the idle, log, heap and code page settings are read after the load; facts of this boot live in volatile keys and never reach a file.
+> - A hive copy that is damaged, unreadable or too large gives way to the next one, and one that may be newer than the loaded tree is never saved over.
+> - Canonical doc: [Registry](../../docs/kernel/registry.md).
+> - Scope boundary: two journals are section 7, one-shot entropy section 8, file system crash ordering 05-storage-filesystems/TODO-06; bare metal has not been run.
+
+> **Verified:** 2026-12-20 | commit `b1ac878a6` | 60/61 items | build OK | tests 96680 kernel PASS, CI parity 96648 PASS | boot matrix 52/52 legs PASS
+> **Deferred:** [M] The VirtIO disk driver reads its settings before the registry is there (reason: infra) -> XREF: 05-storage-filesystems/TODO-01 §9 (item: "One entry point, called after the hives and the defaults are in" at line 210)
+> **Accepted:** [L] A start that loads a journal checks the hive beside it in full (reason: scope) -> XREF: 02-kernel-core/TODO-14 §18 (item: "A start that loads a journal only asks whether the hive beside it can be read" at line 988)
+> **Accepted:** [L] Loading a new key searches for each value it adds (reason: scope) -> XREF: 02-kernel-core/TODO-14 §18 (item: "Loading a new key's values does not search for each one" at line 990)
+> **Quality reviewed:** 2026-12-20 | Astra, 23 passes (6 plan, 4 round, 7 performance, 1 completion, 5 reconciliation) | rounds stopped by the spiral detector, their findings fixed; reconciliation clean and performance P3 at `b1ac878a6`, both over the final source | scope: kernel-code-quality
 
 ---
 
@@ -298,8 +312,9 @@ An administrator can offer entropy once through the registry. Once hives are sav
 
 | ⭐  | Feature                              | 🪟 Win11             | 🐧 Linux                 | 🚀 Impossible OS                        |
 | --- | ------------------------------------ | -------------------- | ------------------------ | --------------------------------------- |
-| 💎  | Registry/config store SMP-safe       | ✅ CM lock hierarchy | ✅ per-subsystem locking | ⬜ §1 no lock in the tree today         |
-| 💎  | Hive journal with dual-log recovery  | ✅ `.LOG1`/`.LOG2`   | ⚠️ no direct analogue    | ⬜ §1 matches the NT scheme             |
+| 💎  | Registry/config store SMP-safe       | ✅ CM lock hierarchy | ✅ per-subsystem locking | ✅ one lock over the tree (TODO-14 §14) |
+| 💎  | Settings survive a restart           | ✅ lazy writer       | ✅ files under `/etc`    | ✅ §1 saved in 5 s and at shutdown      |
+| 💎  | Hive journal with dual-log recovery  | ✅ `.LOG1`/`.LOG2`   | ⚠️ no direct analogue    | ⚠️ one journal and a backup; two are §7 |
 | 💎  | Working-set / commit limits enforced | ✅ enforced          | ✅ cgroups + rlimits     | ⚠️ §3 stored and returned, not enforced |
 | 💎  | ELF unwind data registered           | ⚠️ PE-only by design | ✅ `.eh_frame_hdr`       | ⬜ §4 PE has `.pdata`, ELF has nothing  |
 | ⭐  | Fault-recoverable usercopy contract  | ✅ SEH probe         | ✅ `copy_from_user`      | ✅ §5 shipped; callers not yet using it |
