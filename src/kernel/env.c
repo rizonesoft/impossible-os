@@ -3695,7 +3695,7 @@ static int env_expand_path(struct task *t, const struct env_expand_list *l, char
     uint32_t at = l->user_at;
     int len, sep, all;
 
-    if (at > end || (at && raw[at - 1u] != ';'))
+    if (at >= end || (at && raw[at - 1u] != ';'))
         return env_expand_part(t, raw, 0, end, 0, out, 0);      /* not what was joined: left alone */
     len = env_expand_part(t, raw, 0, at ? at - 1u : 0u, l->base_expand, out, 0);
     if (len < 0 || len > (int)ENV_VALUE_MAX)
