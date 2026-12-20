@@ -529,7 +529,8 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 
 ## 13. CreateEnvironmentBlock / DestroyEnvironmentBlock
 
-- [/] `env_create_block()` -- Win32 `CreateEnvironmentBlock` (`src/kernel/env.c`): self-describing sorted UTF-16 block; `htoken==NULL && inherit` snapshots the caller env under `environ_lock`. Other branches return `ENV_ERR_UNSUPPORTED`.
+- [x] A block of the environment, as Win32 `CreateEnvironmentBlock` gives it (env_create_block): a self-describing, sorted UTF-16 block
+  - Without a token, `inherit` snapshots the caller's variables under `environ_lock`, and without it the block holds the machine's alone. With a token: the per-user item below.
 - [x] `env_destroy_block()` -- Win32 `DestroyEnvironmentBlock`: pointer-only free via a hidden `{magic,wchars}` header (no kernel `LocalAlloc`); NULL is a no-op; called once with a live `env_create_block` pointer (Win32 contract).
 - [/] `ExpandEnvironmentStringsForUser()` -- Win32 `ExpandEnvironmentStringsForUserW` (`nt_rtlenv.c`): `htoken==NULL` expands the caller block via `RtlExpandEnvironmentStrings_U`; `htoken!=NULL` returns `STATUS_NOT_SUPPORTED`.
 - [x] **Profile-load policy honored:** a token needing HKCU vars without a loaded profile returns documented failure (`ENV_ERR_UNSUPPORTED`/`STATUS_NOT_SUPPORTED`); no profile path invented (MS Learn: user vars apply only after `LoadUserProfile`).
@@ -1022,7 +1023,8 @@ The `source` / `.` command (section 8 above) remains a differentiator over Windo
 - [ ] **Sorted block**: `GetEnvironmentStrings()` output is alphabetically sorted; insert `ZZZ` then `AAA`; `AAA` must appear before `ZZZ` in the block.
 - [ ] **PATHEXT**: set `PATHEXT=.CMD;.EXE`; create both `test.cmd` and `test.exe` in `C:\Impossible\Bin\`; type `test` in shell; `test.cmd` must be selected (`.CMD` first in PATHEXT).
 - [ ] **Hidden drive vars**: after `SetCurrentDirectory("D:\\Docs")`, `GetEnvironmentStrings()` block contains `=D:=D:\Docs` before any letter-named variable.
-- [ ] **CreateEnvironmentBlock**: `env_create_block(caller, NULL, 1, &blk)` returns a sorted UTF-16 caller-env block; `env_destroy_block(blk)` frees via the pointer alone; non-NULL token / no-inherit returns `ENV_ERR_UNSUPPORTED` (deferred).
+- [ ] **CreateEnvironmentBlock**: `env_create_block(caller, NULL, 1, &blk)` gives the caller's variables as a sorted UTF-16 block, and `env_destroy_block(blk)` frees it by the pointer alone
+  - Without inheritance it gives the machine's alone; a non-NULL token returns `ENV_ERR_UNSUPPORTED`
 - [ ] **SearchPathW**: `SearchPathW(NULL, L"notepad", L".exe", ...)` → finds `C:\Impossible\System32\notepad.exe`; `SearchPathW(NULL, L"nonexistent", L".exe", ...)` → returns 0, `GetLastError() == ERROR_FILE_NOT_FOUND`.
 - [ ] **CommandLineToArgvW**: `CommandLineToArgvW(L"a.exe \"hello world\" test", &argc)` → `argc==3`, `argv[0]=="a.exe"`, `argv[1]=="hello world"`, `argv[2]=="test"`.
 - [x] **Security sanitization** (§16): a High/System task reads `LD_PRELOAD` as absent and `env_build_block` omits it; `env_sanitize_for_elevation` strips blocklisted vars. Elevated-CHILD strip deferred (TODO-12 §7, TODO-15 §9).
