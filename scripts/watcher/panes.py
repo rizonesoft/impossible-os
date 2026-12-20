@@ -408,6 +408,14 @@ def box_state(screen, message):
     return HELD if _wrapped_equal(pairs, message.strip(), width) else OTHER
 
 
+def codex_holds(screen, message):
+    """Whether Codex's input box still holds MESSAGE. Codex draws no rule lines: its box is the last row that opens with
+    U+203A, and a submitted message is drawn the same way above it, so only that last row decides. The message's first
+    30 characters are compared, which every usable pane shows on one row."""
+    rows = [line for line in screen.splitlines() if line.startswith("\u203a")]
+    return bool(rows) and bool(message.strip()) and rows[-1][1:].strip().startswith(message.strip()[:30].strip())
+
+
 def _rule_width(line, least=8):
     """The columns a rule line spans (its indent and its run of U+2500), or 0 when LINE does not open with such a run.
     Anything after the run (another program's art) is not the rule."""
@@ -452,6 +460,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--box"] and len(argv) == 2:
         print(box_state(typed_only(sys.stdin.read()), argv[1]))   # the state as a word: an error prints none, so it is never a state
+        return 0
+    if argv[:1] == ["--codex-box"] and len(argv) == 2:
+        print(HELD if codex_holds(sys.stdin.read(), argv[1]) else OTHER)
         return 0
     root = _root()
     try:

@@ -619,6 +619,49 @@ def test_an_antigravity_writer_gets_alt_m_and_codex_does_not(tmp_path, servers):
         assert sent[-2:] == (["Enter", "M-m"] if engine == "agy" else sent[-2:]) and ("M-m" in sent) == (engine == "agy"), sent
 
 
+FAKE_CODEX = """import os, sys, tty
+tty.setraw(0)
+buf, drops, sent = "", {drops}, ""
+def draw():
+    sys.stdout.write("\\x1b[2J\\x1b[H" + sent + "\\u203a " + (buf or "Ask Codex to do anything") + "\\r\\n  model\\r\\n")
+    sys.stdout.flush()
+draw()
+while True:
+    c = os.read(0, 1).decode(errors="ignore")
+    if c not in "\\r\\n":
+        buf += c
+    elif drops:
+        drops -= 1
+    elif buf:
+        sent, buf = "\\u203a " + buf + "\\r\\n", ""
+    draw()
+"""
+
+
+def test_a_codex_box_that_dropped_the_enter_gets_it_again(tmp_path, servers):
+    """2026-12-20, twice: Codex dropped the Enter (compacting, then a question open) and the steer waited in its box."""
+    for drops, enters, word in ((0, 1, "submitted into"), (2, 3, "submitted into"), (99, None, "left unsubmitted")):
+        case = tmp_path / f"d{drops}"
+        case.mkdir()
+        sock = servers(f"cdx{drops}")
+        fake = case / "fake.py"
+        fake.write_text(FAKE_CODEX.format(drops=drops))
+        writer = _session(sock, "s-c", ["bash", "-c", f"exec -a codex {sys.executable} {fake}"])
+        _wait_cmd(sock, writer, "codex")
+        _tmux(sock, "set-environment", "-t", "=s-c", "IMPOSSIBLE_OS_WRITER_PANE", writer)
+        root = _registry_root(case, [{"name": "w9", "kind": "session", "engine": "codex",
+                                      "repository": "../c", "session": "s-c", "server": sock}])
+        env = {**_steer_env(tmp_path, root), "STEER_DEADLINE_SECS": "12",
+               "PATH": f"{_shim(case, 99)}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
+        r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "w9", "hello"], env=env,
+                           capture_output=True, text=True, timeout=60)
+        pressed = sum(k.rstrip().endswith("Enter") for k in _keys(case))
+        assert r.returncode == 3 and word in r.stderr, (drops, r.stderr)
+        assert pressed == enters if enters else pressed > 3, (drops, _keys(case))
+        log = (root / ".claude/overnight/watcher/steering.log").read_text()
+        assert ("(typed, not submitted)" in log) == (enters is None), log
+
+
 def test_two_steers_to_one_writer_never_interleave(tmp_path, servers):
     sock = servers("conc")
     exe = tmp_path / "codex"

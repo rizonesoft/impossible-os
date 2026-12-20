@@ -4,8 +4,8 @@
 # Targets come from .conclave/sessions.toml (scripts/watcher/sessions.py). Exit 0: delivered (Claude Code's input box read empty, then holding exactly the
 # steer, then empty after Enter). Exit 3, two outcomes the message names: "submitted, unverified" (a writer whose box
 # cannot be read, Codex or Antigravity, or a Claude box not confirmed empty after Enter) or "left unsubmitted" (typed
-# into a Claude box that then did not hold exactly the steer, so no Enter was pressed): check that pane at the next
-# check. Exit 2: the target is not listed. Exit 1: not delivered (nothing typed, or typed and failed).
+# into a Claude box that then did not hold exactly the steer, so no Enter was pressed, or a Codex box that kept the steer
+# through every Enter): check that pane at the next check. Exit 2: the target is not listed. Exit 1: not delivered (nothing typed, or typed and failed).
 # Nothing is logged as delivered unless it was.
 #
 # Types the instruction into the writer's own pane so it lands mid-turn: a run turn can last hours
@@ -101,8 +101,8 @@ wait=$(left)
 [ "$(bounded python3 "$HERE/panes.py" --resolve "$NAME" 2>/dev/null)" = "$LINE" ] \
   || { echo "the writer of $NAME changed since it was resolved; not delivered" >&2; exit 1; }
 if [ "$ENGINE" != claude ]; then
-  # Only Claude Code's input box can be read (panes.py --box). Any other engine gets the text, one Enter and an
-  # honest "unverified": an unreadable box proves nothing either way.
+  # Only Claude Code's input box can be read whole (panes.py --box). Any other engine gets the text, one Enter and an
+  # honest "unverified": an unreadable box proves nothing either way. Codex's box can still show that it holds the steer.
   type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
   sleep 1
   entered=1
@@ -110,6 +110,19 @@ if [ "$ENGINE" != claude ]; then
   # Antigravity queues typed text until its step ends; Alt+M sends it now.
   if [ "$ENGINE" = agy ]; then
     tm send-keys -t "$PANE" M-m || { echo "typed into $NAME ($PANE), but sending it now (Alt+M) failed; not delivered" >&2; exit 1; }
+  fi
+  # Codex can drop the Enter while it compacts or has a question open, and the steer then waits in its box unseen (twice
+  # on 2026-12-20). Enter goes in again only while a fresh capture shows the box still opening with this steer.
+  if [ "$ENGINE" = codex ]; then
+    while sleep 1; screen=$(tm capture-pane -p -t "$PANE" 2>/dev/null) \
+          && [ "$(printf '%s' "$screen" | python3 "$HERE/panes.py" --codex-box "$MSG" 2>/dev/null)" = held ]; do
+      if [ "$(left)" -le 3 ]; then
+        log "(typed, not submitted) "
+        echo "typed into $NAME ($PANE), but its input box still holds the steer after repeated Enters: left unsubmitted, unverified" >&2
+        exit 3
+      fi
+      tm send-keys -t "$PANE" Enter || break
+    done
   fi
   log "(typed, unverified) "
   echo "typed and submitted into $NAME ($PANE), ${ENGINE:-unknown engine} input not readable: unverified" >&2
