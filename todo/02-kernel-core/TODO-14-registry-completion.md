@@ -87,7 +87,7 @@ title: "TODO-14 -- Registry System Completion"
 | 💎  |  18   | Review follow-up: a delete checks the listing it reads -- 1 left when the review chain of section 17 stopped | §17, D05 T06 §1           |  [ ]   |
 | 💎  |  19   | Registry values of any Windows size (16,383-character names, 1 MiB data)                                     | §1, §14                   |  [ ]   |
 | 💎  |  20   | Registry writes that belong together (several values in one step)                                            | §14                       |  [x]   |
-| 💎  |  21   | Review follow-up: Registry SMP Synchronization -- 1 left when its review chain stopped                       | §14                       |  [ ]   |
+| 💎  |  21   | Review follow-up: Registry SMP Synchronization -- 1 left when its review chain stopped                       | §14                       |  [x]   |
 
 > 💎 = parity work -- matches what Windows 11 and Linux already do.
 > ⭐ = exclusive work -- Impossible OS is superior or first.
@@ -1104,49 +1104,61 @@ Section 14 (Registry SMP Synchronization) stopped its review chain with this ope
 
 **Test checkpoint:** `SMOKE_DEGRADE=kworker bash scripts/test-smoke.sh` passes: the log shows the refusal, the monitor waiting, one worker made later and the jobs that waited; the sched suite passes.
 
+> **Test runner:** `scripts/debug/kernel/run-sched-tests.bat` (the start, its retries and a job), `run-abi-tests.bat` (App Paths, environment) and `SMOKE_DEGRADE=kworker bash scripts/test-smoke.sh`; all PASS.
+
+> **Notes:**
+> - Shipped: a system worker that could not be made is tried again from a timer, after 1 s and then twice as long each time, at most 60 s.
+> - Integrates: the boot registers its four periodic jobs either way, and the Secure Boot and clock lines say when they wait.
+> - Downstream: a debug boot argument, `test_fail_kworker`, refuses the first start; the boot matrix has 53 legs.
+> - Canonical doc: [IRQL, DPCs and Timers](../../docs/kernel/irql-dpc.md) and [Registry](../../docs/kernel/registry.md).
+> - Scope boundary: the memory-pressure and anti-rollback retries still ask for a running worker.
+> **Verified:** 2026-12-20 | commit `66cee9512` | 9/9 items | build OK | tests 96857 kernel PASS, CI parity 96825 PASS | boot matrix 53/53 legs PASS
+> **Quality reviewed:** 2026-12-20 | Astra, 6 passes (1 plan, 3 round, 1 performance, 1 completion) | round and performance P3 at `66cee9512`, completion clean | scope: kernel-code-quality
+
 ---
 
 ## OS Comparison
 
-| ⭐  | Feature                               | 🪟 Win11                     | 🐧 Linux                          | 🚀 Impossible OS                                        |
-| --- | ------------------------------------- | ---------------------------- | --------------------------------- | ------------------------------------------------------- |
-| 💎  | Hierarchical typed key/value store    | ✅ Full                      | ⚠️ dconf (GNOME), ini files       | ✅ Done -- `reg_key_t` tree                             |
-| 💎  | Win32 `RegXxx` API                    | ✅ Native                    | ❌ N/A                            | ✅ Done -- complete native API                          |
-| 💎  | Persistent hive + crash-safe WAJ      | ✅ `.LOG1`/`.LOG2`           | ⚠️ dconf binary db, no WAJ        | ✅ `.hive.log` WAJ, payload checksum (§17)              |
-| 💎  | Several values written in one step    | ⚠️ KTM, deprecated           | ❌ N/A                            | ✅ `reg_put_values`, in memory, kernel callers (§20)    |
-| 💎  | Key `LastWriteTime` (FILETIME)        | ✅ Every key                 | ❌ N/A                            | ✅ FILETIME read-time (§1)                              |
-| 💎  | KEY_* access rights enforcement       | ✅ Full                      | ❌ N/A                            | 🔄 handle-mask enforced (§1); DACL SeAccessCheck T15 §5 |
-| 💎  | Registry symlinks (REG_LINK)          | ✅ CurrentControlSet, etc.   | ❌ N/A                            | ⚠️ Resolution done; API ⬜ §12                          |
-| 💎  | `RegCopyTree` / `RegRenameKey`        | ✅ Full                      | ❌ N/A                            | ✅ Done -- recursive copy + in-place rename (§2)        |
-| 💎  | Volatile keys (`REG_OPTION_VOLATILE`) | ✅ Full                      | ❌ N/A                            | ✅ Done -- RAM-only, no-persist (§2)                    |
-| 💎  | `RegSaveKey` / `RegRestoreKey`        | ✅ SeBackup/SeRestore        | ❌ N/A                            | 🔄 fail-closed; body T15 §2 (§2)                        |
-| ⭐  | KCB hot-key close-cache               | ✅ CmpCache pushlock         | ❌ N/A                            | ✅ Done -- 32-entry LRU (§2)                            |
-| 💎  | Change notifications                  | ✅ `RegNotifyChangeKeyValue` | ⚠️ inotify (file-level)           | 🔄 callback engine (§3); Win32 event path §4            |
-| 💎  | `REG_NOTIFY_THREAD_AGNOSTIC`          | ✅ Win8+                     | ❌ N/A                            | ⬜ §3                                                   |
-| 💎  | Full NT registry syscall surface      | ✅ 30+ syscalls              | ❌ No registry concept            | ⬜ §4                                                   |
-| 💎  | `KEY_INFORMATION_CLASS` completeness  | ✅ 10 info classes           | ❌ N/A                            | ⬜ §4                                                   |
-| 💎  | advapi32.dll W variants + HKCR        | ✅ Full                      | ⚠️ Wine reimplements              | ⬜ §5                                                   |
-| 💎  | Registry virtualization               | ✅ Vista+ VirtualStore       | ❌ N/A                            | ⬜ §6                                                   |
-| 💎  | Virtualization control flags          | ✅ `DONT_VIRTUALIZE` etc.    | ❌ N/A                            | ⬜ §6                                                   |
-| 💎  | `.reg` import/export                  | ✅ regedit.exe built-in      | ⚠️ Wine `regedit`                 | ⬜ §6 §7                                                |
-| 💎  | Dual-log WAJ failover                 | ✅ `.LOG1`/`.LOG2`           | ❌ N/A                            | ⬜ §8                                                   |
-| ⭐  | Incremental delta flush               | ❌ Full hive rewrite         | ❌ Full db rewrite                | ⬜ §8                                                   |
-| ⭐  | Change-detail payloads                | ❌ Signal only               | ❌ N/A                            | ⬜ §3                                                   |
-| ⭐  | Priority-based notification dispatch  | ❌ All watchers equal        | ❌ N/A                            | ⬜ §3                                                   |
-| ⭐  | Atomic registry transactions          | ⚠️ KTM deprecated            | ⚠️ dconf change_set (no rollback) | ⬜ §9                                                   |
-| ⭐  | Native pattern-search API             | ❌ Manual enumerate+match    | ❌ N/A                            | ⬜ §9                                                   |
-| ⭐  | Snapshot & diff                       | ❌ Needs RegShot (3rd-party) | ❌ N/A                            | ⬜ §9                                                   |
-| ⭐  | Hive integrity reporter               | ❌ No built-in               | ❌ N/A                            | ⬜ §8                                                   |
-| ⭐  | Idle-time hive compaction             | ❌ No defrag                 | ❌ N/A                            | ⬜ §8                                                   |
-| ⭐  | Per-process registry sandbox          | ❌ HKCU shared               | ❌ N/A                            | ⬜ §4                                                   |
-| ⭐  | Built-in API call tracing             | ❌ Needs ProcMon/ETW         | ❌ N/A                            | ⬜ §5                                                   |
-| ⭐  | Per-PID registry quota                | ❌ Global limit only         | ❌ N/A                            | ⬜ §9                                                   |
-| ⭐  | Memory-mapped hive                    | ❌ Static pool               | ✅ dconf mmap reads               | ⬜ §10                                                  |
-| ⭐  | B-tree cell format                    | ✅ `regf` format             | ❌ N/A                            | ⬜ §10                                                  |
-| ⭐  | Schema-validated keys                 | ❌ No type enforcement       | ⚠️ GSettings XML schemas          | ⬜ §13                                                  |
-| 💎  | SMP-safe registry operations          | ✅ CmpLock pushlock          | ✅ dconf GVDB atomic              | ✅ One lock, whole calls, safe callbacks (§14)          |
-| 💎  | NtFreezeRegistry / NtThawRegistry     | ✅ VSS backup support        | ❌ N/A                            | ⬜ §4                                                   |
-| 💎  | NtInitializeRegistry boot signal      | ✅ SMSS boot sequence        | ❌ N/A                            | ⬜ §4                                                   |
+| ⭐  | Feature                                   | 🪟 Win11                     | 🐧 Linux                          | 🚀 Impossible OS                                        |
+| --- | ----------------------------------------- | ---------------------------- | --------------------------------- | ------------------------------------------------------- |
+| 💎  | Hierarchical typed key/value store        | ✅ Full                      | ⚠️ dconf (GNOME), ini files       | ✅ Done -- `reg_key_t` tree                             |
+| 💎  | Win32 `RegXxx` API                        | ✅ Native                    | ❌ N/A                            | ✅ Done -- complete native API                          |
+| 💎  | Persistent hive + crash-safe WAJ          | ✅ `.LOG1`/`.LOG2`           | ⚠️ dconf binary db, no WAJ        | ✅ `.hive.log` WAJ, payload checksum (§17)              |
+| 💎  | Several values written in one step        | ⚠️ KTM, deprecated           | ❌ N/A                            | ✅ `reg_put_values`, in memory, kernel callers (§20)    |
+| 💎  | Periodic jobs after a failed worker start | Not documented               | ✅ Workqueues retry after 1 s     | ✅ Made later by a timer, jobs wait (§21)               |
+| 💎  | Key `LastWriteTime` (FILETIME)            | ✅ Every key                 | ❌ N/A                            | ✅ FILETIME read-time (§1)                              |
+| 💎  | KEY_* access rights enforcement           | ✅ Full                      | ❌ N/A                            | 🔄 handle-mask enforced (§1); DACL SeAccessCheck T15 §5 |
+| 💎  | Registry symlinks (REG_LINK)              | ✅ CurrentControlSet, etc.   | ❌ N/A                            | ⚠️ Resolution done; API ⬜ §12                          |
+| 💎  | `RegCopyTree` / `RegRenameKey`            | ✅ Full                      | ❌ N/A                            | ✅ Done -- recursive copy + in-place rename (§2)        |
+| 💎  | Volatile keys (`REG_OPTION_VOLATILE`)     | ✅ Full                      | ❌ N/A                            | ✅ Done -- RAM-only, no-persist (§2)                    |
+| 💎  | `RegSaveKey` / `RegRestoreKey`            | ✅ SeBackup/SeRestore        | ❌ N/A                            | 🔄 fail-closed; body T15 §2 (§2)                        |
+| ⭐  | KCB hot-key close-cache                   | ✅ CmpCache pushlock         | ❌ N/A                            | ✅ Done -- 32-entry LRU (§2)                            |
+| 💎  | Change notifications                      | ✅ `RegNotifyChangeKeyValue` | ⚠️ inotify (file-level)           | 🔄 callback engine (§3); Win32 event path §4            |
+| 💎  | `REG_NOTIFY_THREAD_AGNOSTIC`              | ✅ Win8+                     | ❌ N/A                            | ⬜ §3                                                   |
+| 💎  | Full NT registry syscall surface          | ✅ 30+ syscalls              | ❌ No registry concept            | ⬜ §4                                                   |
+| 💎  | `KEY_INFORMATION_CLASS` completeness      | ✅ 10 info classes           | ❌ N/A                            | ⬜ §4                                                   |
+| 💎  | advapi32.dll W variants + HKCR            | ✅ Full                      | ⚠️ Wine reimplements              | ⬜ §5                                                   |
+| 💎  | Registry virtualization                   | ✅ Vista+ VirtualStore       | ❌ N/A                            | ⬜ §6                                                   |
+| 💎  | Virtualization control flags              | ✅ `DONT_VIRTUALIZE` etc.    | ❌ N/A                            | ⬜ §6                                                   |
+| 💎  | `.reg` import/export                      | ✅ regedit.exe built-in      | ⚠️ Wine `regedit`                 | ⬜ §6 §7                                                |
+| 💎  | Dual-log WAJ failover                     | ✅ `.LOG1`/`.LOG2`           | ❌ N/A                            | ⬜ §8                                                   |
+| ⭐  | Incremental delta flush                   | ❌ Full hive rewrite         | ❌ Full db rewrite                | ⬜ §8                                                   |
+| ⭐  | Change-detail payloads                    | ❌ Signal only               | ❌ N/A                            | ⬜ §3                                                   |
+| ⭐  | Priority-based notification dispatch      | ❌ All watchers equal        | ❌ N/A                            | ⬜ §3                                                   |
+| ⭐  | Atomic registry transactions              | ⚠️ KTM deprecated            | ⚠️ dconf change_set (no rollback) | ⬜ §9                                                   |
+| ⭐  | Native pattern-search API                 | ❌ Manual enumerate+match    | ❌ N/A                            | ⬜ §9                                                   |
+| ⭐  | Snapshot & diff                           | ❌ Needs RegShot (3rd-party) | ❌ N/A                            | ⬜ §9                                                   |
+| ⭐  | Hive integrity reporter                   | ❌ No built-in               | ❌ N/A                            | ⬜ §8                                                   |
+| ⭐  | Idle-time hive compaction                 | ❌ No defrag                 | ❌ N/A                            | ⬜ §8                                                   |
+| ⭐  | Per-process registry sandbox              | ❌ HKCU shared               | ❌ N/A                            | ⬜ §4                                                   |
+| ⭐  | Built-in API call tracing                 | ❌ Needs ProcMon/ETW         | ❌ N/A                            | ⬜ §5                                                   |
+| ⭐  | Per-PID registry quota                    | ❌ Global limit only         | ❌ N/A                            | ⬜ §9                                                   |
+| ⭐  | Memory-mapped hive                        | ❌ Static pool               | ✅ dconf mmap reads               | ⬜ §10                                                  |
+| ⭐  | B-tree cell format                        | ✅ `regf` format             | ❌ N/A                            | ⬜ §10                                                  |
+| ⭐  | Schema-validated keys                     | ❌ No type enforcement       | ⚠️ GSettings XML schemas          | ⬜ §13                                                  |
+| 💎  | SMP-safe registry operations              | ✅ CmpLock pushlock          | ✅ dconf GVDB atomic              | ✅ One lock, whole calls, safe callbacks (§14)          |
+| 💎  | NtFreezeRegistry / NtThawRegistry         | ✅ VSS backup support        | ❌ N/A                            | ⬜ §4                                                   |
+| 💎  | NtInitializeRegistry boot signal          | ✅ SMSS boot sequence        | ❌ N/A                            | ⬜ §4                                                   |
 
 After §1--7 + §12 + §14, Impossible OS reaches full Windows 11 parity on every registry feature including access rights, FILETIME timestamps, symlink creation, complete NT syscall surface (30+ syscalls with all info classes), notifications, HKCR, virtualization with control flags, `.reg` I/O, the regedit tool, and SMP-safe concurrent access. Linux has no equivalent in-kernel typed store; it relies on user-space GNOME dconf or scattered ini files.
 Sections §8--10 + §13 deliver exclusive features that exceed Windows 11: incremental delta flush saves I/O on large hives, notification coalescing and change-detail payloads eliminate the need to re-query after a change, atomic transactions fill a gap Windows deprecated, snapshot/diff and search API replace third-party RegShot, hive compaction and mmap make the registry faster, and schema-validated keys provide type enforcement that neither Windows nor Linux offers natively.
