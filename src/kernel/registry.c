@@ -4328,12 +4328,11 @@ enum hive_copy { HIVE_COPY_LOG, HIVE_COPY_MAIN, HIVE_COPY_BAK, HIVE_COPIES };
 static const char *const hive_suffix[HIVE_COPIES] = { ".log", "", ".bak" };
 
 /* The best whole copy of the hive at FILEPATH from *WHICH on, read into IMG, and
- * which it is: 0, or -1 when none is whole. *UNREAD when one before it, or the hive a
- * journal is for, could not be read. Writes nothing: the next save finishes a journal and replaces a damaged hive. */
+ * which it is: 0, or -1 when none is whole. *UNREAD when one before it could not be
+ * read. Writes nothing: the next save finishes a journal and replaces a damaged hive. */
 static int hive_pick(const char *filepath, hive_image_t *img, uint32_t *which, uint8_t *unread)
 {
     char path[HIVE_PATH_MAX];
-    hive_image_t hive;
     int rc;
 
     if (!hive_path_fits(filepath))
@@ -4342,12 +4341,9 @@ static int hive_pick(const char *filepath, hive_image_t *img, uint32_t *which, u
         hive_str_append(path, sizeof(path), filepath, hive_suffix[*which]);
         rc = hive_read_image(path, img);
         if (rc == HIVE_WHOLE) {
-            if (*which == HIVE_COPY_LOG) {
+            if (*which == HIVE_COPY_LOG)
                 klog(LOG_WARN, "hive", "Loading the journal of a save that was cut short: %s", path);
-                if (hive_read_image(filepath, &hive) == HIVE_UNREAD)
-                    *unread = 1;
-                hive_image_free(&hive);
-            } else if (*which == HIVE_COPY_BAK)
+            else if (*which == HIVE_COPY_BAK)
                 klog(LOG_WARN, "hive", "Main hive missing or damaged, using backup: %s", path);
             return 0;
         }
@@ -4684,6 +4680,13 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
         if (rc < 0)
             *held = 1;
         *stale = which != HIVE_COPY_MAIN;
+        /* A journal is not put over a hive that cannot be read. Asked only now, so
+         * that no copy is read twice. */
+        if (rc >= 0 && which == HIVE_COPY_LOG) {
+            if (hive_read_image(path, &img) == HIVE_UNREAD)
+                *held = 1;
+            hive_image_free(&img);
+        }
     }
     if (*held)
         klog(LOG_ERROR, "hive", "'%s' was not loaded whole: its changes are not saved until a restart loads it",

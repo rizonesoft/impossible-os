@@ -4882,7 +4882,7 @@ static void test_hive_load_tries_next_copy(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     HKEY k = (HKEY)0;
-    uint32_t writes = 0, slots, i;
+    uint32_t writes = 0, slots, i, work[REG_WORK_COUNT];
     uint8_t held = 9, stale = 9;
     char a[] = "Z:\\A.HIV", a_log[] = "Z:\\A.HIV.log", b[] = "Z:\\B.HIV", b_bak[] = "Z:\\B.HIV.bak";
     int got;
@@ -4921,7 +4921,10 @@ static void test_hive_load_tries_next_copy(void)
     if (k) {
         slots = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE - 1u);
         TEST_KLOG_EXPECT("hive", "A.HIV' was not loaded whole");
+        registry_test_work_begin();
         got = hive_load_best(a, k->key, &held, &stale);
+        (void)registry_test_work_end(work);
+        TEST_ASSERT_EQ(work[REG_WORK_CRC], 4u, "the sums of two copies, each read once");
         TEST_ASSERT(got == 1 && k->key->values && k->key->values->data[0] == 1u, "the hive, not its large journal");
         TEST_ASSERT(held == 1u && stale == 0, "not to be saved over the journal");
         (void)registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
