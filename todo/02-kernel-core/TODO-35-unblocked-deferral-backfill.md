@@ -276,6 +276,15 @@ triage. Grouped because none is large enough to carry a section alone, not becau
 
 A hive file the disk cannot read keeps that hive unsaved, so every change to it is lost at each restart. And a hive is saved through one journal today, and a whole copy of the hive is written each time. Windows NT keeps two logs and writes only what changed, so a save that is cut short never costs the last good state and a small change costs a small write.
 
+**Approach:** (decided 2026-12-20, `todo/answers.md` Q175)
+
+1. Each save writes one entry to the journal the last one did not use: a header page, then the 4 KiB pages of the new hive file that are not already in the hive on the disk. The header holds its sequence number, the list of pages and the checksum of the hive header it was made against. It is flushed without its magic, then the header is written with it and flushed.
+2. Then the backup gets the pages in which it differs from the last whole hive, and the hive gets the new pages, each flushed before the next copy is touched. Nothing is retired: an entry stays until the save after next writes over it.
+3. A load lays an entry's pages over the hive, or over the backup, and takes the result only if the hive's own two checksums prove it whole. So an entry is never believed by itself. Over a whole hive only an entry made against that very hive counts, so a hive file put back by hand is loaded and not undone.
+4. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
+5. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 64 KiB, so that it grows seldom.
+6. A hive, journal or backup that fails to read is noted in a small file beside the hive. When the same one fails at the next start too, it is renamed and the hive is saved again. Running out of memory is not a failed read. What was loaded instead is said in `HKLM\HARDWARE\RegistryRecovery` for the desktop to show.
+
 - [ ] A hive or journal no restart can read keeps its hive unsaved for good: set the file aside under another name, save, and tell the user which settings may be older
   - Since 02-kernel-core/TODO-14 §17 such a hive is held (`hive_desc_t.held`): its changes are lost at each restart, with only a log line
   - A transient failure must not set a file aside: only one that fails again after a restart

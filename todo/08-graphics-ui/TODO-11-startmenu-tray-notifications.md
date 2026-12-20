@@ -188,6 +188,7 @@ Typing in Start's search box, or clicking the taskbar's search button, opens sea
 - [ ] `void notify_send_action(const char *title, const char *body, uint32_t icon_id, uint32_t timeout_ms, const char *action_label, void (*action_cb)(void))`: same + stores action
 - [ ] `typedef struct { notify_entry_t data; gfx_tween_t slide_x; uint64_t show_until_ms; gfx_tween_t hide_x; uint8_t hiding; } active_toast_t;` -- per visible toast
 - [ ] `void notify_tick(void)`: called from `wm_composite()` before draw; advance slide tweens; check `show_until_ms`; start hide tween; free finished slots; dequeue next if room
+- [ ] Say at sign-in which settings may be older after a registry file could not be read, from `HKLM\HARDWARE\RegistryRecovery`. -> XREF: `02-kernel-core/TODO-35 §7`
 - [ ] `void notify_draw(gfx_surface_t *s)`: for each active toast: `gfx_acrylic()`; rounded-rect; icon 24 px; bold title; body; action button if set; `x = slide_x.current`
 - [ ] `#define SYS_NOTIFY_SEND 54` in `syscall.h`; wire in dispatch table
 - [ ] Boot degraded toast: when `kernel_subsystem_degraded_mask()` is non-zero after `boot_run_deferred()`, post one toast listing `kernel_subsystem_format_degraded()` names

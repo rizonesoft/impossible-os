@@ -2433,7 +2433,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T10 §7`  | Taskbar Auto-Hide                                                       | none     |     9 |
 | [ ]  | `D08 T10 §8`  | Taskbar Customization                                                   | none     |     5 |
 | [ ]  | `D08 T10 §9`  | Taskbar on Every Display                                                | none     |     5 |
-| [ ]  | `D08 T11 §5`  | Toast Notifications                                                     | none     |    11 |
+| [ ]  | `D08 T11 §5`  | Toast Notifications                                                     | none     |    12 |
 | [ ]  | `D08 T11 §6`  | Notification Center                                                     | none     |    11 |
 | [ ]  | `D08 T11 §7`  | Notification Settings                                                   | none     |     8 |
 | [ ]  | `D08 T11 §9`  | Rich Toast Content and Toast Kinds                                      | none     |     6 |
