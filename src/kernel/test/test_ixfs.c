@@ -5255,8 +5255,9 @@ static void test_hive_journal_has_what_grows(void)
     ixfs_mc_release(vol);
 }
 
-/* The hive file is lost, and nothing else: no finished save goes with it. Not after two saves
- * were cut short behind the last one, and not when that save found no whole hive to start from. */
+/* The hive file is lost, and nothing else: no finished save goes with it. Not when a save is cut
+ * short at any write after one that was cut short behind it, and not when a save found no
+ * whole hive to start from. */
 static void test_hive_outlives_its_file(void)
 {
     enum { BLOCKS = 160, FILE_MAX = 65536 };
@@ -5264,12 +5265,14 @@ static void test_hive_outlives_its_file(void)
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
     TEST_SCRATCH_KBUF(mem, FILE_MAX);
+    TEST_SCRATCH_KBUF(before, BLOCKS * IXFS_BLOCK_SIZE);
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     uint8_t *buf = (uint8_t *)mem;
     struct blkdev d;
     char file[] = "Z:\\L.HIV", other[24];
-    uint32_t writes = 0, len, i, gone = 0;
+    uint32_t writes = 0, len, i, gone = 0, step, lost = 0, bad = 0;
+    int cut = 1;
     reg_key_t *key;
 
     __builtin_memset(vol, 0, sizeof(*vol));
@@ -5294,11 +5297,28 @@ static void test_hive_outlives_its_file(void)
     registry_test_hive_stop_after_journal();
     TEST_ASSERT(hive_save(key, file) != 0, "a save of another value, cut short");
     __builtin_memset(key->values[40].data, 'd', IXFS_HV_BYTES);
-    registry_test_hive_stop_after_journal();
-    TEST_ASSERT(hive_save(key, file) != 0, "and one of a third");
-    TEST_ASSERT_EQ(vfs_unlink(file), 0, "the hive file is lost");
-    len = registry_test_hive_bytes(file, buf, FILE_MAX);
-    TEST_ASSERT(len != 0 && ixfs_hv_find(buf, len, 'b') != 0, "the finished save is not");
+    (void)vfs_unmount(file[0]);
+    __builtin_memcpy(before, disk, BLOCKS * IXFS_BLOCK_SIZE);
+    for (step = 1u; step < 400u && cut; step++) {
+        __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);
+        bad += ixfs_mc_mount(vol, &d, &m, &writes) != 0 ? 1u : 0u;
+        file[0] = ixfs_hv_letter(vol);
+        m.fail_write_in = step;
+        cut = hive_save(key, file) != 0;
+        (void)vfs_unmount(file[0]);                 /* the power goes, and comes back */
+        m.fail_write_in = 0;
+        m.failed = 0;
+        bad += ixfs_mc_mount(vol, &d, &m, &writes) != 0 ? 1u : 0u;
+        file[0] = ixfs_hv_letter(vol);
+        bad += vfs_unlink(file) != 0 ? 1u : 0u;
+        len = registry_test_hive_bytes(file, buf, FILE_MAX);
+        lost += len != 0 && ixfs_hv_find(buf, len, 'b') != 0 ? 0u : 1u;
+        if (cut)
+            (void)vfs_unmount(file[0]);
+    }
+    TEST_ASSERT(!cut && step > 3u && bad == 0u, "a save of a third, cut short at each write in turn");
+    TEST_ASSERT_EQ(lost, 0u, "the hive file is lost each time, and the finished save is not");
+    TEST_ASSERT(ixfs_hv_find(buf, len, 'd') != 0, "nor the last one");
 
     TEST_ASSERT_EQ(hive_save(key, file), 0, "a save that is finished");
     for (i = 0; i < 3u; i++) {

@@ -285,7 +285,7 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
    - Over a whole hive an entry counts when it was made against that very hive and is not marked installed; the older one only while the newest is such an entry too, so that a save cut short in its own journal leaves the one before. So a hive file put back by hand, even the one before, is loaded and not undone.
    - Without a whole hive, the state with the highest sequence number is taken: an entry over the hive or the backup, or the backup. It is held while the backup is not readable or not for this system, since that may be newer. The next save takes a number above every sound copy there is.
    - No state needs two entries: the hive is touched only after the backup has the state before it. So one damaged file costs nothing; with two damaged, in pages the newest entry leaves out, the state before it is taken.
-5. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. After a save that was cut short it also covers what the backup there lacks, and with no whole hive to start from it has every page. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
+5. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. With no whole hive to start from it has every page. A save after one that was cut short writes over the journal that, with the backup, makes the hive there is, so it first puts that hive in the backup. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
 6. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 16 KiB.
 7. A file whose read fails is noted in a small file beside the hive. When its read fails at the next start too, it gets another name, `.kept1` to `.kept9`, in one step and on its own, and is never written again: one lost file costs no finished save, and a kept hive is whole by itself, so no copies of the others go with it. With no free name the hive stays held. Only the part of a file in use counts. Too little memory, a newer format and a hive too large for this system are no failed reads: the hive is held, as before. `HKLM\HARDWARE\RegistryRecovery` says which hives are older or not saved, for the desktop to show.
 8. A change that moves no other record writes a few pages. A new value goes after the others of its key, and a load keeps their order, so a start does not write the hive anew. A record that grows still moves what follows it: stable places for records are 02-kernel-core/TODO-14 §8.
@@ -333,9 +333,11 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 - [x] An interrupted installation can undo a manual hive restore
   - Decided: the files are then what a cut save leaves, and finishing that save is what the journal is for. `docs/kernel/registry.md` says to delete both journals with such a restore (`todo/answers.md` Q175)
 - [x] Retrying an interrupted save can discard the last finished state's recovery journal
-  - Fixed: the retry's journal also has the pages that the backup there does not have, so it makes the state of each file alone
+  - Fixed: such a save first puts the hive there is in the backup, so no journal it writes over is the only way to it; tested with a cut at every write
 - [x] A successful save with no recoverable predecessor can leave an incomplete journal
   - Fixed: with no whole state before it a journal has every page
+- [x] Replacing the previous journal destroys the only recovery path before its replacement is durable
+  - Fixed with the item above: the backup has that state before the journal is written over
 - [x] Removing two-journal recovery can roll back a complete save
   - Decided: no state rests on two journals. One damaged file costs nothing; it takes two, damaged after the save (`todo/answers.md` Q175)
 - [x] Removing an environment variable gives back its slot in the array

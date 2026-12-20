@@ -773,7 +773,8 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
 /* ---- Saving ---- */
 
 /* Put in LOG the pages of IMG that some file in UNDER, N of them, does not have: the journal then
- * makes IMG of each one alone, and of one that is half way to another. A page behind the part
+ * makes IMG of each one alone, and of one that is half way to another. With no file before it,
+ * all of them. A page behind the part
  * of a file in use counts as missing, since a load may not have it. */
 static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, const hive_image_t *const *under,
                            uint32_t n)
@@ -797,20 +798,19 @@ static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, cons
     }
 }
 
-/* Put the last whole state in the backup: 0, or -1, and then the hive is not to be touched.
- * One that has to be kept is renamed first, and stays when there is no free name for it;
- * one that cannot be written over is made anew. The new journal is on the device, so a crash
- * between the two costs nothing. */
-static int hive_back_up(const hive_set_t *set, const hive_image_t *old)
+/* Put the whole state OLD in the backup, which holds FILE: 0, or -1, and then the hive is not to
+ * be touched. One that has to be KEPT is renamed first, and stays when there is no free name
+ * for it; one that cannot be written over is made anew. */
+static int hive_back_up(const hive_set_t *set, const hive_image_t *old, const hive_image_t *file, int keep)
 {
     const hive_image_t none = { 0 };
     char path[HIVE_PATH_MAX];
 
     hive_copy_path(set->path, HIVE_COPY_BAK, path);
-    if (hive_bak_kept(set)) {
+    if (keep) {
         if (hive_keep(set->path, HIVE_COPY_BAK) == 0)
             return -1;
-    } else if (hive_write_over(path, old, &set->at[HIVE_COPY_BAK]) == 0) {
+    } else if (hive_write_over(path, old, file) == 0) {
         return 0;
     } else {
         (void)vfs_unlink(path);
@@ -847,9 +847,8 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     const uint32_t other = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - to;
     const hive_log_header_t *before = hive_set_log(set, other);
     const uint64_t last = hive_last_sequence(set);
-    /* The hive, and the backup as it will be. As it is, too, when the state before was made by a
-     * journal: this one takes the place of the journal that went with that backup. */
-    const hive_image_t *const under[] = { &set->at[HIVE_COPY_MAIN], old, &set->at[HIVE_COPY_BAK] };
+    const hive_image_t *const under[] = { &set->at[HIVE_COPY_MAIN], old };    /* the backup as it will be */
+    const hive_image_t *bak = &set->at[HIVE_COPY_BAK];
     char path[HIVE_PATH_MAX];
 
     if (last >= ~0ull - 1u) {       /* a state is ranked by its number and one more */
@@ -866,7 +865,16 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     log->sequence = hdr->sequence;
     log->base_checksum = set->at[HIVE_COPY_MAIN].buf ? hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum : 0;
     log->image_len = img->len;
-    hive_log_pages(log, img, under, journal ? 3u : 2u);
+    /* The journal written over is the one that, with the backup, makes the whole hive there is:
+     * a save before was cut short after its own. So the backup gets that hive first. */
+    if (journal && set->main_rc == HIVE_WHOLE) {
+        if (hive_back_up(set, &set->at[HIVE_COPY_MAIN], bak, hive_bak_kept(set)) != 0) {
+            klog(LOG_ERROR, "hive", "The backup of '%s' could not be written", set->path);
+            return -1;
+        }
+        bak = &set->at[HIVE_COPY_MAIN];
+    }
+    hive_log_pages(log, img, under, 2u);
     hive_copy_path(set->path, (enum hive_copy)to, path);
     if (hive_write_log(path, log) != 0) {
         klog(LOG_ERROR, "hive", "Journal write failed for '%s'", path);
@@ -878,7 +886,8 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
         return -1;
     }
 #endif
-    if (old->buf && from != HIVE_COPY_BAK && hive_back_up(set, old) != 0) {
+    if (old->buf && from != HIVE_COPY_BAK &&
+        hive_back_up(set, old, bak, bak == &set->at[HIVE_COPY_BAK] && hive_bak_kept(set)) != 0) {
         klog(LOG_ERROR, "hive", "The backup of '%s' could not be written", set->path);
         return -1;
     }
