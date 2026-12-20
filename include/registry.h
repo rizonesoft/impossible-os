@@ -53,6 +53,7 @@
 #define ERROR_SHUTDOWN_IN_PROGRESS 1115   /* power off has begun the last save: nothing more is changed */
 #define ERROR_NOT_READY        21   /* the volume the hives are on is not mounted */
 #define ERROR_INVALID_PARAMETER 87
+#define ERROR_UNSUPPORTED_TYPE 1630  /* RegGetValue: the value is there, of a type not asked for */
 #define ERROR_MORE_DATA        234
 #define ERROR_NO_MORE_ITEMS    259
 #define ERROR_IO_PENDING       997   /* RegUnregisterNotify: off, but a call is still running */
@@ -435,8 +436,8 @@ typedef struct {
     int         remove;             /* take the value out; none of that name is no error */
 } reg_put_t;
 
-/* Set and take out values of one key, which is made when it is missing: all of them,
- * or nothing when one is not valid or there is no room for all. One name twice is
+/* Set and take out values of one key, which is made when it is missing and one is set:
+ * all of them, or nothing when one is not valid or there is no room for all. One name twice is
  * ERROR_INVALID_PARAMETER. Watchers hear of it once per kind of change. */
 long reg_put_values(HKEY hKey, const char *subkey, const reg_put_t *values, uint32_t n);
 

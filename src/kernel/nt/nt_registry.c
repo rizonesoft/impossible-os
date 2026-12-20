@@ -102,10 +102,10 @@ static uint32_t reg_record_room(KEY_VALUE_INFORMATION_CLASS info_class, uint32_t
 
 /* Complete the record in `out`, whose data is in place, and hand it to the caller. */
 static NTSTATUS reg_value_reply(KEY_VALUE_INFORMATION_CLASS info_class, void *buffer, uint32_t buf_len,
-                                uint32_t *result_len, uint8_t *out, const char *name, uint32_t type,
-                                uint32_t data_size)
+                                uint32_t *result_len, uint8_t *out, const char *name, uint32_t name_len,
+                                uint32_t type, uint32_t data_size)
 {
-    uint32_t head = reg_record_head(info_class), name_len = nt_reg_strlen(name), needed;
+    uint32_t head = reg_record_head(info_class), needed;
 
     nt_reg_memset(out, 0, head);
     switch (info_class) {
@@ -514,7 +514,7 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     void *buffer = (void *)a4;
     uint32_t buf_len = (uint32_t)a5;
     uint32_t *result_len = (uint32_t *)a6;
-    uint32_t type = 0, at, data_size;
+    uint32_t type = 0, at, data_size, name_len;
     _Alignas(8) uint8_t out[REG_REPLY_MAX];
     char name[REG_MAX_VALUE_NAME + 1];
     NTSTATUS st;
@@ -527,13 +527,14 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!NT_SUCCESS(st))
         return st;
 
-    at = reg_record_head(info_class) + (info_class == KeyValueFullInformation ? nt_reg_strlen(name) : 0u);
+    name_len = nt_reg_strlen(name);
+    at = reg_record_head(info_class) + (info_class == KeyValueFullInformation ? name_len : 0u);
     data_size = reg_record_room(info_class, at, buffer, buf_len);
     rc = RegQueryValueEx(hkey, name, (uint32_t *)0, &type,
                          reg_record_has_data(info_class) ? out + at : (uint8_t *)0, &data_size);
     if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA)
         return reg_win32_to_nt(rc);
-    return reg_value_reply(info_class, buffer, buf_len, result_len, out, name, type, data_size);
+    return reg_value_reply(info_class, buffer, buf_len, result_len, out, name, name_len, type, data_size);
 }
 
 /* ======================================================================== */
@@ -685,8 +686,8 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
     if (rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA)
         return reg_win32_to_nt(rc);
     if (rc == ERROR_SUCCESS && info_class == KeyValueFullInformation)
-        __builtin_memmove(out + head + nt_reg_strlen(vname), out + at, data_size);
-    return reg_value_reply(info_class, buffer, buf_len, result_len, out, vname, type, data_size);
+        __builtin_memmove(out + head + vname_size, out + at, data_size);
+    return reg_value_reply(info_class, buffer, buf_len, result_len, out, vname, vname_size, type, data_size);
 }
 
 /* ======================================================================== */

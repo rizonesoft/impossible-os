@@ -3,7 +3,7 @@
 
 ## What is it?
 
-The Registry is Impossible OS's hierarchical, typed key/value configuration store, the kernel-resident equivalent of Windows' `HKEY_LOCAL_MACHINE` tree. It gives every subsystem, from boot device discovery to NLS locale policy, one place to persist settings as `reg_key_t` nodes carrying `reg_value_t` entries (`REG_SZ`, `REG_DWORD`, `REG_BINARY`, and the rest of the standard type set), backed by an on-disk hive format with a write-ahead journal. The core engine (`src/kernel/registry.c`) implements the full Win32 `RegXxx` surface, access-right enforcement, a change-notification engine, and 20 NT syscalls; what remains open is mostly user-mode exposure (advapi32, `regedit`), SMP locking, and a set of exclusive features (transactions, snapshots, schema validation) that go beyond what either Windows or Linux ships.
+The Registry is Impossible OS's hierarchical, typed key/value configuration store, the kernel-resident equivalent of Windows' `HKEY_LOCAL_MACHINE` tree. It gives every subsystem, from boot device discovery to NLS locale policy, one place to persist settings as `reg_key_t` nodes carrying `reg_value_t` entries (`REG_SZ`, `REG_DWORD`, `REG_BINARY`, and the rest of the standard type set), backed by an on-disk hive format with a write-ahead journal. The core engine (`src/kernel/registry.c`) implements the full Win32 `RegXxx` surface, access-right enforcement, a change-notification engine, and 20 NT syscalls; what remains open is mostly user-mode exposure (advapi32, `regedit`) and a set of exclusive features (transactions, snapshots, schema validation) that go beyond what either Windows or Linux ships.
 
 ## How does it work?
 
@@ -79,7 +79,7 @@ One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards 
 
 Values that only make sense together are written and read together:
 
-- `reg_put_values()` sets and takes out several values of one key, and makes the key when it is missing. It looks first whether every name, size and slot is there, so it does all of it or nothing, and a watcher hears of it once for each kind of change.
+- `reg_put_values()` sets and takes out several values of one key, and makes the key when it is missing and a value is set. It looks first whether every name, size and slot is there, so it does all of it or nothing, and a watcher hears of it once for each kind of change.
 - `reg_get_values()` gives several values of one key, each with its own result. A program's App Paths entry (its file and its `Path`) is registered and looked up with this pair.
 - `reg_snapshot_values()` copies every value of several keys into one buffer. With too little room it tells the size. A task's first environment, and one made for no user, are put together from such a copy.
 

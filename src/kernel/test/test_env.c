@@ -5511,6 +5511,19 @@ static void test_app_paths_lookup_roundtrip(void)
         TEST_ASSERT(rc == ERROR_SUCCESS && need == 9u && env_streq(path, "C:\\A.exe"), "and that much is enough");
     }
 
+    /* An entry of the user's that is no text is still the user's: the machine's is not run for it. */
+    {
+        uint32_t seven = 7;
+        reg_put_t mine = reg_put_dword((const char *)0, &seven), all = reg_put_string((const char *)0, "C:\\M.exe");
+
+        TEST_ASSERT(reg_put_values(HKEY_CURRENT_USER, APP_PATHS_BASE "\\iotestapp.exe", &mine, 1u) == ERROR_SUCCESS &&
+                        reg_put_values(HKEY_LOCAL_MACHINE, APP_PATHS_BASE "\\iotestapp.exe", &all, 1u) == ERROR_SUCCESS,
+                    "an entry of each");
+        rc = app_paths_lookup(&s_env_fixture, "iotestapp", path, sizeof path, &need, add, sizeof add, &anp);
+        app_paths_test_cleanup(HKEY_LOCAL_MACHINE, "iotestapp.exe");
+        TEST_ASSERT_EQ(rc, ERROR_UNSUPPORTED_TYPE, "a default that is a number is not passed over");
+    }
+
     s_env_fixture.token = NULL;
     app_paths_test_cleanup(HKEY_CURRENT_USER, "iotestapp.exe");
     env_free(&s_env_fixture);

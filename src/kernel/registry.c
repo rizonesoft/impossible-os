@@ -2852,7 +2852,7 @@ static void reg_get_one_locked(const reg_value_t *v, reg_get_t *g)
     uint32_t type = expand ? REG_SZ : v->type, room = out ? g->size : 0u;
 
     if (!reg_type_wanted(type, g->flags)) {
-        g->rc = ERROR_FILE_NOT_FOUND;
+        g->rc = ERROR_UNSUPPORTED_TYPE;
         return;
     }
     g->type = type;

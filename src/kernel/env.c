@@ -3731,13 +3731,20 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
 {
     uint32_t i;
     char probe[1];
-    char **results, *out = NULL;                      /* one buffer for every result in turn */
+    char **results, *out;
 
     if (l->count == 0u)
         return;
     results = (char **)kmalloc(l->count * sizeof(char *));
     if (!results) {
         env_note(err, ENV_ERR_NOMEM);
+        return;
+    }
+
+    out = env_str_alloc(ENV_EXPAND_ROOM);             /* for every result in turn */
+    if (!out) {
+        env_note(err, ENV_ERR_NOMEM);
+        kfree(results);
         return;
     }
 
@@ -3754,10 +3761,7 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
         if (rawlen <= 0)
             continue;                                 /* absent/empty -> nothing to do */
         raw = env_str_alloc((uint32_t)rawlen + 1u);
-        if (!out)
-            out = env_str_alloc(ENV_EXPAND_ROOM);     /* expansion bounded by the cap */
-        if (!raw || !out) {
-            if (raw) env_str_free(raw, (uint32_t)rawlen + 1u);
+        if (!raw) {
             env_note(err, ENV_ERR_NOMEM);
             continue;
         }
@@ -3778,8 +3782,7 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
         }
         env_str_free(raw, (uint32_t)rawlen + 1u);
     }
-    if (out)
-        env_str_free(out, ENV_EXPAND_ROOM);
+    env_str_free(out, ENV_EXPAND_ROOM);
 
     /* Phase 2: publish every computed result (now the environment mutates). */
     for (i = 0; i < l->count; i++) {

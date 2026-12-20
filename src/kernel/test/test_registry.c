@@ -1720,7 +1720,7 @@ static void test_registry_whole_strings(void)
                    "a buffer of no size is refused");
     size = sizeof(big);
     TEST_ASSERT_EQ(RegGetValue(k, NULL, "Grows", RRF_RT_REG_SZ | RRF_NOEXPAND, &type, NULL, &size),
-                   ERROR_FILE_NOT_FOUND, "but is no plain string unless it is expanded");
+                   ERROR_UNSUPPORTED_TYPE, "but is no plain string unless it is expanded");
     (void)RegDeleteValue(e, "RsFull");
     TEST_ASSERT_EQ(reg_expand_sz("%RsSixty%", big, 60u), 0u, "an expansion that does not fit is none");
     TEST_ASSERT_EQ(reg_expand_sz("%RsSixty%", big, 61u), 61u, "and one that does is its length");
@@ -2324,7 +2324,7 @@ static void test_registry_put_values(void)
     TEST_ASSERT_EQ(reg_get_values(k, "New", many, REG_GET_MAX), ERROR_SUCCESS, "as many as there may be");
     TEST_ASSERT_EQ(reg_get_values(k, "New", many, REG_GET_MAX + 1u), ERROR_INVALID_PARAMETER, "and no more");
     TEST_ASSERT(got[0].rc == ERROR_SUCCESS && got[0].size == 4u && strcmp(text, "one") == 0, "the first is given");
-    TEST_ASSERT(got[1].rc == ERROR_FILE_NOT_FOUND && got[2].rc == ERROR_FILE_NOT_FOUND,
+    TEST_ASSERT(got[1].rc == ERROR_UNSUPPORTED_TYPE && got[2].rc == ERROR_FILE_NOT_FOUND,
                 "one of another type and one that is not there each say so");
     TEST_ASSERT(reg_get_values(k, "New", mixed, 3u) == ERROR_SUCCESS && mixed[0].rc == ERROR_FILE_NOT_FOUND &&
                     mixed[1].rc == ERROR_INVALID_PARAMETER, "and so does one asked for wrongly");

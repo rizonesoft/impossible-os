@@ -1031,7 +1031,7 @@ A program that registers itself writes several values that only make sense as a 
 
 **Approach:**
 
-- `reg_put_values(key, subkey, values, n)` makes the key when it is missing and sets or deletes each named value, in one hold. Names, sizes and room (keys and values together, as `RegCopyTree` counts them) are checked first, so it does all of it or nothing. Deleting a value that is not there succeeds; one name given twice is refused. Watchers hear of it once per kind of change, with no value named when there were several.
+- `reg_put_values(key, subkey, values, n)` makes the key when it is missing and a value is set, and sets or deletes each named value, in one hold. Names, sizes and room (keys and values together, as `RegCopyTree` counts them) are checked first, so it does all of it or nothing. Deleting a value that is not there succeeds; one name given twice is refused. Watchers hear of it once per kind of change, with no value named when there were several.
 - The user's own key behind `HKEY_CURRENT_USER` is made by any lookup that finds it gone, this one included; that is not part of what the call does or undoes.
 - `reg_get_values(key, subkey, values, n)` gives several values of one key in one hold, each with its own result, by the rules of `RegGetValue`. App Paths registers and looks up with this pair; a root is still passed over only when it has no default value.
 - `reg_snapshot_values(sources, n, buffer, size, needed)` copies every value of several keys in one hold, as records: source, type, name and its length, data and its length. A missing key gives no records. With too little room it gives the size and no records are used. The caller allocates outside the lock and asks again when the keys have grown since, at most eight times, and then fails as out of memory.
@@ -1057,6 +1057,7 @@ A program that registers itself writes several values that only make sense as a 
   - a program's `Path` and its size are given when only the file name does not fit
   - an empty `PATH` of the user's leaves the machine's as it was written
   - a drive port put out of use after a command that would not end is told to the registry
+- [x] Found by the completion pass: a value of a type not asked for is `ERROR_UNSUPPORTED_TYPE`, so an App Paths entry of the user's that is no text no longer runs the machine's
 - [x] Found by the second and third review rounds: the machine's and the user's part of `PATH` are expanded apart, each by its own type, and then joined; a part that comes out empty leaves no `;`
 - [x] Commit: `"kernel/registry: values that belong together are written in one step"`
 
