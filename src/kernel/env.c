@@ -3664,6 +3664,9 @@ static void env_overlay_key(struct task *t, const struct env_snapshot *snap, uin
     }
 }
 
+/* Room for a result: the longest one, a ';' after it and the end. */
+#define ENV_EXPAND_ROOM (ENV_VALUE_MAX + 2u)
+
 /* Put RAW[from, to) at OUT + at, expanded or as it is. The length so far; more than
  * ENV_VALUE_MAX when it does not fit; or what AT or the expansion failed with. */
 static int env_expand_part(struct task *t, char *raw, uint32_t from, uint32_t to, int expand, char *out, int at)
@@ -3671,14 +3674,14 @@ static int env_expand_part(struct task *t, char *raw, uint32_t from, uint32_t to
     char end = raw[to];
     int len = (int)(to - from);
 
-    if (at < 0 || at > (int)ENV_VALUE_MAX)
+    if (at < 0 || at >= (int)ENV_EXPAND_ROOM)
         return at;
     out[at] = '\0';
     if (!len)
         return at;
     raw[to] = '\0';
     if (expand)
-        len = env_expand(t, raw + from, out + at, ENV_VALUE_MAX + 1u - (uint32_t)at);
+        len = env_expand(t, raw + from, out + at, ENV_EXPAND_ROOM - (uint32_t)at);
     else if (at + len <= (int)ENV_VALUE_MAX)
         __builtin_memcpy(out + at, raw + from, (uint32_t)len + 1u);
     raw[to] = end;
@@ -3692,8 +3695,8 @@ static int env_expand_path(struct task *t, const struct env_expand_list *l, char
     uint32_t at = l->user_at < end ? l->user_at : end;
     int len = env_expand_part(t, raw, 0, at ? at - 1u : 0u, l->base_expand, out, 0), sep, all;
 
-    if (len < 0 || len >= (int)ENV_VALUE_MAX)
-        return len < 0 ? len : (int)ENV_VALUE_MAX + 1;
+    if (len < 0 || len > (int)ENV_VALUE_MAX)
+        return len;
     sep = len > 0;
     if (sep)
         out[len] = ';';
@@ -3747,10 +3750,10 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
         if (rawlen <= 0)
             continue;                                 /* absent/empty -> nothing to do */
         raw = env_str_alloc((uint32_t)rawlen + 1u);
-        out = env_str_alloc(ENV_VALUE_MAX + 1u);      /* expansion bounded by the cap */
+        out = env_str_alloc(ENV_EXPAND_ROOM);         /* expansion bounded by the cap */
         if (!raw || !out) {
             if (raw) env_str_free(raw, (uint32_t)rawlen + 1u);
-            if (out) env_str_free(out, ENV_VALUE_MAX + 1u);
+            if (out) env_str_free(out, ENV_EXPAND_ROOM);
             env_note(err, ENV_ERR_NOMEM);
             continue;
         }
@@ -3770,7 +3773,7 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
             }
         }
         env_str_free(raw, (uint32_t)rawlen + 1u);
-        env_str_free(out, ENV_VALUE_MAX + 1u);
+        env_str_free(out, ENV_EXPAND_ROOM);
     }
 
     /* Phase 2: publish every computed result (now the environment mutates). */
