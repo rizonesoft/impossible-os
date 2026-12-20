@@ -5195,7 +5195,7 @@ _sm_ctl3=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
 # the placement-retry map leg (SMOKE_PLACE_RETRY=1) one more since 2086857db. The
 # stack-guard crash leg and the envelope-taken, abandon-ap and late-ap map legs are four, and the
 # no-rate legs (kvm, tcg, silent) three.
-_sm_want="49 2 42 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="42 1 0 512M:tcg 96M:tcg place-retry wrong"
+_sm_want="50 2 43 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="43 1 0 512M:tcg 96M:tcg place-retry wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
 if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "${_sm_ctl3#* }" = "0 41 ${_sm_want#* * * }" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
