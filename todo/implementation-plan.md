@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none       |    32 |
+| [ ]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none       |    34 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    15 |

@@ -287,10 +287,10 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
    - No state needs two entries: the hive is touched only after the backup has the state before it. So one damaged file costs nothing; with two damaged, in pages the newest entry leaves out, the state before it is taken.
 5. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
 6. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 16 KiB.
-7. A file whose read fails is noted in a small file beside the hive, and renamed when its read fails at the next start too. The number of the set and the files to rename go into that note first; then each copy that does read is copied beside it under the same new ending, so that the set stays together, and only then is a file renamed. The hive is held until all of that is done, and a start that finds the number does what is left, without writing over a file that has its new name. Only the part of a file in use counts. Too little memory, a newer format and a hive too large for this system are no failed reads: the hive is held, as before. `HKLM\HARDWARE\RegistryRecovery` says which hives are older or not saved, for the desktop to show.
+7. A file whose read fails is noted in a small file beside the hive. When its read fails at the next start too, it gets another name, `.kept1` to `.kept9`, in one step and on its own, and is never written again: one lost file costs no finished save, and a kept hive is whole by itself, so no copies of the others go with it. With no free name the hive stays held. Only the part of a file in use counts. Too little memory, a newer format and a hive too large for this system are no failed reads: the hive is held, as before. `HKLM\HARDWARE\RegistryRecovery` says which hives are older or not saved, for the desktop to show.
 8. A change that moves no other record writes a few pages. A new value goes after the others of its key, and a load keeps their order, so a start does not write the hive anew. A record that grows still moves what follows it: stable places for records are 02-kernel-core/TODO-14 §8.
 
-- [x] A file that cannot be read at two starts in a row is set aside under another name with a copy of the others beside it, and the hive is saved again
+- [x] A file that cannot be read at two starts in a row is set aside under another name, and the hive is saved again
   - Which files failed is noted in a small file beside the hives. Running out of memory, a newer format or a file too large is no failed read: the hive is held
   - `HKLM\HARDWARE\RegistryRecovery` says which hives may be older and which are not saved; the log says it too
 - [x] Two journals in turn, `SYSTEM.hive.log1` and `.log2`, each with the pages one save changed and its sequence number
@@ -309,19 +309,23 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 - [x] An older journal that a crash left unmarked undoes nothing once a newer save is finished (round 2)
 - [x] A journal that cannot be marked at a start is logged and the hive saved again (round 2)
 - [x] A save fails rather than go on without its backup, so no state rests on two journals; a backup to be kept is renamed first (round 2)
-- [x] A crash between two renames leaves one kept set: its number is noted on the disk first (round 2)
+- [x] A crash between two renames costs nothing: each kept file is on its own, and the next start renames the second (round 2)
 - [x] A bad sector behind the last byte in use, or in a hive of a newer format, does not count against the file (round 2)
 - [x] The hive code closes the share slot it opened, so it never gives back another program's (round 2)
 - [x] A journal has every page behind the part of the hive in use, so a bad place there cannot cost the newest save (round 3)
 - [x] A save that cannot tell whether a `.kept` name is free fails, and leaves the backup that has to be kept (round 3)
-- [x] A set of kept files is whole or not done: the hive stays held until every copy is made, also after a failed flush of the note (round 3)
+- [x] A kept file is renamed on its own, in one step: the set of copies, its number and its two-start bookkeeping are gone (round 3, two plan passes)
 - [x] A finished save marks the journal a cut-short one left too, so a hive put back by hand wins with the newest journal damaged (round 3)
 - [x] A hive file that a program has open without sharing is in use, not unreadable: the save waits, and nothing is renamed (round 3)
 - [x] A journal of a newer format stays where it is when its pages cannot be read; a save with no number left fails (round 3)
 - [x] Resuming an interrupted rename can overwrite the original kept hive
-  - Fixed: the note has the files to rename, and one that has its new name is not written again, also with a hive put back by hand beside it
+  - Fixed: a kept file is only ever renamed, never written, also with a hive put back by hand beside it
 - [x] Exhausting kept names silently destroys a protected backup
   - Fixed: the save fails and leaves the backup; `docs/kernel/registry.md` says what to do
+- [x] A damaged installation marker can undo a manual hive restore
+  - Fixed: the mark has all 32 bits set and any value but 0 counts, so no single bad bit makes a journal pending again
+- [x] A failed recovery-note read releases an unfinished transaction; a newly unreadable companion can be omitted from a completed kept set
+  - Gone with the set: there is nothing to finish, and a lost note only means one start more before a file is renamed
 - [x] Removing two-journal recovery can roll back a complete save
   - Decided: no state rests on two journals. One damaged file costs nothing; it takes two, damaged after the save (`todo/answers.md` Q175)
 - [x] Removing an environment variable gives back its slot in the array

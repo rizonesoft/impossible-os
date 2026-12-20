@@ -620,11 +620,14 @@ _Static_assert(__builtin_offsetof(hive_header_t, data_crc) == 12 &&
 #define HIVE_PAGES_MAX     (HIVE_MAX_DATA_SIZE / HIVE_PAGE_SIZE + 1u)
 #define HIVE_LOG_MAGIC     0x4A474552U   /* "REGJ" in little-endian */
 #define HIVE_LOG_VERSION   1u
+/* What `installed` gets. Any value but 0 counts, and the checksum cannot cover a field that is
+ * written later, so it takes every bit of it to go bad to make a journal pending again. */
+#define HIVE_LOG_INSTALLED 0xFFFFFFFFu
 typedef struct {
     uint32_t magic;
     uint32_t version;
     uint32_t checksum;                       /* CRC32 of this page, with this field and `installed` zeroed */
-    uint32_t installed;                      /* the hive itself has the pages */
+    uint32_t installed;                      /* 0 until the hive itself has the pages: see below */
     uint64_t sequence;                       /* the new hive's */
     uint32_t base_checksum;                  /* of the hive header it was made against */
     uint32_t image_len;                      /* header and payload of the new hive */

@@ -5072,7 +5072,7 @@ static void test_hive_writes_what_changed(void)
     TEST_ASSERT_EQ(hive_save(k->key, file), 0, "with one value changed");
     TEST_ASSERT(ixfs_hv_journal(file, log, at) == 0 && log->page_count <= 3u,
                 "it has the header and that value's pages");
-    TEST_ASSERT_EQ(log->installed, 1u, "which the hive has too");
+    TEST_ASSERT_EQ(log->installed, HIVE_LOG_INSTALLED, "which the hive has too");
 
     /* The hive before that save, put back over the hive. */
     n = vfs_open(bak, VFS_O_READ);
