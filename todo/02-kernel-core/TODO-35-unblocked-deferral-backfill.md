@@ -51,16 +51,17 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                              | Depends On       | Status |
-| --- | :---: | -------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                      | TODO-14 §14, §17 |  [x]   |
-| 💎  |   2   | Registry save/restore hive bodies and transactional load | §1               |  [ ]   |
-| 💎  |   3   | Quota enforcement and job memory accounting              | --               |  [ ]   |
-| 💎  |   4   | Module identity and ELF unwind registration              | --               |  [ ]   |
-| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy      | --               |  [ ]   |
-| 💎  |   6   | Boot, entropy, config and SRM leftovers                  | --               |  [ ]   |
-| 💎  |   7   | Two alternating registry journals                        | §1               |  [ ]   |
-| 💎  |   8   | One-shot entropy values leave no copy on the disk        | §1               |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                 | Depends On       | Status |
+| --- | :---: | ------------------------------------------------------------------------------------------- | ---------------- | :----: |
+| ⭐  |   1   | Registry settings survive a restart                                                         | TODO-14 §14, §17 |  [x]   |
+| 💎  |   2   | Registry save/restore hive bodies and transactional load                                    | §1               |  [ ]   |
+| 💎  |   3   | Quota enforcement and job memory accounting                                                 | --               |  [ ]   |
+| 💎  |   4   | Module identity and ELF unwind registration                                                 | --               |  [ ]   |
+| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                         | --               |  [ ]   |
+| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                     | --               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                                                           | §1               |  [ ]   |
+| 💎  |   8   | One-shot entropy values leave no copy on the disk                                           | §1               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 7 left when its review chain stopped | §7               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -362,6 +363,47 @@ An administrator can offer entropy once through the registry. Once hives are sav
 - [ ] Commit: `"entropy: a one-shot offer is gone from every copy before it is used"`
 
 **Test checkpoint:** an offer made before a restart is used once after it, and no hive, journal or backup on the disk holds its bytes. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 9. Review follow-up: Two Alternating Registry Journals
+
+> **Spawned-by:** section 7 (review)
+
+> **User impact:** Losing the newest journal revives an older superseded save, and the other findings below, stay in the shipped code until this section lands.
+
+Section 7 (Two Alternating Registry Journals) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Losing the newest journal revives an older superseded save
+  - P1, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:678-685`
+  - Recommendation: Durably retire superseded pending entries as part of completing a save, retaining the higher-generation suppression rule for interruptions between marks. Test a completed successor followed by restoration of A and loss of the successor journal.
+- [ ] Sequence arithmetic can hide the newest complete generation
+  - P1, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:884-885`
+  - Recommendation: Represent candidate eligibility separately from sequence rank at lines 750-764, compare full-width sequence values directly, and reject an increment beyond UINT64_MAX before writing anything. Add boundary recovery tests for both final generations.
+- [x] An interrupted kept set is abandoned when the remaining file becomes readable
+  - Closed by removal: the kept set is gone since `9bc36fe26`; each unreadable file is renamed on its own
+  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:583-591`
+  - Recommendation: Resume every nonzero kept transaction independently of the current unread mask. Copy recovered members, verify all outstanding destinations, and retain the note and hold on any failure. Test recovery of the remaining member and failure of its copy.
+- [x] A failed note flush can leave a durable transaction pointing at deleted companions
+  - Closed by removal: no companion copies or transaction note since `9bc36fe26`
+  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:533-544`
+  - Recommendation: Treat a failed transaction-note flush as an uncertain commit. Preserve the copied companions until cancellation is confirmed durable, and verify or rebuild all companions before resuming any rename. Inject a flush failure after the note bytes land.
+- [ ] A newer-format journal can still be renamed after a payload read error
+  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:217-236`
+  - Recommendation: Classify checksum-valid unsupported journal headers before reading their payload or recording failure history. Preserve the protected classification separately from genuine I/O errors and test consecutive failures in newer journal payloads.
+- [ ] The final-sector retry still rejects readable hive contents on IXFS
+  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:218-227`
+  - Recommendation: Provide an IXFS recovery read that can obtain the requested sectors after a full-block error while preserving the applicable integrity checks. Add an IXFS fixture with a fault strictly beyond the declared payload in its final block.
+- [ ] Sharing and handle exhaustion are still classified as disk failures
+  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:95-99`
+  - Recommendation: Capture the VFS open error and distinguish transient sharing and slot failures from storage errors. Refuse or defer the save without renaming or recording a disk failure. Test a read-denying backup handle and a full handle table.
+- [ ] Exact-slot closes still race concurrent handle allocation
+  - P2, round pass at `3dbe4de78`, `src/kernel/fs/vfs.c:771-801`
+  - Recommendation: Serialize vnode sharing checks, slot reservation, rollback, retirement and reference updates. Keep sleeping driver operations outside spinlocked regions with an explicit reservation lifetime. Add a two-CPU test with simultaneous opens, a close and an intervening incompatible open.
+
+- [ ] Growing the backup can destroy the only remaining recovery base
+  - P1, plan pass at `12e26d08d`, `src/kernel/registry_hive_files.c:343` (the unlink in `hive_open_write`), reached from the backup step of `hive_set_save`
+  - Approach tried and not shipped: a journal that alone makes the hive whenever it would not fit the main file or the backup as it will be; its test did not reach the case because hive files stay at 32 KiB, so build a fixture that grows the backup file first
 
 ---
 
