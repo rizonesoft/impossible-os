@@ -694,7 +694,7 @@ void hive_log_lay(const hive_log_header_t *log, const uint8_t *base, uint32_t ha
  * Returns 0 on success, -1 on error. Nothing is written when the tree is one
  * no load accepts, when the hive or a journal cannot be read, since either may
  * be the only whole copy, or when the disk holds the same already. A backup that
- * cannot be read is left as it is. */
+ * cannot be read gets another name. */
 int hive_save(reg_key_t *root, const char *filepath);
 
 /* Deserialize one hive file into an existing root key tree.

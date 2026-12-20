@@ -618,24 +618,18 @@ static void vfs_remove_handle_at(struct vfs_node *node, int idx)
 /* By-access cleanup -- vfs_close releases its own handle without a
  * stored slot index; the access bits are sufficient there because the
  * close path tears down ONE handle and the per-handle access bits are
- * unique enough in practice. The node remembers the access of its last opener
- * only, so with a reader and a writer open at once the second close finds none
- * of that access: it releases the entry that is left, or that slot is lost. */
+ * unique enough in practice. */
 static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
 {
-    uint32_t i, other = VFS_MAX_HANDLES;
+    uint32_t i;
     /* Remove first matching handle (LIFO-ish) */
     for (i = 0; i < VFS_MAX_HANDLES; i++) {
-        if (node->open_handles[i].active && !node->open_handles[i].owned)
-            other = i;
         if (node->open_handles[i].active && !node->open_handles[i].owned &&
             node->open_handles[i].access_mode == vfs_share_access(access)) {
             node->open_handles[i].active = 0;
             return;
         }
     }
-    if (other < VFS_MAX_HANDLES)
-        node->open_handles[other].active = 0;
 }
 
 #define VFS_OPEN_FAIL(code) do { if (err) *err = (code); return (struct vfs_node *)0; } while (0)

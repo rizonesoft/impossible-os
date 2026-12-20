@@ -4535,10 +4535,13 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
         if (rc < 0)
             *held = 1;
         *stale = from != HIVE_COPY_MAIN;
-        if (rc >= 0 && from == HIVE_COPY_MAIN)
-            (void)hive_set_installed(&set);     /* the power may have gone before the save did */
+        /* The power may have gone before the save did. What fails here the next save does. */
+        if (rc >= 0 && from == HIVE_COPY_MAIN && hive_set_installed(&set) != 0) {
+            klog(LOG_WARN, "hive", "The last save of '%s' could not be finished", path);
+            *stale = 1;
+        }
     }
-    if (set.unsure || (rc < 0 && set.bak_unsure))
+    if (set.unsure)
         *held = 1;
     if (*kept)
         *stale = 1;

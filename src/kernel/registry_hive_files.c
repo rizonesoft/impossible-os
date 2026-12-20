@@ -83,6 +83,26 @@ static void hive_kept_path(const char *path, enum hive_copy copy, uint32_t n, ch
     out[hive_strlen(out) - 1u] = (char)('0' + n);
 }
 
+/* ---- Opens ---- */
+
+/* An open file with the share slot it has: a program may have the same file open, and a
+ * close that does not say which slot would give back the other's. */
+typedef struct {
+    struct vfs_node *node;
+    int slot;
+} hive_file_t;
+
+static int hive_open(hive_file_t *f, const char *path, uint32_t flags)
+{
+    f->node = vfs_open_node(path, flags, &f->slot, (int *)0, (int *)0);
+    return f->node ? 0 : -1;
+}
+
+static void hive_close(hive_file_t *f)
+{
+    (void)vfs_close_slot(f->node, f->slot);
+}
+
 /* ---- Images ---- */
 
 void hive_image_free(hive_image_t *img)
@@ -174,33 +194,39 @@ static uint64_t hive_refused(void)
 static int hive_read_bytes(const char *path, hive_image_t *img)
 {
     const uint64_t refused = hive_refused();
-    struct vfs_node *f = vfs_open(path, VFS_O_READ);
-    uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE;
+    uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE, used = 0;
+    hive_file_t f;
     int n;
 
     hive_image_clear(img);
-    if (!f)
+    if (hive_open(&f, path, VFS_O_READ) != 0)
         return hive_refused() == refused ? HIVE_UNREAD : HIVE_NO_MEMORY;
-    img->size = f->size > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)f->size;
+    img->size = f.node->size > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)f.node->size;
     if (cap > img->size)
         cap = img->size;
     if (cap < HIVE_PAGE_SIZE) {
-        vfs_close(f);
+        hive_close(&f);
         return HIVE_NONE;       /* no header: cut short when it was made */
     }
     img->pages = (cap + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
     img->buf = (uint8_t *)pmm_alloc_run(img->pages);
     if (!img->buf) {
-        vfs_close(f);
+        hive_close(&f);
         return HIVE_NO_MEMORY;
     }
-    n = hive_read_on(f, img, cap, cap);
+    n = hive_read_on(f.node, img, cap, cap);
     if (n < 0) {                    /* a bad place that is not in use does no harm */
-        n = hive_read_on(f, img, cap, HIVE_PAGE_SIZE);
-        if (n < 0 && img->have >= HIVE_PAGE_SIZE && hive_used(img->buf) != 0 && hive_used(img->buf) <= img->have)
-            n = 0;
+        if (img->have < HIVE_PAGE_SIZE)
+            (void)hive_read_on(f.node, img, HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
+        if (img->have >= HIVE_PAGE_SIZE)
+            used = hive_used(img->buf);
+        if (used > cap)
+            used = cap;
+        (void)hive_read_on(f.node, img, used, HIVE_PAGE_SIZE);
+        if (used != 0 && (img->have >= used || hive_not_ours(img)))
+            n = 0;                  /* of a file that is not ours the header says enough */
     }
-    vfs_close(f);
+    hive_close(&f);
     __builtin_memset(img->buf + img->have, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE - img->have);
     if (n >= 0 && img->have >= HIVE_PAGE_SIZE)
         return HIVE_WHOLE;
@@ -233,7 +259,7 @@ static int hive_check(hive_image_t *img, const char *path, const char *name, int
              (uint64_t)hdr->version);
         return HIVE_UNREAD;
     }
-    if (!hive_header_fields_ok(hdr) || hdr->data_size > img->have - HIVE_HEADER_SIZE)
+    if (!hive_header_fields_ok(hdr))
         return HIVE_NONE;
     /* Told by its header alone: passed over, and kept for a system with the room. */
     if (hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE) {
@@ -242,6 +268,8 @@ static int hive_check(hive_image_t *img, const char *path, const char *name, int
         img->too_large = 1;
         return HIVE_UNREAD;
     }
+    if (hdr->data_size > img->have - HIVE_HEADER_SIZE)
+        return HIVE_NONE;
     if (hive_crc32(data, hdr->data_size) != hdr->data_crc) {
         if (!laid)
             klog(LOG_WARN, "hive", "The contents of '%s' are damaged", path);
@@ -292,34 +320,32 @@ static int hive_write_at(struct vfs_node *f, uint32_t off, uint32_t len, const v
  * it is deleted first. So is a file that would have to grow: the files of a hive grow in
  * turn, each a block between the others', until the file system can map no more pieces;
  * made anew it is in one. Only called while PATH's data is whole elsewhere. */
-static struct vfs_node *hive_open_write(const char *path, uint32_t len)
+static int hive_open_write(hive_file_t *f, const char *path, uint32_t len)
 {
-    struct vfs_node *f;
-
     vfs_create(path, 1);
-    f = vfs_open(path, VFS_O_WRITE);
-    if (f && (f->size == 0 || ((uint64_t)len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE <=
-                                  ((uint64_t)f->size + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE))
-        return f;
-    if (f)
-        vfs_close(f);
+    if (hive_open(f, path, VFS_O_WRITE) == 0) {
+        if (f->node->size == 0 || ((uint64_t)len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE <=
+                                      ((uint64_t)f->node->size + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE)
+            return 0;
+        hive_close(f);
+    }
     if (vfs_unlink(path) == 0)
         vfs_create(path, 1);
-    return vfs_open(path, VFS_O_WRITE);
+    return hive_open(f, path, VFS_O_WRITE);
 }
 
 /* Write all of the file at PATH and have the device hold it. */
 static int hive_write_file(const char *path, const void *buf, uint32_t len)
 {
-    struct vfs_node *f = hive_open_write(path, len);
+    hive_file_t f;
     int rc;
 
-    if (!f)
+    if (hive_open_write(&f, path, len) != 0)
         return -1;
-    rc = hive_write_at(f, 0, len, buf);
+    rc = hive_write_at(f.node, 0, len, buf);
     if (rc == 0)
-        rc = vfs_flush(f);
-    vfs_close(f);
+        rc = vfs_flush(f.node);
+    hive_close(&f);
     return rc == 0 ? 0 : -1;
 }
 
@@ -328,15 +354,14 @@ static int hive_write_file(const char *path, const void *buf, uint32_t len)
 static int hive_settle(const char *path, enum hive_copy copy)
 {
     char at[HIVE_PATH_MAX];
-    struct vfs_node *f;
+    hive_file_t f;
     int rc;
 
     hive_copy_path(path, copy, at);
-    f = vfs_open(at, VFS_O_WRITE);
-    if (!f)
+    if (hive_open(&f, at, VFS_O_WRITE) != 0)
         return -1;
-    rc = vfs_flush(f);
-    vfs_close(f);
+    rc = vfs_flush(f.node);
+    hive_close(&f);
     return rc == 0 ? 0 : -1;
 }
 
@@ -360,15 +385,14 @@ static int hive_write_over(const char *path, const hive_image_t *img, const hive
 {
     const uint32_t pages = hive_pages_of(img);
     uint32_t p, end, wrote = 0;
-    struct vfs_node *f;
+    hive_file_t f;
     int rc = 0;
 
     if (!file->buf || file->size < pages * HIVE_PAGE_SIZE) {
         end = hive_pages_for(img->len);
         return hive_write_file(path, img->buf, (end < img->pages ? end : img->pages) * HIVE_PAGE_SIZE);
     }
-    f = vfs_open(path, VFS_O_WRITE);
-    if (!f)
+    if (hive_open(&f, path, VFS_O_WRITE) != 0)
         return -1;
     for (p = 0; p < pages && rc == 0; p = end) {
         end = p + 1u;
@@ -376,12 +400,12 @@ static int hive_write_over(const char *path, const hive_image_t *img, const hive
             continue;
         while (end < pages && !hive_page_same(img, file, end))
             end++;
-        rc = hive_write_at(f, p * HIVE_PAGE_SIZE, (end - p) * HIVE_PAGE_SIZE, img->buf + p * HIVE_PAGE_SIZE);
+        rc = hive_write_at(f.node, p * HIVE_PAGE_SIZE, (end - p) * HIVE_PAGE_SIZE, img->buf + p * HIVE_PAGE_SIZE);
         wrote = 1;
     }
     if (rc == 0 && wrote)
-        rc = vfs_flush(f);
-    vfs_close(f);
+        rc = vfs_flush(f.node);
+    hive_close(&f);
     return rc == 0 ? 0 : -1;
 }
 
@@ -391,16 +415,16 @@ static int hive_write_over(const char *path, const hive_image_t *img, const hive
 static int hive_write_log(const char *path, hive_log_header_t *log)
 {
     const uint32_t len = (1u + log->page_count) * HIVE_PAGE_SIZE;
-    struct vfs_node *f = hive_open_write(path, len);
+    hive_file_t f;
     int rc;
 
-    if (!f)
+    if (hive_open_write(&f, path, len) != 0)
         return -1;
     log->checksum = hive_log_sum(log);
-    rc = hive_write_at(f, 0, len, log);
+    rc = hive_write_at(f.node, 0, len, log);
     if (rc == 0)
-        rc = vfs_flush(f);
-    vfs_close(f);
+        rc = vfs_flush(f.node);
+    hive_close(&f);
     return rc == 0 ? 0 : -1;
 }
 
@@ -410,84 +434,116 @@ static int hive_write_log(const char *path, hive_log_header_t *log)
 typedef struct {
     uint32_t magic;
     uint32_t files;         /* a bit for each enum hive_copy */
-    uint32_t checksum;      /* CRC32 of the two above */
+    uint32_t kept;          /* the number of the set they are being renamed into, or 0 */
+    uint32_t checksum;      /* CRC32 of the three above */
 } hive_note_t;
 
-/* The files that could not be read at the last start, in *FILES: 0, or -1 with none in it
- * when a note is there that does not say. */
-static int hive_note_read(const char *path, uint32_t *files)
+/* What the last start noted, in NOTE: 0, or -1 with nothing in it when a note is there that
+ * does not say. */
+static int hive_note_read(const char *path, hive_note_t *note)
 {
-    struct vfs_node *f = vfs_open(path, VFS_O_READ);
-    hive_note_t note;
-    int n;
+    hive_file_t f;
+    int n = -1;
 
-    *files = 0;
-    if (!f)
+    __builtin_memset(note, 0, sizeof(*note));
+    if (hive_open(&f, path, VFS_O_READ) != 0)
         return vfs_name_state(path) == VFS_NAME_ABSENT ? 0 : -1;
-    n = vfs_read(f, 0, sizeof(note), (uint8_t *)&note);
-    vfs_close(f);
-    if (n != (int)sizeof(note) || note.magic != HIVE_NOTE_MAGIC || note.checksum != kcrc32(&note, 8u))
-        return -1;
-    *files = note.files;
-    return 0;
+    n = vfs_read(f.node, 0, sizeof(*note), (uint8_t *)note);
+    hive_close(&f);
+    if (n == (int)sizeof(*note) && note->magic == HIVE_NOTE_MAGIC && note->checksum == kcrc32(note, 12u) &&
+        note->kept <= HIVE_KEPT_MAX)
+        return 0;
+    __builtin_memset(note, 0, sizeof(*note));
+    return -1;
 }
 
 /* A note of no files is written too, and then deleted: a delete alone may not be on the
  * device at a crash. */
-static void hive_note_write(const char *path, uint32_t files)
+static int hive_note_write(const char *path, hive_note_t *note)
 {
-    hive_note_t note = { HIVE_NOTE_MAGIC, files, 0 };
+    int rc;
 
-    note.checksum = kcrc32(&note, 8u);
-    if ((files != 0 && hive_write_file(path, &note, sizeof(note)) != 0) ||
-        (files == 0 && (hive_write_file(path, &note, sizeof(note)) & vfs_unlink(path)) != 0))
+    note->magic = HIVE_NOTE_MAGIC;
+    note->checksum = kcrc32(note, 12u);
+    rc = hive_write_file(path, note, sizeof(*note));
+    if (note->files == 0)
+        rc &= vfs_unlink(path);
+    if (rc != 0)
         klog(LOG_WARN, "hive", "'%s' could not be written", path);
+    return rc;
+}
+
+/* The first number no file of the hive at PATH is kept under; 0 when all are taken. */
+static uint32_t hive_kept_free(const char *path)
+{
+    char at[HIVE_PATH_MAX];
+    uint32_t n, c;
+
+    for (n = 1u; n <= HIVE_KEPT_MAX; n++) {
+        for (c = 0; c < HIVE_COPIES; c++) {
+            hive_kept_path(path, (enum hive_copy)c, n, at);
+            if (vfs_name_state(at) != VFS_NAME_ABSENT)
+                break;
+        }
+        if (c == HIVE_COPIES)
+            return n;
+    }
+    return 0;
+}
+
+/* Copy the files of SET that were read, of those in FILES, beside them under number N. */
+static int hive_kept_copy(const hive_set_t *set, uint32_t files, uint32_t n)
+{
+    char to[HIVE_PATH_MAX];
+    uint32_t c;
+
+    for (c = 0; c < HIVE_COPIES; c++) {
+        hive_kept_path(set->path, (enum hive_copy)c, n, to);
+        if ((files & (1u << c)) && set->at[c].buf && hive_write_file(to, set->at[c].buf, set->at[c].have) != 0)
+            return -1;
+    }
+    return 0;
 }
 
 /* Keep the files of SET under new names, those in FILES by renaming them: the number the
  * names end in, or 0 when none was. The others are copied first, because a file that reads
  * again some day may make sense only with them; with one that is there and cannot be
- * copied, all stay where they are. */
-static uint32_t hive_set_aside(hive_set_t *set, uint32_t files)
+ * copied, all stay where they are. The number is in the note at PATH before the first is
+ * renamed, so a start that finds it there goes on with the same set. */
+static uint32_t hive_set_aside(hive_set_t *set, uint32_t files, hive_note_t *note, const char *path)
 {
     char from[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
-    uint32_t n, c, moved = 0;
+    uint32_t c, moved = 0;
 
-    for (c = 0; c < HIVE_COPIES; c++)
-        if (!(files & (1u << c)) && (set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY))
-            return 0;
-    for (n = 1u; n <= HIVE_KEPT_MAX; n++) {
-        for (c = 0; c < HIVE_COPIES; c++) {
-            hive_kept_path(set->path, (enum hive_copy)c, n, to);
-            if (vfs_name_state(to) != VFS_NAME_ABSENT)
-                break;
-        }
-        if (c == HIVE_COPIES)
-            break;
-    }
-    if (n > HIVE_KEPT_MAX)
-        return 0;
-    for (c = 0; c < HIVE_COPIES; c++) {
-        hive_kept_path(set->path, (enum hive_copy)c, n, to);
-        if (!set->at[c].buf || hive_write_file(to, set->at[c].buf, set->at[c].have) == 0)
-            continue;
-        for (;; c--) {          /* part of a set is of no use: leave the number free */
-            hive_kept_path(set->path, (enum hive_copy)c, n, to);
-            if (set->at[c].buf)
-                (void)vfs_unlink(to);
-            if (c == 0)
+    if (note->kept == 0) {
+        for (c = 0; c < HIVE_COPIES; c++)
+            if (!(files & (1u << c)) && (set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY))
                 return 0;
+        note->kept = hive_kept_free(set->path);
+        if (note->kept == 0)
+            return 0;
+        note->files = files;
+        if (hive_kept_copy(set, ~0u, note->kept) != 0 || hive_note_write(path, note) != 0) {
+            for (c = 0; c < HIVE_COPIES; c++) {     /* part of a set is of no use: leave the number free */
+                hive_kept_path(set->path, (enum hive_copy)c, note->kept, to);
+                if (set->at[c].buf)
+                    (void)vfs_unlink(to);
+            }
+            note->kept = 0;
+            return 0;
         }
+    } else {
+        (void)hive_kept_copy(set, note->files, note->kept);     /* one that reads after all */
     }
     for (c = 0; c < HIVE_COPIES; c++) {
         if (!(files & (1u << c)))
             continue;
         hive_copy_path(set->path, (enum hive_copy)c, from);
-        hive_kept_path(set->path, (enum hive_copy)c, n, to);
+        hive_kept_path(set->path, (enum hive_copy)c, note->kept, to);
         if (vfs_rename(from, to) != 0)
             continue;               /* it stays noted, and the hive held */
         set->rc[c] = HIVE_NONE;
-        moved = n;
+        moved = note->kept;
         klog(LOG_ERROR, "hive", "'%s' could not be read at two starts; kept as '%s'", from, to);
     }
     return moved;
@@ -505,16 +561,24 @@ static uint32_t hive_unread_files(const hive_set_t *set)
 
 static uint32_t hive_keep_unread(hive_set_t *set)
 {
+    const uint32_t unread = hive_unread_files(set);
     char path[HIVE_PATH_MAX];
-    uint32_t last, n = 0;
+    hive_note_t note;
+    uint32_t last, left, n = 0;
     int noted;
 
     hive_path_with(set->path, HIVE_NOTE_SUFFIX, path);
-    noted = hive_note_read(path, &last);
-    if (hive_unread_files(set) & last)
-        n = hive_set_aside(set, hive_unread_files(set) & last);
-    if (hive_unread_files(set) != last || noted != 0)
-        hive_note_write(path, hive_unread_files(set));
+    noted = hive_note_read(path, &note);
+    last = note.files;
+    if (unread & last)
+        n = hive_set_aside(set, unread & last, &note, path);
+    left = hive_unread_files(set);
+    if (left != last || n != 0 || noted != 0) {
+        note.files = left;
+        if ((left & last) == 0)
+            note.kept = 0;
+        (void)hive_note_write(path, &note);
+    }
     return n;
 }
 
@@ -532,6 +596,12 @@ static uint64_t hive_set_sequence(const hive_set_t *set, uint32_t copy)
     return log ? log->sequence : 0;
 }
 
+/* Whether the backup is one no save writes over: not read, or not for this system. */
+static int hive_bak_kept(const hive_set_t *set)
+{
+    return set->rc[HIVE_COPY_BAK] == HIVE_UNREAD || hive_not_ours(&set->at[HIVE_COPY_BAK]);
+}
+
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
 {
     char at[HIVE_PATH_MAX];
@@ -543,7 +613,7 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     for (c = 0; c < HIVE_COPIES; c++) {
         hive_copy_path(path, (enum hive_copy)c, at);
         set->rc[c] = hive_read_bytes(at, &set->at[c]);
-        if (set->rc[c] == HIVE_UNREAD && vfs_name_state(at) == VFS_NAME_ABSENT)
+        if ((set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY) && vfs_name_state(at) == VFS_NAME_ABSENT)
             set->rc[c] = HIVE_NONE;
     }
     if (kept)
@@ -571,8 +641,9 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
             set->unsure = 1;
     if (set->main_rc == HIVE_UNREAD || set->main_rc == HIVE_NO_MEMORY)
         set->unsure = 1;
-    set->bak_unsure = set->rc[HIVE_COPY_BAK] == HIVE_UNREAD;
-    set->bak_keep = set->bak_unsure || hive_not_ours(&set->at[HIVE_COPY_BAK]);
+    /* A hive that is whole is never older than its backup; any other may be. */
+    if (set->main_rc != HIVE_WHOLE && hive_bak_kept(set))
+        set->unsure = 1;
 }
 
 /* Note in the journal COPY that the hive file has what it holds, or a later save. */
@@ -580,42 +651,26 @@ static int hive_log_installed(const char *hive, uint32_t copy)
 {
     const uint32_t yes = 1u;
     char path[HIVE_PATH_MAX];
-    struct vfs_node *f;
+    hive_file_t f;
     int rc;
 
     hive_copy_path(hive, (enum hive_copy)copy, path);
-    f = vfs_open(path, VFS_O_WRITE);
-    if (!f)
+    if (hive_open(&f, path, VFS_O_WRITE) != 0)
         return -1;
-    rc = hive_write_at(f, (uint32_t)__builtin_offsetof(hive_log_header_t, installed), 4u, &yes);
+    rc = hive_write_at(f.node, (uint32_t)__builtin_offsetof(hive_log_header_t, installed), 4u, &yes);
     if (rc == 0)
-        rc = vfs_flush(f);
-    vfs_close(f);
+        rc = vfs_flush(f.node);
+    hive_close(&f);
     return rc == 0 ? 0 : -1;
 }
 
-/* Note that in each journal of SET up to number UPTO, but for the one in SKIP. */
-static int hive_logs_installed(hive_set_t *set, uint64_t upto, uint32_t skip)
+int hive_set_installed(const hive_set_t *set)
 {
-    uint32_t c;
-    int rc = 0;
+    const hive_log_header_t *log = hive_set_log(set, set->newer);
 
-    for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
-        const hive_log_header_t *log = hive_set_log(set, c);
-
-        if (c == skip || !log || log->installed || log->sequence > upto)
-            continue;
-        if (hive_log_installed(set->path, c) == 0)
-            ((hive_log_header_t *)set->at[c].buf)->installed = 1u;
-        else
-            rc = -1;
-    }
-    return rc;
-}
-
-int hive_set_installed(hive_set_t *set)
-{
-    return hive_logs_installed(set, hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence, HIVE_COPIES);
+    if (!log || log->installed || log->sequence > hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence)
+        return 0;
+    return hive_log_installed(set->path, set->newer);
 }
 
 void hive_set_free(hive_set_t *set)
@@ -626,27 +681,17 @@ void hive_set_free(hive_set_t *set)
         hive_image_free(&set->at[c]);
 }
 
-/* IMG becomes what journal LOG makes of the file read into BASE, with the pages of UNDER, when
- * there is one, laid over that first; and proves whole. */
-static int hive_lay(const hive_set_t *set, const hive_log_header_t *log, const hive_log_header_t *under,
-                    const hive_image_t *base, hive_image_t *img)
+/* IMG becomes what journal LOG makes of the file read into BASE, and proves whole. */
+static int hive_lay(const hive_set_t *set, const hive_log_header_t *log, const hive_image_t *base, hive_image_t *img)
 {
-    const uint32_t len = under && under->image_len > log->image_len ? under->image_len : log->image_len;
-    const uint8_t *on = base->buf;
-    uint32_t have = base->buf ? base->have : 0;
     int rc;
 
-    img->pages = hive_pages_for(len);
+    img->pages = hive_pages_for(log->image_len);
     img->buf = (uint8_t *)pmm_alloc_run(img->pages);
     if (!img->buf)
         return HIVE_NO_MEMORY;
     __builtin_memset(img->buf, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE);
-    if (under) {
-        hive_log_lay(under, on, have, img->buf);
-        on = img->buf;
-        have = under->image_len;
-    }
-    hive_log_lay(log, on, have, img->buf);
+    hive_log_lay(log, base->buf, base->buf ? base->have : 0, img->buf);
     img->have = img->pages * HIVE_PAGE_SIZE;
     rc = hive_check(img, set->path, set->name, 1);
     /* A crash can leave the new header over the pages of the entry before it, and those
@@ -658,20 +703,20 @@ static int hive_lay(const hive_set_t *set, const hive_log_header_t *log, const h
     return rc;
 }
 
-/* What a whole hive can be made of. Over a hive that is whole, only a journal that was made
- * against it and never reached it; then the hive. Else the state with the highest number
- * that proves whole: a journal over the damaged hive or over the backup, alone or over the
- * pages of the other journal, which has what the backup missed; or the backup as it is. */
+/* What a whole hive can be made of. Over a hive that is whole, a journal that was made
+ * against that very hive and never reached it; then the hive. The older journal too, but only
+ * while the newest is such a one: a save that was cut short in its journal leaves the hive at
+ * the one before, while any other newest journal says the older one was done with. Else the
+ * state with the highest number that proves whole: a journal over the damaged hive or over
+ * the backup, or the backup as it is. No save touches the hive before the backup has the state
+ * before it, so one journal is always enough. */
 static const struct {
     uint8_t log;        /* 0 for none, 1 for the newer one, 2 for the other */
-    uint8_t under;      /* a journal laid first */
     uint8_t base;       /* enum hive_copy */
     int8_t  whole;      /* the hive has to be whole, 1, or not, 0; -1 for either */
 } s_states[] = {
-    { 1, 0, HIVE_COPY_MAIN, 1 }, { 2, 0, HIVE_COPY_MAIN, 1 }, { 0, 0, HIVE_COPY_MAIN, 1 },
-    { 1, 0, HIVE_COPY_MAIN, 0 }, { 1, 0, HIVE_COPY_BAK, -1 }, { 1, 2, HIVE_COPY_MAIN, 0 },
-    { 1, 2, HIVE_COPY_BAK, -1 }, { 2, 0, HIVE_COPY_MAIN, 0 }, { 2, 0, HIVE_COPY_BAK, -1 },
-    { 0, 0, HIVE_COPY_BAK, -1 },
+    { 1, HIVE_COPY_MAIN, 1 }, { 2, HIVE_COPY_MAIN, 1 }, { 0, HIVE_COPY_MAIN, 1 }, { 1, HIVE_COPY_MAIN, 0 },
+    { 1, HIVE_COPY_BAK, -1 }, { 2, HIVE_COPY_MAIN, 0 }, { 2, HIVE_COPY_BAK, -1 }, { 0, HIVE_COPY_BAK, -1 },
 };
 #define HIVE_STATES (sizeof(s_states) / sizeof(s_states[0]))
 
@@ -679,6 +724,14 @@ static const struct {
 static uint32_t hive_nth_log(const hive_set_t *set, uint32_t nth)
 {
     return nth == 2u ? (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - set->newer : set->newer;
+}
+
+/* Whether the NTH journal was made against the hive there is, and is not known to have reached it. */
+static int hive_log_pending(const hive_set_t *set, uint32_t nth)
+{
+    const hive_log_header_t *log = hive_set_log(set, hive_nth_log(set, nth));
+
+    return log && !log->installed && log->base_checksum == hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum;
 }
 
 /* How new state I says it is: above any other when it starts from a whole hive, 0 when it
@@ -689,12 +742,10 @@ static uint64_t hive_state_rank(const hive_set_t *set, uint32_t i)
     const hive_header_t *bak = hive_image_header(&set->at[HIVE_COPY_BAK]);
     const int whole = set->main_rc == HIVE_WHOLE;
 
-    if ((s_states[i].whole >= 0 && s_states[i].whole != whole) || (s_states[i].log && !log) ||
-        (s_states[i].under && !hive_set_log(set, hive_nth_log(set, s_states[i].under))))
+    if ((s_states[i].whole >= 0 && s_states[i].whole != whole) || (s_states[i].log && !log))
         return 0;
     if (s_states[i].whole == 1)
-        return !s_states[i].log || (!log->installed &&
-                   log->base_checksum == hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum) ? ~0ull : 0;
+        return !s_states[i].log || (hive_log_pending(set, 1u) && hive_log_pending(set, s_states[i].log)) ? ~0ull : 0;
     if (s_states[i].log)
         return log->sequence + 1u;
     if (set->rc[HIVE_COPY_BAK] != HIVE_WHOLE)
@@ -707,7 +758,7 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
     char path[HIVE_PATH_MAX];
 
     for (;;) {
-        const hive_log_header_t *log, *under;
+        const hive_log_header_t *log;
         uint32_t i, pick = HIVE_STATES, base;
         uint64_t best = 0;
         int rc;
@@ -725,14 +776,10 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
         set->tried |= 1u << pick;
         base = s_states[pick].base;
         log = s_states[pick].log ? hive_set_log(set, hive_nth_log(set, s_states[pick].log)) : (hive_log_header_t *)0;
-        under = s_states[pick].under ? hive_set_log(set, hive_nth_log(set, s_states[pick].under))
-                                     : (hive_log_header_t *)0;
-        set->chain = under != (hive_log_header_t *)0;
-        set->base = (uint8_t)base;
         *from = (enum hive_copy)(log ? hive_nth_log(set, s_states[pick].log) : base);
         hive_image_clear(img);
         if (log) {
-            rc = hive_lay(set, log, under, &set->at[base], img);
+            rc = hive_lay(set, log, &set->at[base], img);
         } else {
             *img = set->at[base];
             img->borrowed = 1;
@@ -741,11 +788,8 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
         }
         if (rc == HIVE_WHOLE)
             return 0;
-        /* With a backup that cannot be read this journal may make a newer state than any left. */
-        if (rc == HIVE_NO_MEMORY || (log && (rc == HIVE_UNREAD || set->rc[base] == HIVE_UNREAD)))
+        if (rc == HIVE_NO_MEMORY || rc == HIVE_UNREAD)
             set->unsure = 1;
-        else if (rc == HIVE_UNREAD)
-            set->bak_unsure = 1;
     }
 }
 
@@ -771,17 +815,45 @@ static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, cons
     }
 }
 
-/* Put the last whole state in the backup; not over one that has to be kept. The save goes
- * on without it: its journal is on the device. */
-static void hive_back_up(const hive_set_t *set, const hive_image_t *old)
+/* Put the last whole state in the backup: 0, or -1, and then the hive is not to be touched.
+ * One that has to be kept is renamed first, while there is a free name for it; one that
+ * cannot be written over is made anew. The new journal is on the device, so a crash between
+ * the two costs nothing. */
+static int hive_back_up(const hive_set_t *set, const hive_image_t *old)
 {
-    char path[HIVE_PATH_MAX];
+    const hive_image_t none = { 0 };
+    const int keep = hive_bak_kept(set);
+    const uint32_t n = keep ? hive_kept_free(set->path) : 0;
+    char path[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
 
     hive_copy_path(set->path, HIVE_COPY_BAK, path);
-    if (set->bak_keep)
-        klog(LOG_WARN, "hive", "Backup '%s' kept as it is", path);
-    else if (hive_write_over(path, old, &set->at[HIVE_COPY_BAK]) != 0)
-        klog(LOG_WARN, "hive", "Backup '%s' could not be written", path);
+    if (n != 0) {
+        hive_kept_path(set->path, HIVE_COPY_BAK, n, to);
+        if (vfs_rename(path, to) != 0)
+            return -1;
+        klog(LOG_WARN, "hive", "Backup '%s' kept as '%s'", path, to);
+    }
+    if (!keep && hive_write_over(path, old, &set->at[HIVE_COPY_BAK]) == 0)
+        return 0;
+    (void)vfs_unlink(path);
+    return hive_write_over(path, old, &none);
+}
+
+/* The highest number any sound copy in SET has. */
+static uint64_t hive_last_sequence(const hive_set_t *set)
+{
+    static const uint8_t hives[] = { HIVE_COPY_MAIN, HIVE_COPY_BAK };
+    uint64_t last = hive_set_sequence(set, set->newer);
+    uint32_t i;
+
+    for (i = 0; i < 2u; i++) {
+        const hive_header_t *hdr = hive_image_header(&set->at[hives[i]]);
+
+        if (hdr && hdr->magic == HIVE_MAGIC && hdr->version <= HIVE_VERSION && hdr->sequence > last &&
+            hive_header_sum(hdr) == hdr->checksum)
+            last = hdr->sequence;
+    }
+    return last;
 }
 
 /* Write IMG over the files of SET, of which OLD, resting on FROM, is the last whole state
@@ -794,11 +866,8 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     const uint32_t older = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - set->newer;
     const uint32_t to = journal ? (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - from : older;
     char path[HIVE_PATH_MAX];
-    uint64_t sequence = hive_set_sequence(set, set->newer);
 
-    if (old->buf && hive_image_header(old)->sequence > sequence)
-        sequence = hive_image_header(old)->sequence;
-    hdr->sequence = sequence + 1u;
+    hdr->sequence = hive_last_sequence(set) + 1u;
     hdr->checksum = hive_header_sum(hdr);
     __builtin_memset(img->buf + img->len, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE - img->len);
 
@@ -820,13 +889,15 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
         return -1;
     }
 #endif
-    if (old->buf && from != HIVE_COPY_BAK)
-        hive_back_up(set, old);
+    if (old->buf && from != HIVE_COPY_BAK && hive_back_up(set, old) != 0) {
+        klog(LOG_ERROR, "hive", "The backup of '%s' could not be written", set->path);
+        return -1;
+    }
     if (hive_write_over(set->path, img, &set->at[HIVE_COPY_MAIN]) != 0) {
         klog(LOG_ERROR, "hive", "Write failed for '%s'", set->path);
         return -1;
     }
-    if (hive_log_installed(set->path, to) != 0 || hive_logs_installed(set, hdr->sequence, to) != 0) {
+    if (hive_log_installed(set->path, to) != 0) {
         klog(LOG_ERROR, "hive", "'%s' is written, its journal not finished", set->path);
         return -1;
     }
@@ -841,18 +912,7 @@ static int hive_is_saved(const hive_image_t *img, const hive_image_t *main)
                             img->len - HIVE_HEADER_SIZE) == 0;
 }
 
-/* Put OLD, which rests on both journals, whole in the one file it does not rest on: then
- * a journal is free for the next save. */
-static int hive_write_alone(const hive_set_t *set, const hive_image_t *old)
-{
-    const enum hive_copy to = set->base == HIVE_COPY_BAK ? HIVE_COPY_MAIN : HIVE_COPY_BAK;
-    char path[HIVE_PATH_MAX];
-
-    hive_copy_path(set->path, to, path);
-    return to == HIVE_COPY_BAK && set->bak_keep ? -1 : hive_write_over(path, old, &set->at[to]);
-}
-
-/* One save; 1 when it only made the last state rest on one file, and has to be done again. */
+/* One save, with LOG room for a journal of all of IMG. */
 static int hive_save_once(const char *path, const char *name, hive_image_t *img, hive_log_header_t *log)
 {
     enum hive_copy from = HIVE_COPY_MAIN;
@@ -874,8 +934,6 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img,
                 rc = hive_settle(path, (enum hive_copy)c);
         if (rc == 0 && found && from == HIVE_COPY_MAIN)
             rc = hive_set_installed(&set);
-        else if (rc == 0 && found && set.chain)
-            rc = hive_write_alone(&set, &old) == 0 ? 1 : -1;
         if (rc < 0)
             klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", path);
         else if (rc == 0 && (!found || from != HIVE_COPY_MAIN || !hive_is_saved(img, &old)))
@@ -896,8 +954,6 @@ int hive_files_save(const char *path, const char *name, hive_image_t *img)
     if (!log)
         return -1;
     rc = hive_save_once(path, name, img, log);
-    if (rc == 1)
-        rc = hive_save_once(path, name, img, log);
     pmm_free_run(log, room);
     return rc == 0 ? 0 : -1;
 }

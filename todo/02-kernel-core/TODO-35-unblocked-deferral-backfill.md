@@ -280,8 +280,11 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 
 1. Each save writes one entry to the journal the last state does not rest on: a header page, then the 4 KiB pages of the new hive file that differ. The header holds its sequence number, the list of pages and the checksum of the hive header it was made against. All of it goes in one write and is flushed. Whatever part of that a crash leaves, the header proves itself by its checksum, and the pages by point 4.
 2. Before that, every copy the last whole state rests on is flushed: after a flush that failed, a copy read back may be in the device's cache only.
-3. Then the backup gets the pages in which it differs from the last whole hive, and the hive gets the new pages, each flushed before the next copy is touched. Last, both entries are marked as installed and flushed, and a save that cannot do it fails; a start that loads the hive itself marks them too. An entry stays, for the case that the hive is damaged later.
-4. A load lays an entry's pages over the hive, or over the backup, and takes the result only if the hive's own two checksums prove it whole and it carries the entry's sequence number: the pages of an older entry under a new header can make a whole hive too, the older one. Over a whole hive only an entry counts that was made against that very hive and is not marked installed. So a hive file put back by hand, even the one before, is loaded and not undone. Without a whole hive, the state with the highest sequence number is taken: an entry over the hive or the backup, the newer entry over what the older one makes when the backup missed a save, or the backup. A save that finds its last state resting on both entries first writes it whole into the file it does not rest on.
+3. Then the backup gets the pages in which it differs from the last whole hive, and the hive gets the new pages, each flushed before the next copy is touched. A save that cannot write the backup stops before the hive; a backup that has to be kept (not read, or of a newer format) is renamed first. Last, the entry is marked as installed and flushed, and a save that cannot do it fails; a start that loads the hive itself marks it too, or has the hive saved again. An entry stays, for the case that the hive is damaged later.
+4. A load lays an entry's pages over the hive, or over the backup, and takes the result only if the hive's own two checksums prove it whole and it carries the entry's sequence number: the pages of an older entry under a new header can make a whole hive too, the older one.
+   - Over a whole hive an entry counts when it was made against that very hive and is not marked installed; the older one only while the newest is such an entry too, so that a save cut short in its own journal leaves the one before. So a hive file put back by hand, even the one before, is loaded and not undone.
+   - Without a whole hive, the state with the highest sequence number is taken: an entry over the hive or the backup, or the backup. It is held while the backup is not readable or not for this system, since that may be newer. The next save takes a number above every sound copy there is.
+   - No state needs two entries: the hive is touched only after the backup has the state before it.
 5. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
 6. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 16 KiB.
 7. A file whose read fails is noted in a small file beside the hive, and renamed when its read fails at the next start too. First each copy that does read is copied beside it under the same new ending, so that the set stays together; while one of them cannot be copied, none is renamed. Only the part of a file in use counts. Too little memory, a newer format and a hive too large for this system are no failed reads: the hive is held, as before. `HKLM\HARDWARE\RegistryRecovery` says which hives are older or not saved, for the desktop to show.
@@ -297,11 +300,18 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 - [x] A failed flush cannot cost the last good state: what it rests on is flushed before anything is written over (plan pass)
 - [x] A file is set aside together with copies of the others, so no state is taken apart (plan pass)
 - [x] A read that fails, no memory, too large, newer and damaged are told apart (plan pass)
-- [x] Without a whole hive the highest save number wins, the two journals together included (round 1)
-- [x] A finished save marks both journals on the device, so neither undoes a hive file put back by hand (round 1)
-- [x] A backup of a newer format, or too large, is never written over (round 1)
+- [x] Without a whole hive the highest save number wins (round 1)
+- [x] A finished save marks its journal on the device, so it does not undo a hive file put back by hand (round 1)
+- [x] A backup of a newer format, or too large, is kept (round 1)
 - [x] A bad place in an unused part of a file, or too little memory, does not count against the file (round 1)
-- [x] A reader and a writer of one file that overlap leave no handle slot taken (round 1)
+- [x] A damaged hive is held while its backup cannot be read or is of a newer format, since that may be newer (round 2)
+- [x] A save's number is above that of every sound copy, the backup included (round 2)
+- [x] An older journal that a crash left unmarked undoes nothing once a newer save is finished (round 2)
+- [x] A journal that cannot be marked at a start is logged and the hive saved again (round 2)
+- [x] A save fails rather than go on without its backup, so no state rests on two journals; a backup to be kept is renamed first (round 2)
+- [x] A crash between two renames leaves one kept set: its number is noted on the disk first (round 2)
+- [x] A bad sector behind the last byte in use, or in a hive of a newer format, does not count against the file (round 2)
+- [x] The hive code closes the share slot it opened, so it never gives back another program's (round 2)
 - [x] Removing an environment variable gives back its slot in the array
 - [x] The leak check counts the bytes asked for, so block slack neither hides nor fakes a leak
 - [ ] Commit: `"registry: two alternating journals per hive"`

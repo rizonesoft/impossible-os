@@ -5195,10 +5195,9 @@ static void test_hive_damaged_later(void)
 }
 
 /* Saves that each change one page, after which no file is whole but by the others: the
- * backup missed one, so that a hive takes the pages of both journals; or the backup is newer
- * than the one journal left; or the hive outgrows its file with nothing else to fall back on.
- * The last save loads, and so it or the next, whole, when that
- * next one is cut at any write or in the middle of it. */
+ * backup has the save before; or the backup is newer than the one journal left; or the hive
+ * outgrows its file beside a backup that has to be kept. The last save loads, and so it or the
+ * next, whole, when that next one is cut at any write or in the middle of it. */
 static void test_hive_one_page_saves(void)
 {
     enum { BLOCKS = 160, FILE_MAX = 65536 };
@@ -5226,7 +5225,7 @@ static void test_hive_one_page_saves(void)
     TEST_KLOG_SUPPRESS("hive");
     TEST_KLOG_SUPPRESS("ixfs");
     s_hv_half = 'O';
-    for (way = 0; way < 5u; way++) {
+    for (way = 0; way < 3u; way++) {
         TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
         file[0] = bak[0] = ixfs_hv_letter(vol);
         if (!file[0]) {
@@ -5235,27 +5234,17 @@ static void test_hive_one_page_saves(void)
         }
         key = ixfs_hv_tree('a');
         val = key->values;
-        if (way == 4u) {                /* it is to outgrow its files, one page in it the same */
+        if (way == 2u) {                /* it is to outgrow its files, one page in it the same */
             val[24].next = (reg_value_t *)0;
             key->value_count = 25u;
         }
         TEST_ASSERT_EQ(hive_save(key, file), 0, "a hive of several pages");
         len = ixfs_hv_whole_file(file, was, FILE_MAX, 0);
-        __builtin_memset(val[way == 4u ? 2 : 10].data, 'c', IXFS_HV_BYTES);
+        __builtin_memset(val[way == 2u ? 2 : 10].data, 'c', IXFS_HV_BYTES);
         TEST_ASSERT_EQ(hive_save(key, file), 0, "a save of one value");
-        __builtin_memset(val[way == 4u ? 9 : 30].data, 'd', IXFS_HV_BYTES);
+        __builtin_memset(val[way == 2u ? 9 : 30].data, 'd', IXFS_HV_BYTES);
         TEST_ASSERT_EQ(hive_save(key, file), 0, "and of another");
-        if (way == 1u) {                /* the backup missed both, and the hive is damaged */
-            TEST_ASSERT_EQ(ixfs_hv_whole_file(bak, was, len, 1), len, "the backup as it was at first");
-            (void)ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
-            i = ixfs_hv_find(buf, len, 'a');
-            buf[i] = 'x';
-            TEST_ASSERT(i != 0 && ixfs_hv_whole_file(file, buf, len, 1) == len, "a page no journal has goes bad");
-        } else if (way == 2u) {         /* the same, of the hive */
-            TEST_ASSERT(vfs_unlink(bak) == 0, "there is no backup");
-            was[0] ^= 1u;
-            TEST_ASSERT_EQ(ixfs_hv_whole_file(file, was, len, 1), len, "the hive as it was at first, and damaged");
-        } else if (way == 3u) {
+        if (way == 1u) {
             TEST_ASSERT(ixfs_hv_whole_file(file, buf, FILE_MAX, 0) == len &&
                             ixfs_hv_whole_file(bak, buf, len, 1) == len,
                         "the backup has the last save");
@@ -5263,7 +5252,7 @@ static void test_hive_one_page_saves(void)
             TEST_ASSERT_EQ(ixfs_hv_whole_file(file, was, len, 1), len, "the hive as it was at first, and damaged");
             TEST_ASSERT(ixfs_hv_journal(file, &hdr, log) == 0 && vfs_unlink(log) == 0, "with the older journal");
         }
-        if (way == 4u) {                /* beside a backup that is not written over */
+        if (way == 2u) {                /* beside a backup that has to be kept */
             hive_header_t *h = (hive_header_t *)buf;
 
             len = ixfs_hv_whole_file(bak, buf, FILE_MAX, 0);

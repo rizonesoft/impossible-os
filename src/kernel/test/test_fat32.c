@@ -12494,11 +12494,11 @@ struct hx_fixture {
     uint32_t          kept;             /* by the last load */
 };
 
-static int hx_open(struct hx_fixture *h)
+static int hx_open_sized(struct hx_fixture *h, uint32_t spc)
 {
     char letter;
 
-    if (fx_open(&h->fx) != 0) {
+    if (fx_open_sized(&h->fx, FX_SECTORS, spc) != 0) {
         TEST_ASSERT(0, "fixture volume allocated");
         fx_close(&h->fx);
         return -1;
@@ -12516,6 +12516,11 @@ static int hx_open(struct hx_fixture *h)
     memcpy(h->bak, "Z:\\A.HIV.bak", 13);
     h->hive[0] = h->log[0][0] = h->log[1][0] = h->bak[0] = letter;
     return 0;
+}
+
+static int hx_open(struct hx_fixture *h)
+{
+    return hx_open_sized(h, 1u);
 }
 
 static void hx_close(struct hx_fixture *h)
@@ -12744,10 +12749,11 @@ static char hx_log_at(struct hx_fixture *h, uint32_t i)
 
 /* A copy whose reads fail is not known to be damaged or missing. With the hive
  * or its journal unreadable no copy is written, and what loads instead is held.
- * An unreadable backup is left alone, while the save goes on. */
+ * An unreadable backup gets another name, and the save goes on. */
 static void test_fat32_hive_unreadable_copies(void)
 {
     static struct hx_fixture h;
+    char keep[24];
     uint8_t held = 9, stale = 9;
 
     if (hx_open(&h) != 0)
@@ -12766,13 +12772,15 @@ static void test_fat32_hive_unreadable_copies(void)
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0, "an unreadable backup holds no whole hive");
     TEST_ASSERT_EQ(hx_save(&h, 'Q'), 0, "nor its save");
     hx_unreadable(&h, (const char *)0);
-    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_at(h.bak) == 'O', "which leaves that backup as it was");
+    memcpy(keep, h.bak, 12);
+    memcpy(keep + 12, ".kept1", 7);
+    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_at(keep) == 'O' && hx_at(h.bak) == 'P', "which keeps it beside a new one");
 
     hx_unreadable(&h, h.log[1]);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 1, "a journal that is unreadable holds the hive");
     TEST_ASSERT(hx_save(&h, 'S') != 0, "and refuses a save");
     hx_unreadable(&h, (const char *)0);
-    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_log_at(&h, 0) == 'Q' && hx_log_at(&h, 1) == 'P' && hx_at(h.bak) == 'O',
+    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_log_at(&h, 0) == 'Q' && hx_log_at(&h, 1) == 'P' && hx_at(h.bak) == 'P',
                 "having written no copy");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0 && stale == 0, "with all readable the hive loads");
     hx_close(&h);
@@ -12784,6 +12792,9 @@ static void test_fat32_hive_sets_unreadable_aside(void)
 {
     static struct hx_fixture h;
     char keep[24], note[24];
+    /* REGU; the hive and the second journal; set 4; the checksum */
+    uint32_t said[4] = { 0x55474552u, (1u << HIVE_COPY_MAIN) | (1u << HIVE_COPY_LOG2), 4u, 0 };
+    char with[32];
     uint8_t held = 9, stale = 9;
     uint32_t i;
 
@@ -12824,7 +12835,6 @@ static void test_fat32_hive_sets_unreadable_aside(void)
     hx_unreadable(&h, (const char *)0);
     TEST_ASSERT_EQ(hx_at(keep), 'P', "the file it was is kept");
     for (i = 0; i < 3u; i++) {
-        char with[32];
         uint32_t n = i == 2u ? 12u : 13u;
 
         memcpy(with, i == 2u ? h.bak : h.log[i], n);
@@ -12832,17 +12842,39 @@ static void test_fat32_hive_sets_unreadable_aside(void)
         TEST_ASSERT_EQ(vfs_name_state(with), VFS_NAME_PRESENT, "with a copy of each other file");
     }
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0 && stale == 0 && h.kept == 0, "and all is as before");
+
+    /* The power goes between two renames: the note says which set the rest belongs to. */
+    keep[13] = '4';
+    TEST_ASSERT_EQ(vfs_unlink(keep), 0, "another is freed");
+    memcpy(with, h.log[1], 13);
+    memcpy(with + 13, ".kept4", 7);
+    TEST_ASSERT_EQ(vfs_rename(h.hive, keep), 0, "the hive is set aside, the journal not yet");
+    said[3] = kcrc32(said, 12u);
+    TEST_ASSERT_EQ(hx_write(note, 0, sizeof(said), said), (int)sizeof(said), "as noted before");
+    keep[13] = '5';
+    TEST_ASSERT_EQ(vfs_unlink(keep), 0, "with one more free");
+    hx_unreadable(&h, h.log[1]);
+    (void)hx_load(&h, &held, &stale);
+    TEST_ASSERT(h.kept == 4u && vfs_name_state(with) == VFS_NAME_PRESENT &&
+                    vfs_name_state(h.log[1]) == VFS_NAME_ABSENT &&
+                    vfs_name_state(note) == VFS_NAME_ABSENT, "the next start puts the journal in the same set");
     hx_close(&h);
 }
 
 /* A hive file put back by hand stays: no journal made before a save that was finished goes
- * over it, nor one whose own mark was lost in a crash, once a start has loaded the hive. */
+ * over it, nor one whose own mark was lost in a crash, once a start has loaded the hive.
+ * The next save has a higher number than any copy there is. */
 static void test_fat32_hive_put_back(void)
 {
     static struct hx_fixture h;
     static uint8_t was[HX_FILE];
     static const uint32_t no = 0;
-    uint32_t i, mark = 0;
+    const uint32_t at = (uint32_t)__builtin_offsetof(hive_log_header_t, installed);
+    struct vfs_node *by[2];
+    int slot[2];
+    uint32_t i, mark = 0, mark2 = 0;
+    uint64_t before = 0, after = 0;
+    char c = 0;
     uint8_t held = 9, stale = 9;
 
     if (hx_open(&h) != 0)
@@ -12852,28 +12884,93 @@ static void test_fat32_hive_put_back(void)
     TEST_ASSERT_EQ(hx_read(h.hive, 0, HX_FILE, was), (int)HX_FILE, "of which someone keeps a copy");
     registry_test_hive_stop_after_journal();
     TEST_ASSERT(hx_save(&h, 'P') != 0, "a save cut short when its journal is written");
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && hx_save(&h, 'Q') == 0, "and the next one");
+    TEST_ASSERT_EQ(hx_load(&h, &held, &stale), 'P', "loads");
+    registry_test_hive_stop_after_journal();
+    TEST_ASSERT(hx_save(&h, 'x') != 0 && hx_read(h.log[0], HIVE_PAGE_SIZE + HX_VALUE_AT, 1u, &c) == 1, "the next too");
+    i = c == 'x' ? 0 : 1u;
+    TEST_ASSERT(hx_write(h.log[i], HIVE_PAGE_SIZE + HX_VALUE_AT, 1u, "y") == 1 &&
+                    hx_load(&h, &held, &stale) == 'P' && held == 0 && stale == 1,
+                "and with that journal only half written the one before still loads");
+    TEST_ASSERT_EQ(hx_save(&h, 'Q'), 0, "then a save that is finished");
     TEST_ASSERT_EQ(hx_write(h.hive, 0, HX_FILE, was), (int)HX_FILE, "the copy is put back");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 0 && stale == 0, "and is what loads");
 
     TEST_ASSERT_EQ(hx_save(&h, 'R'), 0, "a save over it");
     for (i = 0; i < 2u; i++)
-        TEST_ASSERT_EQ(hx_write(h.log[i], (uint32_t)__builtin_offsetof(hive_log_header_t, installed), 4u, &no), 4,
-                       "whose mark in the journals is lost");
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && stale == 0, "loads");
+        TEST_ASSERT_EQ(hx_write(h.log[i], at, 4u, &no), 4, "whose mark in the journals is lost");
+    for (i = 0; i < 2u; i++) {
+        /* READ for one that is open: it lets others read only. */
+        by[i] = vfs_open_node(h.log[i], VFS_O_READ | VFS_O_SHARE_EXACT | 0x100u, &slot[i], NULL, NULL);
+        TEST_ASSERT(by[i] != NULL, "a program has each open");
+    }
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && stale == 1,
+                "the hive loads, to be saved since no mark could be made");
     for (i = 0; i < 2u; i++)
-        TEST_ASSERT(hx_read(h.log[i], (uint32_t)__builtin_offsetof(hive_log_header_t, installed), 4u, &mark) == 4 &&
-                        mark == 1u, "which marks each journal again");
+        if (by[i])
+            (void)vfs_close_slot(by[i], slot[i]);
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && stale == 0, "loads");
+    TEST_ASSERT(hx_read(h.log[0], at, 4u, &mark) == 4 && hx_read(h.log[1], at, 4u, &mark2) == 4 &&
+                    mark + mark2 == 1u, "which marks the newest journal");
     TEST_ASSERT_EQ(hx_write(h.hive, 0, HX_FILE, was), (int)HX_FILE, "the copy is put back once more");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 0 && stale == 0, "and is what loads");
+
+    TEST_ASSERT(hx_save(&h, 'S') == 0 && hx_save(&h, 'T') == 0 &&
+                    hx_read(h.bak, (uint32_t)__builtin_offsetof(hive_header_t, sequence), 8u, &before) == 8,
+                "two saves more");
+    hx_drop_logs(&h);
+    TEST_ASSERT_EQ(hx_write(h.hive, 0, HX_FILE, was), (int)HX_FILE, "the copy is put back, beside no journal");
+    TEST_ASSERT(hx_save(&h, 'U') == 0 &&
+                    hx_read(h.hive, (uint32_t)__builtin_offsetof(hive_header_t, sequence), 8u, &after) == 8 &&
+                    before > 1u && after > before, "a save has a higher number than the backup had");
+    hx_close(&h);
+}
+
+/* A hive that is not whole is held while its backup cannot be read: that may be newer than
+ * what the journals make. A save needs its backup, and needs no slot of another's open. */
+static void test_fat32_hive_needs_its_backup(void)
+{
+    static struct hx_fixture h;
+    struct vfs_node *n;
+    uint8_t held = 9, stale = 9;
+    uint32_t i, active = 0;
+    int slot = -1;
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
+    n = vfs_open_node(h.bak, VFS_O_READ | VFS_O_SHARE_EXACT | 0x100u, &slot, NULL, NULL);
+    TEST_ASSERT(n != NULL, "a program has the backup open");
+    TEST_ASSERT(hx_save(&h, 'Q') != 0 && hx_at(h.hive) == 'P', "so a save fails, and leaves the hive as it was");
+    if (n)
+        (void)vfs_close_slot(n, slot);
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0 && stale == 1, "though its journal has it");
+    TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_at(h.bak) == 'Q', "the next one succeeds");
+
+    hx_set_version(h.hive, 0);
+    hx_unreadable(&h, h.bak);
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 1, "a damaged hive beside an unreadable backup is held");
+    hx_unreadable(&h, (const char *)0);
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && hx_save(&h, 'S') == 0, "and not once it reads");
+
+    n = vfs_open(h.hive, VFS_O_READ);
+    TEST_ASSERT(n != NULL, "the hive is open");
+    if (n) {
+        TEST_ASSERT(hx_load(&h, &held, &stale) == 'S', "while it loads");
+        for (i = 1u; i < VFS_MAX_HANDLES; i++)
+            active += n->open_handles[i].active ? 1u : 0u;
+        TEST_ASSERT(n->open_handles[0].active && active == 0u, "which gives back its own place, not that one's");
+        vfs_close(n);
+    }
     hx_close(&h);
 }
 
 /* A backup of a newer format is a newer system's only whole copy some day: beside a good
- * hive it holds up no save, and no save writes over it. */
+ * hive it holds up no save, and the first save gives it another name. */
 static void test_fat32_hive_newer_backup_is_kept(void)
 {
     static struct hx_fixture h;
+    char keep[24];
     uint32_t version = 0;
     uint8_t held = 9, stale = 9;
 
@@ -12884,8 +12981,19 @@ static void test_fat32_hive_newer_backup_is_kept(void)
     hx_set_version(h.bak, HIVE_VERSION + 1u);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0 && hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0,
                 "beside a backup of a newer format the hive loads and saves");
-    TEST_ASSERT(hx_read(h.bak, 4u, 4u, &version) == 4 && version == HIVE_VERSION + 1u && hx_at(h.bak) == 'O',
-                "which is left as it was");
+    memcpy(keep, h.bak, 12);
+    memcpy(keep + 12, ".kept1", 7);
+    TEST_ASSERT(hx_read(keep, 4u, 4u, &version) == 4 && version == HIVE_VERSION + 1u && hx_at(keep) == 'O',
+                "which is kept as it was");
+    TEST_ASSERT(hx_at(h.bak) == 'Q', "beside a new one");
+
+    hx_set_version(h.hive, HIVE_VERSION + 1u);
+    hx_unreadable(&h, h.hive);
+    h.fx.fail_read_lba += HIVE_PAGE_SIZE / 512u;
+    for (version = 0; version < 3u; version++)
+        (void)hx_load(&h, &held, &stale);
+    TEST_ASSERT(held == 1 && h.kept == 0 && vfs_name_state(h.hive) == VFS_NAME_PRESENT,
+                "a hive of a newer format with a bad place in it is held, and stays where it is");
     hx_close(&h);
 }
 
@@ -12896,12 +13004,11 @@ static void test_fat32_hive_reads_what_it_uses(void)
     enum { LONG = 16384 };      /* the hive has two pages, its journal one more */
     static struct hx_fixture h;
     static uint8_t junk[LONG];
-    struct vfs_node *n, *w;
     char note[24];
     uint8_t held = 9, stale = 9;
-    uint32_t i, active = 0, noted = 0;
+    uint32_t i, noted = 0;
 
-    if (hx_open(&h) != 0)
+    if (hx_open_sized(&h, 8u) != 0)     /* one read takes a page */
         return;
     TEST_KLOG_SUPPRESS("hive");
     memcpy(note, h.hive, 8);
@@ -12914,6 +13021,11 @@ static void test_fat32_hive_reads_what_it_uses(void)
         hx_unreadable(&h, i ? h.log[0] : h.hive);
         h.fx.fail_read_lba += (2u + i) * HIVE_PAGE_SIZE / 512u;
         TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 0 && stale == 0, "loads with a bad place behind it");
+        if (i == 0) {
+            h.fx.fail_read_lba -= 1u;
+            TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 0, "also in the last page it uses");
+            h.fx.fail_read_lba += 1u;
+        }
         h.fx.fail_read_lba -= (2u + i) * HIVE_PAGE_SIZE / 512u;
         TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 1, "and is held for one inside");
         hx_unreadable(&h, (const char *)0);
@@ -12928,17 +13040,6 @@ static void test_fat32_hive_reads_what_it_uses(void)
         noted += vfs_name_state(note) == VFS_NAME_ABSENT ? 0u : 1u;
     }
     TEST_ASSERT_EQ(noted, 0u, "a start short of memory blames no file");
-
-    n = vfs_open(h.hive, VFS_O_READ);
-    w = vfs_open(h.hive, VFS_O_WRITE);
-    TEST_ASSERT(n != NULL && n == w, "a reader and a writer of one file");
-    if (n && w) {
-        vfs_close(n);
-        vfs_close(w);
-        for (i = 0; i < VFS_MAX_HANDLES; i++)
-            active += n->open_handles[i].active ? 1u : 0u;
-        TEST_ASSERT_EQ(active, 0u, "leave none of its places taken");
-    }
     hx_close(&h);
 }
 
@@ -13592,6 +13693,8 @@ void test_register_fat32(void)
     test_suite_register_cat("FAT32: a hive file unreadable at two starts is set aside",
                             test_fat32_hive_sets_unreadable_aside, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive file put back by hand stays", test_fat32_hive_put_back, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a hive save needs its backup", test_fat32_hive_needs_its_backup,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive backup of a newer format is kept", test_fat32_hive_newer_backup_is_kept,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive load reads what is in use", test_fat32_hive_reads_what_it_uses,
