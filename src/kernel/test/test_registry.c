@@ -2285,6 +2285,7 @@ static void test_registry_put_values(void)
     uint32_t seven = 7;
     reg_put_t put[3] = { reg_put_string("A", "one"), reg_put_dword("B", &seven), reg_put_string("C", NULL) };
     static char big[REG_MAX_VALUE_SIZE + 1u];
+    static reg_get_t many[REG_GET_MAX + 1u];
     char text[8] = "";
     reg_get_t got[3] = { { .name = "a", .flags = RRF_RT_REG_SZ, .data = text, .size = sizeof(text) },
                          { .name = "B", .flags = RRF_RT_REG_SZ },
@@ -2320,6 +2321,8 @@ static void test_registry_put_values(void)
     TEST_ASSERT_EQ(tg_count(TG_KEY "\\New"), 2u, "both are there");
     TEST_ASSERT(s_tg_names == 1u && s_tg_sets == 1u && s_tg_named == 0, "heard of once a kind, no value named");
     TEST_ASSERT_EQ(reg_get_values(k, "New", got, 3u), ERROR_SUCCESS, "read in one step");
+    TEST_ASSERT_EQ(reg_get_values(k, "New", many, REG_GET_MAX), ERROR_SUCCESS, "as many as there may be");
+    TEST_ASSERT_EQ(reg_get_values(k, "New", many, REG_GET_MAX + 1u), ERROR_INVALID_PARAMETER, "and no more");
     TEST_ASSERT(got[0].rc == ERROR_SUCCESS && got[0].size == 4u && strcmp(text, "one") == 0, "the first is given");
     TEST_ASSERT(got[1].rc == ERROR_FILE_NOT_FOUND && got[2].rc == ERROR_FILE_NOT_FOUND,
                 "one of another type and one that is not there each say so");

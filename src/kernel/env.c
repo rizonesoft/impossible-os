@@ -3731,7 +3731,7 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
 {
     uint32_t i;
     char probe[1];
-    char **results;
+    char **results, *out = NULL;                      /* one buffer for every result in turn */
 
     if (l->count == 0u)
         return;
@@ -3745,7 +3745,8 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
     for (i = 0; i < l->count; i++) {
         const char *name = l->names[i];
         int rawlen;
-        char *raw, *out;
+        char *raw;
+
         results[i] = NULL;
         if (!name)
             continue;
@@ -3753,10 +3754,10 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
         if (rawlen <= 0)
             continue;                                 /* absent/empty -> nothing to do */
         raw = env_str_alloc((uint32_t)rawlen + 1u);
-        out = env_str_alloc(ENV_EXPAND_ROOM);         /* expansion bounded by the cap */
+        if (!out)
+            out = env_str_alloc(ENV_EXPAND_ROOM);     /* expansion bounded by the cap */
         if (!raw || !out) {
             if (raw) env_str_free(raw, (uint32_t)rawlen + 1u);
-            if (out) env_str_free(out, ENV_EXPAND_ROOM);
             env_note(err, ENV_ERR_NOMEM);
             continue;
         }
@@ -3776,8 +3777,9 @@ static void env_expand_reg_values(struct task *t, struct env_expand_list *l,
             }
         }
         env_str_free(raw, (uint32_t)rawlen + 1u);
-        env_str_free(out, ENV_EXPAND_ROOM);
     }
+    if (out)
+        env_str_free(out, ENV_EXPAND_ROOM);
 
     /* Phase 2: publish every computed result (now the environment mutates). */
     for (i = 0; i < l->count; i++) {
@@ -3798,7 +3800,8 @@ static int env_apply_defaults(struct task *t, int user)
 
     env_synth_base(t, &snap, &err);                                 /* layer 1 */
     env_overlay_key(t, &snap, ENV_SRC_SYSTEM, 0, &err, &ex);        /* layer 2 */
-    env_overlay_key(t, &snap, ENV_SRC_USER, 1, &err, &ex);          /* layer 3 */
+    if (user)
+        env_overlay_key(t, &snap, ENV_SRC_USER, 1, &err, &ex);      /* layer 3 */
     env_note(&err, ex.err);
     env_expand_reg_values(t, &ex, &err);   /* layer 4: deterministic %VAR% expand */
     env_expand_list_free(&ex);

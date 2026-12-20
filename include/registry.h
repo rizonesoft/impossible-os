@@ -425,6 +425,7 @@ long RegDeleteValue(HKEY hKey, const char *lpValueName);
 
 #define REG_SNAPSHOT_MAX 16u        /* keys in one reg_snapshot_values */
 #define REG_PUT_MAX 16u             /* values in one reg_put_values */
+#define REG_GET_MAX 16u             /* values in one reg_get_values */
 
 typedef struct {
     const char *name;               /* NULL or empty: the unnamed value */
@@ -453,7 +454,8 @@ typedef struct {
 } reg_get_t;
 
 /* Get values of one key. Fails, with no value looked at, only when the key cannot be
- * read; what is wrong with one request is that one's result. */
+ * read or there are more than REG_GET_MAX; what is wrong with one request is that
+ * one's result. */
 long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n);
 
 typedef struct {

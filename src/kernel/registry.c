@@ -2887,6 +2887,8 @@ long reg_get_values(HKEY hKey, const char *subkey, reg_get_t *values, uint32_t n
     uint32_t i;
     long rc;
 
+    if (n > REG_GET_MAX)
+        return ERROR_INVALID_PARAMETER;
     flags = reg_enter();
     rc = reg_locate_key_locked(hKey, subkey, &key);
     for (i = 0; i < n && rc == ERROR_SUCCESS; i++) {
@@ -3079,8 +3081,8 @@ static long reg_put_values_locked(reg_changes_t *ch, HKEY hKey, const char *subk
         if (!values[i].remove)
             rc = reg_put_value_locked(ch, key, name, values[i].type, (const uint8_t *)values[i].data,
                                       values[i].size);
-        else if (reg_find_value(key, name))
-            rc = reg_delete_value_locked(ch, key, name);
+        else
+            (void)reg_delete_value_locked(ch, key, name);   /* none of that name is no error */
     }
     return rc;
 }
