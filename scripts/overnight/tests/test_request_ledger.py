@@ -231,3 +231,17 @@ def test_a_message_id_shown_in_an_example_owns_nothing(world):
     world.step("done", "13:05")
     (world.base / "SDK/todo/01-x/TODO-01-y.md").write_text(f"## 7. It\n\n```\n> **Requested-by:** x {ID}\n```\n")
     assert world.stage() == "closed"
+
+
+def test_a_requested_section_left_for_newer_ones_is_named(world):
+    def roadmap(tick, newer, note=""):
+        (world.base / "SDK/todo/01-x/TODO-01-y.md").write_text(
+            f"| 1 | {SIGN}7 | it | -- | [{tick}] |\n| 2 | {SIGN}8 | next | -- | [ ] |\n\n"
+            f"## 7. It\n\n> **Started:** 2026-12-17T07:00Z\n\n**Requested-by:** impossible/calculator {ID}\n{note}\n"
+            f"## 8. Next\n\n" + (f"> **Started:** {newer}\n" if newer else ""))
+        return list(rl.begun(world.base, NOW))
+    assert "begun 5 h ago and not finished, with 1 newer" in roadmap(" ", "2026-12-17T10:00Z")[0]
+    assert roadmap("x", "2026-12-17T10:00Z") == []
+    assert roadmap(" ", "") == []
+    assert roadmap(" ", "2026-12-17T06:00Z") == []
+    assert roadmap(" ", "2026-12-17T10:00Z", "**Parked 2026-12-17:** waits") == []

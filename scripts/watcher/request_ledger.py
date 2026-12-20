@@ -34,7 +34,7 @@ import todo_fence  # noqa: E402
 
 BASE = pathlib.Path(os.environ.get("REQUEST_LEDGER_BASE") or ROOT.parent)
 START = "2026-12-16"                                   # the rule that a large request becomes a row began here
-OPEN_H, TAKEN_H, ADOPT_H, FINDING_H = 1, 24, 72, 24              # one hour unread: on 2026-12-18 one waited nearly three unnoticed
+OPEN_H, TAKEN_H, ADOPT_H, FINDING_H, BEGUN_H = 1, 24, 72, 24, 3              # one hour unread: on 2026-12-18 one waited nearly three unnoticed
 ID = re.compile(r"\b\d{16}-[0-9a-f]{6}\b")
 
 
@@ -248,6 +248,28 @@ def unasked(base, store=None):
                "which is not built, and no request names it")
 
 
+def begun(base, now):
+    """One line for each requested section that was begun, is still open and not parked, and was left for newer ones. On 2026-12-19 the SDK
+    began new sections over four requested ones whose reviews had gaps, and the watcher reported those as waiting for a build."""
+    for lane, repo in checkouts(base).items():
+        started = []
+        for path in sorted(repo.glob("todo/*/TODO-*.md")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "**Started:**" not in text:
+                continue
+            for n, _, lines in todo_fence.section_blocks(text, unmasked=True):
+                body = "\n".join(lines)
+                at = re.search(r"^> \*\*Started:\*\* (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)", body, re.M)
+                if at:
+                    started.append((when(at[1]), f"{path.parent.name[:2]}/{path.name[:7]} section {n}",
+                                    "**Requested-by:**" in body and "**Parked " not in body and not ticked(text, n)))
+        for at, name, owed in started:
+            newer = sum(other > at for other, _, _ in started)
+            if owed and newer and (now - at).total_seconds() > BEGUN_H * 3600:
+                yield (f"requested, begun {(now - at).total_seconds() / 3600:.0f} h ago and not finished, with {newer} newer begun "
+                       f"since: {lane} {name}. Read its review before saying what it waits for")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="where each request between the Impossible projects stands")
     ap.add_argument("--since", default=START)
@@ -263,6 +285,8 @@ def main(argv=None):
             print(f"ALERT message {line}")
         for line in unasked(BASE):
             print(f"ALERT need {line}")
+        for line in begun(BASE, now):
+            print(f"ALERT section {line}")
     elif args.json:
         print(json.dumps(reqs, indent=1))
     else:
