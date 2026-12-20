@@ -274,29 +274,34 @@ triage. Grouped because none is large enough to carry a section alone, not becau
 
 > **Spawned-by:** §1 (split)
 
-A hive file the disk cannot read keeps that hive unsaved, so every change to it is lost at each restart. And a hive is saved through one journal today, and a whole copy of the hive is written each time. Windows NT keeps two logs and writes only what changed, so a save that is cut short never costs the last good state and a small change costs a small write.
+A hive file the disk cannot read keeps that hive unsaved, so every change to it is lost at each restart. And a hive is saved through one journal today, and a whole copy of the hive is written each time. Windows NT keeps two logs and writes only what changed, so a save that is cut short never costs the last good state and a change of a few bytes costs a write of a few pages.
 
 **Approach:** (decided 2026-12-20, `todo/answers.md` Q175)
 
-1. Each save writes one entry to the journal the last one did not use: a header page, then the 4 KiB pages of the new hive file that are not already in the hive on the disk. The header holds its sequence number, the list of pages and the checksum of the hive header it was made against. It is flushed without its magic, then the header is written with it and flushed.
-2. Then the backup gets the pages in which it differs from the last whole hive, and the hive gets the new pages, each flushed before the next copy is touched. Nothing is retired: an entry stays until the save after next writes over it.
-3. A load lays an entry's pages over the hive, or over the backup, and takes the result only if the hive's own two checksums prove it whole. So an entry is never believed by itself. Over a whole hive only an entry made against that very hive counts, so a hive file put back by hand is loaded and not undone.
-4. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
-5. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 64 KiB, so that it grows seldom.
-6. A hive, journal or backup that fails to read is noted in a small file beside the hive. When the same one fails at the next start too, it is renamed and the hive is saved again. Running out of memory is not a failed read. What was loaded instead is said in `HKLM\HARDWARE\RegistryRecovery` for the desktop to show.
+1. Each save writes one entry to the journal the last state does not rest on: a header page, then the 4 KiB pages of the new hive file that differ. The header holds its sequence number, the list of pages and the checksum of the hive header it was made against. All of it goes in one write and is flushed. Whatever part of that a crash leaves, the header proves itself by its checksum, and the pages by point 4.
+2. Before that, every copy the last whole state rests on is flushed: after a flush that failed, a copy read back may be in the device's cache only.
+3. Then the backup gets the pages in which it differs from the last whole hive, and the hive gets the new pages, each flushed before the next copy is touched. Last, the entry is marked as installed. It stays, for the case that the hive is damaged later.
+4. A load lays an entry's pages over the hive, or over the backup, and takes the result only if the hive's own two checksums prove it whole and it carries the entry's sequence number: the pages of an older entry under a new header can make a whole hive too, the older one. Over a whole hive only an entry counts that was made against that very hive and is not marked installed. So a hive file put back by hand, even the one before, is loaded and not undone.
+5. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
+6. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 16 KiB.
+7. A file whose read fails is noted in a small file beside the hive, and renamed when its read fails at the next start too. First each copy that does read is copied beside it under the same new ending, so that the set stays together. Too little memory, a newer format and a hive too large for this system are no failed reads: the hive is held, as before. `HKLM\HARDWARE\RegistryRecovery` says which hives are older or not saved, for the desktop to show.
+8. A change that moves no other record writes a few pages. A new value goes after the others of its key, and a load keeps their order, so a start does not write the hive anew. A record that grows still moves what follows it: stable places for records are 02-kernel-core/TODO-14 §8.
 
-- [ ] A hive or journal no restart can read keeps its hive unsaved for good: set the file aside under another name, save, and tell the user which settings may be older
-  - Since 02-kernel-core/TODO-14 §17 such a hive is held (`hive_desc_t.held`): its changes are lost at each restart, with only a log line
-  - A transient failure must not set a file aside: only one that fails again after a restart
-  - Test: unreadable on one load is held, readable on the next loads; unreadable on both is set aside and saved
-  - Kept per file, beside the hives: which copy failed, in which boot. Running out of memory is no failed read (plan pass of section 1)
-- [ ] Two alternating journal files `SYSTEM.hive.log1`/`log2` with sequence numbers, matching the Windows NT dual-log scheme.
-- [ ] Journal write cycle: dirty pages + header to the active log, fsync, commit marker, fsync, then copy into the main hive.
-- [ ] Journal recovery on mount: check both logs for a valid commit marker, higher sequence number wins, torn write loses.
-- [ ] Crash-while-clearing safety: clearing one journal leaves the other holding prior good state.
+- [x] A file that cannot be read at two starts in a row is set aside under another name with a copy of the others beside it, and the hive is saved again
+  - Which files failed is noted in a small file beside the hives. Running out of memory, a newer format or a file too large is no failed read: the hive is held
+  - `HKLM\HARDWARE\RegistryRecovery` says which hives may be older and which are not saved; the log says it too
+- [x] Two journals in turn, `SYSTEM.hive.log1` and `.log2`, each with the pages one save changed and its sequence number
+- [x] A save writes the older journal and flushes it, then the backup, then the hive, and marks the entry as installed; a save of what the disk has writes nothing
+- [x] A load takes the newest state that proves whole, and a hive file put back by hand is not undone
+- [x] New values and subkeys go after the others, so a start does not write the hive anew
+- [x] A failed flush cannot cost the last good state: what it rests on is flushed before anything is written over (plan pass)
+- [x] A file is set aside together with copies of the others, so no state is taken apart (plan pass)
+- [x] A read that fails, no memory, too large, newer and damaged are told apart (plan pass)
+- [x] Removing an environment variable gives back its slot in the array
+- [x] The leak check counts the bytes asked for, so block slack neither hides nor fakes a leak
 - [ ] Commit: `"registry: two alternating journals per hive"`
 
-**Test checkpoint:** a hive survives a simulated crash in the middle of a journal write and comes back at the last committed state; a torn commit marker is refused in favour of the other log. Test on: QEMU TCG, QEMU KVM, bare metal.
+**Test checkpoint:** a hive survives a simulated crash in the middle of a journal write and comes back at the last committed state; so do a cut or a failed flush at every device write of two saves in a row, growth included; a hive file put back by hand loads; a torn commit marker is refused in favour of the other log. Test on: QEMU TCG, QEMU KVM, bare metal.
 
 ---
 

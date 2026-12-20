@@ -775,6 +775,12 @@ int env_unset(struct task *t, const char *name)
         t->environ[t->environ_count - 1] = NULL;   /* new terminator */
         t->environ_count--;
         t->environ_bytes -= vn;                    /* cached total: drop the victim */
+        {   /* the slot goes back as well: no more than the entries and the NULL is kept */
+            char **arr = (char **)krealloc(t->environ, (t->environ_count + 1u) * sizeof(char *));
+
+            if (arr)
+                t->environ = arr;
+        }
     }
     mutex_unlock(&t->environ_lock);
     env_str_free(victim, vn);

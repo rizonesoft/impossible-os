@@ -41,7 +41,7 @@ sequenceDiagram
 | `TEST_SKIP(msg)` | Record a skip (for absent hardware); it does not leave the suite, so `return` after it |
 | `TEST_PENDING(cond, msg)` | Mark a contract for a feature that is not implemented yet; shows `[STUB]` and counts as pending, not failed |
 | `test_add_action(fn, ctx)` | Register a cleanup that runs after the suite |
-| `TEST_EXPECT_LEAK(bytes, reason)`, `TEST_LEAK_IGNORE(reason)` | Declare an intentional allocation that outlives the suite |
+| `TEST_EXPECT_LEAK(bytes, reason)`, `TEST_LEAK_IGNORE(reason)` | Declare an intentional allocation that outlives the suite; the check compares `heap_get_requested()` before and after, to the byte |
 | `kmalloc_fail_countdown_set(n)`, `kmalloc_fail_next()` | Force an allocation failure ([`heap.h`](../../include/kernel/mm/heap.h)) |
 | `TEST_SCRATCH_KBUF(name, size)` | Auto-freed scratch buffer larger than the kernel stack allows ([`scratch.h`](../../include/kernel/test/scratch.h)) |
 | `TEST_KLOG_SUPPRESS(subsystem)` | Quiet a subsystem's expected log noise for one test; the suite's own errors on that tag count as declared, anyone else's still fail it ([`klog_suppress.h`](../../include/kernel/test/klog_suppress.h)) |

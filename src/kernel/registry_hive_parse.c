@@ -293,3 +293,32 @@ int hive_header_fields_ok(const hive_header_t *hdr)
     if (hdr->data_size == 0 || hdr->data_size > HIVE_MAX_DATA_SIZE) return 0;
     return 1;
 }
+
+int hive_log_fields_ok(const hive_log_header_t *log, uint32_t have)
+{
+    uint32_t i, pages;
+
+    if (have < HIVE_PAGE_SIZE || log->magic != HIVE_LOG_MAGIC || log->version != HIVE_LOG_VERSION)
+        return 0;
+    if (log->image_len <= HIVE_HEADER_SIZE || log->image_len > HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE)
+        return 0;
+    pages = (log->image_len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+    if (log->page_count == 0 || log->page_count > pages || log->page[0] != 0 ||
+        have / HIVE_PAGE_SIZE - 1u < log->page_count)
+        return 0;
+    for (i = 1u; i < log->page_count; i++)
+        if (log->page[i] <= log->page[i - 1u])
+            return 0;
+    return log->page[log->page_count - 1u] < pages;
+}
+
+void hive_log_lay(const hive_log_header_t *log, const uint8_t *base, uint32_t have, uint8_t *out)
+{
+    const uint8_t *from = (const uint8_t *)log + HIVE_PAGE_SIZE;
+    uint32_t i;
+
+    if (have)
+        __builtin_memcpy(out, base, have < log->image_len ? have : log->image_len);
+    for (i = 0; i < log->page_count; i++)
+        __builtin_memcpy(out + (uint32_t)log->page[i] * HIVE_PAGE_SIZE, from + i * HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
+}

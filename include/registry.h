@@ -136,6 +136,7 @@ typedef struct reg_key {
     uint32_t           name_hash;    /* Of the folded name; set where the key is linked */
     uint32_t           child_count;  /* Number of child keys         */
     reg_value_t       *values;       /* Linked list of values        */
+    reg_value_t       *last_value;   /* Its end; NULL: not known     */
     uint32_t           value_count;  /* Number of values             */
     /* monotonic uptime_ns() at last mutation; converted to FILETIME at query time */
     uint64_t           last_write_time;
@@ -600,15 +601,42 @@ typedef struct __attribute__((packed)) {
     uint32_t total_values;                   /* Number of values in file */
     uint32_t data_offset;                    /* Offset to first key record */
     uint32_t data_size;                      /* Total size of key+value data */
-    uint8_t  padding[HIVE_HEADER_SIZE - 104]; /* Pad to 4096 bytes */
+    uint64_t sequence;                       /* one more at each save; 0 in a file from before it */
+    uint8_t  padding[HIVE_HEADER_SIZE - 112]; /* Pad to 4096 bytes */
 } hive_header_t;
 _Static_assert(sizeof(hive_header_t) == HIVE_HEADER_SIZE, "the hive header is one page");
 _Static_assert(__builtin_offsetof(hive_header_t, data_crc) == 12 &&
-                   __builtin_offsetof(hive_header_t, data_size) == 100,
+                   __builtin_offsetof(hive_header_t, data_size) == 100 &&
+                   __builtin_offsetof(hive_header_t, sequence) == 104,
                "the fields stay where they are on disk");
 
 /* Largest payload a hive may declare (data_size): no save writes a longer one. */
 #define HIVE_MAX_DATA_SIZE (1024u * 1024u)
+
+/* A journal: this page, then the pages of the new hive file it lists, in that order.
+ * Laid over the hive they were made against, they give the new one, which its own
+ * checksums prove; a journal proves only its header. */
+#define HIVE_PAGE_SIZE     4096u
+#define HIVE_PAGES_MAX     (HIVE_MAX_DATA_SIZE / HIVE_PAGE_SIZE + 1u)
+#define HIVE_LOG_MAGIC     0x4A474552U   /* "REGJ" in little-endian */
+#define HIVE_LOG_VERSION   1u
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t checksum;                       /* CRC32 of this page, with this field and `installed` zeroed */
+    uint32_t installed;                      /* the hive itself has the pages */
+    uint64_t sequence;                       /* the new hive's */
+    uint32_t base_checksum;                  /* of the hive header it was made against */
+    uint32_t image_len;                      /* header and payload of the new hive */
+    uint32_t page_count;
+    uint16_t page[HIVE_PAGES_MAX];           /* ascending, the header's page 0 always first */
+    uint8_t  padding[HIVE_PAGE_SIZE - 36u - 2u * HIVE_PAGES_MAX];
+} __attribute__((packed)) hive_log_header_t;
+_Static_assert(sizeof(hive_log_header_t) == HIVE_PAGE_SIZE && HIVE_HEADER_SIZE == HIVE_PAGE_SIZE,
+               "both headers are one page");
+_Static_assert(__builtin_offsetof(hive_log_header_t, installed) == 12 &&
+                   __builtin_offsetof(hive_log_header_t, page) == 36,
+               "the fields stay where they are on disk");
 
 /* registry_hive_parse.c: the one reader of the on-disk hive layout. */
 
@@ -651,10 +679,22 @@ uint64_t hive_sort_hashes(uint64_t *hash, uint32_t count);
  * The CRC is checked by the caller, which holds a mutable copy. */
 int hive_header_fields_ok(const hive_header_t *hdr);
 
+/* Whether two names are one to the registry, whatever their case. */
+int registry_same_name(const char *a, const char *b);
+
+/* Whether a journal of HAVE bytes holds every page its header lists, and lists only
+ * pages of its image. */
+int hive_log_fields_ok(const hive_log_header_t *log, uint32_t have);
+
+/* The image a journal (its fields checked) makes of BASE, of which HAVE bytes are there:
+ * OUT is zeroed memory of the image's pages. */
+void hive_log_lay(const hive_log_header_t *log, const uint8_t *base, uint32_t have, uint8_t *out);
+
 /* Serialize a root key tree to a hive file on disk.
  * Returns 0 on success, -1 on error. Nothing is written when the tree is one
- * no load accepts, or when the hive or its journal cannot be read: either may
- * be the only whole copy. A backup that cannot be read is left as it is. */
+ * no load accepts, when the hive or a journal cannot be read, since either may
+ * be the only whole copy, or when the disk holds the same already. A backup that
+ * cannot be read is left as it is. */
 int hive_save(reg_key_t *root, const char *filepath);
 
 /* Deserialize one hive file into an existing root key tree.
@@ -668,13 +708,14 @@ int hive_load(const char *filepath, reg_key_t *root);
  * ERROR_OUTOFMEMORY when the pools cannot hold it) changes nothing. */
 long hive_load_key(const char *filepath, HKEY root, const char *subkey);
 
-/* Load the best whole copy of the hive at PATH: the journal of an interrupted
- * save, else the hive, else its backup; one there is no room for is passed over.
- * Writes nothing. Returns the number of values loaded, or -1 when no copy loads.
- * *HELD is set when the tree may be older than a copy that could not be read or had
- * no room: saved, it would replace the better copy. *STALE is set when the tree did not come from
- * the hive itself, which the next save puts right. */
-int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale);
+/* Load the newest whole state of the hive at PATH (registry_hive_files.h); one there is
+ * no room for is passed over. Leaves the copies as they are, but for one set aside.
+ * Returns the number of values loaded, or -1 when no copy loads. *HELD is set when the
+ * tree may be older than a copy that could not be read or had no room: saved, it would
+ * replace the better copy. *STALE is set when the tree did not come from the hive itself,
+ * which the next save puts right. *KEPT is the number of the set a file that fails to
+ * read was kept in, else 0. */
+int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale, uint32_t *kept);
 
 /* A thread is dead: a callback it was in is over (sched.c). */
 struct thread;
@@ -739,6 +780,8 @@ void registry_test_room_swap(uint32_t idx, uint32_t *keys, uint32_t *values);
 uint32_t registry_test_hive_compared(void);
 /* The copy hive_load_best takes for the hive at PATH, its path in OUT[160]; NULL for none. */
 const char *hive_source_for_test(const char *path, char *out);
+/* The hive a load takes for PATH, up to CAP bytes of it: its length, or 0 for none. */
+uint32_t registry_test_hive_bytes(const char *path, uint8_t *buf, uint32_t cap);
 /* Times a hive was marked, and hives marked and trees read for a save without the
  * lock that every change is made under, each since the last call. */
 uint32_t registry_test_mark_count(void);
@@ -821,6 +864,12 @@ void registry_save_all(void);
  * which fill in what is missing. A missing file is skipped. With no C: there
  * is nothing to load or save, and RegFlushKey() says so from then on. */
 void registry_load_hives(void);
+
+/* HKLM\HARDWARE\RegistryRecovery: a value for each hive, by its name, whose files could
+ * not all be read at this start. */
+#define REG_RECOVERY_PATH  "HARDWARE\\RegistryRecovery"
+#define REG_RECOVERY_OLDER 1u       /* settings may be older: a file was set aside */
+#define REG_RECOVERY_HELD  2u       /* changes are not saved until a restart reads the hive */
 int registry_boot_in_memory(int tests_in_image, int test, int debug);
 
 /* Add one to the saved number of this boot and return it, or 0 when it could

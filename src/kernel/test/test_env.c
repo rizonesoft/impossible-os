@@ -2199,32 +2199,16 @@ static NTSTATUS env_nt_query(UNICODE_STRING *name, UNICODE_STRING *out,
                          (uint64_t)(uintptr_t)vlen, 0, 0, 0);
 }
 
-/* Prewarm the LIVE current task's environ[] to its high-water-mark BEFORE the
- * NtSet/NtQuery syscall suites run, so none of them each trip the one-time array
- * grow inside their own leak-measured window. env_set krealloc-grows
- * task->environ to count+2 and env_unset never shrinks it (the array is freed
- * only at task teardown by env_free -> kfree), so a single add+remove leaves a
- * reachable one-pointer-slot retention (16 bytes at allocator granularity).
- * env_set/env_unset are used directly (no UTF-16 temporaries) so the exemption
- * covers ONLY the array grow -- keeping full heap-leak protection on the syscall
- * suites. Seeding one more system default (e.g. PATHEXT, section 11) shifts which
- * suite would otherwise first trip the grow, which is exactly what this absorbs.
- *
- * TEST_EXPECT_LEAK is a deliberate LOWER bound (test_runner.c: exact heap
- * accounting is fragile because kmalloc/krealloc block-header + MIN_BLOCK_SIZE +
- * split-remainder overhead perturbs the observed delta), so it stays green even
- * if the one-slot grow accounts for 32/48/64 bytes on a different heap layout. It
- * cannot mask a UNIQUE env_set/env_unset leak: those two paths are exercised
- * WITHOUT any exemption by the ~20 other env set/get/replace/unset suites above,
- * which would fail first. This suite only blesses the reachable array retention. */
-static void test_ntenv_live_env_hwm(void)
+/* A variable set and removed again leaves the environment as small as it was: the
+ * array gives its slot back too (the leak check of this suite counts every byte). */
+static void test_env_unset_gives_back_its_slot(void)
 {
+    const uint64_t before = heap_get_requested();
     struct task *t = task_current();
-    TEST_EXPECT_LEAK(16, "env: live-task environ[] high-water-mark grow (reachable)");
-    TEST_ASSERT_EQ((uint32_t)env_set(t, "NTENV_HWM", "1"), (uint32_t)ENV_OK,
-                   "seed throwaway var to grow environ[] to high-water-mark");
-    TEST_ASSERT_EQ((uint32_t)env_unset(t, "NTENV_HWM"), (uint32_t)ENV_OK,
-                   "remove throwaway var (array capacity retained, not shrunk)");
+
+    TEST_ASSERT_EQ((uint32_t)env_set(t, "NTENV_SLOT", "1"), (uint32_t)ENV_OK, "a variable is set");
+    TEST_ASSERT_EQ((uint32_t)env_unset(t, "NTENV_SLOT"), (uint32_t)ENV_OK, "and removed");
+    TEST_ASSERT_EQ(heap_get_requested(), before, "nothing of it is left");
 }
 
 static void test_ntenv_set_query_roundtrip(void)
@@ -2234,10 +2218,6 @@ static void test_ntenv_set_query_roundtrip(void)
     UNICODE_STRING name, val, out;
     uint32_t vlen = 0;
 
-    /* The live-task environ[] high-water-mark grow is absorbed by the
-     * test_ntenv_live_env_hwm prewarm registered just before this suite, so
-     * this suite keeps full leak protection on the NtSet/NtQuery heap paths
-     * (NtQuery allocates a bounce buffer). */
     env_mk_us(&name, nbuf, 16, "NTENV_A");
     env_mk_us(&val, vbuf, 16, "hello");
     TEST_ASSERT_EQ((uint32_t)env_nt_set(&name, &val), (uint32_t)STATUS_SUCCESS,
@@ -3051,8 +3031,7 @@ static void test_env_create_block_empty(void)
 /* ==== s21: ntdll Rtl environment exports ==================================
  * Query/Set operate on the running thread's own task_current() environ with
  * uniquely-named keys (the same route the s5 syscall suites take), cleaned up via
- * env_unset so nothing leaks between suites; they run AFTER the environ[]
- * high-water-mark prewarm so none trips the one-time array grow. Create/Destroy
+ * env_unset so nothing leaks between suites. Create/Destroy
  * need no fixture -- they return their own block. */
 
 /* RtlSetEnvironmentVariable stores a value RtlQueryEnvironmentVariable_U reads
@@ -7283,10 +7262,9 @@ void test_register_env(void)
                             test_rtl_expand_empty_block_second_nul, TEST_CAT_ABI);
     test_suite_register_cat("Env: expand overlap preserves source",
                             test_env_expand_overlap_preserves_source, TEST_CAT_ABI);
-    /* s5: Nt/Zw environment-variable syscalls (via ssdt_dispatch). The prewarm
-     * suite runs first to absorb the live-task environ[] high-water-mark grow. */
-    test_suite_register_cat("Env: live-task environ[] high-water-mark prewarm",
-                            test_ntenv_live_env_hwm, TEST_CAT_ABI);
+    /* s5: Nt/Zw environment-variable syscalls (via ssdt_dispatch). */
+    test_suite_register_cat("Env: a variable removed gives back its slot",
+                            test_env_unset_gives_back_its_slot, TEST_CAT_ABI);
     test_suite_register_cat("Env: NtSet/NtQuery roundtrip",
                             test_ntenv_set_query_roundtrip, TEST_CAT_ABI);
     test_suite_register_cat("Env: NtQuery variable not found",
@@ -7303,8 +7281,7 @@ void test_register_env(void)
                             test_ntenv_overlap_and_null, TEST_CAT_ABI);
     test_suite_register_cat("Env: Nt empty value + NULL buffer rejected",
                             test_ntenv_empty_value_null_buffer, TEST_CAT_ABI);
-    /* s21: ntdll Rtl environment exports. Registered after the s5 prewarm above so
-     * the live-task environ[] grow is already absorbed. */
+    /* s21: ntdll Rtl environment exports. */
     test_suite_register_cat("Env: Rtl set/query roundtrip",
                             test_rtlenv_set_query_roundtrip, TEST_CAT_ABI);
     test_suite_register_cat("Env: Rtl query variable not found",
@@ -7349,10 +7326,6 @@ void test_register_env(void)
                             test_rtlenv_alloc_size_class_boundary, TEST_CAT_ABI);
     test_suite_register_cat("Env: Rtl status mappings",
                             test_rtlenv_status_mappings, TEST_CAT_ABI);
-    /* create_ex FIRST: its single live env_set reuses the high-water-mark prewarm slot,
-     * so it stays heap-neutral. The set_* tests below REPLACE the whole live store (which
-     * reallocates the environ[] array to an exact size, stripping that slack), so they
-     * must run AFTER any live-task env_set-growth test. */
     test_suite_register_cat("Env: Rtl create environment ex flags (s23)",
                             test_rtlenv_create_environment_ex, TEST_CAT_ABI);
     test_suite_register_cat("Env: s24 env_expand max_len sentinel + stack probe query",

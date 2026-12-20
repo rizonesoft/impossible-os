@@ -27,7 +27,7 @@ flowchart LR
 | --- | --- |
 | `kmalloc()`, `kmalloc_zeroed()`, `kfree()`, `krealloc()` | General kernel allocation ([`heap.h`](../../include/kernel/mm/heap.h)) |
 | `kmalloc_tagged()`, `kfree_tagged()` | Tagged allocation with a tag check on free |
-| `heap_get_total()`, `heap_get_used()`, `heap_get_free()`, `heap_owns()` | Heap statistics and ownership test |
+| `heap_get_total()`, `heap_get_used()`, `heap_get_requested()`, `heap_get_free()`, `heap_owns()` | Heap statistics (blocks in use, and the bytes asked for in them) and ownership test |
 | `pmm_alloc_frame()`, `pmm_alloc_contiguous()`, `pmm_free_contiguous()` | Physical frames for anything over 4 KiB ([`pmm.h`](../../include/kernel/mm/pmm.h)) |
 | `kmalloc_fail_*` | Test-only fault injection for allocation failure paths |
 

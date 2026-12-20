@@ -395,7 +395,7 @@ void _test_leak_ignore(const char *reason);
     _test_leak_ignore((reason))
 
 /* Diagnostic: the signed heap-usage delta across the most-recently-
- * completed suite (= heap_get_used() after action drain minus the
+ * completed suite (= heap_get_requested() after action drain minus the
  * snapshot taken before the suite body). Carried across the suite
  * boundary intact: a "verify" suite reads the IMMEDIATELY-PRECEDING
  * completed suite's delta during its own body, then the post-drain

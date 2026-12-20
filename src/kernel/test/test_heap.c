@@ -244,6 +244,26 @@ static void test_heap_realloc(void)
     kfree(p2);
 }
 
+/* What callers asked for is counted to the byte, whatever the size of the block given. */
+static void test_heap_counts_requested(void)
+{
+    const uint64_t before = heap_get_requested(), used = heap_get_used();
+    void *a = kmalloc(1001), *b = kmalloc(77);
+
+    TEST_ASSERT(a && b, "two buffers");
+    TEST_ASSERT_EQ(heap_get_requested(), before + 1078u, "both sizes");
+    TEST_ASSERT(heap_get_used() - used >= 1078u, "in blocks at least as large");
+    a = krealloc(a, 301);
+    TEST_ASSERT_EQ(heap_get_requested(), before + 378u, "one made smaller");
+    a = krealloc(a, 305);
+    TEST_ASSERT_EQ(heap_get_requested(), before + 382u, "a little larger in its block");
+    a = krealloc(a, 2003);
+    TEST_ASSERT_EQ(heap_get_requested(), before + 2080u, "and much larger");
+    kfree(a);
+    kfree(b);
+    TEST_ASSERT_EQ(heap_get_requested(), before, "and neither once freed");
+}
+
 /* Test: kmalloc returns 16-byte-aligned user pointers (hardened header is
  * sized to a multiple of 16 so DMA / cast-to-struct callers can rely on it). */
 static void test_heap_alignment(void)
@@ -2457,6 +2477,7 @@ static void test_heap_two_passive_publishers_race(void)
 void test_register_heap(void)
 {
     test_suite_register_cat("Heap: 16-byte alignment", test_heap_alignment, TEST_CAT_MM);
+    test_suite_register_cat("Heap: requested bytes are counted", test_heap_counts_requested, TEST_CAT_MM);
     test_suite_register_cat("Heap: zero-on-free scrubs the payload",
                             test_heap_zero_on_free, TEST_CAT_MM);
     test_suite_register_cat("Heap: init-on-alloc zeroing", test_heap_init_on_alloc, TEST_CAT_MM);

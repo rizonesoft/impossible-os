@@ -1032,7 +1032,7 @@ static void test_harness_klog_suppress_no_override_leak_verify(void)
 /* ---------------------------------------------------------------------------
  * Per-test heap-leak detection.
  *
- * The detector snapshots heap_get_used() before the suite body and
+ * The detector snapshots heap_get_requested() before the suite body and
  * re-reads it after the action drain. A non-zero delta absent
  * TEST_EXPECT_LEAK/IGNORE logs [LEAK] and increments the leaked
  * counter. Three tests:

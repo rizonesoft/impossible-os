@@ -6,6 +6,7 @@
  * validation pass, then with a visitor, as the load pass. Contract: no input
  * reads outside the buffer or recurses past HIVE_MAX_PARSE_DEPTH, the two
  * passes agree, and every name and value handed to the visitor is in bounds.
+ * The input is also read as a journal's header (hive_log_fields_ok, hive_log_lay).
  * hive_payload_names_once finds one name twice in a key exactly where there is one.
  */
 #include <stddef.h>
@@ -73,6 +74,34 @@ static int on_value(void *ctx, void *key, const char *name, uint32_t type,
     return 0;
 }
 
+/* A journal whose header begins with DATA, of 0 to 7 pages, over a base of 0 to 31 KiB: a
+ * header that passes lays no byte outside the image it is for. Each buffer is as
+ * long as the kernel's, for ASan. */
+static void lay_journal(const uint8_t *data, size_t size)
+{
+    const uint32_t have = (1u + (data[0] & 7u)) * HIVE_PAGE_SIZE, base_len = (data[0] >> 3) * 1024u;
+    hive_log_header_t *log = calloc(1, have);
+    uint8_t *base = malloc(base_len + 1u), *out;
+    uint32_t pages;
+
+    if (!log || !base)
+        abort();
+    memset(base, 'b', base_len);
+    memcpy(log, data + 1, size - 1u < HIVE_PAGE_SIZE ? size - 1u : HIVE_PAGE_SIZE);
+    log->magic = HIVE_LOG_MAGIC;
+    log->version = HIVE_LOG_VERSION;
+    if (hive_log_fields_ok(log, have)) {
+        pages = (log->image_len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+        out = malloc((size_t)pages * HIVE_PAGE_SIZE);
+        if (!out)
+            abort();
+        hive_log_lay(log, base, base_len, out);
+        free(out);
+    }
+    free(base);
+    free(log);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static uint64_t hash[NAMES];
@@ -83,6 +112,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
     if (size >= sizeof(hive_header_t))
         (void)hive_header_fields_ok((const hive_header_t *)data);
+    if (size)
+        lay_journal(data, size);
 
     if (hive_parse_payload(data, (uint32_t)size, (void *)0, (const hive_visitor_t *)0,
                            &keys, &values) != 0)

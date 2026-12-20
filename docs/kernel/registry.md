@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,include/registry.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-20 order=14 -->
+<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,src/kernel/registry_hive_files.c,include/registry.h,include/registry_hive_files.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-20T13:15 order=14 -->
 # Registry
 
 ## What is it?
@@ -9,7 +9,7 @@ The Registry is Impossible OS's hierarchical, typed key/value configuration stor
 
 Every key lives in a static pool (`reg_key_t` / `reg_value_t`), addressed by an FNV-1a hash and a parent/child linked structure; a 32-entry LRU cache (`reg_kcb_cache`, [`registry.c`](../../src/kernel/registry.c)) shortcuts repeated `(parent, name)` resolutions. All five root keys (`HKLM`, `HKCU`, `HKCR`, `HKU`, `HKCC`) exist, and the internal path walker (`reg_walk_path()`) follows `REG_LINK` keys transparently. Every public entry point (`RegOpenKeyEx`, `RegCreateKeyEx`, `RegSetValueEx`, and so on) funnels through `reg_check_access()`, which checks the caller's granted access mask against the key's `KEY_*` rights; the underlying `SeAccessCheck` DACL walk is not implemented yet (see below), so `reg_check_access()` currently enforces only the mask recorded on the open handle, not the security descriptor.
 
-On disk, a hive is a flat file plus a `.hive.log` write-ahead journal: `hive_save()`/`hive_load()` serialize the tree (the one reader of the file's records is `hive_parse_payload()` in [`registry_hive_parse.c`](../../src/kernel/registry_hive_parse.c), which validates the whole payload before the load walks it again to build the tree, and which the host fuzzer runs), and a save puts each copy on the device before it touches the next: the journal (its magic last, so a journal that validates is whole), the `.hive.bak` backup, the hive, then the journal is retired. A copy is written over only when another, checked whole, is on the device, and one that needs more blocks than it has is deleted and made anew, so that a hive growing for years stays in one piece. The header CRC covers a checksum of the payload (format 2; a format 1 file, which has none, counts as damaged), so damage after a finished save is seen. A save reads the tree in one hold of the registry lock and refuses one a load would not take: over 1 MiB, or nested past 12 keys. A load leaves all three files as they are: `hive_load_best()` takes the journal of a save that was cut short, else the hive, else the backup, and the next save puts the files right. A hive or journal that cannot be read is never replaced: a save beside it fails, and a tree loaded from another copy is held, meaning none of its changes are saved until a restart loads the hive itself. One save of a hive runs at a time (each hive has its own lock). `RegCopyTree()` and `RegRenameKey()` provide recursive subtree copy and in-place rename (not copy-plus-delete). A change-notification engine (`reg_watcher_pool`, 64 static slots) lets kernel-internal callers register on `REG_NOTIFY_CHANGE_NAME`/`ATTRIBUTES`/`LAST_SET`/`SECURITY`; a change notes the watchers of its key and, for a subtree watcher, of every key above, and calls them once the lock is free. A key that is deleted or unloaded takes its watchers with it. The Win32-facing `RegNotifyChangeKeyValue` (event-based, asynchronous) is not wired to this engine yet.
+On disk, a hive is a flat file with two journals and a backup beside it (below). [`registry.c`](../../src/kernel/registry.c) builds the tree from a hive's bytes and the bytes from the tree, [`registry_hive_files.c`](../../src/kernel/registry_hive_files.c) keeps the files, and [`registry_hive_parse.c`](../../src/kernel/registry_hive_parse.c) is the one reader of their records: it validates the whole payload before a load walks it again to build the tree, and the host fuzzer runs it. The header's checksum covers one of the payload (format 2; a format 1 file, which has none, counts as damaged), so damage after a finished save is seen. A save reads the tree in one hold of the registry lock and refuses one a load would not take: over 1 MiB, or nested past 12 keys. One save of a hive runs at a time (each hive has its own lock). `RegCopyTree()` and `RegRenameKey()` provide recursive subtree copy and in-place rename (not copy-plus-delete). A change-notification engine (`reg_watcher_pool`, 64 static slots) lets kernel-internal callers register on `REG_NOTIFY_CHANGE_NAME`/`ATTRIBUTES`/`LAST_SET`/`SECURITY`; a change notes the watchers of its key and, for a subtree watcher, of every key above, and calls them once the lock is free. A key that is deleted or unloaded takes its watchers with it. The Win32-facing `RegNotifyChangeKeyValue` (event-based, asynchronous) is not wired to this engine yet.
 
 The NT syscall surface in `src/kernel/nt/nt_registry.c` wires 20 handlers to the SSDT: `NtCreateKey`, `NtOpenKey(Ex)`, `NtDeleteKey`, `NtSetValueKey`, `NtQueryValueKey`, `NtDeleteValueKey`, `NtEnumerateKey`, `NtEnumerateValueKey`, `NtQueryKey`, `NtFlushKey`, `NtNotifyChangeKey`, `NtRenameKey`, `NtSaveKey(Ex)`, `NtRestoreKey`, `NtLoadKey(Ex)`, `NtUnloadKey(Ex)`. `NtNotifyChangeKey` is a real syscall slot but its handler unconditionally returns `STATUS_NOT_IMPLEMENTED`; it is waiting on the same event-based wiring as the Win32 entry point. `HKEY` values returned to user mode are still raw pointers into a 128-entry handle pool rather than Object Manager handles, so `NtClose` cannot release them today.
 
@@ -17,7 +17,7 @@ The NT syscall surface in `src/kernel/nt/nt_registry.c` wires 20 handlers to the
 flowchart LR
     Win32["RegXxx (Win32)"] --> Core["registry.c<br/>reg_check_access, tree, KCB cache"]
     NT["NtCreateKey / NtSetValueKey / ..."] --> Core
-    Core --> Hive["hive_save / hive_load<br/>+ .hive.log WAJ"]
+    Core --> Hive["hive_save / hive_load<br/>two journals, a backup"]
     Core --> Notify["reg_note, reg_leave_tell<br/>64-slot watcher pool"]
 ```
 
@@ -67,6 +67,30 @@ A key cannot be renamed to the name of one of the volatile keys above, or of a k
 
 Each boot adds one to `BootId`, under `Session Manager\Memory Management\PrefetchParameters` as on Windows, and logs it.
 
+## What happens when a save is cut short, or a file goes bad?
+
+Each hive is up to four files, and at any moment at least one whole state of it can be made from what is on the device.
+
+| File | What it holds |
+|---|---|
+| `SYSTEM.hive` | The hive |
+| `SYSTEM.hive.log1`, `SYSTEM.hive.log2` | The last two saves, in turn: the 4 KiB pages each one changed |
+| `SYSTEM.hive.bak` | The hive as it was one save earlier |
+
+A save writes the pages that changed to the older journal, puts them on the device, and only then writes over the backup and the hive. Nothing is written over before the device has confirmed what it would be recovered from, also when an earlier flush failed. A save of what the disk has already writes nothing.
+
+A start leaves the files as they are and takes the newest state that proves whole by its checksums:
+
+1. the hive with the pages of a save that had not reached it, else the hive;
+2. when the hive is damaged: the newer journal laid over it or over the backup, then the older one the same way;
+3. the backup.
+
+A hive file that you put back by hand loads as it is: a journal whose pages reached the hive is never laid over another one.
+
+**A file that cannot be read** (the disk reports an error) is not the same as a damaged one, since it may be fine tomorrow. At the first start the hive is loaded from the others and held: changes work but are not saved. If the same file cannot be read at the next start either, it is renamed to `SYSTEM.hive.kept1` (then `kept2`, up to 9) with a copy of the other files beside it, and the hive is saved again. A file of a newer format, or one too large for this system, is never set aside: the hive stays held.
+
+`HKLM\HARDWARE\RegistryRecovery` has a value for each hive this touched at the last start: 1, loaded without a file that was set aside, so its settings may be older; 2, held, so changes are not saved.
+
 ## How is it shared between CPUs?
 
 One spinlock, `reg_lock` in [`registry.c`](../../src/kernel/registry.c), guards the key tree, the values, the handles, the path cache, the watchers and the marks that say a hive needs saving. What one call changes, it changes while it holds the lock once, so a rename, a tree copy, a delete or a hive load is seen whole or not at all. A look before the change, the calls to watchers and a last look at the key after them take it again. It is taken with interrupts off, because an interrupt may read a setting. Only a thread changes the registry, since a change calls watchers: a disk's hot-plug interrupt leaves its write to the system worker thread. A CPU that runs no threads yet may change it in a deferred call. Nothing waits while it is held: files are read and written, log lines printed and callbacks run before or after.
@@ -108,7 +132,7 @@ A stop screen writes its record through `registry_record_stop()`, which gives up
 
 ## How does it compare with Windows 11 and Linux?
 
-Windows 11's registry is the direct model: a hierarchical typed store, `.LOG1`/`.LOG2` crash-safe journaling, `RegNotifyChangeKeyValue`, and a full NT syscall surface with DACL enforcement. Linux has no in-kernel equivalent; GNOME's dconf is the closest analogue, a user-space binary database with no write-ahead journal and no typed access-rights model. Impossible OS already matches Windows on the core tree, hive persistence with WAJ, `RegCopyTree`/`RegRenameKey`, volatile keys, and a 32-entry hot-key cache Windows' `CmpCache` pushlock also provides. It is behind Windows 11 on DACL enforcement, the full NT syscall surface (`NtNotifyChangeKey` is a stub) and advapi32 A/W exposure, all tracked above. Sections not yet started (transactions, snapshot/diff, schema-validated keys, incremental delta flush) are designed to exceed what either OS offers once built.
+Windows 11's registry is the direct model: a hierarchical typed store, `.LOG1`/`.LOG2` crash-safe journaling, `RegNotifyChangeKeyValue`, and a full NT syscall surface with DACL enforcement. Linux has no in-kernel equivalent; GNOME's dconf is the closest analogue, a user-space binary database with no write-ahead journal and no typed access-rights model. Impossible OS already matches Windows on the core tree, hive persistence with two journals, `RegCopyTree`/`RegRenameKey`, volatile keys, and a 32-entry hot-key cache Windows' `CmpCache` pushlock also provides. It is behind Windows 11 on DACL enforcement, the full NT syscall surface (`NtNotifyChangeKey` is a stub) and advapi32 A/W exposure, all tracked above. Sections not yet started (transactions, snapshot/diff, schema-validated keys, incremental delta flush) are designed to exceed what either OS offers once built.
 
 ## See also
 

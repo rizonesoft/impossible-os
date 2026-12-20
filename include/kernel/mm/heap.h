@@ -42,6 +42,7 @@ void *krealloc(void *ptr, size_t new_size);
 /* Get heap statistics */
 uint64_t heap_get_total(void);
 uint64_t heap_get_used(void);
+uint64_t heap_get_requested(void);      /* of it, what callers asked for */
 uint64_t heap_get_free(void);
 uint64_t heap_get_max(void);
 uint32_t heap_get_segment_count(void);

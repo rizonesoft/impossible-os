@@ -1,0 +1,100 @@
+/* ============================================================================
+ * registry_hive_files.h -- the files a registry hive is kept in
+ *
+ * PATH        the hive: a header page, then its records
+ * PATH.log1   two journals, written in turn: each holds the pages that one
+ * PATH.log2     save changed
+ * PATH.bak    the hive as it was before the last save
+ * PATH.unread which of these could not be read at the last start
+ *
+ * registry.c makes an image of the tree and puts one in it; what is on the disk
+ * is this file's business. Callers hold the hive's save lock, or are the boot.
+ * ============================================================================ */
+
+#ifndef REGISTRY_HIVE_FILES_H
+#define REGISTRY_HIVE_FILES_H
+
+#include "registry.h"
+
+/* What reading a copy says. Only a copy read to its end is ever NONE: one the
+ * device, or memory, did not let us look at may be the newest, so it is never
+ * written over and never taken as missing. */
+#define HIVE_WHOLE      0       /* every check passed: the image holds its bytes */
+#define HIVE_NONE      (-1)     /* not there, cut short, or damaged */
+#define HIVE_UNREAD    (-2)     /* not known: the read failed, or this system does not take it */
+#define HIVE_NO_MEMORY (-3)     /* not known, and no fault of the file */
+
+typedef struct {
+    uint8_t *buf;           /* the header page, then the payload */
+    uint32_t pages;         /* of buf */
+    uint32_t len;           /* header and payload, once checked */
+    uint32_t have;          /* bytes of buf read from the file */
+    uint32_t size;          /* of the file */
+    uint8_t  too_large;     /* read: not taken in, for more names than there is room for */
+    uint8_t  borrowed;      /* buf is another's to free */
+} hive_image_t;
+
+static inline hive_header_t *hive_image_header(const hive_image_t *img)
+{
+    return (hive_header_t *)img->buf;
+}
+
+/* Pages for LEN bytes, in the steps a hive's file grows by. */
+#define HIVE_GROW_PAGES 4u
+static inline uint32_t hive_pages_for(uint32_t len)
+{
+    uint32_t pages = (len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+
+    return (pages + HIVE_GROW_PAGES - 1u) / HIVE_GROW_PAGES * HIVE_GROW_PAGES;
+}
+
+void hive_image_free(hive_image_t *img);
+
+/* The checksum of a hive's header, as it is stored in it. */
+uint32_t hive_header_sum(const hive_header_t *hdr);
+
+#define HIVE_PATH_MAX 160u      /* a hive's path with the longest ending below */
+int hive_path_fits(const char *path);
+
+/* Read and prove one hive file; the image is the caller's to free only when WHOLE. */
+int hive_read_file(const char *path, hive_image_t *img);
+
+/* The files of one hive, as they are on the disk. */
+enum hive_copy { HIVE_COPY_MAIN, HIVE_COPY_LOG1, HIVE_COPY_LOG2, HIVE_COPY_BAK, HIVE_COPIES };
+
+typedef struct {
+    const char  *path;
+    const char  *name;              /* the key the hive has to be of; NULL for any */
+    hive_image_t at[HIVE_COPIES];   /* the bytes read */
+    int          rc[HIVE_COPIES];   /* WHOLE here means read; a journal's also that its header is sound */
+    int          main_rc;           /* what the hive itself is */
+    uint32_t     newer;             /* the journal with the higher sequence number */
+    uint32_t     step;              /* the next state to try */
+    uint8_t      unsure;            /* something that may be newer is not known */
+    uint8_t      bak_unsure;        /* the backup is not */
+} hive_set_t;
+
+/* Read the files of the hive at PATH. With KEPT, as a start does: a file whose read
+ * failed at the last start too is set aside, *KEPT then being the number its new
+ * name ends in, else 0; and what failed now is noted for the next start. */
+void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept);
+void hive_set_free(hive_set_t *set);
+
+/* The next whole state of the hive, the newest first: 0 and IMG, or -1. *FROM is the file
+ * it rests on: a journal when it took one. */
+int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from);
+
+/* The path of one of the files, in OUT[HIVE_PATH_MAX]. */
+void hive_copy_path(const char *path, enum hive_copy copy, char *out);
+
+/* Put a whole image on the disk as the hive at PATH; gives it its sequence number. 0, or
+ * -1 with the last whole state as it was. */
+int hive_files_save(const char *path, const char *name, hive_image_t *img);
+
+#ifdef KERNEL_TESTS
+/* Once: the next save stops when its journal is on the disk, as a power cut would. */
+void registry_test_hive_stop_after_journal(void);
+void registry_test_count_work(enum reg_work what);
+#endif
+
+#endif

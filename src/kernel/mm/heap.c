@@ -174,6 +174,7 @@ static uint32_t             s_seg_count;
 static uint64_t             s_heap_grow_events;  /* segments added since boot */
 static uint64_t             total_heap_size;
 static uint64_t             used_bytes;
+static uint64_t             requested_bytes;    /* what callers asked for, of used_bytes */
 static uint64_t             s_heap_max_bytes = HEAP_DEFAULT_MAX_MIB * HEAP_MIB_BYTES;
 static uint64_t             s_seg_canary_secret;
 
@@ -1058,6 +1059,7 @@ boot_result_t heap_init(void)
     s_seg_count        = 0;
     total_heap_size    = 0;
     used_bytes         = 0;
+    requested_bytes    = 0;
     s_small_mask       = 0U;
     s_large_root       = (struct block_header *)0;
     s_free_bytes_total = 0ULL;
@@ -1279,6 +1281,7 @@ static void *heap_claim_block_locked(struct heap_segment *seg,
     user = (uint8_t *)curr + HEADER_SIZE;
     heap_redzone_back_set(curr);
     used_bytes += curr->size;
+    requested_bytes += req;
     return (void *)user;
 }
 
@@ -1962,6 +1965,7 @@ static void heap_free_publish(struct heap_segment *seg,
     block->cookie  = 0;
     block->is_free = 1;
     used_bytes -= block->size;
+    requested_bytes -= block->req_size;
     /* O(1) neighbor-only coalescing strictly within `seg`; inserts merged block
      * into s_free_bins and flags any corrupt neighbor for post-unlock BugCheck. */
     coalesce_block_neighbors(seg, block, fault);
@@ -2135,6 +2139,7 @@ void *krealloc(void *ptr, size_t new_size)
                 heap_corruption_panic(&fault);
                 return (void *)0;
             }
+            requested_bytes = requested_bytes - old_req + new_size;
             block->req_size = new_size;
             heap_redzone_back_set(block);
             if (old_req >= new_size + HEAP_REDZONE_BACK_SIZE) {
@@ -2182,6 +2187,7 @@ void *krealloc(void *ptr, size_t new_size)
             return ptr;
         }
 
+        requested_bytes = requested_bytes - old_req + new_size;
         block->req_size = new_size;
         heap_redzone_back_set(block);
         spin_unlock_irqrestore(&s_heap_lock, irq_flags);
@@ -2219,6 +2225,7 @@ void *krealloc(void *ptr, size_t new_size)
             block->next = block->next->next;
             block_split(seg, block, need);
             used_bytes += block->size;
+            requested_bytes = requested_bytes - old_req + new_size;
             block->req_size = new_size;
             heap_redzone_back_set(block);
             spin_unlock_irqrestore(&s_heap_lock, irq_flags);
@@ -2314,6 +2321,20 @@ uint64_t heap_get_used(void)
     used = used_bytes;
     spin_unlock_irqrestore(&s_heap_lock, irq_flags);
     return used;
+}
+
+/* The bytes callers asked for and have not freed. A block can be up to 48 bytes larger
+ * than its request, by which free block it came from, so only this says whether code
+ * gave back all that it took. */
+uint64_t heap_get_requested(void)
+{
+    uint64_t requested;
+    uint64_t irq_flags;
+
+    spin_lock_irqsave(&s_heap_lock, &irq_flags);
+    requested = requested_bytes;
+    spin_unlock_irqrestore(&s_heap_lock, irq_flags);
+    return requested;
 }
 
 uint64_t heap_get_free(void)

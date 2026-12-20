@@ -1646,7 +1646,7 @@ void test_runner_run(void)
          * drain block below overwrites it with the current suite's
          * delta after this body returns, so each suite reads the
          * IMMEDIATELY-PRECEDING completed suite's value. */
-        s_heap_used_at_entry  = heap_get_used();
+        s_heap_used_at_entry  = heap_get_requested();
         s_expected_leak_bytes = 0;
         s_leak_ignore         = 0;
         s_leak_reason         = (void *)0;
@@ -1686,10 +1686,10 @@ void test_runner_run(void)
         /* Leak check runs AFTER the action drain so tests that use
          * TEST_SCRATCH_KBUF or TEST_KLOG_SUPPRESS (both register
          * cleanup via) get clean delta=0. The delta is the signed
-         * difference in heap_get_used(); kmalloc includes block-
-         * header overhead so an intentional kmalloc(64) without
-         * kfree typically produces delta > 64. */
-        int64_t heap_after = (int64_t)heap_get_used();
+         * difference in heap_get_requested(): the sizes asked for, so a
+         * buffer replaced by one of the same size is no leak whatever
+         * block each came from, and a kmalloc(64) never freed is 64. */
+        int64_t heap_after = (int64_t)heap_get_requested();
         s_last_leak_delta = heap_after - (int64_t)s_heap_used_at_entry;
 
         if (s_leak_ignore) {
@@ -1707,10 +1707,9 @@ void test_runner_run(void)
                 s_last_leak_delta >= s_expected_leak_bytes) {
                 /* TEST_EXPECT_LEAK armed with a positive byte count and
                  * the observed positive delta meets-or-exceeds it. The
-                 * lower-bound match (>=) tolerates kmalloc block-header
-                 * overhead -- a kmalloc(64) unfreed surfaces as ~72-80
-                 * byte delta. Tests that need strict equality should
-                 * use TEST_ASSERT_EQ on heap_get_used() directly.
+                 * lower-bound match (>=) tolerates other allocations
+                 * made along with it. Tests that need strict equality should
+                 * use TEST_ASSERT_EQ on heap_get_requested() directly.
                  *
                  * Negative or zero `bytes` is rejected as malformed
                  * (not an opt-out) so a stale TEST_EXPECT_LEAK(-1, ...)
@@ -1853,7 +1852,7 @@ void test_runner_run(void)
     uint32_t qleaked = g_test_state.quota_leaked;
 
     /* Single canonical summary including pending (deferred-feature
-     * stubs) and leaked (suites with non-zero heap_get_used delta
+     * stubs) and leaked (suites with non-zero heap_get_requested delta
      * absent TEST_EXPECT_LEAK). 'tests passed' prefix is load-bearing
      * for scripts/test.sh's summary regex. scripts/test.sh parses the
      * 'N leaked' number and folds it into FAILED -- any unannotated
