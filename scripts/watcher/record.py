@@ -335,7 +335,8 @@ def stall_alerts(name: str, screen: str, quiet_s: int, held: list[str]) -> list[
 
 
 def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
-    """(seconds since REPO's newest commit on any branch, the Needs of rows ready but for a Need this runner lacks).
+    """(seconds since REPO's newest commit on any branch, the Needs this runner lacks that hold rows otherwise ready:
+    detect's set is taken out, so a row needing a display session and a caption names only the caption).
     The plan is asked only past STALL_S. Any doubt reads as no stall: (0, [])."""
     import on_call
     if not repo or not Path(repo).is_dir():
@@ -346,6 +347,8 @@ def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
     quiet = int(time.time()) - int(out.strip())
     if quiet < STALL_S or seconds <= 0 or not (Path(repo) / "scripts/todo-graph.py").is_file():
         return quiet, []
+    rc, met = on_call.run(["python3", "scripts/todo-graph.py", "detect"], timeout=seconds, cwd=repo, env=on_call.windows_env())
+    met_set = set(met.splitlines()[-1].split(",")) if rc == 0 and met.strip() else set()
     rows = {}
     for have in ([], ["--have", "auto"]):
         rc, out = on_call.run(["python3", "scripts/todo-graph.py", "query", "ready", *have], timeout=seconds, cwd=repo,
@@ -356,7 +359,7 @@ def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
             rows[bool(have)] = None
     if rows[False] is None or rows[True] is None:
         return quiet, []
-    return quiet, sorted({n for ref, needs in rows[False].items() if ref not in rows[True] for n in needs})
+    return quiet, sorted({n for ref, needs in rows[False].items() if ref not in rows[True] for n in needs} - met_set)
 
 
 _NO_PANE = re.compile(r"session (\S+) recorded no writer pane")

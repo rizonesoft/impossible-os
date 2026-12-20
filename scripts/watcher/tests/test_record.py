@@ -317,11 +317,12 @@ class StallAlerts(unittest.TestCase):
         (repo / "scripts").mkdir()
         (repo / "scripts/todo-graph.py").write_text(
             "import sys, json\nauto = 'auto' in sys.argv\n"
-            "rows = [{'ref': 'a', 'needs': ['display-session']}, {'ref': 'b', 'needs': []}]\n"
+            "if 'detect' in sys.argv: print('display-session,storage'); sys.exit()\n"
+            "rows = [{'ref': 'a', 'needs': ['display-session', 'caption']}, {'ref': 'b', 'needs': []}]\n"
             "print(json.dumps([r for r in rows if not auto or not r['needs']]))\n")
         quiet, held = record.stall_facts(str(repo))
         self.assertGreaterEqual(quiet, 8 * self.H - 60)
-        self.assertEqual(held, ["display-session"])
+        self.assertEqual(held, ["caption"])               # what detect meets is not named
         (repo / "scripts/todo-graph.py").write_text("print('not json')\n")
         self.assertEqual(record.stall_facts(str(repo))[1], [])      # a plan that does not answer holds nothing
         self.assertEqual(record.stall_facts(""), (0, []))
