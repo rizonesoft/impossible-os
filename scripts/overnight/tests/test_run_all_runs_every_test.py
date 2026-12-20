@@ -17,14 +17,17 @@ PASSING_PYTEST_STYLE = "def test_x(tmp_path):\n    assert tmp_path.exists()\n"
 PLAIN = 'def test_x():\n    assert True\n\n\nif __name__ == "__main__":\n    test_x()\n'
 
 
-def _suite(files, path=None, env_extra=None):
+def _suite(files, path=None, env_extra=None, load=0.0):
+    """Run the suite over FILES at a stated host LOAD, written into its copy: no variable can claim a load."""
     with tempfile.TemporaryDirectory() as d:
         tests = pathlib.Path(d) / "a/b/c"
         tests.mkdir(parents=True)
         (pathlib.Path(d) / "build").mkdir()
         (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")  # skip the cache precondition
         shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
-        shutil.copy(HERE / "run_all.py", tests / "run_all.py")
+        source = (HERE / "run_all.py").read_text()
+        assert source.count("os.getloadavg()[0]") == 1
+        (tests / "run_all.py").write_text(source.replace("os.getloadavg()[0]", str(float(load))))
         for name, body in files.items():
             (tests / name).write_text(body)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -136,6 +139,43 @@ def test_parallel_jobs_overlap_and_respect_bound():
             cur_s += delta
             peak_s = max(peak_s, cur_s)
         assert peak_s == 1, f"expected serial peak concurrency 1, got {peak_s}"
+
+
+def test_an_overloaded_host_gives_a_failed_file_one_more_run_and_says_so():
+    """2026-12-20: three pushes in a row were refused, each by another timing check, at loads of 19 to 41 on 6 CPUs."""
+    with tempfile.TemporaryDirectory() as d:
+        seen = pathlib.Path(d) / "seen"
+        once = ("import pathlib, sys\n"
+                f"p = pathlib.Path({str(seen)!r})\n"
+                "n = len(p.read_text()) if p.exists() else 0\n"
+                "p.write_text('x' * (n + 1))\n"
+                "print('LATE_BY_40_MS')\n"
+                "sys.exit(0 if n else 1)\n")
+        always = once.replace("sys.exit(0 if n else 1)", "sys.exit(1)")
+        busy = 100000
+
+        done = _suite({"test_a.py": once, "test_b.py": PLAIN}, load=busy)
+        assert done.returncode == 0 and "== 2 passed, 0 failed ==" in done.stdout, done.stdout
+        assert "RERUN test_a.py" in done.stdout and "LATE_BY_40_MS" in done.stdout, done.stdout
+        assert len(seen.read_text()) == 2
+
+        seen.unlink()                                     # a real defect fails both runs, and only two are made
+        done = _suite({"test_a.py": always}, load=busy)
+        assert done.returncode != 0 and "FAIL test_a.py" in done.stdout and "failed again" in done.stdout, done.stdout
+        assert len(seen.read_text()) == 2
+
+        seen.unlink()                                     # a host that is not overloaded: the first answer stands
+        done = _suite({"test_a.py": once})
+        assert done.returncode != 0 and "RERUN" not in done.stdout and len(seen.read_text()) == 1, done.stdout
+
+        broken = {f"test_{i}.py": "raise SystemExit(1)\n" for i in range(4)}   # many at once is no timing check
+        done = _suite(broken, load=busy)
+        assert done.returncode != 0 and "RERUN" not in done.stdout, done.stdout
+
+
+def test_a_file_that_timed_out_is_not_run_again():
+    done = _suite({"test_a.py": "import time\ntime.sleep(30)\n"}, env_extra={"RUN_ALL_TIMEOUT": "1"}, load=100000)
+    assert done.returncode != 0 and "RERUN" not in done.stdout and "timed out after" in done.stdout, done.stdout
 
 
 def test_empty_inventory_fails():

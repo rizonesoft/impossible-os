@@ -130,6 +130,16 @@ def _cache_unusable(repo: pathlib.Path) -> str | None:
     return None
 
 
+def second_run_files(failed: list[pathlib.Path], results: dict) -> list[pathlib.Path]:
+    """The failed files that get one more run, alone. Only on an overloaded host (the 1-minute load above twice its
+    CPUs), only when at most three failed, and never one that timed out: on 2026-12-20, at loads of 19 to 41 on 6 CPUs,
+    three pushes in a row were each refused by a different timing check. A real defect fails both runs; one that fails
+    only under load is printed as RERUN, never hidden."""
+    if os.getloadavg()[0] <= 2 * (os.cpu_count() or 1) or len(failed) > 3:
+        return []
+    return [p for p in failed if "\nrun-all: timed out after " not in results[p][3]]
+
+
 def main() -> int:
     here, repo = pathlib.Path(__file__).resolve().parent, pathlib.Path(__file__).resolve().parents[3]
     env = {**_scrub_env(), "CLAUDE_PROJECT_DIR": str(repo)}
@@ -236,29 +246,43 @@ def main() -> int:
         return path.name, True, summary, ""
 
     results: dict[pathlib.Path, tuple[str, bool, str, str]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        fmap = {pool.submit(_run_file, p): p for p in files}
-        pending = set(fmap)
-        while pending:
-            done, pending = concurrent.futures.wait(pending, timeout=0.05)
-            for fut in done:
-                results[fmap[fut]] = fut.result()
-            if cancel_sig[0]:
-                _ = [fut.cancel() for fut in pending]
-                with lock:
-                    to_kill = [pg for pg in active_pgids if pg not in killed_pgids]
-                    killed_pgids.update(to_kill)
-                for pg in to_kill:
-                    _kill_pg(pg, signal.SIGTERM)
-                grace_end = time.monotonic() + 2.0
-                while active_pgids and time.monotonic() < grace_end:
-                    time.sleep(0.05)
-                return 128 + cancel_sig[0]   # leaving the pool waits for every thread's group and tag kill
+    def _run_files(paths: list[pathlib.Path], workers: int) -> int:
+        """Run PATHS into results; 0, or the exit code of a cancelled suite."""
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            fmap = {pool.submit(_run_file, p): p for p in paths}
+            pending = set(fmap)
+            while pending:
+                done, pending = concurrent.futures.wait(pending, timeout=0.05)
+                for fut in done:
+                    results[fmap[fut]] = fut.result()
+                if cancel_sig[0]:
+                    _ = [fut.cancel() for fut in pending]
+                    with lock:
+                        to_kill = [pg for pg in active_pgids if pg not in killed_pgids]
+                        killed_pgids.update(to_kill)
+                    for pg in to_kill:
+                        _kill_pg(pg, signal.SIGTERM)
+                    grace_end = time.monotonic() + 2.0
+                    while active_pgids and time.monotonic() < grace_end:
+                        time.sleep(0.05)
+                    return 128 + cancel_sig[0]   # leaving the pool waits for every thread's group and tag kill
+        return 0
+
+    if rc_cancel := _run_files(files, jobs):
+        return rc_cancel
+    again = second_run_files([p for p in files if not results[p][1]], results)
+    first = {p: results[p][3] for p in again}
+    if again and (rc_cancel := _run_files(again, 1)):    # one at a time, with nothing else of this suite running
+        return rc_cancel
 
     print("== overnight-runner test suite ==")
     passed = failed = 0
     for p in files:
         label, ok, summary, out = results[p]
+        if p in first:
+            was = "\n".join(f"       | {ln}" for ln in first[p].rstrip("\n").splitlines())
+            print(f"  RERUN {label}: failed beside the others on an overloaded host, "
+                  f"{'passed' if ok else 'failed again'} alone. First failure:\n{was}")
         passed, failed = passed + int(ok), failed + int(not ok)
         body = "\n".join(f"       | {ln}" for ln in out.rstrip("\n").splitlines())
         ok_line = f"  ok   {label} (pytest: {summary})" if summary else f"  ok   {label}"
