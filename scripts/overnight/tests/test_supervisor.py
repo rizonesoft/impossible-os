@@ -287,13 +287,27 @@ def test_health_counts_one_section_once_and_flags_a_stall_and_clears_it():
         assert not h["repair_needed"]
         h = sup.check(root, False, T0 + 7 * HOUR)
         assert h["repair_needed"] is True and h["hours_since_ship"] > 6, h
-        assert any("Nothing has shipped" in a for a in alerts), alerts
+        assert any("nothing has shipped for 7.0" in a for a in alerts), alerts
         assert json.loads((root / ".claude/overnight/run-health.json").read_text())["repair_needed"]
         _commit(root, "todo/T.md", ROW(1, "x") + ROW(2, " "))
         sup.check(root, False, T0 + 8 * HOUR - 60)
         _commit(root, "todo/T.md", ROW(1, "x") + ROW(2, "x"))
         h = sup.check(root, False, T0 + 8 * HOUR)
         assert h["repair_needed"] is False, h
+
+
+def test_a_long_section_that_is_moving_alarms_nobody_and_a_silent_run_does():
+    with tempfile.TemporaryDirectory() as d:
+        root, alerts = _fixture(d)
+        for hour in (4, 8, 12):
+            _commit(root, "src/a.c", f"{hour}\n")
+            h = sup.check(root, False, T0 + hour * HOUR)
+        assert h["repair_needed"] and not alerts, (h, alerts)
+        sup.check(root, False, T0 + 17 * HOUR)
+        assert not alerts, alerts
+        for hour in (18, 19, 25):
+            sup.check(root, False, T0 + hour * HOUR)
+        assert len(alerts) == 2 and "No work has been committed for 6.0 hours" in alerts[0], alerts
 
 
 def test_git_colour_settings_do_not_hide_a_ship():

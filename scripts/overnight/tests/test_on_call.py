@@ -65,8 +65,8 @@ class Fake(on_call.World):
     def seen(self, session):
         return self.shows
 
-    def oliver(self, channel, subject, text):
-        self.sent.append((channel, subject, text))
+    def oliver(self, subject, text):
+        self.sent.append((subject, text))
         return self.goes
 
     def now(self):
@@ -153,6 +153,8 @@ def test_nothing_starts_beside_a_live_session_and_a_long_wait_is_told_once(desk)
     world.live = True
     world.ask("r1", age=10)
     passes(60)
+    assert not world.told                              # three hours: the watcher's to settle, not the operator's
+    passes(80)
     assert "start" not in world.calls
     assert world.told == ["Brand has a request waiting: main asks: do r1"]
 
@@ -162,6 +164,8 @@ def test_unfinished_work_is_reported_and_never_resumed(desk):
     world.left = "a row in progress"
     world.ask("r1")
     passes(5)
+    assert not world.told
+    passes(130)
     assert "start" not in world.calls and len(world.told) == 1 and "a row in progress" in world.told[0]
 
 
@@ -202,7 +206,7 @@ def test_only_a_settled_request_from_a_listed_project_counts(desk):
     passes()
     assert world.calls == []
     projects[0]["enabled"] = False                                     # switched off: told, never started
-    passes(60)
+    passes(130)
     assert "start" not in world.calls and world.told == ["Brand has a request waiting: main asks: do new"]
 
 
@@ -301,14 +305,14 @@ def test_every_request_is_reported_whatever_was_said_of_another(desk):
     world.ask("a")
     passes()
     world.ask("b")
-    passes(3)
+    passes(130)
     assert len([t for t in world.told if "do b" in t]) == 1
     world.left = ""
     world.ask("c")
     passes()
     passes(130)                                                        # over six hours on call, then one more arrives
     world.ask("d", age=0)
-    passes(60)
+    passes(130)
     assert len([t for t in world.told if t.startswith("Brand has a request waiting") and "do d" in t]) == 1
 
 
@@ -335,7 +339,7 @@ def test_a_notification_windows_refused_is_tried_again(desk):
     world, _state, _projects, passes = desk
     world.live = world.shown = False
     world.live = True
-    world.ask("r1", age=200)
+    world.ask("r1", age=400)
     passes(2)
     world.shown = True
     passes(5)
@@ -400,7 +404,7 @@ def test_an_open_runner_without_usage_is_left_and_oliver_writes(desk):
     world.ask("a")
     passes(5)
     assert not world.woken and "stop" not in world.calls and "start" not in world.calls
-    assert [c for c, _, _ in world.sent] == ["email", "telegram"] and "open Codex window" in world.sent[0][1]
+    assert len(world.sent) == 1 and "open Codex window" in world.sent[0][0]
 
 
 @pytest.mark.parametrize("agy,codex,claude,want", [(20, 99, 99, "agy"), (19, 99, 20, "claude"), (None, 99, 50, "claude"),
@@ -418,8 +422,8 @@ def test_without_usage_nothing_starts_oliver_writes_once_and_it_starts_after_the
     world.percent = {"agy": 3, "codex": 19, "claude": None}
     world.ask("a")
     passes(20)
-    assert "start" not in world.calls and [c for c, _, _ in world.sent] == ["email", "telegram"]
-    assert "Gemini 3% left, Claude could not be read, Codex 19% left" in world.sent[0][2] and "do a" in world.sent[0][2]
+    assert "start" not in world.calls and len(world.sent) == 1
+    assert "Gemini 3% left, Claude could not be read, Codex 19% left" in world.sent[0][1] and "do a" in world.sent[0][1]
     world.percent["agy"] = 100
     passes()
     assert world.calls.count("start") == 1
@@ -447,8 +451,8 @@ def test_codex_has_no_floor_until_the_end_of_the_operators_week(desk, monkeypatc
 def test_a_notification_goes_once_its_request_is_taken(desk):
     world, state, _projects, passes = desk
     world.live, world.ours = True, False
-    world.ask("a", age=130)
-    world.ask("b", age=130)
+    world.ask("a", age=400)
+    world.ask("b", age=400)
     passes(2)
     assert sorted(world.tags) == ["a", "b"] and not world.gone
     world.reqs[0]["state"], world.goes = "taken", False
@@ -465,7 +469,7 @@ def test_a_later_request_gets_its_own_message(desk):
     passes(2)
     world.ask("b")
     passes(3)
-    mails = [text for channel, _, text in world.sent if channel == "email"]
+    mails = [text for _, text in world.sent]
     assert len(mails) == 2 and "do a" in mails[0] and "do b" in mails[1] and "do a" not in mails[1]
 
 
@@ -473,7 +477,7 @@ def test_a_run_that_ended_early_is_never_taken_up(desk):
     world, _state, _projects, passes = desk
     world.early = "a run that ended early"
     world.ask("a")
-    passes(3)
+    passes(130)
     assert "start" not in world.calls and "a run that ended early" in world.told[0]
 
 
@@ -513,7 +517,7 @@ def test_a_message_that_does_not_go_is_tried_three_times(desk):
     world.percent, world.goes = {"agy": 3, "codex": 1, "claude": 1}, False
     world.ask("a")
     passes(10)
-    assert [c for c, _, _ in world.sent].count("email") == 3 and [c for c, _, _ in world.sent].count("telegram") == 3
+    assert len(world.sent) == 3
 
 
 def test_a_runner_at_work_is_never_left_without_a_window(desk):
@@ -546,7 +550,7 @@ def test_a_session_that_cannot_be_woken_is_reported_once_and_only_after_a_long_w
     world.ask("a")
     passes(3)
     assert not world.told
-    passes(45)
+    passes(130)
     assert len(world.told) == 1 and "no writer pane" in world.told[0]
 
 
@@ -673,3 +677,11 @@ def test_a_failed_window_waiting_for_enter_does_not_hold_the_start_lock(tmp_path
         assert free.returncode == 0, "the waiting window still holds the start lock"
     finally:
         win.communicate("\n", timeout=30)
+
+
+def test_what_needs_nobody_shows_no_notification(monkeypatch):
+    """2026-12-20: 28 of 45 messages in two days told the operator that something goes on."""
+    shown = []
+    monkeypatch.setattr(on_call, "run", lambda cmd, *a, **k: (shown.append(cmd), (0, ""))[1])
+    assert on_call.World().tell("Brand goes on", "r1", stay=False) and not shown
+    assert on_call.World().tell("Brand has a request waiting", "r1") and len(shown) == 2          # on the screen and to Oliver

@@ -8,8 +8,8 @@ The operator allowed this start on 2026-12-16, as the one exception to "a run st
   with unfinished work is reported and left alone;
 - never beside a live session in that checkout (the launcher's own writer check decides, `codex-runner.sh free`);
 - it starts Gemini (Neon, medium), or Claude when Gemini has less than 20% of its usage left, or Codex when Claude has
-  (operator, 2026-12-17; usage_left.py). When Codex has less too, nothing starts and the operator gets an email and a
-  Telegram message from Oliver; the request is tried again at every pass, so it starts when a limit resets;
+  (operator, 2026-12-17; usage_left.py). When Codex has less too, nothing starts and Oliver gets one message
+  through Cadence; the request is tried again at every pass, so it starts when a limit resets;
 - a runner is always seen: it starts inside a window (on_call_window.sh), so no window means no runner, and a window that
   was closed while its runner works is opened again;
 - a runner that is open stays the operator's: it is never replaced. One with nothing left to do, such as one that waits
@@ -46,7 +46,7 @@ CONFIG = ROOT / ".conclave/on-call.toml"
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "impossible-on-call"
 UNIT = "impossible-on-call"
 SETTLE_MIN = 5                                         # a sender may still correct or withdraw a new request
-WAIT_MIN = 120
+WAIT_MIN = 360                                         # the watcher is told after an hour and removes the cause; this long, it could not
 LONG_MIN = 360
 KEEP_DAYS = 30
 WAITS = ("wait", "left")                               # the keys of a notification about a request nobody has taken
@@ -58,7 +58,6 @@ NO_FLOOR = {"codex": datetime.datetime(2026, 12, 27, tzinfo=datetime.timezone(da
 ORDER = ("agy", "claude", "codex")             # Codex last: it costs the most, and every review needs it
 LABEL = {"agy": "Gemini", "codex": "Codex", "claude": "Claude"}
 CADENCE = pathlib.Path.home() / "cadence/bin/cadence"
-MAIL_TO = "derick@rizonetech.com"
 # Each tool's prompt with nothing typed: Codex and Antigravity draw a hint there.
 EMPTY = {"codex": ("\u203a Ask Codex to do anything",), "claude": ("\u276f",),
          "agy": (">", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)")}
@@ -81,7 +80,7 @@ def idle(screen, engine):
 
 
 # The ordinary toast is gone in 5 seconds (operator, 2026-12-16: "displayed, but briefly"). One that needs the operator
-# stays until it is dismissed; the others stay 25 seconds. Both remain in the notification list.
+# stays until it is dismissed, and nothing else is shown (operator, 2026-12-20).
 TOAST = """
 $null=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
 $null=[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]
@@ -89,11 +88,9 @@ $x=[Windows.Data.Xml.Dom.XmlDocument]::new()
 $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>')
 $t=$x.GetElementsByTagName("text")
 $null=$t.Item(0).AppendChild($x.CreateTextNode($env:T_TITLE)); $null=$t.Item(1).AppendChild($x.CreateTextNode($env:T_TEXT))
-if ($env:T_STAY) {
-  $x.DocumentElement.SetAttribute("scenario","reminder")
-  $a=$x.CreateElement("action"); $a.SetAttribute("activationType","system"); $a.SetAttribute("arguments","dismiss"); $a.SetAttribute("content","")
-  $l=$x.CreateElement("actions"); $null=$l.AppendChild($a); $null=$x.DocumentElement.AppendChild($l)
-} else { $x.DocumentElement.SetAttribute("duration","long") }
+$x.DocumentElement.SetAttribute("scenario","reminder")
+$a=$x.CreateElement("action"); $a.SetAttribute("activationType","system"); $a.SetAttribute("arguments","dismiss"); $a.SetAttribute("content","")
+$l=$x.CreateElement("actions"); $null=$l.AppendChild($a); $null=$x.DocumentElement.AppendChild($l)
 $app="{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
 $n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app)
 $m=[Windows.UI.Notifications.ToastNotification]::new($x)
@@ -279,16 +276,13 @@ class World:
                                       f'--cd "{repo}" -- {shell}'))
         return "" if rc == 0 else out[:200] or "Windows did not open it"
 
-    def oliver(self, channel, subject, text):
-        """Oliver Grant's own mailbox and Telegram topic, through Cadence's commands, which hold the credentials."""
-        if channel == "email":
-            cmd = [str(CADENCE), "mail", "--from", "oliver-grant", "send", "--to", MAIL_TO, "--subject", subject]
-            rc, out = run(cmd, 90, text_in=text, cwd=CADENCE.parents[1])
-        else:
-            rc, out = run([str(CADENCE), "telegram", "say", "--from", "oliver-grant", f"{subject}\n\n{text}"], 90,
-                          cwd=CADENCE.parents[1])
+    def oliver(self, subject, text):
+        """One message to Oliver Grant through Cadence, which holds the credentials. He settles it or tells the operator; an
+        email beside it told the operator twice (2026-12-20)."""
+        rc, out = run([str(CADENCE), "telegram", "say", "--from", "oliver-grant", f"{subject}\n\n{text}"], 90,
+                      cwd=CADENCE.parents[1])
         if rc:
-            print(f"Oliver's {channel} did not go: {out[-200:]}", file=sys.stderr)
+            print(f"The message to Oliver did not go: {out[-200:]}", file=sys.stderr)
         return rc == 0
 
     def clear(self, ids):
@@ -297,13 +291,14 @@ class World:
 
     def tell(self, title, text, stay=True, tag=""):
         print(f"{title}: {text}")
+        if not stay:                                   # it needs nobody: the journal has it, the operator is left in peace
+            return True
         rc, out = run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", TOAST],
-                      env=windows_env(WSLENV="T_TITLE:T_TEXT:T_STAY:T_TAG", T_TITLE=title, T_TEXT=text,
-                                  T_STAY="1" if stay else "", T_TAG=tag))
+                      env=windows_env(WSLENV="T_TITLE:T_TEXT:T_TAG", T_TITLE=title, T_TEXT=text, T_TAG=tag))
         if rc:
             print(f"notification not shown: {out[:200]}", file=sys.stderr)
-        # The operator is often away from the screen: Oliver says it on Telegram too (operator, 2026-12-17).
-        sent = self.oliver("telegram", title, text)
+        # The operator is often away from the screen: Oliver gets it too, and settles it or passes it on (operator, 2026-12-20).
+        sent = self.oliver(title, text)
         return rc == 0 or sent
 
 
@@ -446,7 +441,7 @@ def choose(usage, now):
 
 
 def out_of_usage(world, p, state, reqs, usage, open_engine=None):
-    """Nothing may start. Oliver says so by email and Telegram, once a request each; a message that failed is tried
+    """Nothing may start. Oliver is told, once a request; a message that failed is tried
     again at the next passes, three times at most."""
     figures = ", ".join(f"{LABEL[e]} {usage[e][0]:.0f}% left" if usage[e][0] is not None else f"{LABEL[e]} could not be read"
                         for e in ORDER)
@@ -471,14 +466,13 @@ def say_waiting(world, p, state, reqs, figures, open_engine):
         text = (f"{p['name']} has a request waiting. Its open {LABEL[open_engine]} window was left alone, because it has less than "
                 f"{LEAST}% of its usage left: {figures}.\n\n{asked}\n\nClose that window's session and a "
                 "runner with enough usage starts by itself, or go on in it yourself.")
-    for channel in ("email", "telegram"):
-        new = [r for r in reqs if f"{channel} {r['id']}" not in state["told"]]
-        if not new:
-            continue
-        tries = f"{channel} try {new[0]['id']}"
-        state["tries"][tries] = state["tries"].get(tries, 0) + 1
-        if world.oliver(channel, subject, text) or state["tries"][tries] >= 3:
-            state["told"].update({f"{channel} {r['id']}": world.now().isoformat() for r in new})
+    new = [r for r in reqs if f"telegram {r['id']}" not in state["told"]]
+    if not new:
+        return
+    tries = f"telegram try {new[0]['id']}"
+    state["tries"][tries] = state["tries"].get(tries, 0) + 1
+    if world.oliver(subject, text) or state["tries"][tries] >= 3:
+        state["told"].update({f"telegram {r['id']}": world.now().isoformat() for r in new})
 
 
 def begin(world, p, state, fresh, engine):
@@ -543,7 +537,7 @@ def consider(world, p, state, reqs):
             left = world.unfinished(p["path"]) or world.interrupted(p["path"])
             usage = {} if left else world.usage()
             if left:
-                for r in fresh:
+                for r in (r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN):
                     once(world, seen, f"left {r['id']}", f"{name} has a request waiting",
                          f"{line([r])}. Not started: the checkout has {left}. Start the runner yourself.")
             elif choose(usage, world.now()) is None:

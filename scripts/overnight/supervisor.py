@@ -169,6 +169,7 @@ def check(root: Path, idle: bool, now: int) -> dict:
         shipped += ships_in(root, sha)
         if any(not is_machinery(f) for f in files):
             pending = []
+            state["last_work"] = now
         elif files:
             order += 1
             pending.append({"sha": sha, "seen": now, "order": order})
@@ -188,8 +189,11 @@ def check(root: Path, idle: bool, now: int) -> dict:
 
     repair = state_dir / "repair-needed"
     if hours >= REPAIR_AFTER_HOURS:
-        if now - int(state.get("last_stall_alert", 0)) >= REPAIR_AFTER_HOURS * 3600:
-            alert(root, f"Nothing has shipped for {hours:.1f} hours.")
+        # A kernel section with its reviews takes longer than this to ship: while work is committed, nobody is told
+        # (2026-12-20: five such alarms in two days, all about a section that was moving).
+        quiet = (now - int(state.get("last_work") or state["first_seen"])) / 3600
+        if quiet >= REPAIR_AFTER_HOURS and now - int(state.get("last_stall_alert", 0)) >= REPAIR_AFTER_HOURS * 3600:
+            alert(root, f"No work has been committed for {quiet:.1f} hours, and nothing has shipped for {hours:.1f}.")
             state["last_stall_alert"] = now
         repair.parent.mkdir(parents=True, exist_ok=True)
         repair.write_text(f"{hours:.1f}\n", encoding="utf-8")
