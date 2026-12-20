@@ -329,7 +329,7 @@ done
 # Every other leg boots a healthy machine, so a non-critical init that FAILS was
 # never booted: this one makes rtc_init() fail for real and requires the boot to
 # reach the prompt anyway with the failure named in the degraded summary.
-for name in rtc fb; do
+for name in rtc fb kworker; do
     log="$LOG_DIR/degrade-$name.log"
     cap="$(mktemp "${TMPDIR:-/tmp}/smoke-matrix-degrade-$name.XXXXXX")"
     t0=$(date +%s)

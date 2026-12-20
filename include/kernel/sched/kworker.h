@@ -56,6 +56,7 @@ int kworker_init(void);
 /* The same start on a worker of the test's own. `make` stands for making the thread;
  * NULL: ask again about the one under way. */
 int kworker_test_start(int (*make)(void), uint32_t first_ms, uint32_t max_ms, uint32_t yield_cap);
+void kworker_test_start_end(void);              /* stops it, whatever it was doing */
 void kworker_test_start_ran(void);              /* the thread that was made runs now */
 uint32_t kworker_test_start_wait_ms(void);      /* how long the next retry would wait */
 #endif

@@ -100,6 +100,8 @@ static const boot_arg_desc_t k_arg_table[] = {
       0, 1, 0, (void *)0,            "force rtc_init() down its failed-read path" },
     { "test_fail_fb",      BOOT_ARG_BOOL,     BOOT_ARG_CLASS_DEBUG,    BOOT_ARG_PHASE1,
       0, 1, 0, (void *)0,            "force fb_init() to refuse the framebuffer" },
+    { "test_fail_kworker", BOOT_ARG_BOOL,     BOOT_ARG_CLASS_DEBUG,    BOOT_ARG_PHASE2,
+      0, 1, 0, (void *)0,            "refuse the first start of the system worker" },
 #endif
 };
 #define K_ARG_COUNT (sizeof(k_arg_table) / sizeof(k_arg_table[0]))

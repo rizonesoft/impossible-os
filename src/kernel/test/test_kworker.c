@@ -155,6 +155,7 @@ static void test_kworker_start_again(void)
     TEST_ASSERT_EQ((uint64_t)wait_after, 200u, "and no wait passes the limit");
     TEST_ASSERT_EQ((uint64_t)kworker_test_start(0, 0u, 0u, 1u), 0u, "then the worker is reported running");
     TEST_ASSERT(!kw_wait(&kw_maker.calls, 5u, 500u), "and no second one is made");
+    kworker_test_start_end();
 }
 
 /* One that was made but has not run yet is waited for, not made again. */
@@ -167,6 +168,23 @@ static void test_kworker_start_slow(void)
     TEST_ASSERT_EQ((uint64_t)kw_maker.calls, 1u, "one thread was made");
     kworker_test_start_ran();
     TEST_ASSERT_EQ((uint64_t)kworker_test_start(0, 0u, 0u, 1u), 0u, "and it counts once it runs");
+
+    kw_maker_set(0u, 1);
+    TEST_ASSERT_EQ((uint64_t)kworker_test_start(kw_make, 50u, 50u, 0u), 0u,
+                   "one that ran by the last look is reported running");
+    kworker_test_start_end();
+}
+
+/* A start that is still being refused can be ended: its timer makes nothing more. */
+static void test_kworker_start_ended(void)
+{
+    kw_maker_set(100u, 0);
+    TEST_KLOG_EXPECT("kworker", "could not be made");
+    TEST_ASSERT(kworker_test_start(kw_make, 20u, 20u, 1u) < 0, "refused");
+    TEST_ASSERT(kw_wait(&kw_maker.calls, 3u, 5000u), "and tried again");
+    kworker_test_start_end();
+    kw_maker.calls = 0;
+    TEST_ASSERT(!kw_wait(&kw_maker.calls, 1u, 200u), "no more once it was ended");
 }
 
 static void kw_count(void *ctx)
@@ -194,6 +212,8 @@ void test_register_kworker(void)
                             test_kworker_start_again, TEST_CAT_SCHED);
     test_suite_register_cat("kworker: a worker slow to run is made once",
                             test_kworker_start_slow, TEST_CAT_SCHED);
+    test_suite_register_cat("kworker: a start that is ended stays ended",
+                            test_kworker_start_ended, TEST_CAT_SCHED);
     test_suite_register_cat("kworker: a registered job runs",
                             test_kworker_job_runs, TEST_CAT_SCHED);
     test_suite_register_cat("kworker: register validation",

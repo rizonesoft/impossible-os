@@ -1,6 +1,6 @@
 {
-  "total_suites": 4524,
-  "total_assertions": 27172,
+  "total_suites": 4525,
+  "total_assertions": 27176,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -69,7 +69,7 @@
     {"file": "test_klibs.c", "suites": 26, "assertions": 404},
     {"file": "test_klog.c", "suites": 53, "assertions": 254},
     {"file": "test_knf.c", "suites": 30, "assertions": 234},
-    {"file": "test_kworker.c", "suites": 8, "assertions": 39},
+    {"file": "test_kworker.c", "suites": 9, "assertions": 43},
     {"file": "test_loader_vars.c", "suites": 16, "assertions": 116},
     {"file": "test_mat_violation.c", "suites": 7, "assertions": 22},
     {"file": "test_mmap.c", "suites": 1, "assertions": 2},

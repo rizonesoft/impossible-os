@@ -1139,7 +1139,8 @@ EBS_FAIL="${SMOKE_EBS_FAIL:-0}"
 EBS_NORESET="${SMOKE_EBS_NORESET:-0}"
 LOWRES_MODE="${SMOKE_LOWRES_MODE:-640x480}"
 FORCE_MODE="${SMOKE_FORCE_MODE:-}"
-# SMOKE_DEGRADE=rtc|fb forces one non-critical init to fail (resilient-boot roadmap):
+# SMOKE_DEGRADE=rtc|fb|kworker forces one non-critical init to fail (resilient-boot roadmap;
+# kworker: the system worker is refused once, must be made later and run the jobs that waited):
 # the fixture boot.conf carries cmdline=test_fail_<name>=1, and the leg passes
 # only when the boot STILL reaches the prompt AND serial names the failure
 # twice -- at the moment it happens and in the end-of-boot summary.
@@ -1201,8 +1202,8 @@ if { [ -n "$CT_MODE" ] || [ "$CRASH_TEST" = double-cut ]; } && [ "${SMOKE_SMP:-2
     echo -e "${RED}SMOKE TEST FAILED: SMOKE_CRASH_TEST=$CRASH_TEST needs SMOKE_SMP >= 2 (got: ${SMOKE_SMP})${NC}"; exit 1
 fi
 case "$DEGRADE" in
-    ""|rtc|fb) ;;
-    *) echo -e "${RED}SMOKE TEST FAILED: SMOKE_DEGRADE must be rtc or fb (got: $DEGRADE)${NC}"; exit 1 ;;
+    ""|rtc|fb|kworker) ;;
+    *) echo -e "${RED}SMOKE TEST FAILED: SMOKE_DEGRADE must be rtc, fb or kworker (got: $DEGRADE)${NC}"; exit 1 ;;
 esac
 # SMOKE_EXPECT_TIER states the REQUIRED outcome rather than merely requiring
 # the two reports to agree. Agreement alone accepts a downgrade: raising the
@@ -1810,6 +1811,13 @@ if [ "$BOOT_PASSED" = true ] && [ "$SHUTDOWN" = "1" ]; then
     printf "\r"
 elif [ "$HHDM_WRONG" = "1" ]; then
     sleep 1     # a boot that goes on past the refusal has time to say so
+elif [ "$BOOT_PASSED" = true ] && [ "$DEGRADE" = "kworker" ]; then
+    # The retry comes after the prompt: wait for its last line, 20 s at most.
+    for _ in $(seq 1 40); do
+        grep -qaF "waiting jobs run" "$SERIAL_LOG" 2>/dev/null && break
+        sleep 0.5
+    done
+    strip_ansi
 elif [ "$BOOT_PASSED" = true ] && [ -z "${SMOKE_NO_GRACE:-}" ] && [ -z "$CT_END" ]; then
     GRACE_SEC="${SMOKE_GRACE_SEC:-3}"
     printf "  ${DIM}PASS markers detected; waiting %ds for disk flushes...${NC}  " "$GRACE_SEC"
@@ -2135,6 +2143,18 @@ if [ -n "$DEGRADE" ] && [ "$BOOT_PASSED" = true ]; then
     if ! grep -qF "test_fail_${DEGRADE}=1" "$STRIPPED_LOG" 2>/dev/null; then
         BOOT_PASSED=false; BOOT_FAILED=true
         FAIL_REASON="SMOKE_DEGRADE=$DEGRADE: the injection never fired (cmdline fixture not applied?)"
+    elif [ "$DEGRADE" = "kworker" ]; then
+        # Not a failed subsystem: late. At least two jobs (clock watchdog, time
+        # discipline) are due by then, and one thread runs them.
+        if grep -qF "SecureBoot drift monitor waits for the system worker" "$STRIPPED_LOG" &&
+           grep -qF "system worker made after 1 refusals" "$STRIPPED_LOG" &&
+           [ "$(grep -cF "system worker thread started" "$STRIPPED_LOG")" = "1" ] &&
+           grep -qE "kworker: ([2-9]|1[0-6]) waiting jobs run" "$STRIPPED_LOG"; then
+            echo -e "  ${GREEN}✓${NC} the system worker was refused, made later, and ran the jobs that waited"
+        else
+            BOOT_PASSED=false; BOOT_FAILED=true
+            FAIL_REASON="SMOKE_DEGRADE=kworker: the worker was not made later, or ran no waiting jobs"
+        fi
     elif ! grep -qF "${DEG_UP}: init failed -- degraded" "$STRIPPED_LOG" 2>/dev/null; then
         BOOT_PASSED=false; BOOT_FAILED=true
         FAIL_REASON="SMOKE_DEGRADE=$DEGRADE: no '${DEG_UP}: init failed -- degraded' line"
@@ -2523,6 +2543,9 @@ if [ -f "$STRIPPED_LOG" ]; then
         # this leg only (never baselined, so a real refusal still fails).
         if [ "$is_baselined" = false ] && [ "$DEGRADE" = "fb" ]; then
             case "$fail_line" in *"gfx: Framebuffer refused: unsupported pixel format (format 255,"*) is_baselined=true ;; esac
+        fi
+        if [ "$is_baselined" = false ] && [ "$DEGRADE" = "kworker" ]; then
+            case "$fail_line" in *"kworker: the system worker could not be made: periodic jobs wait"*) is_baselined=true ;; esac
         fi
         if [ "$is_baselined" = false ]; then
             UNEXPECTED_FAILS="${UNEXPECTED_FAILS}${fail_line}"$'\n'

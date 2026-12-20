@@ -1098,9 +1098,11 @@ Section 14 (Registry SMP Synchronization) stopped its review chain with this ope
 - [x] An App Paths lookup for the executable alone looks up one value; a request for the size of `Path` still reads both
 - [x] The registry's copy for an environment is freed before its variables are expanded
 - [x] Tests through the real timer and DPC thread: refusals wait longer, up to the limit; a slow thread is made once; the machine's own worker runs a job
+- [x] A boot in the smoke matrix refuses the first start (`SMOKE_DEGRADE=kworker`): the worker is made later, once, and runs the jobs registered before it existed
+- [x] The last look at a start counts, and a test's own start is stopped before its timer is set up again (review round 1)
 - [x] Commit: `"kworker: a worker that could not be made at boot is made later"`
 
-**Test checkpoint:** with the first two creations refused in a boot to the desktop, the log shows the refusal, the monitors waiting, and the worker made later; the sched suite passes.
+**Test checkpoint:** `SMOKE_DEGRADE=kworker bash scripts/test-smoke.sh` passes: the log shows the refusal, the monitor waiting, one worker made later and the jobs that waited; the sched suite passes.
 
 ---
 

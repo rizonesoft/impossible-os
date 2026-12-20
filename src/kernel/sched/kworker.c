@@ -21,6 +21,7 @@
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"
 #include "kernel/timer.h"
+#include "kernel/config.h"   /* boot_arg_resolved_ival: test_fail_kworker */
 #include "kernel/klog.h"
 
 #define NS_PER_MS  1000000ULL
@@ -208,6 +209,8 @@ uint64_t kworker_last_fire_ns(int token)
 
 static void kworker_main(void)
 {
+    int late = s_start.refused != 0;   /* jobs have waited for this thread */
+
     /* Publish our thread identity (RELEASE) so kworker_unregister can detect a
      * self-unregister, then mark fully started so a racing init returns success
      * only once we actually exist. */
@@ -218,6 +221,7 @@ static void kworker_main(void)
          (uint64_t)KWORKER_MAX_ENTRIES);
 
     for (;;) {
+        uint32_t ran  = 0;
         uint64_t now  = uptime_ns();
         uint64_t next = now + (uint64_t)KWORKER_MAX_SLEEP_MS * NS_PER_MS;
         uint32_t i;
@@ -246,6 +250,7 @@ static void kworker_main(void)
 
             if (!fire)
                 continue;
+            ran++;
 
             {
                 uint64_t t0 = uptime_ns();
@@ -272,6 +277,11 @@ static void kworker_main(void)
                     next = s_entries[i].deadline_ns;
             }
             spin_unlock_irqrestore(&s_kworker_lock, f);
+        }
+
+        if (late) {
+            klog(LOG_INFO, "kworker", "%u waiting jobs run", (uint64_t)ran);
+            late = 0;
         }
 
         /* Block until the next monotonic deadline via KeSetTimerNs + DPC +
@@ -303,6 +313,12 @@ static int kworker_make(void)
 {
     extern int task_create(void (*entry)(void), const char *name);
 
+#ifdef KERNEL_TESTS
+    if (!s_start.refused && boot_arg_resolved_ival("test_fail_kworker") > 0) {
+        klog(LOG_WARN, "kworker", "test_fail_kworker=1 -- refusing the first start on purpose");
+        return -1;
+    }
+#endif
     /* Before the worker exists, so it and every registration see them ready. */
     event_init(&s_kworker_wake_ev, "kworker", EVENT_AUTO_RESET, 0);
     KeInitializeTimer(&s_kworker_timer);
@@ -359,13 +375,15 @@ static int kworker_start(struct kworker_start *st)
     }
 
     /* Bounded: a thread that does not get to run must not hold up the boot. */
-    for (spin = 0; spin < st->yield_cap; spin++) {
+    for (spin = 0;; spin++) {
         int now = __atomic_load_n(&st->state, __ATOMIC_ACQUIRE);
 
         if (now == KWORKER_STARTED)
             return 0;
         if (now == KWORKER_WAITING)
             return -1;
+        if (spin >= st->yield_cap)
+            break;
         yield();
     }
     klog(LOG_WARN, "kworker", "the system worker has not run yet: periodic jobs wait for it");
@@ -380,9 +398,25 @@ int kworker_init(void)
 #ifdef KERNEL_TESTS
 static struct kworker_start s_test_start;
 
+/* Nothing of the last test's start is armed, queued or running after this. An attempt
+ * under way can arm the timer once more, so twice; a DPC that finds STOPPED does nothing. */
+void kworker_test_start_end(void)
+{
+    uint32_t pass;
+
+    if (!s_test_start.make)
+        return;
+    for (pass = 0; pass < 2u; pass++) {
+        __atomic_store_n(&s_test_start.state, KWORKER_STOPPED, __ATOMIC_RELEASE);
+        KeCancelTimer(&s_test_start.timer);
+        KeFlushQueuedDpcs();
+    }
+}
+
 int kworker_test_start(int (*make)(void), uint32_t first_ms, uint32_t max_ms, uint32_t yield_cap)
 {
     if (make) {
+        kworker_test_start_end();
         s_test_start.make = make;
         s_test_start.wait_ms = first_ms;
         s_test_start.max_ms = max_ms;
