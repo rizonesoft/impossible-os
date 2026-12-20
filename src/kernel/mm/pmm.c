@@ -2192,10 +2192,21 @@ void *pmm_alloc_pages_hhdm(uint64_t bytes, uintptr_t *out_phys,
     return virt;
 }
 
+static uint64_t s_run_failures;
+
 void *pmm_alloc_run(uint64_t pages)
 {
-    return pages > (uint64_t)-1 / PMM_FRAME_SIZE
+    void *run = pages > (uint64_t)-1 / PMM_FRAME_SIZE
         ? (void *)0 : pmm_alloc_pages_hhdm(pages * PMM_FRAME_SIZE, (uintptr_t *)0, (uint64_t *)0);
+
+    if (!run)
+        __atomic_fetch_add(&s_run_failures, 1u, __ATOMIC_RELAXED);
+    return run;
+}
+
+uint64_t pmm_run_failures(void)
+{
+    return __atomic_load_n(&s_run_failures, __ATOMIC_RELAXED);
 }
 
 void pmm_free_run(const void *run, uint64_t pages)

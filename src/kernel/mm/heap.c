@@ -1851,6 +1851,19 @@ static int heap_fault_injection_fires(void)
 }
 #endif
 
+static uint64_t s_kmalloc_failures;
+
+static void *heap_count_failure(void)
+{
+    __atomic_fetch_add(&s_kmalloc_failures, 1u, __ATOMIC_RELAXED);
+    return (void *)0;
+}
+
+uint64_t heap_get_failures(void)
+{
+    return __atomic_load_n(&s_kmalloc_failures, __ATOMIC_RELAXED);
+}
+
 void *kmalloc(size_t size)
 {
     void *result;
@@ -1860,7 +1873,7 @@ void *kmalloc(size_t size)
 
 #ifdef KERNEL_TESTS
     if (heap_fault_injection_fires())
-        return (void *)0;
+        return heap_count_failure();
 #endif
 
     /* Overflow guard: reject absurd sizes before any size + overhead
@@ -1869,6 +1882,8 @@ void *kmalloc(size_t size)
         return (void *)0;
 
     result = kmalloc_with_grow(size, 0);
+    if (!result)
+        return heap_count_failure();
 #if HEAP_INIT_ON_ALLOC
     /* Zero the now-privately-owned region OUTSIDE the lock so the
      * IRQ-disabled critical section is not held across an O(size) loop. */
@@ -1887,13 +1902,15 @@ void *kmalloc_zeroed(size_t size)
 
 #ifdef KERNEL_TESTS
     if (heap_fault_injection_fires())
-        return (void *)0;
+        return heap_count_failure();
 #endif
 
     if (size == 0 || size > KMALLOC_MAX)
         return (void *)0;
 
     result = kmalloc_with_grow(size, 0);
+    if (!result)
+        return heap_count_failure();
     if (result)   /* zero outside the lock (block is privately owned) */
         heap_fast_zero(result, size);
     return result;
@@ -1910,6 +1927,8 @@ void *kmalloc_tagged(size_t size, uint32_t tag)
         return (void *)0;
 
     result = kmalloc_with_grow(size, tag);
+    if (!result)
+        return heap_count_failure();
 #if HEAP_INIT_ON_ALLOC
     if (result)   /* zero outside the lock (block is privately owned) */
         heap_fast_zero(result, size);

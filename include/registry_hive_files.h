@@ -22,7 +22,7 @@
 #define HIVE_WHOLE      0       /* every check passed: the image holds its bytes */
 #define HIVE_NONE      (-1)     /* not there, cut short, or damaged */
 #define HIVE_UNREAD    (-2)     /* not known: the read failed, or this system does not take it */
-#define HIVE_NO_MEMORY (-3)     /* not known, and no fault of the file */
+#define HIVE_NO_MEMORY (-3)     /* not known, and no fault of the file: no memory, or it is in use */
 
 typedef struct {
     uint8_t *buf;           /* the header page, then the payload */
@@ -69,9 +69,12 @@ typedef struct {
     int          rc[HIVE_COPIES];   /* WHOLE here means read; a journal's also that its header is sound */
     int          main_rc;           /* what the hive itself is */
     uint32_t     newer;             /* the journal with the higher sequence number */
-    uint32_t     step;              /* the next state to try */
+    uint32_t     tried;             /* a bit for each state hive_set_next has been through */
+    uint8_t      chain;             /* the state it gave rests on both journals, and on BASE */
+    uint8_t      base;
     uint8_t      unsure;            /* something that may be newer is not known */
     uint8_t      bak_unsure;        /* the backup is not */
+    uint8_t      bak_keep;          /* nor may it be written over: unread, or not for this system */
 } hive_set_t;
 
 /* Read the files of the hive at PATH. With KEPT, as a start does: a file whose read
@@ -83,6 +86,10 @@ void hive_set_free(hive_set_t *set);
 /* The next whole state of the hive, the newest first: 0 and IMG, or -1. *FROM is the file
  * it rests on: a journal when it took one. */
 int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from);
+
+/* Note in each journal that the hive has what it holds, or a later save: so a hive file put
+ * back by hand is not undone. For a set whose hive is whole. 0, or -1. */
+int hive_set_installed(hive_set_t *set);
 
 /* The path of one of the files, in OUT[HIVE_PATH_MAX]. */
 void hive_copy_path(const char *path, enum hive_copy copy, char *out);

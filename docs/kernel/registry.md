@@ -77,17 +77,16 @@ Each hive is up to four files, and at any moment at least one whole state of it 
 | `SYSTEM.hive.log1`, `SYSTEM.hive.log2` | The last two saves, in turn: the 4 KiB pages each one changed |
 | `SYSTEM.hive.bak` | The hive as it was one save earlier |
 
-A save writes the pages that changed to the older journal, puts them on the device, and only then writes over the backup and the hive. Nothing is written over before the device has confirmed what it would be recovered from, also when an earlier flush failed. A save of what the disk has already writes nothing.
+A save writes the pages that changed to the older journal, puts them on the device, and only then writes over the backup and the hive. Nothing is written over before the device has confirmed what it would be recovered from, also when an earlier flush failed. A save of what the disk has already writes nothing. The first save after a hive is made writes the whole backup once, because there is none to change.
 
-A start leaves the files as they are and takes the newest state that proves whole by its checksums:
+A start takes the newest state that proves whole by its checksums, and changes neither the hive nor its backup:
 
 1. the hive with the pages of a save that had not reached it, else the hive;
-2. when the hive is damaged: the newer journal laid over it or over the backup, then the older one the same way;
-3. the backup.
+2. when the hive is damaged, the state with the highest save number: a journal laid over the hive or the backup, the newer journal laid over the older one when the backup missed a save, or the backup itself.
 
-A hive file that you put back by hand loads as it is: a journal whose pages reached the hive is never laid over another one.
+A hive file that you put back by hand loads as it is. Once a save is finished, and again when a start loads the hive itself, each older journal is marked as done with, and one that is marked is never laid over a whole hive.
 
-**A file that cannot be read** (the disk reports an error) is not the same as a damaged one, since it may be fine tomorrow. At the first start the hive is loaded from the others and held: changes work but are not saved. If the same file cannot be read at the next start either, it is renamed to `SYSTEM.hive.kept1` (then `kept2`, up to 9) with a copy of the other files beside it, and the hive is saved again. A file of a newer format, or one too large for this system, is never set aside: the hive stays held.
+**A file that cannot be read** (the disk reports an error in a part that is in use) is not the same as a damaged one, since it may be fine tomorrow. A read that fails for want of memory does not count against the file. At the first start the hive is loaded from the others and held: changes work but are not saved. If the same file cannot be read at the next start either, it is renamed to `SYSTEM.hive.kept1` (then `kept2`, up to 9) with a copy of the other files beside it, and the hive is saved again. While another file of the set cannot be copied, none is renamed. A file of a newer format, or one too large for this system, is never set aside: the hive stays held. A backup like that beside a good hive holds nothing up and is never written over.
 
 `HKLM\HARDWARE\RegistryRecovery` has a value for each hive this touched at the last start: 1, loaded without a file that was set aside, so its settings may be older; 2, held, so changes are not saved.
 

@@ -4535,6 +4535,8 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
         if (rc < 0)
             *held = 1;
         *stale = from != HIVE_COPY_MAIN;
+        if (rc >= 0 && from == HIVE_COPY_MAIN)
+            (void)hive_set_installed(&set);     /* the power may have gone before the save did */
     }
     if (set.unsure || (rc < 0 && set.bak_unsure))
         *held = 1;

@@ -176,6 +176,7 @@ uint64_t pmm_free_contiguous(uintptr_t base, uint64_t count);
 /* `pages` contiguous frames, as the direct-map address to read and write them through, or
  * NULL. pmm_free_run() takes that address back. A frame address is never a pointer. */
 void *pmm_alloc_run(uint64_t pages);
+uint64_t pmm_run_failures(void);    /* runs refused since boot, for want of memory */
 void  pmm_free_run(const void *run, uint64_t pages);
 
 /* Allocate 'bytes' (rounded up to whole frames) of contiguous physical memory
