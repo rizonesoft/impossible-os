@@ -60,10 +60,16 @@ def _split(sock, session, cmd):
 
 
 def _wait_cmd(sock, pane, want):
+    """Until the pane's own process is WANT. tmux names the command it was asked to run before the process has the terminal,
+    then itself until the exec, so its first answer proves nothing (a push was refused on that, 2026-12-20)."""
     import time
-    for _ in range(50):
-        out = _tmux(sock, "display-message", "-p", "-t", pane, "#{pane_current_command}").strip()
-        if out == want:
+    for _ in range(100):
+        pid, shown = _tmux(sock, "display-message", "-p", "-t", pane, "#{pane_pid} #{pane_current_command}").split()
+        try:
+            runs = os.path.basename(pathlib.Path(f"/proc/{pid}/cmdline").read_text().split("\0")[0])
+        except OSError:
+            runs = ""
+        if runs == shown == want:
             return
         time.sleep(0.1)
     raise AssertionError(f"{pane} never ran {want}")
