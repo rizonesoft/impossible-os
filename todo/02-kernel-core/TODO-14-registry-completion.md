@@ -1076,6 +1076,9 @@ Section 14 (Registry SMP Synchronization) stopped its review chain (the spiral d
 - [ ] [plan-delivery] AHCI registry publication can stop permanently at boot
   - P2, completion pass at `dbb4dcb6a`, `src/kernel/main/boot_desktop.c:152-162`
   - Recommendation: Handle permanent kworker startup failure explicitly, ensure AHCI publication has a running thread, and test the task-creation failure path separately from delayed startup.
+- [ ] Two costs left by the batched registry calls (P3, performance pass of section 20 at `a5e4a3c56`):
+  - an App Paths lookup for the executable alone does not look for `Path` too (`src/kernel/env_apppaths.c:134`)
+  - the registry's copy for an environment is freed before its variables are expanded (`src/kernel/env.c:3822`)
 - [ ] Commit: `"kworker: a worker that could not be made at boot is made later"`
 
 **Test checkpoint:** with the first task creation refused through a seam, a registered job runs after the next attempt, and each job is registered once.

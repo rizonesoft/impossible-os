@@ -546,8 +546,8 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 
 > **Notes:**
 > - **What shipped:** `env_create_block` / `env_destroy_block` (`src/kernel/env.c`, self-describing `{magic,wchars}`-header UTF-16 block) + `ExpandEnvironmentStringsForUser` (`src/kernel/nt/nt_rtlenv.c`); 6 tests in `test_env.c`.
-> - **How it runs:** an inherited block copies the caller's `environ` under its mutex; one for the machine alone is built in a store of its own from one copy of the registry's values (TODO-14 §20); a >4 KiB block shares the pre-existing unlocked-PMM exposure (owner: 03-memory-concurrency/TODO-03 PMM bitmap SMP locking). Design + adversarial review adoptions in the commit message.
-> - **Downstream:** honors the profile-load policy (documented failure, no invented paths); per-user and userenv-export paths deferred with an XREF to TODO-15 §5.
+> - **How it runs:** an inherited block copies the caller's `environ` under its mutex; one for the machine alone is built in a store of its own from one copy of the registry's values (TODO-14 §20). Design + adversarial review adoptions in the commit message.
+> - **Downstream:** honors the profile-load policy (documented failure, no invented paths); per-user blocks deferred to TODO-15 §5, userenv exports to 12-user-platform-sdk/TODO-04 §2.
 > - **Canonical doc:** `include/kernel/env.h` (`env_create_block` contract) + `include/kernel/nt/nt_rtlenv.h`.
 > - **Scope boundary:** §13 owns the caller-env block build/free (environ_lock snapshot) + NULL-token expand; per-user token identity is TODO-15 §5 + profile-load infra; the registry snapshot is TODO-14 §20.
 > **Verified:** 2026-07-15 | commit `b39fe250` | 2/7 items | build OK | tests 1727/1727 PASS
