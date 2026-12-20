@@ -326,6 +326,8 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
   - Fixed: the mark has all 32 bits set and any value but 0 counts, so no single bad bit makes a journal pending again
 - [x] A failed recovery-note read releases an unfinished transaction; a newly unreadable companion can be omitted from a completed kept set
   - Gone with the set: there is nothing to finish, and a lost note only means one start more before a file is renamed
+- [x] A torn installed mark can hide the previous whole journal
+  - Cannot happen: the mark and the sequence are in one 512-byte sector, which a disk writes whole. A `_Static_assert` in `include/registry.h` keeps them there
 - [x] Removing two-journal recovery can roll back a complete save
   - Decided: no state rests on two journals. One damaged file costs nothing; it takes two, damaged after the save (`todo/answers.md` Q175)
 - [x] Removing an environment variable gives back its slot in the array

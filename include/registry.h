@@ -640,6 +640,12 @@ _Static_assert(sizeof(hive_log_header_t) == HIVE_PAGE_SIZE && HIVE_HEADER_SIZE =
 _Static_assert(__builtin_offsetof(hive_log_header_t, installed) == 12 &&
                    __builtin_offsetof(hive_log_header_t, page) == 36,
                "the fields stay where they are on disk");
+/* A journal is written over an older one with its mark set. A disk writes a sector whole, so a
+ * write cut short leaves the new sequence with the new mark (0), or the old one with the old. */
+_Static_assert(__builtin_offsetof(hive_log_header_t, installed) / 512u ==
+                       (__builtin_offsetof(hive_log_header_t, base_checksum) + 3u) / 512u &&
+                   __builtin_offsetof(hive_log_header_t, magic) / 512u == 0,
+               "a journal's mark is in one sector with its sequence");
 
 /* registry_hive_parse.c: the one reader of the on-disk hive layout. */
 
