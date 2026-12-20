@@ -32,7 +32,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 
 | ⭐  | Order | Deliverable                                              | Depends On                                                                       | Status |
 | --- | :---: | -------------------------------------------------------- | -------------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Tier 0 functions: console                             | §18, §11, §10, `TODO-07` §7 (PE programs run), `TODO-08` §2, §5, §6, §7          |  [ ]   |
+| 💎  |   1   | §1 Tier 0 functions: console                             | §20, §18, §11, §10, `TODO-07` §7 (PE programs run), `TODO-08` §2, §5, §6, §7     |  [ ]   |
 | 💎  |   2   | §2 Tier 1 functions: window                              | §19, §17, §16, §14, §13, §1, `TODO-08` §10, §11, `08-graphics-ui/TODO-14` §5, §6 |  [ ]   |
 | 💎  |   3   | §3 Tier 2 functions: documents                           | §15, §2, `TODO-08` §12, `09-desktop-shell/TODO-01` §3                            |  [ ]   |
 | 💎  |   4   | §4 Tier 3 functions: media                               | §1, `TODO-01` §1, §2                                                             |  [ ]   |
@@ -51,6 +51,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 | 💎  |  17   | §17 4 more Windows function(s) of tier 1                 | §1, `08-graphics-ui/TODO-14` §5, §6                                              |  [ ]   |
 | 💎  |  18   | §18 1 more Windows function(s) of tier 0                 | `TODO-08` §2, §5, §6                                                             |  [ ]   |
 | 💎  |  19   | §19 3 more Windows function(s) of tier 1                 | §1, `08-graphics-ui/TODO-14` §5, §6                                              |  [ ]   |
+| 💎  |  20   | §20 2 more Windows function(s) of tier 0                 | `TODO-08` §2, §5, §6                                                             |  [ ]   |
 
 ---
 
@@ -383,6 +384,20 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] `TrackMouseEvent` of `user32.dll` acts as on Windows, whichever section builds it
 - [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
 - [ ] Commit: `"needs: impossible-sdk-tier-1-getcapture"`
+
+## 20. 2 more Windows function(s) of tier 0
+
+> **Spawned-by:** root
+
+**Design:** n/a -- declared by a program; the session that builds it names its design
+
+**Need:** impossible-sdk-tier-0-filetimetosystemtime
+
+- [ ] Name what it stands on (a driver, a protocol, an engine, a file system) and the section that builds that; add it to this row's dependencies, and file a section where there is none
+- [ ] `FileTimeToSystemTime` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] `SystemTimeToTzSpecificLocalTimeEx` of `kernel32.dll` acts as on Windows, whichever section builds it
+- [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
+- [ ] Commit: `"needs: impossible-sdk-tier-0-filetimetosystemtime"`
 
 ---
 

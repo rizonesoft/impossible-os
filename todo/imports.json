@@ -1667,6 +1667,12 @@
       "source": "impossible-sdk",
       "what": "3 more Windows function(s) of tier 1",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §19"
+    },
+    {
+      "id": "impossible-sdk-tier-0-filetimetosystemtime",
+      "source": "impossible-sdk",
+      "what": "2 more Windows function(s) of tier 0",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §20"
     }
   ],
   "removed": [
