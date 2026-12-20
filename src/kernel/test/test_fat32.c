@@ -12979,10 +12979,10 @@ static void test_fat32_hive_newer_backup_is_kept(void)
     TEST_KLOG_SUPPRESS("hive");
     TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
     hx_set_version(h.bak, HIVE_VERSION + 1u);
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0 && hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0,
-                "beside a backup of a newer format the hive loads and saves");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0, "beside a backup of a newer format the hive loads");
     memcpy(keep, h.bak, 12);
     memcpy(keep + 12, ".kept1", 7);
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0, "and saves");
     TEST_ASSERT(hx_read(keep, 4u, 4u, &version) == 4 && version == HIVE_VERSION + 1u && hx_at(keep) == 'O',
                 "which is kept as it was");
     TEST_ASSERT(hx_at(h.bak) == 'Q', "beside a new one");

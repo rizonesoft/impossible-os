@@ -5194,6 +5194,127 @@ static void test_hive_damaged_later(void)
     ixfs_mc_release(vol);
 }
 
+/* A hive that grows over what is left of a longer one in its file: its journal has those
+ * pages, since a load that meets a bad place there reads the part in use only. */
+static void test_hive_journal_has_what_grows(void)
+{
+    enum { BLOCKS = 160, FILE_MAX = 65536 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, FILE_MAX);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\L.HIV";
+    uint32_t writes = 0, many, few, used;
+    struct vfs_node *n;
+    reg_key_t *key;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    s_hv_half = 'O';
+    key = ixfs_hv_tree('a');
+    s_hv_half = 0;
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a long hive");
+    many = registry_test_hive_bytes(file, (uint8_t *)buf, FILE_MAX);
+    key->values[12].next = (reg_value_t *)0;
+    key->value_count = 13u;
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "then a short one");
+    few = registry_test_hive_bytes(file, (uint8_t *)buf, FILE_MAX);
+    TEST_ASSERT(few != 0 && few + 2u * HIVE_PAGE_SIZE < many, "pages shorter");
+    key->values[12].next = &key->values[13];
+    key->value_count = IXFS_HV_MANY;
+    registry_test_hive_stop_after_journal();
+    TEST_ASSERT(hive_save(key, file) != 0, "and the long one again, cut short when its journal is written");
+
+    __builtin_memset(key->values[0].data, 'e', IXFS_HV_BYTES);
+    registry_test_hive_stop_after_journal();
+    TEST_ASSERT(hive_save(key, file) != 0, "twice, with one value changed");
+
+    used = (few + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
+    __builtin_memset(buf, 0, FILE_MAX);
+    n = vfs_open(file, VFS_O_WRITE);
+    TEST_ASSERT(n != NULL && n->size > used &&
+                    vfs_write(n, used, (uint32_t)n->size - used, (uint8_t *)buf) == (int)((uint32_t)n->size - used),
+                "what is behind the short hive is lost");
+    if (n)
+        vfs_close(n);
+    TEST_ASSERT(registry_test_hive_bytes(file, (uint8_t *)buf, FILE_MAX) == many &&
+                    ixfs_hv_find((uint8_t *)buf, many, 'e') != 0, "the last save loads all the same");
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* Whichever allocation a save is refused, a backup of a newer format is there after it: where
+ * it is, or under the name it is kept by. */
+static void test_hive_kept_backup_needs_no_memory(void)
+{
+    enum { BLOCKS = 160 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, BLOCKS * IXFS_BLOCK_SIZE);
+    static uint8_t page[HIVE_PAGE_SIZE];
+    hive_header_t *hdr = (hive_header_t *)page;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\L.HIV", name[2][24] = { "Z:\\L.HIV.bak", "Z:\\L.HIV.bak.kept1" };
+    uint32_t writes = 0, i, k, there, lost = 0, bad = 0;
+    uint64_t count;
+    int refused = 1;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = name[0][0] = name[1][0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0, "two saves");
+    TEST_ASSERT_EQ(ixfs_hv_whole_file(name[0], page, HIVE_PAGE_SIZE, 0), HIVE_PAGE_SIZE, "the backup reads");
+    hdr->version = HIVE_VERSION + 1u;
+    hdr->checksum = hive_header_sum(hdr);
+    TEST_ASSERT_EQ(ixfs_hv_whole_file(name[0], page, HIVE_PAGE_SIZE, 1), HIVE_PAGE_SIZE, "now of a newer format");
+    (void)vfs_unmount(file[0]);
+    __builtin_memcpy(before, disk, BLOCKS * IXFS_BLOCK_SIZE);
+    for (i = 1u; i < 400u && refused; i++) {
+        __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);
+        bad += ixfs_mc_mount(vol, &d, &m, &writes) != 0 ? 1u : 0u;
+        file[0] = name[0][0] = name[1][0] = ixfs_hv_letter(vol);
+        count = heap_get_failures();
+        kmalloc_fail_countdown_set(i);
+        (void)ixfs_hv_save(file, 'Q');
+        kmalloc_fail_countdown_clear();
+        refused = heap_get_failures() != count;
+        for (k = there = 0; k < 2u; k++)
+            if (vfs_name_state(name[k]) == VFS_NAME_PRESENT &&
+                ixfs_hv_whole_file(name[k], page, HIVE_PAGE_SIZE, 0) == HIVE_PAGE_SIZE &&
+                hdr->version == HIVE_VERSION + 1u)
+                there++;
+        lost += there ? 0u : 1u;
+        (void)vfs_unmount(file[0]);
+    }
+    TEST_ASSERT(!refused && i > 10u && bad == 0u, "a save is refused each allocation in turn");
+    TEST_ASSERT_EQ(lost, 0u, "and the backup is always there");
+    ixfs_mc_release(vol);
+}
+
 /* Saves that each change one page, after which no file is whole but by the others: the
  * backup has the save before; or the backup is newer than the one journal left; or the hive
  * outgrows its file beside a backup that has to be kept. The last save loads, and so it or the
@@ -7923,6 +8044,9 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry: a copy with no room gives way", test_hive_load_tries_next_copy, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: damaged after its last save", test_hive_damaged_later, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: saves of one page", test_hive_one_page_saves, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: a kept backup needs no memory", test_hive_kept_backup_needs_no_memory,
+                            TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: a journal has what grows", test_hive_journal_has_what_grows, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a save writes what changed", test_hive_writes_what_changed, TEST_CAT_FS);
     test_suite_register_cat("Registry: no name twice in a key of a hive", test_hive_refuses_double_names, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);

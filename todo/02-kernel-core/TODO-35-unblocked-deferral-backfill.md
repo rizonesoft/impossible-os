@@ -312,6 +312,8 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 - [x] A crash between two renames leaves one kept set: its number is noted on the disk first (round 2)
 - [x] A bad sector behind the last byte in use, or in a hive of a newer format, does not count against the file (round 2)
 - [x] The hive code closes the share slot it opened, so it never gives back another program's (round 2)
+- [x] A journal has every page behind the part of the hive in use, so a bad place there cannot cost the newest save (round 3)
+- [x] A save that cannot tell whether a `.kept` name is free fails, and leaves the backup that has to be kept (round 3)
 - [x] Removing an environment variable gives back its slot in the array
 - [x] The leak check counts the bytes asked for, so block slack neither hides nor fakes a leak
 - [ ] Commit: `"registry: two alternating journals per hive"`

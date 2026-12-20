@@ -473,21 +473,28 @@ static int hive_note_write(const char *path, hive_note_t *note)
     return rc;
 }
 
-/* The first number no file of the hive at PATH is kept under; 0 when all are taken. */
-static uint32_t hive_kept_free(const char *path)
+/* *N is the first number no file of the hive at PATH is kept under, 0 when all are taken.
+ * 0, or -1 when the folder could not be read. */
+static int hive_kept_free(const char *path, uint32_t *n)
 {
     char at[HIVE_PATH_MAX];
-    uint32_t n, c;
+    uint32_t c;
 
-    for (n = 1u; n <= HIVE_KEPT_MAX; n++) {
+    for (*n = 1u; *n <= HIVE_KEPT_MAX; (*n)++) {
         for (c = 0; c < HIVE_COPIES; c++) {
-            hive_kept_path(path, (enum hive_copy)c, n, at);
-            if (vfs_name_state(at) != VFS_NAME_ABSENT)
+            int state;
+
+            hive_kept_path(path, (enum hive_copy)c, *n, at);
+            state = (int)vfs_name_state(at);
+            if (state == (int)VFS_NAME_PRESENT)
                 break;
+            if (state != (int)VFS_NAME_ABSENT)
+                return -1;
         }
         if (c == HIVE_COPIES)
-            return n;
+            return 0;
     }
+    *n = 0;
     return 0;
 }
 
@@ -519,7 +526,8 @@ static uint32_t hive_set_aside(hive_set_t *set, uint32_t files, hive_note_t *not
         for (c = 0; c < HIVE_COPIES; c++)
             if (!(files & (1u << c)) && (set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY))
                 return 0;
-        note->kept = hive_kept_free(set->path);
+        if (hive_kept_free(set->path, &note->kept) != 0)
+            note->kept = 0;
         if (note->kept == 0)
             return 0;
         note->files = files;
@@ -562,6 +570,7 @@ static uint32_t hive_unread_files(const hive_set_t *set)
 static uint32_t hive_keep_unread(hive_set_t *set)
 {
     const uint32_t unread = hive_unread_files(set);
+    const uint64_t refused = hive_refused();
     char path[HIVE_PATH_MAX];
     hive_note_t note;
     uint32_t last, left, n = 0;
@@ -569,6 +578,8 @@ static uint32_t hive_keep_unread(hive_set_t *set)
 
     hive_path_with(set->path, HIVE_NOTE_SUFFIX, path);
     noted = hive_note_read(path, &note);
+    if (noted != 0 && hive_refused() != refused)
+        return 0;                   /* no memory to read it: it stays for the next start */
     last = note.files;
     if (unread & last)
         n = hive_set_aside(set, unread & last, &note, path);
@@ -797,16 +808,17 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
 
 /* Put in LOG the pages of IMG that the hive on the disk, or OLD, the last whole state, does not
  * have. Both, because the journal may be laid over either: over a hive that is
- * damaged, and over the backup, which gets OLD. All of them when the hive is made anew. */
+ * damaged, and over the backup, which gets OLD. All of them when the hive is made anew. What
+ * lies behind the part of the hive in use is left of a longer one: a load may not have it. */
 static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, const hive_image_t *main,
                            const hive_image_t *old)
 {
     const uint32_t pages = hive_pages_of(img);
-    const int anew = !main->buf || main->size < pages * HIVE_PAGE_SIZE;
+    const uint32_t used = main->buf && main->size >= pages * HIVE_PAGE_SIZE ? hive_used(main->buf) : 0;
     uint32_t p;
 
     for (p = 0; p < pages; p++) {
-        if (p != 0 && !anew && hive_page_same(img, main, p) &&
+        if (p != 0 && p * HIVE_PAGE_SIZE < used && hive_page_same(img, main, p) &&
             (!old->buf || (p < hive_pages_of(old) && hive_page_same(img, old, p))))
             continue;
         log->page[log->page_count++] = (uint16_t)p;
@@ -823,9 +835,11 @@ static int hive_back_up(const hive_set_t *set, const hive_image_t *old)
 {
     const hive_image_t none = { 0 };
     const int keep = hive_bak_kept(set);
-    const uint32_t n = keep ? hive_kept_free(set->path) : 0;
     char path[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
+    uint32_t n = 0;
 
+    if (keep && hive_kept_free(set->path, &n) != 0)
+        return -1;
     hive_copy_path(set->path, HIVE_COPY_BAK, path);
     if (n != 0) {
         hive_kept_path(set->path, HIVE_COPY_BAK, n, to);
