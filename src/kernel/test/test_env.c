@@ -4167,12 +4167,17 @@ static void test_env_create_block_machine(void)
     }
     /* Keys that keep growing are read again, eight times in all. */
     block = NULL;
+    frames = pmm_get_free_frames();
     env_test_snapshot_short(7u);
-    TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_OK && block, "the eighth read is whole");
+    TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_OK && block &&
+                    env_test_block_has_name(block, "EnvF00", filler) &&
+                    env_test_block_has_name(block, "EnvF09", filler) &&
+                    env_test_block_has_ascii(block, "EnvMachine=Impossible_OS!"), "the eighth read is whole");
     env_destroy_block(block);
     block = (void *)0x1;
     env_test_snapshot_short(8u);
     TEST_ASSERT(env_create_block(&s_env_fixture, NULL, 0, &block) == ENV_ERR_NOMEM && !block, "there is no ninth");
+    TEST_ASSERT_EQ(pmm_get_free_frames(), frames, "and neither keeps a frame");
     env_test_snapshot_short(0);
     for (i = 0; i < 10u; i++) {
         name[5] = (char)('0' + i);
@@ -4187,13 +4192,14 @@ static void test_env_create_block_machine(void)
  * empty one adds nothing. */
 static void test_env_defaults_path_types(void)
 {
-    static const struct { uint32_t machine, user; const char *text, *expect; } rows[] = {
-        { REG_SZ, REG_EXPAND_SZ, "", "C:\\%OS%" },
-        { REG_EXPAND_SZ, REG_SZ, "", "C:\\Impossible_OS" },
-        { REG_SZ, REG_SZ, "D:\\%OS%", "C:\\%OS%;D:\\%OS%" },
-        { REG_SZ, REG_EXPAND_SZ, "D:\\%OS%", "C:\\%OS%;D:\\Impossible_OS" },
-        { REG_EXPAND_SZ, REG_SZ, "D:\\%OS%", "C:\\Impossible_OS;D:\\%OS%" },
-        { REG_EXPAND_SZ, REG_EXPAND_SZ, "D:\\%OS%", "C:\\Impossible_OS;D:\\Impossible_OS" },
+    static const struct { uint32_t machine, user; const char *base, *text, *expect; } rows[] = {
+        { REG_SZ, REG_EXPAND_SZ, "C:\\%OS%", "", "C:\\%OS%" },
+        { REG_EXPAND_SZ, REG_SZ, "C:\\%OS%", "", "C:\\Impossible_OS" },
+        { REG_SZ, REG_SZ, "C:\\%OS%", "D:\\%OS%", "C:\\%OS%;D:\\%OS%" },
+        { REG_SZ, REG_EXPAND_SZ, "C:\\%OS%", "D:\\%OS%", "C:\\%OS%;D:\\Impossible_OS" },
+        { REG_EXPAND_SZ, REG_SZ, "C:\\%OS%", "D:\\%OS%", "C:\\Impossible_OS;D:\\%OS%" },
+        { REG_EXPAND_SZ, REG_EXPAND_SZ, "C:\\%OS%", "D:\\%OS%", "C:\\Impossible_OS;D:\\Impossible_OS" },
+        { REG_EXPAND_SZ, REG_EXPAND_SZ, "C:\\100%", "%OS%\\B", "C:\\100%;Impossible_OS\\B" },
     };
     const char *const key = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
     static char had[REG_MAX_VALUE_SIZE];
@@ -4212,7 +4218,7 @@ static void test_env_defaults_path_types(void)
     }
     (void)reg_get_values(HKEY_LOCAL_MACHINE, key, &got, 1u);
     for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-        put = reg_put_string("PATH", "C:\\%OS%");
+        put = reg_put_string("PATH", rows[i].base);
         put.type = rows[i].machine;
         TEST_ASSERT_EQ(reg_put_values(HKEY_LOCAL_MACHINE, key, &put, 1u), ERROR_SUCCESS, "the machine's");
         put = reg_put_string("PATH", rows[i].text);

@@ -5137,11 +5137,22 @@ static void batch_heard(const char *path, uint32_t what, const char *name, void 
     s_batch_heard++;
 }
 
+/* The keys and values a room has in use. */
+static void hive_room_read(uint32_t room, uint32_t used[2])
+{
+    uint32_t keys = 0, values = 0;
+
+    registry_test_room_swap(room, &keys, &values);
+    used[0] = keys;
+    used[1] = values;
+    registry_test_room_swap(room, &keys, &values);
+}
+
 /* One value written over and one that is new, in a room that is full while there are
  * slots left: 1 when nothing at all came of it. */
-static int hive_batch_refused(const char *path, const char *there)
+static int hive_batch_refused(const char *path, const char *there, uint32_t room)
 {
-    uint32_t nine = 9, is = 0, slots = 0, heard;
+    uint32_t nine = 9, is = 0, slots = 0, heard, before[2], after[2];
     const reg_put_t put[2] = { reg_put_dword(there, &nine), reg_put_dword("Batch", &nine) };
     reg_get_t got[2] = { { .name = there, .flags = RRF_RT_REG_DWORD, .data = &is, .size = 4u },
                          { .name = "Batch", .flags = RRF_RT_ANY } };
@@ -5154,14 +5165,17 @@ static int hive_batch_refused(const char *path, const char *there)
     heard = s_batch_heard;
     slots = registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
     (void)registry_test_value_pool_swap(slots);
+    hive_room_read(room, before);
     rc = reg_put_values(k, NULL, put, 2u);
+    hive_room_read(room, after);
     is = 0;
     (void)reg_get_values(k, NULL, got, 2u);
     (void)RegUnregisterNotify(id);
     (void)RegCloseKey(k);
     nine = registry_test_value_pool_swap(slots);
     return id && rc == ERROR_OUTOFMEMORY && slots < REG_VALUE_POOL_SIZE && nine == slots && is == 1u &&
-           got[1].rc == ERROR_FILE_NOT_FOUND && s_batch_heard == heard;
+           got[1].rc == ERROR_FILE_NOT_FOUND && s_batch_heard == heard && before[0] == after[0] &&
+           before[1] == after[1];
 }
 
 /* No key is made so deep in a hive that the hive could not be read back, which
@@ -5257,7 +5271,7 @@ static void test_hive_takes_what_it_can_save(void)
     TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS, "SYSTEM");
     TEST_ASSERT_EQ(RegSetDword(k, "NoRoom", 1u), ERROR_OUTOFMEMORY, "a value does not take what the next start needs");
     RegCloseKey(k);
-    TEST_ASSERT(hive_batch_refused("SYSTEM\\Old", "Old"), "nor do values put in one step, of which none is written");
+    TEST_ASSERT(hive_batch_refused("SYSTEM\\Old", "Old", 0), "nor do values put in one step, of which none is written");
     k = (HKEY)0;
     TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\NoRoom\\In", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k,
                                   NULL), ERROR_OUTOFMEMORY, "nor do two keys where there is room for one");
@@ -5295,7 +5309,8 @@ static void test_hive_takes_what_it_can_save(void)
     TEST_ASSERT_EQ(RegOpenKeyEx(HKEY_LOCAL_MACHINE, "HARDWARE\\Room", 0, KEY_ALL_ACCESS, &k), ERROR_SUCCESS, "its key");
     TEST_ASSERT_EQ(RegSetDword(k, "More", 1u), ERROR_OUTOFMEMORY, "with no room for facts one more is refused");
     RegCloseKey(k);
-    TEST_ASSERT(hive_batch_refused("HARDWARE\\Room", "Room"), "nor two in one step, one of them there already");
+    TEST_ASSERT(hive_batch_refused("HARDWARE\\Room", "Room", REG_HIVE_COUNT),
+                "nor two in one step, one of them there already");
     k = (HKEY)0;
     TEST_ASSERT(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "SYSTEM\\Room", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) ==
                     ERROR_SUCCESS && RegSetDword(k, "Room", 1u) == ERROR_SUCCESS, "and a setting is not");
