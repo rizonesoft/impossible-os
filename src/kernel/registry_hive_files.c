@@ -200,19 +200,27 @@ static int hive_header_for_other(const hive_header_t *hdr)
            hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE;
 }
 
+/* Whether HDR proves itself a hive this system has to leave as it is. */
+static int hive_header_is_other(const hive_header_t *hdr)
+{
+    return hdr->magic == HIVE_MAGIC && hive_header_for_other(hdr) && hive_header_sum(hdr) == hdr->checksum;
+}
+
 /* A hive this system has to leave as it is: of a newer format, larger than it reads, or with
- * more than its pools hold; or a journal of a newer format or of a larger hive. Only a header
- * whose sum proves it says so: one that does not is damage, not another system's file. */
+ * more than its pools hold; or a journal of a newer format or of a larger hive, or one whose
+ * entry's first page holds such a hive, whatever the header around it says. Only a header whose
+ * sum proves it says so: one that does not is damage, not another system's file. */
 static int hive_not_ours(const hive_image_t *img)
 {
-    const hive_header_t *hdr = hive_image_header(img);
     const hive_log_header_t *log = (const hive_log_header_t *)img->buf;
 
     if (!img->buf || img->have < HIVE_PAGE_SIZE)
         return 0;
     if (log->magic == HIVE_LOG_MAGIC)
-        return hive_log_for_other(log) && hive_log_sum(log) == log->checksum;  /* the sum only when it counts */
-    return hdr->magic == HIVE_MAGIC && hive_header_for_other(hdr) && hive_header_sum(hdr) == hdr->checksum;
+        return (hive_log_for_other(log) && hive_log_sum(log) == log->checksum) ||    /* the sum when it counts */
+               (img->have >= 2u * HIVE_PAGE_SIZE &&
+                hive_header_is_other((const hive_header_t *)(img->buf + HIVE_PAGE_SIZE)));
+    return hive_header_is_other(hive_image_header(img));
 }
 
 /* How much of a file its first page says it uses; 0 when that page is not sound. The rest
@@ -796,12 +804,15 @@ static uint64_t hive_log_done(const hive_image_t *img, int rc)
     return 0;
 }
 
-/* The reader's verdict on a file of the set whose own header proves nothing (rc NONE): a journal
- * a crash tore, or a file no one can say whose. Its first page and the page its hive would be in
- * are read once more, bounded: when that is the file first read and the page holds a hive this
- * system made (a torn journal of ours), PROVED says a save may write over it; otherwise a save
- * gives it another name, so nothing in it is lost (hive_set_writable). A file shorter than a
- * page, as first read and still, holds nothing. Memory that runs short leaves the set unsure. */
+/* The reader's verdict, at a save, on a file of the set whose own header proves nothing (rc NONE):
+ * a journal a crash tore, or a file no one can say whose. Its first page and the page its hive
+ * would be in are read once more, bounded, and must be what was first read:
+ * - a hive this system made in that page (a torn journal of ours): PROVED, written over;
+ * - an empty file, then and now: PROVED, it holds nothing;
+ * - a hive of another system there, a file that changed between the reads, or a read that fails
+ *   or runs out of memory: the set is unsure, and the save refuses;
+ * - anything else holds nothing either can tell: a save gives it another name before it writes
+ *   (hive_set_writable), so nothing in it is lost. */
 static void hive_set_damaged(hive_set_t *set, uint32_t c)
 {
     const uint32_t at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;
@@ -809,40 +820,32 @@ static void hive_set_damaged(hive_set_t *set, uint32_t c)
     const hive_header_t *h;
     char path[HIVE_PATH_MAX];
     hive_image_t two;
-    int rc, ours;
+    int rc;
 
     hive_copy_path(set->path, (enum hive_copy)c, path);
+#ifdef KERNEL_TESTS
+    if (s_before_body)
+        s_before_body(path);        /* another changes the file between the two reads */
+#endif
     rc = hive_read_bytes(path, &two, HIVE_READ_ALL, at + HIVE_PAGE_SIZE);
-    if (rc == HIVE_NO_MEMORY) {
-        hive_image_free(&two);
-        set->unsure = 1;
+    if (rc == HIVE_NONE) {          /* shorter than a page: nothing was read */
+        if (two.size != was->size || was->buf)
+            set->unsure = 1;
+        else if (two.size == 0)
+            set->proved |= (uint8_t)(1u << c);
         return;
     }
-    if (rc == HIVE_NONE)
-        ours = !was->buf && two.size == was->size;
-    else if (rc != HIVE_WHOLE || two.have < at + HIVE_PAGE_SIZE || !was->buf || two.size != was->size ||
-             __builtin_memcmp(two.buf, was->buf, HIVE_PAGE_SIZE) != 0)
-        ours = 0;                   /* does not read, holds no hive, or is not the file first read */
-    else {
+    if (rc != HIVE_WHOLE || !was->buf || two.size != was->size ||
+        __builtin_memcmp(two.buf, was->buf, HIVE_PAGE_SIZE) != 0) {
+        set->unsure = 1;
+    } else if (two.have >= at + HIVE_PAGE_SIZE) {
         h = (const hive_header_t *)(two.buf + at);
-        ours = h->magic == HIVE_MAGIC && hive_header_sum(h) == h->checksum && !hive_header_for_other(h);
+        if (hive_header_is_other(h))
+            set->unsure = 1;
+        else if (h->magic == HIVE_MAGIC && hive_header_sum(h) == h->checksum)
+            set->proved |= (uint8_t)(1u << c);
     }
     hive_image_free(&two);
-    if (ours)
-        set->proved |= (uint8_t)(1u << c);
-}
-
-/* Whether the journal read whole into IMG holds a hive whose header proves it another system's. */
-static int hive_log_holds_other(const hive_image_t *img)
-{
-    hive_image_t page;
-
-    if (img->have < 2u * HIVE_PAGE_SIZE)
-        return 0;
-    hive_image_clear(&page);
-    page.buf = img->buf + HIVE_PAGE_SIZE;
-    page.have = HIVE_PAGE_SIZE;
-    return ((const hive_header_t *)page.buf)->magic == HIVE_MAGIC && hive_not_ours(&page);
 }
 
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
@@ -871,14 +874,14 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
         const hive_log_header_t *log = hive_set_log(set, c);
 
-        if (log && (log->magic != HIVE_LOG_MAGIC || hive_log_sum(log) != log->checksum))
+        if (log && !(set->part & (1u << c)) && hive_not_ours(&set->at[c]))
+            set->rc[c] = HIVE_UNREAD;   /* read whole at a start: another system's, whatever its header */
+        else if (log && (log->magic != HIVE_LOG_MAGIC || hive_log_sum(log) != log->checksum))
             set->rc[c] = HIVE_NONE;
         else if (log && hive_log_for_other(log))
             set->rc[c] = HIVE_UNREAD;   /* another system's: kept, and no save writes over it */
         else if (log && !hive_log_fields_ok(log, set->part & (1u << c) ? hive_size32(&set->at[c]) : set->at[c].have))
             set->rc[c] = HIVE_NONE;     /* of a first page alone, the length of the file */
-        else if (log && !(set->part & (1u << c)) && hive_log_holds_other(&set->at[c]))
-            set->rc[c] = HIVE_UNREAD;   /* read whole at a start: a hive in it is another system's */
     }
     for (c = HIVE_COPY_LOG1; c < HIVE_COPIES && !kept; c++)    /* a save writes over or beside it */
         if (set->rc[c] == HIVE_NONE && !(set->absent & (1u << c)))
@@ -1352,11 +1355,14 @@ static int hive_set_kept_twice(const hive_set_t *set)
 static int hive_set_writable(hive_set_t *set, uint32_t c)
 {
     const uint32_t at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;  /* a journal's hive is its entry's first page */
-    hive_image_t page;
+    const hive_header_t *hdr;
 
     if (set->absent & (1u << c))
         return 0;
-    if (c == HIVE_COPY_MAIN)        /* read whole, and judged by hive_check: another's is UNREAD */
+    /* The hive itself is read whole and judged by hive_check, another system's being UNREAD. One
+     * whose header proves nothing is this system's write cut short: a save writes it only after a
+     * journal holding every page of the same state is on the device, which recovery reads. */
+    if (c == HIVE_COPY_MAIN)
         return set->main_rc == HIVE_WHOLE || set->main_rc == HIVE_NONE ? 0 : -1;
     if (set->rc[c] == HIVE_NONE)    /* the reader's verdict on a file whose header proves nothing */
         return set->proved & (1u << c) ? 0 : HIVE_ASIDE;
@@ -1364,10 +1370,12 @@ static int hive_set_writable(hive_set_t *set, uint32_t c)
         return -1;
     if (set->at[c].have < at + HIVE_PAGE_SIZE)
         return at ? -1 : 0;
-    hive_image_clear(&page);
-    page.buf = set->at[c].buf + at;
-    page.have = HIVE_PAGE_SIZE;
-    return ((const hive_header_t *)page.buf)->magic == HIVE_MAGIC && hive_not_ours(&page) ? -1 : 0;
+    hdr = (const hive_header_t *)(set->at[c].buf + at);
+    if (hive_header_is_other(hdr))
+        return -1;
+    if (c == HIVE_COPY_BAK && (hdr->magic != HIVE_MAGIC || hive_header_sum(hdr) != hdr->checksum))
+        return HIVE_ASIDE;          /* a backup whose header proves nothing is kept, never deleted */
+    return 0;
 }
 
 /* Whether every file a save from FROM writes or marks passes hive_set_writable: 0, or -1. */
@@ -1381,8 +1389,8 @@ static int hive_set_save_writable(hive_set_t *set, enum hive_copy from)
         return -1;
     if (before && !before->installed && hive_set_writable(set, other) != 0)
         return -1;
-    /* A target that proves nothing gets another name first: nothing is written yet, and the
-     * file is kept for whoever can read it. */
+    /* A file the save writes that proves nothing gets another name first: nothing is written
+     * yet, and the file is kept, byte for byte, for whoever can read it (Q180). */
     if (hive_set_writable(set, to) == HIVE_ASIDE) {
         if (!hive_keep(set->path, (enum hive_copy)to))
             return -1;

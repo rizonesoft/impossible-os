@@ -6167,31 +6167,33 @@ static void test_hive_earlier_entry(void)
     ixfs_mc_release(vol);
 }
 
-/* One rule says what a save or a start may write over, mark or delete (Q180): each file it
- * changes it holds all of, read alike twice, and judged this system's or no one's. Each kind of
- * file that is another system's (an older journal whose mark is off holding a hive of a newer
- * format, or making a hive larger than this system reads, both journals' marks off; a hive larger
- * than that) is driven through each way a file is written (a save that changes the hive, one that
- * does not, a start's load): every file of the hive is as it was, and a start says the hive is
- * held. An older journal whose own header is damaged proves nothing of what it holds: over a newer
- * system's hive, or a page that does not read, a changed save gives it another name, unread past
- * that page, and goes on; over a hive of this system's (a journal a crash tore) it writes over it.
- * Nothing else writes it. */
+/* One rule says what a save or a start may write over, mark, rename or delete (Q180): each file
+ * it changes it holds all of, read alike twice, and judged this system's or no one's. Cases, each
+ * driven through a save that changes the hive, one that does not, and a start's load:
+ * 0 an older journal holding a hive of a newer format, both marks off; 1 one making a hive larger
+ * than this system reads; 2 a hive larger than that; 3 an older journal whose own header is
+ * damaged, over a newer system's hive; 4 one over a page that does not read; 6 an installed older
+ * journal holding a newer system's hive. Each refuses the save, and a start says the hive is held:
+ * every file is as it was. 5 a damaged journal over a hive of this system's (a journal a crash
+ * tore) is written over. 7 a backup whose header is damaged and 8 a journal of 512 bytes prove
+ * nothing either way: a changed save gives them another name, unread, and goes on. 9 a damaged
+ * journal that changes between the reader's two reads refuses the save. */
 static void test_hive_writes_one_rule(void)
 {
-    enum { BLOCKS = 320, FILE_MAX = 65536 };
+    enum { BLOCKS = 320, FILE_MAX = 65536, CASES = 10 };
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
-    TEST_SCRATCH_KBUF(snap_mem, 3u * FILE_MAX);
+    TEST_SCRATCH_KBUF(snap_mem, 4u * FILE_MAX);
     TEST_SCRATCH_KBUF(buf_mem, FILE_MAX);
     uint8_t *snap = (uint8_t *)snap_mem, *buf = (uint8_t *)buf_mem;
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
-    char file[] = "Z:\\a.HIV", path[3][24], log[24];
+    char file[] = "Z:\\a0.HIV", path[4][24], log[24], kept[24];
+    static const char *const suffix[4] = { "", ".log1", ".log2", ".bak" };
     static hive_log_header_t hdr;
-    uint32_t writes = 0, len[3], c, op, f, e, w, kept;
-    uint8_t held, stale, older;
+    uint32_t writes = 0, len[4], c, op, f, e, w, n, ktail;
+    uint8_t held, stale, older, aside, refused;
     HKEY k = (HKEY)0;
 
     __builtin_memset(vol, 0, sizeof(*vol));
@@ -6209,13 +6211,15 @@ static void test_hive_writes_one_rule(void)
     }
     TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "OneRuleTest", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
                                   NULL, &k, NULL), ERROR_SUCCESS, "a key to load into");
-    for (c = 0; c < 7u && k; c++)
-        for (op = 0; op < 3u; op++) {
-            file[3] = (char)('a' + c * 3u + op);
-            for (f = 0; f < 3u; f++) {
+    for (c = 0; c < CASES && k; c++)
+        for (op = 0; op < (c == 9u ? 1u : 3u); op++) {
+            aside = c == 7u || c == 8u;
+            refused = c != 5u && !aside;
+            file[3] = (char)('a' + c);
+            file[4] = (char)('0' + op);
+            for (f = 0; f < 4u; f++) {
                 __builtin_memcpy(path[f], file, sizeof(file));
-                if (f)
-                    __builtin_memcpy(path[f] + sizeof(file) - 1u, f == 1u ? ".log1" : ".log2", 6);
+                __builtin_memcpy(path[f] + sizeof(file) - 1u, suffix[f], 6);
             }
             TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'Q') == 0 &&
                             ixfs_hv_journal(file, &hdr, log) == 0,
@@ -6223,82 +6227,103 @@ static void test_hive_writes_one_rule(void)
             e = 0;
             while (log[e])
                 e++;
-            log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';      /* the older journal */
             if (c < 2u) {           /* the newer journal's mark off too, as a cut save leaves it */
                 hive_log_header_t *lg = (hive_log_header_t *)buf;
                 const uint32_t z = 0;
 
-                log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';
                 TEST_ASSERT(ixfs_hv_whole_file(log, buf, HIVE_PAGE_SIZE, 0) == HIVE_PAGE_SIZE && lg->installed &&
                                 ixfs_hv_write_at(log, (uint32_t)__builtin_offsetof(hive_log_header_t, installed),
                                                  (const uint8_t *)&z, 4u) == 0,
                             "the newer journal, its mark taken off");
-                log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';
             }
-            if (c != 2u) {
+            log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';      /* the older journal */
+            if (c == 2u || c == 7u) {
+                hive_header_t *h = (hive_header_t *)buf;
+
+                n = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
+                if (c == 2u) {
+                    h->data_size = HIVE_MAX_DATA_SIZE + 1u;
+                    h->checksum = hive_header_sum(h);
+                } else {
+                    h->checksum ^= 1u;      /* a backup of a full page whose header proves nothing */
+                }
+                TEST_ASSERT(n > HIVE_PAGE_SIZE && (c == 2u || vfs_create(path[3], 1) == 0) &&
+                                ixfs_hv_whole_file(c == 2u ? file : path[3], buf, n, 1) == n,
+                            "the hive larger than this system reads, or a damaged backup");
+            } else if (c == 8u) {
+                __builtin_memset(buf, 0x5A, 512u);
+                TEST_ASSERT(vfs_unlink(log) == 0 && vfs_create(log, 1) == 0 && ixfs_hv_write_at(log, 0, buf, 512u) == 0,
+                            "an older journal of 512 bytes");
+            } else {
                 hive_log_header_t *lg = (hive_log_header_t *)buf;
-                const uint32_t n = ixfs_hv_whole_file(log, buf, FILE_MAX, 0);
+                hive_header_t *h = (hive_header_t *)(buf + HIVE_PAGE_SIZE);
 
+                n = ixfs_hv_whole_file(log, buf, FILE_MAX, 0);
                 if (c == 0 || c == 3u || c == 6u) {
-                    hive_header_t *h = (hive_header_t *)(buf + HIVE_PAGE_SIZE);
-
                     h->version = HIVE_VERSION + 1u;
                     h->checksum = hive_header_sum(h);
-                } else if (c != 5u) {       /* 5: its header damaged over a hive of this system's */
+                } else if (c == 1u || c == 4u) {
                     lg->image_len = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE + HIVE_PAGE_SIZE;
                 }
                 lg->checksum = lg->installed = 0;   /* its mark off, as a save cut short leaves it */
-                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE) ^ (c >= 3u && c <= 5u ? 1u : 0);  /* or damaged */
+                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE) ^ (c >= 3u && c != 6u ? 1u : 0);  /* or damaged */
                 if (c == 6u)
-                    lg->installed = HIVE_LOG_INSTALLED;     /* 6: marked, and another system's hive in it */
+                    lg->installed = HIVE_LOG_INSTALLED;
                 TEST_ASSERT(n > 2u * HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, buf, n, 1) == n,
-                            "the older journal is another system's, or damaged over a page of note");
-
-            } else {
-                hive_header_t *h = (hive_header_t *)buf;
-                const uint32_t n = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
-
-                h->data_size = HIVE_MAX_DATA_SIZE + 1u;
-                h->checksum = hive_header_sum(h);
-                TEST_ASSERT(n > HIVE_PAGE_SIZE && ixfs_hv_whole_file(file, buf, n, 1) == n,
-                            "the hive is larger than this system reads");
+                            "the older journal is another system's, or damaged");
             }
-            for (f = 0; f < 3u; f++)
+            for (f = 0; f < 4u; f++)
                 len[f] = ixfs_hv_whole_file(path[f], snap + f * FILE_MAX, FILE_MAX, 0);
             if (c == 4u) {          /* nothing cached, and the older journal's second page does not read */
                 (void)vfs_unmount(file[0]);
                 TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again");
-                file[0] = log[0] = path[0][0] = path[1][0] = path[2][0] = ixfs_hv_letter(vol);
+                file[0] = log[0] = path[0][0] = path[1][0] = path[2][0] = path[3][0] = ixfs_hv_letter(vol);
                 m.bad_block = ixfs_hv_block_of(log, 1u);
                 TEST_ASSERT(m.bad_block != 0, "a page of the damaged journal does not read");
             }
+            if (c == 9u) {          /* another changes it between the reader's two reads */
+                __builtin_memcpy(s_hv_target, log, e + 1u);
+                s_hv_target_way = 0;
+                s_hv_target_hits = 0;
+                registry_test_hive_before_body(ixfs_hv_change_target);
+            }
             w = m.writes;
-            if (op == 0 && c >= 3u && c <= 5u)
-                TEST_ASSERT(ixfs_hv_save(file, 'R') == 0, "a save sets the damaged journal aside and goes on");
-            else if (op == 0)
-                TEST_ASSERT(ixfs_hv_save(file, 'R') != 0, "a save that changes the hive is refused");
+            if (op == 0)
+                TEST_ASSERT_EQ(ixfs_hv_save(file, 'R') == 0, !refused, "a changed save refuses what the rule does");
             else if (op == 1)
                 (void)ixfs_hv_save(file, 'Q');
-            else if (hive_load_best(file, k->key, &held, &stale, &kept, &older) >= 0 && (c < 3u || c == 6u))
+            else if (hive_load_best(file, k->key, &held, &stale, &ktail, &older) >= 0 &&
+                     refused)
                 TEST_ASSERT_EQ(held, 1u, "a start says the hive is held, not saved over");
-            TEST_ASSERT(op == 1u || (c >= 3u && c <= 5u) || m.writes == w, "and nothing is written");
+            registry_test_hive_before_body((void (*)(const char *))0);
             m.bad_block = 0;
-            if (op == 0 && c >= 3u && c <= 5u) {
-                f = (uint32_t)(log[e - 1u] - '0');
-                __builtin_memcpy(log + e, ".kept1", 7);
+            if (c == 9u) {
+                TEST_ASSERT(s_hv_target_hits == 1u && ixfs_hv_whole_file(file, buf, FILE_MAX, 0) == len[0] &&
+                                __builtin_memcmp(buf, snap, len[0]) == 0,
+                            "and the hive is as it was");
+            } else if (op == 0 && !refused) {
+                f = c == 7u ? 3u : (uint32_t)(log[e - 1u] - '0');
+                __builtin_memcpy(kept, path[f], 24);
+                e = 0;
+                while (kept[e])
+                    e++;
+                __builtin_memcpy(kept + e, ".kept1", 7);
                 if (c == 5u)
-                    TEST_ASSERT(vfs_name_state(log) == VFS_NAME_ABSENT, "a torn journal of ours is written over");
+                    TEST_ASSERT(vfs_name_state(kept) == VFS_NAME_ABSENT, "a torn journal of ours is written over");
                 else
-                    TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len[f] &&
+                    TEST_ASSERT(ixfs_hv_whole_file(kept, buf, FILE_MAX, 0) == len[f] &&
                                     __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
-                                "and the damaged journal is kept whole under another name");
-                (void)vfs_unlink(log);
+                                "and what proves nothing is kept whole under another name");
+                (void)vfs_unlink(kept);
+            } else {
+                /* 4 at a start: a file that does not read is noted, for the two-start rule */
+                TEST_ASSERT(op == 1u || (c == 4u && op == 2u) || m.writes == w, "and nothing is written");
+                for (f = 0; f < 4u; f++)
+                    TEST_ASSERT(ixfs_hv_whole_file(path[f], buf, FILE_MAX, 0) == len[f] &&
+                                    __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
+                                "and every file of the hive is as it was");
             }
-            for (f = 0; f < 3u && !(op == 0 && c >= 3u && c <= 5u); f++)
-                TEST_ASSERT(ixfs_hv_whole_file(path[f], buf, FILE_MAX, 0) == len[f] &&
-                                __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
-                            "and every file of the hive is as it was");
-            for (f = 0; f < 3u; f++)
+            for (f = 0; f < 4u; f++)
                 (void)vfs_unlink(path[f]);
         }
     if (k) {

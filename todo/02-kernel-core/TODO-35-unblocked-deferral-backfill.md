@@ -499,8 +499,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A save has its save number and its journal room before it writes the installed mark, so a refused save writes nothing
 - [x] Every write, mark or delete of a hive file goes through one rule (`hive_set_writable`); `hive_check` reads a larger hive as another system's first; `test_hive_writes_one_rule` covers each case (Q180)
 - [x] FileBasicInformation on FAT32 sets attributes and times in one entry write under one lock, and fails with the entry restored when the device refuses it (`fat32_set_basic`)
-- [x] The reader judges a journal whose own header is damaged (`hive_set_damaged`): a torn journal of ours is written over, anything else is renamed aside unread
-- [x] A start marks the hive held when a journal read whole holds another system's hive, marked or not (`hive_log_holds_other`)
+- [x] The reader judges a journal whose own header is damaged (`hive_set_damaged`): ours is written over, foreign or changed refuses, anything else is renamed aside
+- [x] A start holds the hive when a journal read whole holds another system's hive, whatever its own header says (`hive_not_ours`)
+- [x] A save destroys only files it proved its own: a backup or short file that proves nothing is renamed aside byte for byte, never deleted
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 
