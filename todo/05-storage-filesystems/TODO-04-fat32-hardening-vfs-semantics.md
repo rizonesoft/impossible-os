@@ -1072,6 +1072,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [ ] Later findings of section 24's reviews that need two or more disk faults at once are settled here
 - [ ] The first in-use mark of a session, for a write or for a repair asked for, is synced to the device before anything relies on it, outside the volume lock
   - Today a drive's own write cache can lose it in a power cut, so the next mount skips the repair (section 25's last plan pass). Test: put back only what was synced, mount, and see the repair run.
+- [ ] `fat32_set_basic` (attributes and times in one entry write) settles a failed write by the same rule: the entry's sector landed, torn or not at all
+  - Today it puts the old entry back in the cache only, while the device may hold the new or a torn one until a later flush (02-kernel-core/TODO-35 section 10 review). Test: each of the three outcomes, then remount and read the entry.
 - [ ] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass unchanged.

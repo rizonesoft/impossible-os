@@ -6171,10 +6171,12 @@ static void test_hive_earlier_entry(void)
  * changes it holds all of, read alike twice, and judged this system's or no one's. Each kind of
  * file that is another system's (an older journal whose mark is off holding a hive of a newer
  * format, or making a hive larger than this system reads, both journals' marks off; a hive larger
- * than that; an older journal whose own header is damaged over a newer system's hive, or over a
- * page that does not read) is driven through each way a file is written (a save that changes the
- * hive, one that does not, a start's load): every file of the hive is as it was, and a start
- * says the hive is held. */
+ * than that) is driven through each way a file is written (a save that changes the hive, one that
+ * does not, a start's load): every file of the hive is as it was, and a start says the hive is
+ * held. An older journal whose own header is damaged proves nothing of what it holds: over a newer
+ * system's hive, or a page that does not read, a changed save gives it another name, unread past
+ * that page, and goes on; over a hive of this system's (a journal a crash tore) it writes over it.
+ * Nothing else writes it. */
 static void test_hive_writes_one_rule(void)
 {
     enum { BLOCKS = 320, FILE_MAX = 65536 };
@@ -6207,7 +6209,7 @@ static void test_hive_writes_one_rule(void)
     }
     TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "OneRuleTest", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
                                   NULL, &k, NULL), ERROR_SUCCESS, "a key to load into");
-    for (c = 0; c < 5u && k; c++)
+    for (c = 0; c < 7u && k; c++)
         for (op = 0; op < 3u; op++) {
             file[3] = (char)('a' + c * 3u + op);
             for (f = 0; f < 3u; f++) {
@@ -6233,20 +6235,22 @@ static void test_hive_writes_one_rule(void)
                             "the newer journal, its mark taken off");
                 log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';
             }
-            if (c < 2u || c >= 3u) {
+            if (c != 2u) {
                 hive_log_header_t *lg = (hive_log_header_t *)buf;
                 const uint32_t n = ixfs_hv_whole_file(log, buf, FILE_MAX, 0);
 
-                if (c == 0 || c == 3u) {
+                if (c == 0 || c == 3u || c == 6u) {
                     hive_header_t *h = (hive_header_t *)(buf + HIVE_PAGE_SIZE);
 
                     h->version = HIVE_VERSION + 1u;
                     h->checksum = hive_header_sum(h);
-                } else {
+                } else if (c != 5u) {       /* 5: its header damaged over a hive of this system's */
                     lg->image_len = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE + HIVE_PAGE_SIZE;
                 }
                 lg->checksum = lg->installed = 0;   /* its mark off, as a save cut short leaves it */
-                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE) ^ (c >= 3u ? 1u : 0);   /* or its header damaged */
+                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE) ^ (c >= 3u && c <= 5u ? 1u : 0);  /* or damaged */
+                if (c == 6u)
+                    lg->installed = HIVE_LOG_INSTALLED;     /* 6: marked, and another system's hive in it */
                 TEST_ASSERT(n > 2u * HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, buf, n, 1) == n,
                             "the older journal is another system's, or damaged over a page of note");
 
@@ -6269,16 +6273,28 @@ static void test_hive_writes_one_rule(void)
                 TEST_ASSERT(m.bad_block != 0, "a page of the damaged journal does not read");
             }
             w = m.writes;
-            if (op == 0)
+            if (op == 0 && c >= 3u && c <= 5u)
+                TEST_ASSERT(ixfs_hv_save(file, 'R') == 0, "a save sets the damaged journal aside and goes on");
+            else if (op == 0)
                 TEST_ASSERT(ixfs_hv_save(file, 'R') != 0, "a save that changes the hive is refused");
             else if (op == 1)
                 (void)ixfs_hv_save(file, 'Q');
-            else if (hive_load_best(file, k->key, &held, &stale, &kept, &older) >= 0 && c < 3u)
+            else if (hive_load_best(file, k->key, &held, &stale, &kept, &older) >= 0 && (c < 3u || c == 6u))
                 TEST_ASSERT_EQ(held, 1u, "a start says the hive is held, not saved over");
-            TEST_ASSERT(op == 1u || c >= 3u || m.writes == w, "and nothing is written");
-            TEST_ASSERT(c != 4u || op != 0 || m.writes == w, "nothing beside a page that does not read");
+            TEST_ASSERT(op == 1u || (c >= 3u && c <= 5u) || m.writes == w, "and nothing is written");
             m.bad_block = 0;
-            for (f = 0; f < 3u; f++)
+            if (op == 0 && c >= 3u && c <= 5u) {
+                f = (uint32_t)(log[e - 1u] - '0');
+                __builtin_memcpy(log + e, ".kept1", 7);
+                if (c == 5u)
+                    TEST_ASSERT(vfs_name_state(log) == VFS_NAME_ABSENT, "a torn journal of ours is written over");
+                else
+                    TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len[f] &&
+                                    __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
+                                "and the damaged journal is kept whole under another name");
+                (void)vfs_unlink(log);
+            }
+            for (f = 0; f < 3u && !(op == 0 && c >= 3u && c <= 5u); f++)
                 TEST_ASSERT(ixfs_hv_whole_file(path[f], buf, FILE_MAX, 0) == len[f] &&
                                 __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
                             "and every file of the hive is as it was");
