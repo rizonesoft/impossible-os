@@ -409,19 +409,22 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 - [/] Exact-slot closes still race concurrent handle allocation
   - A VFS change, not the registry's: owned by 05-storage-filesystems/TODO-04 section 22 (item: "Two opens at once never get one share slot")
 - [x] Growing the backup can destroy the only remaining recovery base
-  - Closed by removal: no save writes the backup; a completed save deletes one an earlier build left, unless it is unread or of a newer format
+  - Closed by removal: no save writes the backup; a save that writes tries to delete one an earlier build left, unless it is unread or of a newer format, and the next save that writes tries again when another program had it open
 - [x] Growing the main hive leaves no independent recovery image
-  - Every save writes and flushes a whole journal entry before it touches the hive (`hive_set_save`); the cut test above covers a hive that grows
+  - A save writes and flushes a whole journal entry before it touches the hive (`hive_set_save`); the one exception is a hive that is not whole beside two journals that each rebuild a whole hive, which is rewritten first (Q178); the cut test above covers a hive that grows
 - [x] Falling back to an older backup leaves RegistryRecovery empty
   - `hive_load_best` sets `*older` when what loads is older than a save known to have finished (`hive_set_older`); `registry_load_hives` notes it in RegistryRecovery
   - A clean journal replay is not older: `test_fat32_hive_damage_is_seen` checks both
+- [x] Equal sequence numbers can conceal different restored settings (completion pass)
+  - A save is skipped only when a journal holds the whole hive page for page (`hive_log_is_main`); `test_fat32_hive_put_back_same_number`
+- [x] The record of write order and backup deletion matches the code (completion pass): this section, Q176 and docs/kernel/registry.md name the hive-first repair and best-effort deletion
 
 **Test checkpoint:** after every cut of a save, losing any one of the hive and its two journals still loads the last state or the one being made (`test_hive_one_page_saves`); the last sequence number is taken and ranked, and the next save refuses; a hive whose every slot is taken is held and never set aside; a load of an older state sets the older flag and a clean replay does not.
 
 > **Test runner:** `scripts/debug/kernel/run-fs-tests.bat` and `scripts/debug/kernel/run-abi-tests.bat`; all PASS.
 > **Notes:**
-> - Both journals hold the whole hive; a save writes a full entry to the journal the last save did not use, flushes it, then writes the hive's changed pages (Q176).
-> - The backup is written by no save; a load still reads one an earlier build left, and a completed save deletes it unless it is unread or newer.
+> - Both journals hold the whole hive; a save writes a full entry to a journal chosen by what each rebuilds by itself, flushes it, then writes the hive's changed pages, unless it repairs a hive that is not whole first (Q176, Q178).
+> - The backup is written by no save; a load still reads one an earlier build left, and a save that writes tries to delete it unless it is unread or newer.
 > - A load reports a rollback to an older state through `*older`, so RegistryRecovery names it.
 > - A save writes about what it did before (the backup write is gone); its read and compare costs are section 10's.
 > - The VFS share-slot race belongs to 05-storage-filesystems/TODO-04 section 22.
