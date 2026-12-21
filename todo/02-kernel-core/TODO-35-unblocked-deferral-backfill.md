@@ -407,7 +407,7 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
   - `hive_open` reports a share refusal, a full slot table and a delete-pending file as in use (`HIVE_NO_MEMORY`), which never counts toward setting a file aside
   - `test_fat32_hive_needs_its_backup` loads twice with every slot of the hive taken: held, nothing renamed, and whole once the programs close it
 - [/] Exact-slot closes still race concurrent handle allocation
-  - A VFS change, not the registry's: owned by 05-storage-filesystems/TODO-04 section 22 (item: "Two opens at once never get one share slot")
+  - A VFS change, not the registry's: owned by 05-storage-filesystems/TODO-04 §22 (item: "Two opens at once never get one share slot")
 - [x] Growing the backup can destroy the only remaining recovery base
   - Closed by removal: no save writes the backup; a save that writes tries to delete one an earlier build left, unless it is unread or of a newer format, and the next save that writes tries again when another program had it open
 - [x] Growing the main hive leaves no independent recovery image
@@ -418,6 +418,8 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 - [x] Equal sequence numbers can conceal different restored settings (completion pass)
   - A save is skipped only when a journal holds the whole hive page for page (`hive_log_is_main`); `test_fat32_hive_put_back_same_number`
 - [x] The record of write order and backup deletion matches the code (completion pass): this section, Q176 and docs/kernel/registry.md name the hive-first repair and best-effort deletion
+- [x] An unchanged save is skipped only when the newer journal holds the hive under its own number (reconciliation pass)
+  - `hive_set_kept_twice` asks the newer journal only, `hive_log_is_main` also needs the journal's number; `test_fat32_hive_put_back_same_number` puts the hive back beside an older journal and beside a renumbered one
 
 **Test checkpoint:** after every cut of a save, losing any one of the hive and its two journals still loads the last state or the one being made (`test_hive_one_page_saves`); the last sequence number is taken and ranked, and the next save refuses; a hive whose every slot is taken is held and never set aside; a load of an older state sets the older flag and a clean replay does not.
 
@@ -428,6 +430,9 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 > - A load reports a rollback to an older state through `*older`, so RegistryRecovery names it.
 > - A save writes about what it did before (the backup write is gone); its read and compare costs are section 10's.
 > - The VFS share-slot race belongs to 05-storage-filesystems/TODO-04 section 22.
+> **Verified:** 2026-12-21 | commit `27d025982` | 15/15 items | build OK | tests 98104 kernel PASS, CI parity 98135 PASS | boot matrix 52/53 legs PASS, `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run (03-memory-concurrency/TODO-03 section 3)
+> **Accepted:** [M] A large image decode needs one run of frames and fails on a small machine -> XREF: 03-memory-concurrency/TODO-03 §3 (item: "Image decoding (`src/kernel/image.c`) and the accessibility tree's pool (`src/desktop/ui_access_tree.c`) take their large buffers from vmalloc" at line 437)
+> **Quality reviewed:** 2026-12-21 | Astra, 8 passes (1 plan, 3 round, 2 performance, 1 completion, 1 reconciliation) | round chain stopped by the spiral detector, its findings filed in section 11; the journal choice redesigned once (Q178); performance ended at P3; the reconciliation's two P1s were regressions of the completion fix, fixed by `27d025982` with red-first tests and stamped by the gate's logged opt-out on the watcher's order | scope: kernel-code-quality
 
 - [x] Commit: "registry: recovery keeps the newest whole state in every case its review found"
 

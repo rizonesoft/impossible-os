@@ -436,6 +436,7 @@ Allocate virtually contiguous memory from scattered physical frames. For large k
       -> XREF: `02-kernel-core/TODO-21-process-model-extensions.md` §19 (item: "Caller staging-buffer release no longer races publication")
 - [ ] Image decoding (`src/kernel/image.c`) and the accessibility tree's pool (`src/desktop/ui_access_tree.c`) take their large buffers from vmalloc, not from one run of frames
   - Both fail today on fragmented memory although enough frames are free; the pool asks for about 6 MB in one run
+  - 2026-12-21: the boot matrix leg `map:tcg-96M` failed its wallpaper decode (3601 frames in one run) when the test kernel grew 14 frames; the second time this leg broke this way (Q85)
   - Test: with free memory split so that no run of 1 MiB is left, a large wallpaper decodes and the accessibility tree starts, and both give every frame back
 - [ ] Commit: `"mm: vmalloc -- virtual contiguous allocator, scattered PMM frames"`
 
