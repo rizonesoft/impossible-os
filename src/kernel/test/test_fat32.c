@@ -13015,6 +13015,29 @@ static void test_fat32_hive_failed_saves_in_a_row(void)
     hx_close(&h);
 }
 
+/* A hive put back from another system with the number of the journal beside it, but other
+ * settings, is saved again in full: the number alone does not say the journal holds it. */
+static void test_fat32_hive_put_back_same_number(void)
+{
+    static struct hx_fixture h;
+    static uint8_t was[HX_FILE];
+    uint8_t held = 9, stale = 9;
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_read(h.hive, 0, HX_FILE, was) == (int)HX_FILE, "a hive, of which a copy");
+    TEST_ASSERT(vfs_unlink(h.hive) == 0 && vfs_unlink(h.log[0]) + vfs_unlink(h.log[1]) <= 0,
+                "and its files gone");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0, "another hive made in their place, with the same number");
+    TEST_ASSERT(hx_write(h.hive, 0, HX_FILE, was) == (int)HX_FILE && hx_load(&h, &held, &stale) == 'O',
+                "the copy put back over it loads");
+    TEST_ASSERT_EQ(hx_save(&h, 'O'), 0, "and is saved unchanged");
+    TEST_ASSERT(vfs_unlink(h.hive) == 0 && hx_load(&h, &held, &stale) == 'O',
+                "so with the hive lost its settings, not the other's, load");
+    hx_close(&h);
+}
+
 /* A hive file put back by hand stays: no journal made before a save that was finished goes
  * over it, nor one whose own mark was lost in a crash, once a start has loaded the hive.
  * The next save has a higher number than any copy there is. */
@@ -13928,6 +13951,8 @@ void test_register_fat32(void)
                             test_fat32_hive_retry_after_failed_header, TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,
                             TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a hive put back with the number of its journal",
+                            test_fat32_hive_put_back_same_number, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive save needs its backup", test_fat32_hive_needs_its_backup,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive journal of a newer format stays", test_fat32_hive_newer_journal_stays,

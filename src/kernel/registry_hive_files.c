@@ -957,6 +957,16 @@ static uint32_t hive_save_target(const hive_set_t *set, enum hive_copy from)
     return older;
 }
 
+/* Whether the complete journal C of SET holds, page for page, the whole hive SET read. */
+static int hive_log_is_main(const hive_set_t *set, uint32_t c)
+{
+    const hive_log_header_t *log = hive_set_log(set, c);
+
+    return log && hive_log_complete(log) && set->main_rc == HIVE_WHOLE &&
+           set->at[HIVE_COPY_MAIN].len == log->image_len &&
+           __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
+}
+
 /* Note in SET whether journal C makes a whole hive by itself: 0, or HIVE_NO_MEMORY when that
  * cannot be told. */
 static int hive_set_alone_one(hive_set_t *set, uint32_t c)
@@ -969,8 +979,7 @@ static int hive_set_alone_one(hive_set_t *set, uint32_t c)
     set->alone[c] = 0;
     if (!log || !hive_log_complete(log) || (set->bad & (1u << c)))
         return 0;
-    if (set->main_rc == HIVE_WHOLE && set->at[HIVE_COPY_MAIN].len == log->image_len &&
-        __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0) {
+    if (hive_log_is_main(set, c)) {
         set->alone[c] = 1;          /* page for page the hive, which is proved whole already */
         return 0;
     }
@@ -1014,17 +1023,12 @@ static int hive_set_alone(hive_set_t *set, enum hive_copy from)
     }
 }
 
-/* Whether a journal that makes a whole hive by itself holds the state of the hive in SET: then
- * a save of that state has nothing to write. */
+/* Whether a journal holds, page for page, the whole hive in SET: then a save of that state has
+ * nothing to write. Its number alone proves nothing: a hive put back from another system may
+ * have the same one. */
 static int hive_set_kept_twice(const hive_set_t *set)
 {
-    const hive_header_t *hdr = hive_image_header(&set->at[HIVE_COPY_MAIN]);
-    uint32_t c;
-
-    for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2 && hdr; c++)
-        if (set->alone[c] && hive_set_log(set, c)->sequence == hdr->sequence)
-            return 1;
-    return 0;
+    return hive_log_is_main(set, HIVE_COPY_LOG1) || hive_log_is_main(set, HIVE_COPY_LOG2);
 }
 
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
