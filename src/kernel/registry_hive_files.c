@@ -882,14 +882,17 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
             hive_copy_path(set->path, *from, path);
             rc = base == HIVE_COPY_BAK ? hive_check(img, path, set->name, 0) : HIVE_WHOLE;
         }
-        if (rc == HIVE_WHOLE)
-            return 0;
-        if (rc == HIVE_NO_MEMORY || rc == HIVE_UNREAD)
+        if (rc == HIVE_NO_MEMORY || rc == HIVE_UNREAD) {
             set->unsure = 1;
-        else if (log && hive_log_complete(log))     /* over another file it makes the same */
+        } else if (log && hive_log_complete(log)) {     /* over another file it makes the same */
             for (i = 0; i < HIVE_STATES; i++)
                 if (s_states[i].log == s_states[pick].log)
                     set->tried |= 1u << i;
+            if (rc != HIVE_WHOLE)
+                set->bad |= 1u << *from;
+        }
+        if (rc == HIVE_WHOLE)
+            return 0;
     }
 }
 
@@ -964,8 +967,13 @@ static int hive_set_alone_one(hive_set_t *set, uint32_t c)
     int rc;
 
     set->alone[c] = 0;
-    if (!log || !hive_log_complete(log))
+    if (!log || !hive_log_complete(log) || (set->bad & (1u << c)))
         return 0;
+    if (set->main_rc == HIVE_WHOLE && set->at[HIVE_COPY_MAIN].len == log->image_len &&
+        __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0) {
+        set->alone[c] = 1;          /* page for page the hive, which is proved whole already */
+        return 0;
+    }
     hive_image_clear(&img);
     rc = hive_lay(set, log, &none, &img);
 #ifdef KERNEL_TESTS

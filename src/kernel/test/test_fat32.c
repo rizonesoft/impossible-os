@@ -12962,6 +12962,8 @@ static void test_fat32_hive_retry_after_failed_header(void)
 static void test_fat32_hive_failed_saves_in_a_row(void)
 {
     static struct hx_fixture h;
+    static uint8_t was[2][4u * HIVE_PAGE_SIZE];
+    int len[2];
     uint8_t held = 9, stale = 9;
     uint32_t q, p;
 
@@ -12998,10 +13000,18 @@ static void test_fat32_hive_failed_saves_in_a_row(void)
 
     TEST_ASSERT(hx_save(&h, 'V') == 0 && hx_save(&h, 'W') == 0, "two saves more");
     p = hx_log_at(&h, 0) == 'W' ? 0 : 1u;
+    len[0] = hx_read(h.log[0], 0, sizeof(was[0]), was[0]);
+    len[1] = hx_read(h.log[1], 0, sizeof(was[1]), was[1]);
+    TEST_ASSERT(len[0] > 0 && len[0] < (int)sizeof(was[0]) && len[1] > 0 && len[1] < (int)sizeof(was[1]),
+                "their journals kept aside");
+    TEST_ASSERT(hx_save(&h, 'X') == 0 && hx_save(&h, 'Y') == 0, "two more saves");
+    TEST_ASSERT(hx_write(h.log[0], 0, (uint32_t)len[0], was[0]) == len[0] &&
+                    hx_write(h.log[1], 0, (uint32_t)len[1], was[1]) == len[1],
+                "and the journals put back by hand, older than the hive");
     registry_test_hive_alone_no_memory();
-    TEST_ASSERT(hx_save(&h, 'X') != 0 && hx_log_at(&h, p) == 'W' && hx_log_at(&h, 1u - p) == 'V',
+    TEST_ASSERT(hx_save(&h, 'Z') != 0 && hx_log_at(&h, p) == 'W' && hx_log_at(&h, 1u - p) == 'V',
                 "no memory to check the newest journal: the save is refused and writes no journal");
-    TEST_ASSERT(vfs_unlink(h.hive) == 0 && hx_load(&h, &held, &stale) == 'W', "so with the hive lost the last loads");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'Y', "and the hive still loads");
     hx_close(&h);
 }
 
