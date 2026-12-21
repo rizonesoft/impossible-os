@@ -623,6 +623,9 @@ _Static_assert(__builtin_offsetof(hive_header_t, data_crc) == 12 &&
 /* What `installed` gets. Any value but 0 counts, and the checksum cannot cover a field that is
  * written later, so it takes every bit of it to go bad to make a journal pending again. */
 #define HIVE_LOG_INSTALLED 0xFFFFFFFFu
+/* The highest save number a save writes or a load ranks: a state is ranked by its number and one
+ * more, and the rank above every number is the whole hive's. */
+#define HIVE_SEQUENCE_MAX  (~0ull - 2u)
 typedef struct {
     uint32_t magic;
     uint32_t version;
@@ -723,8 +726,10 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey);
  * tree may be older than a copy that could not be read or had no room: saved, it would
  * replace the better copy. *STALE is set when the tree did not come from the hive itself,
  * which the next save puts right. *KEPT is the number of the set a file that fails to
- * read was kept in, else 0. */
-int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale, uint32_t *kept);
+ * read was kept in, else 0. *OLDER is set when the tree is older than a save known to have
+ * finished: a copy it was in is damaged or had no room. */
+int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale, uint32_t *kept,
+                   uint8_t *older);
 
 /* A thread is dead: a callback it was in is over (sched.c). */
 struct thread;

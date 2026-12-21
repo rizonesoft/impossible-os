@@ -4513,14 +4513,15 @@ long hive_load_key(const char *filepath, HKEY root, const char *subkey)
     return rc == ERROR_SUCCESS && hive_target_gone(key) ? ERROR_KEY_DELETED : rc;
 }
 
-int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale, uint32_t *kept)
+int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *stale, uint32_t *kept,
+                   uint8_t *older)
 {
     enum hive_copy from = HIVE_COPY_MAIN;
     hive_image_t img;
     hive_set_t set;
     int rc = -1;
 
-    *held = *stale = 0;
+    *held = *stale = *older = 0;
     *kept = 0;
     if (!hive_path_fits(path))
         return -1;
@@ -4531,6 +4532,7 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
 
         hive_log_source(&set, from);
         hive_copy_path(path, from, copy);
+        *older = (uint8_t)hive_set_older(&set, &img, from);
         rc = hive_load_image(&img, copy, root);
         if (rc < 0)
             *held = 1;
@@ -4541,6 +4543,8 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
             *stale = 1;
         }
     }
+    if (rc < 0)
+        *older = 0;
     if (set.unsure)
         *held = 1;
     if (*kept)
@@ -5198,7 +5202,7 @@ void registry_load_hives(void)
 
     for (i = 0; i < REG_HIVE_COUNT; i++) {
         reg_key_t *sub = hive_root_of(i);
-        uint8_t held = 0, stale = 0;
+        uint8_t held = 0, stale = 0, older = 0;
         uint32_t kept = 0;
         int rc;
 
@@ -5206,7 +5210,7 @@ void registry_load_hives(void)
 
         if (hive_ensure_dir(hive_table[i].path) != 0)
             hive_note_result(&hive_table[i], -1);       /* the next save tries again */
-        rc = hive_load_best(hive_table[i].path, sub, &held, &stale, &kept);   /* none whole: the defaults stay */
+        rc = hive_load_best(hive_table[i].path, sub, &held, &stale, &kept, &older);   /* none whole: defaults */
         __atomic_store_n(&hive_table[i].held, held, __ATOMIC_SEQ_CST);
         if (stale) {
             uint64_t flags = reg_enter();
@@ -5214,7 +5218,7 @@ void registry_load_hives(void)
             reg_mark_dirty_locked(sub);   /* the next flush puts the hive itself right */
             reg_leave(flags);
         }
-        if (held || kept)
+        if (held || kept || older)
             registry_note_recovery(hive_table[i].sub_name, held ? REG_RECOVERY_HELD : REG_RECOVERY_OLDER);
         if (rc > 0) {
             loaded++;

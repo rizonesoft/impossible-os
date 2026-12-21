@@ -582,10 +582,12 @@ static uint64_t hive_set_sequence(const hive_set_t *set, uint32_t copy)
     return log ? log->sequence : 0;
 }
 
-/* Whether the backup is one no save writes over: not read, or not for this system. */
+/* Whether the backup is one no save deletes: not read, for want of memory or a program having it
+ * open too, or not for this system. */
 static int hive_bak_kept(const hive_set_t *set)
 {
-    return set->rc[HIVE_COPY_BAK] == HIVE_UNREAD || hive_not_ours(&set->at[HIVE_COPY_BAK]);
+    return set->rc[HIVE_COPY_BAK] == HIVE_UNREAD || set->rc[HIVE_COPY_BAK] == HIVE_NO_MEMORY ||
+           hive_not_ours(&set->at[HIVE_COPY_BAK]);
 }
 
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
@@ -622,12 +624,12 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     for (c = HIVE_COPY_MAIN; c <= HIVE_COPY_LOG2; c++)
         if (set->rc[c] == HIVE_UNREAD)
             set->unsure = 1;
-    for (c = 0; c < HIVE_COPIES; c++)
+    for (c = HIVE_COPY_MAIN; c <= HIVE_COPY_LOG2; c++)
         if (set->rc[c] == HIVE_NO_MEMORY)
             set->unsure = 1;
     if (set->main_rc == HIVE_UNREAD || set->main_rc == HIVE_NO_MEMORY)
         set->unsure = 1;
-    /* A hive that is whole is never older than its backup; any other may be. */
+    /* A hive that is whole is never older than its backup, which no save writes; any other may be. */
     if (set->main_rc != HIVE_WHOLE && hive_bak_kept(set))
         set->unsure = 1;
 }
@@ -701,8 +703,10 @@ static int hive_lay(const hive_set_t *set, const hive_log_header_t *log, const h
  * while the newest is such a one: a save that was cut short in its journal leaves the hive at
  * the one before, while any other newest journal says the older one was done with. Else the
  * state with the highest number that proves whole: a journal over the damaged hive or over
- * the backup, or the backup as it is. No save touches the hive before the backup has the state
- * before it, so one journal is always enough. */
+ * the backup, or the backup as it is; a journal that holds all of its hive makes it over a
+ * missing backup too. A save writes all of its state to a journal before it
+ * touches the hive, so the newest journal or the hive holds the last one alone. A backup and an
+ * entry of only some pages come from an earlier build and still count. */
 static const struct {
     uint8_t log;        /* 0 for none, 1 for the newer one, 2 for the other */
     uint8_t base;       /* enum hive_copy */
@@ -737,13 +741,15 @@ static uint64_t hive_state_rank(const hive_set_t *set, uint32_t i)
 
     if ((s_states[i].whole >= 0 && s_states[i].whole != whole) || (s_states[i].log && !log))
         return 0;
+    if (s_states[i].log && log->sequence > HIVE_SEQUENCE_MAX)
+        return 0;                   /* no save writes it, and one more would reach the rank of a whole hive */
     if (s_states[i].whole == 1)
         return !s_states[i].log || (hive_log_pending(set, 1u) && hive_log_pending(set, s_states[i].log)) ? ~0ull : 0;
     if (s_states[i].log)
         return log->sequence + 1u;
     if (set->rc[HIVE_COPY_BAK] != HIVE_WHOLE)
         return 0;
-    return hive_header_sum(bak) == bak->checksum ? bak->sequence + 1u : 1u;
+    return hive_header_sum(bak) == bak->checksum && bak->sequence <= HIVE_SEQUENCE_MAX ? bak->sequence + 1u : 1u;
 }
 
 int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
@@ -786,52 +792,40 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from)
     }
 }
 
+int hive_set_older(const hive_set_t *set, const hive_image_t *img, enum hive_copy from)
+{
+    const hive_header_t *hdr = hive_image_header(&set->at[HIVE_COPY_MAIN]);
+    uint64_t done = 0;
+    uint32_t c;
+
+    if (from == HIVE_COPY_MAIN || !img->buf)
+        return 0;
+    for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
+        const hive_log_header_t *log = hive_set_log(set, c);
+
+        if (log && log->installed == HIVE_LOG_INSTALLED && log->sequence > done)
+            done = log->sequence;
+    }
+    if (hdr && hdr->sequence > done &&
+        (set->main_rc == HIVE_WHOLE ||      /* its header is proved already */
+         (hdr->magic == HIVE_MAGIC && hdr->version <= HIVE_VERSION && hive_header_sum(hdr) == hdr->checksum)))
+        done = hdr->sequence;
+    return hive_image_header(img)->sequence < done;
+}
+
 /* ---- Saving ---- */
 
-/* Put in LOG the pages of IMG that some file in UNDER, N of them, does not have: the journal then
- * makes IMG of each one alone, and of one that is half way to another. With no file before it,
- * all of them. A page behind the part
- * of a file in use counts as missing, since a load may not have it. */
-static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img, const hive_image_t *const *under,
-                           uint32_t n)
+/* Put every page of IMG in LOG: the journal alone makes it, whatever becomes of the other files. */
+static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img)
 {
     const uint32_t pages = hive_pages_of(img);
-    uint32_t used = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE, p, i;
+    uint32_t p;
 
-    for (i = 0; i < n; i++) {
-        const uint32_t has = under[i]->buf ? hive_used(under[i]->buf) : 0;
-
-        used = has < used ? has : used;
-    }
     for (p = 0; p < pages; p++) {
-        for (i = 0; i < n && p != 0 && p * HIVE_PAGE_SIZE < used && hive_page_same(img, under[i], p); i++)
-            ;
-        if (i == n)
-            continue;
         log->page[log->page_count++] = (uint16_t)p;
         __builtin_memcpy((uint8_t *)log + log->page_count * HIVE_PAGE_SIZE, img->buf + p * HIVE_PAGE_SIZE,
                          HIVE_PAGE_SIZE);
     }
-}
-
-/* Put the whole state OLD in the backup, which holds FILE: 0, or -1, and then the hive is not to
- * be touched. One that has to be KEPT is renamed first, and stays when there is no free name
- * for it; one that cannot be written over is made anew. */
-static int hive_back_up(const hive_set_t *set, const hive_image_t *old, const hive_image_t *file, int keep)
-{
-    const hive_image_t none = { 0 };
-    char path[HIVE_PATH_MAX];
-
-    hive_copy_path(set->path, HIVE_COPY_BAK, path);
-    if (keep) {
-        if (hive_keep(set->path, HIVE_COPY_BAK) == 0)
-            return -1;
-    } else if (hive_write_over(path, old, file) == 0) {
-        return 0;
-    } else {
-        (void)vfs_unlink(path);
-    }
-    return hive_write_over(path, old, &none);
 }
 
 /* The highest number any sound copy in SET has. */
@@ -851,10 +845,13 @@ static uint64_t hive_last_sequence(const hive_set_t *set)
     return last;
 }
 
-/* Write IMG over the files of SET, of which OLD, resting on FROM, is the last whole state
- * (no buffer: there is none). LOG has room for a journal of all of IMG. */
-static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t *old, enum hive_copy from,
-                         hive_log_header_t *log)
+/* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
+ * journal of all of IMG. The journal the last save did not use gets all of IMG and the device
+ * holds it before the hive is written: while the hive is written, or made anew to grow, the
+ * other journal and the hive hold the state before, and once it is written the newest journal
+ * and the hive each hold this one. So a cut and the loss of any one file leave the last state
+ * a save finished, or a newer one. */
+static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from, hive_log_header_t *log)
 {
     hive_header_t *hdr = hive_image_header(img);
     const int journal = from == HIVE_COPY_LOG1 || from == HIVE_COPY_LOG2;
@@ -863,11 +860,9 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     const uint32_t other = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - to;
     const hive_log_header_t *before = hive_set_log(set, other);
     const uint64_t last = hive_last_sequence(set);
-    const hive_image_t *const under[] = { &set->at[HIVE_COPY_MAIN], old };    /* the backup as it will be */
-    const hive_image_t *bak = &set->at[HIVE_COPY_BAK];
     char path[HIVE_PATH_MAX];
 
-    if (last >= ~0ull - 1u) {       /* a state is ranked by its number and one more */
+    if (last >= HIVE_SEQUENCE_MAX) {
         klog(LOG_ERROR, "hive", "'%s' has no save number left; not saved", set->path);
         return -1;
     }
@@ -881,16 +876,7 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
     log->sequence = hdr->sequence;
     log->base_checksum = set->at[HIVE_COPY_MAIN].buf ? hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum : 0;
     log->image_len = img->len;
-    /* The journal written over is the one that, with the backup, makes the whole hive there is:
-     * a save before was cut short after its own. So the backup gets that hive first. */
-    if (journal && set->main_rc == HIVE_WHOLE) {
-        if (hive_back_up(set, &set->at[HIVE_COPY_MAIN], bak, hive_bak_kept(set)) != 0) {
-            klog(LOG_ERROR, "hive", "The backup of '%s' could not be written", set->path);
-            return -1;
-        }
-        bak = &set->at[HIVE_COPY_MAIN];
-    }
-    hive_log_pages(log, img, under, 2u);
+    hive_log_pages(log, img);
     hive_copy_path(set->path, (enum hive_copy)to, path);
     if (hive_write_log(path, log) != 0) {
         klog(LOG_ERROR, "hive", "Journal write failed for '%s'", path);
@@ -902,11 +888,6 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
         return -1;
     }
 #endif
-    if (old->buf && from != HIVE_COPY_BAK &&
-        hive_back_up(set, old, bak, bak == &set->at[HIVE_COPY_BAK] && hive_bak_kept(set)) != 0) {
-        klog(LOG_ERROR, "hive", "The backup of '%s' could not be written", set->path);
-        return -1;
-    }
     if (hive_write_over(set->path, img, &set->at[HIVE_COPY_MAIN]) != 0) {
         klog(LOG_ERROR, "hive", "Write failed for '%s'", set->path);
         return -1;
@@ -916,6 +897,9 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, const hive_image_t 
         klog(LOG_ERROR, "hive", "'%s' is written, its journal not finished", set->path);
         return -1;
     }
+    hive_copy_path(set->path, HIVE_COPY_BAK, path);
+    if (!hive_bak_kept(set))
+        (void)vfs_unlink(path);     /* one an earlier build wrote holds an older state only */
     return 0;
 }
 
@@ -952,7 +936,7 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img,
         if (rc < 0)
             klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", path);
         else if (rc == 0 && (!found || from != HIVE_COPY_MAIN || !hive_is_saved(img, &old)))
-            rc = hive_set_save(&set, img, &old, from, log);
+            rc = hive_set_save(&set, img, from, log);
     }
     if (found)
         hive_image_free(&old);

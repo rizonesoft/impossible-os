@@ -61,7 +61,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   6   | Boot, entropy, config and SRM leftovers                         | --               |  [ ]   |
 | 💎  |   7   | Two alternating registry journals                               | §1               |  [x]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk               | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery | §7               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery | §7               |  [x]   |
 | 💎  |  10   | The cost of saving and loading a hive                           | §9               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
@@ -388,45 +388,44 @@ An administrator can offer entropy once through the registry. Once hives are sav
 
 Section 7 (Two Alternating Registry Journals) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Losing the newest journal revives an older superseded save
-  - P1, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:678-685`
-  - Recommendation: Durably retire superseded pending entries as part of completing a save, retaining the higher-generation suppression rule for interruptions between marks. Test a completed successor followed by restoration of A and loss of the successor journal.
-- [ ] Sequence arithmetic can hide the newest complete generation
-  - P1, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:884-885`
-  - Recommendation: Represent candidate eligibility separately from sequence rank at lines 750-764, compare full-width sequence values directly, and reject an increment beyond UINT64_MAX before writing anything. Add boundary recovery tests for both final generations.
+- [x] Losing the newest journal revives an older superseded save
+  - Closed by the design of Q176: every journal entry holds the whole hive, so no entry rests on a file a later save rewrites
+  - `test_hive_one_page_saves` loses each of the three files after every cut of a save and still loads the last state or the one it was making
+- [x] Sequence arithmetic can hide the newest complete generation
+  - `HIVE_SEQUENCE_MAX` (`include/registry.h`) is the last number a save takes and a load ranks; a save refuses before it writes anything past it
+  - `test_fat32_hive_put_back` takes the last number, loads its journal over a damaged hive, and refuses the save after it
 - [x] An interrupted kept set is abandoned when the remaining file becomes readable
   - Closed by removal: the kept set is gone since `9bc36fe26`; each unreadable file is renamed on its own
-  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:583-591`
-  - Recommendation: Resume every nonzero kept transaction independently of the current unread mask. Copy recovered members, verify all outstanding destinations, and retain the note and hold on any failure. Test recovery of the remaining member and failure of its copy.
 - [x] A failed note flush can leave a durable transaction pointing at deleted companions
   - Closed by removal: no companion copies or transaction note since `9bc36fe26`
-  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:533-544`
-  - Recommendation: Treat a failed transaction-note flush as an uncertain commit. Preserve the copied companions until cancellation is confirmed durable, and verify or rebuild all companions before resuming any rename. Inject a flush failure after the note bytes land.
-- [ ] A newer-format journal can still be renamed after a payload read error
-  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:217-236`
-  - Recommendation: Classify checksum-valid unsupported journal headers before reading their payload or recording failure history. Preserve the protected classification separately from genuine I/O errors and test consecutive failures in newer journal payloads.
-- [ ] The final-sector retry still rejects readable hive contents on IXFS
-  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:218-227`
-  - Recommendation: Provide an IXFS recovery read that can obtain the requested sectors after a full-block error while preserving the applicable integrity checks. Add an IXFS fixture with a fault strictly beyond the declared payload in its final block.
-- [ ] Sharing and handle exhaustion are still classified as disk failures
-  - P2, round pass at `3dbe4de78`, `src/kernel/registry_hive_files.c:95-99`
-  - Recommendation: Capture the VFS open error and distinguish transient sharing and slot failures from storage errors. Refuse or defer the save without renaming or recording a disk failure. Test a read-denying backup handle and a full handle table.
-- [ ] Exact-slot closes still race concurrent handle allocation
-  - P2, round pass at `3dbe4de78`, `src/kernel/fs/vfs.c:771-801`
-  - Recommendation: Serialize vnode sharing checks, slot reservation, rollback, retirement and reference updates. Keep sleeping driver operations outside spinlocked regions with an explicit reservation lifetime. Add a two-CPU test with simultaneous opens, a close and an intervening incompatible open.
+- [x] A newer-format journal can still be renamed after a payload read error
+  - `hive_read_bytes` classifies a journal by its header before it reads the pages; `test_fat32_hive_newer_journal_stays` fails its pages at every start and the journal stays
+- [x] The final-sector retry still rejects readable hive contents on IXFS
+  - Dropped by decision (Q177): IXFS proves a block by its whole CRC, and the newest journal now holds the whole hive, so a hive file that fails to read loses nothing
+- [x] Sharing and handle exhaustion are still classified as disk failures
+  - `hive_open` reports a share refusal, a full slot table and a delete-pending file as in use (`HIVE_NO_MEMORY`), which never counts toward setting a file aside
+  - `test_fat32_hive_needs_its_backup` loads twice with every slot of the hive taken: held, nothing renamed, and whole once the programs close it
+- [/] Exact-slot closes still race concurrent handle allocation
+  - A VFS change, not the registry's: owned by 05-storage-filesystems/TODO-04 section 22 (item: "Two opens at once never get one share slot")
+- [x] Growing the backup can destroy the only remaining recovery base
+  - Closed by removal: no save writes the backup; a completed save deletes one an earlier build left, unless it is unread or of a newer format
+- [x] Growing the main hive leaves no independent recovery image
+  - Every save writes and flushes a whole journal entry before it touches the hive (`hive_set_save`); the cut test above covers a hive that grows
+- [x] Falling back to an older backup leaves RegistryRecovery empty
+  - `hive_load_best` sets `*older` when what loads is older than a save known to have finished (`hive_set_older`); `registry_load_hives` notes it in RegistryRecovery
+  - A clean journal replay is not older: `test_fat32_hive_damage_is_seen` checks both
 
-- [ ] Growing the backup can destroy the only remaining recovery base
-  - P1, plan pass at `12e26d08d`, `src/kernel/registry_hive_files.c:343` (the unlink in `hive_open_write`), reached from the backup step of `hive_set_save`
-  - Approach tried and not shipped: a journal that alone makes the hive whenever it would not fit the main file or the backup as it will be; its test did not reach the case because hive files stay at 32 KiB, so build a fixture that grows the backup file first
+**Test checkpoint:** after every cut of a save, losing any one of the hive and its two journals still loads the last state or the one being made (`test_hive_one_page_saves`); the last sequence number is taken and ranked, and the next save refuses; a hive whose every slot is taken is held and never set aside; a load of an older state sets the older flag and a clean replay does not.
 
-- [ ] Growing the main hive leaves no independent recovery image
-  - P1, completion pass at `80687e3db`, `src/kernel/registry_hive_files.c:893-910`; write a full journal whenever the main file is made anew to grow; test a cut after its unlink with the backup later unreadable
-- [ ] Falling back to an older backup leaves RegistryRecovery empty
-  - P2, same pass, `src/kernel/registry.c:5209-5218`; report a rollback to an older state from readable damage too, not only when a file is held or set aside
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat` and `scripts/debug/kernel/run-abi-tests.bat`; all PASS.
+> **Notes:**
+> - Both journals hold the whole hive; a save writes a full entry to the journal the last save did not use, flushes it, then writes the hive's changed pages (Q176).
+> - The backup is written by no save; a load still reads one an earlier build left, and a completed save deletes it unless it is unread or newer.
+> - A load reports a rollback to an older state through `*older`, so RegistryRecovery names it.
+> - A save writes about what it did before (the backup write is gone); its read and compare costs are section 10's.
+> - The VFS share-slot race belongs to 05-storage-filesystems/TODO-04 section 22.
 
-**Test checkpoint:** each case above has a test in `test_ixfs.c` or `test_registry.c` that fails before its fix: a cut at every device write of a save that grows the main hive, with the backup unreadable at the next two starts, still loads the last whole state; a rollback to an older backup from readable damage sets RegistryRecovery.
-
-- [ ] Commit: "registry: recovery keeps the newest whole state in every case its review found"
+- [x] Commit: "registry: recovery keeps the newest whole state in every case its review found"
 
 ---
 
@@ -463,7 +462,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 | --- | ------------------------------------ | -------------------- | ------------------------ | --------------------------------------- |
 | 💎  | Registry/config store SMP-safe       | ✅ CM lock hierarchy | ✅ per-subsystem locking | ✅ one lock over the tree (TODO-14 §14) |
 | 💎  | Settings survive a restart           | ✅ lazy writer       | ✅ files under `/etc`    | ✅ §1 saved in 5 s and at shutdown      |
-| 💎  | Hive journal with dual-log recovery  | ✅ `.LOG1`/`.LOG2`   | ⚠️ no direct analogue    | ✅ `.log1`/`.log2` and a backup         |
+| 💎  | Hive journal with dual-log recovery  | ✅ `.LOG1`/`.LOG2`   | ⚠️ no direct analogue    | ✅ §9 two whole-hive journals           |
 | 💎  | Working-set / commit limits enforced | ✅ enforced          | ✅ cgroups + rlimits     | ⚠️ §3 stored and returned, not enforced |
 | 💎  | ELF unwind data registered           | ⚠️ PE-only by design | ✅ `.eh_frame_hdr`       | ⬜ §4 PE has `.pdata`, ELF has nothing  |
 | ⭐  | Fault-recoverable usercopy contract  | ✅ SEH probe         | ✅ `copy_from_user`      | ✅ §5 shipped; callers not yet using it |

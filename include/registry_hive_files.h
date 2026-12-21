@@ -87,6 +87,11 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from);
  * put back by hand is not undone. For a set whose hive is whole. 0, or -1. */
 int hive_set_installed(const hive_set_t *set);
 
+/* Whether IMG, made of FROM, is older than a save known to have finished: one whose journal
+ * says the hive has it, or one whose header the hive carries. 0 for the hive itself, so one put
+ * back by hand is not called older. */
+int hive_set_older(const hive_set_t *set, const hive_image_t *img, enum hive_copy from);
+
 /* The path of one of the files, in OUT[HIVE_PATH_MAX]. */
 void hive_copy_path(const char *path, enum hive_copy copy, char *out);
 
