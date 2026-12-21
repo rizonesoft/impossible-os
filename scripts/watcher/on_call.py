@@ -189,9 +189,7 @@ class World:
     def stop(self, repo, engine):
         if engine == "codex":
             return self.launcher(repo, "stop")
-        rc, out = run([sys.executable, "scripts/unattended-run.py", "stop"], 300, cwd=repo)
-        self.forget(repo)
-        return rc, out
+        return run([sys.executable, "scripts/unattended-run.py", "stop"], 300, cwd=repo)
 
     def starting(self, repo, engine):
         """Whether the window may still be bringing the runner up: it takes the note away when it fails."""
@@ -421,6 +419,7 @@ def follow(world, p, state, reqs):
         once(world, seen, f"stop {act['since']}", f"{name} on call", f"Finished, but could not be closed: {out[:120]}")
         return
     del state["active"][name]
+    world.forget(p["path"])                            # its start is spent, whatever engine ran it (Brand, 2026-12-17)
     refused = [r for r in reqs if r["id"] in act["ids"] and r["state"] == "refused"]
     if refused:                                        # its answer says why; often it wants the operator's own word
         world.tell(f"{name} refused a request", f"{line(refused)}. Its window is closed; the reason is in Heliograph.")

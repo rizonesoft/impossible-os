@@ -23,7 +23,7 @@ DATED = dict(on_call.NO_FLOOR)
 class Fake(on_call.World):
     def __init__(self):
         self.clock, self.reqs, self.calls, self.told = T0, [], [], []
-        self.gone, self.tags = [], []
+        self.gone, self.tags, self.forgot = [], [], []
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
         self.ours = True
         self.woken, self.wakes = [], "busy"
@@ -51,7 +51,7 @@ class Fake(on_call.World):
         return self.launcher(repo, "stop")
 
     def forget(self, repo):
-        pass
+        self.forgot.append(self.calls[-1] if self.calls else "")
 
     def starting(self, repo, engine):
         return self.coming
@@ -146,6 +146,17 @@ def test_a_request_starts_the_stopped_runner_and_it_closes_when_the_request_is_d
     assert world.calls[-1] == "stop" and not state["active"] and "Finished and closed" in world.told[-1]
     passes(3)
     assert world.calls.count("start") == 1
+
+
+def test_a_closed_window_takes_its_start_marker_away_whatever_its_engine(desk):
+    world, state, _projects, passes = desk
+    world.percent = {"agy": 5, "codex": 65, "claude": 5}               # a Codex start: its stop never forgot the marker
+    world.ask("r1")
+    passes()
+    assert world.engine == "codex" and not world.forgot
+    world.reqs[0]["state"] = "done"
+    passes(3)
+    assert world.calls[-1] == "stop" and world.forgot == ["stop"] and not state["active"]
 
 
 def test_nothing_starts_beside_a_live_session_and_a_long_wait_is_told_once(desk):
