@@ -5488,7 +5488,7 @@ static void test_hive_one_page_saves(void)
     TEST_KLOG_SUPPRESS("hive");
     TEST_KLOG_SUPPRESS("ixfs");
     s_hv_half = 'O';
-    for (way = 0; way < 4u; way++) {
+    for (way = 0; way < 5u; way++) {
         TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
         file[0] = bak[0] = ixfs_hv_letter(vol);
         if (!file[0]) {
@@ -5497,15 +5497,15 @@ static void test_hive_one_page_saves(void)
         }
         key = ixfs_hv_tree('a');
         val = key->values;
-        if (way >= 2u) {                /* it is to outgrow its files, one page in it the same */
+        if (way == 2u || way == 3u) {   /* it is to outgrow its files, one page in it the same */
             val[24].next = (reg_value_t *)0;
             key->value_count = 25u;
         }
         TEST_ASSERT_EQ(hive_save(key, file), 0, "a hive of several pages");
         len = ixfs_hv_whole_file(file, was, FILE_MAX, 0);
-        __builtin_memset(val[way >= 2u ? 2 : 10].data, 'c', IXFS_HV_BYTES);
+        __builtin_memset(val[way == 2u || way == 3u ? 2 : 10].data, 'c', IXFS_HV_BYTES);
         TEST_ASSERT_EQ(hive_save(key, file), 0, "a save of one value");
-        __builtin_memset(val[way >= 2u ? 9 : 30].data, 'd', IXFS_HV_BYTES);
+        __builtin_memset(val[way == 2u || way == 3u ? 9 : 30].data, 'd', IXFS_HV_BYTES);
         TEST_ASSERT_EQ(hive_save(key, file), 0, "and of another");
         TEST_ASSERT(ixfs_hv_whole_file(bak, buf, FILE_MAX, 0) == 0, "a save leaves no backup");
         if (way == 1u) {
@@ -5529,9 +5529,27 @@ static void test_hive_one_page_saves(void)
             for (i = 0; i < 2u; i++)
                 TEST_ASSERT(ixfs_hv_journal(file, &hdr, log) == 0 && vfs_unlink(log) == 0, "and no older journal");
         }
-        if (way >= 2u) {                /* the third way with its backup; the fourth beside both journals */
+        if (way == 2u || way == 3u) {   /* the third way with its backup; the fourth beside both journals */
             val[24].next = &val[25];
             key->value_count = IXFS_HV_MANY;
+        }
+        if (way == 4u) {                /* an entry of two pages an earlier build made, over a damaged hive */
+            hive_log_header_t *lg = (hive_log_header_t *)buf;
+            uint32_t mark;
+
+            TEST_ASSERT(ixfs_hv_journal(file, &hdr, log) == 0 &&
+                            ixfs_hv_whole_file(log, buf, HIVE_PAGE_SIZE, 0) == HIVE_PAGE_SIZE,
+                        "the newest journal");
+            mark = lg->installed;
+            lg->page_count = 2u;
+            lg->checksum = lg->installed = 0;
+            lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE);
+            lg->installed = mark;
+            TEST_ASSERT(ixfs_hv_whole_file(log, buf, HIVE_PAGE_SIZE, 1) == HIVE_PAGE_SIZE,
+                        "made an entry of two pages");
+            len = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
+            buf[0] ^= 1u;
+            TEST_ASSERT(len != 0 && ixfs_hv_whole_file(file, buf, len, 1) == len, "and the hive's header damaged");
         }
         len = registry_test_hive_bytes(file, buf, FILE_MAX);
         TEST_ASSERT(len != 0 && ixfs_hv_find(buf, len, 'c') != 0 && ixfs_hv_find(buf, len, 'd') != 0,

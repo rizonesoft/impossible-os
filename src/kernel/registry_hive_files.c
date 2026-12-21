@@ -180,6 +180,22 @@ static uint32_t hive_used(const uint8_t *page)
     return 0;
 }
 
+/* How much of a journal whose first page is PAGE holds its bytes: all of it but what lies past
+ * the hive's end in its last page, which a save writes as zeros. 0 when that page is not sound. */
+static uint32_t hive_log_meaningful(const uint8_t *page)
+{
+    const hive_log_header_t *log = (const hive_log_header_t *)page;
+    uint32_t used = hive_used(page), last;
+
+    if (used == 0 || log->magic != HIVE_LOG_MAGIC || log->page_count == 0 || log->image_len <= HIVE_HEADER_SIZE ||
+        log->image_len > HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE)
+        return used;
+    last = log->page[log->page_count - 1u];
+    if (last != (log->image_len - 1u) / HIVE_PAGE_SIZE)
+        return used;
+    return used - HIVE_PAGE_SIZE + (log->image_len - last * HIVE_PAGE_SIZE);
+}
+
 /* Read up to LEN bytes of F behind what IMG has, STEP at a time. The last read's result:
  * a read may stop early, and one of no bytes is the end. */
 static int hive_read_on(struct vfs_node *f, hive_image_t *img, uint32_t len, uint32_t step)
@@ -247,6 +263,14 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
         if (used > cap)
             used = cap;
         (void)hive_read_on(f.node, img, used, HIVE_PAGE_SIZE);
+        if (journal && used != 0 && img->have < used && hive_log_meaningful(img->buf) <= img->have + HIVE_PAGE_SIZE) {
+            img->have -= img->have % HIVE_PAGE_SIZE;    /* the last page again, only its own bytes */
+            (void)hive_read_on(f.node, img, hive_log_meaningful(img->buf), HIVE_PAGE_SIZE);
+            if (img->have >= hive_log_meaningful(img->buf)) {
+                __builtin_memset(img->buf + img->have, 0, used - img->have);
+                img->have = used;
+            }
+        }
         if ((used != 0 && img->have >= used) || hive_not_ours(img))
             n = 0;                  /* of a file that is not ours the header says enough */
     }
@@ -260,9 +284,13 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
     __builtin_memset(img->buf + img->have, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE - img->have);
     if (n >= 0 && img->have >= HIVE_PAGE_SIZE)
         return HIVE_WHOLE;
-    hive_image_free(img);
-    if (n >= 0)
-        return HIVE_NONE;
+    if (n >= 0 || img->have < HIVE_PAGE_SIZE) {
+        hive_image_free(img);
+        if (n >= 0)
+            return HIVE_NONE;
+    }
+    /* What could not all be read keeps its first page: a header that proves itself still says
+     * which save it is of. */
     return hive_refused() == refused ? HIVE_UNREAD : HIVE_NO_MEMORY;
 }
 
@@ -619,32 +647,19 @@ static int hive_bak_kept(const hive_set_t *set)
            hive_not_ours(&set->at[HIVE_COPY_BAK]);
 }
 
-/* The number of the save the journal at AT says was finished, its header proving itself: from
- * IMG when that was read, else from the header page alone, since a page behind it that does not
- * read takes nothing from what the header says. 0 for none. */
-static uint64_t hive_log_done(const hive_image_t *img, int rc, const char *at)
+/* The number of the save the journal read into IMG says was finished, its header proving itself:
+ * its first page is kept when a page behind it does not read, which takes nothing from what the
+ * header says. 0 for none. */
+static uint64_t hive_log_done(const hive_image_t *img, int rc)
 {
     const hive_log_header_t *log = (const hive_log_header_t *)img->buf;
-    uint8_t *page = (uint8_t *)0;
-    uint64_t done = 0;
-    hive_file_t f;
 
     if (rc == HIVE_WHOLE)                   /* its header is proved already */
         return log->installed ? log->sequence : 0;
-    if (!log || img->have < HIVE_PAGE_SIZE) {
-        log = (const hive_log_header_t *)0;
-        page = (uint8_t *)kmalloc(HIVE_PAGE_SIZE);
-        if (page && hive_open(&f, at, VFS_O_READ) == 0) {
-            if (vfs_read(f.node, 0, HIVE_PAGE_SIZE, page) == (int)HIVE_PAGE_SIZE)
-                log = (const hive_log_header_t *)page;
-            hive_close(&f);
-        }
-    }
-    if (log && log->magic == HIVE_LOG_MAGIC && hive_log_sum(log) == log->checksum && log->installed)
-        done = log->sequence;
-    if (page)
-        kfree(page);
-    return done;
+    if (log && img->have >= HIVE_PAGE_SIZE && log->magic == HIVE_LOG_MAGIC && hive_log_sum(log) == log->checksum &&
+        log->installed)
+        return log->sequence;
+    return 0;
 }
 
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
@@ -676,12 +691,8 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     set->newer = hive_set_sequence(set, HIVE_COPY_LOG1) > hive_set_sequence(set, HIVE_COPY_LOG2) ? HIVE_COPY_LOG1
                                                                                                : HIVE_COPY_LOG2;
     for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
-        uint64_t done;
+        const uint64_t done = hive_log_done(&set->at[c], set->rc[c]);
 
-        hive_copy_path(path, (enum hive_copy)c, at);
-        if (set->rc[c] != HIVE_WHOLE && vfs_name_state(at) == VFS_NAME_ABSENT)
-            continue;
-        done = hive_log_done(&set->at[c], set->rc[c], at);
         if (done > set->done)
             set->done = done;
     }
@@ -902,24 +913,53 @@ static uint64_t hive_last_sequence(const hive_set_t *set)
     return last;
 }
 
-/* The journal a save beside SET writes: never the one that holds the state the save starts
- * from, FROM, or the one with the hive's own state when that is what loaded. A journal whose
- * number is higher but whose pages make nothing gives way. */
+/* The journal a save beside SET writes: never the one the state FROM was made of, which may need
+ * the hive under it. Beside a hive that loaded, one that makes no whole hive by itself
+ * (hive_set_alone), never judged by its number alone; else the older. A save writes over one of
+ * two journals that each make a whole hive only once the hive is whole too. */
 static uint32_t hive_save_target(const hive_set_t *set, enum hive_copy from)
+{
+    const uint32_t newer = set->newer, older = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - newer;
+
+    if (from == HIVE_COPY_LOG1 || from == HIVE_COPY_LOG2)
+        return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - from;
+    if (set->alone[newer] != set->alone[older])
+        return set->alone[newer] ? older : newer;
+    return older;
+}
+
+/* Note in SET which journals make a whole hive by themselves. */
+static void hive_set_alone(hive_set_t *set)
+{
+    const hive_image_t none = { 0 };
+    uint32_t c;
+
+    for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
+        const hive_log_header_t *log = hive_set_log(set, c);
+        hive_image_t img;
+
+        set->alone[c] = 0;
+        if (!log || log->page_count != (log->image_len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE)
+            continue;               /* an entry of some pages, from an earlier build, needs the hive under it */
+        hive_image_clear(&img);
+        if (hive_lay(set, log, &none, &img) == HIVE_WHOLE) {
+            set->alone[c] = 1;
+            hive_image_free(&img);
+        }
+    }
+}
+
+/* Whether a journal that makes a whole hive by itself holds the state of the hive in SET: then
+ * a save of that state has nothing to write. */
+static int hive_set_kept_twice(const hive_set_t *set)
 {
     const hive_header_t *hdr = hive_image_header(&set->at[HIVE_COPY_MAIN]);
     uint32_t c;
 
-    if (from == HIVE_COPY_LOG1 || from == HIVE_COPY_LOG2)
-        return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - from;
-    if (from == HIVE_COPY_MAIN && hdr)
-        for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
-            const hive_log_header_t *log = hive_set_log(set, c);
-
-            if (log && log->sequence == hdr->sequence)
-                return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - c;
-        }
-    return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - set->newer;
+    for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2 && hdr; c++)
+        if (set->alone[c] && hive_set_log(set, c)->sequence == hdr->sequence)
+            return 1;
+    return 0;
 }
 
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
@@ -954,7 +994,10 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from
     hive_log_pages(log, img);
     /* A hive that is not whole is written first, all of it, while both journals are as they were:
      * the journal written next goes over one of the two that alone hold a whole state. */
-    if (set->main_rc != HIVE_WHOLE) {
+    const int main_first = set->main_rc != HIVE_WHOLE && set->alone[to] &&
+                           ((from != HIVE_COPY_LOG1 && from != HIVE_COPY_LOG2) || set->alone[from]);
+
+    if (main_first) {
         const hive_image_t none = { 0 };
 
         if (hive_write_over(set->path, img, &none) != 0) {
@@ -973,7 +1016,7 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from
         return -1;
     }
 #endif
-    if (set->main_rc == HIVE_WHOLE && hive_write_over(set->path, img, &set->at[HIVE_COPY_MAIN]) != 0) {
+    if (!main_first && hive_write_over(set->path, img, &set->at[HIVE_COPY_MAIN]) != 0) {
         klog(LOG_ERROR, "hive", "Write failed for '%s'", set->path);
         return -1;
     }
@@ -1020,7 +1063,10 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img,
             rc = hive_set_installed(&set);
         if (rc < 0)
             klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", path);
-        else if (rc == 0 && (!found || from != HIVE_COPY_MAIN || !hive_is_saved(img, &old)))
+        if (rc == 0)
+            hive_set_alone(&set);
+        if (rc == 0 &&
+            (!found || from != HIVE_COPY_MAIN || !hive_is_saved(img, &old) || !hive_set_kept_twice(&set)))
             rc = hive_set_save(&set, img, from, log);
     }
     if (found)
