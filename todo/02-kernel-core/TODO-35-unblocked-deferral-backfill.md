@@ -61,7 +61,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   6   | Boot, entropy, config and SRM leftovers                                                      | --               |  [ ]   |
 | 💎  |   7   | Two alternating registry journals                                                            | §1               |  [ ]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk                                            | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 10 left when its review chain stopped | §7               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 11 left when its review chain stopped | §7               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -415,6 +415,8 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
   - P3, same pass, `src/kernel/registry_hive_files.c:850-877`; compare once when the two bases are one buffer and keep the changed pages for the main write
 - [ ] Every save reserves a full-image journal buffer before detecting a no-op
   - P3, same pass, `src/kernel/registry_hive_files.c:947-956`; allocate the journal only once a save knows which pages changed
+- [ ] Healthy operations read both installed journal payloads before deciding whether replay is needed
+  - P3, performance pass at `43c62db7f`, `src/kernel/registry_hive_files.c:599-621`; read a journal's pages only once replay is chosen
 
 ---
 
