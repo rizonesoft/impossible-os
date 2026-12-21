@@ -51,17 +51,17 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                 | Depends On       | Status |
-| --- | :---: | ------------------------------------------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                                                         | TODO-14 §14, §17 |  [x]   |
-| 💎  |   2   | Registry save/restore hive bodies and transactional load                                    | §1               |  [ ]   |
-| 💎  |   3   | Quota enforcement and job memory accounting                                                 | --               |  [ ]   |
-| 💎  |   4   | Module identity and ELF unwind registration                                                 | --               |  [ ]   |
-| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                         | --               |  [ ]   |
-| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                     | --               |  [ ]   |
-| 💎  |   7   | Two alternating registry journals                                                           | §1               |  [ ]   |
-| 💎  |   8   | One-shot entropy values leave no copy on the disk                                           | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 7 left when its review chain stopped | §7               |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                  | Depends On       | Status |
+| --- | :---: | -------------------------------------------------------------------------------------------- | ---------------- | :----: |
+| ⭐  |   1   | Registry settings survive a restart                                                          | TODO-14 §14, §17 |  [x]   |
+| 💎  |   2   | Registry save/restore hive bodies and transactional load                                     | §1               |  [ ]   |
+| 💎  |   3   | Quota enforcement and job memory accounting                                                  | --               |  [ ]   |
+| 💎  |   4   | Module identity and ELF unwind registration                                                  | --               |  [ ]   |
+| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                          | --               |  [ ]   |
+| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                      | --               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                                                            | §1               |  [ ]   |
+| 💎  |   8   | One-shot entropy values leave no copy on the disk                                            | §1               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 10 left when its review chain stopped | §7               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -406,6 +406,13 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 - [ ] Growing the backup can destroy the only remaining recovery base
   - P1, plan pass at `12e26d08d`, `src/kernel/registry_hive_files.c:343` (the unlink in `hive_open_write`), reached from the backup step of `hive_set_save`
   - Approach tried and not shipped: a journal that alone makes the hive whenever it would not fit the main file or the backup as it will be; its test did not reach the case because hive files stay at 32 KiB, so build a fixture that grows the backup file first
+
+- [ ] Healthy loads and unchanged saves eagerly read the entire backup
+  - P2, performance pass at `12e26d08d`, `src/kernel/registry_hive_files.c:583-588`; read the backup only when recovery or a changed save needs it
+- [ ] Each unchanged page is compared against the same main image three times
+  - P3, same pass, `src/kernel/registry_hive_files.c:850-877`; compare once when the two bases are one buffer and keep the changed pages for the main write
+- [ ] Every save reserves a full-image journal buffer before detecting a no-op
+  - P3, same pass, `src/kernel/registry_hive_files.c:947-956`; allocate the journal only once a save knows which pages changed
 
 ---
 
