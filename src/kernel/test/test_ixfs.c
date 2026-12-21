@@ -4922,6 +4922,63 @@ static void test_ixfs_read_is_no_write(void)
         vfs_close(n);
     }
 
+    /* A block taken from the free pool has one owner, whatever count it was freed with: a small
+     * file that grows out of its inode takes one block, and its first write copies nothing. */
+    file[3] = 'Y';
+    n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n && vfs_write(n, 0, 40u, data) == 40 && vfs_flush(n) == 0, "a small file, in its inode");
+    if (n && vol->refcount_table) {
+        const uint64_t free = vol->sb.s_free_blocks;
+        uint32_t b;
+
+        for (b = vol->sb.s_data_start; b < vol->refcount_bytes; b++)
+            if (!bitmap_test(vol->block_bitmap, b))
+                vol->refcount_table[b] = 3u;      /* counts a free block was left with */
+        TEST_ASSERT(vfs_write(n, 40u, 200u, data) == 200 && vol->sb.s_free_blocks == free - 1u,
+                    "a file that grows out of its inode takes one block, and copies none");
+        for (b = vol->sb.s_data_start; b < vol->refcount_bytes; b++)
+            if (!bitmap_test(vol->block_bitmap, b))
+                vol->refcount_table[b] = 0;
+    }
+    if (n)
+        vfs_close(n);
+
+    /* A growth that fails before its inode is handed on, then a flush of the cache alone and a
+     * mount: the disk holds no block the failed growth took. */
+    for (i = 1u; i < 16u; i++) {
+        struct ixfs_vnode *zv;
+        uint64_t free;
+        uint32_t named;
+        int got;
+
+        file[3] = (char)('k' + i % 10u);
+        n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+        if (!n || vfs_write(n, 0, IXFS_BLOCK_SIZE, data) != (int)IXFS_BLOCK_SIZE || vfs_flush(n) != 0) {
+            TEST_ASSERT(0, "a file of one block for each failed growth");
+            if (n)
+                vfs_close(n);
+            break;
+        }
+        free = vol->sb.s_free_blocks;
+        vol->test_write_fail_in = i;
+        got = vfs_write(n, IXFS_BLOCK_SIZE, 100u, data);
+        vol->test_write_fail_in = 0;
+        (void)ixfs_cache_flush(vol);
+        vfs_close(n);
+        (void)vfs_unmount(file[0]);
+        TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again");
+        file[0] = ixfs_hv_letter(vol);
+        n = vfs_open(file, VFS_O_READ);
+        zv = n ? (struct ixfs_vnode *)n->fs_data : (struct ixfs_vnode *)0;
+        named = zv && ixfs_get_block(vol, &zv->inode, 1u) != 0 ? 1u : 0u;
+        TEST_ASSERT(zv && vol->sb.s_free_blocks + named == free,
+                    "after a failed growth the disk holds only the blocks a file names");
+        if (n)
+            vfs_close(n);
+        if (got == 100)
+            break;
+    }
+
     /* The same with one device write lost and the ones after it landing: an inode that may have
      * reached the disk keeps every block it names, after a remount too. */
     for (i = 1u; i < 24u; i++) {

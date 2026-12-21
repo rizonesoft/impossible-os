@@ -493,8 +493,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A save refuses before any write when the journal it would write over holds a hive for another system, older or newer (`hive_set_target_ok`, completion pass at `e83515958`)
 - [x] An IXFS write whose inode was never submitted leaves the vnode as the disk has it and frees every block it gave the file; once submitted, nothing is undone (`ixfs_write_undo`, reconciliation pass)
 - [x] The journal a save writes over is read on as `hive_set_body` reads any copy: a read failure, or a file that changed or was cut since its first page, refuses the save (`hive_set_target_ok`, reconciliation pass)
+- [x] A block IXFS takes from the free pool has one owner (`ixfs_take_block` sets its refcount), so no stale count sends a new file's first write to copy-on-write
+- [x] A rollback puts the freed state into the cached bitmap and superblock at once, so no later flush or eviction writes the allocation (`ixfs_write_undo`)
 
-**Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads only the first page of the backup and writes nothing; that a one-page change compares each page once and reads the hive, the newer journal whole, the first page of the older and then that journal whole (the one it writes over, checked first), and all of the backup; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
+**Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first page of each journal and of the backup, and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first page of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
@@ -517,6 +519,7 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
 - [ ] Another writer between a save's read of the hive and its write of it: the hive's files are held, denying other writers and deletion, for the length of a save
   - P1, section 10 round 1 at `82a4c76ff`; `hive_write_over` skips pages read as unchanged, and `hive_open` shares write and delete as every VFS open does
   - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
+  - The same holds for the journal a save writes over: `hive_set_target_ok` checks it, and a writer replacing or creating it after the check is refused only once the files are held (section 10 reconciliation at `552e3afa5`)
 - [ ] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
 - [ ] The registry reads its hive files without noting their access time (a VFS open flag, as Linux's O_NOATIME), so an unchanged save writes nothing on any day

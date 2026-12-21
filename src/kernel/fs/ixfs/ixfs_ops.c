@@ -201,6 +201,7 @@ static void ixfs_free_from(struct ixfs_volume *vol, const struct ixfs_inode *in,
 static void ixfs_write_undo(struct ixfs_volume *vol, struct ixfs_vnode *v, const struct ixfs_inode *prior,
                             uint32_t first, uint32_t end)
 {
+    const uint64_t free = vol->sb.s_free_blocks;
     uint32_t b;
 
     if ((prior->i_extent_flags & IXFS_INLINE) && !(v->inode.i_extent_flags & IXFS_INLINE)) {
@@ -215,6 +216,11 @@ static void ixfs_write_undo(struct ixfs_volume *vol, struct ixfs_vnode *v, const
     }
     v->inode = *prior;
     v->node.size = prior->i_size;
+    /* The cached bitmap and superblock may already hold the allocation, and any later flush or
+     * eviction would put it on the disk: they take the freed state now. A failure here leaves the
+     * blocks touched, and the next flush of the bitmap writes them. */
+    if (vol->sb.s_free_blocks != free && (ixfs_flush_bitmap(vol) != 0 || ixfs_flush_superblock(vol) != 0))
+        klog(LOG_WARN, "ixfs", "the blocks a failed write gave back wait for the next flush");
 }
 
 static int ixfs_file_write(struct vfs_node *node, uint32_t offset,

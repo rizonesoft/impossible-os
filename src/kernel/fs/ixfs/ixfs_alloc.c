@@ -90,6 +90,8 @@ static void ixfs_take_block(struct ixfs_volume *vol, uint32_t block)
 
     bitmap_set(vol->block_bitmap, block);
     ixfs_bitmap_touch(vol, block);
+    if (vol->refcount_table && block < vol->refcount_bytes)
+        vol->refcount_table[block] = 1;     /* one owner, whatever count it had when it was freed */
     bg->bg_free--;
     vol->sb.s_free_blocks--;
     if (block == bg->bg_next_free)
