@@ -801,9 +801,10 @@ int registry_test_hive_older(const char *path);
 /* Times a hive was marked, and hives marked and trees read for a save without the
  * lock that every change is made under, each since the last call. */
 uint32_t registry_test_mark_count(void);
-/* What the calling thread has the registry do, counted from _begin on. */
+/* What the calling thread has the registry do, counted from _begin on. HIVE_READ: pages of a
+ * hive's files read, a page once a read; PAGE_COMPARE: pages of a new hive compared with the old. */
 enum reg_work { REG_WORK_CHILD_COMPARE, REG_WORK_MEASURE, REG_WORK_CRC, REG_WORK_HIVE_ROOT, REG_WORK_HIVE_DIR,
-                REG_WORK_JOURNAL_PAGE, REG_WORK_COUNT };
+                REG_WORK_JOURNAL_PAGE, REG_WORK_HIVE_READ, REG_WORK_PAGE_COMPARE, REG_WORK_COUNT };
 void registry_test_work_begin(void);
 uint32_t registry_test_work_end(uint32_t out[REG_WORK_COUNT]);     /* all of it together */
 uint32_t registry_test_name_hash(const char *name);

@@ -3049,10 +3049,10 @@ static void test_ixfs_hive_flush_marks(void)
     }
     dirty = 1;
     m.failed = 1;
-    TEST_ASSERT(hive_flush(ixfs_hv_tree('Q'), path, &dirty) != 0 && dirty == 1u, "and so does a save that failed");
+    TEST_ASSERT(hive_flush(ixfs_hv_tree('P'), path, &dirty) != 0 && dirty == 1u, "and so does a save that failed");
     m.failed = 0;
-    TEST_ASSERT(hive_flush(ixfs_hv_tree('Q'), path, &dirty) == 0 && dirty == 0u &&
-                    ixfs_hv_loads(path, (uint8_t *)buf, 16384u) == 'Q',
+    TEST_ASSERT(hive_flush(ixfs_hv_tree('P'), path, &dirty) == 0 && dirty == 0u &&
+                    ixfs_hv_loads(path, (uint8_t *)buf, 16384u) == 'P',
                 "which the next flush saves");
     (void)vfs_unmount(path[0]);
     ixfs_mc_release(vol);
@@ -4781,6 +4781,133 @@ static void test_hive_grows(void)
     ixfs_mc_release(vol);
 }
 
+/* A read notes its time as Linux's relatime does: a file read since it last changed, within a
+ * day, is read without a write; one that changed since, or was last read a day ago, gets one. */
+static void test_ixfs_read_is_no_write(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    static uint8_t data[2u * IXFS_BLOCK_SIZE];
+    char file[] = "Z:\\R.TXT";
+    struct vfs_node *n;
+    struct vfs_stat st;
+    filetime_t old;
+    uint32_t writes = 0, i, before;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    for (i = 0; i < sizeof(data); i++)
+        data[i] = (uint8_t)i;
+    n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n && vfs_write(n, 0, sizeof(data), data) == (int)sizeof(data) && vfs_flush(n) == 0,
+                "a file written and flushed");
+    if (n) {
+        before = m.writes;
+        for (i = 0; i < 3u; i++)
+            (void)vfs_read(n, i * 100u, 100u, data);
+        TEST_ASSERT(vfs_flush(n) == 0 && m.writes == before, "reads of it since it changed write nothing");
+        old.seconds = 1u;
+        TEST_ASSERT(n->ops->set_times &&
+                        n->ops->set_times(n, (const filetime_t *)0, (const filetime_t *)0, &old) == 0 &&
+                        vfs_flush(n) == 0, "its last read set before it last changed");
+        before = m.writes;
+        (void)vfs_read(n, 0, 100u, data);
+        TEST_ASSERT(vfs_flush(n) == 0 && m.writes > before && vfs_stat(file, &st) == 0 && st.atime > 1u,
+                    "a read then notes the time");
+        vfs_close(n);
+    }
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* The length of the file at PATH; 0 when it does not open. */
+static uint32_t ixfs_hv_size(const char *path)
+{
+    struct vfs_node *n = vfs_open(path, VFS_O_READ);
+    uint32_t size;
+
+    if (!n)
+        return 0;
+    size = (uint32_t)n->size;
+    vfs_close(n);
+    return size;
+}
+
+/* A save and the pages of its files it reads and compares: WORK[] from registry_test_work_end. */
+static int ixfs_hv_save_counted(const reg_key_t *key, const char *path, uint32_t *work)
+{
+    int rc;
+
+    registry_test_work_begin();
+    rc = hive_save((reg_key_t *)key, path);
+    (void)registry_test_work_end(work);
+    return rc;
+}
+
+/* What a save of a hive at PATH costs, after saves of 'P' and 'Q': an unchanged one reads the
+ * hive, the newer journal, which it needs whole, and the first page only of the older journal
+ * and of a backup, and writes nothing; one that changes a value compares each page once and
+ * reads the backup it deletes; after one that shrinks the hive, reads stop at its new end, not
+ * at the end of the file, which keeps its room to grow. */
+static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *work)
+{
+    TEST_SCRATCH_KBUF(buf, IXFS_HV_BUF);
+    char bak[24], log[24];
+    hive_log_header_t head;
+    reg_key_t *key;
+    uint32_t len = 0, pages, writes;
+    struct vfs_node *n;
+
+    while (path[len])
+        len++;
+    __builtin_memcpy(bak, path, len);
+    __builtin_memcpy(bak + len, ".bak", 5);
+    TEST_ASSERT_EQ(ixfs_hv_save(path, 'Q'), 0, "a second save, into the other journal");
+    pages = (registry_test_hive_bytes(path, (uint8_t *)buf, IXFS_HV_BUF) + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+    n = vfs_open(bak, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n && pages > 1u && registry_test_hive_bytes(path, (uint8_t *)buf, IXFS_HV_BUF) != 0 &&
+                vfs_write(n, 0, pages * HIVE_PAGE_SIZE, (const uint8_t *)buf) == (int)(pages * HIVE_PAGE_SIZE),
+                "and a backup of it an earlier build left");
+    if (n)
+        vfs_close(n);
+    TEST_ASSERT(ixfs_hv_save(path, 'Q') == 0 && ixfs_hv_journal(path, &head, log) == 0, "an unchanged save");
+    writes = m->writes;
+    TEST_ASSERT_EQ(ixfs_hv_save_counted(ixfs_hv_tree('Q'), path, work), 0, "and another");
+    TEST_ASSERT_EQ(m->writes - writes, 0u, "writes nothing");
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], pages + 1u + (head.page_count + 1u) + 2u,
+                   "reads the hive, the newer journal whole, and one page of the older and of the backup");
+    TEST_ASSERT_EQ(work[REG_WORK_PAGE_COMPARE], pages - 1u, "and compares each page of the hive once");
+
+    key = ixfs_hv_tree('Q');
+    key->values->data[0] = 'R';
+    TEST_ASSERT_EQ(ixfs_hv_save_counted(key, path, work), 0, "a save that changes one value");
+    TEST_ASSERT_EQ(work[REG_WORK_PAGE_COMPARE], pages - 1u, "compares each page once, to write only what changed");
+    TEST_ASSERT_EQ(vfs_name_state(bak), VFS_NAME_ABSENT, "and deletes the backup, whose body it read first");
+
+    s_hv_one = 1;
+    TEST_ASSERT_EQ(ixfs_hv_save(path, 'P'), 0, "a save of a smaller hive");
+    len = (registry_test_hive_bytes(path, (uint8_t *)buf, IXFS_HV_BUF) + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+    TEST_ASSERT(len != 0 && len < pages && ixfs_hv_size(path) >= pages * HIVE_PAGE_SIZE,
+                "which keeps the file, and its room to grow");
+    TEST_ASSERT(ixfs_hv_save(path, 'P') == 0 && ixfs_hv_journal(path, &head, log) == 0, "an unchanged save");
+    TEST_ASSERT_EQ(ixfs_hv_save_counted(ixfs_hv_tree('P'), path, work), 0, "and another");
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], len + 1u + (head.page_count + 1u) + 1u,
+                   "reads the hive no further than it is now");
+    s_hv_one = 0;
+}
+
 /* The work a lookup and a save do does not grow where it need not: a name is compared
  * with one of the same hash only, and a save sizes the tree once and sums it once. */
 static void test_hive_work_is_bounded(void)
@@ -4830,6 +4957,7 @@ static void test_hive_work_is_bounded(void)
     (void)registry_test_work_end(work);
     TEST_ASSERT_EQ(work[REG_WORK_MEASURE], 1u, "sizes the tree once");
     TEST_ASSERT_EQ(work[REG_WORK_CRC], 3u, "and sums its records, its header and its journal's once each");
+    ixfs_hv_save_costs(file, &m, work);
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }
@@ -4990,7 +5118,9 @@ static void test_hive_load_tries_next_copy(void)
         registry_test_work_begin();
         got = hive_load_best(a, k->key, &held, &stale, &kept, &older);
         (void)registry_test_work_end(work);
-        TEST_ASSERT_EQ(work[REG_WORK_CRC], 6u, "each journal's sum, and those of the hive without and with one");
+        TEST_ASSERT_EQ(work[REG_WORK_CRC], 7u,
+                       "each journal's sum, those of the hive without and with one, and its header's once more, "
+                       "to leave the room past its end unread");
         TEST_ASSERT(got == 1 && k->key->values && k->key->values->data[0] == 1u, "the hive, not its large journal");
         TEST_ASSERT(held == 1u && stale == 0, "not to be saved over the journal");
         (void)registry_test_value_pool_swap(REG_VALUE_POOL_SIZE);
@@ -6101,7 +6231,7 @@ static void test_hive_flush_after_a_save_that_fails(void)
         TEST_SKIP("no free drive letter");
         return;
     }
-    TEST_KLOG_EXPECT("hive", "cannot be finished; not saved");
+    TEST_KLOG_EXPECT("hive", "Journal write failed for");
     TEST_KLOG_EXPECT("registry", "Flush FAILED for hive");
     /* A power cut while the folder was made: its name is there, its inode is not. */
     __builtin_memcpy(torn, "Z:\\Config", sizeof(torn));
@@ -6114,7 +6244,7 @@ static void test_hive_flush_after_a_save_that_fails(void)
     TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "whose name is left without it");
     file[0] = torn[0] = ixfs_hv_letter(vol);
     TEST_ASSERT_EQ(vfs_name_state(torn), VFS_NAME_ABSENT, "and is no folder");
-    TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "holds a hive");
+    TEST_ASSERT(ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'O') == 0, "holds a hive, and both its journals");
     was = registry_test_hive_wire(1);
     for (i = 0; i < REG_HIVE_COUNT; i++)
         marks[i] = (uint8_t)registry_test_hive_dirty_swap(i, 0);
@@ -8234,6 +8364,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a file's next block goes on from its last", test_ixfs_alloc_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a run is found past full groups", test_ixfs_alloc_skips_full_groups, TEST_CAT_FS);
     test_suite_register_cat("Registry: a save does its work once", test_hive_work_is_bounded, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a read is no write", test_ixfs_read_is_no_write, TEST_CAT_FS);
     test_suite_register_cat("Registry: a copy with no room gives way", test_hive_load_tries_next_copy, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: damaged after its last save", test_hive_damaged_later, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: saves of one page", test_hive_one_page_saves, TEST_CAT_FS);

@@ -29,6 +29,19 @@ static int ixfs_file_close(struct vfs_node *node)
     return 0;
 }
 
+/* Note that V was read, as Linux's relatime does: only when it changed since it was last read or
+ * the last note is a day old, so a read is not a write each time. */
+static void ixfs_note_read(struct ixfs_volume *vol, struct ixfs_vnode *v)
+{
+    const uint32_t now = (uint32_t)uptime();
+
+    if (v->inode.i_atime >= v->inode.i_mtime && v->inode.i_atime <= now &&
+        now - v->inode.i_atime < IXFS_ATIME_INTERVAL)
+        return;
+    v->inode.i_atime = now;
+    ixfs_write_inode(vol, v->ino, &v->inode);
+}
+
 static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
                           uint32_t size, uint8_t *buffer)
 {
@@ -52,8 +65,7 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
         uint32_t i;
         for (i = 0; i < size; i++)
             buffer[i] = src[offset + i];
-        v->inode.i_atime = (uint32_t)uptime();
-        ixfs_write_inode(vol, v->ino, &v->inode);
+        ixfs_note_read(vol, v);
         return (int)size;
     }
 
@@ -106,11 +118,8 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
 
     kfree(data_buf);
 
-    /* Update access time */
-    if (bytes_read > 0) {
-        v->inode.i_atime = (uint32_t)uptime();
-        ixfs_write_inode(vol, v->ino, &v->inode);
-    }
+    if (bytes_read > 0)
+        ixfs_note_read(vol, v);
 
     return (int)bytes_read;
 }
@@ -327,6 +336,8 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
 static int ixfs_vfs_stat(struct vfs_node *node, struct vfs_stat *st);
 static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size);
 static int ixfs_vfs_flush(struct vfs_node *node);
+static int ixfs_l_set_attr(struct vfs_node *n, uint32_t a);
+static int ixfs_l_set_times(struct vfs_node *n, const filetime_t *c, const filetime_t *m, const filetime_t *a);
 
 /* Every operation on a volume runs under its lock (see ixfs_internal.h);
  * the unlocked bodies call each other directly, never through a table. */
@@ -482,8 +493,8 @@ struct vfs_ops ixfs_file_ops = {
     .truncate = ixfs_l_truncate,
     .mkdir   = (void *)0,
     .rmdir   = (void *)0,
-    .set_attr = (void *)0,
-    .set_times = (void *)0,
+    .set_attr = ixfs_l_set_attr,      /* a file's times and attributes are set as a folder's */
+    .set_times = ixfs_l_set_times,
     .flush   = ixfs_l_flush,
     .name    = ixfs_l_name,
     .volume_label = ixfs_l_volume_label,

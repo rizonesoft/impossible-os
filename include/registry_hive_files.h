@@ -74,6 +74,7 @@ typedef struct {
     uint8_t      alone[HIVE_COPIES]; /* a journal that makes a whole hive by itself (hive_set_alone) */
     uint8_t      absent;            /* bit per copy: no file of that name */
     uint8_t      bad;               /* bit per copy: a complete journal that makes no whole hive */
+    uint8_t      part;              /* bit per copy: only its first page is read (hive_set_body) */
     uint8_t      unsure;            /* something that may be newer is not known */
 } hive_set_t;
 

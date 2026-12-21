@@ -1291,3 +1291,9 @@ A: (run decision, 2026-12-21) No. IXFS proves a block by one CRC over the whole 
 Rounds 1 to 3 of section 9's review each found a sequence of failed or cut saves after which the save wrote over the one journal that still held a whole state: a journal number, a matching hive number or "the other one" was taken as proof of what a file holds.
 
 A: (run decision, 2026-12-21) The save decides from what each journal rebuilds by itself, laid alone and proved by the hive's checksums (hive_set_alone), never from a number. It never writes over the journal its loaded state came from; beside a hive that loaded it writes a journal that rebuilds nothing by itself, else the older; it writes over one of two self-sufficient journals only after rewriting a hive that was not whole; an unchanged save is skipped only while such a journal holds the hive's state. Regression: the cut-and-loss test of every write with an entry of an earlier build over a damaged hive, and two FAT32 sequences of failed saves. Reversal: drop hive_set_alone and choose by number again; one lay of each journal per save is the cost kept.
+
+## Q179 (02-kernel-core/TODO-35 section 10): when does an IXFS read note the file's access time?
+
+An unchanged registry save read its files and then flushed them: every IXFS read wrote the inode's access time, so a save that changed nothing still wrote five blocks.
+
+A: (run decision, 2026-12-21) As Linux's relatime, the default on Linux since 2.6.30: a read notes the time only when the file changed since its last noted read, the noted time is in the future, or it is a day old (IXFS_ATIME_INTERVAL). Windows turned last-access updates off by default in Vista, and has managed them by volume size since Windows 10 1803. Reversal: one function in ixfs_ops.c (ixfs_note_read), and the test that a read is no write.

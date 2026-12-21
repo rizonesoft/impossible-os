@@ -12955,6 +12955,39 @@ static void test_fat32_hive_retry_after_failed_header(void)
     hx_close(&h);
 }
 
+/* A save reads the rest of a journal or of the backup only when it needs it: a page past the
+ * first that does not read then refuses the save, as an unreadable first page does, and the save
+ * writes and deletes nothing. */
+static void test_fat32_hive_late_read_refuses(void)
+{
+    static struct hx_fixture h;
+    static uint8_t file[HX_FILE];
+    uint32_t p;
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
+    p = hx_log_at(&h, 0) == 'P' ? 0 : 1u;
+    hx_unreadable(&h, h.log[p]);
+    h.fx.fail_read_lba += HIVE_PAGE_SIZE / 512u;
+    TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save for which the newest journal's second page does not read is refused");
+    hx_unreadable(&h, (const char *)0);
+    TEST_ASSERT(hx_at(h.hive) == 'P' && hx_log_at(&h, p) == 'P' && hx_log_at(&h, 1u - p) == 'O',
+                "having written no copy");
+
+    TEST_ASSERT(hx_read(h.hive, 0, HX_FILE, file) == (int)HX_FILE && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
+                "a backup an earlier build left");
+    hx_unreadable(&h, h.bak);
+    h.fx.fail_read_lba += HIVE_PAGE_SIZE / 512u;
+    TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save whose backup reads only its first page is refused");
+    hx_unreadable(&h, (const char *)0);
+    TEST_ASSERT(hx_at(h.hive) == 'P' && hx_at(h.bak) == 'P', "and keeps it, and the hive as it was");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && vfs_name_state(h.bak) == VFS_NAME_ABSENT && hx_at(h.hive) == 'Q',
+                "once it reads a save succeeds, and deletes it");
+    hx_close(&h);
+}
+
 /* Two saves that fail one after the other leave a whole journal the next save keeps: the one
  * whose number is the hive's but whose pages make nothing is what it writes. A page of a journal
  * whose bytes lie past the hive's end costs nothing when it cannot be read; a hive whose pages do
@@ -13979,6 +14012,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive save after a failed header writes the hive first",
                             test_fat32_hive_retry_after_failed_header, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a page of a copy read late that fails refuses the save",
+                            test_fat32_hive_late_read_refuses, TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive put back with the number of its journal",

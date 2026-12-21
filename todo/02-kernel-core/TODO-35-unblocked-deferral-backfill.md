@@ -62,7 +62,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   7   | Two alternating registry journals                                                             | §1               |  [x]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk                                             | §1               |  [ ]   |
 | 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery                               | §7               |  [x]   |
-| 💎  |  10   | The cost of saving and loading a hive                                                         | §9               |  [ ]   |
+| 💎  |  10   | The cost of saving and loading a hive                                                         | §9               |  [x]   |
 | 💎  |  11   | Review follow-up 2: Two Alternating Registry Journals -- 3 left when its review chain stopped | §9               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
@@ -445,23 +445,28 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
 
-- [ ] Healthy loads and unchanged saves eagerly read the entire backup
-  - P2, performance pass at `12e26d08d`, `src/kernel/registry_hive_files.c:583-588`; read the backup only when recovery or a changed save needs it
-- [ ] Each unchanged page is compared against the same main image three times
-  - P3, same pass, `src/kernel/registry_hive_files.c:850-877`; compare once when the two bases are one buffer and keep the changed pages for the main write
-- [ ] Every save reserves a full-image journal buffer before detecting a no-op
-  - P3, same pass, `src/kernel/registry_hive_files.c:947-956`; allocate the journal only once a save knows which pages changed
-- [ ] Healthy operations read both installed journal payloads before deciding whether replay is needed
-  - P3, performance pass at `43c62db7f`, `src/kernel/registry_hive_files.c:599-621`; read a journal's pages only once replay is chosen
-- [ ] The journal probe still reads each first disk block twice
-  - P3, performance pass at `80687e3db`, `src/kernel/registry_hive_files.c:222-238`; keep the first page read and go on from it
-- [ ] Shrinking a hive leaves its historical maximum read cost in place
-  - P2, performance pass at `43c62db7f`; a hive that shrank is read at its old file length at every save and start
-  - Tried in 59e8d7e3b and reverted in 977c4d261: bound only by a header whose checksum holds, keep the backup's growth room in the image, and reuse the header page instead of reading it twice
+- [x] Healthy loads and unchanged saves eagerly read the entire backup
+  - P2, performance pass at `12e26d08d`; `hive_set_read` reads the backup's first page only (`part`), and `hive_set_body` reads the rest when recovery lays it or a save is about to delete it
+- [x] Each unchanged page is compared against the same main image three times
+  - P3, same pass; `hive_compare` compares each page once into a map, and `hive_write_over` writes from that map
+- [x] Every save reserves a full-image journal buffer before detecting a no-op
+  - P3, same pass; `hive_save_once` allocates the journal only once the compare finds a change
+- [x] Healthy operations read both installed journal payloads before deciding whether replay is needed
+  - P3, performance pass at `43c62db7f`; a journal's pages are read when it is laid (`hive_set_next`, `hive_set_alone_one`), and a body whose first page changed since is a read that fails
+- [x] The journal probe still reads each first disk block twice
+  - P3, performance pass at `80687e3db`; `hive_read_bytes` keeps the probe's bytes and reads on from them
+- [x] Shrinking a hive leaves its historical maximum read cost in place
+  - P2, performance pass at `43c62db7f`; the hive is read to the end its header gives only when that header's checksum holds, and the file keeps its length and its room to grow
+  - The attempt reverted in 977c4d261 trusted an unchecked length, lost the growth room and read the header twice; this one does none of those
+
+- [x] A late read of a journal's or the backup's pages that fails refuses the save, and nothing is written
+  - plan pass at `429db686e`; `test_fat32_hive_late_read_refuses`
+- [x] An IXFS read writes the access time only as Linux's relatime does (`todo/answers.md` Q179), so an unchanged save writes nothing
+- [x] IXFS files take SetFileTime and SetFileAttributes: `ixfs_file_ops` had no `set_times` or `set_attr`, so both failed on every file
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
 
-- [ ] Commit: "registry: a save and a load do only the work their change needs"
+- [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---
 

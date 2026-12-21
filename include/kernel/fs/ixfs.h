@@ -53,6 +53,7 @@ struct ixfs_block_group {
 #define IXFS_EXTENT_OVERFLOW 0x01 /* flag: overflow extent block in use */
 #define IXFS_INLINE          0x02 /* flag: data stored inline in inode (≤48 B) */
 #define IXFS_INLINE_MAX      48   /* max bytes for inline storage (sizeof i_extents) */
+#define IXFS_ATIME_INTERVAL  86400u  /* a read notes its time at most once a day, as Linux's relatime */
 
 /* Max blocks addressable via 4 inline extents: each can cover up to 2^32 blocks
  * With overflow tree: effectively unlimited */
