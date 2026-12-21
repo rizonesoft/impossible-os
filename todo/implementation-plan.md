@@ -434,8 +434,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | none       |    10 |
-| [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     3 |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | none       |    21 |
+| [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     4 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
 | [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                               | none       |    14 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    15 |
@@ -2088,7 +2088,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T05 §11` | Internal Migration -- `vfs_open` → `CreateFile`                         | none  |     4 |
 | [ ]  | `D05 T05 §12` | File Change Notifications                                               | none  |     8 |
 | [ ]  | `D05 T05 §14` | `DeviceIoControl` + FSCTL Dispatch + Oplock Ioctls                      | none  |    10 |
-| [ ]  | `D05 T06 §2`  | Extended Inode v3                                                       | none  |     8 |
+| [ ]  | `D05 T06 §2`  | Extended Inode v3                                                       | none  |     9 |
 | [ ]  | `D05 T06 §4`  | Alternate Data Streams (ADS)                                            | none  |     9 |
 | [ ]  | `D05 T06 §5`  | Security Descriptors                                                    | none  |     8 |
 | [ ]  | `D05 T06 §6`  | Hard Links                                                              | none  |     6 |

@@ -907,11 +907,6 @@ static NTSTATUS NtYieldExecution(void)
  * ----------------------------------------------------------------------- */
 
 /* Convert VFS seconds-since-boot to FILETIME */
-static FILETIME dirq_vfs_to_filetime(uint32_t secs)
-{
-    FILETIME base = 133800288000000000ULL;  /* 2026-01-01 in FILETIME */
-    return base + (uint64_t)secs * FILETIME_TICKS_PER_SECOND;
-}
 
 /* An entry is listed when the expression matches its name or, as FastFAT
  * matches, the 8.3 alias the disk stores for it. */
@@ -1232,9 +1227,9 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
             /* Fill the entry */
             {
                 uint8_t *dst = buf + offset;
-                FILETIME ct = dirq_vfs_to_filetime(st.ctime);
-                FILETIME at = dirq_vfs_to_filetime(st.atime);
-                FILETIME wt = dirq_vfs_to_filetime(st.mtime);
+                FILETIME ct = nt_file_vfs_time(st.ctime);
+                FILETIME at = nt_file_vfs_time(st.atime);
+                FILETIME wt = nt_file_vfs_time(st.mtime);
                 uint64_t eof = st.size;
                 uint64_t alloc = (eof + 4095) & ~(uint64_t)4095;
                 uint32_t attrs = ((st.type & VFS_DIRECTORY) != 0)

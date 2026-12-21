@@ -107,7 +107,7 @@ struct vfs_node;
 struct vfs_stat {
     uint64_t size;       /* file size in bytes */
     uint8_t  type;       /* VFS_FILE or VFS_DIRECTORY */
-    uint32_t ctime;      /* creation time (seconds since boot) */
+    uint32_t ctime;      /* creation time, Unix seconds; 0 when not kept */
     uint32_t mtime;      /* modification time */
     uint32_t atime;      /* access time */
     uint32_t blocks;     /* number of disk blocks used */

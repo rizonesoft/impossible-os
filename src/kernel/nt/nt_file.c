@@ -70,14 +70,9 @@ static FILE_OBJECT *file_from_handle(HANDLE h)
     return file_from_handle_entry(h, (HANDLE_TABLE_ENTRY *)0);
 }
 
-/* Convert VFS seconds-since-boot to FILETIME (100-ns ticks since 1601).
- * Adds boot epoch offset: boot_epoch_filetime() returns the FILETIME of
- * system boot. If unavailable, returns a fixed 2026 epoch. */
-static FILETIME vfs_seconds_to_filetime(uint32_t secs)
+FILETIME nt_file_vfs_time(uint32_t secs)
 {
-    /* Approximate: use 2026-01-01 00:00:00 UTC as epoch fallback */
-    FILETIME base = 133800288000000000ULL;  /* 2026-01-01 in FILETIME */
-    return base + (uint64_t)secs * FILETIME_TICKS_PER_SECOND;
+    return filetime_from_unix_seconds_checked(secs);
 }
 
 /* A decoded native path as the VFS takes it: the \\??\\ prefix of the DOS
@@ -452,10 +447,10 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         ps = nt_file_fill_stat(fo, &st);
         if (!NT_SUCCESS(ps))
             return ps;
-        bi.CreationTime = vfs_seconds_to_filetime(st.ctime);
-        bi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
-        bi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
-        bi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
+        bi.CreationTime = nt_file_vfs_time(st.ctime);
+        bi.LastAccessTime = nt_file_vfs_time(st.atime);
+        bi.LastWriteTime = nt_file_vfs_time(st.mtime);
+        bi.ChangeTime = nt_file_vfs_time(st.mtime);
         bi.FileAttributes = ((st.type & VFS_DIRECTORY) != 0)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         return nt_file_reply(iosb, info, &bi, sizeof(bi), sizeof(bi), STATUS_SUCCESS);
@@ -523,10 +518,10 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         ps = nt_file_fill_stat(fo, &st);
         if (!NT_SUCCESS(ps))
             return ps;
-        noi.CreationTime = vfs_seconds_to_filetime(st.ctime);
-        noi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
-        noi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
-        noi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
+        noi.CreationTime = nt_file_vfs_time(st.ctime);
+        noi.LastAccessTime = nt_file_vfs_time(st.atime);
+        noi.LastWriteTime = nt_file_vfs_time(st.mtime);
+        noi.ChangeTime = nt_file_vfs_time(st.mtime);
         noi.AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
         noi.EndOfFile = st.size;
         noi.FileAttributes = ((st.type & VFS_DIRECTORY) != 0)
@@ -1211,10 +1206,10 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
     {
         FILE_BASIC_INFORMATION kbi;
 
-        kbi.CreationTime = vfs_seconds_to_filetime(st.ctime);
-        kbi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
-        kbi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
-        kbi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
+        kbi.CreationTime = nt_file_vfs_time(st.ctime);
+        kbi.LastAccessTime = nt_file_vfs_time(st.atime);
+        kbi.LastWriteTime = nt_file_vfs_time(st.mtime);
+        kbi.ChangeTime = nt_file_vfs_time(st.mtime);
         kbi.FileAttributes = ((st.type & VFS_DIRECTORY) != 0)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         kbi._pad = 0;

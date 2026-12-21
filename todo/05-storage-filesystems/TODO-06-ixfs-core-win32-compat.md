@@ -120,6 +120,7 @@ Grow inode from 128 → 256 bytes. Add 10 new Win32-compatibility fields. Bump `
 - [ ] Update `#define IXFS_VERSION 3`; update `IXFS_INODES_PER_BLOCK` → will now compute as `4096 / 256 = 16`
 - [ ] Mount check: in `ixfs_init()`, if `sb.s_version == 2`: log `[IXFS] v2 volume mounted read-only (upgrade with ixfs_upgrade_v3)`; set `vol->read_only = 1`; return handle. If `sb.s_version < 2` or `> 3`: return error.
 - [ ] Zero-init all new fields in `ixfs_inode_create()` (no garbage in new slots)
+- [ ] `ixfs_vfs_set_attr` keeps hidden, system and the other Win32 attributes in `i_win32_attrs`; a v2 inode keeps read-only alone, as its write bits, and refuses the rest
 - [ ] Update `ixfs_format()` to write v3 superblock with `s_version = 3`
 - [ ] `_Static_assert(sizeof(struct ixfs_inode) == 256, ...)` -- compile-time guard
 - [ ] Update `vfs_init()` to return `boot_result_t` instead of `void` -- moved from TODO-01 §8

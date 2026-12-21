@@ -33,13 +33,16 @@ static int ixfs_file_close(struct vfs_node *node)
  * the last note is a day old, so a read is not a write each time. */
 static void ixfs_note_read(struct ixfs_volume *vol, struct ixfs_vnode *v)
 {
-    const uint32_t now = (uint32_t)uptime();
+    const uint32_t now = ixfs_now();
+    struct ixfs_inode staged;
 
-    if (v->inode.i_atime >= v->inode.i_mtime && v->inode.i_atime <= now &&
-        now - v->inode.i_atime < IXFS_ATIME_INTERVAL)
+    if (vol->read_only || (v->inode.i_atime >= v->inode.i_mtime && v->inode.i_atime <= now &&
+                           now - v->inode.i_atime < IXFS_ATIME_INTERVAL))
         return;
-    v->inode.i_atime = now;
-    ixfs_write_inode(vol, v->ino, &v->inode);
+    staged = v->inode;              /* the cached inode changes only with the one on the disk */
+    staged.i_atime = now;
+    if (ixfs_write_inode(vol, v->ino, &staged) == 0)
+        v->inode.i_atime = now;
 }
 
 static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
@@ -207,7 +210,7 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
                 dst[offset + i] = buffer[i];
             if (end > v->inode.i_size)
                 v->inode.i_size = (uint32_t)end;
-            v->inode.i_mtime = (uint32_t)uptime();
+            v->inode.i_mtime = ixfs_now();
             v->inode.i_atime = v->inode.i_mtime;
             if (ixfs_write_inode(vol, v->ino, &v->inode) != 0) {
                 v->inode = before;
@@ -295,7 +298,7 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     }
 
     if (bytes_written != 0u) {
-        v->inode.i_mtime = (uint32_t)uptime();
+        v->inode.i_mtime = ixfs_now();
         v->inode.i_atime = v->inode.i_mtime;
     }
 
@@ -906,7 +909,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
                       : (IXFS_S_FILE | IXFS_PERM_FILE);
     new_inode.i_links = 1;
     {
-        uint32_t now = (uint32_t)uptime();
+        uint32_t now = ixfs_now();
         new_inode.i_ctime = now;
         new_inode.i_mtime = now;
         new_inode.i_atime = now;
@@ -1215,7 +1218,7 @@ int ixfs_rename(struct vfs_node *parent, const char *old_name,
         ixfs_hash_free(pv);
 
         /* Update parent timestamps */
-        pv->inode.i_mtime = (uint32_t)uptime();
+        pv->inode.i_mtime = ixfs_now();
         ixfs_write_inode(vol, pv->ino, &pv->inode);
     }
     kfree(data_buf);
@@ -1351,7 +1354,7 @@ static int ixfs_shrink(struct ixfs_volume *vol, struct ixfs_vnode *v, uint64_t n
     staged.i_extent_count = (uint8_t)ei;
     staged.i_size = new_size;
     staged.i_blocks = new_blocks;
-    staged.i_mtime = (uint32_t)uptime();
+    staged.i_mtime = ixfs_now();
 
     if (ixfs_write_inode(vol, v->ino, &staged) != 0 || ixfs_cache_flush(vol) != 0) {
         (void)ixfs_write_inode(vol, v->ino, &before);
@@ -1412,7 +1415,7 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
         v->inode.i_size = new_size;
     }
 
-    v->inode.i_mtime = (uint32_t)uptime();
+    v->inode.i_mtime = ixfs_now();
     node->size = v->inode.i_size;
     return ixfs_write_inode(vol, v->ino, &v->inode) == 0 ? 0 : -1;
 }
@@ -1429,22 +1432,34 @@ static int ixfs_vfs_rmdir(struct vfs_node *parent, const char *name)
     return ixfs_unlink(parent, name);
 }
 
-/* VFS-compatible set_attr: update permission bits in inode i_mode */
+/* VFS set_attr: the Windows attributes a file or folder gets (FILE_ATTRIBUTE_*). A v2 inode keeps
+ * read-only alone, as the owner's write bit (a read-only file is one nobody may write); archive
+ * and normal say nothing it keeps. Hidden, system and the rest wait for the v3 inode's Win32
+ * attribute field (i_win32_attrs): until then they are refused, not dropped. The times stay:
+ * setting attributes is no write to the file. */
+#define IXFS_ATTR_KEPT (VFS_ATTR_READONLY | VFS_ATTR_ARCHIVE | 0x10u /* directory */ | 0x80u /* normal */)
 static int ixfs_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
 {
     struct ixfs_vnode *v;
+    struct ixfs_inode staged;
+    const uint16_t write = IXFS_S_IWUSR | IXFS_S_IWGRP | IXFS_S_IWOTH;
+
     if (!node || !node->fs_data)
         return -1;
-
     v = (struct ixfs_vnode *)node->fs_data;
-    if (v->vol->read_only)
+    if (v->vol->read_only || (attributes & ~IXFS_ATTR_KEPT))
         return -1;
-
-    /* Update lower 12 bits (permissions), preserve type bits */
-    v->inode.i_mode = (v->inode.i_mode & IXFS_S_TYPEMASK)
-                    | (uint16_t)(attributes & 0x0FFF);
-    v->inode.i_mtime = (uint32_t)uptime();
-    return ixfs_write_inode(v->vol, v->ino, &v->inode) == 0 ? 0 : -1;
+    staged = v->inode;              /* published only once it is on the disk */
+    if (attributes & VFS_ATTR_READONLY)
+        staged.i_mode = (uint16_t)(staged.i_mode & ~write);
+    else if (!(staged.i_mode & IXFS_S_IWUSR))
+        staged.i_mode = (uint16_t)(staged.i_mode | IXFS_S_IWUSR);
+    if (staged.i_mode == v->inode.i_mode)
+        return 0;
+    if (ixfs_write_inode(v->vol, v->ino, &staged) != 0)
+        return -1;
+    v->inode = staged;
+    return 0;
 }
 
 /* VFS-compatible set_times: update inode timestamps selectively */
@@ -1461,14 +1476,20 @@ static int ixfs_vfs_set_times(struct vfs_node *node,
     if (v->vol->read_only)
         return -1;
 
-    if (ctime_p)
-        v->inode.i_ctime = ctime_p->seconds;
-    if (mtime_p)
-        v->inode.i_mtime = mtime_p->seconds;
-    if (atime_p)
-        v->inode.i_atime = atime_p->seconds;
+    {
+        struct ixfs_inode staged = v->inode;    /* published only once it is on the disk */
 
-    return ixfs_write_inode(v->vol, v->ino, &v->inode) == 0 ? 0 : -1;
+        if (ctime_p)
+            staged.i_ctime = ctime_p->seconds;
+        if (mtime_p)
+            staged.i_mtime = mtime_p->seconds;
+        if (atime_p)
+            staged.i_atime = atime_p->seconds;
+        if (ixfs_write_inode(v->vol, v->ino, &staged) != 0)
+            return -1;
+        v->inode = staged;
+    }
+    return 0;
 }
 
 /* VFS-compatible flush: flush bitmap and superblock to disk */

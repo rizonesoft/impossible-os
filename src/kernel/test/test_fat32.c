@@ -5357,6 +5357,8 @@ static void test_nt_basic_info_zero_means_unchanged(void)
     TEST_ASSERT(s_seen_times[1] != (filetime_t *)0, "the given write time present");
     TEST_ASSERT(s_seen_times[2] == (filetime_t *)0, "and zero access time as NULL");
     TEST_ASSERT_EQ(s_attr_calls, 1u, "zero attributes are not applied");
+    TEST_ASSERT(nt_file_vfs_time(961070400u) == bi.LastWriteTime && nt_file_vfs_time(0) == 0,
+                "a time set reads back as the same FILETIME, and one not kept as none");
 
     bi.FileAttributes = FAT32_ATTR_HIDDEN;
     ops.set_times = (void *)0;
@@ -12985,6 +12987,61 @@ static void test_fat32_hive_late_read_refuses(void)
     TEST_ASSERT(hx_at(h.hive) == 'P' && hx_at(h.bak) == 'P', "and keeps it, and the hive as it was");
     TEST_ASSERT(hx_save(&h, 'Q') == 0 && vfs_name_state(h.bak) == VFS_NAME_ABSENT && hx_at(h.hive) == 'Q',
                 "once it reads a save succeeds, and deletes it");
+
+    /* A save that reached the hive and not its journal's mark: the mark is the last thing a
+     * save that goes on writes, after every read it needs. */
+    {
+        static const uint32_t none;
+        uint32_t mark = 1;
+
+        p = hx_log_at(&h, 0) == 'Q' ? 0 : 1u;
+        TEST_ASSERT(hx_write(h.log[p], 12u, 4u, &none) == 4 && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
+                    "the newest journal not marked as in the hive, and a backup again");
+        hx_unreadable(&h, h.bak);
+        h.fx.fail_read_lba += HIVE_PAGE_SIZE / 512u;
+        TEST_ASSERT(hx_save(&h, 'R') != 0, "a save whose backup reads only its first page is refused");
+        hx_unreadable(&h, (const char *)0);
+        TEST_ASSERT(hx_read(h.log[p], 12u, 4u, &mark) == 4 && mark == 0,
+                    "before it marks the journal: it has written nothing");
+        TEST_ASSERT(hx_save(&h, 'R') == 0 && hx_read(h.log[p], 12u, 4u, &mark) == 4 && mark == HIVE_LOG_INSTALLED,
+                    "the next one that reads marks it, and saves");
+    }
+    hx_close(&h);
+}
+
+/* A file a save read the first page of, then changed by another before the save reads the rest,
+ * is not the one it read: the save is refused and the file kept, never deleted as one that is
+ * not a hive. */
+static struct hx_fixture *s_hx_changed;
+
+static void hx_replace_backup(const char *path)
+{
+    static const uint8_t few[100];
+
+    if (!s_hx_changed || __builtin_strcmp(path, s_hx_changed->bak) != 0)
+        return;
+    s_hx_changed = (struct hx_fixture *)0;
+    (void)vfs_unlink(path);
+    (void)hx_write(path, 0, sizeof(few), few);
+}
+
+static void test_fat32_hive_changed_between_reads(void)
+{
+    static struct hx_fixture h;
+    static uint8_t file[HX_FILE];
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
+    TEST_ASSERT(hx_read(h.hive, 0, HX_FILE, file) == (int)HX_FILE && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
+                "a backup an earlier build left");
+    s_hx_changed = &h;
+    registry_test_hive_before_body(hx_replace_backup);
+    TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save whose backup is made a short file between its reads is refused");
+    registry_test_hive_before_body((void (*)(const char *))0);
+    TEST_ASSERT(s_hx_changed == (struct hx_fixture *)0 && vfs_name_state(h.bak) != VFS_NAME_ABSENT &&
+                hx_at(h.hive) == 'P', "the backup was changed, and is kept with the hive as it was");
     hx_close(&h);
 }
 
@@ -14014,6 +14071,8 @@ void test_register_fat32(void)
                             test_fat32_hive_retry_after_failed_header, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a page of a copy read late that fails refuses the save",
                             test_fat32_hive_late_read_refuses, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a hive file changed between two reads of a save is kept",
+                            test_fat32_hive_changed_between_reads, TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive put back with the number of its journal",

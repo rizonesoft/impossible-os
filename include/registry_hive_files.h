@@ -109,6 +109,8 @@ int hive_files_save(const char *path, const char *name, hive_image_t *img);
 void registry_test_hive_stop_after_journal(void);
 /* Once: the next check of what a journal makes by itself finds no memory. */
 void registry_test_hive_alone_no_memory(void);
+/* Call FN with the path of each file whose rest a save or load is about to read, after its first page. */
+void registry_test_hive_before_body(void (*fn)(const char *path));
 void registry_test_count_work(enum reg_work what);
 #endif
 

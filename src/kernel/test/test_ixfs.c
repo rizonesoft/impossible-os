@@ -4826,6 +4826,35 @@ static void test_ixfs_read_is_no_write(void)
         (void)vfs_read(n, 0, 100u, data);
         TEST_ASSERT(vfs_flush(n) == 0 && m.writes > before && vfs_stat(file, &st) == 0 && st.atime > 1u,
                     "a read then notes the time");
+        {
+            struct ixfs_vnode *v = (struct ixfs_vnode *)n->fs_data;
+            const uint16_t write = IXFS_S_IWUSR | IXFS_S_IWGRP | IXFS_S_IWOTH;
+            const uint32_t now = ixfs_now();
+            filetime_t at = { 1700000000u }, late = { 5u };
+            const uint16_t type = (uint16_t)(v->inode.i_mode & IXFS_S_TYPEMASK);
+
+            TEST_ASSERT(st.atime + 2u >= now && st.atime <= now + 2u, "in Unix seconds, as the VFS and NT read them");
+            TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &at, (const filetime_t *)0) == 0 &&
+                            vfs_flush(n) == 0 && vfs_stat(file, &st) == 0 && st.mtime == at.seconds,
+                        "a write time set reads back");
+            before = m.writes;
+            (void)vfs_read(n, 0, 100u, data);
+            TEST_ASSERT(vfs_flush(n) == 0 && m.writes == before,
+                        "and a read after a write time in the past writes nothing");
+            vol->test_write_fail_in = 1u;
+            TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &late, (const filetime_t *)0) != 0 &&
+                            vfs_stat(file, &st) == 0 && st.mtime == at.seconds,
+                        "a time whose write fails is not what a stat reads");
+            vol->test_write_fail_in = 0;
+            TEST_ASSERT(n->ops->set_attr && n->ops->set_attr(n, VFS_ATTR_READONLY) == 0 && !(v->inode.i_mode & write) &&
+                            (v->inode.i_mode & IXFS_S_TYPEMASK) == type && vfs_stat(file, &st) == 0 &&
+                            st.mtime == at.seconds,
+                        "read-only takes every write bit, and leaves the type and the write time");
+            TEST_ASSERT(n->ops->set_attr(n, VFS_ATTR_HIDDEN) != 0 && !(v->inode.i_mode & write),
+                        "hidden, which a v2 inode cannot keep, is refused and changes nothing");
+            TEST_ASSERT(n->ops->set_attr(n, 0x80u /* normal */) == 0 && (v->inode.i_mode & IXFS_S_IWUSR),
+                        "normal gives the owner write again");
+        }
         vfs_close(n);
     }
     (void)vfs_unmount(file[0]);
@@ -4895,6 +4924,8 @@ static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *wor
     TEST_ASSERT_EQ(ixfs_hv_save_counted(key, path, work), 0, "a save that changes one value");
     TEST_ASSERT_EQ(work[REG_WORK_PAGE_COMPARE], pages - 1u, "compares each page once, to write only what changed");
     TEST_ASSERT_EQ(vfs_name_state(bak), VFS_NAME_ABSENT, "and deletes the backup, whose body it read first");
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], 2u * pages + 1u + (head.page_count + 1u) + 2u,
+                   "reads the hive, the newer journal whole, one page of the older, and all of the backup");
 
     s_hv_one = 1;
     TEST_ASSERT_EQ(ixfs_hv_save(path, 'P'), 0, "a save of a smaller hive");
@@ -5582,6 +5613,132 @@ static void test_hive_kept_backup_needs_no_memory(void)
     }
     TEST_ASSERT(!refused && i > 10u && bad == 0u, "a save is refused each allocation in turn");
     TEST_ASSERT_EQ(lost, 0u, "and the backup is always there");
+    ixfs_mc_release(vol);
+}
+
+/* What a save keeps of the copies beside a hive. An entry of some pages an earlier build made:
+ * over a hive whose header proves a shorter length than the pages the entry leaves to it, those
+ * pages are read all the same, from the file; over the backup, beside a whole hive, it makes the
+ * last save without the hive, so the next save writes over the older journal, not over it. A
+ * journal of a hive for a newer system is written over by no save. And bytes past the end of the
+ * hive in its last page make no unchanged save a write. */
+static void test_hive_earlier_entry(void)
+{
+    enum { BLOCKS = 160, FILE_MAX = 65536 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf_mem, FILE_MAX);
+    TEST_SCRATCH_KBUF(was_mem, FILE_MAX);
+    TEST_SCRATCH_KBUF(ent_mem, FILE_MAX);
+    uint8_t *buf = (uint8_t *)buf_mem, *was = (uint8_t *)was_mem, *ent = (uint8_t *)ent_mem;
+    hive_log_header_t *lg = (hive_log_header_t *)ent;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\E.HIV", bak[] = "Z:\\E.HIV.bak", log[24];
+    static hive_log_header_t hdr;
+    uint32_t writes = 0, len, got, pages, p, k;
+    hive_header_t *h;
+    reg_key_t *key;
+    reg_value_t *val;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = bak[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+
+    /* Its first two pages, over a hive whose header says one page of records. */
+    key = ixfs_hv_tree('a');
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a hive of several pages");
+    len = ixfs_hv_whole_file(file, was, FILE_MAX, 0);
+    TEST_ASSERT(len >= 3u * HIVE_PAGE_SIZE && ixfs_hv_journal(file, &hdr, log) == 0 &&
+                ixfs_hv_whole_file(log, ent, HIVE_PAGE_SIZE, 0) == HIVE_PAGE_SIZE, "and its journal");
+    k = lg->installed;
+    lg->page_count = 2u;
+    lg->checksum = lg->installed = 0;
+    lg->checksum = kcrc32(ent, HIVE_PAGE_SIZE);
+    lg->installed = k;
+    TEST_ASSERT(ixfs_hv_whole_file(log, ent, HIVE_PAGE_SIZE, 1) == HIVE_PAGE_SIZE, "made an entry of two pages");
+    __builtin_memcpy(buf, was, HIVE_PAGE_SIZE);
+    h = (hive_header_t *)buf;
+    h->data_size = HIVE_PAGE_SIZE;
+    h->checksum = hive_header_sum(h);
+    TEST_ASSERT(ixfs_hv_whole_file(file, buf, HIVE_PAGE_SIZE, 1) == HIVE_PAGE_SIZE,
+                "the hive's header proves a length of two pages, its records damaged");
+    got = registry_test_hive_bytes(file, buf, FILE_MAX);
+    TEST_ASSERT(got == hdr.image_len && __builtin_memcmp(buf + 2u * HIVE_PAGE_SIZE, was + 2u * HIVE_PAGE_SIZE,
+                                                         got - 2u * HIVE_PAGE_SIZE) == 0,
+                "the entry loads, with the pages past that length read from the hive file");
+
+    /* Over the backup, beside a whole hive of the same save. */
+    file[3] = bak[3] = 'F';
+    val = key->values;
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "another hive");
+    len = ixfs_hv_whole_file(file, was, FILE_MAX, 0);
+    __builtin_memset(val[10].data, 'c', IXFS_HV_BYTES);
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a save of one value");
+    vfs_create(bak, 1);
+    TEST_ASSERT(len != 0 && ixfs_hv_whole_file(bak, was, len, 1) == len, "the hive before it, as a backup");
+    TEST_ASSERT(ixfs_hv_journal(file, &hdr, log) == 0 && ixfs_hv_whole_file(file, buf, FILE_MAX, 0) != 0,
+                "the newest journal");
+    __builtin_memset(ent, 0, HIVE_PAGE_SIZE);
+    lg->magic = HIVE_LOG_MAGIC;
+    lg->version = HIVE_LOG_VERSION;
+    lg->sequence = hdr.sequence;
+    lg->image_len = hdr.image_len;
+    lg->base_checksum = ((const hive_header_t *)was)->checksum;
+    pages = (hdr.image_len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+    for (p = k = 0; p < pages; p++)
+        if (p == 0 || __builtin_memcmp(buf + p * HIVE_PAGE_SIZE, was + p * HIVE_PAGE_SIZE, HIVE_PAGE_SIZE) != 0) {
+            lg->page[k] = (uint16_t)p;
+            k++;
+            __builtin_memcpy(ent + k * HIVE_PAGE_SIZE, buf + p * HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
+        }
+    lg->page_count = k;
+    lg->checksum = kcrc32(ent, HIVE_PAGE_SIZE);
+    lg->installed = HIVE_LOG_INSTALLED;
+    TEST_ASSERT(k >= 2u && k < pages && vfs_unlink(log) == 0 && vfs_create(log, 1) == 0 &&
+                ixfs_hv_whole_file(log, ent, (1u + k) * HIVE_PAGE_SIZE, 1) == (1u + k) * HIVE_PAGE_SIZE,
+                "made an entry of the pages that changed, over the backup");
+    __builtin_memset(val[30].data, 'd', IXFS_HV_BYTES);
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a save of another value");
+    TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == (1u + k) * HIVE_PAGE_SIZE &&
+                __builtin_memcmp(buf, ent, (1u + k) * HIVE_PAGE_SIZE) == 0,
+                "writes over the older journal, and keeps the entry the backup makes the last save of");
+
+    file[3] = bak[3] = 'G';
+    TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_journal(file, &hdr, log) == 0,
+                "two saves");
+    len = ixfs_hv_whole_file(log, ent, FILE_MAX, 0);
+    h = (hive_header_t *)(ent + HIVE_PAGE_SIZE);
+    h->version = HIVE_VERSION + 1u;
+    h->checksum = hive_header_sum(h);
+    TEST_ASSERT(len > HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, ent, len, 1) == len,
+                "the newest journal holds a hive for a newer system");
+    TEST_ASSERT(ixfs_hv_save(file, 'Q') != 0, "a save beside it is refused");
+    TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, ent, len) == 0,
+                "and writes nothing over it");
+
+    file[3] = bak[3] = 'H';
+    TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "a hive");
+    len = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
+    got = HIVE_HEADER_SIZE + ((const hive_header_t *)buf)->data_size;
+    TEST_ASSERT(got % HIVE_PAGE_SIZE != 0 && got < len, "whose last page has room past its end");
+    __builtin_memset(buf + got, 0x5A, HIVE_PAGE_SIZE - got % HIVE_PAGE_SIZE);
+    TEST_ASSERT(ixfs_hv_whole_file(file, buf, len, 1) == len && ixfs_hv_whole_file(file, buf, FILE_MAX, 0) == len,
+                "and other bytes there");
+    k = m.writes;
+    TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && m.writes == k, "an unchanged save writes nothing");
+    (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }
 
@@ -8374,6 +8531,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry: a copy with no room gives way", test_hive_load_tries_next_copy, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: damaged after its last save", test_hive_damaged_later, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: saves of one page", test_hive_one_page_saves, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: what a save keeps beside it", test_hive_earlier_entry, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a kept backup needs no memory", test_hive_kept_backup_needs_no_memory,
                             TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a journal has what grows", test_hive_journal_has_what_grows, TEST_CAT_FS);

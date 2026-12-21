@@ -1297,3 +1297,16 @@ A: (run decision, 2026-12-21) The save decides from what each journal rebuilds b
 An unchanged registry save read its files and then flushed them: every IXFS read wrote the inode's access time, so a save that changed nothing still wrote five blocks.
 
 A: (run decision, 2026-12-21) As Linux's relatime, the default on Linux since 2.6.30: a read notes the time only when the file changed since its last noted read, the noted time is in the future, or it is a day old (IXFS_ATIME_INTERVAL). Windows turned last-access updates off by default in Vista, and has managed them by volume size since Windows 10 1803. Reversal: one function in ixfs_ops.c (ixfs_note_read), and the test that a read is no write.
+
+## Q180 (02-kernel-core/TODO-35 section 10): what does a registry save do beside a journal whose hive is for a newer or larger system?
+
+The round 1 review of section 10 found that the check of what a journal makes by itself took such a journal for one that makes nothing, so a save could write over the only copy a newer system wrote.
+
+A: (run decision, 2026-12-21) The save is refused and logged, and neither journal is written, as the backup of such a hive is kept. Windows does not load a hive of a newer format at all. Reversal: one line in `hive_set_alone_one`; the cost is that a system booted after a newer one saves no registry change until that journal is removed.
+
+## Q181 (02-kernel-core/TODO-35 section 10): what do IXFS's v2 inodes keep of SetFileAttributes, and in what clock are IXFS times?
+
+`ixfs_vfs_set_attr` wrote FILE_ATTRIBUTE_* bits into the Unix permission bits, and IXFS stamped times with the uptime while SetFileTime and every reader used Unix seconds.
+
+A: (run decision, 2026-12-21) Read-only is the write bits, as Samba and WSL map it; archive and normal are accepted and keep nothing; hidden, system and the rest are refused until the v3 inode's `i_win32_attrs` (05-storage-filesystems/TODO-06 section 2), never accepted and dropped. Every IXFS stamp is Unix seconds from the wall clock (`ixfs_now`), and the NT layer turns VFS times into FILETIMEs with no fixed epoch, 0 for a time not kept. Reversal: the mapping is one function; the clock change leaves times stamped by earlier builds as small numbers, which read as 1970 and are refreshed by the next write.
+

@@ -463,6 +463,18 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
   - plan pass at `429db686e`; `test_fat32_hive_late_read_refuses`
 - [x] An IXFS read writes the access time only as Linux's relatime does (`todo/answers.md` Q179), so an unchanged save writes nothing
 - [x] IXFS files take SetFileTime and SetFileAttributes: `ixfs_file_ops` had no `set_times` or `set_attr`, so both failed on every file
+- [x] IXFS stamps are Unix seconds (`ixfs_now`), as the VFS and NT read them; NT queries convert them with no 2026 epoch (`nt_file_vfs_time`), 0 for none
+  - round 1 at `82a4c76ff`; relatime compared Unix times set by SetFileTime with uptime, and every query added a fixed epoch
+- [x] IXFS set_attr keeps read-only as the write bits, refuses hidden and system until the v3 inode (`05-storage-filesystems/TODO-06 §2`), and leaves the write time
+- [x] An IXFS inode change that fails to write is not seen by a stat: set_times, set_attr and the access time stage a copy
+- [x] The probe is gone: a file's first page is read once, and its proved header bounds the rest
+- [x] A copy whose first page read and then is shorter, gone or changed is unreadable, never "no file": the save is refused and the file kept
+- [x] An earlier build's entry of some pages reads the hive past its proved length when it needs those pages (`hive_set_reach`)
+- [x] Over the backup, such an entry counts as one that makes a hive without the hive file, so a save writes over the older journal
+- [x] A journal holding a hive for a newer or larger system refuses the save rather than being written over
+- [x] The journal's mark goes on after every read the save needs, so a read that fails has written nothing
+- [x] Bytes past a hive's end in its last page do not make an unchanged save a write
+- [x] A copy with a save number past the last one refuses the save, rather than numbering restart at one
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
 
@@ -484,6 +496,9 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
 - [ ] A partial journal matching main's sequence can cause the next save to overwrite the only usable journal
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:915-922`
   - Recommendation: Verify that a matching journal independently reconstructs the main image before protecting it. When it cannot, preserve the last usable journal and complete redundancy before reusing that journal. Exercise successive failed saves with different settings and loss of each file.
+- [ ] Another writer between a save's read of the hive and its write of it: the hive's files are held, denying other writers and deletion, for the length of a save
+  - P1, section 10 round 1 at `82a4c76ff`; `hive_write_over` skips pages read as unchanged, and `hive_open` shares write and delete as every VFS open does
+  - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
 - [ ] Rewriting damaged main first destroys the base of a legacy partial journal
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:955-964`
   - Recommendation: Before replacing a main file used by a legacy partial entry, materialize the recovered state as an independent durable image while its existing recovery sources remain intact. Add an upgrade regression with a sparse journal, a damaged main, a missing backup and a cut before main's header.

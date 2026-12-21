@@ -14,6 +14,8 @@
 #include "kernel/klog.h"
 #include "kernel/sched/task.h"
 #include "kernel/sched/mutex.h"
+#include "kernel/time/wall_clock.h"
+#include "kernel/nt/filetime.h"
 
 /* Number of inodes to allocate (fixed at format time) */
 #define IXFS_DEFAULT_INODES  256
@@ -379,4 +381,12 @@ static inline void ixfs_vol_lock(struct ixfs_volume *vol)
 static inline void ixfs_vol_unlock(struct ixfs_volume *vol)
 {
     mutex_unlock(&vol->vol_mutex);
+}
+
+/* The time a file's stamps record: Unix seconds, as the VFS and the NT layer read them. */
+static inline uint32_t ixfs_now(void)
+{
+    const uint64_t t = filetime_to_unix_seconds(KeQuerySystemTime());
+
+    return t > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)t;
 }

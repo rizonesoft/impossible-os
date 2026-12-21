@@ -82,6 +82,9 @@ typedef struct {
 
 struct vfs_node;
 NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi);
+/* A VFS time (vfs_stat), Unix seconds as every filesystem records them, as the FILETIME a query
+ * returns: 0 for a time the filesystem does not keep. */
+FILETIME nt_file_vfs_time(uint32_t secs);
 
 typedef struct {
     uint64_t AllocationSize;
