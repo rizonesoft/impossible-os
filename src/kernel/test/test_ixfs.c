@@ -4854,7 +4854,33 @@ static void test_ixfs_read_is_no_write(void)
                         "hidden, which a v2 inode cannot keep, is refused and changes nothing");
             TEST_ASSERT(n->ops->set_attr(n, 0x80u /* normal */) == 0 && (v->inode.i_mode & IXFS_S_IWUSR),
                         "normal gives the owner write again");
+            late.seconds = now + 100000u;
+            at.seconds = now - 10u;
+            TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &late, &at) == 0 && vfs_flush(n) == 0,
+                        "a write time in the future, and a recent read");
+            before = m.writes;
+            (void)vfs_read(n, 0, 100u, data);
+            (void)vfs_read(n, 100u, 100u, data);
+            TEST_ASSERT(vfs_flush(n) == 0 && m.writes == before, "reads before that time write nothing");
         }
+        vfs_close(n);
+    }
+
+    /* A small file, whose bytes the inode holds: a truncate that cannot write the inode leaves them. */
+    file[3] = 'S';
+    n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n && vfs_write(n, 0, 40u, data) == 40 && vfs_flush(n) == 0, "a file of 40 bytes");
+    if (n) {
+        static uint8_t back[40];
+
+        vol->test_write_fail_in = 1u;
+        TEST_ASSERT(vfs_truncate_node(n, 10u) != 0 && n->size == 40u, "a truncate whose write fails is refused");
+        vol->test_write_fail_in = 0;
+        old.seconds = 1700000000u;
+        TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &old, (const filetime_t *)0) == 0 &&
+                        vfs_flush(n) == 0, "then another change to it is written");
+        TEST_ASSERT(vfs_read(n, 0, 40u, back) == 40 && __builtin_memcmp(back, data, 40u) == 0 &&
+                        vfs_stat(file, &st) == 0 && st.size == 40u, "and the file is still all its 40 bytes");
         vfs_close(n);
     }
     (void)vfs_unmount(file[0]);
@@ -5678,6 +5704,26 @@ static void test_hive_earlier_entry(void)
     TEST_ASSERT(got == hdr.image_len && __builtin_memcmp(buf + 2u * HIVE_PAGE_SIZE, was + 2u * HIVE_PAGE_SIZE,
                                                          got - 2u * HIVE_PAGE_SIZE) == 0,
                 "the entry loads, with the pages past that length read from the hive file");
+    (void)vfs_unmount(file[0]);
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again, nothing cached");
+    file[0] = bak[0] = ixfs_hv_letter(vol);
+    {
+        struct vfs_node *hn = vfs_open(file, VFS_O_READ);
+        const struct ixfs_extent *e = hn ? ((struct ixfs_vnode *)hn->fs_data)->inode.i_extents : 0;
+
+        /* The hive file's third block: one run holds the first three of a file written whole. */
+        if (e && !(((struct ixfs_vnode *)hn->fs_data)->inode.i_extent_flags & IXFS_INLINE) && e->e_count >= 3u &&
+            __builtin_memcmp((uint8_t *)disk + (e->e_start + 2u) * IXFS_BLOCK_SIZE, was + 2u * HIVE_PAGE_SIZE,
+                             HIVE_PAGE_SIZE) == 0)
+            m.bad_block = (uint32_t)(e->e_start + 2u);
+        if (hn)
+            vfs_close(hn);
+    }
+    TEST_ASSERT(m.bad_block != 0, "the page past the hive's length that the entry needs does not read");
+    k = m.writes;
+    TEST_ASSERT(hive_save(key, file) != 0 && m.writes == k,
+                "a save with that page unread is refused, and writes nothing");
+    m.bad_block = 0;
 
     /* Over the backup, beside a whole hive of the same save. */
     file[3] = bak[3] = 'F';

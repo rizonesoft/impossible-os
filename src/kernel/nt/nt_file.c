@@ -535,30 +535,46 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
 
 /* ---- NtSetInformationFile ----------------------------------------------- */
 
-/* Apply FileBasicInformation. A zero time or attribute field means "leave this
- * alone" in the NT contract; each zero time reaches the filesystem as NULL, which is
- * how set_times spells that. */
+/* A time of FileBasicInformation as the filesystem's Unix seconds: 0 leaves the time alone, as
+ * do -1 and -2 (which on Windows stop and resume the handle's own updates of it), and a time the
+ * filesystem cannot hold (before 1970, or past 2106) is refused rather than wrapped. */
+static int nt_file_basic_time(FILETIME ft, filetime_t *out, const filetime_t **use)
+{
+    uint64_t secs;
+
+    *use = (const filetime_t *)0;
+    if (ft == 0 || ft == (FILETIME)-1 || ft == (FILETIME)-2)
+        return 0;
+    if (ft < FILETIME_EPOCH_OFFSET_100NS)
+        return -1;
+    secs = filetime_to_unix_seconds(ft);
+    if (secs == 0 || secs > 0xFFFFFFFFull)
+        return -1;
+    out->seconds = (uint32_t)secs;
+    *use = out;
+    return 0;
+}
+
+/* Apply FileBasicInformation. A zero time or attribute field means "leave this alone" in the NT
+ * contract; each such time reaches the filesystem as NULL, which is how set_times spells that.
+ * Every field is checked before any is applied, and the attributes, which a filesystem may refuse,
+ * go first: a refused request changes nothing. */
 NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi)
 {
-    int times = bi->CreationTime || bi->LastWriteTime || bi->LastAccessTime;
+    filetime_t ct, mt, at;
+    const filetime_t *cp, *mp, *ap;
 
+    if (nt_file_basic_time(bi->CreationTime, &ct, &cp) != 0 ||
+        nt_file_basic_time(bi->LastWriteTime, &mt, &mp) != 0 ||
+        nt_file_basic_time(bi->LastAccessTime, &at, &ap) != 0)
+        return STATUS_INVALID_PARAMETER;
     /* Neither is done when one of them cannot be. */
-    if ((times && (!node->ops || !node->ops->set_times)) ||
+    if (((cp || mp || ap) && (!node->ops || !node->ops->set_times)) ||
         (bi->FileAttributes && (!node->ops || !node->ops->set_attr)))
         return STATUS_NOT_SUPPORTED;
-    if (times) {
-        filetime_t ct, mt, at;
-
-        ct.seconds = (uint32_t)filetime_to_unix_seconds(bi->CreationTime);
-        mt.seconds = (uint32_t)filetime_to_unix_seconds(bi->LastWriteTime);
-        at.seconds = (uint32_t)filetime_to_unix_seconds(bi->LastAccessTime);
-        if (node->ops->set_times(node,
-                                 bi->CreationTime ? &ct : (filetime_t *)0,
-                                 bi->LastWriteTime ? &mt : (filetime_t *)0,
-                                 bi->LastAccessTime ? &at : (filetime_t *)0) != 0)
-            return STATUS_UNSUCCESSFUL;
-    }
     if (bi->FileAttributes && node->ops->set_attr(node, bi->FileAttributes) != 0)
+        return STATUS_UNSUCCESSFUL;
+    if ((cp || mp || ap) && node->ops->set_times(node, cp, mp, ap) != 0)
         return STATUS_UNSUCCESSFUL;
     return STATUS_SUCCESS;
 }

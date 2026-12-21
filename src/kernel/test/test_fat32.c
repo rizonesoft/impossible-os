@@ -5188,6 +5188,13 @@ static int fx_stub_set_attr(struct vfs_node *node, uint32_t attr)
     return 0;
 }
 
+static int fx_stub_set_attr_refuses(struct vfs_node *node, uint32_t attr)
+{
+    (void)node;
+    (void)attr;
+    return -1;
+}
+
 /* A file object as the driver builds one, from the entry on disk. */
 static void fx_file_from_entry(struct fx_volume *fx, const char *name, struct fat32_file *f)
 {
@@ -5359,6 +5366,26 @@ static void test_nt_basic_info_zero_means_unchanged(void)
     TEST_ASSERT_EQ(s_attr_calls, 1u, "zero attributes are not applied");
     TEST_ASSERT(nt_file_vfs_time(961070400u) == bi.LastWriteTime && nt_file_vfs_time(0) == 0,
                 "a time set reads back as the same FILETIME, and one not kept as none");
+
+    bi.LastWriteTime = filetime_from_unix_seconds(0x100000000ull);
+    TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_INVALID_PARAMETER && s_times_calls == 1u,
+                "a time past what the filesystem holds is refused, not wrapped to none");
+    bi.LastWriteTime = FILETIME_EPOCH_OFFSET_100NS - 1u;
+    TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_INVALID_PARAMETER && s_times_calls == 1u,
+                "and so is one before 1970");
+    bi.LastWriteTime = (FILETIME)-1;
+    bi.LastAccessTime = filetime_from_unix_seconds(961070400u);
+    TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_SUCCESS && s_times_calls == 2u &&
+                s_seen_times[1] == (filetime_t *)0 && s_seen_times[2] != (filetime_t *)0,
+                "a time of -1 leaves that time alone");
+    bi.FileAttributes = FAT32_ATTR_HIDDEN;
+    ops.set_attr = fx_stub_set_attr_refuses;
+    TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_UNSUCCESSFUL && s_times_calls == 2u,
+                "attributes the filesystem refuses leave the times as they were");
+    ops.set_attr = fx_stub_set_attr;
+    bi.FileAttributes = 0;
+    bi.LastAccessTime = 0;
+    bi.LastWriteTime = filetime_from_unix_seconds(961070400u);
 
     bi.FileAttributes = FAT32_ATTR_HIDDEN;
     ops.set_times = (void *)0;
@@ -13013,16 +13040,21 @@ static void test_fat32_hive_late_read_refuses(void)
  * is not the one it read: the save is refused and the file kept, never deleted as one that is
  * not a hive. */
 static struct hx_fixture *s_hx_changed;
+static uint32_t s_hx_keep;          /* bytes of the backup the change keeps; 0 = 100 zero bytes */
 
 static void hx_replace_backup(const char *path)
 {
-    static const uint8_t few[100];
+    static uint8_t few[HIVE_PAGE_SIZE];
+    const uint32_t n = s_hx_keep ? s_hx_keep : 100u;
 
     if (!s_hx_changed || __builtin_strcmp(path, s_hx_changed->bak) != 0)
         return;
     s_hx_changed = (struct hx_fixture *)0;
+    __builtin_memset(few, 0, sizeof(few));
+    if (s_hx_keep)
+        (void)hx_read(path, 0, n, few);
     (void)vfs_unlink(path);
-    (void)hx_write(path, 0, sizeof(few), few);
+    (void)hx_write(path, 0, n, few);
 }
 
 static void test_fat32_hive_changed_between_reads(void)
@@ -13042,6 +13074,17 @@ static void test_fat32_hive_changed_between_reads(void)
     registry_test_hive_before_body((void (*)(const char *))0);
     TEST_ASSERT(s_hx_changed == (struct hx_fixture *)0 && vfs_name_state(h.bak) != VFS_NAME_ABSENT &&
                 hx_at(h.hive) == 'P', "the backup was changed, and is kept with the hive as it was");
+
+    TEST_ASSERT(vfs_unlink(h.bak) == 0 && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
+                "the backup again");
+    s_hx_changed = &h;
+    s_hx_keep = HIVE_PAGE_SIZE;
+    registry_test_hive_before_body(hx_replace_backup);
+    TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save whose backup is cut to its first page between its reads is refused");
+    registry_test_hive_before_body((void (*)(const char *))0);
+    s_hx_keep = 0;
+    TEST_ASSERT(s_hx_changed == (struct hx_fixture *)0 && vfs_name_state(h.bak) != VFS_NAME_ABSENT &&
+                hx_at(h.hive) == 'P', "and keeps it, with the hive as it was");
     hx_close(&h);
 }
 

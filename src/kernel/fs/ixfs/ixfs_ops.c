@@ -33,11 +33,13 @@ static int ixfs_file_close(struct vfs_node *node)
  * the last note is a day old, so a read is not a write each time. */
 static void ixfs_note_read(struct ixfs_volume *vol, struct ixfs_vnode *v)
 {
-    const uint32_t now = ixfs_now();
+    const uint32_t now = ixfs_now(), at = v->inode.i_atime, mt = v->inode.i_mtime;
     struct ixfs_inode staged;
 
-    if (vol->read_only || (v->inode.i_atime >= v->inode.i_mtime && v->inode.i_atime <= now &&
-                           now - v->inode.i_atime < IXFS_ATIME_INTERVAL))
+    /* No clock (0) notes nothing, and a note only ever moves the time on: a write time in the
+     * future is no change since the last read until the clock reaches it. */
+    if (vol->read_only || now <= at ||
+        (now - at < IXFS_ATIME_INTERVAL && !(at < mt && mt <= now)))
         return;
     staged = v->inode;              /* the cached inode changes only with the one on the disk */
     staged.i_atime = now;
@@ -1370,6 +1372,7 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 {
     struct ixfs_vnode *v;
     struct ixfs_volume *vol;
+    struct ixfs_inode staged;
 
     if (!node || !node->fs_data)
         return -1;
@@ -1388,19 +1391,18 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
          * walk them as block runs. Within capacity the bytes are trimmed
          * or zero-extended in place; past it the file is promoted and the
          * extension is a sparse hole. */
-        uint8_t *dat = (uint8_t *)v->inode.i_extents;
         uint32_t cur = v->inode.i_size, i;
 
         if (cur > IXFS_INLINE_MAX)
             return -1;   /* malformed inline inode */
         if (new_size <= IXFS_INLINE_MAX) {
+            staged = v->inode;      /* the cached inode changes only with the one on the disk */
             for (i = (uint32_t)new_size; i < IXFS_INLINE_MAX; i++)
-                dat[i] = 0;
-            v->inode.i_size = new_size;
+                ((uint8_t *)staged.i_extents)[i] = 0;
         } else {
             if (ixfs_promote_inline(vol, v) != 0)
                 return -1;
-            v->inode.i_size = new_size;   /* 64-bit: the extension is a hole */
+            staged = v->inode;      /* 64-bit: the extension is a hole */
         }
     } else if (new_size < v->inode.i_size) {
         /* The shrink has recorded the inode; nothing is left to write. */
@@ -1412,12 +1414,16 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
         /* Extend: the bytes past the old EOF read as zeros (sparse file) */
         if (new_size > v->inode.i_size && ixfs_zero_past_eof(vol, v) != 0)
             return -1;
-        v->inode.i_size = new_size;
+        staged = v->inode;
     }
 
-    v->inode.i_mtime = ixfs_now();
-    node->size = v->inode.i_size;
-    return ixfs_write_inode(vol, v->ino, &v->inode) == 0 ? 0 : -1;
+    staged.i_size = new_size;
+    staged.i_mtime = ixfs_now();
+    if (ixfs_write_inode(vol, v->ino, &staged) != 0)
+        return -1;                  /* a stat and a read still see the file as it is on the disk */
+    v->inode = staged;
+    node->size = staged.i_size;
+    return 0;
 }
 
 /* VFS-compatible mkdir: creates a directory via ixfs_create */

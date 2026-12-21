@@ -247,7 +247,7 @@ static uint64_t hive_refused(void)
 
 #define HIVE_READ_USED 0        /* as far as its proved header says it is in use */
 #define HIVE_READ_HEAD 1        /* its first page */
-#define HIVE_READ_ALL  2        /* to its end */
+#define HIVE_READ_ALL  2        /* to its end, and a page that does not read is a read that fails */
 
 /* Read the file at PATH as MODE says, as much of it as the longest one can hold: WHOLE when its
  * bytes are in IMG, with nothing said about them. One that does not open is UNREAD, whatever
@@ -304,7 +304,7 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode)
     }
     if (n >= 0)
         n = hive_read_on(f.node, img, cap, cap);
-    if (n < 0) {                    /* a bad place that is not in use does no harm */
+    if (n < 0 && mode != HIVE_READ_ALL) {   /* a bad place that is not in use does no harm */
         if (img->have < HIVE_PAGE_SIZE)
             (void)hive_read_on(f.node, img, HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
         if (img->have >= HIVE_PAGE_SIZE)
@@ -853,7 +853,8 @@ static int hive_set_body(hive_set_t *set, uint32_t c)
         s_before_body(at);          /* another changes the file between the two reads */
 #endif
     rc = hive_read_bytes(at, &img, HIVE_READ_USED);
-    if (rc == HIVE_NONE || (rc == HIVE_WHOLE && __builtin_memcmp(img.buf, set->at[c].buf, HIVE_PAGE_SIZE) != 0))
+    if (rc == HIVE_NONE || (rc == HIVE_WHOLE && (img.size != set->at[c].size ||
+                                                 __builtin_memcmp(img.buf, set->at[c].buf, HIVE_PAGE_SIZE) != 0)))
         rc = HIVE_UNREAD;
     if (rc == HIVE_WHOLE && c != HIVE_COPY_BAK &&
         !hive_log_fields_ok((const hive_log_header_t *)img.buf, img.have))
@@ -883,7 +884,7 @@ static int hive_set_reach(hive_set_t *set, uint32_t c, const hive_log_header_t *
         return HIVE_WHOLE;
     hive_copy_path(set->path, (enum hive_copy)c, at);
     rc = hive_read_bytes(at, &img, HIVE_READ_ALL);
-    if (rc == HIVE_NONE || (rc == HIVE_WHOLE && (img.have < was->have ||
+    if (rc == HIVE_NONE || (rc == HIVE_WHOLE && (img.size != was->size || img.have < was->have ||
                                                  __builtin_memcmp(img.buf, was->buf, was->have) != 0)))
         rc = HIVE_UNREAD;
     if (rc == HIVE_WHOLE) {
