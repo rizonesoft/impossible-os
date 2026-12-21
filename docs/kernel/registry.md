@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,src/kernel/registry_hive_files.c,include/registry.h,include/registry_hive_files.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-21T07:05 order=14 -->
+<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,src/kernel/registry_hive_files.c,include/registry.h,include/registry_hive_files.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-21T07:40 order=14 -->
 # Registry
 
 ## What is it?
@@ -78,7 +78,7 @@ Each hive is up to three files, and after a cut and the loss of any one of them 
 | `SYSTEM.hive.bak` | Only from an earlier build: the hive as it was one save earlier. No save writes it now |
 | `SYSTEM.hive.unread` | Only after a failed read: which files it was, for the next start |
 
-A save writes all of the hive to the journal that does not hold the state the hive has, and puts it on the device. Only then does it write the pages of the hive that changed, with the hive's header last, once the device holds the rest: a hive whose header proves itself has every page that header was written with. Then it marks its journal as done with. A save of what the disk has already writes nothing. A backup an earlier build left is deleted once a save has finished beside it, unless it cannot be read or is of a newer format.
+A save writes all of the hive to the journal that does not hold the state the hive has, and puts it on the device. Only then does it write the pages of the hive that changed, with the hive's header last, once the device holds the rest: a hive whose header proves itself has every page that header was written with. Then it marks its journal as done with. When the hive file is not whole (a save before it was cut, or its header did not reach the disk), the save writes all of the hive first, while both journals are still as they were. A save of what the disk has already writes nothing. A backup an earlier build left is deleted once a save has finished beside it, unless it cannot be read or is of a newer format.
 
 A start takes the newest state that proves whole by its checksums, and changes neither the hive nor a journal:
 

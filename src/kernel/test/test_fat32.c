@@ -12596,20 +12596,30 @@ static char hx_load(struct hx_fixture *h, uint8_t *held, uint8_t *stale)
 }
 
 /* Every read of the file at `path` fails from now on; NULL ends it. */
+static uint64_t hx_sector(struct hx_fixture *h, const char *path);
+
 static void hx_unreadable(struct hx_fixture *h, const char *path)
 {
-    struct vfs_node *n = path ? vfs_open(path, VFS_O_READ) : (struct vfs_node *)0;
+    const uint64_t lba = path ? hx_sector(h, path) : FX_NO_FAULT;
+
+    TEST_ASSERT(!path || lba != FX_NO_FAULT, "the file opens before its reads fail");
+    h->fx.fail_read_lba = FX_NO_FAULT;
+    fx_cold(&h->fx);
+    h->fx.fail_read_lba = lba;
+    h->fx.fail_read_once = 0;
+}
+
+/* The first sector of the file at `path`; FX_NO_FAULT when it does not open. */
+static uint64_t hx_sector(struct hx_fixture *h, const char *path)
+{
+    struct vfs_node *n = vfs_open(path, VFS_O_READ);
     uint64_t lba = FX_NO_FAULT;
 
     if (n) {
         lba = cluster_to_sector(h->fx.vol, ((struct fat32_file *)n->fs_data)->first_cluster);
         vfs_close(n);
     }
-    TEST_ASSERT(!path || lba != FX_NO_FAULT, "the file opens before its reads fail");
-    h->fx.fail_read_lba = FX_NO_FAULT;
-    fx_cold(&h->fx);
-    h->fx.fail_read_lba = lba;
-    h->fx.fail_read_once = 0;
+    return lba;
 }
 
 /* The letter journal `i` holds, its pages being all of the hive. */
@@ -12759,19 +12769,22 @@ static void test_fat32_hive_unreadable_copies(void)
     TEST_ASSERT(hx_read(h.hive, 0, HX_FILE, file) == (int)HX_FILE && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
                 "a backup an earlier build left");
     hx_unreadable(&h, h.bak);
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0, "an unreadable backup holds no whole hive");
-    TEST_ASSERT_EQ(hx_save(&h, 'Q'), 0, "nor its save");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 1,
+                "beside a whole hive an unreadable backup holds it: it may have a higher number");
+    TEST_ASSERT(hx_save(&h, 'x') != 0, "and refuses a save");
     hx_unreadable(&h, (const char *)0);
     memcpy(keep, h.bak, 12);
     memcpy(keep + 12, ".kept1", 7);
-    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_at(h.bak) == 'P' && vfs_name_state(keep) == VFS_NAME_ABSENT,
+    TEST_ASSERT(hx_at(h.hive) == 'P' && hx_at(h.bak) == 'P' && vfs_name_state(keep) == VFS_NAME_ABSENT,
                 "which leaves it as it is");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && vfs_name_state(h.bak) == VFS_NAME_ABSENT,
+                "once it reads a save succeeds, and deletes it");
 
     hx_unreadable(&h, h.log[1]);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 1, "a journal that is unreadable holds the hive");
     TEST_ASSERT(hx_save(&h, 'S') != 0, "and refuses a save");
     hx_unreadable(&h, (const char *)0);
-    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_log_at(&h, 0) == 'Q' && hx_log_at(&h, 1) == 'P' && hx_at(h.bak) == 'P',
+    TEST_ASSERT(hx_at(h.hive) == 'Q' && hx_log_at(&h, 0) == 'Q' && hx_log_at(&h, 1) == 'P',
                 "having written no copy");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Q' && held == 0 && stale == 0, "with all readable the hive loads");
     hx_close(&h);
@@ -12901,6 +12914,42 @@ static void test_fat32_hive_keeps_its_state(void)
     TEST_ASSERT_EQ(hx_write(h.hive, 0, 4u, "bad!"), 4, "and the hive's header damaged");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && stale == 1 && h.older == 1,
                 "the save before loads, and is said to be older than the one that finished");
+    hx_close(&h);
+}
+
+/* A save whose hive header did not reach the disk leaves the hive not whole: the next save writes
+ * the hive first, so the journal it then writes over is never one of the two that alone hold a
+ * whole state. A journal whose pages do not read still says by its header that it was done. */
+static void test_fat32_hive_retry_after_failed_header(void)
+{
+    static struct hx_fixture h;
+    uint8_t held = 9, stale = 9;
+    uint32_t q, p;
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
+    p = hx_log_at(&h, 0) == 'P' ? 0 : 1u;
+    q = 1u - p;
+    h.fx.fail_write_lba = hx_sector(&h, h.hive);
+    TEST_ASSERT(h.fx.fail_write_lba != FX_NO_FAULT && hx_save(&h, 'Q') != 0, "a save whose hive header fails");
+    h.fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT(hx_log_at(&h, q) == 'Q' && hx_log_at(&h, p) == 'P', "leaves its journal and the one before");
+    h.fx.fail_write_lba = hx_sector(&h, h.log[p]) + HIVE_PAGE_SIZE / 512u;
+    TEST_ASSERT(hx_save(&h, 'R') != 0, "the next save fails in the pages of the journal it writes");
+    h.fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT(vfs_unlink(h.log[q]) == 0, "and the journal of the failed save is lost");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0, "the hive it wrote first loads");
+
+    TEST_ASSERT(hx_save(&h, 'S') == 0 && hx_save(&h, 'T') == 0, "two more saves");
+    TEST_ASSERT(vfs_unlink(h.hive) == 0, "the hive lost");
+    p = hx_log_at(&h, 0) == 'T' ? 0 : 1u;
+    hx_unreadable(&h, h.log[p]);
+    h.fx.fail_read_lba += HIVE_PAGE_SIZE / 512u;
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'S' && held == 1 && h.older == 1,
+                "with the newest journal's pages unreadable the one before loads, held, and said to be older");
+    hx_unreadable(&h, (const char *)0);
     hx_close(&h);
 }
 
@@ -13813,6 +13862,8 @@ void test_register_fat32(void)
     test_suite_register_cat("FAT32: a hive file put back by hand stays", test_fat32_hive_put_back, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive save keeps the journal of its state", test_fat32_hive_keeps_its_state,
                             TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a hive save after a failed header writes the hive first",
+                            test_fat32_hive_retry_after_failed_header, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive save needs its backup", test_fat32_hive_needs_its_backup,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive journal of a newer format stays", test_fat32_hive_newer_journal_stays,

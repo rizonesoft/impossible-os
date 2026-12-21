@@ -5581,9 +5581,11 @@ static void test_hive_one_page_saves(void)
                     for (alone = 0; s_one[one][alone]; alone++)
                         gone[i + alone] = s_one[one][alone];
                     gone[i + alone] = 0;
-                    if (vfs_name_state(gone) == VFS_NAME_PRESENT && vfs_unlink(gone) != 0)
+                    if (vfs_name_state(gone) != VFS_NAME_ABSENT)
+                        (void)vfs_unlink(gone);
+                    if (vfs_name_state(gone) != VFS_NAME_ABSENT)
                         alone_bad++;
-                    if (registry_test_hive_older(file) == 1)
+                    if (registry_test_hive_older(file) != 0)
                         older_bad++;    /* what loads is the last state or a newer one: never a rollback */
                     len = registry_test_hive_bytes(file, buf, FILE_MAX);
                     if (len == 0 || ixfs_hv_find(buf, len, 'c') == 0 || ixfs_hv_find(buf, len, 'd') == 0)

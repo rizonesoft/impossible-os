@@ -70,6 +70,7 @@ typedef struct {
     int          main_rc;           /* what the hive itself is */
     uint32_t     newer;             /* the journal with the higher sequence number */
     uint32_t     tried;             /* a bit for each state hive_set_next has been through */
+    uint64_t     done;              /* the highest save a journal's own header says was finished */
     uint8_t      unsure;            /* something that may be newer is not known */
 } hive_set_t;
 
