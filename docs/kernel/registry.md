@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,src/kernel/registry_hive_files.c,include/registry.h,include/registry_hive_files.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-21T09:15 order=14 -->
+<!-- docs: covers=todo/02-kernel-core/TODO-14-registry-completion.md sources=src/kernel/registry.c,src/kernel/registry_hive_parse.c,src/kernel/registry_hive_files.c,include/registry.h,include/registry_hive_files.h,src/kernel/nt/nt_registry.c,src/kernel/test/test_registry.c,src/kernel/test/test_registry_smp.c reviewed=2026-12-22T00:18 order=14 -->
 # Registry
 
 ## What is it?
@@ -69,23 +69,28 @@ Each boot adds one to `BootId`, under `Session Manager\Memory Management\Prefetc
 
 ## What happens when a save is cut short, or a file goes bad?
 
-Each hive is up to three files, and after a cut and the loss of any one of them the last finished save, or the one being made, can still be loaded.
+Each hive is three files, and a fourth while a save needs it. After a cut and the loss of any one of them the last finished save, or the one being made, can still be loaded.
 
 | File | What it holds |
 |---|---|
 | `SYSTEM.hive` | The hive |
 | `SYSTEM.hive.log1`, `SYSTEM.hive.log2` | The last two saves, in turn: each one all of the hive |
+| `SYSTEM.hive.new` | Only while a save writes over files not proved to be spare, or after one that was cut: all of the hive that save was making |
 | `SYSTEM.hive.bak` | Only from an earlier build: the hive as it was one save earlier. No save writes it now |
 | `SYSTEM.hive.unread` | Only after a failed read: which files it was, for the next start |
 
-A save writes all of the hive to the journal that does not hold the state the hive has, and puts it on the device. Only then does it write the pages of the hive that changed, with the hive's header last, once the device holds the rest: a hive whose header proves itself has every page that header was written with. Then it marks its journal as done with. Which journal a save writes is decided by what each one rebuilds by itself, never by its number: never the one the loaded state came from, else one that rebuilds nothing, else the older. When the hive file is not whole and both journals rebuild a whole hive by themselves, the save writes all of the hive first. A save with nothing new is skipped only while a journal holds the whole hive page for page: a hive put back from another system with the same save number is saved again in full. A sector of a journal that lies past the hive's end may fail to read without cost. A save of what the disk has already writes nothing. A save that writes tries to delete a backup an earlier build left, unless it cannot be read or is of a newer format; when another program has it open, the next save that writes tries again.
+A save writes all of the hive to a journal, and puts it on the device. Only then does it write the pages of the hive that changed, with the hive's header last, once the device holds the rest: a hive whose header proves itself has every page that header was written with. Then it marks its journal as done with.
+
+It does that at once only when the hive and a journal are both proved to hold the last state, page for page: whatever is written over, one of them still has it. In every other case (a hive that is damaged, a journal missing, a save that was cut, files an earlier build left) the save first writes all of the new state to a file of its own, `SYSTEM.hive.new`. It writes it under the name `SYSTEM.hive.new.part`, reads it back, and only then renames it, so a file with that name was whole when it got it. No other file of the hive has been touched by then. So a read that goes wrong once, and makes a good file look damaged, cannot cost the last state. The file is deleted once the hive and a journal hold the save; when a crash leaves it, the next start loads from it.
+
+A save never writes the journal the loaded state came from, nor the one proved to hold what the hive does; else it takes the older. A save with nothing new is skipped only while a journal holds the whole hive page for page: a hive put back from another system with the same save number is saved again in full. A sector of a journal that lies past the hive's end may fail to read without cost. A save of what the disk has already writes nothing. A save that writes tries to delete a backup an earlier build left, unless it cannot be read or is of a newer format; when another program has it open, the next save that writes tries again.
 
 A start takes the newest state that proves whole by its checksums, and changes neither the hive nor a journal:
 
-1. the hive with the newest journal when that save had not reached it, else the hive;
-2. when the hive is damaged, the state with the highest save number: a journal, or a backup an earlier build left. While that backup cannot be read, or is of a newer format, the state is held, because the backup may be newer.
+1. the hive a cut save left in `SYSTEM.hive.new`, when no save as new was finished; else the hive with the newest journal when that save had not reached it; else the hive;
+2. when the hive is damaged, the state with the highest save number: a journal, `SYSTEM.hive.new`, or a backup an earlier build left. While that backup cannot be read, or is of a newer format, the state is held, because the backup may be newer.
 
-A hive file that you put back by hand loads as it is. Once a save is finished, its journal is marked as done with, and a journal that is marked is never laid over a whole hive. When a crash left one unmarked, the start that loads the hive marks it; if it cannot, the log says so and the hive is saved again. One case needs your help: when the power went during a save and you put the hive of just before that save back from another system, before Impossible OS has started again, delete `SYSTEM.hive.log1` and `SYSTEM.hive.log2` with it. The two files are then exactly what the cut save left, so the start would finish that save.
+A hive file that you put back by hand loads as it is. Once a save is finished, its journal is marked as done with, and a journal that is marked is never laid over a whole hive. When a crash left one unmarked, the start that loads the hive marks it; if it cannot, the log says so and the hive is saved again. One case needs your help: when the power went during a save and you put the hive of just before that save back from another system, before Impossible OS has started again, delete `SYSTEM.hive.log1`, `SYSTEM.hive.log2` and, when it is there, `SYSTEM.hive.new` with it. These files are then exactly what the cut save left, so the start would finish that save.
 
 **A file that cannot be read** (the disk reports an error in a part that is in use) is not the same as a damaged one, since it may be fine tomorrow. At the first start the hive is loaded from the others and held: changes work but are not saved. If the same file cannot be read at the next start either, it is renamed to `SYSTEM.hive.kept1` (then `kept2`, up to 9) and the hive is saved again. Nothing writes to a kept file any more. It is there for you to look at; the others have every save that was finished without it. A read that fails for want of memory, or while a program has the file open (every place for an open taken, or one that lets nobody read it), does not count, and is never set aside. A backup that cannot be read holds the hive while it cannot, because it may have a higher number than any save would. A file of a newer format, or one too large for this system, is never set aside: the hive stays held.
 

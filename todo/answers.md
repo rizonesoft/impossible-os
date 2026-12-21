@@ -1314,8 +1314,14 @@ Redesign under the completion review (2026-12-21, eighth and ninth reconciliatio
 One exception is kept: a main hive whose header proves nothing is written over. Such a main is our own cut write. It is rewritten whole first only while the journals alone hold whole states (Q178), and otherwise only after a journal of the same state is on the device. Keeping it aside instead filled the kept names under the cut-at-every-write test (27 failures).
 The class regressions:
 - `test_hive_writes_one_rule`: twelve kinds of file, each through a changed save, an unchanged save and a start, except one case run only through a changed save.
-- `test_hive_reads_twice_before_writing_over`: a read that goes wrong once.
+- `test_hive_reads_twice_before_writing_over`: a file whose first pages change between two reads. Q182 replaced the second read of a whole journal or backup.
 Reversal: one predicate (`hive_not_ours`) and one table in `hive_set_writable`.
+
+## Q182 (02-kernel-core/TODO-35 sections 10 and 11): how does a registry save keep the last state when a file it reads may be read wrong?
+
+A save chose what to write over from what each file seemed to hold. One wrong read could make the only copy of the last state look like nothing, and each review pass found another file or order where that lost it: a journal, the backup under a partial entry, then the hive itself.
+
+A: (run decision, 2026-12-22) A save acts at once only on what is proved to be there, never on what seems to be missing: the hive and a journal both hold the last state, and no journal has a higher number. In every other layout it first writes all of the new state to `X.new.part`, reads it back, renames it to `X.new` and has the device hold it, and only then writes a journal and the hive. `X.new` is deleted last. A start takes it when no save as new was finished. This replaces the choice of target by what each journal makes alone, the order that wrote a damaged hive first (Q178), and the second read of each rejected file. Cost: a save after a crash, or over an earlier build's files, writes the hive once more; an ordinary save writes and reads what it did. The class regression is `test_hive_save_loses_nothing`: ten layouts, the save cut at every write, and each read of it wrong in turn, with `test_fat32_hive_only_its_own_file` for a file system that frees the name first; its first run found a journal pending over the hive that a wrong read hid, which is why `X.new` also loads over a whole hive. Reversal: `hive_set_safe` returning 1 gives the plain order back, and the losses with it.
 
 ## Q181 (02-kernel-core/TODO-35 section 10): what do IXFS's v2 inodes keep of SetFileAttributes, and in what clock are IXFS times?
 

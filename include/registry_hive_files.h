@@ -60,7 +60,9 @@ int hive_path_fits(const char *path);
 int hive_read_file(const char *path, hive_image_t *img);
 
 /* The files of one hive, as they are on the disk. */
-enum hive_copy { HIVE_COPY_MAIN, HIVE_COPY_LOG1, HIVE_COPY_LOG2, HIVE_COPY_BAK, HIVE_COPIES };
+enum hive_copy { HIVE_COPY_MAIN, HIVE_COPY_LOG1, HIVE_COPY_LOG2, HIVE_COPY_BAK,
+                 HIVE_COPY_NEW,         /* a save's own, while it writes over files not proved to be spare */
+                 HIVE_COPIES };
 
 typedef struct {
     const char  *path;
@@ -71,10 +73,8 @@ typedef struct {
     uint32_t     newer;             /* the journal with the higher sequence number */
     uint32_t     tried;             /* a bit for each state hive_set_next has been through */
     uint64_t     done;              /* the highest save a journal's own header says was finished */
-    uint8_t      alone[HIVE_COPIES]; /* a journal that makes a whole hive by itself (hive_set_alone) */
     uint8_t      is_main[HIVE_COPIES]; /* a complete journal that is, page for page, the hive (the same) */
     uint8_t      absent;            /* bit per copy: no file of that name */
-    uint8_t      bad;               /* bit per copy: a complete journal that makes no whole hive */
     uint8_t      part;              /* bit per copy: only its first page is read (hive_set_body) */
     uint8_t      proved;            /* bit per copy: a damaged file hive_set_writable found to be ours */
     uint8_t      unsure;            /* something that may be newer is not known */
@@ -87,7 +87,7 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
 void hive_set_free(hive_set_t *set);
 
 /* The next whole state of the hive, the newest first: 0 and IMG, or -1. *FROM is the file
- * it rests on: a journal when it took one. */
+ * it rests on: a journal when it took one; left as it was on -1. */
 int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from);
 
 /* Note in the newest journal that the hive has what it holds, or a later save: so a hive file
@@ -111,8 +111,11 @@ int hive_files_save(const char *path, const char *name, hive_image_t *img);
 #ifdef KERNEL_TESTS
 /* Once: the next save stops when its journal is on the disk, as a power cut would. */
 void registry_test_hive_stop_after_journal(void);
-/* Once: the next check of what a journal makes by itself finds no memory. */
-void registry_test_hive_alone_no_memory(void);
+/* Once: the next save that needs a file of its own finds no memory for it. */
+void registry_test_hive_new_no_memory(void);
+/* Of the reads of a hive file from now, the NTH gives a wrong byte at AT, or its last when it is
+ * shorter; 0 for none. How many were left to go: 0 when the one set before happened. */
+uint32_t registry_test_hive_misread(uint32_t nth, uint32_t at);
 /* Call FN with the path of each file whose rest a save or load is about to read, after its first page. */
 void registry_test_hive_before_body(void (*fn)(const char *path));
 /* Each file a hive read opens, once it has its length and before it reads: FN, NULL for none. */

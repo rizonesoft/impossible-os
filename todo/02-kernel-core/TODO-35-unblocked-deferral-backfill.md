@@ -503,8 +503,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A start holds the hive when a journal read whole holds another system's hive, whatever its own header says (`hive_not_ours`)
 - [x] A save destroys only files it proved its own: a journal that proves nothing is renamed aside before the first write, a backup stays where it is
 - [x] One file of the hive another system's, at any header, holds the whole hive: every save refuses, changed or not, and a start holds it (`hive_not_ours`)
-- [x] A journal is overwritten only when two reads of it agree: a read that goes wrong once refuses the save (`hive_set_same_again`)
-- [x] The backup a legacy partial entry rests on is read again with it, and a save cut short anywhere leaves it where recovery looks
+- [x] A read that goes wrong once costs no state: unless the hive and a journal are both proved to hold the last state, a save first makes the new one durable in a file of its own (`hive_write_new`, Q182)
+  - Redesign: replaces the per-case second reads; `test_hive_save_loses_nothing` cuts a save at every write, and makes each read of it wrong in turn, over ten layouts
+- [x] The backup a legacy partial entry rests on stays where recovery looks until a save is done
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 
@@ -522,21 +523,21 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 
 Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] A successful retry can leave the main hive as the only copy
+- [x] A successful retry can leave the main hive as the only copy: a save is skipped only while a journal is the hive page for page (`hive_set_kept_twice`)
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:1019-1024`
   - Recommendation: Require a verified, durable, independently replayable journal matching main before accepting the unchanged-image fast path. Repair a missing or incomplete journal first. Extend the FAT32 test to retry R unchanged and then remove main.
-- [ ] A partial journal matching main's sequence can cause the next save to overwrite the only usable journal
+- [x] A partial journal matching main's sequence can cause the next save to overwrite the only usable journal: only a journal compared with the hive counts (`hive_set_twin`)
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:915-922`
   - Recommendation: Verify that a matching journal independently reconstructs the main image before protecting it. When it cannot, preserve the last usable journal and complete redundancy before reusing that journal. Exercise successive failed saves with different settings and loss of each file.
 - [ ] Another writer between a save's read of the hive and its write of it: the hive's files are held, denying other writers and deletion, for the length of a save
   - P1, section 10 round 1 at `82a4c76ff`; `hive_write_over` skips pages read as unchanged, and `hive_open` shares write and delete as every VFS open does
   - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
   - The same holds for the journal a save writes over: `hive_set_writable` checks it, and a writer replacing or creating it after the check is refused only once the files are held (section 10 reconciliation at `552e3afa5`)
-- [ ] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost
+- [x] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost: `hive_write_new`, layout `HV_ENTRY_PENDING`
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
 - [ ] The registry reads its hive files without noting their access time (a VFS open flag, as Linux's O_NOATIME), so an unchanged save writes nothing on any day
   - P2, section 10 round 2 at `d120a8479`; a read of a file whose access time is a day old writes its inode, and `hive_settle` flushes it
-- [ ] Rewriting damaged main first destroys the base of a legacy partial journal
+- [x] Rewriting damaged main first destroys the base of a legacy partial journal: no save writes main first; `hive_write_new`, layout `HV_ENTRY_MAIN_BAD`
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:955-964`
   - Recommendation: Before replacing a main file used by a legacy partial entry, materialize the recovered state as an independent durable image while its existing recovery sources remain intact. Add an upgrade regression with a sparse journal, a damaged main, a missing backup and a cut before main's header.
 
@@ -555,7 +556,7 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
   - Recommendation: Validate the embedded header of a partial journal before declaring it replaceable, even without a usable backup. Test an installed newest partial entry beside restored main and an older complete journal.
   - Since `hive_set_writable` (section 10), any journal a save writes over has its hive's header read first; this item owes the test of this layout
 - [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
-  - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page; both items here are legacy partial entries, closed with section 11's materialize step (item: "Rewriting damaged main first destroys the base of a legacy partial journal")
+  - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page. Section 11's materialize step is a save's and does not close it: a held start never saves
 
 ---
 

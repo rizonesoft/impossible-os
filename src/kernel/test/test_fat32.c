@@ -12681,11 +12681,12 @@ static char hx_load(struct hx_fixture *h, uint8_t *held, uint8_t *stale)
 }
 
 /* Every read of the file at `path` fails from now on; NULL ends it. */
-static uint64_t hx_sector(struct hx_fixture *h, const char *path);
+static uint64_t hx_sector_at(struct hx_fixture *h, const char *path, uint32_t off);
 
-static void hx_unreadable(struct hx_fixture *h, const char *path)
+/* Reads of the sector that holds byte OFF of PATH fail; none do when it is NULL. */
+static void hx_unreadable_at(struct hx_fixture *h, const char *path, uint32_t off)
 {
-    const uint64_t lba = path ? hx_sector(h, path) : FX_NO_FAULT;
+    const uint64_t lba = path ? hx_sector_at(h, path, off) : FX_NO_FAULT;
 
     TEST_ASSERT(!path || lba != FX_NO_FAULT, "the file opens before its reads fail");
     h->fx.fail_read_lba = FX_NO_FAULT;
@@ -12694,17 +12695,35 @@ static void hx_unreadable(struct hx_fixture *h, const char *path)
     h->fx.fail_read_once = 0;
 }
 
-/* The first sector of the file at `path`; FX_NO_FAULT when it does not open. */
-static uint64_t hx_sector(struct hx_fixture *h, const char *path)
+static void hx_unreadable(struct hx_fixture *h, const char *path)
 {
+    hx_unreadable_at(h, path, 0);
+}
+
+/* The sector that holds byte OFF of the file at `path`, wherever its cluster is; FX_NO_FAULT when
+ * it does not open or is shorter. */
+static uint64_t hx_sector_at(struct hx_fixture *h, const char *path, uint32_t off)
+{
+    const uint32_t bytes = h->fx.vol->bpb.sectors_per_cluster * 512u;
     struct vfs_node *n = vfs_open(path, VFS_O_READ);
     uint64_t lba = FX_NO_FAULT;
 
     if (n) {
-        lba = cluster_to_sector(h->fx.vol, ((struct fat32_file *)n->fs_data)->first_cluster);
+        uint32_t cluster = ((struct fat32_file *)n->fs_data)->first_cluster, left = off / bytes;
+        int rc = off < n->size ? 0 : -1;
+
+        for (; left != 0 && rc == 0; left--)
+            rc = fat32_next_cluster_checked(h->fx.vol, cluster, &cluster);
+        if (rc == 0)
+            lba = cluster_to_sector(h->fx.vol, cluster) + off % bytes / 512u;
         vfs_close(n);
     }
     return lba;
+}
+
+static uint64_t hx_sector(struct hx_fixture *h, const char *path)
+{
+    return hx_sector_at(h, path, 0);
 }
 
 /* The letter journal `i` holds, its pages being all of the hive. */
@@ -12713,6 +12732,17 @@ static char hx_log_at(struct hx_fixture *h, uint32_t i)
     char c = 0;
 
     return hx_read(h->log[i], HIVE_PAGE_SIZE + HX_VALUE_AT, 1u, &c) == 1 ? c : 0;
+}
+
+/* The name of the file a save makes of its own, in OUT[24]. */
+static void hx_new_path(const struct hx_fixture *h, char *out)
+{
+    uint32_t n = 0;
+
+    while (h->hive[n])
+        n++;
+    __builtin_memcpy(out, h->hive, n);
+    __builtin_memcpy(out + n, ".new", 5);
 }
 
 /* Both journals gone: what is left is the hive. */
@@ -13169,14 +13199,16 @@ static void test_fat32_hive_changed_between_reads(void)
     hx_close(&h);
 }
 
-/* Two saves that fail one after the other leave a whole journal the next save keeps: the one
- * whose number is the hive's but whose pages make nothing is what it writes. A page of a journal
+/* Two saves that fail one after the other lose nothing: the second had its state whole in a file
+ * of its own before it wrote over a journal, so that state loads, and the next save, which rests
+ * on that file, is there with any one file lost and leaves no such file. A page of a journal
  * whose bytes lie past the hive's end costs nothing when it cannot be read; a hive whose pages do
  * not read still says by its header which save it is of. */
 static void test_fat32_hive_failed_saves_in_a_row(void)
 {
     static struct hx_fixture h;
     static uint8_t was[2][4u * HIVE_PAGE_SIZE];
+    char own[24];
     int len[2];
     uint8_t held = 9, stale = 9;
     uint32_t q, p;
@@ -13189,16 +13221,18 @@ static void test_fat32_hive_failed_saves_in_a_row(void)
     q = 1u - p;
     h.fx.fail_write_lba = hx_sector(&h, h.hive);
     TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save whose hive header fails");
-    h.fx.fail_write_lba = hx_sector(&h, h.log[p]) + HIVE_PAGE_SIZE / 512u;
-    TEST_ASSERT(hx_save(&h, 'R') != 0, "then one whose journal is cut short");
+    h.fx.fail_write_lba = hx_sector_at(&h, h.log[p], HIVE_PAGE_SIZE);
+    TEST_ASSERT(hx_save(&h, 'R') != 0 && hx_log_at(&h, q) == 'Q', "then one whose journal is cut short");
     h.fx.fail_write_lba = FX_NO_FAULT;
-    TEST_ASSERT(hx_save(&h, 'S') == 0 && hx_log_at(&h, q) == 'Q' && hx_log_at(&h, p) == 'S',
-                "the next keeps the whole journal and writes the one that makes nothing by itself");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && stale == 1, "which loads, to be saved again");
+    TEST_ASSERT(hx_save(&h, 'S') == 0 && hx_at(h.hive) == 'S' && (hx_log_at(&h, 0) == 'S' || hx_log_at(&h, 1) == 'S'),
+                "the next save is in the hive and in a journal");
+    hx_new_path(&h, own);
+    TEST_ASSERT_EQ(vfs_name_state(own), VFS_NAME_ABSENT, "and the file of its own is gone");
 
     TEST_ASSERT(hx_save(&h, 'T') == 0 && vfs_unlink(h.hive) == 0, "a save more, and the hive lost");
     p = hx_log_at(&h, 0) == 'T' ? 0 : 1u;
-    hx_unreadable(&h, h.log[p]);
-    h.fx.fail_read_lba += 2u * HIVE_PAGE_SIZE / 512u + 7u;
+    hx_unreadable_at(&h, h.log[p], 2u * HIVE_PAGE_SIZE + 7u * 512u);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'T' && held == 0,
                 "the last sector of its newest journal, past the hive's end, does not read: that journal loads");
 
@@ -13206,8 +13240,7 @@ static void test_fat32_hive_failed_saves_in_a_row(void)
     p = hx_log_at(&h, 0) == 'U' ? 0 : 1u;
     hx_unreadable(&h, (const char *)0);
     TEST_ASSERT(vfs_unlink(h.log[p]) == 0, "its journal lost");
-    hx_unreadable(&h, h.hive);
-    h.fx.fail_read_lba += HIVE_PAGE_SIZE / 512u;
+    hx_unreadable_at(&h, h.hive, HIVE_PAGE_SIZE);
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'T' && held == 1 && h.older == 1,
                 "the hive's records do not read: the save before loads, held, and is said to be older");
     hx_unreadable(&h, (const char *)0);
@@ -13222,10 +13255,38 @@ static void test_fat32_hive_failed_saves_in_a_row(void)
     TEST_ASSERT(hx_write(h.log[0], 0, (uint32_t)len[0], was[0]) == len[0] &&
                     hx_write(h.log[1], 0, (uint32_t)len[1], was[1]) == len[1],
                 "and the journals put back by hand, older than the hive");
-    registry_test_hive_alone_no_memory();
+    registry_test_hive_new_no_memory();
     TEST_ASSERT(hx_save(&h, 'Z') != 0 && hx_log_at(&h, p) == 'W' && hx_log_at(&h, 1u - p) == 'V',
-                "no memory to check the newest journal: the save is refused and writes no journal");
+                "no memory for a file of its own: the save is refused and writes no journal");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'Y', "and the hive still loads");
+    hx_close(&h);
+}
+
+/* The file a cut save made of its own is all there is of the hive, and a setting in it reads wrong
+ * once, so it seems no hive. Replacing it frees its name for a moment, in a write of its own on
+ * this file system: the save reads it again, finds that it differs, and refuses. */
+static void test_fat32_hive_only_its_own_file(void)
+{
+    static struct hx_fixture h;
+    uint8_t held = 9, stale = 9;
+    char own[24];
+    uint32_t p;
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    hx_new_path(&h, own);
+    TEST_ASSERT(hx_save(&h, 'O') == 0 && hx_save(&h, 'P') == 0, "two saves");
+    p = hx_log_at(&h, 0) == 'P' ? 0 : 1u;
+    TEST_ASSERT(vfs_rename(h.log[p], own) == 0 && vfs_unlink(h.log[1u - p]) == 0 && vfs_unlink(h.hive) == 0,
+                "of which only that file is left");
+    TEST_ASSERT_EQ(hx_load(&h, &held, &stale), 'P', "it loads");
+    (void)registry_test_hive_misread(2u, HIVE_PAGE_SIZE + HX_VALUE_AT);     /* its first pages, then all of it */
+    TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save that reads it wrong once refuses");
+    TEST_ASSERT_EQ(registry_test_hive_misread(0, 0), 0u, "it did read it");
+    TEST_ASSERT_EQ(hx_load(&h, &held, &stale), 'P', "and it is as it was");
+    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_at(h.hive) == 'Q' && vfs_name_state(own) == VFS_NAME_ABSENT,
+                "a save with sound reads goes on, and the file is gone");
     hx_close(&h);
 }
 
@@ -13295,7 +13356,7 @@ static void test_fat32_hive_put_back(void)
     int slot[2];
     uint32_t i, mark = 0, mark2 = 0;
     uint64_t before = 0, after = 0;
-    char c = 0;
+    char c = 0, own[24];
     uint8_t held = 9, stale = 9;
 
     if (hx_open(&h) != 0)
@@ -13310,8 +13371,11 @@ static void test_fat32_hive_put_back(void)
     TEST_ASSERT(hx_save(&h, 'x') != 0 && hx_read(h.log[0], HIVE_PAGE_SIZE + HX_VALUE_AT, 1u, &c) == 1, "the next too");
     i = c == 'x' ? 0 : 1u;
     TEST_ASSERT(hx_write(h.log[i], HIVE_PAGE_SIZE + HX_VALUE_AT, 1u, "y") == 1 &&
-                    hx_load(&h, &held, &stale) == 'P' && held == 0 && stale == 1,
-                "and with that journal only half written the one before still loads");
+                    hx_load(&h, &held, &stale) == 'x' && held == 0 && stale == 1,
+                "and with that journal only half written it loads from the file the save made first");
+    hx_new_path(&h, own);
+    TEST_ASSERT(vfs_unlink(own) == 0 && hx_load(&h, &held, &stale) == 'P' && held == 0 && stale == 1,
+                "with that file gone too, the one before still loads");
     TEST_ASSERT_EQ(hx_save(&h, 'Q'), 0, "then a save that is finished");
     TEST_ASSERT_EQ(hx_write(h.hive, 0, HX_FILE, was), (int)HX_FILE, "the copy is put back");
     TEST_ASSERT(hx_load(&h, &held, &stale) == 'O' && held == 0 && stale == 0, "and is what loads");
@@ -14216,6 +14280,8 @@ void test_register_fat32(void)
                             test_fat32_hive_late_read_refuses, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive file changed between two reads of a save is kept",
                             test_fat32_hive_changed_between_reads, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: only the file a hive save made is left", test_fat32_hive_only_its_own_file,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive put back with the number of its journal",
