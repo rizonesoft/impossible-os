@@ -177,6 +177,20 @@ static uint32_t hive_used(const uint8_t *page)
     return 0;
 }
 
+/* The bytes a hive or journal header at PAGE says are in use, its sum not checked: the read
+ * it bounds is checked in full after, and a header that is wrong fails that either way. */
+static uint32_t hive_claimed(const uint8_t *page)
+{
+    const hive_header_t *hdr = (const hive_header_t *)page;
+    const hive_log_header_t *log = (const hive_log_header_t *)page;
+
+    if (hdr->magic == HIVE_MAGIC && hdr->data_size <= HIVE_MAX_DATA_SIZE)
+        return HIVE_HEADER_SIZE + hdr->data_size;
+    if (log->magic == HIVE_LOG_MAGIC && log->page_count <= HIVE_PAGES_MAX)
+        return (1u + log->page_count) * HIVE_PAGE_SIZE;
+    return 0;
+}
+
 /* Read up to LEN bytes of F behind what IMG has, STEP at a time. The last read's result:
  * a read may stop early, and one of no bytes is the end. */
 static int hive_read_on(struct vfs_node *f, hive_image_t *img, uint32_t len, uint32_t step)
@@ -198,16 +212,16 @@ static uint64_t hive_refused(void)
     return heap_get_failures() + pmm_run_failures();
 }
 
-/* Read the file at PATH, as much of it as the longest one can hold, or of a journal its
- * entry, not what a longer one left behind it: WHOLE when its bytes are in IMG, with
- * nothing said about them. One that does not open is UNREAD,
+/* Read the file at PATH as far as its sound header says it is in use, not what a longer
+ * one left behind it; with no such header, as much as the longest can hold: WHOLE when its
+ * bytes are in IMG, with nothing said about them. A journal has every page of its state
+ * behind that part of the base, so recovery needs none of the rest. One that does not open is UNREAD,
  * whatever the reason, but for want of memory or while another has it open. */
 static int hive_read_bytes(const char *path, hive_image_t *img)
 {
     const uint64_t refused = hive_refused();
     uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE, used = 0;
-    uint8_t head[__builtin_offsetof(hive_log_header_t, page)];
-    const hive_log_header_t *log = (const hive_log_header_t *)head;
+    uint8_t *head;
     int journal = 0;
     hive_file_t f;
     int n;
@@ -219,12 +233,16 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
     img->size = f.node->size > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)f.node->size;
     if (cap > img->size)
         cap = img->size;
-    if (vfs_read(f.node, 0, sizeof(head), head) == (int)sizeof(head) && log->magic == HIVE_LOG_MAGIC &&
-        log->page_count < HIVE_PAGES_MAX) {
-        journal = 1;
-        if ((log->page_count + 1u) * HIVE_PAGE_SIZE < cap)
-            cap = (log->page_count + 1u) * HIVE_PAGE_SIZE;
+    head = cap >= HIVE_PAGE_SIZE ? (uint8_t *)pmm_alloc_run(1) : (uint8_t *)0;
+    if (head && vfs_read(f.node, 0, HIVE_PAGE_SIZE, head) == (int)HIVE_PAGE_SIZE) {
+        used = (hive_claimed(head) + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
+        journal = ((const hive_log_header_t *)head)->magic == HIVE_LOG_MAGIC;
+        if (used >= HIVE_PAGE_SIZE && used < cap)
+            cap = used;
+        used = 0;
     }
+    if (head)
+        pmm_free_run(head, 1);
     if (cap < HIVE_PAGE_SIZE) {
         hive_close(&f);
         return HIVE_NONE;       /* no header: cut short when it was made */
@@ -249,8 +267,8 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
     }
     hive_close(&f);
 #ifdef KERNEL_TESTS
-    for (used = 0; journal && used < img->have; used += HIVE_PAGE_SIZE)
-        HIVE_WORK(REG_WORK_JOURNAL_PAGE);
+    for (used = 0; used < img->have; used += HIVE_PAGE_SIZE)
+        HIVE_WORK(journal ? REG_WORK_JOURNAL_PAGE : REG_WORK_HIVE_PAGE);
 #else
     (void)journal;
 #endif
