@@ -323,6 +323,8 @@ class StallAlerts(unittest.TestCase):
         quiet, held = record.stall_facts(str(repo))
         self.assertGreaterEqual(quiet, 8 * self.H - 60)
         self.assertEqual(held, ["caption"])               # what detect meets is not named
+        young = record.stall_facts(str(repo), since=int(time.time()) - self.H)
+        self.assertLess(young[0], 2 * self.H)             # a session begun an hour ago is an hour quiet, not eight
         (repo / "scripts/todo-graph.py").write_text("print('not json')\n")
         self.assertEqual(record.stall_facts(str(repo))[1], [])      # a plan that does not answer holds nothing
         self.assertEqual(record.stall_facts(""), (0, []))
@@ -354,7 +356,7 @@ class ParkedRunner(unittest.TestCase):
 
     def said(self, words):
         """What a whole pass of the recorder says about one runner at rest with WORDS on its screen."""
-        def screens(root, repos):
+        def screens(root, repos, born=None):
             repos["x-codex"] = str(self.repo)
             return {"x-codex": words + "\n" + IdleAlerts.COMPOSER}
         out = io.StringIO()

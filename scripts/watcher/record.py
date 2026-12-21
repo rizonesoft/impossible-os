@@ -334,8 +334,10 @@ def stall_alerts(name: str, screen: str, quiet_s: int, held: list[str]) -> list[
     return []
 
 
-def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
-    """(seconds since REPO's newest commit on any branch, the Needs this runner lacks that hold rows otherwise ready:
+def stall_facts(repo: str, seconds: float = 60, since: int = 0) -> tuple[int, list[str]]:
+    """(seconds since REPO's newest commit on any branch or SINCE, when its session began, whichever is later: a run
+    started an hour ago has not stalled for the eight its checkout last committed (Brand, 2026-12-21); and the Needs
+    this runner lacks that hold rows otherwise ready:
     detect's set is taken out, so a row needing a display session and a caption names only the caption).
     The plan is asked only past STALL_S. Any doubt reads as no stall: (0, [])."""
     import on_call
@@ -344,7 +346,7 @@ def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
     rc, out = on_call.run(["git", "log", "--all", "-1", "--format=%ct"], timeout=20, cwd=repo)
     if rc or not out.strip().isdigit():
         return 0, []  # fail-direction: an unreadable history is not called a stall
-    quiet = int(time.time()) - int(out.strip())
+    quiet = int(time.time()) - max(int(out.strip()), since)
     if quiet < STALL_S or seconds <= 0 or not (Path(repo) / "scripts/todo-graph.py").is_file():
         return quiet, []
     rc, met = on_call.run(["python3", "scripts/todo-graph.py", "detect"], timeout=seconds, cwd=repo, env=on_call.windows_env())
@@ -365,11 +367,11 @@ def stall_facts(repo: str, seconds: float = 60) -> tuple[int, list[str]]:
 _NO_PANE = re.compile(r"session (\S+) recorded no writer pane")
 
 
-def pane_screens(root: Path, repos: dict[str, str] | None = None) -> dict[str, str]:
+def pane_screens(root: Path, repos: dict[str, str] | None = None, born: dict[str, int] | None = None) -> dict[str, str]:
     """name -> the last 60 lines of each live writer's screen. A resolved writer is read from its own pane
     (scripts/watcher/panes.py --status); a session started before its launcher recorded a pane is read from its
     session, since reading moves nothing (steers still go only to a resolved pane). REPOS, when given, gets the folder
-    each resolved pane works in."""
+    each resolved pane works in, and BORN when its session was made."""
     out = {}
     for row in sh("python3", "scripts/watcher/panes.py", "--status-automated", cwd=root, timeout=20).splitlines():
         f = row.split("\t")
@@ -379,6 +381,9 @@ def pane_screens(root: Path, repos: dict[str, str] | None = None) -> dict[str, s
             out[f[0]] = sh("tmux", "-S", f[3], "capture-pane", "-p", "-S", "-60", "-t", f[4], timeout=5)
             if repos is not None:
                 repos[f[0]] = sh("tmux", "-S", f[3], "display-message", "-p", "-t", f[4], "#{pane_current_path}", timeout=5).strip()
+            if born is not None:
+                made = sh("tmux", "-S", f[3], "display-message", "-p", "-t", f[4], "#{session_created}", timeout=5).strip()
+                born[f[0]] = int(made) if made.isdigit() else 0  # fail-direction: unknown age falls back to the commit
         elif (m := _NO_PANE.search(f[2])):
             out[f[0]] = sh("tmux", "capture-pane", "-p", "-S", "-60", "-t", f"={m.group(1)}:", timeout=5)
     return out
@@ -458,12 +463,14 @@ def main() -> int:
     for a in stash_alerts(git("stash", "list", "--format=%ct%x09%gs"), now):
         print(a)
     repos: dict[str, str] = {}
+    born: dict[str, int] = {}
     ask_until = time.monotonic() + 60               # for all of them together: loop.sh ends a pass after 300 s, alerts and all
-    for name, screen in pane_screens(ROOT, repos).items():
+    for name, screen in pane_screens(ROOT, repos, born).items():
         idle = idle_alerts(name, screen)
         for a in park_alerts(name, screen) + ([] if idle and parked(repos.get(name, ""), ask_until - time.monotonic()) else idle):
             print(a)
-        for a in stall_alerts(name, screen, *stall_facts(repos.get(name, ""), ask_until - time.monotonic())):
+        for a in stall_alerts(name, screen, *stall_facts(repos.get(name, ""), ask_until - time.monotonic(),
+                                                                born.get(name, 0))):
             print(a)
     a = image_alert(img)
     if a:
