@@ -207,15 +207,38 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
     return 0;
 }
 
+/* The TSC at the rate the loader measured, for a wait before the monotonic
+ * clock runs on a machine with no PM timer. The rate is asked again on every
+ * step, so a TSC the kernel gives up during the wait proves nothing more. */
+static uint64_t stall_step_boot_tsc(timer_step_t *s)
+{
+    unsigned long flags = local_irq_save();
+    uint32_t cpu = smp_cpu_id();
+    uint64_t tsc = mono_tsc_raw();
+
+    local_irq_restore(flags);
+    return timer_tsc_step(s, cpu, tsc, mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : boot_timing_tsc_freq());
+}
+
+/* The counter is the one an interrupts-off sleep_ms() would read, in the same
+ * order (sleep_poll_counter), except that with none a wait is not proven: no
+ * uncalibrated spin stands in for a measured time. */
 static int timer_stall_by(uint32_t src, uint32_t us)
 {
-    if (src == MONO_SRC_TSC)
+    uint64_t tsc_hz = mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : boot_timing_tsc_freq();
+
+    switch (sleep_poll_counter(src, pm_timer_usable(), tsc_hz)) {
+    case SLEEP_POLL_MONO_TSC:
         return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_READS);
-    if (src == MONO_SRC_HPET)
+    case SLEEP_POLL_MONO_HPET:
         return timer_stall_on(stall_step_hpet, us, TIMER_STALL_DEAD_READS);
-    if (pm_timer_usable())
+    case SLEEP_POLL_PM:
         return timer_stall_on(stall_step_pm, us, TIMER_STALL_DEAD_READS);
-    return -1;
+    case SLEEP_POLL_TSC:
+        return timer_stall_on(stall_step_boot_tsc, us, TIMER_STALL_DEAD_READS);
+    default:
+        return -1;
+    }
 }
 
 int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us)

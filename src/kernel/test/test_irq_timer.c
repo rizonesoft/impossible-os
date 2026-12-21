@@ -382,8 +382,7 @@ static void test_timer_stall_is_measured_or_fails(void)
     uint64_t took = mono_ns() - start;
 
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_us(0u), 0ull, "no time at all needs no counter");
-    if (mono_clock_source_id() != MONO_SRC_TSC && mono_clock_source_id() != MONO_SRC_HPET &&
-        (acpi_get_pmtimer_port() == 0 || mono_clock_source_stopped(MONO_SRC_PMTMR))) {
+    if (sleep_poll_counter_now() == SLEEP_POLL_SPIN) {
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)-1, "with no hardware counter a wait is not proven");
     } else {
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a wait on a hardware counter is measured");

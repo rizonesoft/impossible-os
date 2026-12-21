@@ -86,6 +86,9 @@ struct ata_test_io {
     int (*stall)(uint32_t us);      /* the measured wait; NULL for timer_stall_us() */
 };
 void ata_test_set_io(const struct ata_test_io *io);
+/* The boot probe's reset alone, on the fake channel: 1 when the drives would be
+ * identified next, else the BOOT_PROBE_* result ata_init() would return. */
+int ata_test_probe_reset(void);
 /* Make the reset under way overdue in ms, instead of after the standard's 31 s. */
 void ata_test_reset_due_in(uint32_t ms);
 /* How the last channel reset was logged: 1 with the channel still held,

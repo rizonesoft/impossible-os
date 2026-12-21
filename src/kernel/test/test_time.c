@@ -508,7 +508,7 @@ static void test_mono_stopped_clock_is_replaced(void)
     uint32_t src = first, stages = 0, late = 0, stayed = 0, back = 0, short_waits = 0;
     uint64_t stood, after;
     uint32_t other;
-    int poll, poll_last, stall, had, kept;
+    int poll, poll_last, stall, tsc_stall, had, kept;
     uint64_t ticks;
     event_t nap;
     kernel_timer_t backstop;
@@ -549,11 +549,15 @@ static void test_mono_stopped_clock_is_replaced(void)
         }
     }
     poll = sleep_poll_counter_now();
+    /* A TSC that never was the clock still runs at the loader's rate, and a
+     * measured wait takes it (TODO-13 section 12); only once it too is given
+     * up is there no counter left. */
+    tsc_stall = poll == SLEEP_POLL_TSC ? timer_stall_us(1000u) : 0;
+    had = mono_clock_source_stopped(MONO_SRC_TSC);
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);     /* it may never have been the clock */
     ticks = system_get_ticks();
     stall = timer_stall_us(500000u);
     ticks = system_get_ticks() - ticks;
-    had = mono_clock_source_stopped(MONO_SRC_TSC);
-    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);     /* it may never have been the clock */
     poll_last = sleep_poll_counter_now();
     mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
     mono_clock_test_thaw(first);
@@ -563,6 +567,7 @@ static void test_mono_stopped_clock_is_replaced(void)
     TEST_ASSERT_EQ(src, MONO_SRC_LAPIC, "to the tick count when every counter has stopped");
     TEST_ASSERT_EQ(short_waits, 0u, "time goes on from where it stood, without a leap");
     TEST_ASSERT_EQ(back, 0u, "a late verdict on the first source moves nothing");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)tsc_stall, 0ull, "a TSC still believed measures a wait at the loader's rate");
     TEST_ASSERT_EQ((uint64_t)(int64_t)stall, (uint64_t)(int64_t)-1, "a measured wait has no counter left");
     TEST_ASSERT(ticks < system_get_freq() / 4u, "and says so at once, not after the 500 ms asked");
     TEST_ASSERT(poll != SLEEP_POLL_PM, "a wait that reads a counter itself passes over a stopped PM timer");

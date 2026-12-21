@@ -23,6 +23,7 @@
 #include "kernel/grow_table.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/drivers/ata.h"
+#include "kernel/boot_probe.h"
 #include "kernel/sched/sched.h"
 #include "registry.h"
 #include "kernel/sched/task.h"
@@ -1473,6 +1474,94 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)third, 0ull, "a measured one is trusted");
 }
 
+/* A channel for the boot probe: `s_probe_before` on every port until SRST has
+ * been asserted and let go, then a disk that passed its reset. Status reads
+ * after the release are counted. The stall is measured for the first
+ * `s_probe_stalls_ok` waits and then its counter is gone. */
+static uint8_t s_probe_before;
+static int s_probe_asserted, s_probe_released;
+static uint32_t s_probe_reads_after, s_probe_stalls_ok;
+static uint8_t ata_probe_port_in(uint16_t port)
+{
+    if (!s_probe_released)
+        return s_probe_before;
+    if (port == 0x1F7u || port == 0x3F6u) {
+        s_probe_reads_after++;
+        return 0x50u;
+    }
+    return ata_after_reset_in(port);
+}
+
+static void ata_probe_port_out(uint16_t port, uint8_t val)
+{
+    if (port != 0x3F6u)
+        return;
+    if (val & 0x04u)
+        s_probe_asserted = 1;
+    else if (s_probe_asserted)
+        s_probe_released = 1;
+}
+
+static int ata_probe_stall(uint32_t us)
+{
+    (void)us;
+    if (s_probe_stalls_ok == 0u)
+        return -1;
+    s_probe_stalls_ok--;
+    return 0;
+}
+
+static int ata_probe_run(uint8_t before, uint32_t stalls_ok)
+{
+    static const struct ata_test_io io = { ata_probe_port_in, ata_probe_port_out, ata_probe_stall };
+    int rc;
+
+    s_probe_before = before;
+    s_probe_asserted = s_probe_released = 0;
+    s_probe_reads_after = 0u;
+    s_probe_stalls_ok = stalls_ok;
+    ata_test_set_io(&io);
+    rc = ata_test_probe_reset();
+    ata_test_set_io((const struct ata_test_io *)0);
+    return rc;
+}
+
+/* The boot probe reads no status after a reset it could not time, with no
+ * counter at all or with one that stops between the hold and the wait after
+ * it: a disk may still show a passing idle status then. What the bus showed
+ * before the reset still says whether there is a controller. */
+static void test_ata_boot_probe_times_its_reset(void)
+{
+    int none, stops, floating, timed;
+    uint32_t reads_none, reads_stops, reads_floating, reads_timed;
+    int released_none, released_stops;
+
+    TEST_KLOG_SUPPRESS("ata");
+    none = ata_probe_run(0x50u, 0u);
+    reads_none = s_probe_reads_after;
+    released_none = s_probe_released;
+    stops = ata_probe_run(0x50u, 1u);
+    reads_stops = s_probe_reads_after;
+    released_stops = s_probe_released;
+    floating = ata_probe_run(0xFFu, 0u);
+    reads_floating = s_probe_reads_after;
+    timed = ata_probe_run(0x50u, 2u);
+    reads_timed = s_probe_reads_after;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)none, (uint64_t)(int64_t)BOOT_PROBE_FAILED,
+                   "with no counter a channel that answered is not probed: a disk may be on it");
+    TEST_ASSERT_EQ(reads_none, 0u, "and no status is read after the reset");
+    TEST_ASSERT(released_none, "whose SRST is still let go");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)stops, (uint64_t)(int64_t)BOOT_PROBE_FAILED,
+                   "nor with a counter that stops after the hold");
+    TEST_ASSERT_EQ(reads_stops, 0u, "inside the 2 ms after the release");
+    TEST_ASSERT(released_stops, "which still lets SRST go");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)floating, (uint64_t)(int64_t)BOOT_PROBE_ABSENT,
+                   "a bus that floated before the reset has no controller");
+    TEST_ASSERT_EQ(reads_floating, 0u, "which needs no status after it");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timed, 1ull, "a measured reset goes on to IDENTIFY");
+    TEST_ASSERT(reads_timed >= 1u, "once the status says the reset is over");
+}
+
 /* The software reset keeps the times the ATA standard sets: SRST asserted for
  * at least 5 us, and no status read until 2 ms after it is released. A
  * controller may ignore a shorter reset or show a passing idle status. */
@@ -1942,6 +2031,8 @@ void test_register_storage(void)
                             test_ata_reset_is_proven_by_the_diagnostic, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset that was not measured is not trusted",
                             test_ata_unmeasured_reset_is_not_trusted, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: the ATA boot probe times its reset",
+                            test_ata_boot_probe_times_its_reset, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA reset fits the caller's deadline",
                             test_ata_reset_fits_the_deadline, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA DRQ seen while busy moves no data",

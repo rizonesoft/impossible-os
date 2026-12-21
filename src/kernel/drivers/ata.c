@@ -577,31 +577,62 @@ void ata_probe_counts(uint32_t *attempted, uint32_t *usable)
     if (usable)    *usable    = s_ata_usable;
 }
 
-int ata_init(void)
+/* A floating bus reads 0xFF (0x7F on some bridges): no IDE controller at all. */
+static int ata_bus_floats(uint8_t status)
 {
-    s_ata_attempted = 0u;
-    s_ata_usable    = 0u;
+    return status == 0xFFu || status == 0x7Fu;
+}
 
-    /* Soft reset the primary ATA bus. Nothing is outstanding here and IDENTIFY
-     * judges each drive next, so a boot with no clock yet goes on. */
-    (void)ata_soft_reset();
+/* The boot probe's reset of the channel, and the wait for it to end. Returns
+ * ATA_PROBE_GO when the drives may be identified, else what the probe found.
+ * No status is read after a reset whose times could not be measured (no
+ * counter, or one that stopped): within 2 ms of SRST being let go a disk may
+ * show an idle status it has not reached, so a present disk would be taken as
+ * missing. What the bus showed BEFORE the reset still tells a machine with no
+ * IDE controller, which every AHCI/NVMe-only one is, from one whose disk this
+ * boot cannot reach. */
+#define ATA_PROBE_GO 1
+static int ata_probe_reset(void)
+{
+    uint8_t before = inb(ATA_STATUS);
+    uint8_t st;
 
-    /* Wait for reset to complete (skip if no IDE controller) */
-    if (ata_wait_bsy() < 0) {
-        uint8_t st = inb(ATA_STATUS);
-
-        /* A floating bus reads 0xFF (0x7F on some bridges): no IDE controller
-         * at all. ABSENT, not FAILED -- every AHCI/NVMe-only machine lands
-         * here. Any other value with BSY still set is a device that answered
-         * and never finished its reset: present but unusable. */
-        if (st == 0xFF || st == 0x7F) {
+    if (ata_soft_reset() != 0) {
+        if (ata_bus_floats(before)) {
             klog(LOG_DEBUG, "ata", "ATA master: not detected");
             return BOOT_PROBE_ABSENT;
         }
-        klog(LOG_ERROR, "ata", "ATA bus stuck busy after reset (status 0x%x)",
-             (uint64_t)st);
-        s_ata_attempted = 1u;
+        klog(LOG_ERROR, "ata", "ATA bus reset could not be timed (status 0x%x before it); drives not probed",
+             (uint64_t)before);
         return BOOT_PROBE_FAILED;
+    }
+    if (ata_wait_bsy() == 0)
+        return ATA_PROBE_GO;
+    /* ABSENT, not FAILED, for a floating bus. Any other value with BSY still
+     * set is a device that answered and never finished its reset: present but
+     * unusable. */
+    st = inb(ATA_STATUS);
+    if (ata_bus_floats(st)) {
+        klog(LOG_DEBUG, "ata", "ATA master: not detected");
+        return BOOT_PROBE_ABSENT;
+    }
+    klog(LOG_ERROR, "ata", "ATA bus stuck busy after reset (status 0x%x)", (uint64_t)st);
+    return BOOT_PROBE_FAILED;
+}
+
+int ata_init(void)
+{
+    int rc;
+
+    s_ata_attempted = 0u;
+    s_ata_usable    = 0u;
+
+    /* Soft reset the primary ATA bus; nothing is outstanding here. */
+    rc = ata_probe_reset();
+    if (rc != ATA_PROBE_GO) {
+        if (rc == BOOT_PROBE_FAILED)
+            s_ata_attempted = 1u;
+        return rc;
     }
 
     /* Identify both drives */
@@ -841,6 +872,13 @@ int ata_test_holder_start(uint32_t hold_ms)
     s_ata_test_release = 0;
     s_ata_test_holding = 0;
     return kthread_create(ata_test_holder, (void *)0, 0);
+}
+
+int ata_test_probe_reset(void)
+{
+    int rc = ata_probe_reset();
+
+    return rc == ATA_PROBE_GO ? 1 : rc;
 }
 
 void ata_test_reset_due_in(uint32_t ms)

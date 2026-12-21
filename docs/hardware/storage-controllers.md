@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md sources=include/kernel/drivers/blkdev.h,src/kernel/drivers/blkdev.c,src/kernel/main/blkdev_adapters.c,src/kernel/main/boot_storage.c,src/kernel/drivers/ahci/ahci_rw.c,src/kernel/drivers/ahci/ahci_atapi.c,src/kernel/drivers/ahci/ahci_hotplug.c,src/kernel/drivers/ata.c,src/kernel/drivers/virtio/blk_init.c,src/kernel/drivers/virtio/blk_api.c,src/kernel/drivers/virtio/blk_discard.c,src/kernel/drivers/usb_msc.c,src/kernel/test/test_storage.c reviewed=2026-12-03T22:00 order=13 -->
+<!-- docs: covers=todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md sources=include/kernel/drivers/blkdev.h,src/kernel/drivers/blkdev.c,src/kernel/main/blkdev_adapters.c,src/kernel/main/boot_storage.c,src/kernel/drivers/ahci/ahci_rw.c,src/kernel/drivers/ahci/ahci_atapi.c,src/kernel/drivers/ahci/ahci_hotplug.c,src/kernel/drivers/ata.c,src/kernel/drivers/virtio/blk_init.c,src/kernel/drivers/virtio/blk_api.c,src/kernel/drivers/virtio/blk_discard.c,src/kernel/drivers/usb_msc.c,src/kernel/test/test_storage.c reviewed=2026-12-21 order=13 -->
 # Storage Controllers and Removable Media
 
 ## What is it?
@@ -19,6 +19,8 @@ The drivers that turn disk controllers into block devices the filesystems can mo
 | `cdrom0`, ... | AHCI ATAPI optical drive | read only |
 | `usb0`, ... | USB mass storage, routed to its xHCI controller | read, write |
 | `nvme0`, ... | NVMe | read, write, flush, shutdown |
+
+**Legacy ATA reset.** The boot probe resets the primary channel with SRST, held for 5 us, and reads no status for 2 ms after letting it go, the times the ATA standard sets; both waits go through `timer_stall_us()`. When those times cannot be measured (no counter, or one that stops part way) the probe reads no status at all after the reset: a bus that floated before it is reported absent, and one that answered is reported failed rather than as an empty bus, since a disk may be on it.
 
 **AHCI.** `ahci_read()` in [`ahci_rw.c`](../../src/kernel/drivers/ahci/ahci_rw.c) uses native command queuing when the port supports it and interrupts are live, and a single-command DMA path otherwise; it refuses an ATAPI port, which needs packet commands. The optical path in [`ahci_atapi.c`](../../src/kernel/drivers/ahci/ahci_atapi.c) sends SCSI INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY and READ(10)/READ(12). Port hot-plug insert and remove handlers live in [`ahci_hotplug.c`](../../src/kernel/drivers/ahci/ahci_hotplug.c), and per-port error counters are written to the Registry.
 

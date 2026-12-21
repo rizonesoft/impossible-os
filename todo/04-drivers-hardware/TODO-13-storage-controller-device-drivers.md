@@ -158,12 +158,20 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 **Design:** n/a -- driver internals, nothing drawn.
 
-- [ ] The boot probe's reset is timed, or no status is read after it: `ata_init` ignores `ata_soft_reset` failing for want of a counter
+- [x] The boot probe's reset is timed, or no status is read after it: `ata_init` ignores `ata_soft_reset` failing for want of a counter
   - Found by Astra 2026-12-16 (P2, `src/kernel/drivers/ata.c` `ata_init`). With no ACPI PM timer before `mono_clock_init`, SRST is released without its 5 us hold and status is read inside the 2 ms after it, so a real disk can be missed.
   - Use the loader's calibrated TSC rate when there is no PM timer, or probe later. Tests cover `ata_init` with no counter and with one that stops.
-- [ ] Commit: `"ata: the boot probe times its reset before it reads a status"`
+- [x] Commit: `"ata: the boot probe times its reset before it reads a status"`
 
 **Test checkpoint:** `make test-storage` passes, with `ata_init` run against no counter and a counter that stops.
+
+> **Test runner:** `scripts/debug/kernel/run-storage-tests.bat`; "Storage: the ATA boot probe times its reset" and "Timer: a device stall is measured or fails" PASS, with the full suite.
+> **Notes:**
+> - Shipped: `timer_stall_us()` takes its counter from `sleep_poll_counter()`, so before the monotonic clock on a machine with no PM timer it waits on the TSC at the loader's measured rate (`stall_step_boot_tsc`, which proves nothing once the kernel gives up the TSC). With no counter at all a stall still fails; no uncalibrated spin stands in for a measured time.
+> - Integrates: `ata_init`'s reset is `ata_probe_reset()`. It reads the status once before SRST; after a reset that could not be timed it reads none, and returns ABSENT for a bus that floated before the reset, FAILED (attempted, drives not probed) for one that answered.
+> - Decision (interactive session, 2026-12-21): FAILED rather than a later re-probe, because a later probe needs a second boot-storage pass this driver does not have, and the TSC fallback leaves only a machine with no PM timer, no HPET and no loader rate in that case. Reversal: queue a re-probe after `mono_clock_init()` and report ABSENT until it runs.
+> - The fallback runs in "time: a clock that stops is replaced": with the monotonic sources and the PM timer stopped and the TSC never the clock, a wait is measured on the TSC at the loader's rate; only with the TSC given up too is there no counter left. That test's premise was updated to say so.
+> - Evidence (interactive session, 2026-12-21, TCG, 1 CPU): build OK; full suite 98116 kernel + 17 user-mode PASS; smoke boot PASS. Not run here: the 53-leg boot matrix (no KVM in this container) and the Astra review passes, which the stamps need.
 
 ---
 
