@@ -5475,7 +5475,7 @@ static void test_hive_one_page_saves(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     char file[] = "Z:\\L.HIV", bak[] = "Z:\\L.HIV.bak", log[24], gone[24];
-    uint32_t writes = 0, i, len, way, cut, how, bad, lost, uncut, one, alone, alone_bad;
+    uint32_t writes = 0, i, len, way, cut, how, bad, lost, uncut, one, alone, alone_bad, older_bad;
     static hive_log_header_t hdr;
     reg_key_t *key;
     reg_value_t *val;
@@ -5488,7 +5488,7 @@ static void test_hive_one_page_saves(void)
     TEST_KLOG_SUPPRESS("hive");
     TEST_KLOG_SUPPRESS("ixfs");
     s_hv_half = 'O';
-    for (way = 0; way < 3u; way++) {
+    for (way = 0; way < 4u; way++) {
         TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
         file[0] = bak[0] = ixfs_hv_letter(vol);
         if (!file[0]) {
@@ -5497,15 +5497,15 @@ static void test_hive_one_page_saves(void)
         }
         key = ixfs_hv_tree('a');
         val = key->values;
-        if (way == 2u) {                /* it is to outgrow its files, one page in it the same */
+        if (way >= 2u) {                /* it is to outgrow its files, one page in it the same */
             val[24].next = (reg_value_t *)0;
             key->value_count = 25u;
         }
         TEST_ASSERT_EQ(hive_save(key, file), 0, "a hive of several pages");
         len = ixfs_hv_whole_file(file, was, FILE_MAX, 0);
-        __builtin_memset(val[way == 2u ? 2 : 10].data, 'c', IXFS_HV_BYTES);
+        __builtin_memset(val[way >= 2u ? 2 : 10].data, 'c', IXFS_HV_BYTES);
         TEST_ASSERT_EQ(hive_save(key, file), 0, "a save of one value");
-        __builtin_memset(val[way == 2u ? 9 : 30].data, 'd', IXFS_HV_BYTES);
+        __builtin_memset(val[way >= 2u ? 9 : 30].data, 'd', IXFS_HV_BYTES);
         TEST_ASSERT_EQ(hive_save(key, file), 0, "and of another");
         TEST_ASSERT(ixfs_hv_whole_file(bak, buf, FILE_MAX, 0) == 0, "a save leaves no backup");
         if (way == 1u) {
@@ -5528,6 +5528,8 @@ static void test_hive_one_page_saves(void)
             TEST_ASSERT(len != 0 && ixfs_hv_whole_file(bak, buf, len, 1) == len, "a backup of a newer format");
             for (i = 0; i < 2u; i++)
                 TEST_ASSERT(ixfs_hv_journal(file, &hdr, log) == 0 && vfs_unlink(log) == 0, "and no older journal");
+        }
+        if (way >= 2u) {                /* the third way with its backup; the fourth beside both journals */
             val[24].next = &val[25];
             key->value_count = IXFS_HV_MANY;
         }
@@ -5537,7 +5539,7 @@ static void test_hive_one_page_saves(void)
         __builtin_memset(val[20].data, 'e', IXFS_HV_BYTES);
         (void)vfs_unmount(file[0]);
         __builtin_memcpy(before, disk, BLOCKS * IXFS_BLOCK_SIZE);
-        for (how = bad = lost = uncut = alone_bad = 0; how < 4u; how++)
+        for (how = bad = lost = uncut = alone_bad = older_bad = 0; how < 4u; how++)
             for (cut = 1u, m.cut_after = 0; m.cut_after == 0 && cut < 200u; cut++) {
                 __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);
                 bad += ixfs_mc_mount(vol, &d, &m, &writes) != 0 ? 1u : 0u;
@@ -5569,8 +5571,8 @@ static void test_hive_one_page_saves(void)
                     lost++;                 /* the backup of a newer format stays */
                 (void)vfs_unmount(file[0]);
                 __builtin_memcpy(after, disk, BLOCKS * IXFS_BLOCK_SIZE);
-                /* Each file is whole before the save in the first way, and after one that is done. */
-                for (one = 0; how != 1u && (way == 0u || done) && one < 3u; one++) {
+                /* Each file is whole before the save in the first and fourth ways, and after one that is done. */
+                for (one = 0; (way == 0u || way == 3u || done) && one < 3u; one++) {
                     __builtin_memcpy(disk, after, BLOCKS * IXFS_BLOCK_SIZE);
                     bad += ixfs_mc_mount(vol, &d, &m, &writes) != 0 ? 1u : 0u;
                     file[0] = ixfs_hv_letter(vol);
@@ -5579,7 +5581,10 @@ static void test_hive_one_page_saves(void)
                     for (alone = 0; s_one[one][alone]; alone++)
                         gone[i + alone] = s_one[one][alone];
                     gone[i + alone] = 0;
-                    (void)vfs_unlink(gone);
+                    if (vfs_name_state(gone) == VFS_NAME_PRESENT && vfs_unlink(gone) != 0)
+                        alone_bad++;
+                    if (registry_test_hive_older(file) == 1)
+                        older_bad++;    /* what loads is the last state or a newer one: never a rollback */
                     len = registry_test_hive_bytes(file, buf, FILE_MAX);
                     if (len == 0 || ixfs_hv_find(buf, len, 'c') == 0 || ixfs_hv_find(buf, len, 'd') == 0)
                         alone_bad++;
@@ -5592,6 +5597,7 @@ static void test_hive_one_page_saves(void)
         TEST_ASSERT_EQ(bad, 0u, "and each time the last save or that one loads whole");
         TEST_ASSERT_EQ(lost, 0u, "that one if it said it was done");
         TEST_ASSERT_EQ(alone_bad, 0u, "and either still loads with any one of its three files lost");
+        TEST_ASSERT_EQ(older_bad, 0u, "and no such load is said to be older than a save that finished");
     }
     s_hv_half = 0;
     ixfs_mc_release(vol);

@@ -796,6 +796,8 @@ uint32_t registry_test_hive_compared(void);
 const char *hive_source_for_test(const char *path, char *out);
 /* The hive a load takes for PATH, up to CAP bytes of it: its length, or 0 for none. */
 uint32_t registry_test_hive_bytes(const char *path, uint8_t *buf, uint32_t cap);
+/* Whether the state a load of PATH takes is older than a save known to have finished; -1 for none. */
+int registry_test_hive_older(const char *path);
 /* Times a hive was marked, and hives marked and trees read for a save without the
  * lock that every change is made under, each since the last call. */
 uint32_t registry_test_mark_count(void);

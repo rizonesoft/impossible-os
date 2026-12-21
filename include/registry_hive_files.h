@@ -2,9 +2,9 @@
  * registry_hive_files.h -- the files a registry hive is kept in
  *
  * PATH        the hive: a header page, then its records
- * PATH.log1   two journals, written in turn: each holds the pages that one
- * PATH.log2     save changed
- * PATH.bak    the hive as it was before the last save
+ * PATH.log1   two journals, written in turn: each holds all of the hive as
+ * PATH.log2     one save made it
+ * PATH.bak    from an earlier build only: the hive before its last save
  * PATH.unread which of these could not be read at the last start
  *
  * registry.c makes an image of the tree and puts one in it; what is on the disk

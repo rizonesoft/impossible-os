@@ -4205,6 +4205,21 @@ uint32_t registry_test_hive_bytes(const char *path, uint8_t *buf, uint32_t cap)
     return len;
 }
 
+int registry_test_hive_older(const char *path)
+{
+    enum hive_copy from;
+    hive_image_t img;
+    hive_set_t set;
+    int older;
+
+    if (hive_first_for_test(&set, path, &img, &from) != 0)
+        return -1;
+    older = hive_set_older(&set, &img, from);
+    hive_image_free(&img);
+    hive_set_free(&set);
+    return older;
+}
+
 void registry_test_count_work(enum reg_work what)
 {
     REG_WORK(what);
@@ -5180,9 +5195,12 @@ static void registry_note_recovery(const char *name, uint32_t what)
     uint32_t disp;
 
     if (RegCreateKeyEx(HKEY_LOCAL_MACHINE, REG_RECOVERY_PATH, 0, (const char *)0, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
-                       (void *)0, &key, &disp) != ERROR_SUCCESS)
+                       (void *)0, &key, &disp) != ERROR_SUCCESS) {
+        klog(LOG_WARN, "registry", "Could not note that hive '%s' was recovered (%u)", name, (uint64_t)what);
         return;
-    (void)RegSetDword(key, name, what);
+    }
+    if (RegSetDword(key, name, what) != ERROR_SUCCESS)
+        klog(LOG_WARN, "registry", "Could not note that hive '%s' was recovered (%u)", name, (uint64_t)what);
     RegCloseKey(key);
 }
 

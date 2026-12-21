@@ -1,14 +1,17 @@
 /* ============================================================================
  * registry_hive_files.c -- how a hive is kept on the disk, and found again
  *
- * A save writes the pages that change to a journal, then to the backup, then to
- * the hive, each on the device before the next is touched. The two journals take
- * turns, so the last whole state is still there while the next one is written.
+ * A save writes all of the hive to a journal and has the device hold it, then writes
+ * the pages of the hive that change, its header last. The two journals take turns:
+ * the one a save writes is never the one that holds the state the hive has, so after
+ * a cut and the loss of any one file the last whole state is still there. No save
+ * writes the backup; one an earlier build wrote is still read, and deleted once a
+ * save has finished beside it.
  *
- * A load lays a journal's pages over the hive, or over the backup, and takes what
- * comes out only when the hive's own checksums prove it. So a journal is never
- * believed by itself, and none has to be cleared: one that is cut short, or belongs
- * to another hive file, makes nothing that is whole.
+ * A load makes a state of a journal, laid over the hive or the backup when an earlier
+ * build wrote only some pages, and takes it only when the hive's own checksums prove
+ * it. So a journal is never believed by itself, and none has to be cleared: one that
+ * is cut short, or belongs to another hive file, makes nothing that is whole.
  * ============================================================================ */
 
 #include "registry_hive_files.h"
@@ -220,7 +223,7 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
     if (cap > img->size)
         cap = img->size;
     if (vfs_read(f.node, 0, sizeof(head), head) == (int)sizeof(head) && log->magic == HIVE_LOG_MAGIC &&
-        log->page_count < HIVE_PAGES_MAX) {
+        log->page_count <= HIVE_PAGES_MAX) {
         journal = 1;
         if ((log->page_count + 1u) * HIVE_PAGE_SIZE < cap)
             cap = (log->page_count + 1u) * HIVE_PAGE_SIZE;
@@ -376,6 +379,19 @@ static int hive_write_file(const char *path, const void *buf, uint32_t len)
     return rc == 0 ? 0 : -1;
 }
 
+/* Write the header page of a hive at F, once the device holds the rest: a hive whose header
+ * proves itself then has every page that header was written with. */
+static int hive_write_header(hive_file_t *f, const uint8_t *page)
+{
+    int rc = vfs_flush(f->node);
+
+    if (rc == 0)
+        rc = hive_write_at(f->node, 0, HIVE_PAGE_SIZE, page);
+    if (rc == 0)
+        rc = vfs_flush(f->node);
+    return rc;
+}
+
 /* What a copy holds may still be only in the device's cache, when the flush after it was
  * written failed: nothing that rests on it is written over before a flush has succeeded. */
 static int hive_settle(const char *path, enum hive_copy copy)
@@ -416,12 +432,23 @@ static int hive_write_over(const char *path, const hive_image_t *img, const hive
     int rc = 0;
 
     if (!file->buf || file->size < pages * HIVE_PAGE_SIZE) {
-        end = hive_pages_for(img->len);
-        return hive_write_file(path, img->buf, (end < img->pages ? end : img->pages) * HIVE_PAGE_SIZE);
+        static const uint8_t none[HIVE_PAGE_SIZE];
+        const uint32_t len = (hive_pages_for(img->len) < img->pages ? hive_pages_for(img->len) : img->pages) *
+                             HIVE_PAGE_SIZE;
+
+        if (hive_open_write(&f, path, len) != 0)
+            return -1;
+        rc = hive_write_at(f.node, 0, HIVE_PAGE_SIZE, none);     /* no header until the rest is there */
+        if (rc == 0 && len > HIVE_PAGE_SIZE)
+            rc = hive_write_at(f.node, HIVE_PAGE_SIZE, len - HIVE_PAGE_SIZE, img->buf + HIVE_PAGE_SIZE);
+        if (rc == 0)
+            rc = hive_write_header(&f, img->buf);
+        hive_close(&f);
+        return rc == 0 ? 0 : -1;
     }
     if (hive_open(&f, path, VFS_O_WRITE) != 0)
         return -1;
-    for (p = 0; p < pages && rc == 0; p = end) {
+    for (p = 1u; p < pages && rc == 0; p = end) {
         end = p + 1u;
         if (hive_page_same(img, file, p))
             continue;
@@ -430,7 +457,9 @@ static int hive_write_over(const char *path, const hive_image_t *img, const hive
         rc = hive_write_at(f.node, p * HIVE_PAGE_SIZE, (end - p) * HIVE_PAGE_SIZE, img->buf + p * HIVE_PAGE_SIZE);
         wrote = 1;
     }
-    if (rc == 0 && wrote)
+    if (rc == 0 && !hive_page_same(img, file, 0))
+        rc = hive_write_header(&f, img->buf);
+    else if (rc == 0 && wrote)
         rc = vfs_flush(f.node);
     hive_close(&f);
     return rc == 0 ? 0 : -1;
@@ -624,7 +653,7 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     for (c = HIVE_COPY_MAIN; c <= HIVE_COPY_LOG2; c++)
         if (set->rc[c] == HIVE_UNREAD)
             set->unsure = 1;
-    for (c = HIVE_COPY_MAIN; c <= HIVE_COPY_LOG2; c++)
+    for (c = 0; c < HIVE_COPIES; c++)       /* a backup in use may be newer than every other copy */
         if (set->rc[c] == HIVE_NO_MEMORY)
             set->unsure = 1;
     if (set->main_rc == HIVE_UNREAD || set->main_rc == HIVE_NO_MEMORY)
@@ -801,9 +830,11 @@ int hive_set_older(const hive_set_t *set, const hive_image_t *img, enum hive_cop
     if (from == HIVE_COPY_MAIN || !img->buf)
         return 0;
     for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
-        const hive_log_header_t *log = hive_set_log(set, c);
+        const hive_log_header_t *log = (const hive_log_header_t *)set->at[c].buf;
 
-        if (log && log->installed == HIVE_LOG_INSTALLED && log->sequence > done)
+        /* Its pages need not be there: a header that proves itself says the save was done. */
+        if (log && log->installed && log->sequence > done && set->at[c].have >= HIVE_PAGE_SIZE &&
+            (hive_set_log(set, c) || (log->magic == HIVE_LOG_MAGIC && hive_log_sum(log) == log->checksum)))
             done = log->sequence;
     }
     if (hdr && hdr->sequence > done &&
@@ -839,10 +870,30 @@ static uint64_t hive_last_sequence(const hive_set_t *set)
         const hive_header_t *hdr = hive_image_header(&set->at[hives[i]]);
 
         if (hdr && hdr->magic == HIVE_MAGIC && hdr->version <= HIVE_VERSION && hdr->sequence > last &&
-            hive_header_sum(hdr) == hdr->checksum)
+            hdr->sequence <= HIVE_SEQUENCE_MAX && hive_header_sum(hdr) == hdr->checksum)
             last = hdr->sequence;
     }
     return last;
+}
+
+/* The journal a save beside SET writes: never the one that holds the state the save starts
+ * from, FROM, or the one with the hive's own state when that is what loaded. A journal whose
+ * number is higher but whose pages make nothing gives way. */
+static uint32_t hive_save_target(const hive_set_t *set, enum hive_copy from)
+{
+    const hive_header_t *hdr = hive_image_header(&set->at[HIVE_COPY_MAIN]);
+    uint32_t c;
+
+    if (from == HIVE_COPY_LOG1 || from == HIVE_COPY_LOG2)
+        return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - from;
+    if (from == HIVE_COPY_MAIN && hdr)
+        for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
+            const hive_log_header_t *log = hive_set_log(set, c);
+
+            if (log && log->sequence == hdr->sequence)
+                return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - c;
+        }
+    return (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - set->newer;
 }
 
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
@@ -854,9 +905,7 @@ static uint64_t hive_last_sequence(const hive_set_t *set)
 static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from, hive_log_header_t *log)
 {
     hive_header_t *hdr = hive_image_header(img);
-    const int journal = from == HIVE_COPY_LOG1 || from == HIVE_COPY_LOG2;
-    const uint32_t older = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - set->newer;
-    const uint32_t to = journal ? (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - from : older;
+    const uint32_t to = hive_save_target(set, from);
     const uint32_t other = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - to;
     const hive_log_header_t *before = hive_set_log(set, other);
     const uint64_t last = hive_last_sequence(set);
