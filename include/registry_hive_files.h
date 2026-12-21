@@ -72,6 +72,7 @@ typedef struct {
     uint32_t     tried;             /* a bit for each state hive_set_next has been through */
     uint64_t     done;              /* the highest save a journal's own header says was finished */
     uint8_t      alone[HIVE_COPIES]; /* a journal that makes a whole hive by itself (hive_set_alone) */
+    uint8_t      absent;            /* bit per copy: no file of that name */
     uint8_t      unsure;            /* something that may be newer is not known */
 } hive_set_t;
 
@@ -87,7 +88,7 @@ int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from);
 
 /* Note in the newest journal that the hive has what it holds, or a later save: so a hive file
  * put back by hand is not undone. For a set whose hive is whole. 0, or -1. */
-int hive_set_installed(const hive_set_t *set);
+int hive_set_installed(hive_set_t *set);
 
 /* Whether IMG, made of FROM, is older than a save known to have finished: one whose journal
  * says the hive has it, or one whose header the hive carries. 0 for the hive itself, so one put
@@ -104,6 +105,8 @@ int hive_files_save(const char *path, const char *name, hive_image_t *img);
 #ifdef KERNEL_TESTS
 /* Once: the next save stops when its journal is on the disk, as a power cut would. */
 void registry_test_hive_stop_after_journal(void);
+/* Once: the next check of what a journal makes by itself finds no memory. */
+void registry_test_hive_alone_no_memory(void);
 void registry_test_count_work(enum reg_work what);
 #endif
 
