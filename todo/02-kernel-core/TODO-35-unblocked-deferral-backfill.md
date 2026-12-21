@@ -501,9 +501,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] FileBasicInformation on FAT32 sets attributes and times in one entry write under one lock, and fails with the entry restored when the device refuses it (`fat32_set_basic`)
 - [x] The reader judges a journal whose own header is damaged (`hive_set_damaged`): ours is written over, foreign or changed refuses, anything else is renamed aside
 - [x] A start holds the hive when a journal read whole holds another system's hive, whatever its own header says (`hive_not_ours`)
-- [x] A save destroys only files it proved its own: a backup or short file that proves nothing is renamed aside byte for byte before the first write
+- [x] A save destroys only files it proved its own: a journal that proves nothing is renamed aside before the first write, a backup stays where it is
 - [x] One file of the hive another system's, at any header, holds the whole hive: every save refuses, changed or not, and a start holds it (`hive_not_ours`)
 - [x] A journal is overwritten only when two reads of it agree: a read that goes wrong once refuses the save (`hive_set_same_again`)
+- [x] The backup a legacy partial entry rests on is read again with it, and a save cut short anywhere leaves it where recovery looks
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 

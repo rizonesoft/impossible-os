@@ -824,8 +824,8 @@ static int hive_header_ours(const hive_header_t *hdr)
  *   empty file, then and now: PROVED, and a save may write over it;
  * - a file that changed between the reads, or a read that fails or runs out of memory: the set
  *   is unsure, and the save refuses;
- * - anything else proves nothing: a save gives it another name before its first write
- *   (hive_set_save_writable), so nothing in it is lost. */
+ * - anything else proves nothing: a save gives a journal another name before its first write
+ *   (hive_set_save_writable) and leaves a backup where it is, so nothing in it is lost. */
 static void hive_set_damaged(hive_set_t *set, uint32_t c)
 {
     const uint32_t at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;
@@ -1267,8 +1267,8 @@ static int hive_log_is_main(const hive_set_t *set, uint32_t c)
     return __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
 }
 
-/* Read journal C of SET, read whole already, once more: 0 when it reads the same to its end, else
- * HIVE_UNREAD or HIVE_NO_MEMORY, which leave SET unsure. */
+/* Read journal or backup C of SET, read whole already, once more: 0 when it reads the same as far
+ * as it was read, else HIVE_UNREAD or HIVE_NO_MEMORY, which leave SET unsure. */
 static int hive_set_same_again(hive_set_t *set, uint32_t c)
 {
     const hive_image_t *was = &set->at[c];
@@ -1281,7 +1281,8 @@ static int hive_set_same_again(hive_set_t *set, uint32_t c)
     if (s_before_body)
         s_before_body(at);          /* a read that went wrong once */
 #endif
-    rc = hive_read_bytes(at, &img, HIVE_READ_USED, 0);
+    /* The backup may have been read past its own length, for an entry over it (hive_set_reach). */
+    rc = hive_read_bytes(at, &img, c == HIVE_COPY_BAK ? HIVE_READ_ALL : HIVE_READ_USED, was->have);
     if (rc == HIVE_WHOLE && (img.size != was->size || img.have != was->have ||
                              __builtin_memcmp(img.buf, was->buf, was->have) != 0))
         rc = HIVE_UNREAD;
@@ -1350,8 +1351,10 @@ static int hive_set_alone_one(hive_set_t *set, uint32_t c)
         return 0;
     }
     /* A journal that makes no whole hive is one a save may write over: that is so only when a
-     * second read of it says the same, or a read that went wrong once costs a finished save. */
-    return hive_set_same_again(set, c);
+     * second read says the same of it, and of the backup an entry of some pages was laid over, or
+     * a read that went wrong once costs a finished save. */
+    rc = hive_set_same_again(set, c);
+    return rc == 0 && base != &none ? hive_set_same_again(set, HIVE_COPY_BAK) : rc;
 }
 
 /* Note in SET which journals make a whole hive by themselves, as far as a save from FROM needs
@@ -1417,7 +1420,7 @@ static int hive_set_writable(hive_set_t *set, uint32_t c)
     if (hive_header_is_other(hdr))
         return -1;
     if (c == HIVE_COPY_BAK && !hive_header_ours(hdr))
-        return HIVE_ASIDE;          /* a backup this system cannot prove it wrote is kept, never deleted */
+        return HIVE_ASIDE;          /* a backup this system cannot prove it wrote is never deleted */
     return 0;
 }
 
@@ -1439,16 +1442,9 @@ static int hive_set_save_writable(hive_set_t *set, enum hive_copy from)
             return -1;
         set->absent |= (uint8_t)(1u << to);
     }
-    /* The backup a save deletes once it is done: one it cannot prove its own is moved now. */
-    if (!hive_bak_kept(set) && !(set->absent & (1u << HIVE_COPY_BAK))) {
-        const int w = hive_set_writable(set, HIVE_COPY_BAK);
-
-        if (w < 0 || (w == HIVE_ASIDE && !hive_keep(set->path, HIVE_COPY_BAK)))
-            return -1;
-        if (w == HIVE_ASIDE)
-            set->absent |= (uint8_t)(1u << HIVE_COPY_BAK);
-    }
-    return 0;
+    /* A save writes nothing in the backup and at most deletes it, once all else is done. One it
+     * cannot prove its own stays where it is: an entry of some pages may rest on it still. */
+    return !hive_bak_kept(set) && hive_set_writable(set, HIVE_COPY_BAK) < 0 ? -1 : 0;
 }
 
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
