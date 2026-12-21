@@ -561,13 +561,17 @@ static int nt_file_basic_time(FILETIME ft, filetime_t *out, const filetime_t **u
  * go first: a refused request changes nothing. */
 NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi)
 {
-    filetime_t ct, mt, at;
-    const filetime_t *cp, *mp, *ap;
+    filetime_t ct, mt, at, xt;
+    const filetime_t *cp, *mp, *ap, *xp;
 
+    /* ChangeTime too is checked, though no filesystem here keeps one: a bad value refuses the
+     * whole request, and a good one alone changes nothing, as on FAT under Windows. */
     if (nt_file_basic_time(bi->CreationTime, &ct, &cp) != 0 ||
         nt_file_basic_time(bi->LastWriteTime, &mt, &mp) != 0 ||
-        nt_file_basic_time(bi->LastAccessTime, &at, &ap) != 0)
+        nt_file_basic_time(bi->LastAccessTime, &at, &ap) != 0 ||
+        nt_file_basic_time(bi->ChangeTime, &xt, &xp) != 0)
         return STATUS_INVALID_PARAMETER;
+    (void)xp;
     if (!cp && !mp && !ap && !bi->FileAttributes)
         return STATUS_SUCCESS;
     /* Neither is done when one of them cannot be. */

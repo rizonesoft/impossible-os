@@ -5186,6 +5186,23 @@ static void test_fat32_set_basic_is_one_change(void)
                    "normal clears them");
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "BASIC.DAT", &loc), 1, "file found");
     TEST_ASSERT(!(loc.de.attr & FAT32_ATTR_HIDDEN), "the attribute is gone");
+
+    /* The device refuses the entry's sector: the call fails, and neither the device nor the cache
+     * keeps half of it. */
+    {
+        const uint32_t sector = cluster_to_sector(fx.vol, loc.cluster) + loc.byte_offset / 512u;
+        const struct fat32_dir_entry *on = (const struct fat32_dir_entry *)(fx.disk + (uint64_t)sector * 512u) +
+                                           (loc.byte_offset % 512u) / 32u;
+
+        fx.fail_write_lba = sector;
+        TEST_ASSERT(fat32_set_basic(fx.vol, &f, (filetime_t *)0, (filetime_t *)0, (filetime_t *)0,
+                                    FAT32_ATTR_SYSTEM) != 0, "a change the device refuses fails");
+        fx.fail_write_lba = FX_NO_FAULT;
+        TEST_ASSERT(!(on->attr & FAT32_ATTR_SYSTEM), "the device has the entry as it was");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "BASIC.DAT", &loc), 1, "file found");
+        TEST_ASSERT(!(loc.de.attr & FAT32_ATTR_SYSTEM), "and so does the cache");
+        TEST_ASSERT(scache_flush(fx.vol) == 0 && !(on->attr & FAT32_ATTR_SYSTEM), "which a later flush keeps");
+    }
     fx_close(&fx);
 }
 
@@ -5404,6 +5421,14 @@ static void test_nt_basic_info_zero_means_unchanged(void)
     bi.LastWriteTime = FILETIME_EPOCH_OFFSET_100NS - 1u;
     TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_INVALID_PARAMETER && s_times_calls == 1u,
                 "and so is one before 1970");
+    bi.LastWriteTime = 0;
+    bi.ChangeTime = FILETIME_EPOCH_OFFSET_100NS - 1u;
+    bi.FileAttributes = FAT32_ATTR_HIDDEN;
+    TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_INVALID_PARAMETER && s_times_calls == 1u &&
+                    s_attr_calls == 1u,
+                "a change time before 1970 refuses the attributes beside it");
+    bi.ChangeTime = 0;
+    bi.FileAttributes = 0;
     bi.LastWriteTime = (FILETIME)-1;
     bi.LastAccessTime = filetime_from_unix_seconds(961070400u);
     TEST_ASSERT(nt_file_apply_basic_info(&node, &bi) == STATUS_SUCCESS && s_times_calls == 2u &&

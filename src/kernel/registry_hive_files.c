@@ -870,18 +870,30 @@ static int hive_set_writable(hive_set_t *set, uint32_t c);
 int hive_set_installed(hive_set_t *set)
 {
     const uint64_t done = hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence;
-    uint32_t i, copy = set->newer;
+    uint32_t i, copy;
     int rc = 0;
 
+    /* A mark is a write: every journal to be marked is asked of the rule before any mark goes on
+     * (Q180). One another system's, or that cannot be read, holds the hive: -2, not a failure a
+     * later try may finish. A set held for a copy that did not read marks nothing either: a held
+     * hive's files are all left as they are. */
+    if (set->unsure)
+        return -2;
+    for (i = 0, copy = set->newer; i < 2u; i++, copy = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - copy) {
+        const hive_log_header_t *log = hive_set_log(set, copy);
+
+        if (log && !log->installed && log->sequence <= done && hive_set_writable(set, copy) != 0) {
+            set->unsure = 1;
+            return -2;
+        }
+    }
     /* The newest first: while it has no mark, the one before may be what is loaded. */
-    for (i = 0; i < 2u && rc == 0; i++, copy = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - copy) {
+    for (i = 0, copy = set->newer; i < 2u && rc == 0; i++, copy = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - copy) {
         hive_log_header_t *log = (hive_log_header_t *)hive_set_log(set, copy);
 
         if (log && !log->installed && log->sequence <= done) {
-            /* A mark is a write: none goes on a journal of another system's hive (Q180). */
-            rc = hive_set_writable(set, copy) != 0 ? -1 : hive_log_installed(set->path, copy);
-            log = (hive_log_header_t *)hive_set_log(set, copy);     /* read whole: its image moved */
-            if (rc == 0 && log)
+            rc = hive_log_installed(set->path, copy);
+            if (rc == 0)
                 log->installed = HIVE_LOG_INSTALLED;    /* as on the disk: outside its sum */
         }
     }
@@ -1282,18 +1294,33 @@ static int hive_set_kept_twice(const hive_set_t *set)
  * hive which is, is refused: -1. Every write of the hive's files is asked of this first. */
 static int hive_set_writable(hive_set_t *set, uint32_t c)
 {
-    hive_image_t page;
-    uint32_t at;
+    const uint32_t at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;  /* a journal's hive is its entry's first page */
+    hive_image_t page, all;
+    char path[HIVE_PATH_MAX];
+    int rc;
 
     if (set->absent & (1u << c))
         return 0;
     if (c == HIVE_COPY_MAIN)        /* read whole, and judged by hive_check: another's is UNREAD */
         return set->main_rc == HIVE_WHOLE || set->main_rc == HIVE_NONE ? 0 : -1;
-    if (set->rc[c] == HIVE_NONE)
-        return 0;
+    if (set->rc[c] == HIVE_NONE) {
+        /* Damage its first page shows says nothing of the rest: all of it is read, and a page
+         * that does not read, or a hive in it that proves itself another system's, refuses. */
+        hive_copy_path(set->path, (enum hive_copy)c, path);
+        rc = hive_read_bytes(path, &all, HIVE_READ_ALL, 0);
+        if (rc == HIVE_NONE)
+            return 0;               /* shorter than a page: no hive in it */
+        if (rc != HIVE_WHOLE)
+            return -1;
+        hive_image_clear(&page);
+        page.buf = all.buf + at;
+        page.have = all.have >= at + HIVE_PAGE_SIZE ? HIVE_PAGE_SIZE : 0;
+        rc = page.have && ((const hive_header_t *)page.buf)->magic == HIVE_MAGIC && hive_not_ours(&page) ? -1 : 0;
+        hive_image_free(&all);
+        return rc;
+    }
     if (set->rc[c] != HIVE_WHOLE || hive_set_body(set, c) != HIVE_WHOLE)
         return -1;
-    at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;   /* a journal's hive header is its entry's first page */
     if (set->at[c].have < at + HIVE_PAGE_SIZE)
         return at ? -1 : 0;
     hive_image_clear(&page);

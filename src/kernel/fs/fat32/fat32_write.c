@@ -794,12 +794,14 @@ int fat32_delete_open(struct fat32_volume *vol, const struct fat32_file *f)
 }
 
 /* The attributes (0 = unchanged) and the times (NULL = unchanged) of the open file's own entry, in
- * one write of it: a caller never sees, and a failure never leaves, one half of the change. */
+ * one write of it: a caller never sees, and a failure never leaves, one half of the change. Only a
+ * change the device took is reported done: when the sector does not reach it, the cache gets the
+ * entry back as it was and the call fails. */
 int fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
                     const filetime_t *mtime_p, const filetime_t *atime_p, uint32_t attributes)
 {
     struct fat32_dir_entry *de;
-    uint8_t buf[512];
+    uint8_t buf[512], was[512];
     uint32_t sector;
     uint16_t date, time;
     int tz_bias = (int)timezone_total_bias();
@@ -808,6 +810,7 @@ int fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const 
     de = fat32_dir_own_entry(vol, f, buf, &sector);
     if (!de)
         return -1;
+    __builtin_memcpy(was, buf, sizeof(was));
 
     if (attributes != 0)
         de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
@@ -828,7 +831,10 @@ int fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const 
         de->access_date = date;
     }
     rc = fat32_write_sector(vol, sector, buf);
-    scache_flush(vol);
+    if (rc == 0 && scache_flush(vol) != 0) {
+        (void)fat32_write_sector(vol, sector, was);     /* what the device still has */
+        rc = -1;
+    }
     /* Attributes and times only: the names and their windows stand. */
     if (attributes != 0 && vol->dir_cached_cluster == f->dir_cluster)
         fat32_dir_listing_drop(vol);

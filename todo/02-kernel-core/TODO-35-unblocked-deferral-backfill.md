@@ -498,7 +498,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] One rule says which files are another system's: a journal whose sum proves it but whose fields name a newer format or a larger hive reads as unread (`hive_log_for_other`), so no save writes over it (Q180 redesign)
 - [x] A save has its save number and its journal room before it writes the installed mark, so a refused save writes nothing
 - [x] Every write, mark or delete of a hive file goes through one rule (`hive_set_writable`); `hive_check` reads a larger hive as another system's first; `test_hive_writes_one_rule` covers each case (Q180)
-- [x] FileBasicInformation on FAT32 sets attributes and times in one entry write under one lock (`fat32_set_basic`)
+- [x] FileBasicInformation on FAT32 sets attributes and times in one entry write under one lock, and fails with the entry restored when the device refuses it (`fat32_set_basic`)
+- [x] A journal whose own header is damaged is read whole before a save replaces it; a page that does not read, or a foreign hive in it, refuses (`hive_set_writable`)
+- [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
+- [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first page of each journal and of the backup, and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first page of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 

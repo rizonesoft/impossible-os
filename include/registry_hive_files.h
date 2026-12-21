@@ -90,7 +90,9 @@ void hive_set_free(hive_set_t *set);
 int hive_set_next(hive_set_t *set, hive_image_t *img, enum hive_copy *from);
 
 /* Note in the newest journal that the hive has what it holds, or a later save: so a hive file
- * put back by hand is not undone. For a set whose hive is whole. 0, or -1. */
+ * put back by hand is not undone. For a set whose hive is whole. 0; -1 when a mark could not be
+ * written; -2, with nothing written and SET unsure, when a journal to be marked is another
+ * system's or does not read (hive_set_writable). */
 int hive_set_installed(hive_set_t *set);
 
 /* Whether IMG, made of FROM, is older than a save known to have finished: one whose journal

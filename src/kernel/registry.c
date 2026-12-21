@@ -4553,9 +4553,15 @@ int hive_load_best(const char *path, reg_key_t *root, uint8_t *held, uint8_t *st
             *held = 1;
         *stale = from != HIVE_COPY_MAIN;
         /* The power may have gone before the save did. What fails here the next save does. */
-        if (rc >= 0 && from == HIVE_COPY_MAIN && hive_set_installed(&set) != 0) {
-            klog(LOG_WARN, "hive", "The last save of '%s' could not be finished", path);
-            *stale = 1;
+        if (rc >= 0 && from == HIVE_COPY_MAIN) {
+            const int mark = hive_set_installed(&set);
+
+            if (mark != 0) {
+                klog(LOG_WARN, "hive", "The last save of '%s' could not be finished", path);
+                *stale = 1;
+            }
+            if (mark == -2)
+                *held = 1;      /* a journal beside it is another system's, or does not read */
         }
     }
     if (rc < 0)
