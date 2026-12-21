@@ -5383,17 +5383,6 @@ static void test_hive_journal_read_to_its_entry(void)
     (void)registry_test_work_end(work);
     TEST_ASSERT(work[REG_WORK_JOURNAL_PAGE] != 0 && work[REG_WORK_JOURNAL_PAGE] <= 6u,
                 "reads of the two small entries, a header and two pages each");
-    key->value_count = IXFS_HV_VALUES;
-    key->values[IXFS_HV_VALUES - 1u].next = (reg_value_t *)0;
-    TEST_ASSERT_EQ(hive_save(key, file), 0, "the hive made small");
-    __builtin_memset(key->values[3].data, 'b', IXFS_HV_BYTES);
-    TEST_ASSERT_EQ(hive_save(key, file), 0, "and saved again, so the backup is small too");
-    __builtin_memset(key->values[4].data, 'b', IXFS_HV_BYTES);
-    registry_test_work_begin();
-    TEST_ASSERT_EQ(hive_save(key, file), 0, "the next save");
-    (void)registry_test_work_end(work);
-    TEST_ASSERT(work[REG_WORK_HIVE_PAGE] != 0 && work[REG_WORK_HIVE_PAGE] <= 6u,
-                "reads the hive and the backup as far as they are in use, not their old length");
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }

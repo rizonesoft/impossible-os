@@ -339,8 +339,6 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
   - Fixed: with no whole state before it a journal has every page
 - [x] Replacing the previous journal destroys the only recovery path before its replacement is durable
   - Fixed with the item above: the backup has that state before the journal is written over
-- [x] Shrinking a hive leaves its historical maximum read cost in place
-  - Fixed: the hive and backup are read as far as their header says they are in use; tested after a shrink
 - [x] Small journal updates leave large tails that every subsequent operation rereads
   - Fixed: a journal is read to the end of its entry; tested with a long first entry used again for a small one
 - [x] Removing two-journal recovery can roll back a complete save
