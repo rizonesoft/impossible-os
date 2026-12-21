@@ -490,9 +490,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A hive read takes memory for the pages it reads, not for the file's room to grow (`REG_WORK_READ_PAGES`)
 - [x] An unchanged save compares the newer journal with the hive once (`is_main`, `REG_WORK_LOG_COMPARE`); a save from a journal compares each page of the hive once
 - [x] A complete journal lays its hive without copying the base under it; an IXFS truncate to the size a file has is no change, and moves no time
-- [x] A save refuses before any write when the journal it would write over holds a hive for another system, older or newer (`hive_set_target_ok`, completion pass at `e83515958`)
+- [x] A save refuses before any write when the journal it would write over holds a hive for another system, older or newer (`hive_set_writable`, completion pass at `e83515958`)
 - [x] An IXFS write whose inode was never submitted leaves the vnode as the disk has it and frees every block it gave the file; once submitted, nothing is undone (`ixfs_write_undo`, reconciliation pass)
-- [x] The journal a save writes over is read on as `hive_set_body` reads any copy: a read failure, or a file that changed or was cut since its first page, refuses the save (`hive_set_target_ok`, reconciliation pass)
+- [x] The journal a save writes over is read on as `hive_set_body` reads any copy: a read failure, or a file that changed or was cut since its first page, refuses the save (`hive_set_writable`, reconciliation pass)
 - [x] A block IXFS takes from the free pool has one owner (`ixfs_take_block` sets its refcount), so no stale count sends a new file's first write to copy-on-write
 - [x] A rollback puts the freed state into the cached bitmap and superblock at once, so no later flush or eviction writes the allocation (`ixfs_write_undo`)
 - [x] One rule says which files are another system's: a journal whose sum proves it but whose fields name a newer format or a larger hive reads as unread (`hive_log_for_other`), so no save writes over it (Q180 redesign)
@@ -501,7 +501,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] FileBasicInformation on FAT32 sets attributes and times in one entry write under one lock, and fails with the entry restored when the device refuses it (`fat32_set_basic`)
 - [x] The reader judges a journal whose own header is damaged (`hive_set_damaged`): ours is written over, foreign or changed refuses, anything else is renamed aside
 - [x] A start holds the hive when a journal read whole holds another system's hive, whatever its own header says (`hive_not_ours`)
-- [x] A save destroys only files it proved its own: a backup or short file that proves nothing is renamed aside byte for byte, never deleted
+- [x] A save destroys only files it proved its own: a backup or short file that proves nothing is renamed aside byte for byte before the first write
+- [x] One file of the hive another system's, at any header, holds the whole hive: every save refuses, changed or not, and a start holds it (`hive_not_ours`)
+- [x] A journal is overwritten only when two reads of it agree: a read that goes wrong once refuses the save (`hive_set_same_again`)
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 
@@ -528,7 +530,7 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
 - [ ] Another writer between a save's read of the hive and its write of it: the hive's files are held, denying other writers and deletion, for the length of a save
   - P1, section 10 round 1 at `82a4c76ff`; `hive_write_over` skips pages read as unchanged, and `hive_open` shares write and delete as every VFS open does
   - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
-  - The same holds for the journal a save writes over: `hive_set_target_ok` checks it, and a writer replacing or creating it after the check is refused only once the files are held (section 10 reconciliation at `552e3afa5`)
+  - The same holds for the journal a save writes over: `hive_set_writable` checks it, and a writer replacing or creating it after the check is refused only once the files are held (section 10 reconciliation at `552e3afa5`)
 - [ ] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
 - [ ] The registry reads its hive files without noting their access time (a VFS open flag, as Linux's O_NOATIME), so an unchanged save writes nothing on any day
@@ -550,7 +552,7 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
 - [ ] The newest partial journal can lose an unsupported hive
   - P1, round pass at `e5a67614c`, `src/kernel/registry_hive_files.c:1131-1133`
   - Recommendation: Validate the embedded header of a partial journal before declaring it replaceable, even without a usable backup. Test an installed newest partial entry beside restored main and an older complete journal.
-  - Since `hive_set_target_ok` (section 10), any journal a save writes over has its hive's header read first; this item owes the test of this layout
+  - Since `hive_set_writable` (section 10), any journal a save writes over has its hive's header read first; this item owes the test of this layout
 - [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
   - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page; both items here are legacy partial entries, closed with section 11's materialize step (item: "Rewriting damaged main first destroys the base of a legacy partial journal")
 

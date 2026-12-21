@@ -13474,8 +13474,8 @@ static void test_fat32_hive_needs_its_backup(void)
     hx_close(&h);
 }
 
-/* A backup of a newer format is a newer system's only whole copy some day: beside a good
- * hive it holds up no save, and no save takes it away. */
+/* A backup of a newer format says a newer system has had the hive: like any file of the hive that
+ * is another system's, it holds the hive (Q180), and no save takes it away. */
 static void test_fat32_hive_newer_backup_is_kept(void)
 {
     static struct hx_fixture h;
@@ -13491,10 +13491,11 @@ static void test_fat32_hive_newer_backup_is_kept(void)
     TEST_ASSERT(hx_read(h.hive, 0, HX_FILE, file) == (int)HX_FILE && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
                 "a backup an earlier build left");
     hx_set_version(h.bak, HIVE_VERSION + 1u);
-    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 0, "beside a backup of a newer format the hive loads");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'P' && held == 1,
+                "beside a backup of a newer format the hive loads, held");
     memcpy(keep, h.bak, 12);
     memcpy(keep + 12, ".kept1", 7);
-    TEST_ASSERT(hx_save(&h, 'Q') == 0 && hx_save(&h, 'R') == 0, "saves succeed");
+    TEST_ASSERT(hx_save(&h, 'Q') != 0 && hx_save(&h, 'P') != 0, "no save is made, changed or not");
     TEST_ASSERT(hx_read(h.bak, 4u, 4u, &version) == 4 && version == HIVE_VERSION + 1u && hx_at(h.bak) == 'P' &&
                     vfs_name_state(keep) == VFS_NAME_ABSENT,
                 "and it is kept as it was, where it was");
