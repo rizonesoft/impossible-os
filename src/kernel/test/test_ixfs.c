@@ -2297,6 +2297,7 @@ struct ixfs_mc_disk {
     uint32_t  blocks;
     uint32_t  writes;            /* device writes that landed */
     uint32_t  fail_write_in;     /* the Nth write from now fails; 0 = none */
+    uint32_t  fail_one_in;       /* the Nth write from now fails, and the ones after it land; 0 = none */
     uint32_t  tried_after_fail;  /* writes asked for after the failed one */
     uint8_t   failed;
     uint8_t   cut;               /* power goes after cut_after more writes: later ones fail */
@@ -2370,6 +2371,8 @@ static int ixfs_mc_write(uint64_t lba, uint32_t count, const void *buf, void *da
         m->failed = 1;
         return -1;
     }
+    if (m->fail_one_in != 0 && --m->fail_one_in == 0)
+        return -1;
     if (lba + count > (uint64_t)m->blocks * 8u)
         return -1;
     if (m->cut) {
@@ -4892,6 +4895,84 @@ static void test_ixfs_read_is_no_write(void)
         vfs_close(n);
     }
 
+    /* A file of whole blocks that grows into a new one: whatever write fails, every block is either
+     * free or the file's, so no retry loses one. */
+    file[3] = 'X';
+    n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n && vfs_write(n, 0, IXFS_BLOCK_SIZE, data) == (int)IXFS_BLOCK_SIZE && vfs_flush(n) == 0,
+                "a file of one block");
+    if (n) {
+        struct ixfs_vnode *xv = (struct ixfs_vnode *)n->fs_data;
+        const uint64_t free = vol->sb.s_free_blocks;
+        uint32_t w, lost = 0;
+
+        for (w = 1u; w < 16u; w++) {
+            int got;
+
+            vol->test_write_fail_in = w;
+            got = vfs_write(n, IXFS_BLOCK_SIZE, 100u, data);
+            vol->test_write_fail_in = 0;
+            if (vol->sb.s_free_blocks + (ixfs_get_block(vol, &xv->inode, 1u) != 0 ? 1u : 0u) != free)
+                lost++;
+            if (got == 100)
+                break;
+        }
+        TEST_ASSERT(lost == 0u && w < 16u && n->size == IXFS_BLOCK_SIZE + 100u,
+                    "a growth whose write fails gives back its block, and then goes");
+        vfs_close(n);
+    }
+
+    /* The same with one device write lost and the ones after it landing: an inode that may have
+     * reached the disk keeps every block it names, after a remount too. */
+    for (i = 1u; i < 24u; i++) {
+        struct ixfs_vnode *hv;
+        uint32_t b, blk, bad = 0;
+        int got;
+
+        file[3] = (char)('a' + i % 26u);
+        n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+        if (!n || vfs_write(n, 0, 40u, data) != 40 || vfs_flush(n) != 0) {
+            TEST_ASSERT(0, "a small file for each lost write");
+            if (n)
+                vfs_close(n);
+            break;
+        }
+        m.fail_one_in = i;
+        got = vfs_write(n, 40u, 200u, data);
+        {
+            /* The inode the volume holds for the file, which a flush may put on the disk: every
+             * block it names is in use, whatever the write returned. */
+            struct ixfs_inode held;
+            const struct ixfs_vnode *wv = (const struct ixfs_vnode *)n->fs_data;
+            uint32_t at;
+
+            TEST_ASSERT(ixfs_read_inode(vol, wv->ino, &held) == 0, "the file's inode reads");
+            at = (held.i_extent_flags & IXFS_INLINE) ? 0u : ixfs_get_block(vol, &held, 0);
+            TEST_ASSERT(at == 0u || bitmap_test(vol->block_bitmap, at),
+                        "no block the volume's inode of the file names is free after a failed write");
+        }
+        (void)vfs_flush(n);
+        vfs_close(n);
+        b = m.fail_one_in;
+        m.fail_one_in = 0;
+        (void)vfs_unmount(file[0]);
+        TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again");
+        file[0] = ixfs_hv_letter(vol);
+        n = vfs_open(file, VFS_O_READ);
+        hv = n ? (struct ixfs_vnode *)n->fs_data : (struct ixfs_vnode *)0;
+        for (blk = 0; hv && !(hv->inode.i_extent_flags & IXFS_INLINE) && blk < 1u; blk++) {
+            const uint32_t at = ixfs_get_block(vol, &hv->inode, blk);
+
+            if (at != 0 && !bitmap_test(vol->block_bitmap, at))
+                bad++;
+        }
+        TEST_ASSERT(hv && bad == 0u, "no block a file on the disk names is free");
+        if (n)
+            vfs_close(n);
+        if (b != 0 && got == 200)
+            break;                  /* no write was lost: every one is tried */
+    }
+
     /* A small file, whose bytes the inode holds: a truncate that cannot write the inode leaves them. */
     file[3] = 'S';
     n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
@@ -5021,8 +5102,8 @@ static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *wor
     TEST_ASSERT_EQ(ixfs_hv_save_counted(key, path, work), 0, "a save that changes one value");
     TEST_ASSERT_EQ(work[REG_WORK_PAGE_COMPARE], pages - 1u, "compares each page once, to write only what changed");
     TEST_ASSERT_EQ(vfs_name_state(bak), VFS_NAME_ABSENT, "and deletes the backup, whose body it read first");
-    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], 2u * pages + 1u + (head.page_count + 1u) + 2u + 2u,
-                   "reads the hive, the newer journal whole, one page of the older and then two, all of the backup");
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], 2u * pages + 1u + 2u * (head.page_count + 1u) + 2u,
+                   "reads the hive, both journals whole, a page of the older first, and all of the backup");
 
     /* Made from a journal the hive never took, no page of the hive is compared twice. */
     registry_test_hive_stop_after_journal();
@@ -5760,6 +5841,40 @@ static int ixfs_hv_write_at(const char *path, uint32_t off, const uint8_t *buf, 
     return put == (int)len ? 0 : -1;
 }
 
+/* A journal a save would write over, changed while the save reads it: its first page (way 0) or
+ * its length (way 1). */
+static char s_hv_target[24];
+static uint32_t s_hv_target_way, s_hv_target_hits;
+static uint8_t s_hv_target_buf[16384];
+
+static void ixfs_hv_change_target(const char *path)
+{
+    struct vfs_node *n;
+    uint32_t i = 0;
+
+    while (path[i] && path[i] == s_hv_target[i])
+        i++;
+    if (path[i] || s_hv_target[i])
+        return;
+    s_hv_target_hits++;
+    if (s_hv_target_way == 0u) {
+        if (ixfs_hv_whole_file(path, s_hv_target_buf, IXFS_BLOCK_SIZE, 0) == IXFS_BLOCK_SIZE) {
+            s_hv_target_buf[40] ^= 0x5Au;
+            n = vfs_open(path, VFS_O_WRITE);
+            if (n) {
+                (void)vfs_write(n, 0, IXFS_BLOCK_SIZE, s_hv_target_buf);
+                vfs_close(n);
+            }
+        }
+        return;
+    }
+    n = vfs_open(path, VFS_O_WRITE);
+    if (n) {
+        (void)vfs_truncate_node(n, IXFS_BLOCK_SIZE);
+        vfs_close(n);
+    }
+}
+
 /* What a save keeps of the copies beside a hive. An entry of some pages an earlier build made:
  * over a hive whose header proves a shorter length than the pages the entry leaves to it, those
  * pages are read all the same, from the file; over the backup, beside a whole hive, it makes the
@@ -5929,6 +6044,31 @@ static void test_hive_earlier_entry(void)
     TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, ent, len) == 0,
                 "and that journal is as it was");
     TEST_ASSERT(ixfs_hv_save(file, 'Q') == 0, "a save that changes nothing writes over nothing, and goes on");
+
+    /* The older journal is this system's, but changes between the save's two reads of it: the save
+     * refuses rather than write over a file it has not read. */
+    for (k = 0; k < 2u; k++) {
+        uint32_t e = 0;
+
+        file[3] = bak[3] = (char)('J' + k);
+        TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'Q') == 0 &&
+                        ixfs_hv_journal(file, &hdr, log) == 0,
+                    "three saves of a hive of this system");
+        while (log[e])
+            e++;
+        log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';
+        __builtin_memcpy(s_hv_target, log, e + 1u);
+        s_hv_target_way = k;
+        s_hv_target_hits = 0;
+        registry_test_hive_before_body(ixfs_hv_change_target);
+        TEST_ASSERT(ixfs_hv_save(file, 'R') != 0 && s_hv_target_hits == 1u,
+                    k ? "a save whose target journal is cut between its reads is refused"
+                      : "a save whose target journal changes between its reads is refused");
+        registry_test_hive_before_body((void (*)(const char *))0);
+        len = ixfs_hv_whole_file(log, buf, FILE_MAX, 0);
+        TEST_ASSERT(k ? len == IXFS_BLOCK_SIZE : len > IXFS_BLOCK_SIZE,
+                    "and leaves that journal as the change left it");
+    }
 
     file[3] = bak[3] = 'H';
     TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "a hive");

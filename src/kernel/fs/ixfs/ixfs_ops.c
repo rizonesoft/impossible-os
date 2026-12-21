@@ -192,12 +192,27 @@ static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
 static int ixfs_zero_past_eof(struct ixfs_volume *vol, struct ixfs_vnode *v);
 static void ixfs_free_from(struct ixfs_volume *vol, const struct ixfs_inode *in, uint32_t from);
 
-/* A write whose inode is not on the disk leaves the file as the disk has it: the vnode gets back
- * PRIOR, and a file the write moved out of its inode gives back the blocks it was given. */
-static void ixfs_write_undo(struct ixfs_volume *vol, struct ixfs_vnode *v, const struct ixfs_inode *prior)
+/* A write whose inode was never handed to the disk leaves the file as the disk has it: the vnode
+ * gets back PRIOR, and every block the write mapped at logical blocks FIRST..END-1 that PRIOR does
+ * not map there (a fresh block, a copy of a shared one) is free again, since no inode on the disk
+ * names it. A file the write moved out of its inode gives back all of its blocks. Once the inode
+ * is submitted it may reach the disk: then nothing is undone, and fsck owns what a failed commit
+ * leaves (Q93). */
+static void ixfs_write_undo(struct ixfs_volume *vol, struct ixfs_vnode *v, const struct ixfs_inode *prior,
+                            uint32_t first, uint32_t end)
 {
-    if ((prior->i_extent_flags & IXFS_INLINE) && !(v->inode.i_extent_flags & IXFS_INLINE))
+    uint32_t b;
+
+    if ((prior->i_extent_flags & IXFS_INLINE) && !(v->inode.i_extent_flags & IXFS_INLINE)) {
         ixfs_free_from(vol, &v->inode, 0);
+    } else if (!(prior->i_extent_flags & IXFS_INLINE)) {
+        for (b = first; b < end; b++) {
+            const uint32_t now = ixfs_get_block(vol, &v->inode, b);
+
+            if (now != 0 && now != ixfs_get_block(vol, prior, b))
+                ixfs_free_block(vol, now);
+        }
+    }
     v->inode = *prior;
     v->node.size = prior->i_size;
 }
@@ -253,13 +268,13 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
 
     /* A write past EOF first clears the stale bytes past the old EOF. */
     if ((uint64_t)offset > v->inode.i_size && ixfs_zero_past_eof(vol, v) != 0) {
-        ixfs_write_undo(vol, v, &prior);
+        ixfs_write_undo(vol, v, &prior, 0, 0);
         return -1;
     }
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) {
-        ixfs_write_undo(vol, v, &prior);
+        ixfs_write_undo(vol, v, &prior, 0, 0);
         return -1;
     }
 
@@ -321,7 +336,7 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     /* A growth out of the inode that wrote no byte is no growth: the file stays where it was. */
     if (bytes_written == 0u && (prior.i_extent_flags & IXFS_INLINE)) {
         kfree(data_buf);
-        ixfs_write_undo(vol, v, &prior);
+        ixfs_write_undo(vol, v, &prior, 0, 0);
         return -1;
     }
 
@@ -343,7 +358,7 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
      * allocation could not be recorded is reported as failed: its bytes
      * would not be reachable after a remount. */
     {
-        int mrc;
+        int mrc, submitted = 0;
 
         /* Allocation first, then the inode that references it, each
          * submitted before the next: an I/O failure between them leaks a
@@ -357,8 +372,10 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
         mrc = ixfs_flush_bitmap(vol);
         if (mrc == 0)
             mrc = ixfs_flush_superblock(vol);
-        if (mrc == 0)
+        if (mrc == 0) {
             mrc = ixfs_write_inode(vol, v->ino, &v->inode);
+            submitted = mrc == 0;
+        }
         if (mrc == 0)
             mrc = ixfs_cache_flush(vol);
         if (mrc == 0)
@@ -366,8 +383,8 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
         else
             ixfs_txn_abort(vol);
         kfree(data_buf);
-        if (mrc != 0)
-            ixfs_write_undo(vol, v, &prior);    /* the disk has the inode it had */
+        if (mrc != 0 && !submitted)
+            ixfs_write_undo(vol, v, &prior, (uint32_t)(offset / IXFS_BLOCK_SIZE), blk_index);
         if (mrc != 0 || (bytes_written == 0 && size > 0))
             return -1;
     }
