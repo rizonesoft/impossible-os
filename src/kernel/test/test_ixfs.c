@@ -5900,7 +5900,7 @@ static int ixfs_hv_write_at(const char *path, uint32_t off, const uint8_t *buf, 
 
 /* A journal a save would write over, changed while the save reads it: its first page (way 0), its
  * length (way 1), or the byte at s_hv_target_off, turned each time, as a read that goes wrong once
- * and not the next time looks (way 2). */
+ * and not the next time looks (way 2), or turned at the first read and left so (way 3). */
 static char s_hv_target[24];
 static uint32_t s_hv_target_way, s_hv_target_hits, s_hv_target_off;
 static uint8_t s_hv_target_buf[16384];
@@ -5926,8 +5926,11 @@ static void ixfs_hv_change_target(const char *path)
         }
         return;
     }
-    if (s_hv_target_way == 2u) {
+    if (s_hv_target_way >= 2u) {
         uint8_t b = 0;
+
+        if (s_hv_target_way == 3u && s_hv_target_hits > 1u)
+            return;
 
         n = vfs_open(path, VFS_O_WRITE);
         if (n) {
@@ -6368,9 +6371,12 @@ static void test_hive_writes_one_rule(void)
  * saves the newer journal holds the last, and the hive the same; a byte of it that reads wrong once,
  * in the hive's header within it or in a page after, would make it seem no whole copy and the save
  * write over it. So would the same read at recovery, with the hive's own header damaged (way 2):
- * recovery rejects the newer journal and saves from the older. The save reads it again first: the
- * two reads differ, so it refuses, and the newer journal is as it was. A save made with every read
- * sound then goes on. */
+ * recovery rejects the newer journal and saves from the older; in way 3 the wrong byte is past the
+ * two pages every read of a set begins with, so only that second read can tell. The save reads it
+ * again first: the two reads differ, so it refuses, and the newer journal is as it was. In way 4 the
+ * hive's header in it changes after the set is read and stays so: the later reads agree with each
+ * other and not with the first, and the save refuses too. A save made with every read sound then
+ * goes on. */
 static void test_hive_reads_twice_before_writing_over(void)
 {
     enum { BLOCKS = 320, FILE_MAX = 65536 };
@@ -6398,14 +6404,14 @@ static void test_hive_reads_twice_before_writing_over(void)
         ixfs_mc_release(vol);
         return;
     }
-    for (way = 0; way < 3u; way++) {
+    for (way = 0; way < 5u; way++) {
         const uint8_t cut = 0x5Au;
 
         file[4] = (char)('0' + way);
         TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 &&
                         ixfs_hv_journal(file, &hdr, log) == 0,
                     "two saves; the newer journal holds the last");
-        if (way == 2u)
+        if (way == 2u || way == 3u)
             TEST_ASSERT(ixfs_hv_write_at(file, 8u, &cut, 1u) == 0, "and the hive's header damaged");
         len = ixfs_hv_whole_file(log, snap, FILE_MAX, 0);
         TEST_ASSERT(len > 2u * HIVE_PAGE_SIZE, "and more than its header and the hive's");
@@ -6413,14 +6419,18 @@ static void test_hive_reads_twice_before_writing_over(void)
         while (log[e])
             e++;
         __builtin_memcpy(s_hv_target, log, e + 1u);
-        s_hv_target_way = 2u;
-        s_hv_target_off = HIVE_PAGE_SIZE + (way == 1u ? hdr.image_len - 1u : 8u);  /* its last byte, its header */
+        s_hv_target_way = way == 4u ? 3u : 2u;
+        /* the hive's last byte in it, or its header there */
+        s_hv_target_off = HIVE_PAGE_SIZE + (way == 1u || way == 3u ? hdr.image_len - 1u : 8u);
         s_hv_target_hits = 0;
         registry_test_hive_before_body(ixfs_hv_change_target);
         TEST_ASSERT(ixfs_hv_save(file, 'Q') != 0, "a save whose reads of the newer journal differ refuses");
         registry_test_hive_before_body((void (*)(const char *))0);
-        if (s_hv_target_hits & 1u)
+        TEST_ASSERT(s_hv_target_hits != 0, "it read the newer journal past its first pages");
+        if (way == 4u ? s_hv_target_hits != 0 : (s_hv_target_hits & 1u) != 0) {
+            s_hv_target_way = 2u;
             ixfs_hv_change_target(log);     /* the byte as it was: only the read went wrong */
+        }
         TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, snap, len) == 0,
                     "and the newer journal is as it was");
         TEST_ASSERT(ixfs_hv_save(file, 'Q') == 0, "a save with sound reads goes on");
