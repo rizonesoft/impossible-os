@@ -190,6 +190,17 @@ static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
 }
 
 static int ixfs_zero_past_eof(struct ixfs_volume *vol, struct ixfs_vnode *v);
+static void ixfs_free_from(struct ixfs_volume *vol, const struct ixfs_inode *in, uint32_t from);
+
+/* A write whose inode is not on the disk leaves the file as the disk has it: the vnode gets back
+ * PRIOR, and a file the write moved out of its inode gives back the blocks it was given. */
+static void ixfs_write_undo(struct ixfs_volume *vol, struct ixfs_vnode *v, const struct ixfs_inode *prior)
+{
+    if ((prior->i_extent_flags & IXFS_INLINE) && !(v->inode.i_extent_flags & IXFS_INLINE))
+        ixfs_free_from(vol, &v->inode, 0);
+    v->inode = *prior;
+    v->node.size = prior->i_size;
+}
 
 static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
                            uint32_t size, const uint8_t *buffer)
@@ -205,6 +216,7 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     if (!v) return -1;
     if (size == 0u)
         return 0;   /* moves no byte, so changes neither EOF nor timestamps */
+    const struct ixfs_inode prior = v->inode;  /* what the disk holds until the inode write lands */
 
     /* Inline path: data fits entirely within the 48-byte extent area */
     if (v->inode.i_extent_flags & IXFS_INLINE) {
@@ -240,11 +252,16 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
     }
 
     /* A write past EOF first clears the stale bytes past the old EOF. */
-    if ((uint64_t)offset > v->inode.i_size && ixfs_zero_past_eof(vol, v) != 0)
+    if ((uint64_t)offset > v->inode.i_size && ixfs_zero_past_eof(vol, v) != 0) {
+        ixfs_write_undo(vol, v, &prior);
         return -1;
+    }
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!data_buf) return -1;
+    if (!data_buf) {
+        ixfs_write_undo(vol, v, &prior);
+        return -1;
+    }
 
     blk_index = offset / IXFS_BLOCK_SIZE;
     blk_offset = offset % IXFS_BLOCK_SIZE;
@@ -301,6 +318,13 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
         blk_index++;
     }
 
+    /* A growth out of the inode that wrote no byte is no growth: the file stays where it was. */
+    if (bytes_written == 0u && (prior.i_extent_flags & IXFS_INLINE)) {
+        kfree(data_buf);
+        ixfs_write_undo(vol, v, &prior);
+        return -1;
+    }
+
     /* Update inode size and timestamps. The end is 64-bit: a write ending
      * at 4 GiB must not wrap to 0 and leave its bytes past EOF. */
     {
@@ -342,6 +366,8 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset,
         else
             ixfs_txn_abort(vol);
         kfree(data_buf);
+        if (mrc != 0)
+            ixfs_write_undo(vol, v, &prior);    /* the disk has the inode it had */
         if (mrc != 0 || (bytes_written == 0 && size > 0))
             return -1;
     }
@@ -1400,6 +1426,8 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
     vol = v->vol;   /* the vnode's own volume, never the first mounted one */
     if (!vol || vol->read_only)
         return -1;
+    if (new_size == v->inode.i_size)
+        return 0;                   /* as SetEndOfFile at the end the file has: no time moves */
 
     if (v->inode.i_extent_flags & IXFS_INLINE) {
         /* An inline file's i_extents hold its bytes, not extents: never
@@ -1435,8 +1463,6 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 
     staged.i_size = new_size;
     staged.i_mtime = ixfs_now();
-    if (!promoted && __builtin_memcmp(&staged, &v->inode, sizeof(staged)) == 0)
-        return 0;                   /* nothing of the inode changes: nothing to write */
     if (ixfs_write_inode(vol, v->ino, &staged) != 0) {
         if (promoted)
             ixfs_free_block(vol, promoted);

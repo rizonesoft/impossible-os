@@ -489,7 +489,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A recovery read stops at the page its entry's image ends on, whatever lies past it (performance pass at `9bc5f3c0e`)
 - [x] A hive read takes memory for the pages it reads, not for the file's room to grow (`REG_WORK_READ_PAGES`)
 - [x] An unchanged save compares the newer journal with the hive once (`is_main`, `REG_WORK_LOG_COMPARE`); a save from a journal compares each page of the hive once
-- [x] A complete journal lays its hive without copying the base under it; an IXFS truncate to the same size writes no inode
+- [x] A complete journal lays its hive without copying the base under it; an IXFS truncate to the size a file has is no change, and moves no time
+- [x] A save refuses before any write when the journal it would write over holds a hive for another system, older or newer (`hive_set_target_foreign`, completion pass at `e83515958`)
+- [x] An IXFS write whose inode does not land leaves the vnode as the disk has it; a growth out of the inode that writes no byte leaves the file inline and its block free (`ixfs_write_undo`)
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
 
@@ -535,6 +537,7 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
 - [ ] The newest partial journal can lose an unsupported hive
   - P1, round pass at `e5a67614c`, `src/kernel/registry_hive_files.c:1131-1133`
   - Recommendation: Validate the embedded header of a partial journal before declaring it replaceable, even without a usable backup. Test an installed newest partial entry beside restored main and an older complete journal.
+  - Since `hive_set_target_foreign` (section 10), any journal a save writes over has its hive's header read first; this item owes the test of this layout
 - [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
   - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page; both items here are legacy partial entries, closed with section 11's materialize step (item: "Rewriting damaged main first destroys the base of a legacy partial journal")
 

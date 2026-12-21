@@ -1296,7 +1296,7 @@ A: (run decision, 2026-12-21) The save decides from what each journal rebuilds b
 
 An unchanged registry save read its files and then flushed them: every IXFS read wrote the inode's access time, so a save that changed nothing still wrote five blocks.
 
-A: (run decision, 2026-12-21) As Linux's relatime, the default on Linux since 2.6.30: a read notes the time only when the file changed since its last noted read, the noted time is in the future, or it is a day old (IXFS_ATIME_INTERVAL). Windows turned last-access updates off by default in Vista, and has managed them by volume size since Windows 10 1803. Reversal: one function in ixfs_ops.c (ixfs_note_read), and the test that a read is no write.
+A: (run decision, 2026-12-21) As Linux's relatime, the default on Linux since 2.6.30: a read notes the time only when the file changed since its last noted read or the noted time is a day old (IXFS_ATIME_INTERVAL), and never moves it back: a noted time at or past now (one SetFileTime put in the future, or a machine with no clock, where now is 0) is left as it is. Windows turned last-access updates off by default in Vista, and has managed them by volume size since Windows 10 1803. Reversal: one function in ixfs_ops.c (ixfs_note_read), and the test that a read is no write.
 
 ## Q180 (02-kernel-core/TODO-35 section 10): what does a registry save do beside a journal whose hive is for a newer or larger system?
 

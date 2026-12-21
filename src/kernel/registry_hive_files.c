@@ -1254,6 +1254,38 @@ static int hive_set_kept_twice(const hive_set_t *set)
     return set->is_main[set->newer];    /* hive_set_alone compared it, from the hive, for every save */
 }
 
+/* Whether the journal a save from FROM writes over holds the hive of another system: its entry's
+ * first page, the header of the hive it makes, proves a version or size this one does not load.
+ * Whatever the rest of the entry is, that hive is not this system's to lose (Q180). A journal
+ * that does not read here has nothing a save could check, and is written over as before. */
+static int hive_set_target_foreign(const hive_set_t *set, enum hive_copy from)
+{
+    const uint32_t to = hive_save_target(set, from);
+    const hive_image_t *at = &set->at[to];
+    hive_image_t two, page;
+    char path[HIVE_PATH_MAX];
+    int foreign;
+
+    if (set->rc[to] != HIVE_WHOLE)
+        return 0;
+    hive_image_clear(&two);
+    if (at->have < 2u * HIVE_PAGE_SIZE) {
+        hive_copy_path(set->path, (enum hive_copy)to, path);
+        if (hive_read_bytes(path, &two, HIVE_READ_ALL, 2u * HIVE_PAGE_SIZE) != HIVE_WHOLE ||
+            two.have < 2u * HIVE_PAGE_SIZE) {
+            hive_image_free(&two);
+            return 0;
+        }
+        at = &two;
+    }
+    hive_image_clear(&page);
+    page.buf = at->buf + HIVE_PAGE_SIZE;
+    page.have = HIVE_PAGE_SIZE;
+    foreign = ((const hive_header_t *)page.buf)->magic == HIVE_MAGIC && hive_not_ours(&page);
+    hive_image_free(&two);
+    return foreign;
+}
+
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
  * journal of all of IMG; SAME, unless NULL, says which pages of IMG the hive has already. The
  * journal the last save did not use gets all of IMG and the device holds it before the hive is
@@ -1371,6 +1403,10 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img)
         }
         /* The mark goes on only once every read the save needs is done: a read that fails then
          * has written nothing. */
+        if (rc == 0 && !saved && hive_set_target_foreign(&set, from)) {
+            klog(LOG_ERROR, "hive", "A journal of '%s' holds a hive for another system; not saved", path);
+            rc = -1;
+        }
         if (rc == 0 && found && from == HIVE_COPY_MAIN && hive_set_installed(&set) != 0) {
             klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", path);
             rc = -1;

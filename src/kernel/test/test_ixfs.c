@@ -4867,6 +4867,31 @@ static void test_ixfs_read_is_no_write(void)
         vfs_close(n);
     }
 
+    /* A small file a write moves out of its inode: a write whose inode does not land leaves it there. */
+    file[3] = 'G';
+    n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
+    TEST_ASSERT(n && vfs_write(n, 0, 40u, data) == 40 && vfs_flush(n) == 0, "a small file, in its inode");
+    if (n) {
+        struct ixfs_vnode *gv = (struct ixfs_vnode *)n->fs_data;
+        const uint64_t free = vol->sb.s_free_blocks;
+        static uint8_t gback[40];
+        uint32_t w, failed = 0;
+
+        for (w = 1u; w < 16u; w++) {
+            vol->test_write_fail_in = w;
+            if (vfs_write(n, 40u, 200u, data) == 200)
+                break;
+            failed++;
+            TEST_ASSERT(n->size == 40u && gv->inode.i_size == 40u && (gv->inode.i_extent_flags & IXFS_INLINE) &&
+                            vol->sb.s_free_blocks == free && vfs_read(n, 0, 40u, gback) == 40 &&
+                            __builtin_memcmp(gback, data, 40u) == 0,
+                        "a growth whose write fails keeps the file in its inode, its bytes and no block");
+        }
+        vol->test_write_fail_in = 0;
+        TEST_ASSERT(failed >= 2u && w < 16u && n->size == 240u, "every write of the growth failed once, then it went");
+        vfs_close(n);
+    }
+
     /* A small file, whose bytes the inode holds: a truncate that cannot write the inode leaves them. */
     file[3] = 'S';
     n = vfs_open(file, VFS_O_WRITE | VFS_O_CREATE);
@@ -4903,21 +4928,17 @@ static void test_ixfs_read_is_no_write(void)
             vol->test_write_fail_in = 0;
             TEST_ASSERT(failed >= 2u && w < 16u && n->size == 3u * IXFS_BLOCK_SIZE,
                         "the inode write is one that failed, and the growth then goes through");
-            for (w = 0; w < 3u; w++) {      /* within one second of the clock, or with none */
-                const uint32_t t = ixfs_now();
+            {
+                filetime_t long_ago = { 0 };
                 uint32_t was;
-                int same;
 
-                (void)vfs_truncate_node(n, n->size);    /* the write time is now */
-                (void)vfs_flush(n);
+                long_ago.seconds = 1000u;
+                TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &long_ago, (const filetime_t *)0) == 0 &&
+                                vfs_flush(n) == 0, "a write time long ago");
                 was = m.writes;
-                same = vfs_truncate_node(n, n->size);
-                (void)vfs_flush(n);
-
-                if (ixfs_now() == t && sv->inode.i_mtime == t) {
-                    TEST_ASSERT(same == 0 && m.writes == was, "a truncate to the size the file has writes nothing");
-                    break;
-                }
+                TEST_ASSERT(vfs_truncate_node(n, n->size) == 0 && vfs_flush(n) == 0 && m.writes == was &&
+                                sv->inode.i_mtime == 1000u,
+                            "a truncate to the size the file has writes nothing and moves no time");
             }
 
             __builtin_memset(&bi, 0, sizeof(bi));
@@ -5000,8 +5021,8 @@ static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *wor
     TEST_ASSERT_EQ(ixfs_hv_save_counted(key, path, work), 0, "a save that changes one value");
     TEST_ASSERT_EQ(work[REG_WORK_PAGE_COMPARE], pages - 1u, "compares each page once, to write only what changed");
     TEST_ASSERT_EQ(vfs_name_state(bak), VFS_NAME_ABSENT, "and deletes the backup, whose body it read first");
-    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], 2u * pages + 1u + (head.page_count + 1u) + 2u,
-                   "reads the hive, the newer journal whole, one page of the older, and all of the backup");
+    TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], 2u * pages + 1u + (head.page_count + 1u) + 2u + 2u,
+                   "reads the hive, the newer journal whole, one page of the older and then two, all of the backup");
 
     /* Made from a journal the hive never took, no page of the hive is compared twice. */
     registry_test_hive_stop_after_journal();
@@ -5635,8 +5656,8 @@ static void test_hive_journal_read_to_its_entry(void)
     registry_test_work_begin();
     TEST_ASSERT_EQ(hive_save(key, file), 0, "the next save");
     (void)registry_test_work_end(work);
-    TEST_ASSERT(work[REG_WORK_JOURNAL_PAGE] != 0 && work[REG_WORK_JOURNAL_PAGE] <= 6u,
-                "reads of the two small entries, a header and two pages each");
+    TEST_ASSERT(work[REG_WORK_JOURNAL_PAGE] != 0 && work[REG_WORK_JOURNAL_PAGE] <= 8u,
+                "reads of the two small entries, a header and two pages each, and two of the one it writes over");
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }
@@ -5884,6 +5905,30 @@ static void test_hive_earlier_entry(void)
     TEST_ASSERT(ixfs_hv_save(file, 'Q') != 0, "a save beside it is refused");
     TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, ent, len) == 0,
                 "and writes nothing over it");
+
+    /* The same of the older journal, beside a hive and a newer journal that are this system's. */
+    file[3] = bak[3] = 'I';
+    TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'Q') == 0 &&
+                    ixfs_hv_journal(file, &hdr, log) == 0,
+                "three saves");
+    {
+        uint32_t e = 0;
+
+        while (log[e])
+            e++;
+        log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';  /* the older of the two */
+    }
+    len = ixfs_hv_whole_file(log, ent, FILE_MAX, 0);
+    h = (hive_header_t *)(ent + HIVE_PAGE_SIZE);
+    h->version = HIVE_VERSION + 1u;
+    h->checksum = hive_header_sum(h);
+    TEST_ASSERT(len > HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, ent, len, 1) == len,
+                "the older journal holds a hive for a newer system");
+    k = m.writes;
+    TEST_ASSERT(ixfs_hv_save(file, 'R') != 0 && m.writes == k, "a save that would write over it is refused, at once");
+    TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, ent, len) == 0,
+                "and that journal is as it was");
+    TEST_ASSERT(ixfs_hv_save(file, 'Q') == 0, "a save that changes nothing writes over nothing, and goes on");
 
     file[3] = bak[3] = 'H';
     TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "a hive");
