@@ -51,18 +51,19 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                     | Depends On       | Status |
-| --- | :---: | --------------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                             | TODO-14 §14, §17 |  [x]   |
-| 💎  |   2   | Registry save/restore hive bodies and transactional load        | §1               |  [ ]   |
-| 💎  |   3   | Quota enforcement and job memory accounting                     | --               |  [ ]   |
-| 💎  |   4   | Module identity and ELF unwind registration                     | --               |  [ ]   |
-| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy             | --               |  [ ]   |
-| 💎  |   6   | Boot, entropy, config and SRM leftovers                         | --               |  [ ]   |
-| 💎  |   7   | Two alternating registry journals                               | §1               |  [x]   |
-| 💎  |   8   | One-shot entropy values leave no copy on the disk               | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery | §7               |  [x]   |
-| 💎  |  10   | The cost of saving and loading a hive                           | §9               |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                   | Depends On       | Status |
+| --- | :---: | --------------------------------------------------------------------------------------------- | ---------------- | :----: |
+| ⭐  |   1   | Registry settings survive a restart                                                           | TODO-14 §14, §17 |  [x]   |
+| 💎  |   2   | Registry save/restore hive bodies and transactional load                                      | §1               |  [ ]   |
+| 💎  |   3   | Quota enforcement and job memory accounting                                                   | --               |  [ ]   |
+| 💎  |   4   | Module identity and ELF unwind registration                                                   | --               |  [ ]   |
+| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                           | --               |  [ ]   |
+| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                       | --               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                                                             | §1               |  [x]   |
+| 💎  |   8   | One-shot entropy values leave no copy on the disk                                             | §1               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery                               | §7               |  [x]   |
+| 💎  |  10   | The cost of saving and loading a hive                                                         | §9               |  [ ]   |
+| 💎  |  11   | Review follow-up 2: Two Alternating Registry Journals -- 3 left when its review chain stopped | §9               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -453,6 +454,26 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
 
 - [ ] Commit: "registry: a save and a load do only the work their change needs"
+
+---
+
+## 11. Review follow-up 2: Two Alternating Registry Journals
+
+> **Spawned-by:** section 9 (review)
+
+> **User impact:** A successful retry can leave the main hive as the only copy, and the other findings below, stay in the shipped code until this section lands.
+
+Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] A successful retry can leave the main hive as the only copy
+  - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:1019-1024`
+  - Recommendation: Require a verified, durable, independently replayable journal matching main before accepting the unchanged-image fast path. Repair a missing or incomplete journal first. Extend the FAT32 test to retry R unchanged and then remove main.
+- [ ] A partial journal matching main's sequence can cause the next save to overwrite the only usable journal
+  - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:915-922`
+  - Recommendation: Verify that a matching journal independently reconstructs the main image before protecting it. When it cannot, preserve the last usable journal and complete redundancy before reusing that journal. Exercise successive failed saves with different settings and loss of each file.
+- [ ] Rewriting damaged main first destroys the base of a legacy partial journal
+  - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:955-964`
+  - Recommendation: Before replacing a main file used by a legacy partial entry, materialize the recovered state as an independent durable image while its existing recovery sources remain intact. Add an upgrade regression with a sparse journal, a damaged main, a missing backup and a cut before main's header.
 
 ---
 
