@@ -4903,6 +4903,22 @@ static void test_ixfs_read_is_no_write(void)
             vol->test_write_fail_in = 0;
             TEST_ASSERT(failed >= 2u && w < 16u && n->size == 3u * IXFS_BLOCK_SIZE,
                         "the inode write is one that failed, and the growth then goes through");
+            for (w = 0; w < 3u; w++) {      /* within one second of the clock, or with none */
+                const uint32_t t = ixfs_now();
+                uint32_t was;
+                int same;
+
+                (void)vfs_truncate_node(n, n->size);    /* the write time is now */
+                (void)vfs_flush(n);
+                was = m.writes;
+                same = vfs_truncate_node(n, n->size);
+                (void)vfs_flush(n);
+
+                if (ixfs_now() == t && sv->inode.i_mtime == t) {
+                    TEST_ASSERT(same == 0 && m.writes == was, "a truncate to the size the file has writes nothing");
+                    break;
+                }
+            }
 
             __builtin_memset(&bi, 0, sizeof(bi));
             bi.FileAttributes = VFS_ATTR_READONLY;
@@ -4975,6 +4991,8 @@ static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *wor
     TEST_ASSERT_EQ(m->writes - writes, 0u, "writes nothing");
     TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], pages + 1u + (head.page_count + 1u) + 2u,
                    "reads the hive, the newer journal whole, and one page of the older and of the backup");
+    TEST_ASSERT_EQ(work[REG_WORK_LOG_COMPARE], (uint32_t)head.page_count,
+                   "and compares the newer journal with the hive once");
     TEST_ASSERT_EQ(work[REG_WORK_PAGE_COMPARE], pages - 1u, "and compares each page of the hive once");
 
     key = ixfs_hv_tree('Q');
@@ -4985,6 +5003,15 @@ static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *wor
     TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], 2u * pages + 1u + (head.page_count + 1u) + 2u,
                    "reads the hive, the newer journal whole, one page of the older, and all of the backup");
 
+    /* Made from a journal the hive never took, no page of the hive is compared twice. */
+    registry_test_hive_stop_after_journal();
+    key = ixfs_hv_tree('Q');
+    key->values->data[0] = 'S';
+    TEST_ASSERT(hive_save(key, path) != 0, "a save stopped once its journal is written");
+    TEST_ASSERT_EQ(ixfs_hv_save_counted(key, path, work), 0, "the same save again, from that journal");
+    TEST_ASSERT(work[REG_WORK_PAGE_COMPARE] != 0 && work[REG_WORK_PAGE_COMPARE] <= pages,
+                "compares each page of the hive, its header too, once at most");
+
     s_hv_one = 1;
     TEST_ASSERT_EQ(ixfs_hv_save(path, 'P'), 0, "a save of a smaller hive");
     len = (registry_test_hive_bytes(path, (uint8_t *)buf, IXFS_HV_BUF) + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
@@ -4994,6 +5021,8 @@ static void ixfs_hv_save_costs(char *path, struct ixfs_mc_disk *m, uint32_t *wor
     TEST_ASSERT_EQ(ixfs_hv_save_counted(ixfs_hv_tree('P'), path, work), 0, "and another");
     TEST_ASSERT_EQ(work[REG_WORK_HIVE_READ], len + 1u + (head.page_count + 1u) + 1u,
                    "reads the hive no further than it is now");
+    TEST_ASSERT_EQ(work[REG_WORK_READ_PAGES], work[REG_WORK_HIVE_READ],
+                   "and takes memory for no more pages than it reads");
     s_hv_one = 0;
 }
 
@@ -5795,9 +5824,10 @@ static void test_hive_earlier_entry(void)
 
     /* A page of the file past all the entry needs that does not read refuses nothing. */
     __builtin_memset(buf, 0x77, HIVE_PAGE_SIZE);
-    len = ixfs_hv_size(file);
-    TEST_ASSERT(len >= hdr.image_len && ixfs_hv_write_at(file, len, buf, HIVE_PAGE_SIZE) == 0,
-                "room past the hive's pages");
+    len = (hdr.image_len + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
+    TEST_ASSERT(ixfs_hv_size(file) >= len && hdr.image_len % HIVE_PAGE_SIZE != 1u && vfs_truncate(file, len) == 0 &&
+                    ixfs_hv_write_at(file, len, buf, 1u) == 0,
+                "the hive file ends one byte past the pages of the entry's hive");
     (void)vfs_unmount(file[0]);
     TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again, nothing cached");
     file[0] = bak[0] = ixfs_hv_letter(vol);

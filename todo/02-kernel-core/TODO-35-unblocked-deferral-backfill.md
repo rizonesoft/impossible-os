@@ -486,6 +486,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A growth of an inline IXFS file whose inode write fails stays inline and gives its new block back (`ixfs_promote_inline_to`)
 - [x] An earlier build's entry reads its base only as far as its image (`HIVE_READ_ALL` to `image_len`), so a bad block in the room past it refuses nothing
 - [x] A file that ends before the length it had when a hive read opened it is unread; a file's length is kept in 64 bits
+- [x] A recovery read stops at the page its entry's image ends on, whatever lies past it (performance pass at `9bc5f3c0e`)
+- [x] A hive read takes memory for the pages it reads, not for the file's room to grow (`REG_WORK_READ_PAGES`)
+- [x] An unchanged save compares the newer journal with the hive once (`is_main`, `REG_WORK_LOG_COMPARE`); a save from a journal compares each page of the hive once
+- [x] A complete journal lays its hive without copying the base under it; an IXFS truncate to the same size writes no inode
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
 

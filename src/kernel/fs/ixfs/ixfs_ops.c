@@ -1435,6 +1435,8 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 
     staged.i_size = new_size;
     staged.i_mtime = ixfs_now();
+    if (!promoted && __builtin_memcmp(&staged, &v->inode, sizeof(staged)) == 0)
+        return 0;                   /* nothing of the inode changes: nothing to write */
     if (ixfs_write_inode(vol, v->ino, &staged) != 0) {
         if (promoted)
             ixfs_free_block(vol, promoted);

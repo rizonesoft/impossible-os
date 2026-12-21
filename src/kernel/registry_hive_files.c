@@ -269,6 +269,7 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
     const uint64_t refused = hive_refused();
     uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE, used = 0;
     int journal = 0, eof;
+    uint8_t *head;
     hive_file_t f;
     int n;
 
@@ -279,8 +280,9 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
     img->size = f.node->size;
     if (cap > img->size)
         cap = (uint32_t)img->size;
-    if (mode == HIVE_READ_ALL && upto != 0 && cap >= HIVE_PAGE_SIZE && upto <= cap - HIVE_PAGE_SIZE)
-        cap = (upto + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;   /* no further than needed */
+    if (mode == HIVE_READ_ALL && upto != 0 &&
+        ((uint64_t)upto + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE < cap)
+        cap = (uint32_t)(((uint64_t)upto + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE);  /* no further */
     if (mode == HIVE_READ_HEAD && cap > HIVE_PAGE_SIZE)
         cap = HIVE_PAGE_SIZE;
     if (cap < HIVE_PAGE_SIZE) {
@@ -291,17 +293,18 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
     if (s_after_open)
         s_after_open(path);         /* another changes the file while this one has it open */
 #endif
-    img->pages = (cap + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
-    img->buf = (uint8_t *)pmm_alloc_run(img->pages);
-    if (!img->buf) {
+    /* The first page, read once into a page of its own, says what the file is and how far it is
+     * in use; the run for the rest is taken once that is known. A length bounds the read only
+     * once its header's checksum proves it: a damaged header must not cut off pages a recovery
+     * would use. The header is summed for this only when its length would leave part of the file
+     * unread. An earlier build's entry of some pages may need a hive's pages past its length:
+     * hive_set_reach reads them then. */
+    head = (uint8_t *)kmalloc(HIVE_PAGE_SIZE);
+    if (!head) {
         hive_close(&f);
         return HIVE_NO_MEMORY;
     }
-    /* The first page, read once, says what the file is and how far it is in use. A length bounds
-     * the read only once its header's checksum proves it: a damaged header must not cut off pages
-     * a recovery would use. The header is summed for this only when its length would leave part
-     * of the file unread. An earlier build's entry of some pages may need a hive's pages past
-     * its length: hive_set_reach reads them then. */
+    img->buf = head;
     n = hive_read_on(f.node, img, HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
     if (img->have >= HIVE_PAGE_SIZE) {
         const hive_header_t *hdr = (const hive_header_t *)img->buf;
@@ -320,6 +323,22 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
                 cap = claim;
         }
     }
+    img->pages = (cap + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE;
+    img->buf = (uint8_t *)pmm_alloc_run(img->pages);
+    if (img->buf)
+        __builtin_memcpy(img->buf, head, img->have);
+    kfree(head);
+    if (!img->buf) {
+        img->pages = 0;
+        img->have = 0;
+        hive_close(&f);
+        return HIVE_NO_MEMORY;
+    }
+#ifdef KERNEL_TESTS
+    for (used = 0; used < img->pages; used++)
+        HIVE_WORK(REG_WORK_READ_PAGES);
+    used = 0;
+#endif
     if (n >= 0)
         n = hive_read_on(f.node, img, cap, cap);
     eof = n >= 0 && img->have < cap;    /* it ended before the length it had when it opened */
@@ -571,10 +590,11 @@ static int hive_write_over(const char *path, const hive_image_t *img, const hive
     }
     if (hive_open(&f, path, VFS_O_WRITE) != 0)
         return -1;
-    for (p = 1u; p < pages && rc == 0; p = end) {
-        end = p + 1u;
+    for (p = 1u; p < pages && rc == 0; p = end + 1u) {     /* page END is known the same */
+        end = p;
         if (same ? same[p] : hive_page_same(img, file, p))
             continue;
+        end = p + 1u;
         while (end < pages && !(same ? same[end] : hive_page_same(img, file, end)))
             end++;
         rc = hive_write_at(f.node, p * HIVE_PAGE_SIZE, (end - p) * HIVE_PAGE_SIZE, img->buf + p * HIVE_PAGE_SIZE);
@@ -937,8 +957,13 @@ static int hive_lay(const hive_set_t *set, const hive_log_header_t *log, const h
     img->buf = (uint8_t *)pmm_alloc_run(img->pages);
     if (!img->buf)
         return HIVE_NO_MEMORY;
-    __builtin_memset(img->buf, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE);
-    hive_log_lay(log, base->buf, base->buf ? base->have : 0, img->buf);
+    /* A complete journal writes every page of the hive: the base under it would all be covered. */
+    if (!hive_log_complete(log) || (uint32_t)log->page_count < img->pages) {
+        __builtin_memset(img->buf, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE);
+        hive_log_lay(log, base->buf, base->buf ? base->have : 0, img->buf);
+    } else {
+        hive_log_lay(log, (const uint8_t *)0, 0, img->buf);
+    }
     img->have = img->pages * HIVE_PAGE_SIZE;
     rc = hive_check(img, set->path, set->name, 1);
     /* A crash can leave the new header over the pages of the entry before it, and those
@@ -1129,10 +1154,15 @@ static int hive_log_is_main(const hive_set_t *set, uint32_t c)
 {
     const hive_log_header_t *log = hive_set_log(set, c);
 
-    return log && !(set->part & (1u << c)) && hive_log_complete(log) && set->main_rc == HIVE_WHOLE &&
-           log->sequence == hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence &&
-           set->at[HIVE_COPY_MAIN].len == log->image_len &&
-           __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
+    if (!log || (set->part & (1u << c)) || !hive_log_complete(log) || set->main_rc != HIVE_WHOLE ||
+        log->sequence != hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence ||
+        set->at[HIVE_COPY_MAIN].len != log->image_len)
+        return 0;
+#ifdef KERNEL_TESTS
+    for (uint32_t p = 0; p < log->page_count; p++)
+        HIVE_WORK(REG_WORK_LOG_COMPARE);
+#endif
+    return __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
 }
 
 /* Note in SET whether journal C makes a whole hive without the hive file: by itself, or, for an
@@ -1148,6 +1178,7 @@ static int hive_set_alone_one(hive_set_t *set, uint32_t c)
     int rc;
 
     set->alone[c] = 0;
+    set->is_main[c] = 0;
     if (!log || (set->bad & (1u << c)))
         return 0;
     if (!hive_log_complete(log) && (set->rc[HIVE_COPY_BAK] != HIVE_WHOLE || hive_bak_kept(set)))
@@ -1159,7 +1190,7 @@ static int hive_set_alone_one(hive_set_t *set, uint32_t c)
     if (!log)
         return 0;
     if (hive_log_is_main(set, c)) {
-        set->alone[c] = 1;          /* page for page the hive, which is proved whole already */
+        set->alone[c] = set->is_main[c] = 1;    /* page for page the hive, which is proved whole already */
         return 0;
     }
     if (!hive_log_complete(log)) {
@@ -1198,6 +1229,7 @@ static int hive_set_alone(hive_set_t *set, enum hive_copy from)
     uint32_t c;
 
     set->alone[HIVE_COPY_LOG1] = set->alone[HIVE_COPY_LOG2] = 0;
+    set->is_main[HIVE_COPY_LOG1] = set->is_main[HIVE_COPY_LOG2] = 0;
     if (set->main_rc == HIVE_WHOLE && from != HIVE_COPY_MAIN)
         return 0;
     for (c = set->newer; ; c = older) {
@@ -1219,7 +1251,7 @@ static int hive_set_alone(hive_set_t *set, enum hive_copy from)
  * proves nothing: a hive put back from another system may have the same one. */
 static int hive_set_kept_twice(const hive_set_t *set)
 {
-    return hive_log_is_main(set, set->newer);
+    return set->is_main[set->newer];    /* hive_set_alone compared it, from the hive, for every save */
 }
 
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
