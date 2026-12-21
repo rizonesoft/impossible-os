@@ -247,7 +247,6 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int head_only)
     const uint64_t refused = hive_refused();
     uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE, used = 0;
     uint8_t head[__builtin_offsetof(hive_log_header_t, page)];
-    const hive_log_header_t *log = (const hive_log_header_t *)head;
     int journal = 0, probed;
     hive_file_t f;
     int n;
@@ -261,11 +260,6 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int head_only)
         cap = img->size;
     probed = vfs_read(f.node, 0, sizeof(head), head) == (int)sizeof(head);
     HIVE_WORK_PAGES(0, sizeof(head));
-    if (probed && log->magic == HIVE_LOG_MAGIC && log->page_count <= HIVE_PAGES_MAX) {
-        journal = 1;
-        if ((log->page_count + 1u) * HIVE_PAGE_SIZE < cap)
-            cap = (log->page_count + 1u) * HIVE_PAGE_SIZE;
-    }
     if (head_only && cap > HIVE_PAGE_SIZE)
         cap = HIVE_PAGE_SIZE;
     if (cap < HIVE_PAGE_SIZE) {
@@ -282,17 +276,27 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int head_only)
         __builtin_memcpy(img->buf, head, sizeof(head));
         img->have = sizeof(head);
     }
-    n = 1;
-    if (!journal) {                 /* a hive is read as far as its header says it is used */
+    /* The first page says what the file is and how far it is in use. A length bounds the read
+     * only once its header's checksum proves it, whatever the probe saw: a damaged header, or a
+     * probe that did not read, must not cut off pages a recovery would use. The header is summed
+     * for this only when its length would leave part of the file unread. */
+    n = hive_read_on(f.node, img, HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
+    if (img->have >= HIVE_PAGE_SIZE) {
         const hive_header_t *hdr = (const hive_header_t *)img->buf;
-        uint32_t end;
+        const hive_log_header_t *first = (const hive_log_header_t *)img->buf;
+        uint32_t claim = 0;
 
-        n = hive_read_on(f.node, img, HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
-        end = hdr->data_size <= HIVE_MAX_DATA_SIZE
-                  ? (HIVE_HEADER_SIZE + hdr->data_size + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE : 0;
-        /* Its header is summed for this only when there is room past its end to leave unread. */
-        if (img->have >= HIVE_PAGE_SIZE && end != 0 && end * HIVE_PAGE_SIZE < cap && hive_used(img->buf) != 0)
-            cap = end * HIVE_PAGE_SIZE;
+        journal = first->magic == HIVE_LOG_MAGIC;
+        if (journal && first->page_count <= HIVE_PAGES_MAX)
+            claim = (first->page_count + 1u) * HIVE_PAGE_SIZE;
+        else if (!journal && hdr->data_size <= HIVE_MAX_DATA_SIZE)
+            claim = (HIVE_HEADER_SIZE + hdr->data_size + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
+        if (claim != 0 && claim < cap) {
+            claim = hive_used(img->buf);
+            claim = (claim + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
+            if (claim != 0 && claim < cap)
+                cap = claim;
+        }
     }
     if (n >= 0)
         n = hive_read_on(f.node, img, cap, cap);

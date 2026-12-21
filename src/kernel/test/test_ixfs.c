@@ -5586,9 +5586,11 @@ static void test_hive_kept_backup_needs_no_memory(void)
 }
 
 /* Saves that each change one page: alone; with the hive damaged and one journal left; or growing
- * past its file beside a backup an earlier build left that has to be kept. The last save loads, and
- * so it or the next, whole, when that next one is cut at any write or in the middle of it, and also
- * when then any one of the hive and its two journals is lost. */
+ * past its file beside a backup an earlier build left that has to be kept; or under an entry an
+ * earlier build made of a few pages, over a hive whose header is damaged, even into the start of a
+ * journal's, which is read whole all the same since only a proved length bounds a read. The last
+ * save loads, and so it or the next, whole, when that next one is cut at any write or in the middle
+ * of it, and also when then any one of the hive and its two journals is lost. */
 static void test_hive_one_page_saves(void)
 {
     enum { BLOCKS = 160, FILE_MAX = 65536 };
@@ -5618,7 +5620,7 @@ static void test_hive_one_page_saves(void)
     TEST_KLOG_SUPPRESS("hive");
     TEST_KLOG_SUPPRESS("ixfs");
     s_hv_half = 'O';
-    for (way = 0; way < 5u; way++) {
+    for (way = 0; way < 6u; way++) {
         TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
         file[0] = bak[0] = ixfs_hv_letter(vol);
         if (!file[0]) {
@@ -5663,7 +5665,7 @@ static void test_hive_one_page_saves(void)
             val[24].next = &val[25];
             key->value_count = IXFS_HV_MANY;
         }
-        if (way == 4u) {                /* an entry of two pages an earlier build made, over a damaged hive */
+        if (way >= 4u) {                /* an entry of two pages an earlier build made, over a damaged hive */
             hive_log_header_t *lg = (hive_log_header_t *)buf;
             uint32_t mark;
 
@@ -5679,6 +5681,10 @@ static void test_hive_one_page_saves(void)
                         "made an entry of two pages");
             len = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
             buf[0] ^= 1u;
+            if (way == 5u) {            /* what is left of its header reads as a journal of one page */
+                lg->magic = HIVE_LOG_MAGIC;
+                lg->page_count = 0u;
+            }
             TEST_ASSERT(len != 0 && ixfs_hv_whole_file(file, buf, len, 1) == len, "and the hive's header damaged");
         }
         len = registry_test_hive_bytes(file, buf, FILE_MAX);
