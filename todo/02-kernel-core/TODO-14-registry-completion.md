@@ -497,10 +497,10 @@ title: "TODO-14 -- Registry System Completion"
 - [x] A flush says which hive failed: `RegFlushKey` saves and reports one hive, and the checked flush tries them all; shipped with 02-kernel-core/TODO-35 §1
 - [/] DEFERRED (needs secure-delete above): recovery tests -- post-consume corruption must NOT reintroduce `ExternalEntropy`; unrelated-hive flush failure must NOT discard a one-shot. -> XREF: `02-kernel-core/TODO-35 §8`
 - [x] `registry_load_hives` reads each hive once: the image that was checked is the one loaded (`hive_load_best`, shipped with §17)
-- [/] DEFERRED (recovery path needs the boot-mount wiring above): two alternating journal files `SYSTEM.hive.log1`/`log2`; active log tracked in hive header `active_log` byte (0=log1, 1=log2). -> XREF: `02-kernel-core/TODO-35 §7`
-- [/] DEFERRED (dual-log): write cycle -- dirty pages + header to active log, fsync, commit marker, fsync, copy into main hive, clear journal, switch active log. -> XREF: `02-kernel-core/TODO-35 §7`
-- [/] DEFERRED (dual-log): recovery -- on mount check both logs for a valid commit marker; higher sequence number wins; neither marker = hive clean. -> XREF: `02-kernel-core/TODO-35 §7`
-- [/] DEFERRED (dual-log): crash while clearing journal leaves the other log with prior good state; matches Windows NT `.LOG1`/`.LOG2` exactly. -> XREF: `02-kernel-core/TODO-35 §7`
+- [x] Two alternating journal files `.log1`/`.log2`; the journal in use follows from the sequence in each header, not an `active_log` byte. Done in `02-kernel-core/TODO-35 §7`
+- [x] Write cycle: changed pages and header to the journal not in use in one flushed write, then backup, then hive, then the installed mark. Done in `02-kernel-core/TODO-35 §7`
+- [x] Recovery: both journals are checked at the start; the highest sequence over a matching whole base wins; none pending means the hive is clean. Done in `02-kernel-core/TODO-35 §7`
+- [x] A crash in any step leaves the other journal and the backup with the last finished state; nothing is cleared. Done in `02-kernel-core/TODO-35 §7`
 
 - [/] DEFERRED (with the delta flush): `uint8_t dirty_bitmap[HIVE_MAX_PAGES / 8]` on the hive struct, bit per 4 KiB page, set on every mutation. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")
 - [/] DEFERRED (needs dirty_bitmap): `hive_flush_incremental()` writes only dirty pages (seek+write each dirty 4 KiB page), clears bitmap. -> XREF: 02-kernel-core/TODO-14 §16 (item: "Incremental hive flush")

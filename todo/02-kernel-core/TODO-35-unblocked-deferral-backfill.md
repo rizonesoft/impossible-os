@@ -59,9 +59,9 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   4   | Module identity and ELF unwind registration                                                  | --               |  [ ]   |
 | ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                          | --               |  [ ]   |
 | 💎  |   6   | Boot, entropy, config and SRM leftovers                                                      | --               |  [ ]   |
-| 💎  |   7   | Two alternating registry journals                                                            | §1               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                                                            | §1               |  [x]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk                                            | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 12 left when its review chain stopped | §7               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 15 left when its review chain stopped | §7               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -287,7 +287,7 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
    - Without a whole hive, the state with the highest sequence number is taken: an entry over the hive or the backup, or the backup. It is held while the backup is not readable or not for this system, since that may be newer. The next save takes a number above every sound copy there is.
    - No state needs two entries: the hive is touched only after the backup has the state before it. So one damaged file costs nothing; with two damaged, in pages the newest entry leaves out, the state before it is taken.
 5. The entry covers every page that differs from the bytes the hive has on the disk now, or from the last whole hive. With no whole hive to start from it has every page. A save after one that was cut short writes over the journal that, with the backup, makes the hive there is, so it first puts that hive in the backup. So a hive damaged half way through a write needs no repair before the next save, and the backup with the newest entry gives the newest state too.
-6. A hive that has to grow in blocks gets a full entry, and only then is its file made anew, in steps of 16 KiB.
+6. A hive that has to grow in blocks has its file made anew, in steps of 16 KiB. Its journal holds only the pages that changed, not a full entry: section 9 owns that.
 7. A file whose read fails is noted in a small file beside the hive. When its read fails at the next start too, it gets another name, `.kept1` to `.kept9`, in one step and on its own, and is never written again: one lost file costs no finished save, and a kept hive is whole by itself, so no copies of the others go with it. With no free name the hive stays held. Only the part of a file in use counts. Too little memory, a newer format and a hive too large for this system are no failed reads: the hive is held, as before. `HKLM\HARDWARE\RegistryRecovery` says which hives are older or not saved, for the desktop to show.
 8. A change that moves no other record writes a few pages. A new value goes after the others of its key, and a load keeps their order, so a start does not write the hive anew. A record that grows still moves what follows it: stable places for records are 02-kernel-core/TODO-14 §8.
 
@@ -299,7 +299,7 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 - [x] A load takes the newest state that proves whole, and a hive file put back by hand is not undone
 - [x] New values and subkeys go after the others, so a start does not write the hive anew
 - [x] A failed flush cannot cost the last good state: what it rests on is flushed before anything is written over (plan pass)
-- [x] A file is set aside together with copies of the others, so no state is taken apart (plan pass)
+- [x] A file is set aside without taking a state apart (plan pass); superseded by the single rename of Q175, which keeps no copies of the others
 - [x] A read that fails, no memory, too large, newer and damaged are told apart (plan pass)
 - [x] Without a whole hive the highest save number wins (round 1)
 - [x] A finished save marks its journal on the device, so it does not undo a hive file put back by hand (round 1)
@@ -345,9 +345,20 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
   - Decided: no state rests on two journals. One damaged file costs nothing; it takes two, damaged after the save (`todo/answers.md` Q175)
 - [x] Removing an environment variable gives back its slot in the array
 - [x] The leak check counts the bytes asked for, so block slack neither hides nor fakes a leak
-- [ ] Commit: `"registry: two alternating journals per hive"`
+- [x] Commit: `"registry: two alternating journals per hive"`
 
 **Test checkpoint:** a hive survives a simulated crash in the middle of a journal write and comes back at the last committed state; so do a cut or a failed flush at every device write of two saves in a row, growth included; a hive file put back by hand loads; a torn commit marker is refused in favour of the other log. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat` and `scripts/debug/kernel/run-abi-tests.bat`; all PASS. The restart is proven by the trend legs of `scripts/test-smoke-matrix.sh`.
+> **Notes:**
+> - Shipped: each save writes one journal entry to the journal the last state does not rest on, then the backup, then the hive; a start takes the newest whole state of the four files.
+> - Integrates: an unreadable file is renamed on its own to the first free `.keptN`; the note says which reads failed at the last start.
+> - A save after one that was cut short first puts the hive in the backup; with no whole state before it a journal has every page.
+> - Canonical doc: [Registry](../../docs/kernel/registry.md); decisions in `todo/answers.md` Q175.
+> - Scope boundary: further power-cut cases with a second fault are section 9; one-shot entropy values section 8.
+
+> **Verified:** 2026-12-21 | commit `80687e3db` | 41/41 items | build OK | tests 98040 kernel PASS, CI parity 98008 PASS | boot matrix 53/53 legs PASS
+> **Quality reviewed:** 2026-12-21 | Astra, 17 passes (9 plan, 3 round, 4 performance, 1 completion) | round chain stopped by the spiral detector, one journal-read cost fixed and a shrink fix reverted after review; the completion pass ended at P1 and the stamp went in by the gate's logged opt-out on the watcher's order; every open finding filed in section 9 | scope: kernel-code-quality
 
 ---
 
@@ -415,6 +426,12 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
   - P3, same pass, `src/kernel/registry_hive_files.c:947-956`; allocate the journal only once a save knows which pages changed
 - [ ] Healthy operations read both installed journal payloads before deciding whether replay is needed
   - P3, performance pass at `43c62db7f`, `src/kernel/registry_hive_files.c:599-621`; read a journal's pages only once replay is chosen
+- [ ] Growing the main hive leaves no independent recovery image
+  - P1, completion pass at `80687e3db`, `src/kernel/registry_hive_files.c:893-910`; write a full journal whenever the main file is made anew to grow; test a cut after its unlink with the backup later unreadable
+- [ ] Falling back to an older backup leaves RegistryRecovery empty
+  - P2, same pass, `src/kernel/registry.c:5209-5218`; report a rollback to an older state from readable damage too, not only when a file is held or set aside
+- [ ] The journal probe still reads each first disk block twice
+  - P3, performance pass at `80687e3db`, `src/kernel/registry_hive_files.c:222-238`; keep the first page read and go on from it
 - [ ] Shrinking a hive leaves its historical maximum read cost in place
   - P2, performance pass at `43c62db7f`; a hive that shrank is read at its old file length at every save and start
   - Tried in 59e8d7e3b and reverted in 977c4d261: bound only by a header whose checksum holds, keep the backup's growth room in the image, and reuse the header page instead of reading it twice
@@ -427,7 +444,7 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 | --- | ------------------------------------ | -------------------- | ------------------------ | --------------------------------------- |
 | 💎  | Registry/config store SMP-safe       | ✅ CM lock hierarchy | ✅ per-subsystem locking | ✅ one lock over the tree (TODO-14 §14) |
 | 💎  | Settings survive a restart           | ✅ lazy writer       | ✅ files under `/etc`    | ✅ §1 saved in 5 s and at shutdown      |
-| 💎  | Hive journal with dual-log recovery  | ✅ `.LOG1`/`.LOG2`   | ⚠️ no direct analogue    | ⚠️ one journal and a backup; two are §7 |
+| 💎  | Hive journal with dual-log recovery  | ✅ `.LOG1`/`.LOG2`   | ⚠️ no direct analogue    | ✅ `.log1`/`.log2` and a backup         |
 | 💎  | Working-set / commit limits enforced | ✅ enforced          | ✅ cgroups + rlimits     | ⚠️ §3 stored and returned, not enforced |
 | 💎  | ELF unwind data registered           | ⚠️ PE-only by design | ✅ `.eh_frame_hdr`       | ⬜ §4 PE has `.pdata`, ELF has nothing  |
 | ⭐  | Fault-recoverable usercopy contract  | ✅ SEH probe         | ✅ `copy_from_user`      | ✅ §5 shipped; callers not yet using it |
