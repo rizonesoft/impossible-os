@@ -18,12 +18,17 @@ class Repo:
         self.bin.mkdir()
         if agy is not None:
             fake = self.bin / "agy"
-            fake.write_text(f"#!/bin/sh\n[ \"$1\" = usage ] && {{ cat {self.root}/usage; exit; }}\necho \"$@\" >> {self.root}/calls\n{agy}\n")
+            fake.write_text(f"#!/bin/sh\n[ \"$1\" = usage ] && {{ cat {self.root}/usage; exit; }}\n"
+                            f"[ \"$1\" = models ] && {{ cat {self.root}/models; exit; }}\necho \"$@\" >> {self.root}/calls\n{agy}\n")
             fake.chmod(0o755)
+            self.models("claude-opus-5-5-high")
         if claude is not None:
             fake = self.bin / "claude"
             fake.write_text(f"#!/bin/sh\necho \"$@\" >> {self.root}/claude-calls\n{claude}\n")
             fake.chmod(0o755)
+
+    def models(self, *names):
+        (self.root / "models").write_text("Fetching available models...\n" + "".join(f"{n}\tA Name\n" for n in names))
 
     def usage(self, **left):
         (self.root / "usage").write_text("".join(
@@ -104,6 +109,24 @@ def test_the_other_engine_gives_the_advice_at_high_effort():
             r = Repo(tmp, "echo finding")
             assert r.run(**env) == (0, "finding\n")
             assert f"--model={model}-high --effort=high " in (r.root / "calls").read_text(), (env, model)
+
+
+def test_opus_is_the_newest_agy_lists():
+    """No pinned release: the version decides, not the order of the list, and only a high-effort Opus counts."""
+    names = ["claude-opus-5-10-high", "claude-opus-5-6-high", "claude-opus-5-11-low", "claude-sonnet-6-high", "gemini-4-neon-high"]
+    for listed, model in ((names, "claude-opus-5-10-high"), (["claude-opus-6-high", *names], "claude-opus-6-high")):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp, "echo finding")
+            r.models(*listed)
+            assert r.run(CLAUDECODE=None) == (0, "finding\n")
+            assert f"--model={model} " in (r.root / "calls").read_text()
+
+
+def test_no_opus_in_agy_goes_to_the_claude_subscription():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, "echo from agy", claude="echo from claude")
+        r.models("gemini-4-neon-high")
+        assert r.run(CLAUDECODE=None) == (0, "from claude\n") and r.calls() == 0
 
 
 def test_opus_falls_back_to_the_claude_subscription():

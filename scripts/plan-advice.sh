@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # plan-advice.sh <todo-path> <section> -- one look at a section's plan before it is built, by the other engine:
-# Gemini 4 Neon for a section Claude or Codex builds, Claude Opus 5.5 for one a Gemini lane builds. High effort, always.
+# Gemini 4 Neon for a section Claude or Codex builds, the newest Claude Opus for one a Gemini lane builds. High effort, always.
 # Both run through agy on the Antigravity allowance; Opus falls back to the Claude subscription.
 #
 # Advice only (operator, 2026-12-10; todo/answers.md Q129): it is no review pass, writes no receipt, and always
@@ -14,7 +14,7 @@ SECS=${PLAN_ADVICE_SECS:-1800}
 if { [ -n "${CLAUDECODE:-}" ] && [ "${RUN_ENGINE:-claude}" = claude ]; } || [ "${RUN_ENGINE:-}" = codex ]; then
     MODEL=gemini-4-neon POOL='Gemini Models'
 else
-    MODEL=claude-opus-5-5 POOL='Claude and GPT models'
+    MODEL=claude-opus POOL='Claude and GPT models'
 fi
 DIR=.claude/overnight/plan-advice
 OUT=$DIR/$(printf '%s' "${TODO%.md}" | tr -c 'A-Za-z0-9-' '_')-s$N-$MODEL.md
@@ -48,11 +48,17 @@ with_agy() {    # the last tenth of the week's allowance is left for the lanes; 
         '' | *[!0-9]*) ;;
         *) if [ "$left" -lt 10 ]; then WHY="$POOL: $left% of the week left"; return 1; fi ;;
     esac
-    ask agy --model="$MODEL-high" --effort=high --mode plan --sandbox --print "$PROMPT"
+    local model=$MODEL-high
+    if [ "$MODEL" = claude-opus ]; then    # the newest one agy offers, so a new release needs no edit here
+        model=$(timeout --kill-after=5 20 agy models 2> /dev/null < /dev/null |
+                grep -oE '^claude-opus-[0-9]+(-[0-9]+)*-high' | sort -V | tail -n 1)
+        [ -n "$model" ] || { WHY="agy lists no Claude Opus"; return 1; }
+    fi
+    ask agy --model="$model" --effort=high --mode plan --sandbox --print "$PROMPT"
 }
 
 with_claude() {
-    [ "$MODEL" = claude-opus-5-5 ] || return 1
+    [ "$MODEL" = claude-opus ] || return 1
     ask claude -p --safe-mode --model opus --effort high --tools Read,Grep,Glob --no-session-persistence "$PROMPT"
 }
 
