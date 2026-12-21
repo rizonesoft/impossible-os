@@ -997,9 +997,9 @@ static int hive_set_body(hive_set_t *set, uint32_t c)
         s_before_body(at);          /* another changes the file between the two reads */
 #endif
     rc = hive_read_bytes(at, &img, HIVE_READ_USED, 0);
-    if (rc == HIVE_NONE || (rc == HIVE_WHOLE && (img.size != set->at[c].size ||
-                                                 __builtin_memcmp(img.buf, set->at[c].buf, HIVE_PAGE_SIZE) != 0)))
-        rc = HIVE_UNREAD;
+    if (rc == HIVE_NONE || (rc == HIVE_WHOLE && (img.size != set->at[c].size || img.have < set->at[c].have ||
+                                                 __builtin_memcmp(img.buf, set->at[c].buf, set->at[c].have) != 0)))
+        rc = HIVE_UNREAD;           /* every page first read, the two a set's reader takes, alike */
     if (rc == HIVE_WHOLE && c != HIVE_COPY_BAK &&
         !hive_log_fields_ok((const hive_log_header_t *)img.buf, img.have))
         rc = HIVE_UNREAD;
@@ -1309,8 +1309,10 @@ static int hive_set_alone_one(hive_set_t *set, uint32_t c)
 
     set->alone[c] = 0;
     set->is_main[c] = 0;
-    if (!log || (set->bad & (1u << c)))
+    if (!log)
         return 0;
+    if (set->bad & (1u << c))       /* recovery could not lay it: so only if it reads so again */
+        return set->part & (1u << c) ? 0 : hive_set_same_again(set, c);
     if (!hive_log_complete(log) && (set->rc[HIVE_COPY_BAK] != HIVE_WHOLE || hive_bak_kept(set)))
         return 0;
     rc = hive_set_body(set, c);

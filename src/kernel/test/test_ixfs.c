@@ -6367,8 +6367,10 @@ static void test_hive_writes_one_rule(void)
 /* A read that goes wrong once does not choose which journal a save writes over (Q180). After two
  * saves the newer journal holds the last, and the hive the same; a byte of it that reads wrong once,
  * in the hive's header within it or in a page after, would make it seem no whole copy and the save
- * write over it. The save reads it again first: the two reads differ, so it refuses, and the
- * newer journal is as it was. A save made with every read sound then goes on. */
+ * write over it. So would the same read at recovery, with the hive's own header damaged (way 2):
+ * recovery rejects the newer journal and saves from the older. The save reads it again first: the
+ * two reads differ, so it refuses, and the newer journal is as it was. A save made with every read
+ * sound then goes on. */
 static void test_hive_reads_twice_before_writing_over(void)
 {
     enum { BLOCKS = 320, FILE_MAX = 65536 };
@@ -6396,11 +6398,15 @@ static void test_hive_reads_twice_before_writing_over(void)
         ixfs_mc_release(vol);
         return;
     }
-    for (way = 0; way < 2u; way++) {
+    for (way = 0; way < 3u; way++) {
+        const uint8_t cut = 0x5Au;
+
         file[4] = (char)('0' + way);
         TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 &&
                         ixfs_hv_journal(file, &hdr, log) == 0,
                     "two saves; the newer journal holds the last");
+        if (way == 2u)
+            TEST_ASSERT(ixfs_hv_write_at(file, 8u, &cut, 1u) == 0, "and the hive's header damaged");
         len = ixfs_hv_whole_file(log, snap, FILE_MAX, 0);
         TEST_ASSERT(len > 2u * HIVE_PAGE_SIZE, "and more than its header and the hive's");
         e = 0;
@@ -6408,7 +6414,7 @@ static void test_hive_reads_twice_before_writing_over(void)
             e++;
         __builtin_memcpy(s_hv_target, log, e + 1u);
         s_hv_target_way = 2u;
-        s_hv_target_off = HIVE_PAGE_SIZE + (way == 0 ? 8u : hdr.image_len - 1u);  /* its header, its last byte */
+        s_hv_target_off = HIVE_PAGE_SIZE + (way == 1u ? hdr.image_len - 1u : 8u);  /* its last byte, its header */
         s_hv_target_hits = 0;
         registry_test_hive_before_body(ixfs_hv_change_target);
         TEST_ASSERT(ixfs_hv_save(file, 'Q') != 0, "a save whose reads of the newer journal differ refuses");
