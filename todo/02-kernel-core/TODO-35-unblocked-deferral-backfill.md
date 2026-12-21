@@ -339,6 +339,8 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
   - Fixed: with no whole state before it a journal has every page
 - [x] Replacing the previous journal destroys the only recovery path before its replacement is durable
   - Fixed with the item above: the backup has that state before the journal is written over
+- [x] Small journal updates leave large tails that every subsequent operation rereads
+  - Fixed: a journal is read to the end of its entry; tested with a long first entry used again for a small one
 - [x] Removing two-journal recovery can roll back a complete save
   - Decided: no state rests on two journals. One damaged file costs nothing; it takes two, damaged after the save (`todo/answers.md` Q175)
 - [x] Removing an environment variable gives back its slot in the array

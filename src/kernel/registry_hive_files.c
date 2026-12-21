@@ -198,13 +198,17 @@ static uint64_t hive_refused(void)
     return heap_get_failures() + pmm_run_failures();
 }
 
-/* Read the file at PATH, as much of it as the longest one can hold: WHOLE when its
- * bytes are in IMG, with nothing said about them. One that does not open is UNREAD,
+/* Read the file at PATH, as much of it as the longest one can hold, or of a journal its
+ * entry, not what a longer one left behind it: WHOLE when its bytes are in IMG, with
+ * nothing said about them. One that does not open is UNREAD,
  * whatever the reason, but for want of memory or while another has it open. */
 static int hive_read_bytes(const char *path, hive_image_t *img)
 {
     const uint64_t refused = hive_refused();
     uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE, used = 0;
+    uint8_t head[__builtin_offsetof(hive_log_header_t, page)];
+    const hive_log_header_t *log = (const hive_log_header_t *)head;
+    int journal = 0;
     hive_file_t f;
     int n;
 
@@ -215,6 +219,12 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
     img->size = f.node->size > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)f.node->size;
     if (cap > img->size)
         cap = img->size;
+    if (vfs_read(f.node, 0, sizeof(head), head) == (int)sizeof(head) && log->magic == HIVE_LOG_MAGIC &&
+        log->page_count < HIVE_PAGES_MAX) {
+        journal = 1;
+        if ((log->page_count + 1u) * HIVE_PAGE_SIZE < cap)
+            cap = (log->page_count + 1u) * HIVE_PAGE_SIZE;
+    }
     if (cap < HIVE_PAGE_SIZE) {
         hive_close(&f);
         return HIVE_NONE;       /* no header: cut short when it was made */
@@ -238,6 +248,12 @@ static int hive_read_bytes(const char *path, hive_image_t *img)
             n = 0;                  /* of a file that is not ours the header says enough */
     }
     hive_close(&f);
+#ifdef KERNEL_TESTS
+    for (used = 0; journal && used < img->have; used += HIVE_PAGE_SIZE)
+        HIVE_WORK(REG_WORK_JOURNAL_PAGE);
+#else
+    (void)journal;
+#endif
     __builtin_memset(img->buf + img->have, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE - img->have);
     if (n >= 0 && img->have >= HIVE_PAGE_SIZE)
         return HIVE_WHOLE;

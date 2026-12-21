@@ -5343,6 +5343,50 @@ static void test_hive_outlives_its_file(void)
     ixfs_mc_release(vol);
 }
 
+/* A journal that once held a whole hive, used again for a small save, is read no further than
+ * that save's entry: what the long one left behind it is not read at the next save. */
+static void test_hive_journal_read_to_its_entry(void)
+{
+    enum { BLOCKS = 160 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\J.HIV";
+    uint32_t writes = 0, work[REG_WORK_COUNT];
+    reg_key_t *key;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        ixfs_mc_release(vol);
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    s_hv_half = 'O';
+    key = ixfs_hv_tree('a');
+    s_hv_half = 0;
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a long hive: its first journal has all of it");
+    __builtin_memset(key->values[0].data, 'b', IXFS_HV_BYTES);
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a small save, in the other journal");
+    __builtin_memset(key->values[1].data, 'b', IXFS_HV_BYTES);
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "and one in the long journal");
+    __builtin_memset(key->values[2].data, 'b', IXFS_HV_BYTES);
+    registry_test_work_begin();
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "the next save");
+    (void)registry_test_work_end(work);
+    TEST_ASSERT(work[REG_WORK_JOURNAL_PAGE] != 0 && work[REG_WORK_JOURNAL_PAGE] <= 6u,
+                "reads of the two small entries, a header and two pages each");
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
 /* Whichever allocation a save is refused, a backup of a newer format is there after it: where
  * it is, or under the name it is kept by. */
 static void test_hive_kept_backup_needs_no_memory(void)
@@ -8136,6 +8180,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a journal has what grows", test_hive_journal_has_what_grows, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: it outlives its file", test_hive_outlives_its_file, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: a journal is read to its entry", test_hive_journal_read_to_its_entry,
+                            TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a save writes what changed", test_hive_writes_what_changed, TEST_CAT_FS);
     test_suite_register_cat("Registry: no name twice in a key of a hive", test_hive_refuses_double_names, TEST_CAT_FS);
     test_suite_register_cat("Registry: a hive loaded and saved beside another CPU", test_hive_two_cpus, TEST_CAT_FS);
