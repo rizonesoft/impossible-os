@@ -1304,6 +1304,8 @@ The round 1 review of section 10 found that the check of what a journal makes by
 
 A: (run decision, 2026-12-21) The save is refused and logged, and neither journal is written, as the backup of such a hive is kept. Windows does not load a hive of a newer format at all. Reversal: one line in `hive_set_alone_one`; the cost is that a system booted after a newer one saves no registry change until that journal is removed.
 
+Redesign (2026-12-21, after the same class came back in three review passes): which files are another system's is decided in one place, by the reader. A journal whose sum proves it but whose fields say a newer format or a larger hive (`hive_log_for_other`) reads as unread in `hive_set_read`, so every save is refused by the rule that refuses any unread copy; a hive header the same way (`hive_not_ours`); and the journal a save would write over has its embedded hive's header checked before any write (`hive_set_target_ok`). Reversal: the reader's one branch, and the cost is the same as above.
+
 ## Q181 (02-kernel-core/TODO-35 section 10): what do IXFS's v2 inodes keep of SetFileAttributes, and in what clock are IXFS times?
 
 `ixfs_vfs_set_attr` wrote FILE_ATTRIBUTE_* bits into the Unix permission bits, and IXFS stamped times with the uptime while SetFileTime and every reader used Unix seconds.

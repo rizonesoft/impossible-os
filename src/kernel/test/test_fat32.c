@@ -13307,6 +13307,22 @@ static void test_fat32_hive_put_back(void)
     ((hive_header_t *)was)->checksum = kcrc32(was, HIVE_HEADER_SIZE);
     TEST_ASSERT_EQ(hx_write(h.hive, 0, HIVE_HEADER_SIZE, was), (int)HIVE_HEADER_SIZE, "one number from the end");
     TEST_ASSERT(hx_save(&h, 'X') == 0 && hx_save(&h, 'Y') != 0, "a save takes the last number, and the next fails");
+    {
+        /* The journal of that number, its mark off as a cut save leaves it: a save that has no
+         * number puts no mark on it either. */
+        static uint8_t log_was[HX_FILE], log_now[HX_FILE];
+        const uint32_t x = hx_log_at(&h, 0) == 'X' ? 0 : 1u;
+        const uint32_t off = 0;
+        int got;
+
+        TEST_ASSERT(hx_log_at(&h, x) == 'X' &&
+                        hx_write(h.log[x], (uint32_t)__builtin_offsetof(hive_log_header_t, installed), 4u, &off) == 4,
+                    "the journal of the last number, its mark taken off");
+        got = hx_read(h.log[x], 0, HX_FILE, log_was);
+        TEST_ASSERT(got > 0 && hx_save(&h, 'Y') != 0 && hx_read(h.log[x], 0, HX_FILE, log_now) == got &&
+                        __builtin_memcmp(log_was, log_now, (uint32_t)got) == 0,
+                    "a save with no number left writes nothing, not even the mark");
+    }
     TEST_ASSERT(hx_write(h.hive, 0, 4u, &no) == 4 && hx_load(&h, &held, &stale) == 'X' && held == 0 && stale == 1,
                 "with the hive damaged its journal of that number loads");
     TEST_ASSERT(hx_save(&h, 'X') != 0, "and is not saved over");

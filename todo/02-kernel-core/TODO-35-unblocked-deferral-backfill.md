@@ -495,6 +495,8 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] The journal a save writes over is read on as `hive_set_body` reads any copy: a read failure, or a file that changed or was cut since its first page, refuses the save (`hive_set_target_ok`, reconciliation pass)
 - [x] A block IXFS takes from the free pool has one owner (`ixfs_take_block` sets its refcount), so no stale count sends a new file's first write to copy-on-write
 - [x] A rollback puts the freed state into the cached bitmap and superblock at once, so no later flush or eviction writes the allocation (`ixfs_write_undo`)
+- [x] One rule says which files are another system's: a journal whose sum proves it but whose fields name a newer format or a larger hive reads as unread (`hive_log_for_other`), so no save writes over it (Q180 redesign)
+- [x] A save has its save number and its journal room before it writes the installed mark, so a refused save writes nothing
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first page of each journal and of the backup, and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first page of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 

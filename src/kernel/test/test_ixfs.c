@@ -6102,6 +6102,32 @@ static void test_hive_earlier_entry(void)
                 "and that journal is as it was");
     TEST_ASSERT(ixfs_hv_save(file, 'Q') == 0, "a save that changes nothing writes over nothing, and goes on");
 
+    /* The older journal is of a larger hive than this system reads: it is another system's too. */
+    file[3] = bak[3] = 'M';
+    TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'Q') == 0 &&
+                    ixfs_hv_journal(file, &hdr, log) == 0,
+                "three saves");
+    {
+        hive_log_header_t *lg = (hive_log_header_t *)ent;
+        uint32_t e = 0, mark;
+
+        while (log[e])
+            e++;
+        log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';
+        len = ixfs_hv_whole_file(log, ent, FILE_MAX, 0);
+        mark = lg->installed;
+        lg->image_len = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE + HIVE_PAGE_SIZE;
+        lg->checksum = lg->installed = 0;
+        lg->checksum = kcrc32(ent, HIVE_PAGE_SIZE);
+        lg->installed = mark;
+        TEST_ASSERT(len > HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, ent, len, 1) == len,
+                    "the older journal makes a hive larger than this system reads");
+        k = m.writes;
+        TEST_ASSERT(ixfs_hv_save(file, 'R') != 0 && m.writes == k, "a save that would write over it is refused");
+        TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, ent, len) == 0,
+                    "and that journal is as it was");
+    }
+
     /* The older journal is this system's, but changes between the save's two reads of it: the save
      * refuses rather than write over a file it has not read. */
     for (k = 0; k < 2u; k++) {

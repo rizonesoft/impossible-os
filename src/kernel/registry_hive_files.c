@@ -181,8 +181,17 @@ static uint32_t hive_log_sum(const hive_log_header_t *log)
     return kcrc32_cont(sum, (const uint8_t *)log + at + 8u, HIVE_PAGE_SIZE - at - 8u);
 }
 
-/* A hive this system has to leave as it is: of a newer format, or with more than its pools
- * hold; or a journal of a newer format. Only the header says so. */
+/* Whether the fields of a journal header, its sum already proved, say it is another system's:
+ * of a newer format, or of a hive larger than this system reads. */
+static int hive_log_for_other(const hive_log_header_t *log)
+{
+    return log->version > HIVE_LOG_VERSION || log->image_len > HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE ||
+           log->page_count > HIVE_PAGES_MAX;
+}
+
+/* A hive this system has to leave as it is: of a newer format, larger than it reads, or with
+ * more than its pools hold; or a journal of a newer format or of a larger hive. Only a header
+ * whose sum proves it says so: one that does not is damage, not another system's file. */
 static int hive_not_ours(const hive_image_t *img)
 {
     const hive_header_t *hdr = hive_image_header(img);
@@ -191,10 +200,10 @@ static int hive_not_ours(const hive_image_t *img)
     if (!img->buf || img->have < HIVE_PAGE_SIZE)
         return 0;
     if (log->magic == HIVE_LOG_MAGIC)
-        return log->version > HIVE_LOG_VERSION && hive_log_sum(log) == log->checksum;
+        return hive_log_sum(log) == log->checksum && hive_log_for_other(log);
     return hdr->magic == HIVE_MAGIC && hive_header_sum(hdr) == hdr->checksum &&
-           (hdr->version > HIVE_VERSION || hdr->total_keys > REG_KEY_POOL_SIZE ||
-            hdr->total_values > REG_VALUE_POOL_SIZE);
+           (hdr->version > HIVE_VERSION || hdr->data_size > HIVE_MAX_DATA_SIZE ||
+            hdr->total_keys > REG_KEY_POOL_SIZE || hdr->total_values > REG_VALUE_POOL_SIZE);
 }
 
 /* How much of a file its first page says it uses; 0 when that page is not sound. The rest
@@ -805,8 +814,8 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
 
         if (log && (log->magic != HIVE_LOG_MAGIC || hive_log_sum(log) != log->checksum))
             set->rc[c] = HIVE_NONE;
-        else if (log && log->version > HIVE_LOG_VERSION)
-            set->rc[c] = HIVE_UNREAD;
+        else if (log && hive_log_for_other(log))
+            set->rc[c] = HIVE_UNREAD;   /* another system's: kept, and no save writes over it */
         else if (log && !hive_log_fields_ok(log, set->part & (1u << c) ? hive_size32(&set->at[c]) : set->at[c].have))
             set->rc[c] = HIVE_NONE;     /* of a first page alone, the length of the file */
     }
@@ -1349,7 +1358,7 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img)
     uint8_t same[HIVE_PAGES_MAX];
     enum hive_copy from = HIVE_COPY_MAIN;
     const uint32_t room = 1u + hive_pages_of(img);
-    hive_log_header_t *log;
+    hive_log_header_t *log = (hive_log_header_t *)0;
     hive_image_t old;
     hive_set_t set;
     uint32_t c;
@@ -1395,17 +1404,21 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img)
                  "not saved", path);
             rc = -1;
         }
+        /* A save number and the journal's room are had before the mark, which is a write. */
+        if (rc == 0 && !saved && hive_last_sequence(&set) >= HIVE_SEQUENCE_MAX) {
+            klog(LOG_ERROR, "hive", "'%s' has no save number left; not saved", path);
+            rc = -1;
+        }
+        if (rc == 0 && !saved && !(log = (hive_log_header_t *)pmm_alloc_run(room)))
+            rc = -1;
         if (rc == 0 && found && from == HIVE_COPY_MAIN && hive_set_installed(&set) != 0) {
             klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", path);
             rc = -1;
         }
-        if (rc == 0 && !saved) {
-            log = (hive_log_header_t *)pmm_alloc_run(room);
-            rc = !log ? -1 : hive_set_save(&set, img, from, log,
-                                           found && from == HIVE_COPY_MAIN ? same : (uint8_t *)0);
-            if (log)
-                pmm_free_run(log, room);
-        }
+        if (rc == 0 && !saved)
+            rc = hive_set_save(&set, img, from, log, found && from == HIVE_COPY_MAIN ? same : (uint8_t *)0);
+        if (log)
+            pmm_free_run(log, room);
     }
     if (found)
         hive_image_free(&old);
