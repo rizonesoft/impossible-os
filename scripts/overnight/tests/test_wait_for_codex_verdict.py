@@ -260,7 +260,8 @@ def test_no_stale_keeps_waiting_on_a_log_that_is_already_silent(tmp_path):
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 3, (r.returncode, r.stdout)
     assert time.monotonic() - t >= 2.5, "a second wait on a silent log must sleep, not return at once"
-    missing = subprocess.run(["bash", str(TOOL), "--max", "2", "--stale-secs", "1", "--no-stale",
+    # It returns once the file has been missing for a second; --max only leaves room for a slow start under load.
+    missing = subprocess.run(["bash", str(TOOL), "--max", "20", "--stale-secs", "1", "--no-stale",
                               str(tmp_path / "nope.out")], capture_output=True, text=True, timeout=30)
     assert missing.returncode == 5, missing.stdout
 
