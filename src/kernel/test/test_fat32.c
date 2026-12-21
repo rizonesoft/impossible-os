@@ -13021,7 +13021,10 @@ static void test_fat32_hive_put_back_same_number(void)
 {
     static struct hx_fixture h;
     static uint8_t was[HX_FILE];
+    static uint8_t page[HIVE_PAGE_SIZE];
+    hive_log_header_t *log = (hive_log_header_t *)page;
     uint8_t held = 9, stale = 9;
+    uint32_t i, mark;
 
     if (hx_open(&h) != 0)
         return;
@@ -13035,6 +13038,33 @@ static void test_fat32_hive_put_back_same_number(void)
     TEST_ASSERT_EQ(hx_save(&h, 'O'), 0, "and is saved unchanged");
     TEST_ASSERT(vfs_unlink(h.hive) == 0 && hx_load(&h, &held, &stale) == 'O',
                 "so with the hive lost its settings, not the other's, load");
+
+    TEST_ASSERT(hx_save(&h, 'P') == 0 && hx_save(&h, 'R') == 0, "two saves more");
+    TEST_ASSERT(hx_read(h.hive, 0, HX_FILE, was) == (int)HX_FILE && hx_save(&h, 'S') == 0,
+                "a copy of the hive kept, and a save over it");
+    TEST_ASSERT(hx_write(h.hive, 0, HX_FILE, was) == (int)HX_FILE && hx_load(&h, &held, &stale) == 'R',
+                "the copy put back beside the older journal that holds it");
+    TEST_ASSERT_EQ(hx_save(&h, 'R'), 0, "and saved unchanged");
+    TEST_ASSERT(vfs_unlink(h.hive) == 0 && hx_load(&h, &held, &stale) == 'R',
+                "so with the hive lost it, not the newer journal's state, loads");
+
+    TEST_ASSERT_EQ(hx_save(&h, 'U'), 0, "a save");
+    i = hx_log_at(&h, 0) == 'U' ? 0 : 1u;
+    TEST_ASSERT(hx_read(h.log[i], 0, HIVE_PAGE_SIZE, page) == (int)HIVE_PAGE_SIZE &&
+                    hx_read(h.hive, 0, HX_FILE, was) == (int)HX_FILE,
+                "the newest journal's header and its hive");
+    log->sequence += 2u;
+    mark = log->installed;
+    log->checksum = log->installed = 0;
+    log->checksum = kcrc32(page, HIVE_PAGE_SIZE);
+    log->installed = mark;
+    TEST_ASSERT(hx_save(&h, 'T') == 0 && hx_write(h.log[i], 0, HIVE_PAGE_SIZE, page) == (int)HIVE_PAGE_SIZE,
+                "a save, then that journal's header given a number above it, as a cut header write leaves one");
+    TEST_ASSERT(hx_write(h.hive, 0, HX_FILE, was) == (int)HX_FILE && hx_load(&h, &held, &stale) == 'U',
+                "the hive before put back loads");
+    TEST_ASSERT_EQ(hx_save(&h, 'U'), 0, "and is saved unchanged");
+    TEST_ASSERT(vfs_unlink(h.hive) == 0 && hx_load(&h, &held, &stale) == 'U',
+                "so with the hive lost it still loads");
     hx_close(&h);
 }
 

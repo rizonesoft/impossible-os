@@ -2,11 +2,11 @@
  * registry_hive_files.c -- how a hive is kept on the disk, and found again
  *
  * A save writes all of the hive to a journal and has the device hold it, then writes
- * the pages of the hive that change, its header last. The two journals take turns:
- * the one a save writes is never the one that holds the state the hive has, so after
- * a cut and the loss of any one file the last whole state is still there. No save
- * writes the backup; one an earlier build wrote is still read, and deleted once a
- * save has finished beside it.
+ * the pages of the hive that change, its header last; a hive that is not whole beside
+ * two journals that each make a whole hive is written first. The journal a save writes
+ * is chosen by what each makes by itself, so after a cut and the loss of any one file
+ * the last whole state is still there. No save writes the backup; one an earlier build
+ * wrote is still read, and a save that writes tries to delete it.
  *
  * A load makes a state of a journal, laid over the hive or the backup when an earlier
  * build wrote only some pages, and takes it only when the hive's own checksums prove
@@ -957,12 +957,14 @@ static uint32_t hive_save_target(const hive_set_t *set, enum hive_copy from)
     return older;
 }
 
-/* Whether the complete journal C of SET holds, page for page, the whole hive SET read. */
+/* Whether the complete journal C of SET holds, page for page, the whole hive SET read, under the
+ * number of the hive within it: a journal whose header says another save does not lay. */
 static int hive_log_is_main(const hive_set_t *set, uint32_t c)
 {
     const hive_log_header_t *log = hive_set_log(set, c);
 
     return log && hive_log_complete(log) && set->main_rc == HIVE_WHOLE &&
+           log->sequence == hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence &&
            set->at[HIVE_COPY_MAIN].len == log->image_len &&
            __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
 }
@@ -1023,12 +1025,12 @@ static int hive_set_alone(hive_set_t *set, enum hive_copy from)
     }
 }
 
-/* Whether a journal holds, page for page, the whole hive in SET: then a save of that state has
- * nothing to write. Its number alone proves nothing: a hive put back from another system may
- * have the same one. */
+/* Whether the newer journal holds, page for page, the whole hive in SET: then a save of that
+ * state has nothing to write, and without the hive that journal is what loads. Its number alone
+ * proves nothing: a hive put back from another system may have the same one. */
 static int hive_set_kept_twice(const hive_set_t *set)
 {
-    return hive_log_is_main(set, HIVE_COPY_LOG1) || hive_log_is_main(set, HIVE_COPY_LOG2);
+    return hive_log_is_main(set, set->newer);
 }
 
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
