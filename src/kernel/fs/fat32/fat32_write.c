@@ -793,30 +793,10 @@ int fat32_delete_open(struct fat32_volume *vol, const struct fat32_file *f)
                                           : fat32_delete_file_entry(vol, f->dir_cluster, &loc, f);
 }
 
-int fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t new_attr)
-{
-    struct fat32_dir_entry *de;
-    uint8_t buf[512];
-    uint32_t sector;
-    int rc;
-
-    de = fat32_dir_own_entry(vol, f, buf, &sector);
-    if (!de)
-        return -1;
-
-    de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
-                         (new_attr & (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN |
-                                      FAT32_ATTR_SYSTEM | FAT32_ATTR_ARCHIVE)));
-    rc = fat32_write_sector(vol, sector, buf);
-    scache_flush(vol);
-    /* Attributes only: the names and their windows stand. */
-    if (vol->dir_cached_cluster == f->dir_cluster)
-        fat32_dir_listing_drop(vol);
-    return rc;
-}
-
-int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
-                     const filetime_t *mtime_p, const filetime_t *atime_p)
+/* The attributes (0 = unchanged) and the times (NULL = unchanged) of the open file's own entry, in
+ * one write of it: a caller never sees, and a failure never leaves, one half of the change. */
+int fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
+                    const filetime_t *mtime_p, const filetime_t *atime_p, uint32_t attributes)
 {
     struct fat32_dir_entry *de;
     uint8_t buf[512];
@@ -829,6 +809,10 @@ int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const 
     if (!de)
         return -1;
 
+    if (attributes != 0)
+        de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
+                             (attributes & (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN |
+                                            FAT32_ATTR_SYSTEM | FAT32_ATTR_ARCHIVE)));
     if (ctime_p) {
         filetime_to_dos_datetime(filetime_from_unix_seconds(ctime_p->seconds), tz_bias, &date, &time);
         de->create_date = date;
@@ -845,5 +829,21 @@ int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const 
     }
     rc = fat32_write_sector(vol, sector, buf);
     scache_flush(vol);
+    /* Attributes and times only: the names and their windows stand. */
+    if (attributes != 0 && vol->dir_cached_cluster == f->dir_cluster)
+        fat32_dir_listing_drop(vol);
     return rc;
+}
+
+int fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, uint8_t new_attr)
+{
+    /* No attribute bit is "normal": 0x80 keeps set_basic from reading it as "unchanged". */
+    return fat32_set_basic(vol, f, (const filetime_t *)0, (const filetime_t *)0, (const filetime_t *)0,
+                           new_attr ? new_attr : 0x80u);
+}
+
+int fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
+                    const filetime_t *mtime_p, const filetime_t *atime_p)
+{
+    return fat32_set_basic(vol, f, ctime_p, mtime_p, atime_p, 0);
 }

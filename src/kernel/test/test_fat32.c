@@ -5158,6 +5158,37 @@ static void test_fat32_set_times_stores_the_date_given(void)
     fx_close(&fx);
 }
 
+/* FileBasicInformation's attributes and times go into the entry in one change: both land, and
+ * neither moves what the call leaves unchanged. */
+static void test_fat32_set_basic_is_one_change(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc;
+    struct fat32_file f;
+    filetime_t when;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "BASIC.DAT"), 0, "file created");
+    fx_file_from_entry(&fx, "BASIC.DAT", &f);
+    when.seconds = 961070400u;      /* 2000-06-15 12:00:00 UTC */
+    TEST_ASSERT_EQ(fat32_set_basic(fx.vol, &f, (filetime_t *)0, &when, (filetime_t *)0, FAT32_ATTR_HIDDEN), 0,
+                   "attributes and a time in one call");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "BASIC.DAT", &loc), 1, "file found");
+    TEST_ASSERT(loc.de.attr & FAT32_ATTR_HIDDEN, "the attribute is there");
+    TEST_ASSERT_EQ((loc.de.modify_date >> 9) + 1980u, 2000u, "and the time beside it");
+    TEST_ASSERT_EQ(fat32_set_basic(fx.vol, &f, (filetime_t *)0, (filetime_t *)0, (filetime_t *)0, 0), 0,
+                   "a call that changes nothing");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "BASIC.DAT", &loc), 1, "file found");
+    TEST_ASSERT((loc.de.attr & FAT32_ATTR_HIDDEN) && (loc.de.modify_date >> 9) + 1980u == 2000u,
+                "leaves both as they were");
+    TEST_ASSERT_EQ(fat32_set_basic(fx.vol, &f, (filetime_t *)0, (filetime_t *)0, (filetime_t *)0, 0x80u), 0,
+                   "normal clears them");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "BASIC.DAT", &loc), 1, "file found");
+    TEST_ASSERT(!(loc.de.attr & FAT32_ATTR_HIDDEN), "the attribute is gone");
+    fx_close(&fx);
+}
+
 static const filetime_t *s_seen_times[3];
 static uint32_t s_times_calls;
 static uint32_t s_attr_calls;
@@ -14117,6 +14148,8 @@ void test_register_fat32(void)
                             test_fat32_fsck_keeps_names_across_directories, TEST_CAT_FS);
     test_suite_register_cat("FAT32: set_times stores the date given",
                             test_fat32_set_times_stores_the_date_given, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: attributes and times in one change", test_fat32_set_basic_is_one_change,
+                            TEST_CAT_FS);
     test_suite_register_cat("NT: FileBasicInformation zero means unchanged",
                             test_nt_basic_info_zero_means_unchanged, TEST_CAT_FS);
     test_suite_register_cat("FAT32: failed removal keeps the chain",

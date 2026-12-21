@@ -126,6 +126,8 @@ static int fat32_vfs_set_times(struct vfs_node *node,
                                const filetime_t *ctime_p,
                                const filetime_t *mtime_p,
                                const filetime_t *atime_p);
+static int fat32_vfs_set_basic(struct vfs_node *node, const filetime_t *ctime_p, const filetime_t *mtime_p,
+                               const filetime_t *atime_p, uint32_t attributes);
 static int fat32_vfs_flush(struct vfs_node *node);
 static int fat32_vfs_delete_open(struct vfs_node *node);
 static int fat32_vfs_rename_open(struct vfs_node *node, const char *new_name, uint32_t flags);
@@ -173,6 +175,7 @@ struct vfs_ops fat32_file_ops = {
     .set_attr = fat32_vfs_set_attr,
     .replace  = fat32_vfs_replace,
     .set_times = fat32_vfs_set_times,
+    .set_basic = fat32_vfs_set_basic,
     .flush   = fat32_vfs_flush,
     .delete_open = fat32_vfs_delete_open,
     .rename_open = fat32_vfs_rename_open,
@@ -198,6 +201,7 @@ struct vfs_ops fat32_dir_ops = {
     .rmdir   = fat32_vfs_rmdir,
     .set_attr = fat32_vfs_set_attr,
     .set_times = fat32_vfs_set_times,
+    .set_basic = fat32_vfs_set_basic,
     .flush   = fat32_vfs_flush,
     .delete_open = fat32_vfs_delete_open,
     .rename_open = fat32_vfs_rename_open,
@@ -1609,6 +1613,21 @@ static int fat32_vfs_set_times(struct vfs_node *node,
     if (fat32_lock_mutate(vol) != 0)
         return -1;
     rc = fat32_set_times(vol, (const struct fat32_file *)node->fs_data, ctime_p, mtime_p, atime_p);
+    fat32_unlock(vol);
+    return rc;
+}
+
+static int fat32_vfs_set_basic(struct vfs_node *node, const filetime_t *ctime_p, const filetime_t *mtime_p,
+                               const filetime_t *atime_p, uint32_t attributes)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    int rc;
+
+    if (!vol || !node->name[0]) return -1;
+    if (vol->read_only) return -1;
+    if (fat32_lock_mutate(vol) != 0)
+        return -1;
+    rc = fat32_set_basic(vol, (const struct fat32_file *)node->fs_data, ctime_p, mtime_p, atime_p, attributes);
     fat32_unlock(vol);
     return rc;
 }

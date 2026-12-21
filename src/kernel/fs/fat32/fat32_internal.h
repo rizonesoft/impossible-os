@@ -757,6 +757,8 @@ int      fat32_set_attr(struct fat32_volume *vol, const struct fat32_file *f, ui
 int      fat32_set_times(struct fat32_volume *vol, const struct fat32_file *f,
                           const filetime_t *ctime_p, const filetime_t *mtime_p,
                           const filetime_t *atime_p);
+int      fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const filetime_t *ctime_p,
+                         const filetime_t *mtime_p, const filetime_t *atime_p, uint32_t attributes);
 int      fat32_rename_open(struct fat32_volume *vol, const struct fat32_file *f,
                             const char *new_name, uint32_t flags);
 int      fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size);

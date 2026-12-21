@@ -6167,6 +6167,107 @@ static void test_hive_earlier_entry(void)
     ixfs_mc_release(vol);
 }
 
+/* One rule says what a save or a start may write over, mark or delete (Q180): each file it
+ * changes it holds all of, read alike twice, and judged this system's or no one's. Each kind of
+ * file that is another system's (an older journal whose mark is off holding a hive of a newer
+ * format, or making a hive larger than this system reads; a hive larger than that) is driven
+ * through each way a file is written (a save that changes the hive, one that does not, a
+ * start's load): every file of the hive is as it was. */
+static void test_hive_writes_one_rule(void)
+{
+    enum { BLOCKS = 320, FILE_MAX = 65536 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(snap_mem, 3u * FILE_MAX);
+    TEST_SCRATCH_KBUF(buf_mem, FILE_MAX);
+    uint8_t *snap = (uint8_t *)snap_mem, *buf = (uint8_t *)buf_mem;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\a.HIV", path[3][24], log[24];
+    static hive_log_header_t hdr;
+    uint32_t writes = 0, len[3], c, op, f, e, kept;
+    uint8_t held, stale, older;
+    HKEY k = (HKEY)0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    TEST_ASSERT_EQ(RegCreateKeyEx(HKEY_LOCAL_MACHINE, "OneRuleTest", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS,
+                                  NULL, &k, NULL), ERROR_SUCCESS, "a key to load into");
+    for (c = 0; c < 3u && k; c++)
+        for (op = 0; op < 3u; op++) {
+            file[3] = (char)('a' + c * 3u + op);
+            for (f = 0; f < 3u; f++) {
+                __builtin_memcpy(path[f], file, sizeof(file));
+                if (f)
+                    __builtin_memcpy(path[f] + sizeof(file) - 1u, f == 1u ? ".log1" : ".log2", 6);
+            }
+            TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'Q') == 0 &&
+                            ixfs_hv_journal(file, &hdr, log) == 0,
+                        "three saves");
+            e = 0;
+            while (log[e])
+                e++;
+            log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';      /* the older journal */
+            if (c < 2u) {
+                hive_log_header_t *lg = (hive_log_header_t *)buf;
+                const uint32_t n = ixfs_hv_whole_file(log, buf, FILE_MAX, 0);
+
+                if (c == 0) {
+                    hive_header_t *h = (hive_header_t *)(buf + HIVE_PAGE_SIZE);
+
+                    h->version = HIVE_VERSION + 1u;
+                    h->checksum = hive_header_sum(h);
+                } else {
+                    lg->image_len = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE + HIVE_PAGE_SIZE;
+                }
+                lg->checksum = lg->installed = 0;   /* its mark off, as a save cut short leaves it */
+                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE);
+                TEST_ASSERT(n > HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, buf, n, 1) == n,
+                            "the older journal is another system's, its mark off");
+            } else {
+                hive_header_t *h = (hive_header_t *)buf;
+                const uint32_t n = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
+
+                h->data_size = HIVE_MAX_DATA_SIZE + 1u;
+                h->checksum = hive_header_sum(h);
+                TEST_ASSERT(n > HIVE_PAGE_SIZE && ixfs_hv_whole_file(file, buf, n, 1) == n,
+                            "the hive is larger than this system reads");
+            }
+            for (f = 0; f < 3u; f++)
+                len[f] = ixfs_hv_whole_file(path[f], snap + f * FILE_MAX, FILE_MAX, 0);
+            if (op == 0)
+                TEST_ASSERT(ixfs_hv_save(file, 'R') != 0, "a save that changes the hive is refused");
+            else if (op == 1)
+                (void)ixfs_hv_save(file, 'Q');
+            else
+                (void)hive_load_best(file, k->key, &held, &stale, &kept, &older);
+            for (f = 0; f < 3u; f++)
+                TEST_ASSERT(ixfs_hv_whole_file(path[f], buf, FILE_MAX, 0) == len[f] &&
+                                __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
+                            "and every file of the hive is as it was");
+            for (f = 0; f < 3u; f++)
+                (void)vfs_unlink(path[f]);
+        }
+    if (k) {
+        (void)RegCloseKey(k);
+        TEST_ASSERT_EQ(RegDeleteKey(HKEY_LOCAL_MACHINE, "OneRuleTest"), ERROR_SUCCESS, "cleanup");
+    }
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
 /* Saves that each change one page: alone; with the hive damaged and one journal left; or growing
  * past its file beside a backup an earlier build left that has to be kept; or under an entry an
  * earlier build made of a few pages, over a hive whose header is damaged, even into the start of a
@@ -8957,6 +9058,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry hive: damaged after its last save", test_hive_damaged_later, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: saves of one page", test_hive_one_page_saves, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: what a save keeps beside it", test_hive_earlier_entry, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: one rule for every write", test_hive_writes_one_rule, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a kept backup needs no memory", test_hive_kept_backup_needs_no_memory,
                             TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a journal has what grows", test_hive_journal_has_what_grows, TEST_CAT_FS);
