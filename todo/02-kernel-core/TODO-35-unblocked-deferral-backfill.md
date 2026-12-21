@@ -51,19 +51,20 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                   | Depends On       | Status |
-| --- | :---: | --------------------------------------------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                                                           | TODO-14 §14, §17 |  [x]   |
-| 💎  |   2   | Registry save/restore hive bodies and transactional load                                      | §1               |  [ ]   |
-| 💎  |   3   | Quota enforcement and job memory accounting                                                   | --               |  [ ]   |
-| 💎  |   4   | Module identity and ELF unwind registration                                                   | --               |  [ ]   |
-| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                           | --               |  [ ]   |
-| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                       | --               |  [ ]   |
-| 💎  |   7   | Two alternating registry journals                                                             | §1               |  [x]   |
-| 💎  |   8   | One-shot entropy values leave no copy on the disk                                             | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery                               | §7               |  [x]   |
-| 💎  |  10   | The cost of saving and loading a hive                                                         | §9               |  [x]   |
-| 💎  |  11   | Review follow-up 2: Two Alternating Registry Journals -- 3 left when its review chain stopped | §9               |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                     | Depends On       | Status |
+| --- | :---: | ----------------------------------------------------------------------------------------------- | ---------------- | :----: |
+| ⭐  |   1   | Registry settings survive a restart                                                             | TODO-14 §14, §17 |  [x]   |
+| 💎  |   2   | Registry save/restore hive bodies and transactional load                                        | §1               |  [ ]   |
+| 💎  |   3   | Quota enforcement and job memory accounting                                                     | --               |  [ ]   |
+| 💎  |   4   | Module identity and ELF unwind registration                                                     | --               |  [ ]   |
+| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                             | --               |  [ ]   |
+| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                         | --               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                                                               | §1               |  [x]   |
+| 💎  |   8   | One-shot entropy values leave no copy on the disk                                               | §1               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery                                 | §7               |  [x]   |
+| 💎  |  10   | The cost of saving and loading a hive                                                           | §9               |  [x]   |
+| 💎  |  11   | Review follow-up 2: Two Alternating Registry Journals -- 3 left when its review chain stopped   | §9               |  [ ]   |
+| 💎  |  12   | Review follow-up: The Cost of Saving and Loading a Hive -- 1 left when its review chain stopped | §10              |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -511,13 +512,27 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
   - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
 - [ ] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
-- [ ] A newest legacy partial entry beside main and an older whole journal is written over without its hive's header read, and a base page it needs that fails at a start is not in the two-start note
-  - P1 and P2, section 10 round 3 at `e5a67614c`; both are legacy partial entries, which the materialize step below makes whole before any save writes
 - [ ] The registry reads its hive files without noting their access time (a VFS open flag, as Linux's O_NOATIME), so an unchanged save writes nothing on any day
   - P2, section 10 round 2 at `d120a8479`; a read of a file whose access time is a day old writes its inode, and `hive_settle` flushes it
 - [ ] Rewriting damaged main first destroys the base of a legacy partial journal
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:955-964`
   - Recommendation: Before replacing a main file used by a legacy partial entry, materialize the recovered state as an independent durable image while its existing recovery sources remain intact. Add an upgrade regression with a sparse journal, a damaged main, a missing backup and a cut before main's header.
+
+---
+
+## 12. Review follow-up: The Cost of Saving and Loading a Hive
+
+> **Spawned-by:** section 10 (review)
+
+> **User impact:** The newest partial journal can lose an unsupported hive, and the other findings below, stay in the shipped code until this section lands.
+
+Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] The newest partial journal can lose an unsupported hive
+  - P1, round pass at `e5a67614c`, `src/kernel/registry_hive_files.c:1131-1133`
+  - Recommendation: Validate the embedded header of a partial journal before declaring it replaceable, even without a usable backup. Test an installed newest partial entry beside restored main and an older complete journal.
+- [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
+  - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page; both items here are legacy partial entries, closed with section 11's materialize step (item: "Rewriting damaged main first destroys the base of a legacy partial journal")
 
 ---
 
