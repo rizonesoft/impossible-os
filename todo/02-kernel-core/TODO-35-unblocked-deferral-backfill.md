@@ -51,17 +51,18 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                  | Depends On       | Status |
-| --- | :---: | -------------------------------------------------------------------------------------------- | ---------------- | :----: |
-| ⭐  |   1   | Registry settings survive a restart                                                          | TODO-14 §14, §17 |  [x]   |
-| 💎  |   2   | Registry save/restore hive bodies and transactional load                                     | §1               |  [ ]   |
-| 💎  |   3   | Quota enforcement and job memory accounting                                                  | --               |  [ ]   |
-| 💎  |   4   | Module identity and ELF unwind registration                                                  | --               |  [ ]   |
-| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy                                          | --               |  [ ]   |
-| 💎  |   6   | Boot, entropy, config and SRM leftovers                                                      | --               |  [ ]   |
-| 💎  |   7   | Two alternating registry journals                                                            | §1               |  [x]   |
-| 💎  |   8   | One-shot entropy values leave no copy on the disk                                            | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 15 left when its review chain stopped | §7               |  [ ]   |
+| ⭐  | Order | Deliverable                                                     | Depends On       | Status |
+| --- | :---: | --------------------------------------------------------------- | ---------------- | :----: |
+| ⭐  |   1   | Registry settings survive a restart                             | TODO-14 §14, §17 |  [x]   |
+| 💎  |   2   | Registry save/restore hive bodies and transactional load        | §1               |  [ ]   |
+| 💎  |   3   | Quota enforcement and job memory accounting                     | --               |  [ ]   |
+| 💎  |   4   | Module identity and ELF unwind registration                     | --               |  [ ]   |
+| ⭐  |   5   | User-buffer hardening on fault-recoverable usercopy             | --               |  [ ]   |
+| 💎  |   6   | Boot, entropy, config and SRM leftovers                         | --               |  [ ]   |
+| 💎  |   7   | Two alternating registry journals                               | §1               |  [x]   |
+| 💎  |   8   | One-shot entropy values leave no copy on the disk               | §1               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery | §7               |  [ ]   |
+| 💎  |  10   | The cost of saving and loading a hive                           | §9               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -418,6 +419,24 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
   - P1, plan pass at `12e26d08d`, `src/kernel/registry_hive_files.c:343` (the unlink in `hive_open_write`), reached from the backup step of `hive_set_save`
   - Approach tried and not shipped: a journal that alone makes the hive whenever it would not fit the main file or the backup as it will be; its test did not reach the case because hive files stay at 32 KiB, so build a fixture that grows the backup file first
 
+- [ ] Growing the main hive leaves no independent recovery image
+  - P1, completion pass at `80687e3db`, `src/kernel/registry_hive_files.c:893-910`; write a full journal whenever the main file is made anew to grow; test a cut after its unlink with the backup later unreadable
+- [ ] Falling back to an older backup leaves RegistryRecovery empty
+  - P2, same pass, `src/kernel/registry.c:5209-5218`; report a rollback to an older state from readable damage too, not only when a file is held or set aside
+
+**Test checkpoint:** each case above has a test in `test_ixfs.c` or `test_registry.c` that fails before its fix: a cut at every device write of a save that grows the main hive, with the backup unreadable at the next two starts, still loads the last whole state; a rollback to an older backup from readable damage sets RegistryRecovery.
+
+- [ ] Commit: "registry: recovery keeps the newest whole state in every case its review found"
+
+---
+
+
+## 10. The Cost of Saving and Loading a Hive
+
+> **Spawned-by:** section 9 (split)
+
+Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
+
 - [ ] Healthy loads and unchanged saves eagerly read the entire backup
   - P2, performance pass at `12e26d08d`, `src/kernel/registry_hive_files.c:583-588`; read the backup only when recovery or a changed save needs it
 - [ ] Each unchanged page is compared against the same main image three times
@@ -426,15 +445,15 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
   - P3, same pass, `src/kernel/registry_hive_files.c:947-956`; allocate the journal only once a save knows which pages changed
 - [ ] Healthy operations read both installed journal payloads before deciding whether replay is needed
   - P3, performance pass at `43c62db7f`, `src/kernel/registry_hive_files.c:599-621`; read a journal's pages only once replay is chosen
-- [ ] Growing the main hive leaves no independent recovery image
-  - P1, completion pass at `80687e3db`, `src/kernel/registry_hive_files.c:893-910`; write a full journal whenever the main file is made anew to grow; test a cut after its unlink with the backup later unreadable
-- [ ] Falling back to an older backup leaves RegistryRecovery empty
-  - P2, same pass, `src/kernel/registry.c:5209-5218`; report a rollback to an older state from readable damage too, not only when a file is held or set aside
 - [ ] The journal probe still reads each first disk block twice
   - P3, performance pass at `80687e3db`, `src/kernel/registry_hive_files.c:222-238`; keep the first page read and go on from it
 - [ ] Shrinking a hive leaves its historical maximum read cost in place
   - P2, performance pass at `43c62db7f`; a hive that shrank is read at its old file length at every save and start
   - Tried in 59e8d7e3b and reverted in 977c4d261: bound only by a header whose checksum holds, keep the backup's growth room in the image, and reuse the header page instead of reading it twice
+
+**Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
+
+- [ ] Commit: "registry: a save and a load do only the work their change needs"
 
 ---
 
