@@ -13057,6 +13057,20 @@ static void hx_replace_backup(const char *path)
     (void)hx_write(path, 0, n, few);
 }
 
+/* The second read of the backup: the first is of its first page, before the save needs the rest. */
+static struct hx_fixture *s_hx_cut;
+static uint32_t s_hx_cuts, s_hx_opens;
+
+static void hx_cut_backup(const char *path)
+{
+    if (!s_hx_cut || __builtin_strcmp(path, s_hx_cut->bak) != 0 || ++s_hx_opens < 2u)
+        return;
+    s_hx_cut = (struct hx_fixture *)0;
+    s_hx_opens = 0;
+    if (vfs_truncate(path, HIVE_PAGE_SIZE) == 0)
+        s_hx_cuts++;
+}
+
 static void test_fat32_hive_changed_between_reads(void)
 {
     static struct hx_fixture h;
@@ -13085,6 +13099,17 @@ static void test_fat32_hive_changed_between_reads(void)
     s_hx_keep = 0;
     TEST_ASSERT(s_hx_changed == (struct hx_fixture *)0 && vfs_name_state(h.bak) != VFS_NAME_ABSENT &&
                 hx_at(h.hive) == 'P', "and keeps it, with the hive as it was");
+
+    /* Cut while the read has it open, after it took the file's length. */
+    TEST_ASSERT(vfs_unlink(h.bak) == 0 && hx_write(h.bak, 0, HX_FILE, file) == (int)HX_FILE,
+                "the backup again");
+    s_hx_cut = &h;
+    s_hx_cuts = 0;
+    registry_test_hive_after_open(hx_cut_backup);
+    TEST_ASSERT(hx_save(&h, 'Q') != 0, "a save whose backup ends early as it reads it is refused");
+    registry_test_hive_after_open((void (*)(const char *))0);
+    TEST_ASSERT(s_hx_cuts == 1u && vfs_name_state(h.bak) != VFS_NAME_ABSENT && hx_at(h.hive) == 'P',
+                "and keeps it, with the hive as it was");
     hx_close(&h);
 }
 

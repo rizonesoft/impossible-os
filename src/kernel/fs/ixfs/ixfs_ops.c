@@ -134,7 +134,7 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
  * succeeded, so a failure leaves the file inline and unchanged. The caller
  * then writes through the ordinary extent path, which handles any offset,
  * and commits the inode with the rest of its metadata. */
-static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
+static int ixfs_promote_inline_to(struct ixfs_volume *vol, struct ixfs_vnode *v, struct ixfs_inode *out)
 {
     struct ixfs_inode next = v->inode;
     uint8_t saved[IXFS_INLINE_MAX];
@@ -153,7 +153,7 @@ static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
     for (i = 0; i < IXFS_INLINE_MAX; i++)
         ((uint8_t *)next.i_extents)[i] = 0;
     if (old_size == 0) {
-        v->inode = next;
+        *out = next;
         return 0;
     }
 
@@ -174,6 +174,17 @@ static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
     }
     kfree(buf);
     next.i_size = old_size;
+    *out = next;
+    return 0;
+}
+
+/* The same, published to the vnode at once, for a caller that commits the inode after it. */
+static int ixfs_promote_inline(struct ixfs_volume *vol, struct ixfs_vnode *v)
+{
+    struct ixfs_inode next;
+
+    if (ixfs_promote_inline_to(vol, v, &next) != 0)
+        return -1;
     v->inode = next;
     return 0;
 }
@@ -343,6 +354,8 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size);
 static int ixfs_vfs_flush(struct vfs_node *node);
 static int ixfs_l_set_attr(struct vfs_node *n, uint32_t a);
 static int ixfs_l_set_times(struct vfs_node *n, const filetime_t *c, const filetime_t *m, const filetime_t *a);
+static int ixfs_l_set_basic(struct vfs_node *n, const filetime_t *c, const filetime_t *m, const filetime_t *a,
+                            uint32_t attributes);
 
 /* Every operation on a volume runs under its lock (see ixfs_internal.h);
  * the unlocked bodies call each other directly, never through a table. */
@@ -500,6 +513,7 @@ struct vfs_ops ixfs_file_ops = {
     .rmdir   = (void *)0,
     .set_attr = ixfs_l_set_attr,      /* a file's times and attributes are set as a folder's */
     .set_times = ixfs_l_set_times,
+    .set_basic = ixfs_l_set_basic,
     .flush   = ixfs_l_flush,
     .name    = ixfs_l_name,
     .volume_label = ixfs_l_volume_label,
@@ -1373,6 +1387,7 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
     struct ixfs_vnode *v;
     struct ixfs_volume *vol;
     struct ixfs_inode staged;
+    uint32_t promoted = 0;
 
     if (!node || !node->fs_data)
         return -1;
@@ -1400,9 +1415,10 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
             for (i = (uint32_t)new_size; i < IXFS_INLINE_MAX; i++)
                 ((uint8_t *)staged.i_extents)[i] = 0;
         } else {
-            if (ixfs_promote_inline(vol, v) != 0)
+            /* Into the staged copy: a failed inode write gives its new block back. */
+            if (ixfs_promote_inline_to(vol, v, &staged) != 0)
                 return -1;
-            staged = v->inode;      /* 64-bit: the extension is a hole */
+            promoted = staged.i_extent_count != 0 ? (uint32_t)staged.i_extents[0].e_start : 0;
         }
     } else if (new_size < v->inode.i_size) {
         /* The shrink has recorded the inode; nothing is left to write. */
@@ -1419,8 +1435,11 @@ static int ixfs_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 
     staged.i_size = new_size;
     staged.i_mtime = ixfs_now();
-    if (ixfs_write_inode(vol, v->ino, &staged) != 0)
+    if (ixfs_write_inode(vol, v->ino, &staged) != 0) {
+        if (promoted)
+            ixfs_free_block(vol, promoted);
         return -1;                  /* a stat and a read still see the file as it is on the disk */
+    }
     v->inode = staged;
     node->size = staged.i_size;
     return 0;
@@ -1444,7 +1463,8 @@ static int ixfs_vfs_rmdir(struct vfs_node *parent, const char *name)
  * attribute field (i_win32_attrs): until then they are refused, not dropped. The times stay:
  * setting attributes is no write to the file. */
 #define IXFS_ATTR_KEPT (VFS_ATTR_READONLY | VFS_ATTR_ARCHIVE | 0x10u /* directory */ | 0x80u /* normal */)
-static int ixfs_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
+static int ixfs_vfs_set_basic(struct vfs_node *node, const filetime_t *ctime_p, const filetime_t *mtime_p,
+                              const filetime_t *atime_p, uint32_t attributes)
 {
     struct ixfs_vnode *v;
     struct ixfs_inode staged;
@@ -1458,9 +1478,15 @@ static int ixfs_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
     staged = v->inode;              /* published only once it is on the disk */
     if (attributes & VFS_ATTR_READONLY)
         staged.i_mode = (uint16_t)(staged.i_mode & ~write);
-    else if (!(staged.i_mode & IXFS_S_IWUSR))
+    else if (attributes && !(staged.i_mode & IXFS_S_IWUSR))
         staged.i_mode = (uint16_t)(staged.i_mode | IXFS_S_IWUSR);
-    if (staged.i_mode == v->inode.i_mode)
+    if (ctime_p)
+        staged.i_ctime = ctime_p->seconds;
+    if (mtime_p)
+        staged.i_mtime = mtime_p->seconds;
+    if (atime_p)
+        staged.i_atime = atime_p->seconds;
+    if (__builtin_memcmp(&staged, &v->inode, sizeof(staged)) == 0)
         return 0;
     if (ixfs_write_inode(v->vol, v->ino, &staged) != 0)
         return -1;
@@ -1468,34 +1494,19 @@ static int ixfs_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
     return 0;
 }
 
-/* VFS-compatible set_times: update inode timestamps selectively */
-static int ixfs_vfs_set_times(struct vfs_node *node,
-                              const filetime_t *ctime_p,
-                              const filetime_t *mtime_p,
+/* VFS set_attr and set_times: the parts of set_basic, which sets both in one inode write. */
+static int ixfs_vfs_set_attr(struct vfs_node *node, uint32_t attributes)
+{
+    if (!attributes)
+        attributes = 0x80u;         /* normal: 0 is no attribute to set_basic */
+    return ixfs_vfs_set_basic(node, (const filetime_t *)0, (const filetime_t *)0, (const filetime_t *)0,
+                              attributes);
+}
+
+static int ixfs_vfs_set_times(struct vfs_node *node, const filetime_t *ctime_p, const filetime_t *mtime_p,
                               const filetime_t *atime_p)
 {
-    struct ixfs_vnode *v;
-    if (!node || !node->fs_data)
-        return -1;
-
-    v = (struct ixfs_vnode *)node->fs_data;
-    if (v->vol->read_only)
-        return -1;
-
-    {
-        struct ixfs_inode staged = v->inode;    /* published only once it is on the disk */
-
-        if (ctime_p)
-            staged.i_ctime = ctime_p->seconds;
-        if (mtime_p)
-            staged.i_mtime = mtime_p->seconds;
-        if (atime_p)
-            staged.i_atime = atime_p->seconds;
-        if (ixfs_write_inode(v->vol, v->ino, &staged) != 0)
-            return -1;
-        v->inode = staged;
-    }
-    return 0;
+    return ixfs_vfs_set_basic(node, ctime_p, mtime_p, atime_p, 0);
 }
 
 /* VFS-compatible flush: flush bitmap and superblock to disk */
@@ -1623,6 +1634,14 @@ static int ixfs_l_set_times(struct vfs_node *n, const filetime_t *c, const filet
     return rc;
 }
 
+static int ixfs_l_set_basic(struct vfs_node *n, const filetime_t *c, const filetime_t *m, const filetime_t *a,
+                            uint32_t attributes)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_vfs_set_basic(n, c, m, a, attributes));
+    return rc;
+}
+
 struct vfs_ops ixfs_dir_ops = {
     .open    = ixfs_file_open,
     .close   = ixfs_file_close,
@@ -1641,6 +1660,7 @@ struct vfs_ops ixfs_dir_ops = {
     .rmdir   = ixfs_l_rmdir,
     .set_attr = ixfs_l_set_attr,
     .set_times = ixfs_l_set_times,
+    .set_basic = ixfs_l_set_basic,
     .flush   = ixfs_l_flush,
     .name    = ixfs_l_name,
     .volume_label = ixfs_l_volume_label,

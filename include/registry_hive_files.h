@@ -29,7 +29,7 @@ typedef struct {
     uint32_t pages;         /* of buf */
     uint32_t len;           /* header and payload, once checked */
     uint32_t have;          /* bytes of buf read from the file */
-    uint32_t size;          /* of the file */
+    uint64_t size;          /* of the file, as it opened */
     uint8_t  too_large;     /* read: not taken in, for more names than there is room for */
     uint8_t  borrowed;      /* buf is another's to free */
 } hive_image_t;
@@ -111,6 +111,8 @@ void registry_test_hive_stop_after_journal(void);
 void registry_test_hive_alone_no_memory(void);
 /* Call FN with the path of each file whose rest a save or load is about to read, after its first page. */
 void registry_test_hive_before_body(void (*fn)(const char *path));
+/* Each file a hive read opens, once it has its length and before it reads: FN, NULL for none. */
+void registry_test_hive_after_open(void (*fn)(const char *path));
 void registry_test_count_work(enum reg_work what);
 #endif
 

@@ -4824,8 +4824,9 @@ static void test_ixfs_read_is_no_write(void)
                         vfs_flush(n) == 0, "its last read set before it last changed");
         before = m.writes;
         (void)vfs_read(n, 0, 100u, data);
-        TEST_ASSERT(vfs_flush(n) == 0 && m.writes > before && vfs_stat(file, &st) == 0 && st.atime > 1u,
-                    "a read then notes the time");
+        TEST_ASSERT(vfs_flush(n) == 0 && vfs_stat(file, &st) == 0 &&
+                        (ixfs_now() ? m.writes > before && st.atime > 1u : m.writes == before && st.atime == 1u),
+                    "a read then notes the time, and with no clock keeps the one it has");
         {
             struct ixfs_vnode *v = (struct ixfs_vnode *)n->fs_data;
             const uint16_t write = IXFS_S_IWUSR | IXFS_S_IWGRP | IXFS_S_IWOTH;
@@ -4855,7 +4856,7 @@ static void test_ixfs_read_is_no_write(void)
             TEST_ASSERT(n->ops->set_attr(n, 0x80u /* normal */) == 0 && (v->inode.i_mode & IXFS_S_IWUSR),
                         "normal gives the owner write again");
             late.seconds = now + 100000u;
-            at.seconds = now - 10u;
+            at.seconds = now > 10u ? now - 10u : 1u;
             TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &late, &at) == 0 && vfs_flush(n) == 0,
                         "a write time in the future, and a recent read");
             before = m.writes;
@@ -4881,6 +4882,37 @@ static void test_ixfs_read_is_no_write(void)
                         vfs_flush(n) == 0, "then another change to it is written");
         TEST_ASSERT(vfs_read(n, 0, 40u, back) == 40 && __builtin_memcmp(back, data, 40u) == 0 &&
                         vfs_stat(file, &st) == 0 && st.size == 40u, "and the file is still all its 40 bytes");
+        {
+            const uint64_t free = vol->sb.s_free_blocks;
+            struct ixfs_vnode *sv = (struct ixfs_vnode *)n->fs_data;
+            FILE_BASIC_INFORMATION bi;
+
+            uint32_t w, failed = 0;
+
+            /* Each write of the growth fails in turn, until one goes through. */
+            for (w = 1u; w < 16u; w++) {
+                vol->test_write_fail_in = w;
+                if (vfs_truncate_node(n, 3u * IXFS_BLOCK_SIZE) == 0)
+                    break;
+                failed++;
+                TEST_ASSERT(n->size == 40u && (sv->inode.i_extent_flags & IXFS_INLINE) &&
+                                vol->sb.s_free_blocks == free && vfs_read(n, 0, 40u, back) == 40 &&
+                                __builtin_memcmp(back, data, 40u) == 0,
+                            "a growth whose write fails keeps the file inline, its bytes, its block free");
+            }
+            vol->test_write_fail_in = 0;
+            TEST_ASSERT(failed >= 2u && w < 16u && n->size == 3u * IXFS_BLOCK_SIZE,
+                        "the inode write is one that failed, and the growth then goes through");
+
+            __builtin_memset(&bi, 0, sizeof(bi));
+            bi.FileAttributes = VFS_ATTR_READONLY;
+            bi.LastWriteTime = filetime_from_unix_seconds(1600000000u);
+            vol->test_write_fail_in = 2u;
+            TEST_ASSERT(nt_file_apply_basic_info(n, &bi) == STATUS_SUCCESS && vol->test_write_fail_in == 1u &&
+                            !(sv->inode.i_mode & IXFS_S_IWUSR) && sv->inode.i_mtime == 1600000000u,
+                        "read-only and a write time are set in one inode write");
+            vol->test_write_fail_in = 0;
+        }
         vfs_close(n);
     }
     (void)vfs_unmount(file[0]);
@@ -5642,6 +5674,42 @@ static void test_hive_kept_backup_needs_no_memory(void)
     ixfs_mc_release(vol);
 }
 
+/* The device block holding block INDEX of the file at PATH, or 0. */
+static uint32_t ixfs_hv_block_of(const char *path, uint32_t index)
+{
+    struct vfs_node *n = vfs_open(path, VFS_O_READ);
+    uint32_t at = 0, i;
+
+    if (!n)
+        return 0;
+    {
+        const struct ixfs_inode *in = &((struct ixfs_vnode *)n->fs_data)->inode;
+
+        for (i = 0; !(in->i_extent_flags & IXFS_INLINE) && i < in->i_extent_count && i < IXFS_INLINE_EXTENTS; i++) {
+            if (index < in->i_extents[i].e_count) {
+                at = (uint32_t)(in->i_extents[i].e_start + index);
+                break;
+            }
+            index -= in->i_extents[i].e_count;
+        }
+    }
+    vfs_close(n);
+    return at;
+}
+
+/* Write LEN bytes of BUF at OFF of the file at PATH: 0, or -1. */
+static int ixfs_hv_write_at(const char *path, uint32_t off, const uint8_t *buf, uint32_t len)
+{
+    struct vfs_node *n = vfs_open(path, VFS_O_WRITE);
+    int put = -1;
+
+    if (n) {
+        put = vfs_write(n, off, len, buf);
+        vfs_close(n);
+    }
+    return put == (int)len ? 0 : -1;
+}
+
 /* What a save keeps of the copies beside a hive. An entry of some pages an earlier build made:
  * over a hive whose header proves a shorter length than the pages the entry leaves to it, those
  * pages are read all the same, from the file; over the backup, beside a whole hive, it makes the
@@ -5723,6 +5791,19 @@ static void test_hive_earlier_entry(void)
     k = m.writes;
     TEST_ASSERT(hive_save(key, file) != 0 && m.writes == k,
                 "a save with that page unread is refused, and writes nothing");
+    m.bad_block = 0;
+
+    /* A page of the file past all the entry needs that does not read refuses nothing. */
+    __builtin_memset(buf, 0x77, HIVE_PAGE_SIZE);
+    len = ixfs_hv_size(file);
+    TEST_ASSERT(len >= hdr.image_len && ixfs_hv_write_at(file, len, buf, HIVE_PAGE_SIZE) == 0,
+                "room past the hive's pages");
+    (void)vfs_unmount(file[0]);
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again, nothing cached");
+    file[0] = bak[0] = ixfs_hv_letter(vol);
+    m.bad_block = ixfs_hv_block_of(file, len / IXFS_BLOCK_SIZE);
+    TEST_ASSERT(m.bad_block != 0, "and that page does not read");
+    TEST_ASSERT_EQ(hive_save(key, file), 0, "a save reads the entry's pages only, and goes on");
     m.bad_block = 0;
 
     /* Over the backup, beside a whole hive of the same save. */

@@ -178,6 +178,10 @@ struct vfs_ops {
     int      (*set_attr)(struct vfs_node *node, uint32_t attributes);
     int      (*set_times)(struct vfs_node *node, const filetime_t *ctime,
                           const filetime_t *mtime, const filetime_t *atime);
+    /* Optional: the times (NULL = unchanged) and the attributes (0 = unchanged) of
+     * FileBasicInformation in one change, all of it or none. */
+    int      (*set_basic)(struct vfs_node *node, const filetime_t *ctime, const filetime_t *mtime,
+                          const filetime_t *atime, uint32_t attributes);
     int      (*flush)(struct vfs_node *node);
     /* The index-th entry of a directory, copied into the caller's storage
      * while the filesystem holds its own lock. VFS_DIR_ENTRY, VFS_DIR_END or

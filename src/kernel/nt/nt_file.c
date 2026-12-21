@@ -568,10 +568,15 @@ NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORM
         nt_file_basic_time(bi->LastWriteTime, &mt, &mp) != 0 ||
         nt_file_basic_time(bi->LastAccessTime, &at, &ap) != 0)
         return STATUS_INVALID_PARAMETER;
+    if (!cp && !mp && !ap && !bi->FileAttributes)
+        return STATUS_SUCCESS;
     /* Neither is done when one of them cannot be. */
     if (((cp || mp || ap) && (!node->ops || !node->ops->set_times)) ||
         (bi->FileAttributes && (!node->ops || !node->ops->set_attr)))
         return STATUS_NOT_SUPPORTED;
+    if (node->ops->set_basic)       /* one change, all of it or none */
+        return node->ops->set_basic(node, cp, mp, ap, bi->FileAttributes) == 0 ? STATUS_SUCCESS
+                                                                                : STATUS_UNSUCCESSFUL;
     if (bi->FileAttributes && node->ops->set_attr(node, bi->FileAttributes) != 0)
         return STATUS_UNSUCCESSFUL;
     if ((cp || mp || ap) && node->ops->set_times(node, cp, mp, ap) != 0)

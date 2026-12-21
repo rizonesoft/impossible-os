@@ -481,6 +481,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] An IXFS truncate stages the inode: a failed write leaves the bytes and the size a later change writes back
 - [x] An IXFS read notes no time without a clock, never moves a time back, and a write time in the future is no change until the clock reaches it
 - [x] FileBasicInformation checks every time first (0, -1 and -2 leave a time alone; one before 1970 or past 2106 is refused) and applies the attributes before the times
+- [x] FileBasicInformation is one change on IXFS: `set_basic` stages the attributes and times in one inode write under one lock (round 3 at `e5a67614c`)
+- [x] A growth of an inline IXFS file whose inode write fails stays inline and gives its new block back (`ixfs_promote_inline_to`)
+- [x] An earlier build's entry reads its base only as far as its image (`HIVE_READ_ALL` to `image_len`), so a bad block in the room past it refuses nothing
+- [x] A file that ends before the length it had when a hive read opened it is unread; a file's length is kept in 64 bits
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads no backup and writes nothing, that a one-page change reads and compares each page once, and that a hive that shrank is read only as far as it is in use; the recovery tests of sections 7 and 9 still pass.
 
@@ -507,6 +511,8 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
   - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
 - [ ] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
+- [ ] A newest legacy partial entry beside main and an older whole journal is written over without its hive's header read, and a base page it needs that fails at a start is not in the two-start note
+  - P1 and P2, section 10 round 3 at `e5a67614c`; both are legacy partial entries, which the materialize step below makes whole before any save writes
 - [ ] The registry reads its hive files without noting their access time (a VFS open flag, as Linux's O_NOATIME), so an unchanged save writes nothing on any day
   - P2, section 10 round 2 at `d120a8479`; a read of a file whose access time is a day old writes its inode, and `hive_settle` flushes it
 - [ ] Rewriting damaged main first destroys the base of a legacy partial journal
