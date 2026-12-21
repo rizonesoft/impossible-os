@@ -61,7 +61,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   6   | Boot, entropy, config and SRM leftovers                                                      | --               |  [ ]   |
 | 💎  |   7   | Two alternating registry journals                                                            | §1               |  [ ]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk                                            | §1               |  [ ]   |
-| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 11 left when its review chain stopped | §7               |  [ ]   |
+| 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- 12 left when its review chain stopped | §7               |  [ ]   |
 
 > 💎 = parity -- Win11 and Linux both have these; we deferred them and the deferral went stale.
 > ⭐ = exclusive -- the SMP-locked registry and the declared-safe user-buffer contract go beyond both.
@@ -415,6 +415,9 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
   - P3, same pass, `src/kernel/registry_hive_files.c:947-956`; allocate the journal only once a save knows which pages changed
 - [ ] Healthy operations read both installed journal payloads before deciding whether replay is needed
   - P3, performance pass at `43c62db7f`, `src/kernel/registry_hive_files.c:599-621`; read a journal's pages only once replay is chosen
+- [ ] Shrinking a hive leaves its historical maximum read cost in place
+  - P2, performance pass at `43c62db7f`; a hive that shrank is read at its old file length at every save and start
+  - Tried in 59e8d7e3b and reverted in 977c4d261: bound only by a header whose checksum holds, keep the backup's growth room in the image, and reuse the header page instead of reading it twice
 
 ---
 
