@@ -1,17 +1,17 @@
 /* ============================================================================
- * mkfs-ixfs.c -- Host-side IXFS v2 image formatter
+ * mkfs-ixfs.c -- Host-side IXFS v3 image formatter
  *
  * Standalone tool (runs on Linux/macOS) to create IXFS disk images.
  *
  * Usage:
  *   mkfs-ixfs -o output.img -s 32M [-l "Label"] [--populate dir/]
  *
- * Layout (same as kernel ixfs_format):
+ * Layout (same as kernel ixfs_layout):
  *   Block 0:              Superblock
  *   Blocks 1..B:          Block bitmap
- *   Blocks B+1..B+C:      Checksum table (CRC32C per block)
+ *   Blocks B+1..B+C:      Checksum table (CRC32C per block; each table block ends with its own)
  *   Blocks B+C+1..B+C+I:  Inode table
- *   Blocks ..+16:         Journal
+ *   Blocks ..+J:          Journal, two areas; empty (all zero) on a new volume
  *   Blocks ..+2:          Refcount table
  *   Blocks ..+1:          Snapshot table
  *   Blocks data_start..:  Data blocks
@@ -29,16 +29,19 @@
 /* ---- IXFS constants (must match kernel ixfs.h) ---- */
 
 #define IXFS_MAGIC           0x49584653
-#define IXFS_VERSION         2
+#define IXFS_VERSION         3
 #define IXFS_BLOCK_SIZE      4096
-#define IXFS_DEFAULT_INODES  128
+#define IXFS_DEFAULT_INODES  256
 #define IXFS_MAX_NAME        252
 #define IXFS_ROOT_INODE      1
 #define IXFS_INLINE_EXTENTS  4
 #define IXFS_INLINE_MAX      48
 #define IXFS_INLINE_FLAG     0x02
-#define IXFS_JOURNAL_BLOCKS  16
-#define IXFS_JOURNAL_MAGIC   0x4A584653
+#define IXFS_BLOCKS_PER_GROUP   (IXFS_BLOCK_SIZE * 8)
+#define IXFS_CSUMS_PER_BLOCK    1023u
+#define IXFS_JOURNAL_MORE       64u
+#define IXFS_JOURNAL_MORE_SMALL 16u
+#define IXFS_JOURNAL_SMALL      8192u
 #define IXFS_REFCOUNT_BLOCKS 2
 #define IXFS_SNAPSHOT_BLOCKS 1
 #define IXFS_S_FILE          0x8000
@@ -80,14 +83,16 @@ struct ixfs_superblock {
     uint32_t s_checksum_start;
     uint32_t s_checksum_blocks;
     uint32_t s_checksum;
-    uint32_t s_serial;             /* volume serial number, 0 for none (outside the CRC) */
-    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none (outside the CRC) */
-    uint8_t  s_reserved[368];      /* pad to 512 bytes */
+    uint32_t s_serial;             /* volume serial number, 0 for none */
+    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none */
+    uint32_t s_table_crc;          /* CRC32C of the checksum table blocks' own CRCs */
+    uint8_t  s_reserved[364];      /* pad to 512 bytes */
 };
 
 /* Mirror asserts -- must match kernel include/kernel/fs/ixfs.h exactly */
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_serial) == 132, "s_serial at 132, as the kernel");
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_create_time) == 136, "s_create_time at 136, as the kernel");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_table_crc) == 144, "s_table_crc at 144, as the kernel");
 _Static_assert(sizeof(struct ixfs_superblock) == 512,
     "IXFS superblock must be exactly 512 bytes (matches kernel)");
 _Static_assert(IXFS_MAGIC == 0x49584653,
@@ -119,13 +124,6 @@ struct ixfs_dir_entry {
     char     d_name[IXFS_MAX_NAME];
 };
 
-struct ixfs_journal_header {
-    uint32_t jh_magic;         /* IXFS_JOURNAL_MAGIC */
-    uint32_t jh_head;          /* next free entry (1-based offset) */
-    uint32_t jh_tail;          /* oldest unfinished entry */
-    uint32_t jh_seq;           /* current sequence number */
-};
-
 #pragma pack(pop)
 
 #define INODES_PER_BLOCK  (IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode))
@@ -137,7 +135,6 @@ static uint8_t *g_disk;           /* allocated disk image */
 static uint64_t g_disk_size;
 static struct ixfs_superblock g_sb;
 static uint32_t g_next_inode = 2; /* 0=reserved, 1=root */
-static uint32_t *g_checksum_table;
 
 /* ---- CRC32C (Castagnoli) ---- */
 
@@ -166,6 +163,16 @@ static uint32_t crc32c(const void *data, size_t len)
         crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
 
     return crc ^ 0xFFFFFFFF;
+}
+
+/* Blocks of the journal: two areas, each a commit record, a descriptor, and
+ * room for the bitmap, the superblock and the blocks a transaction changes. */
+static uint32_t journal_size(uint32_t total)
+{
+    uint32_t cap = (total + IXFS_BLOCKS_PER_GROUP - 1) / IXFS_BLOCKS_PER_GROUP + 1u +
+                   (total < IXFS_JOURNAL_SMALL ? IXFS_JOURNAL_MORE_SMALL : IXFS_JOURNAL_MORE);
+
+    return 2u * (cap + 2u);
 }
 
 /* ---- Block helpers ---- */
@@ -220,6 +227,38 @@ static struct ixfs_inode *inode_ptr(uint32_t ino)
     uint32_t offset = (uint32_t)((ino % INODES_PER_BLOCK) *
                       sizeof(struct ixfs_inode));
     return (struct ixfs_inode *)(block_ptr(block) + offset);
+}
+
+/* Store the CRC32C of every used block but the superblock, the journal and
+ * the table itself; close each table block with its own, over the block with
+ * its number in that slot; and give the superblock the CRC over those. */
+static int write_checksums(void)
+{
+    uint32_t *own = (uint32_t *)calloc(g_sb.s_checksum_blocks, sizeof(uint32_t));
+    uint32_t i;
+
+    if (!own)
+        return -1;
+    for (i = 1; i < (uint32_t)g_sb.s_total_blocks; i++) {
+        uint32_t *table = (uint32_t *)block_ptr(g_sb.s_checksum_start + i / IXFS_CSUMS_PER_BLOCK);
+        uint32_t crc;
+
+        if (!bitmap_test(i) || (i >= g_sb.s_checksum_start && i < g_sb.s_checksum_start + g_sb.s_checksum_blocks) ||
+            (i >= g_sb.s_journal_start && i < g_sb.s_journal_start + g_sb.s_journal_blocks))
+            continue;
+        crc = crc32c(block_ptr(i), IXFS_BLOCK_SIZE);
+        table[i % IXFS_CSUMS_PER_BLOCK] = crc ? crc : 1u;   /* 0 means none was stored */
+    }
+    for (i = 0; i < g_sb.s_checksum_blocks; i++) {
+        uint32_t *table = (uint32_t *)block_ptr(g_sb.s_checksum_start + i);
+
+        table[IXFS_CSUMS_PER_BLOCK] = i;
+        own[i] = crc32c(table, IXFS_BLOCK_SIZE);
+        table[IXFS_CSUMS_PER_BLOCK] = own[i];
+    }
+    g_sb.s_table_crc = crc32c(own, g_sb.s_checksum_blocks * sizeof(uint32_t));
+    free(own);
+    return 0;
 }
 
 /* ---- Directory helpers ---- */
@@ -473,7 +512,7 @@ int main(int argc, char *argv[])
     uint64_t size = 32ULL * 1024 * 1024;
     uint64_t offset = 0;  /* byte offset into existing file */
     FILE *fp;
-    uint32_t total_blocks, bitmap_blocks, inode_blocks, checksum_blocks;
+    uint32_t total_blocks, bitmap_blocks, inode_blocks, checksum_blocks, journal_blocks;
     uint32_t used_blocks, i;
 
     /* Parse arguments */
@@ -527,10 +566,10 @@ int main(int argc, char *argv[])
     inode_blocks = (uint32_t)((IXFS_DEFAULT_INODES *
                    sizeof(struct ixfs_inode) + IXFS_BLOCK_SIZE - 1) /
                    IXFS_BLOCK_SIZE);
-    checksum_blocks = (total_blocks * 4 + IXFS_BLOCK_SIZE - 1) /
-                      IXFS_BLOCK_SIZE;
+    checksum_blocks = (total_blocks + IXFS_CSUMS_PER_BLOCK - 1) / IXFS_CSUMS_PER_BLOCK;
+    journal_blocks = journal_size(total_blocks);
     used_blocks = 1 + bitmap_blocks + checksum_blocks + inode_blocks +
-                  IXFS_JOURNAL_BLOCKS + IXFS_REFCOUNT_BLOCKS +
+                  journal_blocks + IXFS_REFCOUNT_BLOCKS +
                   IXFS_SNAPSHOT_BLOCKS + 1;
 
     if (used_blocks >= total_blocks) {
@@ -559,7 +598,7 @@ int main(int argc, char *argv[])
     g_sb.s_inode_start = 1 + bitmap_blocks + checksum_blocks;
     g_sb.s_inode_blocks = inode_blocks;
     g_sb.s_data_start = 1 + bitmap_blocks + checksum_blocks +
-                        inode_blocks + IXFS_JOURNAL_BLOCKS +
+                        inode_blocks + journal_blocks +
                         IXFS_REFCOUNT_BLOCKS + IXFS_SNAPSHOT_BLOCKS;
     g_sb.s_root_inode = IXFS_ROOT_INODE;
     strncpy((char *)g_sb.s_volume_name, label, 31);
@@ -582,9 +621,9 @@ int main(int argc, char *argv[])
     }
     g_sb.s_journal_start = 1 + bitmap_blocks + checksum_blocks +
                            inode_blocks;
-    g_sb.s_journal_blocks = IXFS_JOURNAL_BLOCKS;
+    g_sb.s_journal_blocks = journal_blocks;
     g_sb.s_journal_seq = 0;
-    g_sb.s_refcount_start = g_sb.s_journal_start + IXFS_JOURNAL_BLOCKS;
+    g_sb.s_refcount_start = g_sb.s_journal_start + journal_blocks;
     g_sb.s_refcount_blocks = IXFS_REFCOUNT_BLOCKS;
     g_sb.s_snapshot_start = g_sb.s_refcount_start + IXFS_REFCOUNT_BLOCKS;
     g_sb.s_snapshot_count = 0;
@@ -592,16 +631,6 @@ int main(int argc, char *argv[])
     /* Mark metadata blocks as used in bitmap */
     for (i = 0; i < used_blocks; i++)
         bitmap_set(i);
-
-    /* Write journal header (slot 0 = header, entries start at slot 1) */
-    {
-        struct ixfs_journal_header *jh =
-            (struct ixfs_journal_header *)block_ptr(g_sb.s_journal_start);
-        jh->jh_magic = IXFS_JOURNAL_MAGIC;
-        jh->jh_head = 1;     /* next free slot (1 = first entry slot) */
-        jh->jh_tail = 1;     /* oldest entry (== head means empty) */
-        jh->jh_seq = 0;
-    }
 
     /* Create root directory (inode 1) with . and .. */
     {
@@ -631,26 +660,17 @@ int main(int argc, char *argv[])
         populate_dir(IXFS_ROOT_INODE, populate);
     }
 
-    /* Compute per-block checksums for allocated data blocks */
-    g_checksum_table = (uint32_t *)calloc(total_blocks, sizeof(uint32_t));
-    if (g_checksum_table) {
-        for (i = g_sb.s_data_start; i < total_blocks; i++) {
-            if (bitmap_test(i)) {
-                g_checksum_table[i] = crc32c(block_ptr(i),
-                                             IXFS_BLOCK_SIZE);
-                /* 0 means none was stored (the kernel's ixfs_block_checksum) */
-                if (g_checksum_table[i] == 0)
-                    g_checksum_table[i] = 1u;
-            }
-        }
-        /* Write checksum table to disk */
-        memcpy(block_ptr(g_sb.s_checksum_start), g_checksum_table,
-               total_blocks * sizeof(uint32_t));
-    }
+    /* One owner for each used block, as the kernel's ixfs_refcount_init */
+    for (i = 0; i < total_blocks && i < IXFS_REFCOUNT_BLOCKS * IXFS_BLOCK_SIZE; i++)
+        block_ptr(g_sb.s_refcount_start)[i] = (uint8_t)bitmap_test(i);
 
-    /* Compute and write superblock checksum */
+    if (write_checksums() != 0) {
+        fprintf(stderr, "mkfs-ixfs: out of memory\n");
+        free(g_disk);
+        return 1;
+    }
     g_sb.s_checksum = 0;
-    g_sb.s_checksum = crc32c(&g_sb, 112);
+    g_sb.s_checksum = crc32c(&g_sb, sizeof(g_sb));
 
     /* Copy superblock to disk image */
     memcpy(block_ptr(0), &g_sb, sizeof(g_sb));
@@ -663,7 +683,6 @@ int main(int argc, char *argv[])
             fprintf(stderr, "mkfs-ixfs: cannot open '%s' for r+w: %s\n",
                     output, strerror(errno));
             free(g_disk);
-            free(g_checksum_table);
             return 1;
         }
         if (fseeko(fp, (off_t)offset, SEEK_SET) != 0) {
@@ -671,7 +690,6 @@ int main(int argc, char *argv[])
                     (unsigned long long)offset);
             fclose(fp);
             free(g_disk);
-            free(g_checksum_table);
             return 1;
         }
     } else {
@@ -681,7 +699,6 @@ int main(int argc, char *argv[])
             fprintf(stderr, "mkfs-ixfs: cannot create '%s': %s\n",
                     output, strerror(errno));
             free(g_disk);
-            free(g_checksum_table);
             return 1;
         }
     }
@@ -691,7 +708,6 @@ int main(int argc, char *argv[])
         fprintf(stderr, "mkfs-ixfs: write error\n");
         fclose(fp);
         free(g_disk);
-        free(g_checksum_table);
         return 1;
     }
 
@@ -702,6 +718,5 @@ int main(int argc, char *argv[])
            total_blocks, g_sb.s_total_inodes, label);
 
     free(g_disk);
-    free(g_checksum_table);
     return 0;
 }

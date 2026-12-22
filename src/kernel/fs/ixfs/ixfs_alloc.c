@@ -30,6 +30,14 @@ void ixfs_bitmap_touch(struct ixfs_volume *vol, uint32_t block)
         vol->bitmap_dirty[bi / 32u] |= 1u << (bi % 32u);
 }
 
+/* A block the allocator may hand out. One the last commit calls used is not,
+ * though it was freed since: a crash brings that commit back, and the file
+ * that owned the block with it. */
+static int ixfs_block_free(const struct ixfs_volume *vol, uint32_t block)
+{
+    return !bitmap_test(vol->block_bitmap, block) && !(vol->j.on && bitmap_test(vol->j.committed, block));
+}
+
 /* --- Block group state (in-memory only) --- */
 
 /* Initialize block group descriptors from the bitmap.
@@ -42,6 +50,7 @@ void ixfs_init_groups(struct ixfs_volume *vol)
     vol->group_count = (total + IXFS_BLOCKS_PER_GROUP - 1) / IXFS_BLOCKS_PER_GROUP;
     if (vol->group_count > IXFS_MAX_BLOCK_GROUPS)
         vol->group_count = IXFS_MAX_BLOCK_GROUPS;
+    vol->j.pending = 0;
 
     for (g = 0; g < vol->group_count; g++) {
         uint32_t start = g * IXFS_BLOCKS_PER_GROUP;
@@ -52,17 +61,41 @@ void ixfs_init_groups(struct ixfs_volume *vol)
         vol->groups[g].bg_count = end - start;
         vol->groups[g].bg_free = 0;
         vol->groups[g].bg_next_free = end;     /* past the end: none is free */
+        vol->j.group_pending[g] = 0;
 
         /* Count free blocks and find the first free block: only blocks the
-         * allocator may hand out, never the metadata below s_data_start. */
+         * allocator may hand out, never the metadata below s_data_start. One
+         * the last commit calls used is free only after the next. */
         for (b = (start < vol->sb.s_data_start) ? vol->sb.s_data_start : start; b < end; b++) {
-            if (!bitmap_test(vol->block_bitmap, b)) {
+            if (bitmap_test(vol->block_bitmap, b))
+                continue;
+            if (vol->j.on && bitmap_test(vol->j.committed, b)) {
+                if (vol->j.group_pending[g]++ == 0)
+                    vol->j.group_first[g] = b;
+                vol->j.pending++;
+            } else {
                 vol->groups[g].bg_free++;
                 if (b < vol->groups[g].bg_next_free)
                     vol->groups[g].bg_next_free = b;
             }
         }
     }
+}
+
+/* After a commit: what was freed before it can be handed out. */
+void ixfs_groups_settle(struct ixfs_volume *vol)
+{
+    uint32_t g;
+
+    for (g = 0; vol->j.pending != 0 && g < vol->group_count; g++) {
+        if (vol->j.group_pending[g] == 0)
+            continue;
+        vol->groups[g].bg_free += vol->j.group_pending[g];
+        vol->j.group_pending[g] = 0;
+        if (vol->j.group_first[g] < vol->groups[g].bg_next_free)
+            vol->groups[g].bg_next_free = vol->j.group_first[g];
+    }
+    vol->j.pending = 0;
 }
 
 /* The free blocks the bitmap holds, through the group counts built from it and
@@ -75,12 +108,18 @@ int ixfs_groups_free(const struct ixfs_volume *vol, uint64_t *out)
 
     for (g = 0; g < vol->group_count; g++) {
         covered += vol->groups[g].bg_count;
-        free_blocks += vol->groups[g].bg_free;
+        free_blocks += (uint64_t)vol->groups[g].bg_free + vol->j.group_pending[g];
     }
     if (covered != vol->sb.s_total_blocks || free_blocks > covered)
         return -1;
     *out = free_blocks;
     return 0;
+}
+
+/* An operation allocates no more than it can give back. */
+static int ixfs_op_full(const struct ixfs_volume *vol)
+{
+    return vol->j.op_active && vol->j.op_nalloc >= IXFS_OP_BLOCKS;
 }
 
 /* Mark a free block used, in the bitmap and its group. */
@@ -90,6 +129,9 @@ static void ixfs_take_block(struct ixfs_volume *vol, uint32_t block)
 
     bitmap_set(vol->block_bitmap, block);
     ixfs_bitmap_touch(vol, block);
+    ixfs_journal_drop(vol, block);
+    if (vol->j.op_active)
+        vol->j.op_alloc[vol->j.op_nalloc++] = block;
     if (vol->refcount_table && block < vol->refcount_bytes)
         vol->refcount_table[block] = 1;     /* one owner, whatever count it had when it was freed */
     bg->bg_free--;
@@ -108,7 +150,7 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
     uint32_t start_group;
     uint32_t data_floor = vol->sb.s_data_start;
 
-    if (vol->sb.s_free_blocks == 0)
+    if (vol->sb.s_free_blocks == 0 || ixfs_op_full(vol))
         return 0;
 
     /* Determine starting group */
@@ -135,7 +177,7 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
 
         /* Scan from hint to end of group */
         for (; b < end; b++) {
-            if (!bitmap_test(vol->block_bitmap, b)) {
+            if (ixfs_block_free(vol, b)) {
                 ixfs_take_block(vol, b);
                 /* Advance hint to next block */
                 bg->bg_next_free = b + 1;
@@ -148,7 +190,7 @@ uint32_t ixfs_alloc_block_near(struct ixfs_volume *vol, uint32_t preferred_group
             uint32_t wrap_start = (bg->bg_start < data_floor)
                                 ? data_floor : bg->bg_start;
             for (b = wrap_start; b < bg->bg_next_free && b < end; b++) {
-                if (!bitmap_test(vol->block_bitmap, b)) {
+                if (ixfs_block_free(vol, b)) {
                     ixfs_take_block(vol, b);
                     bg->bg_next_free = b + 1;
                     return b;
@@ -184,7 +226,9 @@ uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_
 
     if (total > covered)
         total = covered;
-    if (after >= vol->sb.s_data_start && after + 1u < total && !bitmap_test(vol->block_bitmap, after + 1u)) {
+    if (ixfs_op_full(vol))
+        return 0;
+    if (after >= vol->sb.s_data_start && after + 1u < total && ixfs_block_free(vol, after + 1u)) {
         ixfs_take_block(vol, after + 1u);
         return after + 1u;
     }
@@ -200,7 +244,7 @@ uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_
             continue;
         }
         looked++;
-        run = bitmap_test(vol->block_bitmap, b) ? 0 : run + 1u;
+        run = ixfs_block_free(vol, b) ? run + 1u : 0;
         if (run > best_run) {
             best_run = run;
             best = b + 1u - run;
@@ -212,11 +256,9 @@ uint32_t ixfs_alloc_block_after(struct ixfs_volume *vol, uint32_t after, uint32_
     return best;
 }
 
-/* Give a block back to the bitmap and its group. Its stored checksum stays:
- * the bytes did not change, so it is still the right one, and the next write
- * replaces it. Clearing it would let a crash put the cleared entry on the
- * disk before the folder that gave the block up, and a listing with no stored
- * checksum mounts read-only. */
+/* Give a block back to the bitmap and its group: at once when the last commit
+ * did not call it used, else with the next one. Its stored checksum stays, as
+ * its bytes do; the next write replaces both. */
 void ixfs_free_block(struct ixfs_volume *vol, uint32_t block)
 {
     uint32_t gi;
@@ -231,8 +273,15 @@ void ixfs_free_block(struct ixfs_volume *vol, uint32_t block)
     ixfs_bitmap_touch(vol, block);
     vol->sb.s_free_blocks++;
 
-    /* Update the owning group */
     gi = block / IXFS_BLOCKS_PER_GROUP;
+    if (vol->j.op_active)
+        ixfs_op_gave_back(vol, block);
+    if (gi < vol->group_count && vol->j.on && bitmap_test(vol->j.committed, block)) {
+        if (vol->j.group_pending[gi]++ == 0 || block < vol->j.group_first[gi])
+            vol->j.group_first[gi] = block;
+        vol->j.pending++;
+        return;
+    }
     if (gi < vol->group_count) {
         vol->groups[gi].bg_free++;
         /* Move hint back if this block is earlier */
@@ -247,16 +296,9 @@ void ixfs_bitmap_touch_all(struct ixfs_volume *vol)
     __builtin_memset(vol->bitmap_dirty, 0xFF, sizeof(vol->bitmap_dirty));
 }
 
-/* 1 when a bitmap block changed since its last write. A block past the map
- * (a bitmap larger than the groups need) is always written. */
-static int ixfs_bitmap_owed(const struct ixfs_volume *vol, uint32_t bi)
-{
-    return bi >= IXFS_MAX_BLOCK_GROUPS || ((vol->bitmap_dirty[bi / 32u] >> (bi % 32u)) & 1u);
-}
-
-/* 1 when a flush has anything to write: a bitmap block, the superblock (its
- * journal number and checksum change with every transaction and are not a
- * change of their own), a cached block or a checksum block. */
+/* 1 when a commit has anything to write: a block of the transaction or the
+ * bitmap, new data in the cache, a checksum, or a count in the superblock (its
+ * transaction number and checksums are no change of their own). */
 int ixfs_owes_writes(const struct ixfs_volume *vol)
 {
     struct ixfs_superblock was = vol->sb_written;
@@ -264,71 +306,26 @@ int ixfs_owes_writes(const struct ixfs_volume *vol)
 
     was.s_journal_seq = vol->sb.s_journal_seq;
     was.s_checksum = vol->sb.s_checksum;
-    if (__builtin_memcmp(&was, &vol->sb, sizeof(was)) != 0)
+    was.s_table_crc = vol->sb.s_table_crc;
+    if (vol->j.nused != 0 || vol->checksum_ndirty != 0 || __builtin_memcmp(&was, &vol->sb, sizeof(was)) != 0)
         return 1;
-    for (i = 0; i < vol->sb.s_bitmap_blocks; i++)
-        if (ixfs_bitmap_owed(vol, i))
+    for (i = 0; i < sizeof(vol->bitmap_dirty) / sizeof(vol->bitmap_dirty[0]); i++)
+        if (vol->bitmap_dirty[i] != 0)
             return 1;
     for (i = 0; i < IXFS_CACHE_SIZE; i++)
         if (vol->cache[i].block != 0xFFFFFFFF && vol->cache[i].dirty)
             return 1;
-    if (!vol->checksum_table)
-        return 0;
-    if (!vol->checksum_dirty)
-        return 1;                       /* no map: every flush writes the table */
-    for (i = 0; i < (vol->sb.s_checksum_blocks + 7u) / 8u; i++)
-        if (vol->checksum_dirty[i] != 0)
-            return 1;
     return 0;
 }
 
-/* Flush the changed bitmap blocks to disk */
-int ixfs_flush_bitmap(struct ixfs_volume *vol)
+/* Bitmap block `bi` as it goes on the disk, zeros past the volume's end. */
+void ixfs_bitmap_image(const struct ixfs_volume *vol, uint32_t bi, uint8_t *buf)
 {
-    uint32_t i;
-    for (i = 0; i < vol->sb.s_bitmap_blocks; i++) {
-        uint32_t offset = i * IXFS_BLOCK_SIZE;
-        uint32_t remaining = vol->bitmap_bytes - offset;
-        uint32_t j;
+    const uint64_t at = (uint64_t)bi * IXFS_BLOCK_SIZE;
+    uint64_t n = at < vol->bitmap_bytes ? vol->bitmap_bytes - at : 0;
 
-        if (!ixfs_bitmap_owed(vol, i))
-            continue;
-        if (remaining > IXFS_BLOCK_SIZE)
-            remaining = IXFS_BLOCK_SIZE;
-
-        /* Copy bitmap chunk to buffer, zero-pad */
-        for (j = 0; j < remaining; j++)
-            vol->blk_buf[j] = vol->block_bitmap[offset + j];
-        for (; j < IXFS_BLOCK_SIZE; j++)
-            vol->blk_buf[j] = 0;
-
-        if (ixfs_write_block(vol, vol->sb.s_bitmap_start + i, vol->blk_buf) != 0)
-            return -1;
-        if (i < IXFS_MAX_BLOCK_GROUPS)
-            vol->bitmap_dirty[i / 32u] &= ~(1u << (i % 32u));   /* the cache owes it now */
-    }
-    return ixfs_cache_flush(vol);  /* the bitmap blocks must reach disk */
-}
-
-/* Flush superblock to disk */
-int ixfs_flush_superblock(struct ixfs_volume *vol)
-{
-    uint32_t i;
-    uint8_t *sp = (uint8_t *)&vol->sb;
-
-    /* Recompute superblock self-checksum before writing */
-    vol->sb.s_checksum = 0;
-    vol->sb.s_checksum = ixfs_crc32c(&vol->sb, 112);
-
-    /* Zero the buffer, copy superblock into it */
-    for (i = 0; i < IXFS_BLOCK_SIZE; i++)
-        vol->blk_buf[i] = 0;
-    for (i = 0; i < sizeof(struct ixfs_superblock); i++)
-        vol->blk_buf[i] = sp[i];
-
-    if (ixfs_write_block(vol, 0, vol->blk_buf) != 0)
-        return -1;
-    vol->sb_written = vol->sb;
-
-    return ixfs_cache_flush(vol);  /* the superblock must reach disk */
+    if (n > IXFS_BLOCK_SIZE)
+        n = IXFS_BLOCK_SIZE;
+    __builtin_memset(buf, 0, IXFS_BLOCK_SIZE);
+    __builtin_memcpy(buf, vol->block_bitmap + at, n);
 }

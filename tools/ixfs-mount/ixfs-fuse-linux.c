@@ -357,6 +357,7 @@ static int ixfs_fuse_truncate(const char *path, off_t size,
     (void)fi;
     (void)size;
     (void)path;
+    if (!g_vol->bitmap) return -EROFS;
     /* Truncation not implemented yet -- silently succeed for zero-length truncate */
     if (size == 0) return 0;
     return -ENOSYS;
@@ -441,7 +442,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    /* Load bitmap for R/W support */
+    /* Load bitmap for R/W support; version 3 refuses, and is mounted read-only */
     if (ixfs_load_bitmap(g_vol) == 0) {
         fprintf(stderr, "IXFS: \"%s\" v%u, %llu blocks (R/W) -- mounting at %s\n",
                 g_vol->sb.s_volume_name,
@@ -461,7 +462,7 @@ int main(int argc, char *argv[])
     fuse_opt_add_arg(&args, argv[0]);
     fuse_opt_add_arg(&args, argv[2]);
     fuse_opt_add_arg(&args, "-o");
-    fuse_opt_add_arg(&args, "default_permissions");
+    fuse_opt_add_arg(&args, g_vol->bitmap ? "default_permissions" : "default_permissions,ro");
     /* Forward any extra FUSE options from argv[3..] */
     for (int i = 3; i < argc; i++)
         fuse_opt_add_arg(&args, argv[i]);

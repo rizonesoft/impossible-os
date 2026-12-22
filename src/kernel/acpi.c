@@ -2458,12 +2458,15 @@ static void acpi_storage_quiesce(void)
 {
     extern struct vfs_node *vfs_get_drive_root(char letter);
     extern int blkdev_shutdown_all(void);
+    extern int ixfs_seal_mounted(void);
 
     /* The last save of the settings, before the volumes close. */
     if (registry_end_saving() > 0)
         printk("[ACPI] WARNING: a registry hive could not be saved\n");
     if (fat32_seal_mounted(vfs_get_drive_root) != 0)
         printk("[ACPI] WARNING: a volume's cache flush failed -- its clean bit may not be durable\n");
+    if (ixfs_seal_mounted() != 0)
+        printk("[ACPI] WARNING: an IXFS volume could not be committed\n");
     if (blkdev_shutdown_all() != 0)
         printk("[ACPI] WARNING: storage did not cleanly quiesce\n");
     /* That the steps ran, for the shutdown leg; what they report is in the warnings. */

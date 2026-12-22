@@ -24,6 +24,9 @@ typedef struct ixfs_vol {
     uint8_t *bitmap;            /* block bitmap (NULL if read-only) */
     uint32_t bitmap_bytes;      /* size of bitmap in bytes */
     int dirty;                  /* 1 if any write occurred */
+    int read_only;              /* 1 = no write reaches the disk (version 3) */
+    uint8_t *txn;               /* the last transaction: its descriptor, then its blocks; NULL if none */
+    uint32_t txn_count;         /* blocks it holds */
 } ixfs_vol_t;
 
 /* Directory entry callback -- return 0 to continue, non-zero to stop */
@@ -37,11 +40,16 @@ int ixfs_disk_read_block(ixfs_disk_ctx_t *disk, uint32_t block, void *buf);
 
 /* --- Volume operations --- */
 
-/* Open and validate an IXFS volume. Returns NULL on failure. */
+/* Open and validate an IXFS volume. Returns NULL on failure. Version 3 opens
+ * read-only, as its last commit left it: a block the last transaction holds is
+ * read from the journal, whether or not it reached its place. */
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk);
 
 /* Close a volume (frees the vol struct, does NOT close the disk ctx) */
 void ixfs_close(ixfs_vol_t *vol);
+
+/* Read a block of the volume, from the last transaction when it holds it. */
+int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf);
 
 /* --- Inode operations --- */
 
@@ -72,7 +80,8 @@ int64_t ixfs_read_data(ixfs_vol_t *vol, const struct ixfs_inode *inode,
 /* Write a single IXFS block (4 KiB) to the partition */
 int ixfs_disk_write_block(ixfs_disk_ctx_t *disk, uint32_t block, const void *buf);
 
-/* Load bitmap into memory (required before any write operations) */
+/* Load bitmap into memory (required before any write operations). -1 on a
+ * volume these tools do not write. */
 int ixfs_load_bitmap(ixfs_vol_t *vol);
 
 /* Write an inode back to disk */

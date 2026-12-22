@@ -1456,6 +1456,7 @@ _tt_nested_py "$REPO_ROOT/scripts/inventory/tests/test_baselines.py" inventory_b
 _tt_nested_py "$REPO_ROOT/scripts/inventory/tests/test_report.py" inventory_report
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_release_image_binding.py" image_binding
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_demo_gate.py" demo_gate
+_tt_nested_py "$REPO_ROOT/scripts/tests/test_ixfs_host_tools.py" ixfs_host_tools
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_todo_fence.py" todo_fence
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_todo_graph_auto_rewrite.py" todo_auto_rewrite
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_todo_format_check.py" todo_format_check
@@ -1647,6 +1648,16 @@ if [ -f "$DEMO_GATE_TEST" ]; then
     fi
 else
     t_fail "scripts/tests/test_demo_gate.py not found"
+fi
+
+# The host IXFS reader (tools/ixfs-mount) on an image mkfs-ixfs made: format
+# version 3 read-only, with the last transaction read from the journal.
+IXFS_HOST_OUT=$(_tt_nested_collect ixfs_host_tools python3 "$REPO_ROOT/scripts/tests/test_ixfs_host_tools.py")
+if [ "$?" = "0" ]; then
+    t_pass "scripts/tests/test_ixfs_host_tools.py PASS ($(printf '%s\n' "$IXFS_HOST_OUT" | tail -1))"
+else
+    t_fail "scripts/tests/test_ixfs_host_tools.py FAIL ($(printf '%s\n' "$IXFS_HOST_OUT" | tail -2 | tr '\n' ' '))"
+    _tt_nested_fail_detail "test_ixfs_host_tools" "$IXFS_HOST_OUT"
 fi
 
 # Fence-awareness of the four TODO GATE parsers (scripts/tests/test_todo_fence.py).

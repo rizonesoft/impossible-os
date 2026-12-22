@@ -11,6 +11,7 @@
 #include "kernel/test/test.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/klog.h"
+#include "kernel/fs/vfs.h"
 #include "kernel/drivers/serial_emergency.h"
 #include "kernel/sched/spinlock.h"  /* local_irq_save for the receipt window */
 #include "kernel/uefi_runtime.h"
@@ -1598,6 +1599,52 @@ static void test_klog_disk_flush_context(void)
     TEST_ASSERT(!klog_disk_flush_context_ok(0, 1, PASSIVE_LEVEL, 1), "a panic does not");
 }
 
+static int s_kl_flush_rc;
+static uint32_t s_kl_flushes, s_kl_truncates;
+
+static int kl_flush(struct vfs_node *n)
+{
+    (void)n;
+    s_kl_flushes++;
+    return s_kl_flush_rc;
+}
+
+static int kl_truncate(struct vfs_node *n, uint64_t size)
+{
+    n->size = size;
+    s_kl_truncates++;
+    return 0;
+}
+
+/* A log's cursor passes the lines it added only when the file was flushed
+ * after them; lines it does not pass are taken out of the file again. */
+static void test_klog_cursor_waits_for_the_flush(void)
+{
+    static const struct { int written, rc, durable; uint32_t flushes, size; } c[] = {
+        { 1, 0, 1, 1u, 150u }, { 1, -1, 0, 1u, 100u }, { 0, 0, 0, 0u, 100u },
+    };
+    static struct vfs_ops ops;
+    static struct vfs_node n;
+    uint32_t i;
+
+    ops.flush = kl_flush;
+    ops.truncate = kl_truncate;
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        n.ops = &ops;
+        n.type = VFS_FILE;
+        n.size = 150u;
+        s_kl_flush_rc = c[i].rc;
+        s_kl_flushes = 0;
+        TEST_ASSERT_EQ(klog_lines_durable(&n, 100u, c[i].written), c[i].durable,
+                       "lines written and flushed are passed, no others");
+        TEST_ASSERT(s_kl_flushes == c[i].flushes && n.size == c[i].size, "and those not passed are taken out");
+    }
+    s_kl_flush_rc = -1;
+    s_kl_truncates = 0;
+    n.size = 100u;
+    TEST_ASSERT(klog_lines_durable(&n, 100u, 0) == 0 && s_kl_truncates == 0u, "with nothing added nothing is cut");
+}
+
 /* klog_dispatch_slot bins a log tag to its per-subsystem file slot (0-5) for the
  * single-pass disk routing, or -1 when the entry routes only to kernel.log.
  * Slots: 0 network 1 boot 2 fs 3 mm 4 drivers 5 security. Pure. */
@@ -1882,6 +1929,8 @@ void test_register_klog(void)
                             test_klog_defer_active, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: disk sink drains only where it may wait",
                             test_klog_disk_flush_context, TEST_CAT_BOOT);
+    test_suite_register_cat("klog: a log's cursor waits for the flush",
+                            test_klog_cursor_waits_for_the_flush, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: ring write", test_klog_ring_write, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: over-long message truncates without wedging",
                             test_klog_overlong_shapes_truncate, TEST_CAT_BOOT);

@@ -2681,25 +2681,11 @@ void panic_evidence_consume_at(volatile struct panic_evidence *page, uint32_t ep
 {
     if (epoch == 0u)
         return;
-    /* NOT persisted, unlike every other edge in this lifecycle, and the
-     * asymmetry is the point.
-     *
-     * Consume retires a crash on the strength of last-panic.txt having been
-     * written. Making the retirement durable is only safe if the FILE is
-     * durable, and it is not yet: the caller treats vfs_flush() == 0 as proof,
-     * while the fallback filesystem's flush writes its own caches without a
-     * device-level sync. A durable clear on top of that turns a reset in the
-     * window into deterministic loss of BOTH copies -- the record retired for
-     * good, the file never on the platter.
-     *
-     * The cost of leaving it in cache is that a reset can restore the still
-     * valid word and the next boot re-reports a crash the user has already
-     * seen. That is an annoyance; losing the evidence is the failure this
-     * whole subsystem exists to prevent, so the annoyance wins. Persist this
-     * edge once the backend can prove a device-level sync -- tracked as a
-     * parked item in TODO-10 with the filesystem-side owner named. */
-    (void)__sync_bool_compare_and_swap(ev_pubword(page),
-                                       ev_pubword_val(epoch), 0ull);
+    /* Made durable like every other edge, so a reset cannot bring back a crash
+     * the user has seen. The caller comes here only after vfs_flush() returned
+     * 0 for last-panic.txt, and on FAT32 and IXFS alike that means the device
+     * was synced, so the file is on the medium before the record goes. */
+    (void)panic_evidence_revoke_at(page, epoch);
 }
 
 void panic_evidence_consume(void)

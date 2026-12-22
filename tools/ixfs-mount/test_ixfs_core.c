@@ -73,6 +73,8 @@ int main(int argc, char **argv)
            (unsigned long long)vol->sb.s_total_blocks,
            (unsigned long long)vol->sb.s_free_blocks);
 
+    printf("Volume is %s\n", ixfs_load_bitmap(vol) == 0 ? "read-write" : "read-only");
+
     /* Read root directory */
     struct ixfs_inode root;
     if (ixfs_read_inode(vol, vol->sb.s_root_inode, &root) != 0) {

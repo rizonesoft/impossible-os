@@ -1211,6 +1211,19 @@ uint32_t klog_lost_count(uint64_t cur_seq, uint64_t cursor)
     return lost > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)lost;
 }
 
+/* Whether a log's cursor may pass the lines just added to `f` from `start` on:
+ * only when all of them are on the medium, since a write that a power cut
+ * undoes would leave a gap behind the cursor. Otherwise they are taken out
+ * again, so the next flush does not write them twice. */
+int klog_lines_durable(struct vfs_node *f, uint32_t start, int written)
+{
+    if (written && vfs_flush(f) == 0)
+        return 1;
+    if ((uint32_t)f->size > start && f->ops && f->ops->truncate)
+        (void)f->ops->truncate(f, start);
+    return 0;
+}
+
 /* Run the actual flush. The caller MUST already own the `flushing` guard (this is
  * the shared body behind klog_disk_flush() and the forced klog_disk_flush_all()). */
 static void klog_disk_flush_locked(void)
@@ -1259,7 +1272,6 @@ static void klog_disk_flush_locked(void)
         if (!ixfs_inited) {
             ensure_log_dirs();
             load_rotation_config();
-            ixfs_inited = 1;
             ixfs_flush_seq = 0;
 
             /* Create kernel.log via klog_dir path AND seed kernel_log_size from its
@@ -1276,7 +1288,13 @@ static void klog_disk_flush_locked(void)
                 kl_path[kp] = '\0';
                 vfs_create(kl_path, VFS_FILE);
                 kf = vfs_open(kl_path, VFS_O_WRITE | VFS_O_CREATE);
-                if (kf) { kernel_log_size = (uint32_t)kf->size; vfs_close(kf); }
+                /* No file yet (a line written under the volume's own lock,
+                 * which refuses this flush): the next flush makes it. */
+                if (kf) {
+                    kernel_log_size = (uint32_t)kf->size;
+                    vfs_close(kf);
+                    ixfs_inited = 1;
+                }
             }
         }
 
@@ -1311,7 +1329,8 @@ static void klog_disk_flush_locked(void)
             if (logfile) {
                 if (batch) {
                     uint32_t batch_pos = 0;
-                    uint32_t write_offset = (uint32_t)logfile->size;
+                    const uint32_t file_start = (uint32_t)logfile->size;
+                    uint32_t write_offset = file_start;
                     int      write_failed = 0;  /* any short/error vfs_write */
 
                     /* Persist a gap marker AHEAD of the surviving tail when ring
@@ -1402,9 +1421,7 @@ static void klog_disk_flush_locked(void)
                      * completion tick lands with the splash flush-progress render
                      * follow-up, where the true flush-end is the right place. */
 
-                    /* Cursor-advance-on-success: only acknowledge the range when
-                     * every write returned the requested byte count. */
-                    flush_ok = !write_failed;
+                    flush_ok = klog_lines_durable(logfile, file_start, !write_failed);
                 }
 
                 kernel_log_size = (uint32_t)logfile->size;
@@ -1597,7 +1614,8 @@ static void klog_disk_flush_locked(void)
                      * split logs are deliberately best-effort -- kernel.log is the
                      * durable copy -- so they are NOT the precedent here.) */
                     struct vfs_node *jf = vfs_open(jsonl_path, VFS_O_WRITE);
-                    uint32_t woff = jf ? (uint32_t)jf->size : 0;  /* last fully-committed offset */
+                    const uint32_t jfile_start = jf ? (uint32_t)jf->size : 0;
+                    uint32_t woff = jfile_start;                  /* last fully-committed offset */
                     int jwrite_ok = (jf != (struct vfs_node *)0);
                     uint64_t jcommitted = jstart;  /* seq durably written so far */
                     /* A prior degraded-media flush left an unterminated partial
@@ -1727,9 +1745,15 @@ static void klog_disk_flush_locked(void)
                     if (jwrite_ok)
                         jcommitted = jcur_seq;
                     if (jf) {
+                        /* The cursor passes only lines on the medium. */
+                        const int durable = woff == jfile_start || klog_lines_durable(jf, jfile_start, 1);
                         uint32_t real_size = (uint32_t)jf->size;  /* incl. any partial */
                         vfs_close(jf);
-                        if (jwrite_ok) {
+                        if (!durable) {
+                            /* All of it again next time; what cannot be taken out is there twice. */
+                            jcommitted = jstart;
+                            jsonl_file_size = real_size;
+                        } else if (jwrite_ok) {
                             jsonl_file_size = woff;
                         } else if (vfs_truncate(jsonl_path, woff) == 0) {
                             /* Rolled the partial failed chunk back: file is clean at

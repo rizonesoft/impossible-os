@@ -32,7 +32,14 @@ void ixfs_test_performance(void)
     {
         uint32_t b1, b2, b3;
         uint32_t g1, g2, g3;
-        uint64_t saved_free = vol->sb.s_free_blocks;
+        uint64_t saved_free;
+
+        /* In an operation of its own that ends as a failure: nothing of it
+         * reaches the volume, and no other user of it runs in between. */
+        if (ixfs_vol_lock(vol) != 0)
+            return;
+        (void)ixfs_op_begin(vol, 0, 3);
+        saved_free = vol->sb.s_free_blocks;
 
         b1 = ixfs_alloc_block(vol);
         b2 = ixfs_alloc_block(vol);
@@ -69,6 +76,8 @@ void ixfs_test_performance(void)
         klog(LOG_DEBUG, "TEST", "Block groups: free restored (%u/%u)",
                pass ? "OK" : "FAIL",
                (uint64_t)vol->sb.s_free_blocks, (uint64_t)saved_free);
+        (void)ixfs_op_end(vol, 0);
+        ixfs_vol_unlock(vol);
     }
 
     /* --- Test 2: Buffer Cache --- */
@@ -80,6 +89,9 @@ void ixfs_test_performance(void)
         uint32_t i;
         int match;
 
+        if (ixfs_vol_lock(vol) != 0)
+            return;
+        (void)ixfs_op_begin(vol, 0, 1);
         test_blk = ixfs_alloc_block(vol);
         if (test_blk == 0) {
             klog(LOG_DEBUG, "TEST", "FAIL: Cache: cannot allocate test block");
@@ -128,6 +140,8 @@ void ixfs_test_performance(void)
 
             ixfs_free_block(vol, test_blk);
         }
+        (void)ixfs_op_end(vol, 0);
+        ixfs_vol_unlock(vol);
     }
 
     /* --- Test 3: Directory Hash Index --- */
@@ -259,72 +273,6 @@ void ixfs_test_performance(void)
                 }
                 c_root->ops->unlink(c_root, "_extent_test.dat");
             }
-        }
-    }
-    /* --- Test 5: Write-Ahead Log (Journal) --- */
-    {
-        uint8_t *jbuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-        if (jbuf) {
-            struct ixfs_journal_header *jh;
-            uint32_t j_start = vol->sb.s_journal_start;
-            uint32_t j_blocks = vol->sb.s_journal_blocks;
-
-            /* Re-read superblock from disk to get latest values */
-            if (j_start == 0) {
-                struct ixfs_superblock fresh_sb;
-                uint8_t *sbuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-                if (sbuf) {
-                    ixfs_disk_read(vol, 0, sbuf);
-                    {
-                        uint8_t *d = (uint8_t *)&fresh_sb;
-                        uint32_t k;
-                        for (k = 0; k < sizeof(struct ixfs_superblock); k++)
-                            d[k] = sbuf[k];
-                    }
-                    j_start = fresh_sb.s_journal_start;
-                    j_blocks = fresh_sb.s_journal_blocks;
-                    /* Update volume's superblock with correct values */
-                    vol->sb.s_journal_start = j_start;
-                    vol->sb.s_journal_blocks = j_blocks;
-                    vol->sb.s_journal_seq = fresh_sb.s_journal_seq;
-                    kfree(sbuf);
-                }
-            }
-
-            if (j_start != 0) {
-                /* Read journal header from disk */
-                ixfs_disk_read(vol, j_start, jbuf);
-                jh = (struct ixfs_journal_header *)jbuf;
-                pass = (jh->jh_magic == IXFS_JOURNAL_MAGIC);
-                klog(LOG_DEBUG, "TEST", "Journal: header magic=0x%x (area=%u blocks at block %u)",
-                       (uint64_t)jh->jh_magic,
-                       (uint64_t)j_blocks,
-                       (uint64_t)j_start);
-
-                /* Test transaction cycle */
-                {
-                    uint32_t pre_seq = vol->sb.s_journal_seq;
-                    ixfs_txn_begin(vol);
-                    pass = (vol->txn.active == 1 &&
-                            vol->txn.txn_id == pre_seq + 1);
-                    klog(LOG_DEBUG, "TEST", "Journal: txn_begin (id=%u, active=%s)",
-                           pass ? "OK" : "FAIL",
-                           (uint64_t)vol->txn.txn_id,
-                           vol->txn.active ? "yes" : "no");
-
-                    /* Commit empty transaction */
-                    ixfs_txn_commit(vol);
-                    pass = (vol->txn.active == 0 &&
-                            vol->sb.s_journal_seq == pre_seq + 1);
-                    klog(LOG_DEBUG, "TEST", "Journal: txn_commit (seq=%u, active=%s)",
-                           pass ? "OK" : "FAIL",
-                           (uint64_t)vol->sb.s_journal_seq,
-                           vol->txn.active ? "yes" : "no");
-                }
-            } else {
-                klog(LOG_DEBUG, "TEST", "Journal: no journal area on this volume");
-            }
-            kfree(jbuf);
         }
     }
     /* --- Test 6: Copy-on-Write + Snapshots --- */
@@ -518,8 +466,11 @@ void ixfs_test_performance(void)
                (uint64_t)vol->checksum_count);
 
         /* Subtest 2: write updates checksum (non-zero) */
-        if (vol->checksum_table) {
-            uint32_t test_blk = ixfs_alloc_block(vol);
+        if (vol->checksum_table && ixfs_vol_lock(vol) == 0) {
+            uint32_t test_blk;
+
+            (void)ixfs_op_begin(vol, 0, 1);
+            test_blk = ixfs_alloc_block(vol);
             if (test_blk != 0) {
                 uint8_t *tbuf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
                 if (tbuf) {
@@ -535,17 +486,15 @@ void ixfs_test_performance(void)
                 }
                 ixfs_free_block(vol, test_blk);
             }
+            (void)ixfs_op_end(vol, 0);
+            ixfs_vol_unlock(vol);
         }
 
         /* Subtest 3: superblock self-checksum */
         {
-            uint32_t saved_ck, computed_ck;
-            /* Flush first so s_checksum reflects current in-memory state */
-            ixfs_flush_superblock(vol);
-            saved_ck = vol->sb.s_checksum;
-            vol->sb.s_checksum = 0;
-            computed_ck = ixfs_crc32c(&vol->sb, 112);
-            vol->sb.s_checksum = saved_ck;
+            const uint32_t saved_ck = vol->sb_written.s_checksum;
+            const uint32_t computed_ck = ixfs_superblock_crc(&vol->sb_written);
+
             pass = (saved_ck != 0 && computed_ck == saved_ck);
             klog(LOG_DEBUG, "TEST", "Checksums: superblock self-check (0x%x)",
                    pass ? "OK" : "FAIL",
@@ -563,9 +512,9 @@ void ixfs_test_performance(void)
 
     /* --- Test 10: 64-Bit Block Addressing --- */
     {
-        /* Subtest 1: version is 2 */
-        pass = (vol->sb.s_version == 2);
-        klog(LOG_DEBUG, "TEST", "64-bit: s_version=%u (expected 2)",
+        /* Subtest 1: the version this kernel writes */
+        pass = (vol->sb.s_version == IXFS_VERSION);
+        klog(LOG_DEBUG, "TEST", "64-bit: s_version=%u",
                pass ? "OK" : "FAIL",
                (uint64_t)vol->sb.s_version);
 

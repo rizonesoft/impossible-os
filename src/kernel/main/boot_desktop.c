@@ -9,6 +9,7 @@
  * Provides: boot_phase3() and the legacy boot_desktop_init() wrapper.
  * ============================================================================ */
 
+#include "kernel/fs/ixfs.h"
 #include "kernel/types.h"
 #include "kernel/klog.h"
 #include "kernel/gdt.h"   /* bsp_entry_stack_peak_used -- boot-complete margin report */
@@ -1025,6 +1026,8 @@ void boot_phase3(void)
 
     /* Settings changed from here on are saved as the machine runs. */
     registry_start_saver();
+    /* And what the volumes owe is committed as it runs. */
+    ixfs_start_committer();
 
     /* Lower PID 0 from boot/kernel service priority (5) to user priority (20)
      * before yielding to cmd.exe and entering compositor_run(), so the desktop

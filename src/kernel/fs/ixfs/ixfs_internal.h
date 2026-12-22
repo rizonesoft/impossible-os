@@ -68,6 +68,41 @@ struct ixfs_vnode {
  * is not what a crash leaves, and the volume mounts read-only. */
 #define IXFS_MAX_WITHHELD 512u
 
+/* The running transaction (ixfs_journal.c): what changed since the last
+ * commit and has not reached its place on the disk. */
+#define IXFS_OP_BLOCKS 64u       /* blocks one operation may allocate */
+#define IXFS_JSLOT_FREE 0u
+#define IXFS_JSLOT_OP   1u       /* the running operation's: dropped if it fails */
+#define IXFS_JSLOT_TXN  2u       /* the transaction's */
+
+struct ixfs_jslot {
+    uint32_t block;
+    uint32_t state;
+};
+
+struct ixfs_journal {
+    uint8_t   on;                /* blocks are written through the transaction */
+    uint8_t   op_active;
+    uint8_t   damaged;           /* a checked read failed: read-only once what is owed is committed */
+    uint32_t  cap;               /* blocks one area holds */
+    uint32_t  more;              /* of those, for all but the bitmap and its checksums: slots too */
+    uint32_t  seq;               /* the last committed transaction, as sb.s_journal_seq */
+    uint32_t  nused;             /* slots not free */
+    struct ixfs_jslot slot[IXFS_JOURNAL_MORE];
+    uint8_t  *mem;               /* one run of frames: the slots' blocks, the stage, the bitmap */
+    uint64_t  mem_frames;
+    uint8_t  *stage;             /* a descriptor and `cap` blocks, as an area holds them */
+    uint8_t  *committed;         /* the bitmap as of the last commit */
+    uint64_t  pending;           /* free blocks that map still calls used: free after the next commit */
+    uint32_t  group_pending[IXFS_MAX_BLOCK_GROUPS];
+    uint32_t  group_first[IXFS_MAX_BLOCK_GROUPS];   /* the first of them */
+    /* The running operation. */
+    uint32_t  op_nalloc;
+    uint32_t  op_alloc[IXFS_OP_BLOCKS];
+    uint8_t   op_freed;          /* it gave back a block it did not allocate */
+    struct ixfs_superblock op_sb;
+};
+
 /* Per-volume state -- one for each mounted IXFS partition */
 struct ixfs_volume {
     int                      in_use;
@@ -80,7 +115,6 @@ struct ixfs_volume {
     uint32_t                 bitmap_dirty[(IXFS_MAX_BLOCK_GROUPS + 31u) / 32u];
     struct ixfs_superblock   sb_written;
     uint8_t                  blk_buf[IXFS_BLOCK_SIZE];
-    uint8_t                  confirm_buf[IXFS_BLOCK_SIZE];   /* a second read, to compare */
     struct ixfs_block_group  groups[IXFS_MAX_BLOCK_GROUPS];
     uint32_t                 group_count;
     struct ixfs_cache_entry  cache[IXFS_CACHE_SIZE];
@@ -88,13 +122,7 @@ struct ixfs_volume {
     struct ixfs_vnode        vnodes[IXFS_MAX_OPEN_NODES];
     uint32_t                 vnode_count;
 
-    /* WAL journal state */
-    uint32_t                 j_head;       /* next free journal slot (1-based) */
-    struct {
-        int      active;
-        uint32_t txn_id;
-        uint32_t count;
-    } txn;
+    struct ixfs_journal      j;
 
     /* CoW + Snapshot state */
     uint8_t                 *refcount_table;  /* per-block refcounts */
@@ -103,7 +131,7 @@ struct ixfs_volume {
 
     /* Volume state */
     uint8_t                  sb_damaged;       /* superblock checksum failed at mount */
-    uint8_t                  read_only;        /* 1 = v1 volume, writes blocked */
+    uint8_t                  read_only;        /* 1 = no write is taken */
     uint8_t                  tables_incomplete; /* a declared refcount, snapshot or checksum
                                                  * table did not load whole, or a write
                                                  * failed (ixfs_enter_read_only): memory is
@@ -135,27 +163,10 @@ struct ixfs_volume {
     /* Per-block checksum state */
     uint32_t                *checksum_table;   /* CRC32C per block */
     uint32_t                 checksum_count;   /* total blocks tracked */
-    /* One bit per checksum-table block changed since its last write; NULL
-     * when it could not be allocated, and then every flush writes them all. */
-    uint8_t                 *checksum_dirty;
+    uint32_t                *checksum_crc;     /* each table block's own CRC32C (version 3) */
+    uint8_t                 *checksum_dirty;   /* a bit per table block changed since the last commit */
+    uint32_t                 checksum_ndirty;  /* bits set in it */
 };
-
-/* On-disk journal header -- stored at journal block 0 */
-struct ixfs_journal_header {
-    uint32_t jh_magic;               /* IXFS_JOURNAL_MAGIC */
-    uint32_t jh_head;                /* next free entry (1-based offset) */
-    uint32_t jh_tail;                /* oldest unfinished entry */
-    uint32_t jh_seq;                 /* current sequence number */
-} __attribute__((packed));
-
-/* On-disk journal entry -- one per journal block (16-byte header + 4080 data) */
-struct ixfs_journal_entry {
-    uint32_t je_txn_id;              /* transaction ID that owns this entry */
-    uint32_t je_type;                /* IXFS_JE_DATA or IXFS_JE_COMMIT */
-    uint32_t je_target;              /* target disk block (for DATA entries) */
-    uint32_t je_checksum;            /* simple additive checksum of je_data */
-    uint8_t  je_data[4080];          /* first 4080 bytes of target block */
-} __attribute__((packed));
 
 /* --- Global volume table (defined in ixfs_format.c) ---
  * PMM-backed pointer (allocated on first format/mount), not a static array:
@@ -181,18 +192,11 @@ int  ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ix
 int  ixfs_scrub_volume(struct ixfs_volume *vol, uint32_t *unproven);   /* volume held quiet */
 int  ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven);     /* locks and flushes first */
 
-/* What a journal header says (ixfs_journal_header_state). */
-#define IXFS_JH_BAD     (-1)    /* out of contract: damage */
-#define IXFS_JH_NONE    0       /* all zero: never written */
-#define IXFS_JH_EMPTY   1       /* signed, nothing to replay */
-#define IXFS_JH_PENDING 2       /* signed, an interval not yet replayed */
-int  ixfs_journal_header_state(const struct ixfs_journal_header *jh, uint32_t jsize);
 uint64_t ixfs_fsck_error_total(const struct ixfs_fsck_report *r);
 uint64_t ixfs_fsck_unrepaired(const struct ixfs_fsck_report *r);
 struct ixfs_cache_entry *ixfs_cache_find(struct ixfs_volume *vol, uint32_t block);
 struct ixfs_cache_entry *ixfs_cache_lru(struct ixfs_volume *vol);
 int  ixfs_cache_flush(struct ixfs_volume *vol);
-int  ixfs_cache_flush_sync(struct ixfs_volume *vol);
 int  ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf);
 int  ixfs_write_block(struct ixfs_volume *vol, uint32_t block, const void *buf);
 int  ixfs_zero_block(struct ixfs_volume *vol, uint32_t block);
@@ -207,12 +211,30 @@ static inline uint32_t ixfs_block_checksum(const void *data)
 
     return crc != 0 ? crc : 1u;
 }
+static inline uint32_t ixfs_csums_per_block(const struct ixfs_superblock *sb)
+{
+    return sb->s_version >= 3u ? IXFS_CSUMS_PER_BLOCK : IXFS_CSUMS_PER_BLOCK_V2;
+}
+
+/* Table blocks a volume needs: one entry for each of its blocks. */
+static inline uint64_t ixfs_csum_blocks(const struct ixfs_superblock *sb)
+{
+    return (sb->s_total_blocks + ixfs_csums_per_block(sb) - 1u) / ixfs_csums_per_block(sb);
+}
+
+/* What the superblock's s_checksum must hold, by its version's rule. */
+uint32_t ixfs_superblock_crc(const struct ixfs_superblock *sb);
 int  ixfs_checksum_load(struct ixfs_volume *vol);
-int  ixfs_checksum_flush(struct ixfs_volume *vol);
+uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi);
+int  ixfs_checksum_alloc(struct ixfs_volume *vol);
+void ixfs_checksum_free(struct ixfs_volume *vol);
+/* Table block `bi` as it goes on the disk, its own CRC taken and noted. */
+void ixfs_checksum_image(struct ixfs_volume *vol, uint32_t bi, uint8_t *buf);
+uint32_t ixfs_checksum_table_crc(const struct ixfs_volume *vol);
 void ixfs_checksum_update(struct ixfs_volume *vol, uint32_t block,
                            const void *data);
 void ixfs_checksum_set(struct ixfs_volume *vol, uint32_t block, uint32_t crc);
-void ixfs_checksum_dirty_init(struct ixfs_volume *vol);
+int  ixfs_checksum_covers(const struct ixfs_volume *vol, uint64_t block);
 int  ixfs_checksum_verify(struct ixfs_volume *vol, uint32_t block,
                            const void *data);
 
@@ -230,20 +252,49 @@ void     ixfs_free_block(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_bitmap_touch(struct ixfs_volume *vol, uint32_t block);
 void     ixfs_bitmap_touch_all(struct ixfs_volume *vol);
 int      ixfs_owes_writes(const struct ixfs_volume *vol);
-int      ixfs_flush_bitmap(struct ixfs_volume *vol);
-int      ixfs_flush_superblock(struct ixfs_volume *vol);
+void     ixfs_bitmap_image(const struct ixfs_volume *vol, uint32_t bi, uint8_t *buf);
+void     ixfs_groups_settle(struct ixfs_volume *vol);
+void     ixfs_volume_drop(struct ixfs_volume *vol);
+void     ixfs_mount_superblock(struct ixfs_volume *vol);
+void     ixfs_mount_checksums(struct ixfs_volume *vol);
 
-/* --- ixfs_journal.c: Write-ahead log --- */
-uint32_t ixfs_journal_checksum(const uint8_t *data, uint32_t len);
-int  ixfs_journal_init(struct ixfs_volume *vol);
-int  ixfs_journal_recover(struct ixfs_volume *vol);
-void ixfs_txn_begin(struct ixfs_volume *vol);
-int  ixfs_txn_commit(struct ixfs_volume *vol);
-void ixfs_txn_abort(struct ixfs_volume *vol);
+/* --- ixfs_journal.c: the redo journal --- */
+
+/* What the journal says at mount. */
+#define IXFS_JR_CLEAN     0    /* nothing to replay */
+#define IXFS_JR_REPLAYED  1    /* the last transaction's blocks were written to their places */
+#define IXFS_JR_REFUSED   (-1) /* damaged or unreadable: nothing was written, only read the volume */
+#define IXFS_JR_PENDING   (-2) /* blocks to replay that could not be written: not to be mounted */
+int  ixfs_journal_recover(struct ixfs_volume *vol, int replay);
+int  ixfs_journal_attach(struct ixfs_volume *vol);
+void ixfs_journal_detach(struct ixfs_volume *vol);
+
+/* Start an operation that may overwrite `slots` blocks and allocate `blocks`,
+ * committing first when they would not fit the running transaction. -1 when it
+ * may not start. Every one that started is ended: with ok its changes join the
+ * transaction, without it they are dropped, and what the caller changed in its
+ * vnodes is the caller's to put back. A block that was in use before the
+ * operation is freed after its last step that can fail. Returns ok's answer:
+ * 0, or -1. */
+int  ixfs_seal_volume(struct ixfs_volume *vol);
+int  ixfs_op_begin(struct ixfs_volume *vol, uint32_t slots, uint32_t blocks);
+int  ixfs_op_end(struct ixfs_volume *vol, int ok);
+void ixfs_op_gave_back(struct ixfs_volume *vol, uint32_t block);
+int  ixfs_op_owns(const struct ixfs_volume *vol, uint32_t block);
+int  ixfs_journal_store(struct ixfs_volume *vol, uint32_t block, const void *buf);
+const uint8_t *ixfs_journal_find(const struct ixfs_volume *vol, uint32_t block);
+void ixfs_journal_drop(struct ixfs_volume *vol, uint32_t block);
+
+/* Put everything owed on the medium as one transaction: 0 when it is there,
+ * also when some of it could be written only to the journal (the volume is
+ * then read-only and the next mount finishes it). */
+int  ixfs_commit(struct ixfs_volume *vol);
+/* After a read that failed its checksum: commit what is owed, then read-only. */
+void ixfs_settle(struct ixfs_volume *vol);
 
 /* --- ixfs_cow.c: Copy-on-Write + Snapshots --- */
 int      ixfs_refcount_init(struct ixfs_volume *vol);
-int      ixfs_refcount_flush(struct ixfs_volume *vol);
+int      ixfs_refcount_flush(struct ixfs_volume *vol);   /* format only: no journal */
 int      ixfs_refcount_load(struct ixfs_volume *vol);
 int      ixfs_snapshot_flush(struct ixfs_volume *vol);
 int      ixfs_snapshot_load(struct ixfs_volume *vol);
@@ -372,10 +423,16 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
 
 /* Blocking, priority-inheriting volume lock. mutex_t serializes waiter
  * registration and wake under m->guard so unequal-priority contention
- * blocks cleanly and inherits priority instead of spin-yielding. */
-static inline void ixfs_vol_lock(struct ixfs_volume *vol)
+ * blocks cleanly and inherits priority instead of spin-yielding. The thread
+ * that holds it is refused (-1): a line logged under the lock can drain the
+ * disk log into this same volume, and a second hold would run inside the first
+ * operation's changes and then release its lock. */
+static inline int ixfs_vol_lock(struct ixfs_volume *vol)
 {
+    if (mutex_held_by_current(&vol->vol_mutex))
+        return -1;
     mutex_lock(&vol->vol_mutex);
+    return 0;
 }
 
 static inline void ixfs_vol_unlock(struct ixfs_volume *vol)

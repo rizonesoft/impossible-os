@@ -24,7 +24,7 @@
 /* --- Constants --- */
 
 #define IXFS_MAGIC           0x49584653   /* "IXFS" */
-#define IXFS_VERSION         2
+#define IXFS_VERSION         3            /* 2: no metadata checksums, no journal replayed: read only */
 #define IXFS_BLOCK_SIZE      4096         /* 4 KiB blocks */
 #define IXFS_SECTORS_PER_BLK (IXFS_BLOCK_SIZE / 512)   /* on 512-byte media only */
 
@@ -93,13 +93,77 @@ struct ixfs_extent {
 #define IXFS_PERM_DIR        0x01ED      /* rwxrwxr-x (0775) */
 #define IXFS_PERM_READONLY   0x0124      /* r--r--r-- (0444) */
 
-/* --- Write-Ahead Log (Journal) --- */
+/* --- Checksum table ---
+ *
+ * Every block but the superblock, the journal and this table has an entry: its
+ * CRC32C, a CRC of 0 stored as 1, so that 0 says none was ever stored. A table
+ * block holds 1,023 entries and, last, its own CRC32C, taken with the block's
+ * number in the table standing there. The superblock holds one CRC32C over all
+ * those, so an older copy of a table block does not pass for this one. A
+ * version 2 table block holds 1,024 entries and nothing else. */
+#define IXFS_CSUMS_PER_BLOCK    1023u
+#define IXFS_CSUMS_PER_BLOCK_V2 1024u
 
-#define IXFS_JOURNAL_BLOCKS  16          /* default journal size (64 KiB) */
-#define IXFS_JOURNAL_MAGIC   0x4A584653  /* "JXFS" */
-#define IXFS_JE_DATA         1           /* journal entry: block data */
-#define IXFS_JE_COMMIT       2           /* journal entry: transaction committed */
-#define IXFS_TXN_MAX_ENTRIES 8           /* max blocks per transaction */
+/* --- Redo journal ---
+ *
+ * Two areas of equal length, used in turn: transaction n is written to area
+ * n & 1. An area is a commit record (one 512-byte sector at its start), a
+ * descriptor block, and the transaction's blocks, whole. The blocks and the
+ * descriptor are on the medium before the record is written, and the record
+ * before any block is written to its place. Recovery writes the blocks of the
+ * last recorded transaction to their places, and never an older one's. */
+#define IXFS_JOURNAL_REC_MAGIC  0x4358584Au  /* "JXXC": a commit record */
+#define IXFS_JOURNAL_DESC_MAGIC 0x4458584Au  /* "JXXD": a descriptor */
+#define IXFS_JOURNAL_MORE       64u          /* blocks an area holds past the bitmap and its checksums */
+#define IXFS_JOURNAL_MORE_SMALL 16u          /* the same on a volume under IXFS_JOURNAL_SMALL blocks */
+#define IXFS_JOURNAL_SMALL      8192u        /* 32 MiB */
+
+/* The commit record, alone in its sector. */
+struct ixfs_journal_record {
+    uint32_t jr_magic;             /* IXFS_JOURNAL_REC_MAGIC */
+    uint32_t jr_serial;            /* the volume's s_serial */
+    uint32_t jr_seq;               /* the transaction's number, from 1 */
+    uint32_t jr_count;             /* blocks it holds */
+    uint32_t jr_desc_crc;          /* CRC32C of the whole descriptor block */
+    uint8_t  jr_zero[488];
+    uint32_t jr_crc;               /* CRC32C of the 508 bytes before it */
+} __attribute__((packed));
+
+struct ixfs_journal_target {
+    uint32_t jt_block;             /* where the block goes */
+    uint32_t jt_crc;               /* CRC32C of its bytes */
+} __attribute__((packed));
+
+#define IXFS_JOURNAL_TARGETS 508u
+
+struct ixfs_journal_desc {
+    uint32_t jd_magic;             /* IXFS_JOURNAL_DESC_MAGIC */
+    uint32_t jd_serial;
+    uint32_t jd_seq;
+    uint32_t jd_count;
+    uint8_t  jd_zero[16];
+    struct ixfs_journal_target jd_target[IXFS_JOURNAL_TARGETS];
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct ixfs_journal_record) == 512, "a commit record fills one 512-byte sector");
+_Static_assert(__builtin_offsetof(struct ixfs_journal_record, jr_crc) == 508, "the record's CRC is its last word");
+_Static_assert(sizeof(struct ixfs_journal_desc) == IXFS_BLOCK_SIZE, "a descriptor fills one block");
+_Static_assert(IXFS_MAX_BLOCK_GROUPS + 1u + IXFS_JOURNAL_MORE <= IXFS_JOURNAL_TARGETS,
+               "a descriptor names every block an area holds");
+
+/* Blocks one transaction can hold on a volume of `total` blocks: every bitmap
+ * block, the checksum block over them, and room for the rest. */
+static inline uint64_t ixfs_journal_cap(uint64_t total)
+{
+    return (total + IXFS_BLOCKS_PER_GROUP - 1u) / IXFS_BLOCKS_PER_GROUP + 1u +
+           (total < IXFS_JOURNAL_SMALL ? IXFS_JOURNAL_MORE_SMALL : IXFS_JOURNAL_MORE);
+}
+
+/* Blocks of both areas together: s_journal_blocks. */
+static inline uint64_t ixfs_journal_size(uint64_t total)
+{
+    return 2u * (ixfs_journal_cap(total) + 2u);
+}
 
 /* --- Copy-on-Write + Snapshots --- */
 
@@ -126,7 +190,7 @@ struct ixfs_snapshot_entry {
  *   Offset  Size  Field              Notes
  *   ------  ----  -----------------  -----------------------------------
  *     0       4   s_magic            0x49584653 "IXFS"
- *     4       4   s_version          Currently 2
+ *     4       4   s_version          Currently 3
  *     8       4   s_block_size       4096
  *    12       8   s_total_blocks     64-bit block count
  *    20       8   s_free_blocks      64-bit free count
@@ -148,12 +212,14 @@ struct ixfs_snapshot_entry {
  *   116       4   s_snapshot_count
  *   120       4   s_checksum_start
  *   124       4   s_checksum_blocks
- *   128       4   s_checksum         CRC32C of bytes [0..111]
+ *   128       4   s_checksum         CRC32C of all 512 bytes with this field 0
  *   132       4   s_serial           Volume serial (0 on volumes older than it)
  *   136       8   s_create_time      Creation, Unix seconds (0 when unknown)
- *   144     368   s_reserved         Pad to 512 bytes
+ *   144       4   s_table_crc        CRC32C of the checksum table blocks' own CRCs
+ *   148     364   s_reserved         Pad to 512 bytes
  *
- * s_serial and s_create_time lie past the checksummed bytes [0..111].
+ * Version 2 keeps its own rule: s_checksum covers bytes [0..111] alone, and
+ * bytes 144 on are zero.
  *
  * WARNING: mkfs-ixfs.c has a mirror copy of this struct.  Both must
  * match exactly.  The _Static_asserts below catch size/magic drift
@@ -175,18 +241,19 @@ struct ixfs_superblock {
     uint32_t s_root_inode;         /* inode number of root directory */
     uint8_t  s_volume_name[32];    /* volume label (null-terminated) */
     uint32_t s_journal_start;      /* first block of journal area */
-    uint32_t s_journal_blocks;     /* number of journal blocks */
-    uint32_t s_journal_seq;        /* current transaction sequence */
+    uint32_t s_journal_blocks;     /* number of journal blocks, both areas */
+    uint32_t s_journal_seq;        /* number of the last transaction, 0 for none */
     uint32_t s_refcount_start;     /* first block of refcount table */
     uint32_t s_refcount_blocks;    /* number of refcount blocks */
     uint32_t s_snapshot_start;     /* first block of snapshot table */
     uint32_t s_snapshot_count;     /* number of active snapshots */
     uint32_t s_checksum_start;     /* first block of checksum table */
     uint32_t s_checksum_blocks;    /* number of checksum table blocks */
-    uint32_t s_checksum;           /* CRC32C of superblock bytes [0..111] */
-    uint32_t s_serial;             /* volume serial number, 0 for none (outside the CRC) */
-    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none (outside the CRC) */
-    uint8_t  s_reserved[368];      /* pad to 512 bytes */
+    uint32_t s_checksum;           /* CRC32C of the 512 bytes, this field 0 */
+    uint32_t s_serial;             /* volume serial number, 0 for none */
+    uint64_t s_create_time;        /* format time, Unix seconds, 0 for none */
+    uint32_t s_table_crc;          /* CRC32C of the checksum table blocks' own CRCs */
+    uint8_t  s_reserved[364];      /* pad to 512 bytes */
 } __attribute__((packed));
 
 /* Bulletproofing: superblock layout must not drift between kernel and mkfs-ixfs.
@@ -198,13 +265,15 @@ _Static_assert(IXFS_MAGIC == 0x49584653,
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_magic) == 0,
     "s_magic must be at offset 0");
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_checksum) == 128,
-    "s_checksum must be at offset 128 (outside CRC32C range [0..111])");
+    "s_checksum must be at offset 128 (outside the version 2 CRC range [0..111])");
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_serial) == 132,
     "s_serial must be at offset 132, after the checksum");
 _Static_assert(__builtin_offsetof(struct ixfs_superblock, s_create_time) == 136,
     "s_create_time must be at offset 136");
-_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_reserved) == 144,
-    "s_reserved must be at offset 144 (512 - 368 = 144)");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_table_crc) == 144,
+    "s_table_crc must be at offset 144");
+_Static_assert(__builtin_offsetof(struct ixfs_superblock, s_reserved) == 148,
+    "s_reserved must be at offset 148 (512 - 364 = 148)");
 
 /* Inode -- 128 bytes each (32 inodes per block) */
 struct ixfs_inode {
@@ -253,13 +322,17 @@ int ixfs_init(const struct blkdev *dev);
 struct vfs_fs_driver *ixfs_get_driver(void);
 struct vfs_node *ixfs_get_root(void);
 
+/* The thread that commits what each volume owes about every 5 seconds. */
+void ixfs_start_committer(void);
+
+/* For shutdown: commit every mounted volume and close it to writes, both under
+ * one hold of its lock, so nothing is acknowledged after the last commit.
+ * Volumes that could not be committed, 0 for none. */
+int ixfs_seal_mounted(void);
+
 /* Permission check: returns 0 if access allowed, -1 if denied */
 int ixfs_check_perm(const struct ixfs_inode *inode, uint16_t uid,
                     uint16_t gid, int want_write);
-
-/* Rename a file or directory in the given parent directory */
-int ixfs_rename(struct vfs_node *parent, const char *old_name,
-                const char *new_name, uint32_t flags);
 
 /* Test block groups, buffer cache, and directory hash index.
  * KERNEL_TESTS-gated (release-flavor test-surface exclusion): defined in ixfs_test.c, pruned
@@ -295,7 +368,7 @@ struct ixfs_fsck_report {
     uint32_t bad_dirents;          /* d_inode out of range or -> a free inode */
     uint32_t cross_links;          /* a data block claimed by 2+ live inodes (report-only) */
     uint32_t refcount_mismatches;  /* a block shared by more or fewer than the table says */
-    uint32_t journal_errors;       /* journal header/entry validation failures */
+    uint32_t journal_errors;       /* the journal cannot be replayed, or was not */
     uint32_t data_checksum_errors; /* data-block CRC32C mismatches (via ixfs_scrub) */
     uint32_t blocks_repaired;      /* blocks in use marked so (fix mode) */
     uint32_t unmarked_blocks;      /* blocks in use that the bitmap calls free */
@@ -335,12 +408,7 @@ int ixfs_fsck(int fix, struct ixfs_fsck_report *report);
  * ixfs_fsck_check_superblock: returns count of structural problems (0=ok).
  * ixfs_fsck_reconcile_bitmap: returns mismatch count; if fix!=0, sets in
  *   `actual` the bits `expected` has, and clears none. nbits = total blocks.
- * ixfs_fsck_journal_entry_valid: 1 if the entry is well-formed, else 0. */
+ */
 int      ixfs_fsck_check_superblock(const struct ixfs_superblock *sb);
 uint32_t ixfs_fsck_reconcile_bitmap(const uint8_t *expected, uint8_t *actual,
                                     uint32_t nbits, int fix);
-int      ixfs_fsck_journal_entry_valid(uint32_t je_type, uint32_t je_target,
-                                       uint32_t je_checksum,
-                                       const uint8_t *je_data,
-                                       uint32_t je_data_len,
-                                       uint64_t total_blocks);

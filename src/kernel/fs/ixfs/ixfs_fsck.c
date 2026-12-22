@@ -2,20 +2,19 @@
  * ixfs_fsck.c -- IXFS filesystem integrity check + auto-repair
  *
  * Verifies the superblock, inode table, free-block bitmap, directory tree,
- * per-block refcounts, and the write-ahead journal. Pass-based, mirroring
+ * per-block refcounts, and the redo journal. Pass-based, mirroring
  * e2fsck / chkdsk and the sibling fat32_fsck().
  *
  * A repair only ever adds. The mount check and the repair tool mark blocks
  * in use and recount free space; neither clears an entry,
- * frees an inode or a block, lowers a refcount or touches the journal. The
- * inode table has no checksum on the disk, so no read of it is proof that
- * something is unused, and nothing is taken away on the strength of one.
+ * frees an inode or a block or lowers a refcount: what a commit holds is
+ * whole, so what does not fit is damage, and nothing is taken away for it.
  * What looks unused (an orphan, a block marked with no owner) is reported.
  * An entry naming an inode the table holds free keeps its name, and that
  * inode is withheld from the allocator, in memory, until the next mount.
  *
  *   - The volume must be quiesced (no concurrent VFS writers). The repair
- *     tool flushes the write-back cache first, then scans the raw disk.
+ *     tool commits what is owed first, then scans the raw disk.
  *   - Every block below s_data_start is metadata and counts as in use.
  *   - The expected use unions the live tree and every active snapshot's
  *     saved inode table.
@@ -158,12 +157,15 @@ int ixfs_fsck_check_superblock(const struct ixfs_superblock *sb)
         errs++;
     if ((uint64_t)sb->s_data_start > sb->s_total_blocks)
         errs++;
+    /* Two empty areas read as a journal with nothing in it, so one of the
+     * wrong length has to be found here. */
+    if (sb->s_version >= 3u && sb->s_journal_blocks != ixfs_journal_size(sb->s_total_blocks))
+        errs++;
 
-    /* CRC32C of bytes [0..111] (the checksum field at offset 128 and the
-     * reserved tail are excluded by construction). Every formatter and
-     * flush writes it, so a zero is one that was lost, as the mount holds
-     * too (ixfs_mount_tables). */
-    crc = ixfs_crc32c(sb, 112);
+    /* The checksum, over the bytes its version covers. Every formatter and
+     * commit writes it, so a zero is one that was lost, as the mount holds too
+     * (ixfs_mount_superblock). */
+    crc = ixfs_superblock_crc(sb);
     if (crc != sb->s_checksum)
         errs++;
 
@@ -189,23 +191,6 @@ uint32_t ixfs_fsck_reconcile_bitmap(const uint8_t *expected, uint8_t *actual,
         }
     }
     return mismatches;
-}
-
-int ixfs_fsck_journal_entry_valid(uint32_t je_type, uint32_t je_target,
-                                  uint32_t je_checksum, const uint8_t *je_data,
-                                  uint32_t je_data_len, uint64_t total_blocks)
-{
-    if (je_type == IXFS_JE_COMMIT)
-        return 1;                       /* commit records carry no payload */
-    if (je_type != IXFS_JE_DATA)
-        return 0;                       /* unknown entry type */
-    if (je_target == 0 || (uint64_t)je_target >= total_blocks)
-        return 0;                       /* target out of range */
-    if (!je_data || je_data_len == 0)
-        return 0;                       /* a real DATA entry carries payload */
-    if (ixfs_journal_checksum(je_data, je_data_len) != je_checksum)
-        return 0;                       /* payload checksum mismatch */
-    return 1;
 }
 
 /* ============================================================================
@@ -372,11 +357,8 @@ uint64_t ixfs_mount_check_scratch(uint64_t total_blocks, uint64_t total_inodes)
  * positive evidence: the layout and counts within the superblock's limits,
  * every read made, the volume's tables loaded whole and no write lost, every
  * folder and snapshot block read with a stored checksum, every free inode an
- * entry names withheld, and nothing that decides who owns what found damaged.
- * A folder block failing its checksum does not deny: a crash between a
- * flush's block writes and its checksum table leaves exactly that, only the
- * redo journal can tell it from damage (todo/answers.md Q169), and a repair
- * takes nothing away. */
+ * entry names withheld, and nothing that decides who owns what found damaged,
+ * a folder block unlike its checksum included. */
 static int fsck_gate(const struct fsck_scan *s)
 {
     const struct ixfs_fsck_report *r = s->r;
@@ -386,7 +368,7 @@ static int fsck_gate(const struct fsck_scan *s)
         return 0;
     return !(r->structural_corruption || r->incomplete || r->superblock_errors || r->inode_errors ||
              r->name_errors || r->cross_links || r->journal_errors || r->snapshot_errors ||
-             r->unverified_blocks || r->over_budget || s->withheld_full);
+             r->unverified_blocks || r->listing_checksum_errors || r->over_budget || s->withheld_full);
 }
 
 /* The mount check only asks whether the volume may be written, so the first
@@ -398,11 +380,11 @@ static int fsck_decided(const struct fsck_scan *s)
 }
 
 /* The most work the check of a sound volume takes, in blocks read and blocks
- * claimed by extents: each block is read at most twice and claimed once, and an
- * inode costs at most six reads more (a
- * folder's own inode again, twice, the one a torn create at its end takes,
- * twice, a name read back to compare). A volume with snapshots, whose blocks
- * are shared, is already read-only. */
+ * claimed by extents: each block is read at most twice and claimed once, and
+ * an inode costs at most six reads more:
+ * a folder's own inode again, twice, the one a torn create at its end takes,
+ * twice, and a name read back to compare. A volume with snapshots, whose
+ * blocks are shared, is already read-only. */
 uint64_t ixfs_mount_check_work(uint64_t total_blocks, uint64_t total_inodes)
 {
     return 3u * total_blocks + 6u * total_inodes;
@@ -431,35 +413,25 @@ static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
     return ixfs_disk_read(s->vol, blk, buf);
 }
 
-/* One block of the inode table, read twice: no checksum covers the table yet
- * (05-storage-filesystems/TODO-06), and this check runs once a mount. An inode
- * wrongly read as free would leave its blocks unclaimed, whether or not a name
- * leads to it, and a folder's would hide the names in it. -1 when a read fails
- * or the two differ. */
+/* One block of the inode table, held to its checksum: an inode wrongly read as
+ * free would leave its blocks unclaimed, whether or not a name leads to it, and
+ * a folder's would hide the names in it. */
 static int fsck_read_table(struct fsck_scan *s, uint32_t blk, void *buf)
 {
-    if (fsck_read(s, blk, buf) != 0 || fsck_read(s, blk, s->vol->confirm_buf) != 0)
-        return -1;
-    return __builtin_memcmp(buf, s->vol->confirm_buf, IXFS_BLOCK_SIZE) == 0 ? 0 : -1;
+    return fsck_read(s, blk, buf) == 0 && ixfs_checksum_verify(s->vol, blk, buf) == 0 ? 0 : -1;
 }
 
 /* A block the check takes evidence from (a folder listing, a snapshot's
- * inodes), read raw and checked against its stored checksum. A mismatch is read
- * again: two reads unlike each other are a failed read, since a name missed in
- * one would not be withheld. One both reads show is counted, not refused: a
- * crash between a flush's block writes and its checksum table leaves it too,
- * and no repair takes anything away. */
+ * inodes), read raw and held to its checksum. Checksums are committed with the
+ * blocks they cover, so a mismatch is damage: it is counted, and denies. */
 static int fsck_read_checked(struct fsck_scan *s, uint32_t blk, void *buf)
 {
     if (fsck_read(s, blk, buf) != 0)
         return -1;
     if (!s->vol->checksum_table || (uint64_t)blk >= s->total_blocks || s->vol->checksum_table[blk] == 0) {
         if (s->r->unverified_blocks != 0xFFFFFFFFu)
-            s->r->unverified_blocks++;   /* a zero entry proves nothing either way */
+            s->r->unverified_blocks++;   /* no entry proves nothing either way */
     } else if (ixfs_checksum_verify(s->vol, blk, buf) != 0) {
-        if (fsck_read(s, blk, s->vol->confirm_buf) != 0 ||
-            __builtin_memcmp(buf, s->vol->confirm_buf, IXFS_BLOCK_SIZE) != 0)
-            return -1;
         if (s->r->listing_checksum_errors != 0xFFFFFFFFu)
             s->r->listing_checksum_errors++;
     }
@@ -496,7 +468,7 @@ static int fsck_geometry(struct fsck_scan *s)
 
         /* The copy on the disk must be sound in itself and equal the mounted
          * one in every byte, whichever fields the checksum covers. Only the
-         * counts a mounted volume keeps in memory until its next flush may
+         * counts a mounted volume keeps in memory until its next commit may
          * differ. */
         fsck_copy(&disk_sb, s->buf, (uint32_t)sizeof(disk_sb));
         sb_errs += ixfs_fsck_check_superblock(&disk_sb);
@@ -1237,8 +1209,8 @@ void ixfs_fsck_mark_blocks(struct ixfs_volume *vol, const uint8_t *expected)
 /* Mark every block in use that the bitmap calls free, then take both free
  * counts from the bitmap and the table: blocks marked with no owner stay
  * counted as used. 0 when nothing was due or it reached the disk; -1 when a
- * write failed, and the volume then writes nothing more, so the disk keeps a
- * prefix of the repair, which the next mount checks and finishes. */
+ * write failed, and the volume then writes nothing more: the repair is one
+ * transaction, whole on the disk or not there. */
 static int fsck_mark_and_recount(struct fsck_scan *s)
 {
     struct ixfs_volume *vol = s->vol;
@@ -1253,9 +1225,9 @@ static int fsck_mark_and_recount(struct fsck_scan *s)
         return 0;
     vol->sb.s_free_blocks = free_blocks;
     vol->sb.s_free_inodes = free_inodes;
-    if ((unmarked != 0 && ixfs_flush_bitmap(vol) != 0) || ixfs_flush_superblock(vol) != 0 ||
-        ixfs_cache_flush(vol) != 0) {
-        ixfs_enter_read_only(vol);
+    if (ixfs_commit(vol) != 0) {
+        if (!vol->read_only)
+            ixfs_enter_read_only(vol);
         return -1;
     }
     s->r->blocks_repaired = unmarked;
@@ -1277,14 +1249,11 @@ static void fsck_scan_init(struct fsck_scan *s, struct ixfs_volume *vol, struct 
  * The mount check.
  * ============================================================================ */
 
-/* What the mount check says of the volume. A listing that failed its checksum
- * is never "clean" or "repaired", writable or not. */
+/* What the mount check says of the volume. */
 const char *ixfs_mount_check_status(const struct ixfs_fsck_report *report, int rc)
 {
     if (rc != 0)
         return "read-only";
-    if (report->listing_checksum_errors != 0)
-        return "degraded";
     return report->repaired ? "repaired" : "clean";
 }
 
@@ -1375,9 +1344,6 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
              (uint64_t)report->bad_dirents, (uint64_t)vol->nwithheld);
 
 out:
-    if (rc == 0 && report->listing_checksum_errors)
-        klog(LOG_WARN, "ixfs", "IXFS: %u folder blocks fail their checksum: mounted writable, names not proven",
-             (uint64_t)report->listing_checksum_errors);
     klog(LOG_INFO, "ixfs", "IXFS: mount check %s: %u inodes, %u reads, %u KiB scratch",
          ixfs_mount_check_status(report, rc),
          (uint64_t)s.total_inodes, (uint64_t)report->reads, (uint64_t)report->scratch_kib);
@@ -1389,56 +1355,21 @@ out:
  * ixfs_fsck_volume -- the repair tool.
  * ============================================================================ */
 
-/* The journal, read before any repair. Nothing replays it (Q93), so an
- * interval not yet replayed holds writes the scan cannot see, and leaves the
- * evidence incomplete; a header or entry out of contract is counted. Either
- * stops every repair, and the journal itself is left as it is for the redo
- * journal's recovery. */
+/* The journal as the next mount would read it: a damaged one is counted, and
+ * one with blocks not yet in their places leaves the scan's evidence
+ * incomplete. Either stops every repair. A version 2 journal is never
+ * replayed, and says nothing. */
 static void fsck_check_journal(struct fsck_scan *s)
 {
-    struct ixfs_fsck_report *r = s->r;
-    uint32_t jbase = s->vol->sb.s_journal_start;
-    uint32_t jsize = s->vol->sb.s_journal_blocks;
-    const struct ixfs_journal_header *jh = (const struct ixfs_journal_header *)s->buf2;
-    uint32_t slot, head, guard = 0;
+    int state;
 
-    if (jbase == 0 || jsize < 2u || (uint64_t)jbase + jsize > s->data_start) {
-        r->journal_errors++;            /* every volume has one, below its data */
+    if (s->vol->sb.s_version < 3u)
         return;
-    }
-    s->buf2_ino_blk = 0;
-    if (fsck_read(s, jbase, s->buf2) != 0) {
-        r->incomplete = 1;
-        return;
-    }
-    switch (ixfs_journal_header_state(jh, jsize)) {
-    case IXFS_JH_NONE:
-    case IXFS_JH_EMPTY:
-        return;                         /* nothing to replay */
-    case IXFS_JH_BAD:
-        r->journal_errors++;            /* a damaged header, as the mount reads it */
-        return;
-    default:
-        r->incomplete = 1;              /* writes not yet replayed */
-        break;
-    }
-    slot = jh->jh_tail;
-    head = jh->jh_head;
-    while (slot != head && guard < jsize) {
-        const struct ixfs_journal_entry *je = (const struct ixfs_journal_entry *)s->buf;
-
-        if (fsck_read(s, jbase + slot, s->buf) != 0) {
-            r->incomplete = 1;
-            return;
-        }
-        if (!ixfs_fsck_journal_entry_valid(je->je_type, je->je_target, je->je_checksum,
-                                           je->je_data, 4080, s->total_blocks))
-            r->journal_errors++;
-        slot++;
-        if (slot >= jsize)
-            slot = 1;                   /* wrap (slot 0 is the header) */
-        guard++;
-    }
+    state = ixfs_journal_recover(s->vol, 0);
+    if (state == IXFS_JR_REFUSED)
+        s->r->journal_errors++;
+    else if (state != IXFS_JR_CLEAN)
+        s->r->incomplete = 1;
 }
 
 /* The refcount entries the disk keeps: the table holds IXFS_REFCOUNT_BLOCKS
@@ -1516,13 +1447,12 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
              "nothing can be proven clean");
     }
 
-    /* Cache coherence: flush dirty cached blocks so the on-disk image
-     * reflects current state, then scan the disk. A flush that fails leaves
-     * the disk older than the volume (a listing naming a new file may not be
-     * there), so the scan's evidence is incomplete and nothing is repaired. */
-    if (ixfs_cache_flush(vol) != 0) {
+    /* The scan reads the disk, so what is owed is committed first. When that
+     * fails, or left blocks only in the journal, the disk is older than the
+     * volume: the evidence is incomplete and nothing is repaired. */
+    if ((!vol->read_only && ixfs_commit(vol) != 0) || vol->j.nused != 0) {
         report->incomplete = 1;
-        klog(LOG_WARN, "fsck", "cache flush failed before scan; nothing will be repaired");
+        klog(LOG_WARN, "fsck", "the volume could not be committed before the scan; nothing will be repaired");
     }
 
     s.buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
@@ -1560,9 +1490,8 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
      * read, is unlike its checksum or has none is an error the repair leaves,
      * and no reason to refuse one, here as in the mount check, which reads no
      * file data: the inode that maps a block is what proves it in use, and
-     * marking it only keeps it from being handed out. A power cut in the
-     * middle of a write leaves such a sector. Folder and snapshot blocks are
-     * evidence, and the walk has read them. ---- */
+     * marking it only keeps it from being handed out. Folder and snapshot
+     * blocks are evidence, and the walk has read them. ---- */
     {
         struct ixfs_scrub_result scrub;
 
@@ -1650,7 +1579,8 @@ int ixfs_fsck(int fix, struct ixfs_fsck_report *report)
 
     if (!vol)
         return -1;
-    ixfs_vol_lock(vol);     /* the repair writes the tables the volume's users share */
+    if (ixfs_vol_lock(vol) != 0)    /* the repair writes the tables the volume's users share */
+        return -1;
     rc = ixfs_fsck_volume(vol, fix, report);
     ixfs_vol_unlock(vol);
     return rc;

@@ -537,6 +537,8 @@ void klog_set_deferred(int enabled);   /* Deferred-flush mode: batch in RAM unti
 #define KLOG_DEFER_DISABLED  0x2u      /* boot-end latch: dominant -- auto-enable suppressed */
 int  klog_defer_active(uint32_t state);/* effective deferral: ACTIVE set AND DISABLED clear */
 int  klog_slow_media_detected(void);   /* 1 if a flush exceeded KLOG_SLOW_MEDIA_MS (slow boot media) */
+struct vfs_node;
+int klog_lines_durable(struct vfs_node *f, uint32_t start, int written); /* may a cursor pass the lines added? */
 uint32_t klog_flush_window(uint64_t cur_seq, uint64_t cursor); /* bounded unflushed count (<= KLOG_RING_SIZE) */
 uint32_t klog_lost_count(uint64_t cur_seq, uint64_t cursor);   /* entries lost to ring overflow (> KLOG_RING_SIZE) */
 int  klog_dispatch_slot(const char *subsystem);  /* subsystem log slot, or -1 (kernel.log only); pure */

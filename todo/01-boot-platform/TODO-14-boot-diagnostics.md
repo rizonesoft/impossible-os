@@ -214,7 +214,7 @@ Capture a `panic_evidence` struct at fault time into a fixed physical page that 
 > - Scope boundary: §5 is the warm-reboot evidence page; full minidump (MEMORY.DMP) generation is `02-kernel-core/TODO-27`; the `X:\Crash\` path is owned by TODO-24 §7.
 > **Verified:** 2026-06-14 | ship `a59b8f64` (+ this review commit) | 7/9 items | build OK | smoke PASS + tests 2633
 > **Accepted:** [H] `0x80000` is only kernel-reserved, not bootloader/reboot-reserved (firmware/BOOTX64 can clobber it pre-restore on bare metal) -> XREF: 01-boot-platform/TODO-14 §14 (item: "Pin the page with `AllocatePages(AllocateAddress, EfiLoaderData, 1)` as the FIRST firmware call `efi_main` makes" at line 468). (RESOLVED 2026-08-30 by §14 commit `41753ca67`: the page is pinned ahead of every firmware call, `ClearScreen` included. The original pointer named a §5 item that does not exist; §14 is where the work landed.)
-> **Accepted:** [H] IXFS `vfs_flush` (C:\ fallback) does not `blkdev_sync`, so consume-after-flush can lose the retry copy (reason: FS-layer durability contract) -> XREF: 01-boot-platform/TODO-14 §12 (item: "last-panic.txt durability is parked on the IXFS owner: flush never reaches the device" at line 405). (RELOCATED 2026-08-30: the original pointer named a §5 item that does not exist; the live park now sits in §12 and carries the true owner, `05-storage-filesystems/TODO-06` §1 "**Flush must reach the DEVICE**".)
+> **Resolved:** [H] IXFS `vfs_flush` syncs the device, and consuming the crash record is durable behind it (2026-12-22, `05-storage-filesystems/TODO-06` §1)
 > **Quality reviewed:** 2026-06-14 | Codex 14x (design + test-coverage + adversarial + re-adversarial + adversarial-impl + consistency + perf) | 1C+6H+8M+1L fixed, 2H accepted-XREF | scope: kernel-code-quality
 
 ---
@@ -402,9 +402,7 @@ Win11 `ntbtlog.txt` records every driver/service that loaded or failed during bo
   - Absent AHCI or virtio-blk no longer returns `BOOT_DEGRADED` from its async wrapper, so an NVMe-only machine stops logging a spurious "Async storage init degraded".
 - [x] NVMe per-controller status: attempted-vs-usable through `nvme_probe_counts()` and `boot_probe_count_state()`, not the enabled count
   - Usable requires a supported sector size, a nonzero capacity (what blkdev registration requires), a successful sector-0 verification read (`nvme_create_io_queues` returns `NVME_IOQ_UNVERIFIED` on an error completion, timeout or no buffer) and a queue still active afterwards.
-- [/] last-panic.txt durability is parked on the IXFS owner: flush never reaches the device -> XREF: `05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §1` (item: "**Flush must reach the DEVICE**")
-  - Confirmed at source 2026-08-30: `ixfs_cache_flush` ([`src/kernel/fs/ixfs/ixfs_core.c:97`](../../src/kernel/fs/ixfs/ixfs_core.c)) writes dirty blocks with `blkdev_write` and returns without `blkdev_sync`, so the `flushed == 0` gate in `panic.c` retires the `0x80000` evidence page on an FS-cache write rather than a durable one.
-  - The owner item already exists and already carries the reciprocal park; nothing in this file can fix it without changing IXFS flush semantics for every caller.
+- [x] last-panic.txt is on the device before the crash record is retired: FAT32 and IXFS both sync it in `vfs_flush` (shipped in `05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §1`)
 - [x] Commit: `"diag: per-driver boot load records -- absent vs failed probes, NVMe usable count, ACPI and GFX"`
 - [x] Post-ship review fixes: `xhci_hid_probe_counts` reads usable before attempts, and `ahci_link_is_storage_attempt` keeps an enclosure bridge out of the AHCI attempted count
   - HID: each device's attempt precedes its usable increment, so the usable-first (acquire) read can never report usable above attempted while a hot-plug enumeration races the boot record.
