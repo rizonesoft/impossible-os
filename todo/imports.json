@@ -1685,6 +1685,12 @@
       "source": "impossible-sdk",
       "what": "1 more Windows function(s) of tier 1",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §22"
+    },
+    {
+      "id": "impossible-sdk-tier-3-waveoutgetposition",
+      "source": "impossible-sdk",
+      "what": "3 more Windows function(s) of tier 3",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §23"
     }
   ],
   "removed": [
