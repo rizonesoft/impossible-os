@@ -157,7 +157,6 @@ static int read_bitmap_free_space(struct ntfs_volume *vol)
  * Each entry at index N contains the uppercase equivalent of U+N.
  * ============================================================================ */
 
-#define NTFS_UPCASE_TABLE_SIZE  (65536 * 2)  /* 128 KB */
 #define NTFS_UPCASE_ENTRIES     65536
 
 static int read_upcase_table(struct ntfs_volume *vol)

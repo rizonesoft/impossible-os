@@ -31,6 +31,7 @@
 
 /* Page magic signatures */
 #define RCRD_MAGIC  0x44524352   /* "RCRD" */
+#define BAAD_MAGIC  0x44414142   /* "BAAD": a page found torn before */
 
 #define LOG_DEFAULT_PAGE_SIZE  4096
 
@@ -208,10 +209,15 @@ static int analysis_pass(struct ntfs_volume *vol,
             return NTFS_ERR_IO;
 
         magic = ntfs_le32(page_buf + 0x00);
-        if (magic != RCRD_MAGIC ||
-            ntfs_apply_fixup(page_buf, (uint32_t)vol->log_page_size,
-                             vol->bytes_per_sector) != NTFS_OK) {
-            /* Not a record page, or one not written whole -- skip */
+        if (magic == BAAD_MAGIC ||
+            (magic == RCRD_MAGIC && ntfs_apply_fixup(page_buf, (uint32_t)vol->log_page_size,
+                                                     vol->bytes_per_sector) != NTFS_OK)) {
+            /* What a torn page held is not known, so nothing may be forgotten. */
+            klog(LOG_ERROR, "ntfs", "recovery: the log page at %llu is torn", page_offset);
+            return NTFS_ERR_FIXUP;
+        }
+        if (magic != RCRD_MAGIC) {
+            /* Not a record page -- skip */
             scan_pos += vol->log_page_size;
             scanned_bytes += vol->log_page_size;
             continue;
@@ -334,299 +340,88 @@ static int analysis_pass(struct ntfs_volume *vol,
 }
 
 /* ============================================================================
- * Phase 2: Redo Pass
+ * Phases 2 and 3: Redo and Undo
  *
- * Walk forward through cached log records. For each record belonging to
- * a committed transaction, apply the redo operation to restore the
- * on-disk state.
+ * Redo walks forward and applies what committed transactions changed. Undo
+ * walks backward and puts back what the unfinished ones had changed. Both write
+ * the exact bytes the log holds, so either may run again.
  *
- * Operations are idempotent -- safe to reapply even if they were already
- * flushed to disk. The redo data contains the exact bytes to write.
- *
- * Supported redo operations:
- *   - INIT_FRS (0x02): write entire MFT record content
- *   - UPDATE_RESIDENT (0x07): patch bytes in a resident attribute
- *   - UPDATE_NONRES (0x08): patch bytes in a non-resident extent
- *   - SET_BITS_BITMAP (0x13): set bits in $Bitmap
- *   - CLEAR_BITS_BITMAP (0x14): clear bits in $Bitmap
- *   - ADD_IDX_ROOT (0x0C): add index entry to $INDEX_ROOT
- *   - DEL_IDX_ROOT (0x0D): delete index entry from $INDEX_ROOT
+ * A change that cannot be applied is an error. The log is then kept and the
+ * volume stays dirty: a change that was skipped would be lost with the log.
  * ============================================================================ */
 
-static int redo_pass(struct ntfs_volume *vol,
-                      struct recovery_txn *txn_table, int txn_count,
-                      struct log_record *records, int record_count)
+/* Put `len` bytes, `off` into a log record, where the record says they go: in a
+ * whole file record, or in one from record_off on. */
+static int apply_logged_bytes(struct ntfs_volume *vol, const struct log_record *lr, uint16_t op,
+                              uint16_t off, uint16_t len)
 {
-    int i;
-    int replayed = 0;
-    int skipped = 0;
+    int whole = op == NTFS_LOG_OP_INIT_FRS || op == NTFS_LOG_OP_DEALLOC_FRS;
+    uint32_t page_size = (uint32_t)vol->log_page_size;
+    uint32_t from = (uint32_t)(lr->file_offset % page_size) + off;
+    uint32_t to = whole ? 0u : lr->record_off;
+    struct ntfs_mft_header hdr;
+    uint8_t *page, *rec;
+    int rc = NTFS_OK;
 
-    klog(LOG_DEBUG, "ntfs", "recovery: redo pass (%d records)",
-         (uint64_t)record_count);
-
-    for (i = 0; i < record_count; i++) {
-        struct log_record *lr = &records[i];
-        struct recovery_txn *txn = NULL;
-        int j;
-
-        /* Find this record's transaction */
-        for (j = 0; j < txn_count; j++) {
-            if (txn_table[j].txn_id == lr->txn_id) {
-                txn = &txn_table[j];
-                break;
-            }
-        }
-
-        /* Only replay committed transactions */
-        if (!txn || txn->state != TXN_STATE_COMMITTED) {
-            skipped++;
-            continue;
-        }
-
-        /* Skip Noop and Compensation records */
-        if (lr->redo_op == NTFS_LOG_OP_NOOP ||
-            lr->redo_op == NTFS_LOG_OP_COMPENSATION) {
-            continue;
-        }
-
-        /* Apply redo operation.
-         * For the initial implementation, we log what WOULD be replayed.
-         * Actual byte-level replay requires reading the redo data from
-         * $LogFile and writing it to the target location. The target
-         * is identified by target_lcn (MFT inode) + record_off (attr offset).
-         *
-         * Since our journal engine (§13.1) stores redo data inline in the
-         * log records, we can read it back and apply it. */
-
-        switch (lr->redo_op) {
-        case NTFS_LOG_OP_INIT_FRS:
-            /* Full MFT record initialization -- the redo data contains
-             * the complete MFT record content to write. */
-            if (lr->redo_len > 0 && lr->target_lcn > 0) {
-                uint8_t *redo_data;
-                uint64_t target_lba;
-
-                redo_data = (uint8_t *)kmalloc(lr->redo_len);
-                if (redo_data) {
-                    if (recovery_log_read(vol,
-                            lr->file_offset + lr->redo_off,
-                            lr->redo_len, redo_data) >= 0) {
-                        /* Write to the target MFT record */
-                        if (ntfs_mft_inode_to_lba(vol, lr->target_lcn,
-                                                   &target_lba) == 0) {
-                            uint32_t sects = vol->frs_size /
-                                             vol->bytes_per_sector;
-                            blkdev_write(vol->dev, target_lba,
-                                         sects, redo_data);
-                            replayed++;
-                        }
-                    }
-                    kfree(redo_data);
-                }
-            }
-            break;
-
-        case NTFS_LOG_OP_UPDATE_RESIDENT:
-        case NTFS_LOG_OP_UPDATE_NONRES:
-            /* Partial update -- read target record, patch bytes, write back */
-            if (lr->redo_len > 0 && lr->target_lcn > 0) {
-                uint8_t *rec_buf;
-                uint8_t *redo_data;
-                uint64_t target_lba;
-
-                rec_buf = (uint8_t *)kmalloc(vol->frs_size);
-                redo_data = (uint8_t *)kmalloc(lr->redo_len);
-                if (rec_buf && redo_data) {
-                    if (ntfs_mft_inode_to_lba(vol, lr->target_lcn,
-                                               &target_lba) == 0) {
-                        uint32_t sects = vol->frs_size /
-                                         vol->bytes_per_sector;
-                        /* Read current record */
-                        if (blkdev_read(vol->dev, target_lba,
-                                        sects, rec_buf) == 0) {
-                            /* Read redo data from log */
-                            if (recovery_log_read(vol,
-                                    lr->file_offset + lr->redo_off,
-                                    lr->redo_len, redo_data) >= 0) {
-                                /* Patch at record_off */
-                                if (lr->record_off + lr->redo_len <=
-                                    vol->frs_size) {
-                                    ntfs_memcpy(rec_buf + lr->record_off,
-                                                redo_data, lr->redo_len);
-                                    blkdev_write(vol->dev, target_lba,
-                                                 sects, rec_buf);
-                                    replayed++;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (rec_buf) kfree(rec_buf);
-                if (redo_data) kfree(redo_data);
-            }
-            break;
-
-        case NTFS_LOG_OP_SET_BITS_BITMAP:
-        case NTFS_LOG_OP_CLEAR_BITS_BITMAP:
-        case NTFS_LOG_OP_ADD_IDX_ROOT:
-        case NTFS_LOG_OP_DEL_IDX_ROOT:
-        case NTFS_LOG_OP_ADD_IDX_ALLOC:
-        case NTFS_LOG_OP_DEL_IDX_ALLOC:
-        case NTFS_LOG_OP_CREATE_ATTR:
-        case NTFS_LOG_OP_DELETE_ATTR:
-        case NTFS_LOG_OP_SET_ATTR_SIZES:
-        case NTFS_LOG_OP_UPDATE_MAPPING:
-        case NTFS_LOG_OP_UPDATE_FN_ROOT:
-        case NTFS_LOG_OP_UPDATE_FN_ALLOC:
-            /* These operations require more complex handling.
-             * For now, log them and count as replayed (best-effort). */
-            klog(LOG_DEBUG, "ntfs",
-                 "recovery: redo op 0x%x at LSN %llu (txn %u)",
-                 (uint64_t)lr->redo_op, lr->lsn,
-                 (uint64_t)lr->txn_id);
-            replayed++;
-            break;
-
-        default:
-            klog(LOG_DEBUG, "ntfs",
-                 "recovery: unknown redo op 0x%x at LSN %llu",
-                 (uint64_t)lr->redo_op, lr->lsn);
-            break;
-        }
+    if ((!whole && op != NTFS_LOG_OP_UPDATE_RESIDENT) || len == 0 ||
+        from + len > page_size || to + len > vol->frs_size) {
+        klog(LOG_ERROR, "ntfs", "recovery: operation 0x%x at LSN %llu cannot be applied", (uint64_t)op, lr->lsn);
+        return NTFS_ERR_BAD_RECORD;
     }
 
-    klog(LOG_INFO, "ntfs",
-         "recovery: redo pass complete -- %d replayed, %d skipped",
-         (uint64_t)replayed, (uint64_t)skipped);
+    page = (uint8_t *)kmalloc(page_size);
+    rec = (uint8_t *)kmalloc(vol->frs_size);
+    /* The page is read whole: the ends of its sectors are kept in its header. */
+    if (!page || !rec ||
+        recovery_log_read(vol, lr->file_offset - lr->file_offset % page_size, page_size, page) != (int)page_size)
+        rc = NTFS_ERR_IO;
+    else if (ntfs_apply_fixup(page, page_size, vol->bytes_per_sector) != NTFS_OK)
+        rc = NTFS_ERR_FIXUP;
+    else if (whole)
+        ntfs_memset(rec, 0, vol->frs_size);
+    else
+        rc = ntfs_read_mft_record(vol, lr->target_lcn, rec, &hdr);
 
-    return replayed;
+    if (rc == NTFS_OK) {
+        ntfs_memcpy(rec + to, page + from, len);
+        rc = ntfs_write_mft_record(vol, lr->target_lcn, rec);
+    }
+    if (page)
+        kfree(page);
+    if (rec)
+        kfree(rec);
+    return rc;
 }
 
-/* ============================================================================
- * Phase 3: Undo Pass
- *
- * Walk backward through cached log records. For each record belonging to
- * an ACTIVE (uncommitted) transaction, apply the undo operation to roll
- * back the change.
- *
- * Undo operations mirror redo operations but restore the previous state.
- * The undo data contains the original bytes before the modification.
- * ============================================================================ */
-
-static int undo_pass(struct ntfs_volume *vol,
-                      struct recovery_txn *txn_table, int txn_count,
-                      struct log_record *records, int record_count)
+/* Apply every record of the transactions in `state`, forward to redo them or
+ * backward to undo them. Returns how many, or the first error. */
+static int replay_pass(struct ntfs_volume *vol, const struct recovery_txn *txn_table, int txn_count,
+                       const struct log_record *records, int record_count, uint32_t state)
 {
-    int i;
-    int rolled_back = 0;
+    int undo = state == TXN_STATE_ACTIVE;
+    int applied = 0;
+    int i, j, rc;
 
-    klog(LOG_DEBUG, "ntfs", "recovery: undo pass (%d records, reverse)",
-         (uint64_t)record_count);
+    for (i = 0; i < record_count; i++) {
+        const struct log_record *lr = &records[undo ? record_count - 1 - i : i];
+        uint16_t op = undo ? lr->undo_op : lr->redo_op;
 
-    /* Walk records in reverse order */
-    for (i = record_count - 1; i >= 0; i--) {
-        struct log_record *lr = &records[i];
-        struct recovery_txn *txn = NULL;
-        int j;
-
-        /* Find this record's transaction */
-        for (j = 0; j < txn_count; j++) {
-            if (txn_table[j].txn_id == lr->txn_id) {
-                txn = &txn_table[j];
-                break;
-            }
+        for (j = 0; j < txn_count && txn_table[j].txn_id != lr->txn_id; j++)
+            ;
+        if (j == txn_count) {
+            klog(LOG_ERROR, "ntfs", "recovery: transaction %u was not tracked", (uint64_t)lr->txn_id);
+            return NTFS_ERR_FULL;
         }
-
-        /* Only undo active (uncommitted) transactions */
-        if (!txn || txn->state != TXN_STATE_ACTIVE)
+        if (txn_table[j].state != state || op == NTFS_LOG_OP_NOOP || op == NTFS_LOG_OP_COMPENSATION)
             continue;
-
-        /* Skip Noop and Compensation records */
-        if (lr->undo_op == NTFS_LOG_OP_NOOP ||
-            lr->undo_op == NTFS_LOG_OP_COMPENSATION)
-            continue;
-
-        /* Apply undo operation -- same logic as redo but using undo data */
-        switch (lr->undo_op) {
-        case NTFS_LOG_OP_INIT_FRS:
-        case NTFS_LOG_OP_DEALLOC_FRS:
-            /* MFT record deallocation -- write the undo (original) data
-             * back to restore the previous MFT record content. */
-            if (lr->undo_len > 0 && lr->target_lcn > 0) {
-                uint8_t *undo_data;
-                uint64_t target_lba;
-
-                undo_data = (uint8_t *)kmalloc(lr->undo_len);
-                if (undo_data) {
-                    if (recovery_log_read(vol,
-                            lr->file_offset + lr->undo_off,
-                            lr->undo_len, undo_data) >= 0) {
-                        if (ntfs_mft_inode_to_lba(vol, lr->target_lcn,
-                                                   &target_lba) == 0) {
-                            uint32_t sects = vol->frs_size /
-                                             vol->bytes_per_sector;
-                            blkdev_write(vol->dev, target_lba,
-                                         sects, undo_data);
-                            rolled_back++;
-                        }
-                    }
-                    kfree(undo_data);
-                }
-            }
-            break;
-
-        case NTFS_LOG_OP_UPDATE_RESIDENT:
-        case NTFS_LOG_OP_UPDATE_NONRES:
-            /* Partial update undo -- restore original bytes */
-            if (lr->undo_len > 0 && lr->target_lcn > 0) {
-                uint8_t *rec_buf;
-                uint8_t *undo_data;
-                uint64_t target_lba;
-
-                rec_buf = (uint8_t *)kmalloc(vol->frs_size);
-                undo_data = (uint8_t *)kmalloc(lr->undo_len);
-                if (rec_buf && undo_data) {
-                    if (ntfs_mft_inode_to_lba(vol, lr->target_lcn,
-                                               &target_lba) == 0) {
-                        uint32_t sects = vol->frs_size /
-                                         vol->bytes_per_sector;
-                        if (blkdev_read(vol->dev, target_lba,
-                                        sects, rec_buf) == 0) {
-                            if (recovery_log_read(vol,
-                                    lr->file_offset + lr->undo_off,
-                                    lr->undo_len, undo_data) >= 0) {
-                                if (lr->record_off + lr->undo_len <=
-                                    vol->frs_size) {
-                                    ntfs_memcpy(rec_buf + lr->record_off,
-                                                undo_data, lr->undo_len);
-                                    blkdev_write(vol->dev, target_lba,
-                                                 sects, rec_buf);
-                                    rolled_back++;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (rec_buf) kfree(rec_buf);
-                if (undo_data) kfree(undo_data);
-            }
-            break;
-
-        default:
-            klog(LOG_DEBUG, "ntfs",
-                 "recovery: undo op 0x%x at LSN %llu (txn %u)",
-                 (uint64_t)lr->undo_op, lr->lsn,
-                 (uint64_t)lr->txn_id);
-            rolled_back++;
-            break;
-        }
+        rc = undo ? apply_logged_bytes(vol, lr, op, lr->undo_off, lr->undo_len)
+                  : apply_logged_bytes(vol, lr, op, lr->redo_off, lr->redo_len);
+        if (rc != NTFS_OK)
+            return rc;
+        applied++;
     }
-
-    klog(LOG_INFO, "ntfs",
-         "recovery: undo pass complete -- %d operations rolled back",
-         (uint64_t)rolled_back);
-
-    return rolled_back;
+    klog(LOG_INFO, "ntfs", undo ? "recovery: %d changes undone" : "recovery: %d changes redone", (uint64_t)applied);
+    return applied;
 }
 
 /* ============================================================================
@@ -669,11 +464,8 @@ static int clear_dirty_flag(struct ntfs_volume *vol)
         uint16_t flags = ntfs_le16(vi_data + VOLUME_INFO_FLAGS_OFF);
 
         if (flags & NTFS_VOLUME_FLAG_DIRTY) {
-            flags &= ~NTFS_VOLUME_FLAG_DIRTY;
+            flags &= (uint16_t)~NTFS_VOLUME_FLAG_DIRTY;
             ntfs_le16_write(vi_data + VOLUME_INFO_FLAGS_OFF, flags);
-
-            /* Apply USA regeneration and write record back */
-            ntfs_regenerate_fixup(rec, vol->frs_size, vol->bytes_per_sector);
 
             rc = ntfs_write_mft_record(vol, NTFS_INODE_VOLUME, rec);
             if (rc != NTFS_OK) {
@@ -684,9 +476,9 @@ static int clear_dirty_flag(struct ntfs_volume *vol)
                 return rc;
             }
 
-            vol->volume_dirty = 0;
             klog(LOG_INFO, "ntfs", "Volume dirty flag cleared");
         }
+        vol->volume_dirty = 0;
     }
 
     kfree(rec);
@@ -807,10 +599,11 @@ int ntfs_recovery_replay(struct ntfs_volume *vol)
          (uint64_t)active_count);
 
     /* ---- Phase 2: Redo ---- */
-    redo_count = redo_pass(vol, txn_table, txn_count, records, record_count);
+    redo_count = replay_pass(vol, txn_table, txn_count, records, record_count, TXN_STATE_COMMITTED);
 
     /* ---- Phase 3: Undo ---- */
-    undo_count = undo_pass(vol, txn_table, txn_count, records, record_count);
+    undo_count = redo_count < 0 ? redo_count :
+                 replay_pass(vol, txn_table, txn_count, records, record_count, TXN_STATE_ACTIVE);
 
     /* Free recovery tables */
     kfree(txn_table);
@@ -819,13 +612,11 @@ int ntfs_recovery_replay(struct ntfs_volume *vol)
     /* ---- What was replayed, then the log, then the dirty flag ----
      * Each is on the disk before the next, so a cut or an error at any point
      * leaves a volume that is recovered again. */
-    rc = blkdev_sync(vol->dev) == 0 ? reset_logfile(vol) : NTFS_ERR_IO;
+    rc = undo_count < 0 ? undo_count : NTFS_OK;
+    if (rc == NTFS_OK)
+        rc = blkdev_sync(vol->dev) == 0 ? reset_logfile(vol) : NTFS_ERR_IO;
     if (rc == NTFS_OK)
         rc = clear_dirty_flag(vol);
-
-    /* Invalidate MFT cache since records may have changed */
-    if (vol->mft_cache_loaded)
-        ntfs_cache_invalidate(vol, 0);
 
     if (rc != NTFS_OK) {
         klog(LOG_ERROR, "ntfs", "recovery: not finished, the volume stays dirty (rc=%d)", (uint64_t)rc);

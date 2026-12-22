@@ -31,32 +31,38 @@
  * attribute (mft_bitmap_runs) instead of inode 6's $Bitmap.
  * ============================================================================ */
 
+/* Where a byte of a file lies on the disk, by its runs, or -1 where no run has
+ * a cluster for it. */
+static int runs_disk_byte(const struct ntfs_volume *vol, const struct ntfs_data_run *runs, int run_count,
+                          uint64_t byte_offset, uint64_t *disk_byte)
+{
+    uint64_t vcn = byte_offset / vol->cluster_size;
+    int i;
+
+    for (i = 0; i < run_count; i++) {
+        if (vcn < runs[i].vcn_start || vcn - runs[i].vcn_start >= runs[i].length)
+            continue;
+        if (runs[i].lcn == NTFS_LCN_SPARSE)
+            return -1;
+        *disk_byte = (runs[i].lcn + (vcn - runs[i].vcn_start)) * vol->cluster_size + byte_offset % vol->cluster_size;
+        return 0;
+    }
+    return -1;
+}
+
 /* Map a byte offset within $MFT's $BITMAP to a disk LBA */
 static int mft_bitmap_offset_to_lba(struct ntfs_volume *vol,
                                      uint64_t byte_offset,
                                      uint64_t *out_lba,
                                      uint32_t *out_sector_offset)
 {
-    uint64_t cluster_off = byte_offset / vol->cluster_size;
-    uint64_t in_cluster  = byte_offset % vol->cluster_size;
-    uint64_t vcn = 0;
-    int i;
+    uint64_t disk_byte;
 
-    for (i = 0; i < vol->mft_bitmap_run_count; i++) {
-        uint64_t run_len = vol->mft_bitmap_runs[i].length;
-        if (cluster_off < vcn + run_len) {
-            uint64_t lcn = vol->mft_bitmap_runs[i].lcn;
-            if (lcn == NTFS_LCN_SPARSE)
-                return -1;
-            uint64_t disk_cluster = lcn + (cluster_off - vcn);
-            uint64_t disk_byte = disk_cluster * vol->cluster_size + in_cluster;
-            *out_lba = disk_byte / vol->bytes_per_sector;
-            *out_sector_offset = (uint32_t)(disk_byte % vol->bytes_per_sector);
-            return 0;
-        }
-        vcn += run_len;
-    }
-    return -1;
+    if (runs_disk_byte(vol, vol->mft_bitmap_runs, vol->mft_bitmap_run_count, byte_offset, &disk_byte) != 0)
+        return -1;
+    *out_lba = disk_byte / vol->bytes_per_sector;
+    *out_sector_offset = (uint32_t)(disk_byte % vol->bytes_per_sector);
+    return 0;
 }
 
 /* Read one byte from $MFT's $BITMAP */
@@ -109,26 +115,13 @@ static int mft_bitmap_write_byte(struct ntfs_volume *vol,
 int ntfs_mft_inode_to_lba(struct ntfs_volume *vol, uint64_t inode,
                              uint64_t *out_lba)
 {
-    uint64_t byte_offset = inode * (uint64_t)vol->frs_size;
-    uint64_t cluster_off = byte_offset / vol->cluster_size;
-    uint64_t in_cluster  = byte_offset % vol->cluster_size;
-    uint64_t vcn = 0;
-    int i;
+    uint64_t disk_byte;
 
-    for (i = 0; i < vol->mft_data_run_count; i++) {
-        uint64_t run_len = vol->mft_data_runs[i].length;
-        if (cluster_off < vcn + run_len) {
-            uint64_t lcn = vol->mft_data_runs[i].lcn;
-            if (lcn == NTFS_LCN_SPARSE)
-                return -1;
-            uint64_t disk_cluster = lcn + (cluster_off - vcn);
-            uint64_t disk_byte = disk_cluster * vol->cluster_size + in_cluster;
-            *out_lba = disk_byte / vol->bytes_per_sector;
-            return 0;
-        }
-        vcn += run_len;
-    }
-    return -1;
+    if (inode > NTFS_MAX_CLUSTERS ||
+        runs_disk_byte(vol, vol->mft_data_runs, vol->mft_data_run_count, inode * vol->frs_size, &disk_byte) != 0)
+        return -1;
+    *out_lba = disk_byte / vol->bytes_per_sector;
+    return 0;
 }
 
 /* ============================================================================
@@ -179,6 +172,17 @@ int ntfs_mft_alloc_load(struct ntfs_volume *vol)
     if (run_count <= 0) {
         kfree(mft_buf);
         klog(LOG_ERROR, "ntfs", "$MFT $DATA has no data runs");
+        return NTFS_ERR_BAD_MAGIC;
+    }
+    /* The map begins with the first record and has no holes. It may end before
+     * the last one, when the rest is in extension records: those records are
+     * then errors, not other clusters. */
+    for (i = 0; i < run_count && temp_runs[i].lcn != NTFS_LCN_SPARSE; i++)
+        ;
+    if (i < run_count || temp_runs[0].vcn_start != 0 ||
+        temp_runs[0].length * vol->cluster_size < NTFS_FIRST_RUN_RECORDS * vol->frs_size) {
+        kfree(mft_buf);
+        klog(LOG_ERROR, "ntfs", "$MFT $DATA does not map the first records");
         return NTFS_ERR_BAD_MAGIC;
     }
 
@@ -271,6 +275,40 @@ int ntfs_mft_alloc_load(struct ntfs_volume *vol)
 /* Number of clusters to add in each expansion (16 clusters = 64 KiB @4K cls,
  * which is 64 MFT records at 1024 bytes/record). */
 #define MFT_EXTEND_CLUSTERS  16
+
+/* Put a new map of the MFT in the MFT's own record. NTFS_ERR_IO: the write may
+ * have reached the disk. Any other error: nothing was written. */
+static int mft_write_map(struct ntfs_volume *vol, const struct ntfs_data_run *runs, int run_count, uint64_t size)
+{
+    const struct ntfs_data_run *last = &runs[run_count - 1];
+    uint8_t *rec = (uint8_t *)kmalloc(vol->frs_size);
+    uint8_t run_buf[512];
+    struct ntfs_mft_header hdr;
+    const uint8_t *found;
+    int encoded, rc = NTFS_ERR_FULL;
+
+    if (!rec)
+        return NTFS_ERR_FULL;
+    found = ntfs_read_mft_record(vol, NTFS_INODE_MFT, rec, &hdr) == NTFS_OK ?
+            ntfs_attr_find(rec, &hdr, NTFS_ATTR_DATA, NULL) : NULL;
+    encoded = ntfs_encode_data_runs(runs, run_count, run_buf, (int)sizeof(run_buf));
+    if (found && found[0x08] != 0 && encoded > 0) {
+        uint8_t *attr = rec + (found - rec);
+        uint32_t length = ntfs_le32(attr + 0x04), at = ntfs_le16(attr + 0x20);
+
+        if (at + (uint32_t)encoded <= length) {
+            ntfs_le64_write(attr + 0x18, last->vcn_start + last->length - 1u);
+            ntfs_le64_write(attr + 0x28, (last->vcn_start + last->length) * vol->cluster_size);
+            ntfs_le64_write(attr + 0x30, size);
+            ntfs_le64_write(attr + 0x38, size);
+            ntfs_memset(attr + at, 0, length - at);
+            ntfs_memcpy(attr + at, run_buf, (uint32_t)encoded);
+            rc = ntfs_write_mft_record(vol, NTFS_INODE_MFT, rec) == NTFS_OK ? NTFS_OK : NTFS_ERR_IO;
+        }
+    }
+    kfree(rec);
+    return rc;
+}
 
 static int ntfs_mft_extend(struct ntfs_volume *vol)
 {
@@ -392,114 +430,53 @@ static int ntfs_mft_extend(struct ntfs_volume *vol)
         kfree(rec);
     }
 
-    /* --- Try to merge with the last run if adjacent --- */
-    if (vol->mft_data_run_count > 0) {
-        struct ntfs_data_run *last = &vol->mft_data_runs[
-            vol->mft_data_run_count - 1];
-        if (last->lcn + last->length == new_lcn) {
-            /* Adjacent -- just extend the last run */
-            last->length += new_clusters;
-            goto update_sizes;
-        }
-    }
-
-    /* --- Append new run to in-memory array --- */
+    /* The new map is made beside the old one, written to $MFT's own record, and
+     * only then used. Until then nothing has changed but the free clusters. */
     {
-        int new_count = vol->mft_data_run_count + 1;
-        uint32_t new_size = (uint32_t)(new_count *
-                            sizeof(struct ntfs_data_run));
+        int new_count = vol->mft_data_run_count;
+        uint64_t new_size = vol->mft_data_size + new_bytes;
+        uint64_t new_total = new_size / vol->frs_size;
+        uint64_t bitmap_bytes = (new_total + 7) / 8;
         struct ntfs_data_run *new_arr =
-            (struct ntfs_data_run *)kmalloc(new_size);
-        if (!new_arr) {
-            ntfs_free_clusters(vol, new_lcn, new_clusters);
-            return NTFS_ERR_IO;
+            (struct ntfs_data_run *)kmalloc((uint32_t)(new_count + 1) * sizeof(struct ntfs_data_run));
+        struct ntfs_data_run *old_arr = vol->mft_data_runs, *last;
+        uint64_t bitmap_end;
+        int rc = NTFS_ERR_IO;
+
+        if (new_arr && new_count > 0) {
+            for (i = 0; i < (uint32_t)new_count; i++)
+                new_arr[i] = old_arr[i];
+            last = &new_arr[new_count - 1];
+            if (last->lcn + last->length == new_lcn) {
+                last->length += new_clusters;
+            } else {
+                new_arr[new_count].vcn_start = last->vcn_start + last->length;
+                new_arr[new_count].lcn = new_lcn;
+                new_arr[new_count].length = new_clusters;
+                new_count++;
+            }
+            /* Every new record needs a bit that has a place on the disk. */
+            rc = runs_disk_byte(vol, vol->mft_bitmap_runs, vol->mft_bitmap_run_count, bitmap_bytes - 1u,
+                                &bitmap_end) == 0 ? NTFS_OK : NTFS_ERR_FULL;
         }
-
-        /* Copy old runs */
-        for (i = 0; i < (uint32_t)vol->mft_data_run_count; i++)
-            new_arr[i] = vol->mft_data_runs[i];
-
-        /* Append new run */
-        new_arr[vol->mft_data_run_count].vcn_start =
-            vol->mft_data_size / (uint64_t)vol->cluster_size;
-        new_arr[vol->mft_data_run_count].lcn = new_lcn;
-        new_arr[vol->mft_data_run_count].length = new_clusters;
-
-        /* Swap arrays */
-        if (vol->mft_data_runs)
-            kfree(vol->mft_data_runs);
+        if (rc == NTFS_OK)
+            rc = mft_write_map(vol, new_arr, new_count, new_size);
+        if (rc != NTFS_OK) {
+            klog(LOG_ERROR, "ntfs", "MFT extend: the new map was not kept (rc=%d)", (uint64_t)rc);
+            if (new_arr)
+                kfree(new_arr);
+            /* After a failed write the disk may name the clusters: they stay taken. */
+            if (rc != NTFS_ERR_IO || !new_arr)
+                ntfs_free_clusters(vol, new_lcn, new_clusters);
+            return rc;
+        }
         vol->mft_data_runs = new_arr;
         vol->mft_data_run_count = new_count;
-    }
-
-update_sizes:
-    /* Update in-memory totals */
-    vol->mft_data_size += new_bytes;
-    vol->mft_total_records = vol->mft_data_size / (uint64_t)vol->frs_size;
-
-    /* --- Extend MFT bitmap to cover new records --- */
-    {
-        uint64_t needed_bm_bytes = (vol->mft_total_records + 7) / 8;
-        if (needed_bm_bytes > vol->mft_bitmap_size)
-            vol->mft_bitmap_size = needed_bm_bytes;
-    }
-
-    /* --- Update $MFT's $DATA attribute on disk ---
-     * Re-read inode 0 ($MFT), re-encode the data runs, and write back. */
-    {
-        uint8_t *mft_rec = (uint8_t *)kmalloc(vol->frs_size);
-        struct ntfs_mft_header mft_hdr;
-
-        if (!mft_rec) {
-            klog(LOG_WARN, "ntfs",
-                 "MFT extend: no memory for $MFT update (in-memory OK)");
-            return NTFS_OK;  /* In-memory state is fine, disk update deferred */
-        }
-
-        if (ntfs_read_mft_record(vol, NTFS_INODE_MFT,
-                                  mft_rec, &mft_hdr) == NTFS_OK) {
-            /* Find $DATA attribute and update its data runs + sizes */
-            const uint8_t *data_attr = ntfs_attr_find(
-                mft_rec, &mft_hdr, NTFS_ATTR_DATA, NULL);
-            if (data_attr) {
-                uint32_t attr_off = (uint32_t)(data_attr - mft_rec);
-                uint8_t *attr = mft_rec + attr_off;
-
-                /* Re-encode data runs */
-                uint8_t run_buf[512];
-                int encoded = ntfs_encode_data_runs(
-                    vol->mft_data_runs, vol->mft_data_run_count,
-                    run_buf, (int)sizeof(run_buf));
-
-                uint16_t dr_off = ntfs_le16(attr + 0x20);
-                uint32_t old_attr_len = ntfs_le32(attr + 0x04);
-
-                /* Sizes and runs change together or not at all. */
-                if (encoded > 0 && dr_off + (uint32_t)encoded <= old_attr_len) {
-                    const struct ntfs_data_run *last = &vol->mft_data_runs[vol->mft_data_run_count - 1];
-                    uint64_t new_data_size = vol->mft_data_size;
-                    uint64_t new_alloc = vol->mft_total_records *
-                                        (uint64_t)vol->frs_size;
-                    /* round alloc up to cluster boundary */
-                    new_alloc = ((new_alloc + vol->cluster_size - 1) /
-                                 vol->cluster_size) * vol->cluster_size;
-
-                    ntfs_le64_write(attr + 0x18, last->vcn_start + last->length - 1u);
-
-                    /* Update alloc/real/init sizes */
-                    ntfs_le64_write(attr + 0x28, new_alloc);
-                    ntfs_le64_write(attr + 0x30, new_data_size);
-                    ntfs_le64_write(attr + 0x38, new_data_size);
-
-                    /* Copy encoded runs over old runs */
-                    ntfs_memset(attr + dr_off, 0, old_attr_len - dr_off);
-                    ntfs_memcpy(attr + dr_off, run_buf, (uint32_t)encoded);
-
-                    ntfs_write_mft_record(vol, NTFS_INODE_MFT, mft_rec);
-                }
-            }
-        }
-        kfree(mft_rec);
+        vol->mft_data_size = new_size;
+        vol->mft_total_records = new_total;
+        if (bitmap_bytes > vol->mft_bitmap_size)
+            vol->mft_bitmap_size = bitmap_bytes;
+        kfree(old_arr);
     }
 
     klog(LOG_INFO, "ntfs",
@@ -765,6 +742,7 @@ retry_scan:
              "Failed to write new MFT record at inode %llu", inode);
         return 0;
     }
+    ntfs_cache_invalidate(vol, inode);
 
     kfree(rec);
 
@@ -866,6 +844,7 @@ int ntfs_free_mft_record(struct ntfs_volume *vol, uint64_t inode)
         kfree(rec);
         return NTFS_ERR_IO;
     }
+    ntfs_cache_invalidate(vol, inode);
 
     kfree(rec);
 

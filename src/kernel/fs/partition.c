@@ -1097,6 +1097,7 @@ void partition_mount_filesystems(int active_slot)
              * the volume is not mounted. */
             if (ntfs_mft_alloc_load(ntfs_vol) != NTFS_OK && ntfs_vol->mft_data_run_count == 0) {
                 klog(LOG_ERROR, "ntfs", "%s: the MFT's own run list is damaged; not mounted", name);
+                ntfs_volume_free(ntfs_vol);
                 continue;
             }
 

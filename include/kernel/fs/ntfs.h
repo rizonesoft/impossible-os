@@ -92,6 +92,8 @@ struct ntfs_volume {
     uint64_t mft_cache_misses;             /* Telemetry: cache misses */
     uint64_t mft_cache_evictions;          /* Telemetry: LRU evictions */
     uint8_t  mft_cache_loaded;             /* 1 if cache is initialized */
+    spinlock_t mft_cache_lock;             /* Guards the entries and the counters above */
+    uint64_t mft_cache_writes;             /* Counts invalidations: a read that raced one is not kept */
 
     /* ---- $LogFile Journal (§13.1) ---- */
     struct ntfs_data_run *log_runs;        /* $LogFile data runs */
@@ -125,6 +127,9 @@ struct ntfs_volume {
  * The volume struct is allocated via kmalloc (< 100 bytes). */
 struct ntfs_volume *ntfs_init(const struct blkdev *dev);
 
+/* Release a volume that nothing uses, with all that was loaded for it. */
+void ntfs_volume_free(struct ntfs_volume *vol);
+
 /* Check if sector 0 of a block device contains a valid NTFS OEM ID.
  * Used by the partition scanner to identify NTFS partitions.
  * Returns 1 if NTFS, 0 otherwise. */
@@ -140,6 +145,8 @@ int ntfs_probe(const uint8_t *sector);
  * Non-fatal: individual failures are logged but don't abort mount.
  * Call after ntfs_init() and ntfs_bitmap_load(). */
 int ntfs_load_sysfiles(struct ntfs_volume *vol);
+
+#define NTFS_UPCASE_TABLE_SIZE  (65536 * 2)  /* 128 KB */
 
 /* Return the uppercase equivalent of a Unicode code point.
  * Uses the $UpCase table if loaded, falls back to ASCII towupper. */
@@ -210,6 +217,9 @@ int ntfs_read_mft_record_raw(struct ntfs_volume *vol, uint64_t inode,
 /* Initialize the MFT record cache. Call after ntfs_init().
  * cache_size: number of entries (0 = use default of 64). */
 int ntfs_cache_init(struct ntfs_volume *vol, uint32_t cache_size);
+
+/* Release the cache of a volume that nothing uses. */
+void ntfs_cache_free(struct ntfs_volume *vol);
 
 /* Invalidate a specific inode's cache entry (e.g., after write). */
 void ntfs_cache_invalidate(struct ntfs_volume *vol, uint64_t inode);
@@ -1225,7 +1235,8 @@ struct ntfs_txn {
 int ntfs_journal_init(struct ntfs_volume *vol);
 
 /* Where the restart area of a restart page begins, or -1 when its pages are not
- * the 4 KiB every one is read as, or the area does not lie in the page. */
+ * the 4 KiB every one is read as, or the area or a client it declares does not
+ * lie in the page. */
 int ntfs_log_restart_area(const uint8_t *page);
 
 /* Write [offset, offset + length) of a file into the clusters of its runs, from

@@ -1,6 +1,6 @@
 {
-  "total_suites": 4583,
-  "total_assertions": 27950,
+  "total_suites": 4586,
+  "total_assertions": 27989,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -79,7 +79,7 @@
     {"file": "test_nt_misc.c", "suites": 10, "assertions": 40},
     {"file": "test_nt_sync.c", "suites": 14, "assertions": 89},
     {"file": "test_nt_types.c", "suites": 52, "assertions": 215},
-    {"file": "test_ntfs_parse.c", "suites": 16, "assertions": 129},
+    {"file": "test_ntfs_parse.c", "suites": 19, "assertions": 168},
     {"file": "test_nvme.c", "suites": 8, "assertions": 35},
     {"file": "test_ob.c", "suites": 60, "assertions": 385},
     {"file": "test_panic.c", "suites": 41, "assertions": 107},

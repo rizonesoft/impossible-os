@@ -12,6 +12,7 @@
 #include "kernel/fs/ntfs_internal.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/mm/heap.h"
+#include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 
 /* ---- Probe: check if sector 0 has NTFS OEM ID ---- */
@@ -167,4 +168,24 @@ struct ntfs_volume *ntfs_init(const struct blkdev *dev)
          vol->volume_serial);
 
     return vol;
+}
+
+void ntfs_volume_free(struct ntfs_volume *vol)
+{
+    if (!vol)
+        return;
+    ntfs_cache_free(vol);
+    if (vol->bitmap_data)
+        pmm_free_contiguous((uintptr_t)mm_hhdm_to_phys(vol->bitmap_data), vol->bitmap_data_pages);
+    if (vol->upcase_table)
+        pmm_free_contiguous((uintptr_t)mm_hhdm_to_phys(vol->upcase_table), (NTFS_UPCASE_TABLE_SIZE + 4095u) / 4096u);
+    if (vol->bitmap_runs)
+        kfree(vol->bitmap_runs);
+    if (vol->mft_data_runs)
+        kfree(vol->mft_data_runs);
+    if (vol->mft_bitmap_runs)
+        kfree(vol->mft_bitmap_runs);
+    if (vol->log_runs)
+        kfree(vol->log_runs);
+    kfree(vol);
 }

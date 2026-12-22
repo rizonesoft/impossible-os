@@ -255,7 +255,7 @@ int64_t ntfs_read_compressed_data(struct ntfs_volume *vol,
         uint64_t avail = cu_bytes - offset_in_cu;
         uint64_t chunk;
         int ri;
-        uint64_t cu_disk_clusters = 0;
+        uint64_t cu_disk_clusters = 0, covered = 0, needed;
         int cu_is_sparse = 1;
 
         if (want > avail)
@@ -278,18 +278,22 @@ int64_t ntfs_read_compressed_data(struct ntfs_volume *vol,
             if (run_end <= cu_start_vcn || run_start >= cu_end_vcn)
                 continue;
 
-            if (runs[ri].lcn != NTFS_LCN_SPARSE) {
-                /* Non-sparse run overlapping this CU */
-                uint64_t overlap_start = (run_start > cu_start_vcn) ?
-                                          run_start : cu_start_vcn;
-                uint64_t overlap_end = (run_end < cu_end_vcn) ?
-                                        run_end : cu_end_vcn;
-                uint64_t overlap = overlap_end - overlap_start;
+            {
+                uint64_t overlap = (run_end < cu_end_vcn ? run_end : cu_end_vcn) -
+                                   (run_start > cu_start_vcn ? run_start : cu_start_vcn);
 
-                cu_is_sparse = 0;
-                cu_disk_clusters += overlap;
+                covered += overlap;
+                if (runs[ri].lcn != NTFS_LCN_SPARSE) {
+                    cu_is_sparse = 0;
+                    cu_disk_clusters += overlap;
+                }
             }
         }
+
+        /* A hole is a run that says so. Clusters that no run names are damage. */
+        needed = (real_size - cu_start_vcn * cluster_size + cluster_size - 1u) / cluster_size;
+        if (covered < (needed < cu_clusters ? needed : cu_clusters))
+            return -1;
 
         if (cu_is_sparse) {
             /* Entire CU is sparse -- fill with zeros */

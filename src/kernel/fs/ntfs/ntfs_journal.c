@@ -142,13 +142,30 @@ int ntfs_log_restart_area(const uint8_t *page)
 {
     uint16_t area = ntfs_le16(page + RSTR_RESTART_AREA_OFF);
     uint32_t fixups_end = ntfs_le16(page + 0x04) + 2u * ntfs_le16(page + 0x06);
+    uint32_t clients, first;
 
     if (ntfs_le32(page + RSTR_SYSTEM_PAGE_SIZE_OFF) != LOG_DEFAULT_PAGE_SIZE ||
         ntfs_le32(page + RSTR_LOG_PAGE_SIZE_OFF) != LOG_DEFAULT_PAGE_SIZE ||
         area < RSTR_HEADER_SIZE || area < fixups_end || (area & 7u) != 0 ||
         area > LOG_DEFAULT_PAGE_SIZE - RESTART_AREA_SIZE)
         return -1;
+    clients = ntfs_le16(page + area + RESTART_LOG_CLIENTS_OFF);
+    first = ntfs_le16(page + area + RESTART_CLIENT_ARRAY_OFF);
+    if (clients != 0 && (first < RESTART_AREA_SIZE || (first & 7u) != 0 ||
+                         area + first + clients * CLIENT_RECORD_SIZE > LOG_DEFAULT_PAGE_SIZE))
+        return -1;
     return area;
+}
+
+/* Whether a page of the log was never written, or was emptied: all of it is one
+ * byte, 0 or 0xFF. */
+static int log_page_blank(const uint8_t *page)
+{
+    uint32_t i;
+
+    for (i = 1; i < LOG_DEFAULT_PAGE_SIZE && page[i] == page[0]; i++)
+        ;
+    return i == LOG_DEFAULT_PAGE_SIZE && (page[0] == 0 || page[0] == 0xFF);
 }
 
 /* Read the newer of the two restart pages that are whole, and give where its
@@ -158,24 +175,28 @@ int ntfs_log_restart_area(const uint8_t *page)
 static int log_read_restart(struct ntfs_volume *vol, uint8_t *page, uint32_t *copy)
 {
     uint64_t lsn, best_lsn = 0;
-    uint32_t i, magic, blank = 0;
+    uint32_t i, blank = 0;
     int area, best = NTFS_ERR_BAD_MAGIC;
 
-    /* The second pass over the better copy leaves it in the page. */
+    /* The second read of the better copy leaves it in the page, and must pass
+     * every check again. */
     for (i = 0; i < 3; i++) {
         uint32_t n = i < 2 ? i : *copy;
 
-        if (i == 2 && best < 0)
-            break;
+        if (i == 2) {
+            if (best < 0)
+                break;
+            best = NTFS_ERR_BAD_MAGIC;
+            blank = 0;
+        }
         if (log_read(vol, n * LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) != LOG_DEFAULT_PAGE_SIZE) {
-            if (best < 0 || i == 2)
+            if (best < 0)
                 best = NTFS_ERR_IO;
             continue;
         }
-        magic = ntfs_le32(page);
-        if (magic == 0 || magic == 0xFFFFFFFFu)
-            blank++;
-        if (magic != RSTR_MAGIC || ntfs_apply_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector) != NTFS_OK)
+        blank += log_page_blank(page) ? 1u : 0u;
+        if (ntfs_le32(page) != RSTR_MAGIC ||
+            ntfs_apply_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector) != NTFS_OK)
             continue;
         area = ntfs_log_restart_area(page);
         if (area < 0)
@@ -205,8 +226,7 @@ int ntfs_log_set_restart(struct ntfs_volume *vol, uint64_t lsn, int forget)
         uint32_t client = (uint32_t)area + ntfs_le16(page + area + RESTART_CLIENT_ARRAY_OFF);
 
         ntfs_le64_write(page + area + RESTART_CURRENT_LSN_OFF, lsn);
-        if (forget && ntfs_le16(page + area + RESTART_LOG_CLIENTS_OFF) != 0 &&
-            client >= (uint32_t)area + RESTART_AREA_SIZE && client <= LOG_DEFAULT_PAGE_SIZE - CLIENT_RECORD_SIZE) {
+        if (forget && ntfs_le16(page + area + RESTART_LOG_CLIENTS_OFF) != 0) {
             ntfs_le64_write(page + client + CLIENT_OLDEST_LSN_OFF, lsn);
             ntfs_le64_write(page + client + CLIENT_RESTART_LSN_OFF, lsn);
         }

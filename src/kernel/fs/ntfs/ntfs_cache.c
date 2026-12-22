@@ -179,69 +179,57 @@ static int cache_find_victim(const struct ntfs_volume *vol)
 int ntfs_read_mft_record(struct ntfs_volume *vol, uint64_t inode,
                          void *buf, struct ntfs_mft_header *hdr)
 {
+    uint64_t flags;
+    uint64_t writes;
     int idx;
     int rc;
 
     if (!vol || !buf || !hdr)
         return NTFS_ERR_IO;
 
-    /* If cache not initialized, fall through to raw reader */
-    if (!vol->mft_cache_loaded || !vol->mft_cache)
-        return ntfs_read_mft_record_raw(vol, inode, buf, hdr);
-
-    /* ---- Cache Lookup ---- */
+    /* An entry is found and copied under the lock: another CPU may take it for
+     * another record at any other time. */
+    spin_lock_irqsave(&vol->mft_cache_lock, &flags);
     idx = cache_find(vol, inode);
     if (idx >= 0) {
         struct ntfs_mft_cache_entry *e = &vol->mft_cache[idx];
 
-        /* Copy cached record to caller's buffer */
         ntfs_memcpy(buf, e->record_buf, vol->frs_size);
         *hdr = e->hdr;
-
-        /* Update LRU counter */
         e->access_counter = ++g_access_counter;
         vol->mft_cache_hits++;
-
+        spin_unlock_irqrestore(&vol->mft_cache_lock, flags);
         return NTFS_OK;
     }
-
-    /* ---- Cache Miss: Read from disk ---- */
     vol->mft_cache_misses++;
+    writes = vol->mft_cache_writes;
+    spin_unlock_irqrestore(&vol->mft_cache_lock, flags);
 
+    /* A record is checked and its sector ends put back with or without a cache. */
     rc = ntfs_read_mft_record_raw(vol, inode, buf, hdr);
     if (rc != NTFS_OK)
         return rc;
-
-    /* Apply fixup before caching (callers expect fixup-verified data) */
     rc = ntfs_apply_fixup(buf, vol->frs_size, vol->bytes_per_sector);
-    if (rc != NTFS_OK) {
-        /* Fixup failed -- return the record but don't cache it */
+    if (rc != NTFS_OK || !vol->mft_cache_loaded)
         return rc;
-    }
 
-    /* ---- Store in Cache ---- */
-    idx = cache_find_victim(vol);
+    /* Keep it, unless another CPU has, or a record was written since the read. */
+    spin_lock_irqsave(&vol->mft_cache_lock, &flags);
+    idx = vol->mft_cache_writes == writes && cache_find(vol, inode) < 0 ? cache_find_victim(vol) : -1;
     if (idx >= 0) {
         struct ntfs_mft_cache_entry *e = &vol->mft_cache[idx];
 
-        /* Track eviction if replacing a valid entry */
         if (e->valid)
             vol->mft_cache_evictions++;
-
-        /* Store the record */
         ntfs_memcpy(e->record_buf, buf, vol->frs_size);
         e->hdr = *hdr;
         e->inode = inode;
         e->seq_number = hdr->seq_number;
         e->access_counter = ++g_access_counter;
         e->valid = 1;
-
-        /* Pin critical inodes */
-        if (inode == 0 || inode == NTFS_ROOT_INODE)
-            e->pinned = 1;
-        else
-            e->pinned = 0;
+        e->pinned = inode == 0 || inode == NTFS_ROOT_INODE;
     }
+    spin_unlock_irqrestore(&vol->mft_cache_lock, flags);
 
     return NTFS_OK;
 }
@@ -253,17 +241,21 @@ int ntfs_read_mft_record(struct ntfs_volume *vol, uint64_t inode,
 
 void ntfs_cache_invalidate(struct ntfs_volume *vol, uint64_t inode)
 {
+    uint64_t flags;
     int idx;
 
     if (!vol || !vol->mft_cache_loaded)
         return;
 
+    spin_lock_irqsave(&vol->mft_cache_lock, &flags);
+    vol->mft_cache_writes++;
     idx = cache_find(vol, inode);
     if (idx >= 0) {
         vol->mft_cache[idx].valid = 0;
         vol->mft_cache[idx].inode = CACHE_EMPTY_INODE;
         vol->mft_cache[idx].pinned = 0;
     }
+    spin_unlock_irqrestore(&vol->mft_cache_lock, flags);
 }
 
 /* ============================================================================
@@ -291,4 +283,17 @@ void ntfs_cache_log_stats(const struct ntfs_volume *vol)
              "MFT cache: %u entries, no activity yet",
              (uint64_t)vol->mft_cache_size, 0, 0);
     }
+}
+
+void ntfs_cache_free(struct ntfs_volume *vol)
+{
+    uint32_t i;
+
+    if (!vol->mft_cache)
+        return;
+    vol->mft_cache_loaded = 0;
+    for (i = 0; i < vol->mft_cache_size; i++)
+        kfree(vol->mft_cache[i].record_buf);
+    kfree(vol->mft_cache);
+    vol->mft_cache = NULL;
 }
