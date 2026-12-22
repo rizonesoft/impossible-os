@@ -44,7 +44,7 @@ title: "TODO-05 -- Screensaver, Widgets & Display"
 
 | ⭐  | Order | Deliverable                                                                                             | Depends On                                                                                   | Status |
 | --- | :---: | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Screensaver system -- idle tracking, `scr_entry_fn` API, 5 built-ins, dismiss                        | add `g_last_input_ticks` to WM; `system_get_ticks()`; `image_load()` for logo              |  [ ]   |
+| 💎  |   1   | §1 Screensaver system -- idle tracking, `scr_entry_fn` API, Blank, dismiss                        | add `g_last_input_ticks` to WM; `system_get_ticks()`; `image_load()` for logo              |  [ ]   |
 | 💎  |   2   | §2 Screensaver → lock bridge -- `RequirePassword` Registry; dismiss → lock screen                       | §1; 09-desktop-shell/TODO-06-security-accounts.md §8 lock screen `lock_screen_show()`                                             |  [ ]   |
 | ⭐  |   3   | §3 Widget framework -- `struct widget`, `WGT_*` lifecycle, compositor layer, drag, Registry positions   | compositor tick (exists); `gfx_acrylic()`; `registry_set/get()` for positions               |  [ ]   |
 | ⭐  |   4   | §4 Built-in widgets -- Analog Clock, CPU Meter, RAM Monitor, Mini Calendar, Quick Notes                  | §3 framework; `system_get_ticks()` clock; `sched_get_task_list()` (09-desktop-shell/TODO-12 §7)             |  [ ]   |
@@ -66,23 +66,15 @@ Idle detection: track `g_last_input_ticks` in WM input handler. PIT tick compari
 > [!NOTE]
 > **Idle tracking**: add `uint64_t g_last_input_ticks` global to `wm.c`; update to `system_get_ticks()` on any `WM_MOUSE_MOVE`, `WM_MOUSE_DOWN`, or `WM_KEYDOWN` event in the WM event dispatcher. **Idle check**: in compositor tick (called ~60 Hz): `if (system_get_ticks() - g_last_input_ticks > idle_ticks)` → `scr_launch()`. `idle_ticks = registry_get("HKCU\\...\\IdleTimeout") * 60 * TICKS_PER_SEC`. **Launch**: `fb_lock_compositor()` → allocate full-screen `gfx_surface_t` (PMM backed) → call `scr_fn(SCR_INIT, surf)` → enter screensaver loop (blocking compositor main loop or separate task). **Frame loop**: call `scr_fn(SCR_FRAME, surf)` → `fb_blit(surf)` → `sleep_ms(16)` (≈60 fps). **Dismiss**: on any input event in screensaver mode → `scr_fn(SCR_CLOSE, surf)` → `pmm_free()` surface → `fb_unlock_compositor()` → resume normal compositor. **Built-ins**: `typedef void (*scr_entry_fn_t)(int msg, gfx_surface_t *s)`. Five implementations:
 > - **Blank**: `SCR_FRAME` → `gfx_clear(s, 0xFF000000)`.
-> - **Starfield**: 200 star structs `{x, y, z}` init on `SCR_INIT`; each frame: advance `z`; project to screen; `gfx_put_pixel()` with brightness by depth.
-> - **Matrix**: 40 column structs `{x, y, speed}`; each frame: draw green FONT_MONO chars scrolling down; fade trail with alpha blend.
-> - **Bouncing Logo**: load the canonical logo mark `resources/logo/os_logo_128.png` (rendered from `resources/brand/logo.svg`) on `SCR_INIT`; each frame: advance position by velocity; flip velocity on edge collision; `gfx_blit()`. The mark is drawn unmodified: its colours are fixed (`docs/design/icons.md#the-logo-and-the-start-button`), so no recolouring on corner hits.
-> - **Clock**: `SCR_FRAME` → black fill → compute H/M/S hands from `system_get_ticks()`; `gfx_draw_line()` for each hand; hour numbers via `ttf_draw_string(FONT_UI, 14px)`.
 
 - [ ] Add `uint64_t g_last_input_ticks` to `wm.c`; update in mouse/keyboard event handlers
 - [ ] `void scr_check_idle(void)` -- compare ticks to timeout threshold; call `scr_launch()` on trip
 - [ ] `int scr_launch(int type)` -- `fb_lock_compositor()`; PMM surface alloc; `scr_fn(SCR_INIT)`; enter frame loop
 - [ ] `void scr_dismiss(void)` -- `scr_fn(SCR_CLOSE)`; PMM free; `fb_unlock_compositor()`
-- [ ] Blank: `gfx_clear(s, 0xFF000000)` on every SCR_FRAME
-- [ ] Starfield: 200-star `{float x,y,z}` array; depth projection; brightness from z
-- [ ] Matrix: 40-column `{int x,y; int speed; char chars[20]}` array; FONT_MONO green cascade
-- [ ] Bouncing Logo: `image_load()` of `os_logo_128.png` on SCR_INIT; velocity bounce off screen edges; logo drawn unmodified
-- [ ] Clock: hand angles from `uptime() % 43200` etc.; `gfx_draw_line()` h/m/s hands; `ttf_draw_string()` numerals
-- [ ] Registry: `HKCU\Software\Impossible\Screensaver\Type` (0–4); `IdleTimeout` (minutes, default 5)
+- [ ] Blank: `gfx_clear(s, 0xFF000000)` on every SCR_FRAME; it is the only saver the system draws, the others are the imported Screensavers (§7)
+- [ ] Registry: `HKCU\Software\Impossible\Screensaver\Program` (empty = Blank, else an imported saver); `IdleTimeout` (minutes, default 5)
 - [ ] `scr_check_idle()` called from compositor tick loop
-- [ ] Commit: `"desktop: screensaver -- idle tracking, scr_entry_fn API, Blank/Starfield/Matrix/Logo/Clock"`
+- [ ] Commit: `"desktop: screensaver -- idle tracking, scr_entry_fn API, Blank"`
 
 ## 2. Screensaver → Lock Screen
 
@@ -188,7 +180,7 @@ Five widgets: **Analog Clock** (150×150, `gfx_draw_line` hands), **CPU Meter** 
 
 **Import:** screensavers
 
-Screensavers is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §26. §1 keeps the idle detection and the screensaver interface; the savers themselves (its Starfield, Matrix, Bouncing Logo and Clock items) come from here, as Silk, Starfield, Aurora, Glyphfall, Drift and Clock.
+Screensavers is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §25. §1 keeps the idle detection and the screensaver interface; the savers themselves (its Starfield, Matrix, Bouncing Logo and Clock items) come from here, as Silk, Starfield, Aurora, Glyphfall, Drift and Clock.
 
 - [ ] Copy the pinned program with `python3 scripts/imports.py --pull screensavers` into `src/apps/screensavers/`
 - [ ] Build it in the OS build and run its engine tests on the build host

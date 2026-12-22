@@ -57,7 +57,7 @@ Port `src/boot/uefi/bootx64.c` to produce a `BOOTAA64.EFI` for ARM UEFI systems.
 - [ ] PE/COFF machine type: `IMAGE_FILE_MACHINE_ARM64` (0xAA64)
 - [ ] Same GOP, boot.conf, memory map, ExitBootServices flow
 - [ ] Jump to kernel at EL1 (most UEFI firmware drops to EL1 before boot services)
-- [ ] Decide how the ARM kernel discovers hardware: ACPI (as the x86 path does) or the Devicetree QEMU `virt` can pass; record it in the boot_info handoff
+- [ ] Discover hardware through ACPI where the firmware has it and through the device tree where it does not; `boot_info` says which. The Raspberry Pi has only the tree: `16-architecture-ports/TODO-04` §4 reads it in full
 - [ ] Commit: `"arch: AArch64 UEFI bootloader (BOOTAA64.EFI)"`
 
 ---
@@ -79,6 +79,7 @@ ARM64 exception handling via VBAR_EL1 vector table.
 ARM Generic Interrupt Controller v3 (replacement for LAPIC+IOAPIC).
 
 - [ ] `src/kernel/arch/aarch64/gicv3.c` -- GICD (distributor) + GICR (redistributor) + ICC system registers
+- [ ] Put an interrupt controller interface in front of it, chosen at start: GICv2 and the Pi 3 controllers are further back ends (`16-architecture-ports/TODO-04` §5)
 - [ ] Configure SPIs (shared peripheral interrupts) for timer, UART, virtio
 - [ ] Priority-based masking (equivalent to IRQL)
 - [ ] IPI via SGI (software generated interrupt) -- replace LAPIC IPI
@@ -115,6 +116,7 @@ ARM64 4-level page tables with 4 KiB granule (48-bit VA).
 Power State Coordination Interface -- firmware-assisted CPU bringup.
 
 - [ ] `PSCI_CPU_ON` call via `HVC` or `SMC` instruction
+- [ ] Put a "start this core" interface in front of it, chosen per core: spin tables are its second back end (`16-architecture-ports/TODO-04` §6)
 - [ ] One call per AP -- no trampoline needed (firmware handles mode switch)
 - [ ] AP entry at EL1 with MMU enabled (firmware sets it up)
 - [ ] Much simpler than INIT/SIPI -- ~50 lines vs ~300 for x86
@@ -152,6 +154,7 @@ Save/restore SIMD state on context switch.
 > MTE (Memory Tagging Extension) is hardware-assisted KASAN at near-zero cost.
 > PAC (Pointer Authentication) makes ROP attacks significantly harder.
 
+- [ ] Every feature here is found at run time and the kernel still starts without it: the base is ARMv8.0 (`16-architecture-ports/TODO-04` §7)
 - [ ] PAN (Privileged Access Never) -- ARM equivalent of SMAP, prevents kernel from accessing user memory
 - [ ] BTI (Branch Target Identification) -- ARM equivalent of CET IBT
 - [ ] PAC (Pointer Authentication Codes) -- sign return addresses, no x86 equivalent

@@ -112,6 +112,7 @@ title: "TODO-06 -- TODO Metadata Layer and Derived Graph"
 | 💎  |  61   |   §61   | The resolver finds a body's closing brace however long the function is                     | §10, §16      |  [ ]   |
 | 💎  |  62   |   §62   | Every deferred item found without an owner gets one, or is done                            | --            |  [ ]   |
 | 💎  |  63   |   §63   | Finished kernel code that nothing switches on is found and scheduled                       | --            |  [ ]   |
+| 💎  |  64   |   §64   | The first release is written down, one line a section                                      | --            |  [ ]   |
 
 > 💎 = parity work -- Linux kernel has MAINTAINERS + get_maintainer.pl (person-ownership mapping without a dep graph); Windows has no public equivalent. §1 (frontmatter), §2 (generator), §5 (migration) bring us to partial Linux parity plus graph metadata neither OS ships.
 > ⭐ = competitive edge -- neither Win11 nor mainline Linux ships a first-class TODO dependency graph. §3 (validator), §4 (query CLI), §6 (CI gate), §7 (visualization), §8 (MCP server) are new ground; the surface has direct value for any contributor scanning "what can I work on next?".
@@ -3503,6 +3504,23 @@ A closed section is never opened again, so an unfinished item in it happens only
 - [ ] Commit: `"kernel: nothing finished is left switched off"`
 
 **Test checkpoint:** run on the commit before `02-kernel-core/TODO-35` §1 ships, the list names `registry_load_hives`.
+
+## 64. The First Release Is Written Down
+
+> **Spawned-by:** root
+
+> **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
+
+1,915 sections are open and nobody has said which of them the first release needs, so no date can be worked out. The first release is what a person needs to use a PC every day: install, start, sign in, the desktop, files, network, sound, printing or a plain word that it is missing, updates, the shipped programs, and recovery.
+
+- [ ] A `**Release:** 1` or `**Release:** later` line in a section, read by `scripts/todo-plan.py` as `**Needs:**` is; any other value fails `--check`
+- [ ] Draft the line for every open section from the list above; a section that a release 1 section depends on is release 1 too, and `--check` refuses the opposite
+- [ ] The plan's progress line counts release 1 apart: open, done, and what is left
+- [ ] The watcher shows the draft to the operator before it is final; `later` drops nothing, it is built afterwards
+- [ ] A new section without the line is refused by the staged check once the draft is in
+- [ ] Commit: `"todo: the first release is written down"`
+
+**Test checkpoint:** fixtures: a bad value, a release 1 section that needs a later one, and a missing line are each refused; `--progress` prints the release 1 count.
 
 ## OS Comparison
 

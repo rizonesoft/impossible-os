@@ -2069,6 +2069,11 @@ The runner batches several sections' fixes into one commit per round, so every s
 - [ ] The push suite judges the pushed commit, not the working tree: it runs over an export of the pushed head, as the commit-time copy runs over the staged tree (`.githooks/lib/staged-tree.sh`)
   - On 2026-12-08 and 12-09 three main pushes failed `test_stub_lint_coverage.py` on a symbol reference in uncommitted TODO text, and the lane lifecycle suites ran uncommitted `lanes.py`; each retry cost about 40 minutes
   - The commit-time lint Check 7 has the same flaw for a partly staged TODO: it excludes files outside the commit but reads a staged file from the working tree, so uncommitted text in it moves the population (2026-12-09, TODO-11 section 37)
+- [ ] The suites that do run go side by side within a processor budget, and one that passed on the same inputs is skipped by its receipt
+  - On 2026-12-22 a push of 62 commits took 33 minutes to be refused, and the next was past 45 minutes in this suite with a load of 41 on 6 processors
+  - Part of it is done: since 2026-12-23 the batches of one file run side by side and the suite prints each file as it ends
+  - A push that was cut short does not start over: the receipt of a file that passed stands for the same content
+  - A suite that fails only under load is repaired at its own time limit, never retried until it passes
 - [ ] Commit: `"hooks: the push runs only the runner suites a change can reach"`
 
 **Test checkpoint:** the regression passes, and a mechanics-only push with the lanes live finishes its runner gate inside the deadline.

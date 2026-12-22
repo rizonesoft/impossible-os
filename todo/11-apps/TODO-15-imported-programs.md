@@ -56,8 +56,7 @@ title: "TODO-15 -- Imported Programs and Parts"
 | 💎 | 22 | §22 Impossible SDK's cxx part here | §1, `02-kernel-core/TODO-23` §5, §6, §9 | [ ] |
 | ⭐ | 23 | §23 Reproducible build check for imported programs | §1, §22 | [ ] |
 | ⭐ | 24 | §24 Copy lists take everything a source needs | -- | [ ] |
-| ⭐ | 25 | §25 Imports stay in step by themselves | §1, §24 | [ ] |
-| 💎 | 26 | §26 The first programs open on the desktop | §12, §19, `11-apps/TODO-09` §7, `10-platform-services/TODO-05` §7, `10-platform-services/TODO-07` §7 (PE programs run), `08-graphics-ui/TODO-19` §27, `10-platform-services/TODO-13` §2 | [ ] |
+| 💎 | 25 | §25 The first programs open on the desktop | §12, §19, `11-apps/TODO-09` §7, `10-platform-services/TODO-05` §7, `10-platform-services/TODO-07` §7 (PE programs run), `08-graphics-ui/TODO-19` §27, `10-platform-services/TODO-13` §2 | [ ] |
 
 ---
 
@@ -222,7 +221,7 @@ Image Writer is developed in its own repository and proved on Windows. This sect
 
 **Import:** minesweeper
 
-Minesweeper is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §26.
+Minesweeper is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §25.
 
 - [ ] Copy the pinned program with `python3 scripts/imports.py --pull minesweeper` into `src/apps/minesweeper/`
 - [ ] Build it in the OS build and run its engine tests on the build host
@@ -319,7 +318,7 @@ Sound Recorder is developed in its own repository and proved on Windows. This se
 
 **Import:** sudoku
 
-Sudoku is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §26.
+Sudoku is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §25.
 
 - [ ] Copy the pinned program with `python3 scripts/imports.py --pull sudoku` into `src/apps/sudoku/`
 - [ ] Build it in the OS build and run its engine tests on the build host
@@ -427,32 +426,7 @@ Programs built with the SDK toolchain are reproducible (no timestamps), so an ex
 
 **Test checkpoint:** `python3 scripts/tests/test_imports.py` passes with the new cases; `python3 scripts/imports.py --alone impossible-sdk` exits 0 with the network off. Test on: WSL2 dev host.
 
-## 25. Imports Stay in Step by Themselves
-
-> **Spawned-by:** root
-
-**Design:** n/a -- a script and a report, it draws nothing
-
-**Requested-by:** the operator, 2026-12-22: "the SDK, Fonts, Brand, Calculator, Minesweeper, Sudoku, etc. get imported in full (source code also)", with drift "managed through implemented mechanisms"
-
-Lint Check 42 refuses a copy that is not the pinned commit. It does not see that the source has moved on, and nothing brings the newer commit in.
-
-- [ ] `python3 scripts/imports.py --behind` prints each imported source with its pin, the newest commit of its main with green CI, the days and releases between them, and exits 1 when one is over the limit
-  - The limit is 7 days or one release, one constant in `scripts/imports.py`; a source that cannot be read is reported as unknown, never as in step
-- [ ] `python3 scripts/imports.py --update <source>` pulls that commit onto a clean tree, runs `--alone`, the OS build and the suites, and leaves one commit for the run's next push
-  - On a failure the old pin and the old copy stay, and the owning project gets one Heliograph request with the first failing test; the same commit is never tried or reported twice
-  - A copy changed by hand is refused as today; the change goes back with `--propose`
-- [ ] The run calls `--behind` between sections and updates what is over the limit; a daily GitHub workflow only reports, so nothing races the run
-- [ ] An update is reviewed as every import is: the commit names the source's own review receipts for the range, and the reviewer here reads the seam and every change that has no receipt at home
-- [ ] Each source's state is a row in the SDK's family map (`00-infrastructure/TODO-10` §34)
-- [ ] Add tests to `scripts/tests/test_imports.py` with fixture repositories
-  - A source 8 days ahead is over the limit; one with red CI offers its last green commit
-  - A failing test keeps the old pin and sends one request, not two; a hand-edited copy is refused
-- [ ] Commit: `"imports: pins move by themselves"`
-
-**Test checkpoint:** `python3 scripts/tests/test_imports.py` passes with the new cases; after an `--update` of a source that was behind, `--behind` exits 0 and Check 42 passes. Test on: WSL2 dev host.
-
-## 26. The First Programs Open on the Desktop
+## 25. The First Programs Open on the Desktop
 
 > **Spawned-by:** root
 
@@ -468,6 +442,8 @@ Calculator, Minesweeper, Sudoku and Screensavers are imported with their source 
 - [ ] Open Screensavers on the desktop, walk its settings, and start and leave each saver
 - [ ] Run each program's engine tests on the OS itself
 - [ ] A smoke leg starts each program from the image and fails when its window does not appear or it exits with an error
+- [ ] Every standard cursor (arrow, text, hand, busy, move, each resize, not allowed, help) comes from the Brand pack at 100, 150 and 200 percent, in our windows and in an imported program
+- [ ] A table on `docs/services/program-needs.md` lists each imported asset (cursors, fonts, program icons, symbols, wallpapers, sounds), its source, where it is seen, and the test that shows it; an import with no row there is unfinished
 - [ ] Commit: `"apps: the first imported programs open on the desktop"`
 
 **Test checkpoint:** the smoke leg reports all four programs open and closed cleanly, and their engine tests pass on the OS. Test on: WSL2 dev host (KVM and TCG).
@@ -478,8 +454,8 @@ Calculator, Minesweeper, Sudoku and Screensavers are imported with their source 
 
 | ⭐  | Feature                           | 🪟 Win11           | 🐧 Linux             | 🚀 Impossible OS     |
 | --- | --------------------------------- | ------------------ | -------------------- | -------------------- |
-| 💎  | Games, tools and media programs   | ✅ Inbox and Store | ✅ Per desktop       | ⬜ Planned -- §3-§26 |
-| ⭐  | One source for the OS and Windows | ❌                 | ⚠️ Toolkit dependent | ⬜ Planned -- §1-§26 |
+| 💎  | Games, tools and media programs   | ✅ Inbox and Store | ✅ Per desktop       | ⬜ Planned -- §3-§25 |
+| ⭐  | One source for the OS and Windows | ❌                 | ⚠️ Toolkit dependent | ⬜ Planned -- §1-§25 |
 
 ## Verification
 

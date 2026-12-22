@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1129 of 3056 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1129 of 3092 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -337,7 +337,6 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [x]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     7 |
 | [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
-| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                                               | none        |     5 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |
@@ -430,10 +429,14 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T35 §10`, `D02 T35 §12`, `D02 T35 §11`, `D02 T35 §8`, `D05 T06 §1`, `D05 T06 §12`, `D05 T06 §13`, `D05 T06 §14`, `D05 T06 §15`, `D02 T14 §18`, `D05 T06 §3`, `D05 T04 §26`, `D05 T04 §28`, `D02 T12 §53`, `D05 T02 §8`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §27`, `D05 T04 §19`, `D05 T04 §20`, `D04 T13 §12`, `D00 T11 §61`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D00 T06 §63`, `D00 T06 §62`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §13`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D01 T24 §17`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §17`, `D03 T06 §18`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §19`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §7`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D08 T01 §21`, `D08 T01 §22`, `D08 T02 §1`, `D08 T02 §8`, `D08 T02 §9`, `D08 T02 §10`, `D08 T02 §2`, `D08 T02 §11`, `D08 T02 §12`, `D08 T02 §13`, `D08 T02 §14`, `D08 T02 §15`, `D08 T02 §16`, `D08 T02 §17`, `D08 T15 §1`, `D08 T15 §28`, `D08 T02 §18`, `D10 T03 §10`, `D09 T08 §9`, `D11 T13 §10`, `D11 T13 §6`, `D09 T11 §1`, `D09 T11 §2`, `D09 T11 §6`, `D11 T15 §24`, `D11 T15 §1`, `D11 T15 §25`, `D11 T09 §7`, `D11 T15 §12`, `D11 T15 §19`, `D10 T05 §7`, `D10 T07 §6`, `D10 T07 §7`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D09 T09 §9`, `D08 T08 §10`, `D03 T03 §19`, `D03 T01 §17`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §17`, `D03 T03 §4`, `D03 T03 §18`, `D03 T03 §3`, `D03 T05 §2`, `D03 T05 §12`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D00 T08 §99`, `D00 T12 §16`, `D02 T33 §7`, `D02 T33 §19`, `D02 T35 §10`, `D02 T35 §12`, `D02 T35 §11`, `D02 T35 §8`, `D05 T06 §1`, `D05 T06 §12`, `D05 T06 §13`, `D05 T06 §14`, `D05 T06 §15`, `D02 T14 §18`, `D05 T06 §3`, `D05 T04 §26`, `D05 T04 §28`, `D00 T06 §64`, `D11 T15 §24`, `D11 T15 §1`, `D00 T12 §13`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §13`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D01 T24 §17`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §17`, `D03 T06 §18`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §19`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D00 T12 §15`, `D01 T15 §1`, `D01 T15 §3`, `D01 T15 §4`, `D01 T15 §14`, `D02 T12 §53`, `D05 T02 §8`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §27`, `D05 T04 §19`, `D05 T04 §20`, `D04 T13 §12`, `D00 T11 §61`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T33 §20`, `D00 T12 §14`, `D01 T27 §9`, `D10 T07 §5`, `D00 T06 §63`, `D00 T06 §62`, `D02 T33 §11`, `D00 T02 §10`, `D08 T07 §7`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D08 T01 §21`, `D08 T01 §22`, `D08 T02 §1`, `D08 T02 §8`, `D08 T02 §9`, `D08 T02 §10`, `D08 T02 §2`, `D08 T02 §11`, `D08 T02 §12`, `D08 T02 §13`, `D08 T02 §14`, `D08 T02 §15`, `D08 T02 §16`, `D08 T02 §17`, `D08 T15 §1`, `D08 T15 §28`, `D08 T02 §18`, `D10 T03 §10`, `D09 T08 §9`, `D11 T13 §10`, `D11 T13 §6`, `D09 T11 §1`, `D09 T11 §2`, `D09 T11 §6`, `D00 T11 §44`, `D11 T09 §7`, `D11 T15 §12`, `D11 T15 §19`, `D10 T05 §7`, `D10 T07 §6`, `D10 T07 §7`, `D12 T06 §9`, `D09 T02 §2`, `D10 T05 §1`, `D09 T06 §3`, `D09 T06 §4`, `D09 T06 §6`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T19 §27`, `D08 T14 §7`, `D10 T07 §1`, `D10 T07 §2`, `D10 T08 §1`, `D10 T08 §2`, `D10 T08 §5`, `D10 T08 §6`, `D10 T13 §20`, `D10 T13 §18`, `D10 T13 §11`, `D10 T13 §10`, `D10 T08 §7`, `D10 T13 §1`, `D08 T14 §2`, `D08 T14 §5`, `D08 T14 §6`, `D10 T13 §22`, `D10 T13 §21`, `D10 T13 §19`, `D10 T13 §17`, `D10 T13 §16`, `D10 T13 §14`, `D08 T14 §3`, `D10 T13 §13`, `D10 T08 §10`, `D10 T08 §11`, `D10 T13 §2`, `D11 T15 §25`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T04 §6`, `D08 T04 §4`, `D08 T04 §5`, `D08 T04 §7`, `D09 T06 §7`, `D09 T06 §8`, `D10 T05 §2`, `D10 T05 §8`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D09 T09 §9`, `D08 T08 §10`, `D15 T04 §10`, `D08 T01 §3`, `D08 T01 §4`, `D08 T08 §3`, `D08 T08 §5`, `D08 T08 §6`, `D08 T08 §7`, `D08 T15 §7`, `D08 T15 §9`, `D10 T06 §4`, `D03 T03 §19`, `D03 T01 §17`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §17`, `D03 T03 §4`, `D03 T03 §18`, `D03 T03 §3`, `D03 T05 §2`, `D03 T05 §12`, `D03 T05 §8`, `D03 T05 §1`, `D04 T04 §3`, `D04 T05 §1`, `D04 T05 §3`, `D04 T01 §1`, `D04 T01 §2`, `D04 T08 §1`, `D04 T01 §3`, `D04 T03 §1`, `D04 T01 §4`, `D04 T02 §1`, `D04 T02 §3`, `D04 T01 §5`, `D04 T01 §6`, `D04 T08 §2`, `D04 T08 §3`, `D04 T08 §6`, `D04 T01 §7`, `D04 T03 §2`, `D04 T03 §3`, `D04 T03 §4`, `D04 T03 §5`, `D04 T03 §6`, `D04 T03 §8`, `D04 T03 §7`, `D04 T03 §9`, `D04 T03 §10`, `D04 T01 §8`, `D04 T01 §9`, `D04 T01 §10`, `D04 T13 §5`, `D04 T08 §5`, `D04 T20 §7`, `D04 T10 §1`, `D04 T10 §4`, `D04 T10 §5`, `D04 T10 §2`, `D04 T10 §7`, `D04 T10 §8`, `D04 T10 §9`, `D04 T10 §11`, `D04 T15 §1`, `D04 T15 §2`, `D04 T15 §3`, `D04 T10 §13`, `D04 T16 §1`, `D04 T17 §1`, `D04 T17 §6`, `D04 T18 §1`, `D07 T01 §5`, `D10 T13 §9`, `D10 T13 §24`, `D10 T13 §7`, `D10 T13 §8`, `D04 T05 §2`, `D04 T05 §4`, `D04 T05 §5`, `D04 T05 §6`, `D04 T05 §7`, `D04 T17 §4`, `D16 T01 §1`, `D16 T01 §2`, `D16 T01 §3`, `D16 T01 §4`, `D16 T01 §5`, `D16 T02 §1`, `D16 T02 §2`, `D16 T02 §3`, `D16 T02 §4`, `D16 T02 §5`, `D16 T02 §6`, `D16 T02 §7`, `D16 T02 §8`, `D16 T02 §10`, `D16 T04 §1`, `D16 T04 §2`, `D16 T04 §3`, `D16 T04 §4`, `D16 T04 §5`, `D16 T04 §6`, `D16 T04 §7`, `D16 T04 §8`, `D16 T04 §9`, `D16 T04 §10`, `D16 T04 §11`, `D16 T04 §12`, `D16 T04 §13`, `D16 T04 §14`, `D16 T04 §15`, `D16 T04 §16`, `D16 T04 §17`, `D16 T04 §18`, `D16 T04 §19`, `D16 T04 §20`, `D16 T04 §21`, `D16 T04 §22`, `D16 T04 §23`, `D16 T04 §24`, `D16 T04 §25`, `D16 T04 §26`, `D16 T04 §27`, `D16 T04 §28`
 
 | Done | Section       | Deliverable                                                                                          | Needs       | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ----------- | ----: |
+| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                              | none        |     6 |
+| [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                         | none        |     7 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none        |    37 |
+| [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                          | none        |     6 |
 | [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | third-party |    51 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none        |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none        |     6 |
@@ -447,37 +450,10 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none        |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | third-party |    27 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none        |     5 |
-| [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services                                           | none        |     6 |
-| [/]  | `D05 T02 §8`  | NTFS damage, growth and recovery                                                                     | none        |    27 |
-| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none        |     9 |
-| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none        |     8 |
-| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none        |    14 |
-| [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                                                            | none        |    12 |
-| [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none        |     6 |
-| [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                     | none        |     3 |
-| [ ]  | `D04 T13 §12` | The ATA Boot Probe Times Its Reset                                                                   | none        |     2 |
-| [ ]  | `D00 T11 §61` | The lane system is removed: main builds everything                                                   | none        |    13 |
-| [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                   | none        |     3 |
-| [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures                                  | none        |     4 |
-| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                            | none        |     5 |
-| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                    | none        |     5 |
-| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                                        | none        |     4 |
-| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                                           | none        |     7 |
-| [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                                          | none        |     5 |
-| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                          | none        |     7 |
-| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                       | none        |    16 |
-| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                         | none        |     8 |
-| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                             | none        |    16 |
-| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                                  | none        |    18 |
-| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                          | none        |     8 |
-| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                            | none        |     3 |
-| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none        |    37 |
-| [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                          | none        |     6 |
-| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                                 | none        |     4 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                                                                                     | none        |     9 |
-| [ ]  | `D00 T06 §63` | Finished Kernel Code That Nothing Switches On Is Found and Scheduled                                 | none        |     5 |
-| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done                                      | none        |     5 |
-| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                              | none        |    11 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none        |     6 |
+| [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none        |     7 |
+| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none        |     6 |
+| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                                                                           | none        |     6 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none        |    50 |
 | [ ]  | `D06 T03 §6`  | Review follow-up: Key Event Struct + Dispatch Pipeline                                               | none        |     6 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                       | none        |     6 |
@@ -509,6 +485,42 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                          | none        |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                                  | none        |     5 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                        | none        |     6 |
+| [ ]  | `D00 T12 §15` | A Section Too Big to Finish Is Split Before It Starts                                                | none        |     5 |
+| [ ]  | `D01 T15 §1`  | 4-Digit POST Code System (0x0000-0xFFFF)                                                             | none        |     8 |
+| [ ]  | `D01 T15 §3`  | Embedded 5x7 Bitmap Micro-Font                                                                       | none        |    10 |
+| [ ]  | `D01 T15 §4`  | Tier 1: Pre-Splash VPD Renderer                                                                      | none        |    12 |
+| [ ]  | `D01 T15 §14` | Display Scale That Follows Resolution                                                                | none        |     7 |
+| [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services                                           | none        |     6 |
+| [/]  | `D05 T02 §8`  | NTFS damage, growth and recovery                                                                     | none        |    27 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none        |     9 |
+| [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none        |     8 |
+| [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none        |    14 |
+| [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                                                            | none        |    12 |
+| [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                    | none        |     6 |
+| [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                     | none        |     3 |
+| [ ]  | `D04 T13 §12` | The ATA Boot Probe Times Its Reset                                                                   | none        |     2 |
+| [ ]  | `D00 T11 §61` | The lane system is removed: main builds everything                                                   | none        |    13 |
+| [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                   | none        |     3 |
+| [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures                                  | none        |     4 |
+| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                            | none        |     5 |
+| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                    | none        |     5 |
+| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                                        | none        |     4 |
+| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                                           | none        |     7 |
+| [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                                          | none        |     5 |
+| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                          | none        |     7 |
+| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                       | none        |    16 |
+| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                         | none        |     8 |
+| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                             | none        |    16 |
+| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                                  | none        |    18 |
+| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                          | none        |     8 |
+| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                            | none        |     3 |
+| [ ]  | `D00 T12 §14` | The Time a Review or a Push Takes Is Used                                                            | none        |     6 |
+| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                                 | none        |     4 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                                                                                     | none        |     9 |
+| [ ]  | `D00 T06 §63` | Finished Kernel Code That Nothing Switches On Is Found and Scheduled                                 | none        |     5 |
+| [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done                                      | none        |     5 |
+| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                              | none        |    11 |
+| [ ]  | `D00 T02 §10` | CLAUDE.md Under 50 KB                                                                                | none        |     5 |
 | [ ]  | `D08 T07 §7`  | Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors                  | none        |    28 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                             | none        |     7 |
 | [/]  | `D08 T01 §11` | Icon and Cursor Contract for Impossible Brand                                                        | none        |     9 |
@@ -543,15 +555,19 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T11 §1`  | CPL Framework                                                                                        | none        |     5 |
 | [ ]  | `D09 T11 §2`  | Control Panel Host App                                                                               | none        |    10 |
 | [ ]  | `D09 T11 §6`  | Fonts Page in Settings                                                                               | none        |     5 |
-| [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none        |     7 |
-| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none        |     6 |
-| [ ]  | `D11 T15 §25` | Imports Stay in Step by Themselves                                                                   | none        |     7 |
+| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                                 | none        |    12 |
 | [ ]  | `D11 T09 §7`  | Import Calculator                                                                                    | none        |     4 |
 | [ ]  | `D11 T15 §12` | Import Minesweeper                                                                                   | none        |     4 |
 | [ ]  | `D11 T15 §19` | Import Sudoku                                                                                        | none        |     4 |
 | [ ]  | `D10 T05 §7`  | Import Screensavers                                                                                  | none        |     4 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                                                                    | none        |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                                                         | none        |    11 |
+| [ ]  | `D12 T06 §9`  | User-Space Runtime Licensing                                                                         | none        |     4 |
+| [ ]  | `D09 T02 §2`  | Default Associations on First Boot                                                                   | none        |     6 |
+| [ ]  | `D10 T05 §1`  | Screensaver System                                                                                   | none        |     8 |
+| [ ]  | `D09 T06 §3`  | User Account System                                                                                  | none        |    11 |
+| [ ]  | `D09 T06 §4`  | Authentication API                                                                                   | none        |     7 |
+| [ ]  | `D09 T06 §6`  | Login Screen UI                                                                                      | none        |    10 |
 | [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                     | none        |     2 |
 | [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                   | none        |     2 |
 | [ ]  | `D08 T18 §3`  | Layout Panels                                                                                        | none        |     2 |
@@ -576,6 +592,35 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery                                                               | none        |     8 |
 | [ ]  | `D08 T18 §23` | Shell Data Stores                                                                                    | none        |     8 |
 | [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                                                   | none        |     8 |
+| [ ]  | `D08 T19 §27` | Impossible UI on the Engines                                                                         | none        |     6 |
+| [ ]  | `D08 T14 §7`  | USER32 Cursor, Icon & System Metrics                                                                 | none        |     9 |
+| [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                                                                       | none        |     8 |
+| [ ]  | `D10 T07 §2`  | Windows x64 Syscall ABI                                                                              | none        |     9 |
+| [ ]  | `D10 T08 §1`  | Win32 Type Definitions                                                                               | none        |     3 |
+| [ ]  | `D10 T08 §2`  | Console & Process API (`kernel32.dll` tier 1)                                                        | none        |    22 |
+| [ ]  | `D10 T08 §5`  | Memory Management API                                                                                | none        |    13 |
+| [ ]  | `D10 T08 §6`  | Synchronization API                                                                                  | none        |    12 |
+| [ ]  | `D10 T13 §20` | 2 more Windows function(s) of tier 0                                                                 | none        |     5 |
+| [ ]  | `D10 T13 §18` | 1 more Windows function(s) of tier 0                                                                 | none        |     4 |
+| [ ]  | `D10 T13 §11` | 9 more Windows function(s) of tier 0                                                                 | none        |    12 |
+| [ ]  | `D10 T13 §10` | 11 more Windows function(s) of tier 0                                                                | none        |    14 |
+| [ ]  | `D10 T08 §7`  | DLL Loading API                                                                                      | none        |     6 |
+| [ ]  | `D10 T13 §1`  | Tier 0 Functions: Console                                                                            | none        |     9 |
+| [ ]  | `D08 T14 §2`  | GDI Device Context Stubs                                                                             | none        |    13 |
+| [ ]  | `D08 T14 §5`  | USER32 Window Functions                                                                              | none        |    13 |
+| [ ]  | `D08 T14 §6`  | USER32 Message Loop                                                                                  | none        |    13 |
+| [ ]  | `D10 T13 §22` | 1 more Windows function(s) of tier 1                                                                 | none        |     4 |
+| [ ]  | `D10 T13 §21` | 6 more Windows function(s) of tier 1                                                                 | none        |     9 |
+| [ ]  | `D10 T13 §19` | 3 more Windows function(s) of tier 1                                                                 | none        |     6 |
+| [ ]  | `D10 T13 §17` | 4 more Windows function(s) of tier 1                                                                 | none        |     7 |
+| [ ]  | `D10 T13 §16` | 3 more Windows function(s) of tier 1                                                                 | none        |     6 |
+| [ ]  | `D10 T13 §14` | 1 more Windows function(s) of tier 1                                                                 | none        |     4 |
+| [ ]  | `D08 T14 §3`  | GDI Drawing Functions                                                                                | none        |    13 |
+| [ ]  | `D10 T13 §13` | 9 more Windows function(s) of tier 1                                                                 | none        |    12 |
+| [ ]  | `D10 T08 §10` | Window Management (`user32.dll`)                                                                     | none        |     4 |
+| [ ]  | `D10 T08 §11` | GDI Rendering (`gdi32.dll`)                                                                          | none        |     3 |
+| [ ]  | `D10 T13 §2`  | Tier 1 Functions: Window                                                                             | none        |     9 |
+| [ ]  | `D11 T15 §25` | The First Programs Open on the Desktop                                                               | none        |     9 |
 | [ ]  | `D08 T08 §2`  | Window Decorations                                                                                   | none        |    11 |
 | [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                                                     | none        |     9 |
 | [ ]  | `D08 T08 §4`  | Desktop Icons                                                                                        | none        |     9 |
@@ -584,6 +629,14 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T10 §5`  | Pinned Apps                                                                                          | none        |    10 |
 | [ ]  | `D08 T04 §2`  | Easing Functions                                                                                     | none        |     9 |
 | [ ]  | `D08 T04 §3`  | Global Animation Manager                                                                             | none        |    12 |
+| [ ]  | `D08 T04 §6`  | Spring Physics                                                                                       | none        |     8 |
+| [ ]  | `D08 T04 §4`  | Registry Controls                                                                                    | none        |     9 |
+| [ ]  | `D08 T04 §5`  | Window Transition Animations                                                                         | none        |    13 |
+| [ ]  | `D08 T04 §7`  | Compositor Integration                                                                               | none        |     7 |
+| [ ]  | `D09 T06 §7`  | Login Flow                                                                                           | none        |     7 |
+| [ ]  | `D09 T06 §8`  | Lock Screen                                                                                          | none        |     7 |
+| [ ]  | `D10 T05 §2`  | Screensaver → Lock Screen                                                                            | none        |     5 |
+| [ ]  | `D10 T05 §8`  | Screen Saver Selector                                                                                | none        |     8 |
 | [ ]  | `D08 T11 §1`  | Start Menu Data Loading                                                                              | none        |     9 |
 | [ ]  | `D08 T11 §2`  | Start Menu Interaction                                                                               | none        |    10 |
 | [ ]  | `D08 T11 §3`  | Start Menu Search                                                                                    | none        |     6 |
@@ -597,6 +650,16 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                           | none        |     9 |
 | [ ]  | `D09 T09 §9`  | Fonts Folder                                                                                         | none        |     6 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                            | none        |     6 |
+| [ ]  | `D15 T04 §10` | The Scoreboard: Measured Beside Windows 11 and Linux                                                 | none        |     9 |
+| [ ]  | `D08 T01 §3`  | Path, Stroke, Fill, and SVG-Ready Vector Raster Contract                                             | none        |     8 |
+| [ ]  | `D08 T01 §4`  | Theme-Aware Icon, Cursor, and Scalable Asset Pipeline                                                | none        |    12 |
+| [ ]  | `D08 T08 §3`  | Snap Layouts                                                                                         | none        |     6 |
+| [ ]  | `D08 T08 §5`  | Keyboard Shortcuts & Task Switching                                                                  | none        |     9 |
+| [ ]  | `D08 T08 §6`  | Alt+Tab Task Switcher                                                                                | none        |     9 |
+| [ ]  | `D08 T08 §7`  | Drag and Drop                                                                                        | none        |     8 |
+| [ ]  | `D08 T15 §7`  | USER Window Management Syscalls                                                                      | none        |    17 |
+| [ ]  | `D08 T15 §9`  | USER Input and Cursor Syscalls                                                                       | none        |    12 |
+| [ ]  | `D10 T06 §4`  | Large Cursor                                                                                         | none        |     6 |
 | [ ]  | `D03 T03 §19` | Memory Benchmark Against Linux on the Same Machine                                                   | none        |     4 |
 | [ ]  | `D03 T01 §17` | Private-Memory Protection Under Concurrent Dispatch                                                  | none        |    10 |
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                            | none        |    15 |
@@ -617,6 +680,107 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T05 §12` | Physical Memory Compaction                                                                           | none        |     5 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                       | none        |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                         | none        |    13 |
+| [ ]  | `D04 T04 §3`  | DMA Bounce Buffer Manager                                                                            | none        |     8 |
+| [ ]  | `D04 T05 §1`  | Kernel Symbol Table + `EXPORT_SYMBOL`                                                                | none        |     8 |
+| [ ]  | `D04 T05 §3`  | Driver Model + HAL Vtables + PCI Match Tables                                                        | none        |    11 |
+| [ ]  | `D04 T01 §1`  | Canonical Device Node and Bus Path Schema                                                            | none        |     4 |
+| [ ]  | `D04 T01 §2`  | Full PCI/PCIe Enumeration with Bridges                                                               | none        |     4 |
+| [ ]  | `D04 T08 §1`  | PCI Enhanced Config Space (ECAM)                                                                     | none        |     7 |
+| [ ]  | `D04 T01 §3`  | BAR Sizing and Resource Window Allocator                                                             | none        |     4 |
+| [ ]  | `D04 T03 §1`  | ACPICA AML Interpreter Integration                                                                   | none        |    15 |
+| [ ]  | `D04 T01 §4`  | ACPI Correlation                                                                                     | none        |     4 |
+| [ ]  | `D04 T02 §1`  | x2APIC Mode -- MSR Register Access                                                                   | none        |    12 |
+| [ ]  | `D04 T02 §3`  | MSI Vector Bitmap Allocator                                                                          | none        |     9 |
+| [ ]  | `D04 T01 §5`  | IRQ Routing and MSI/MSI-X Handoff                                                                    | none        |     4 |
+| [ ]  | `D04 T01 §6`  | Driver Bind/Unbind State Machine                                                                     | none        |     4 |
+| [ ]  | `D04 T08 §2`  | PCIe Capability Chain Scanner                                                                        | none        |     7 |
+| [ ]  | `D04 T08 §3`  | MSI / MSI-X Interrupt Support                                                                        | none        |     8 |
+| [ ]  | `D04 T08 §6`  | PCIe Hot-Plug                                                                                        | none        |     8 |
+| [ ]  | `D04 T01 §7`  | Hot-Plug and Surprise Removal                                                                        | none        |     6 |
+| [ ]  | `D04 T03 §2`  | Clean Shutdown Sequence                                                                              | none        |     8 |
+| [ ]  | `D04 T03 §3`  | ACPI Power Button SCI                                                                                | none        |     8 |
+| [ ]  | `D04 T03 §4`  | Thermal Monitoring                                                                                   | none        |     9 |
+| [ ]  | `D04 T03 §5`  | Battery Status (`_BST` / `_BIF`)                                                                     | none        |     9 |
+| [ ]  | `D04 T03 §6`  | CPU Frequency Scaling -- DVFS                                                                        | none        |     7 |
+| [ ]  | `D04 T03 §8`  | ACPI C-States Idle                                                                                   | none        |     7 |
+| [/]  | `D04 T03 §7`  | Power Profiles                                                                                       | none        |     3 |
+| [ ]  | `D04 T03 §9`  | ACPI S3 Suspend / Resume                                                                             | none        |     5 |
+| [ ]  | `D04 T03 §10` | Hibernate (S4)                                                                                       | none        |     6 |
+| [ ]  | `D04 T01 §8`  | Device Power States                                                                                  | none        |     3 |
+| [ ]  | `D04 T01 §9`  | Resource Conflict Diagnostics                                                                        | none        |     3 |
+| [ ]  | `D04 T01 §10` | Tests                                                                                                | none        |     4 |
+| [ ]  | `D04 T13 §5`  | SDHCI/eMMC/SD Card Driver                                                                            | none        |     3 |
+| [ ]  | `D04 T08 §5`  | NVMe Storage Driver (Built-in)                                                                       | none        |    15 |
+| [ ]  | `D04 T20 §7`  | GPIO Framework                                                                                       | none        |     3 |
+| [ ]  | `D04 T10 §1`  | USB Core Abstraction Layer                                                                           | none        |    10 |
+| [ ]  | `D04 T10 §4`  | Interrupt Endpoint Setup for HID                                                                     | none        |     5 |
+| [ ]  | `D04 T10 §5`  | USB HID Class Driver                                                                                 | none        |     7 |
+| [ ]  | `D04 T10 §2`  | USB String Descriptor Retrieval                                                                      | none        |     5 |
+| [ ]  | `D04 T10 §7`  | USB MSC BOT Completion                                                                               | none        |    11 |
+| [ ]  | `D04 T10 §8`  | Hot-Plug Interrupt Handling                                                                          | none        |    11 |
+| [ ]  | `D04 T10 §9`  | USB Hub Class Driver                                                                                 | none        |     7 |
+| [ ]  | `D04 T10 §11` | USB CDC-ECM Ethernet                                                                                 | none        |    10 |
+| [ ]  | `D04 T15 §1`  | WiFi Driver Abstraction Layer                                                                        | none        |     9 |
+| [ ]  | `D04 T15 §2`  | 802.11 Frame Layer                                                                                   | none        |     8 |
+| [ ]  | `D04 T15 §3`  | WiFi Scan & Association State Machine                                                                | none        |     7 |
+| [ ]  | `D04 T10 §13` | Bluetooth HCI via USB                                                                                | none        |     8 |
+| [ ]  | `D04 T16 §1`  | HCI Transport Layer                                                                                  | none        |     7 |
+| [ ]  | `D04 T17 §1`  | `display_device_t` Vtable + Compositor Hook                                                          | none        |     7 |
+| [ ]  | `D04 T17 §6`  | Multi-Head Support                                                                                   | none        |    10 |
+| [ ]  | `D04 T18 §1`  | Audio HAL -- `audio_device_t` Vtable                                                                 | none        |     7 |
+| [ ]  | `D07 T01 §5`  | Network Interface Manager                                                                            | none        |    10 |
+| [ ]  | `D10 T13 §9`  | The GPU Tier in `--needs`: Resolved Names and Methods                                                | none        |     7 |
+| [ ]  | `D10 T13 §24` | A Processor Renderer Behind Direct3D 11                                                              | none        |     6 |
+| [ ]  | `D10 T13 §7`  | GPU Tier Functions: Direct3D 11 and DXGI                                                             | none        |     8 |
+| [ ]  | `D10 T13 §8`  | GPU Tier Methods: Direct3D 11 by Interface                                                           | none        |     8 |
+| [ ]  | `D04 T05 §2`  | Module Build System                                                                                  | none        |     7 |
+| [ ]  | `D04 T05 §4`  | ELF Relocatable Module Loader                                                                        | none        |     6 |
+| [ ]  | `D04 T05 §5`  | Auto-Load Modules at Boot                                                                            | none        |     9 |
+| [ ]  | `D04 T05 §6`  | RTL8139 as First Loadable Module                                                                     | none        |     8 |
+| [ ]  | `D04 T05 §7`  | Plug and Play syscalls wired to SSDT                                                                 | none        |     4 |
+| [ ]  | `D04 T17 §4`  | VirtIO-GPU Display Module                                                                            | none        |    10 |
+| [ ]  | `D16 T01 §1`  | Define HAL Interface                                                                                 | none        |    15 |
+| [ ]  | `D16 T01 §2`  | Create arch/x86_64/ and Move Files                                                                   | none        |    16 |
+| [ ]  | `D16 T01 §3`  | Update Makefile                                                                                      | none        |     5 |
+| [ ]  | `D16 T01 §4`  | Update Include Paths                                                                                 | none        |     3 |
+| [ ]  | `D16 T01 §5`  | Verify 4-Platform Boot                                                                               | none        |     5 |
+| [ ]  | `D16 T02 §1`  | UEFI AA64 Bootloader                                                                                 | none        |     6 |
+| [ ]  | `D16 T02 §2`  | Exception Vectors + EL1 Entry                                                                        | none        |     5 |
+| [ ]  | `D16 T02 §3`  | GICv3 Interrupt Controller                                                                           | none        |     6 |
+| [ ]  | `D16 T02 §4`  | ARM Generic Timer                                                                                    | none        |     5 |
+| [ ]  | `D16 T02 §5`  | TTBR Page Tables                                                                                     | none        |     5 |
+| [ ]  | `D16 T02 §6`  | PSCI SMP Bringup                                                                                     | none        |     6 |
+| [ ]  | `D16 T02 §7`  | SVC Syscall Entry                                                                                    | none        |     5 |
+| [ ]  | `D16 T02 §8`  | NEON/SVE Context Switch                                                                              | none        |     4 |
+| [ ]  | `D16 T02 §10` | QEMU AArch64 Test Suite                                                                              | none        |     5 |
+| [ ]  | `D16 T04 §1`  | Boards and Support Levels                                                                            | none        |     5 |
+| [ ]  | `D16 T04 §2`  | The Pi Loader                                                                                        | none        |     9 |
+| [ ]  | `D16 T04 §3`  | The Emulated Pi in the Test Matrix                                                                   | none        |     6 |
+| [ ]  | `D16 T04 §4`  | The Device Tree as a Source of Devices                                                               | none        |     7 |
+| [ ]  | `D16 T04 §5`  | Interrupt Controllers of the Three Boards                                                            | none        |     6 |
+| [ ]  | `D16 T04 §6`  | Starting the Cores                                                                                   | none        |     5 |
+| [ ]  | `D16 T04 §7`  | One Kernel for ARMv8.0 and Newer                                                                     | none        |     6 |
+| [ ]  | `D16 T04 §8`  | Device Memory That Is Not Coherent                                                                   | none        |     8 |
+| [ ]  | `D16 T04 §9`  | The Firmware Mailbox                                                                                 | none        |     5 |
+| [ ]  | `D16 T04 §10` | First Screen and Console                                                                             | none        |     7 |
+| [ ]  | `D16 T04 §11` | The SD Card                                                                                          | none        |     8 |
+| [ ]  | `D16 T04 §12` | PCI Express and NVMe                                                                                 | none        |     7 |
+| [ ]  | `D16 T04 §13` | RP1, the Pi 5's Input and Output Chip                                                                | none        |     6 |
+| [ ]  | `D16 T04 §14` | USB on the Three Boards                                                                              | none        |     7 |
+| [ ]  | `D16 T04 §15` | The Network Cable                                                                                    | none        |     7 |
+| [ ]  | `D16 T04 §16` | Wi-Fi                                                                                                | none        |     8 |
+| [ ]  | `D16 T04 §17` | Bluetooth                                                                                            | none        |     5 |
+| [ ]  | `D16 T04 §18` | Our Own Display Output                                                                               | none        |     8 |
+| [ ]  | `D16 T04 §19` | Graphics Acceleration                                                                                | none        |     7 |
+| [ ]  | `D16 T04 §20` | Sound                                                                                                | none        |     6 |
+| [ ]  | `D16 T04 §21` | Clock, Heat and Power                                                                                | none        |     7 |
+| [ ]  | `D16 T04 §22` | Memory and Speed on Small Boards                                                                     | none        |     6 |
+| [ ]  | `D16 T04 §23` | The Image You Write to a Card                                                                        | none        |     7 |
+| [ ]  | `D16 T04 §24` | Updates and Going Back                                                                               | none        |     6 |
+| [ ]  | `D16 T04 §25` | Windows Programs Built for ARM                                                                       | none        |     6 |
+| [ ]  | `D16 T04 §26` | Windows Programs Built for PCs                                                                       | none        |     6 |
+| [ ]  | `D16 T04 §27` | Proof on Real Boards                                                                                 | bare-metal  |     7 |
+| [ ]  | `D16 T04 §28` | Pages for Pi Owners                                                                                  | none        |     6 |
 | [x]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none        |    47 |
 | [x]  | `D02 T35 §9`  | Review follow-up: Two Alternating Registry Journals                                                  | none        |    15 |
 | [x]  | `D02 T35 §7`  | Two Alternating Registry Journals                                                                    | none        |    41 |
@@ -665,7 +829,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                     | none        |    12 |
 | [ ]  | `D00 T11 §42` | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher                    | none        |     7 |
 | [x]  | `D00 T11 §43` | New SDK needs never block a commit                                                                   | none        |    13 |
-| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                                 | none        |     8 |
 | [x]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                   | none        |     5 |
 | [x]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file                   | none        |    28 |
 | [x]  | `D00 T11 §47` | Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat                             | none        |    13 |
@@ -967,10 +1130,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T14 §16` | Boot Timeline Export Formats (SVG and Chrome Trace)                                                  | none        |     4 |
 | [x]  | `D01 T14 §18` | Pre-Serial `serial_early_print` Drives a Poisoned UART Port                                          | none        |     3 |
 | [x]  | `D01 T14 §20` | The `.bss` Poison Discipline Stops at the Serial Path                                                | none        |     9 |
-| [ ]  | `D01 T15 §1`  | 4-Digit POST Code System (0x0000-0xFFFF)                                                             | none        |     8 |
 | [ ]  | `D01 T15 §2`  | POST Codes in Every Boot Function                                                                    | none        |     9 |
-| [ ]  | `D01 T15 §3`  | Embedded 5x7 Bitmap Micro-Font                                                                       | none        |    10 |
-| [ ]  | `D01 T15 §4`  | Tier 1: Pre-Splash VPD Renderer                                                                      | none        |    12 |
 | [x]  | `D01 T15 §5`  | `boot.conf` `postbars` Configuration                                                                 | none        |     7 |
 | [x]  | `D01 T15 §6`  | Named Stages with TSC Timing                                                                         | none        |     5 |
 | [x]  | `D01 T15 §7`  | Status Indicators and Progress Bar                                                                   | none        |     4 |
@@ -980,7 +1140,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T15 §11` | Phase Grouping and Diagnostic Layout                                                                 | none        |     6 |
 | [x]  | `D01 T15 §12` | HV_BAR Removal and Migration                                                                         | none        |     5 |
 | [x]  | `D01 T15 §13` | Panic Integration and Failure Highlighting                                                           | none        |     6 |
-| [ ]  | `D01 T15 §14` | Display Scale That Follows Resolution                                                                | none        |     7 |
 | [x]  | `D01 T16 §1`  | NVMe Controller Discovery and BAR Mapping                                                            | none        |     9 |
 | [x]  | `D01 T16 §2`  | Admin Queue Setup and Identify Commands                                                              | none        |     8 |
 | [x]  | `D01 T16 §3`  | I/O Queue Creation and Sector Read/Write                                                             | none        |     9 |
@@ -1799,39 +1958,16 @@ With the kernel model and its memory and locking rules in place, the hardware co
 
 | Done | Section       | Deliverable                                                    | Needs | Items |
 | :--: | ------------- | -------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D04 T02 §1`  | x2APIC Mode -- MSR Register Access                             | none  |    12 |
-| [ ]  | `D04 T02 §3`  | MSI Vector Bitmap Allocator                                    | none  |     9 |
 | [ ]  | `D04 T02 §4`  | TLB Shootdown IPI                                              | none  |     7 |
 | [ ]  | `D04 T02 §5`  | NMI Watchdog via PMI Counter Overflow                          | none  |     8 |
-| [ ]  | `D04 T03 §1`  | ACPICA AML Interpreter Integration                             | none  |    15 |
 | [ ]  | `D02 T26 §34` | PCI D3cold via ACPI `_PS0`/`_PS3` Platform Methods             | none  |     6 |
-| [ ]  | `D04 T03 §2`  | Clean Shutdown Sequence                                        | none  |     8 |
-| [ ]  | `D04 T03 §3`  | ACPI Power Button SCI                                          | none  |     8 |
-| [ ]  | `D04 T03 §4`  | Thermal Monitoring                                             | none  |     9 |
 | [ ]  | `D02 T26 §14` | ACPI Thermal Zone Management                                   | none  |    20 |
-| [ ]  | `D04 T03 §5`  | Battery Status (`_BST` / `_BIF`)                               | none  |     9 |
-| [ ]  | `D04 T03 §6`  | CPU Frequency Scaling -- DVFS                                  | none  |     7 |
 | [ ]  | `D02 T26 §15` | CPU Frequency Scaling Governor Framework                       | none  |    26 |
-| [ ]  | `D04 T03 §9`  | ACPI S3 Suspend / Resume                                       | none  |     5 |
-| [ ]  | `D04 T03 §10` | Hibernate (S4)                                                 | none  |     6 |
 | [ ]  | `D04 T04 §1`  | SMEP + SMAP Late Init on All APs                               | none  |     6 |
 | [ ]  | `D04 T04 §2`  | Hardware RNG -- `RDRAND` / `RDSEED` + ChaCha20 CSPRNG Fallback | none  |     9 |
-| [ ]  | `D04 T04 §3`  | DMA Bounce Buffer Manager                                      | none  |     8 |
 | [ ]  | `D04 T04 §5`  | Secure Boot UEFI Variable Read                                 | none  |     7 |
 | [ ]  | `D04 T04 §6`  | TPM 2.0 Command Layer and IOCTL Surface                        | none  |     7 |
 | [ ]  | `D04 T04 §7`  | Boot-Time Kernel Integrity Check                               | none  |    11 |
-| [ ]  | `D04 T05 §1`  | Kernel Symbol Table + `EXPORT_SYMBOL`                          | none  |     8 |
-| [ ]  | `D04 T05 §2`  | Module Build System                                            | none  |     7 |
-| [ ]  | `D04 T05 §3`  | Driver Model + HAL Vtables + PCI Match Tables                  | none  |    11 |
-| [ ]  | `D04 T01 §1`  | Canonical Device Node and Bus Path Schema                      | none  |     4 |
-| [ ]  | `D04 T01 §2`  | Full PCI/PCIe Enumeration with Bridges                         | none  |     4 |
-| [ ]  | `D04 T01 §4`  | ACPI Correlation                                               | none  |     4 |
-| [ ]  | `D04 T01 §5`  | IRQ Routing and MSI/MSI-X Handoff                              | none  |     4 |
-| [ ]  | `D04 T01 §6`  | Driver Bind/Unbind State Machine                               | none  |     4 |
-| [ ]  | `D04 T05 §4`  | ELF Relocatable Module Loader                                  | none  |     6 |
-| [ ]  | `D04 T05 §5`  | Auto-Load Modules at Boot                                      | none  |     9 |
-| [ ]  | `D04 T05 §6`  | RTL8139 as First Loadable Module                               | none  |     8 |
-| [ ]  | `D04 T05 §7`  | Plug and Play syscalls wired to SSDT                           | none  |     4 |
 | [/]  | `D02 T18 §2`  | Global and Per-Process Image Registries                        | none  |     9 |
 | [/]  | `D02 T18 §6`  | Loader Integration                                             | none  |     7 |
 | [/]  | `D02 T18 §10` | Tests and Consistency Verifier                                 | none  |     5 |
@@ -1849,16 +1985,9 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T07 §7`  | Device Manager GUI                                             | none  |     8 |
 | [ ]  | `D04 T07 §9`  | `SetupDiGetClassDevs` / `SetupDiEnumDeviceInfo` Win32 API      | none  |     6 |
 | [ ]  | `D04 T07 §10` | Driver Unload / Reload                                         | none  |     7 |
-| [ ]  | `D04 T08 §1`  | PCI Enhanced Config Space (ECAM)                               | none  |     7 |
-| [ ]  | `D04 T01 §3`  | BAR Sizing and Resource Window Allocator                       | none  |     4 |
 | [ ]  | `D04 T08 §4`  | HPET Timer Driver                                              | none  |     8 |
 | [ ]  | `D04 T02 §2`  | LAPIC Timer Calibration via HPET                               | none  |     6 |
 | [ ]  | `D04 T02 §6`  | Interrupt Profiler -- `/sys/interrupts`                        | none  |     7 |
-| [ ]  | `D04 T08 §2`  | PCIe Capability Chain Scanner                                  | none  |     7 |
-| [ ]  | `D04 T08 §3`  | MSI / MSI-X Interrupt Support                                  | none  |     8 |
-| [ ]  | `D04 T08 §5`  | NVMe Storage Driver (Built-in)                                 | none  |    15 |
-| [ ]  | `D04 T08 §6`  | PCIe Hot-Plug                                                  | none  |     8 |
-| [ ]  | `D04 T01 §7`  | Hot-Plug and Surprise Removal                                  | none  |     6 |
 | [ ]  | `D04 T09 §1`  | Hypervisor Detection                                           | none  |     6 |
 | [ ]  | `D04 T09 §2`  | Unified `hv.h` Interface + Backend Dispatch                    | none  |     5 |
 | [ ]  | `D04 T09 §3`  | Bare-Metal Null Backend                                        | none  |     5 |
@@ -1871,16 +2000,9 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T09 §10` | Hyper-V Synthetic HID                                          | none  |     7 |
 | [ ]  | `D04 T09 §11` | Hyper-V Synthetic Video                                        | none  |     7 |
 | [ ]  | `D04 T09 §12` | VirtIO RNG Guest Entropy                                       | none  |     6 |
-| [ ]  | `D04 T10 §1`  | USB Core Abstraction Layer                                     | none  |    10 |
-| [ ]  | `D04 T10 §2`  | USB String Descriptor Retrieval                                | none  |     5 |
 | [ ]  | `D04 T10 §3`  | Isochronous Endpoint Support                                   | none  |     5 |
-| [ ]  | `D04 T10 §4`  | Interrupt Endpoint Setup for HID                               | none  |     5 |
-| [ ]  | `D04 T10 §5`  | USB HID Class Driver                                           | none  |     7 |
 | [ ]  | `D04 T10 §6`  | PS/2 ↔ USB Input Fallback                                      | none  |     7 |
-| [ ]  | `D04 T10 §7`  | USB MSC BOT Completion                                         | none  |    11 |
-| [ ]  | `D04 T10 §11` | USB CDC-ECM Ethernet                                           | none  |    10 |
 | [ ]  | `D04 T10 §12` | USB CDC-ACM Serial                                             | none  |     9 |
-| [ ]  | `D04 T10 §13` | Bluetooth HCI via USB                                          | none  |     8 |
 | [ ]  | `D04 T11 §1`  | Keyboard Layout System                                         | none  |     7 |
 | [ ]  | `D04 T11 §5`  | PS/2 Packet Resync                                             | none  |     6 |
 | [ ]  | `D04 T12 §1`  | I2C/SMBus Host Controller Driver                               | none  |    10 |
@@ -1900,9 +2022,6 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T14 §8`  | WiFi 802.11 MAC Layer Stub                                     | none  |     7 |
 | [ ]  | `D04 T14 §9`  | Intel iwlwifi Stub (P4 Stretch)                                | none  |     5 |
 | [ ]  | `D04 T14 §10` | Realtek rtw89 Stub (P4 Stretch)                                | none  |     5 |
-| [ ]  | `D04 T15 §1`  | WiFi Driver Abstraction Layer                                  | none  |     9 |
-| [ ]  | `D04 T15 §2`  | 802.11 Frame Layer                                             | none  |     8 |
-| [ ]  | `D04 T15 §3`  | WiFi Scan & Association State Machine                          | none  |     7 |
 | [ ]  | `D04 T15 §5`  | WPA2-PSK Supplicant -- EAPOL 4-Way Handshake + CCMP            | none  |     8 |
 | [ ]  | `D04 T15 §6`  | RTL8821CE / RTL8822BE PCIe WiFi Driver                         | none  |    10 |
 | [ ]  | `D04 T15 §7`  | Intel AX200 / AX210 iwlwifi PCIe Driver                        | none  |    12 |
@@ -1910,7 +2029,6 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T15 §9`  | WiFi Power Management                                          | none  |     7 |
 | [ ]  | `D04 T15 §10` | `ncpa.cpl` WiFi Tab + `netsh wlan` Commands                    | none  |    11 |
 | [ ]  | `D04 T15 §11` | Airplane Mode Radio Coordinator                                | none  |     4 |
-| [ ]  | `D04 T16 §1`  | HCI Transport Layer                                            | none  |     7 |
 | [ ]  | `D04 T16 §2`  | HCI Firmware Loading                                           | none  |     8 |
 | [ ]  | `D04 T16 §3`  | L2CAP -- Logical Link Control and Adaptation Protocol          | none  |     7 |
 | [ ]  | `D04 T16 §4`  | SDP -- Service Discovery Protocol                              | none  |     6 |
@@ -1920,16 +2038,12 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T16 §8`  | A2DP + SBC Encoder + AVRCP                                     | none  |     8 |
 | [ ]  | `D04 T16 §9`  | Bluetooth Manager + Pairing UI + `bluetooth.cpl`               | none  |     9 |
 | [ ]  | `D04 T16 §10` | `btctl` Shell Command                                          | none  |    11 |
-| [ ]  | `D04 T17 §1`  | `display_device_t` Vtable + Compositor Hook                    | none  |     7 |
 | [ ]  | `D04 T17 §2`  | VBE/GOP Fallback Display Device                                | none  |     5 |
 | [ ]  | `D04 T17 §3`  | Bochs/BGA Display Module                                       | none  |     8 |
-| [ ]  | `D04 T17 §4`  | VirtIO-GPU Display Module                                      | none  |    10 |
 | [ ]  | `D04 T17 §5`  | VMSVGA 2D Display Module                                       | none  |    13 |
-| [ ]  | `D04 T17 §6`  | Multi-Head Support                                             | none  |    10 |
 | [ ]  | `D04 T17 §7`  | Intel HD/UHD iGPU Modesetting Stub (P3)                        | none  |     7 |
 | [ ]  | `D04 T17 §8`  | AMD APU Vega/RDNA Display Stub (P4)                            | none  |     8 |
 | [ ]  | `D04 T17 §9`  | QXL Display Module                                             | none  |     6 |
-| [ ]  | `D04 T18 §1`  | Audio HAL -- `audio_device_t` Vtable                           | none  |     7 |
 | [ ]  | `D04 T18 §2`  | AC97 Sound Driver                                              | none  |    14 |
 | [ ]  | `D04 T18 §3`  | Intel HDA Driver                                               | none  |    14 |
 | [ ]  | `D04 T18 §4`  | VirtIO Sound Module                                            | none  |    11 |
@@ -1957,25 +2071,18 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T25 §5`  | Network/Wireless/Bluetooth Matrix                              | none  |     2 |
 | [ ]  | `D04 T25 §6`  | Suspend/Resume and Hot-Plug Matrix                             | none  |     3 |
 | [ ]  | `D04 T25 §8`  | Failure Injection and Recovery                                 | none  |     2 |
-| [ ]  | `D04 T03 §8`  | ACPI C-States Idle                                             | none  |     7 |
-| [/]  | `D04 T03 §7`  | Power Profiles                                                 | none  |     3 |
 | [ ]  | `D02 T26 §16` | CPU Idle Governor Framework                                    | none  |    14 |
 | [ ]  | `D02 T26 §18` | Power Plan UI & `powercfg`                                     | none  |    23 |
 | [ ]  | `D02 T26 §19` | Energy-Aware Scheduling Integration                            | none  |    10 |
 | [ ]  | `D02 T26 §22` | User-Interaction-Aware QoS Throttling                          | none  |     8 |
 | [ ]  | `D02 T26 §40` | Display Backlight Control (Brightness)                         | none  |     6 |
-| [ ]  | `D04 T01 §8`  | Device Power States                                            | none  |     3 |
-| [ ]  | `D04 T01 §9`  | Resource Conflict Diagnostics                                  | none  |     3 |
-| [ ]  | `D04 T01 §10` | Tests                                                          | none  |     4 |
 | [ ]  | `D04 T04 §4`  | IOMMU / VT-d + AMD-Vi                                          | none  |    11 |
 | [ ]  | `D04 T04 §8`  | Intel CET Shadow Stacks                                        | none  |     9 |
 | [ ]  | `D04 T06 §4`  | Integrity and Signature Policy                                 | none  |     4 |
 | [ ]  | `D04 T06 §6`  | Firmware Update and Rollback                                   | none  |     3 |
 | [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     9 |
-| [ ]  | `D04 T13 §5`  | SDHCI/eMMC/SD Card Driver                                      | none  |     3 |
 | [ ]  | `D04 T19 §2`  | ACPI Sensors                                                   | none  |     3 |
 | [ ]  | `D04 T20 §3`  | PCI Multiport Serial                                           | none  |     3 |
-| [ ]  | `D04 T20 §7`  | GPIO Framework                                                 | none  |     3 |
 | [ ]  | `D04 T20 §8`  | SPI Framework                                                  | none  |     3 |
 | [ ]  | `D04 T20 §9`  | Industrial I/O Diagnostics                                     | none  |     3 |
 | [ ]  | `D04 T20 §10` | Tests                                                          | none  |     3 |
@@ -1988,8 +2095,6 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T24 §5`  | Display Alt-mode and eGPU Boundary                             | none  |     3 |
 | [ ]  | `D04 T24 §6`  | Dock Power and Wake Events                                     | none  |     2 |
 | [ ]  | `D04 T24 §9`  | External DMA Risk Report                                       | none  |     3 |
-| [ ]  | `D04 T10 §8`  | Hot-Plug Interrupt Handling                                    | none  |    11 |
-| [ ]  | `D04 T10 §9`  | USB Hub Class Driver                                           | none  |     7 |
 | [ ]  | `D04 T10 §10` | EHCI Fallback (USB 2.0)                                        | none  |    11 |
 | [ ]  | `D04 T07 §8`  | USB Device Tree Integration                                    | none  |     6 |
 | [ ]  | `D04 T07 §6`  | `lspci` / `lsusb` Shell Commands                               | none  |     6 |
@@ -2253,7 +2358,6 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 
 | Done | Section       | Deliverable                                                 | Needs | Items |
 | :--: | ------------- | ----------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D07 T01 §5`  | Network Interface Manager                                   | none  |    10 |
 | [ ]  | `D07 T01 §1`  | TCP Header + Checksum                                       | none  |     8 |
 | [ ]  | `D07 T01 §2`  | TCP Connection State Machine                                | none  |     7 |
 | [ ]  | `D07 T01 §3`  | TCP API                                                     | none  |     8 |
@@ -2307,18 +2411,6 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
 | [x]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    55 |
-| [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                              | none  |     8 |
-| [ ]  | `D10 T07 §2`  | Windows x64 Syscall ABI                                     | none  |     9 |
-| [ ]  | `D10 T08 §1`  | Win32 Type Definitions                                      | none  |     3 |
-| [ ]  | `D10 T08 §2`  | Console & Process API (`kernel32.dll` tier 1)               | none  |    22 |
-| [ ]  | `D10 T08 §5`  | Memory Management API                                       | none  |    13 |
-| [ ]  | `D10 T08 §6`  | Synchronization API                                         | none  |    12 |
-| [ ]  | `D10 T08 §7`  | DLL Loading API                                             | none  |     6 |
-| [ ]  | `D10 T13 §10` | 11 more Windows function(s) of tier 0                       | none  |    14 |
-| [ ]  | `D10 T13 §11` | 9 more Windows function(s) of tier 0                        | none  |    12 |
-| [ ]  | `D10 T13 §18` | 1 more Windows function(s) of tier 0                        | none  |     4 |
-| [ ]  | `D10 T13 §20` | 2 more Windows function(s) of tier 0                        | none  |     5 |
-| [ ]  | `D10 T13 §1`  | Tier 0 Functions: Console                                   | none  |     9 |
 | [ ]  | `D10 T13 §5`  | Tier 4 Functions: Network                                   | none  |     9 |
 | [ ]  | `D11 T01 §9`  | Import Browser                                              | none  |     5 |
 | [ ]  | `D07 T07 §1`  | Text-Only Browser                                           | none  |     2 |
@@ -2365,8 +2457,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 
 | Done | Section       | Deliverable                                                             | Needs    | Items |
 | :--: | ------------- | ----------------------------------------------------------------------- | -------- | ----: |
-| [ ]  | `D08 T01 §3`  | Path, Stroke, Fill, and SVG-Ready Vector Raster Contract                | none     |     8 |
-| [ ]  | `D08 T01 §4`  | Theme-Aware Icon, Cursor, and Scalable Asset Pipeline                   | none     |    12 |
 | [ ]  | `D08 T01 §5`  | Thumbnail, Preview, and Multi-Size Asset Cache                          | none     |     9 |
 | [ ]  | `D07 T07 §5`  | Image Loading in Browser                                                | none     |     2 |
 | [x]  | `D07 T10 §6`  | Image Rendering                                                         | none     |     1 |
@@ -2392,11 +2482,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T03 §7`  | Theme-Aware Shadow Rendering                                            | none     |     7 |
 | [ ]  | `D08 T03 §8`  | Hot-Reload                                                              | none     |     6 |
 | [ ]  | `D08 T03 §9`  | Fluent Token Corpus and Win11 Personalization Contract                  | none     |    10 |
-| [ ]  | `D08 T04 §4`  | Registry Controls                                                       | none     |     9 |
-| [ ]  | `D08 T04 §5`  | Window Transition Animations                                            | none     |    13 |
-| [ ]  | `D08 T04 §6`  | Spring Physics                                                          | none     |     8 |
-| [ ]  | `D08 T04 §7`  | Compositor Integration                                                  | none     |     7 |
-| [ ]  | `D08 T19 §27` | Impossible UI on the Engines                                            | none     |     6 |
 | [ ]  | `D08 T05 §1`  | Checkbox                                                                | none     |     2 |
 | [ ]  | `D08 T05 §2`  | Radio Button                                                            | none     |     2 |
 | [ ]  | `D08 T05 §3`  | Slider / TrackBar                                                       | none     |     2 |
@@ -2429,10 +2514,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T17 §30` | Take turns with the SDK's test machine                                  | none     |     7 |
 | [ ]  | `D08 T17 §31` | Build Guards of the Reference Machine                                   | none     |     4 |
 | [ ]  | `D08 T17 §32` | Section 10's open findings                                              | none     |     6 |
-| [ ]  | `D08 T08 §3`  | Snap Layouts                                                            | none     |     6 |
-| [ ]  | `D08 T08 §5`  | Keyboard Shortcuts & Task Switching                                     | none     |     9 |
-| [ ]  | `D08 T08 §6`  | Alt+Tab Task Switcher                                                   | none     |     9 |
-| [ ]  | `D08 T08 §7`  | Drag and Drop                                                           | none     |     8 |
 | [ ]  | `D01 T14 §7`  | System-Wide Multi-Instance Spinner                                      | none     |     9 |
 | [ ]  | `D08 T09 §4`  | DPI Scaling                                                             | none     |     9 |
 | [ ]  | `D08 T09 §1`  | Context Menu Engine                                                     | none     |    11 |
@@ -2468,21 +2549,14 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [x]  | `D08 T13 §6`  | [MOVED] Crash Loop Protection                                           | none     |     1 |
 | [x]  | `D08 T13 §7`  | [MOVED] BSOD Auto-Restart Validation                                    | none     |     1 |
 | [x]  | `D08 T14 §1`  | Win32 Shell Icon Index Map                                              | none     |     8 |
-| [ ]  | `D08 T14 §2`  | GDI Device Context Stubs                                                | none     |    13 |
-| [ ]  | `D08 T14 §3`  | GDI Drawing Functions                                                   | none     |    13 |
 | [ ]  | `D08 T14 §4`  | GDI Text Functions                                                      | none     |     7 |
-| [ ]  | `D08 T14 §5`  | USER32 Window Functions                                                 | none     |    13 |
-| [ ]  | `D08 T14 §6`  | USER32 Message Loop                                                     | none     |    13 |
-| [ ]  | `D08 T14 §7`  | USER32 Cursor, Icon & System Metrics                                    | none     |     9 |
 | [ ]  | `D08 T14 §8`  | USER32 Dialogs                                                          | none     |     8 |
 | [ ]  | `D08 T15 §2`  | GDI Device Context (DC) Object Table                                    | none     |     8 |
 | [ ]  | `D08 T15 §3`  | GDI Drawing Syscalls                                                    | none     |    15 |
 | [ ]  | `D08 T15 §4`  | GDI Text and Font Syscalls                                              | none     |     9 |
 | [ ]  | `D08 T15 §5`  | GDI Bitmap and DIB Syscalls                                             | none     |     8 |
 | [ ]  | `D08 T15 §6`  | GDI Pen, Brush, and Region Syscalls                                     | none     |    11 |
-| [ ]  | `D08 T15 §7`  | USER Window Management Syscalls                                         | none     |    17 |
 | [ ]  | `D08 T15 §8`  | USER Message Queue Syscalls                                             | none     |    14 |
-| [ ]  | `D08 T15 §9`  | USER Input and Cursor Syscalls                                          | none     |    12 |
 | [ ]  | `D08 T15 §10` | USER Menu and Accelerator Syscalls                                      | none     |    11 |
 | [ ]  | `D08 T15 §11` | USER Clipboard Syscalls                                                 | none     |    11 |
 | [ ]  | `D08 T15 §12` | Migrate Legacy SYS_* to Shadow SSDT                                     | none     |     7 |
@@ -2518,7 +2592,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T01 §5`  | Multi-Format Clipboard                        | none  |     8 |
 | [ ]  | `D09 T01 §2`  | Keyboard Shortcut Wiring                      | none  |    10 |
 | [ ]  | `D09 T01 §4`  | Clipboard History                             | none  |    11 |
-| [ ]  | `D09 T02 §2`  | Default Associations on First Boot            | none  |     6 |
 | [ ]  | `D09 T02 §3`  | Open With Dialog                              | none  |     6 |
 | [ ]  | `D09 T02 §4`  | Shortcut Files (.lnk)                         | none  |     6 |
 | [ ]  | `D09 T02 §5`  | Desktop Shortcut Integration                  | none  |     6 |
@@ -2546,12 +2619,7 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T05 §6`  | Index Change Notifications                    | none  |     8 |
 | [/]  | `D09 T06 §1`  | CSPRNG                                        | none  |     2 |
 | [x]  | `D09 T06 §2`  | Password Hashing                              | none  |     7 |
-| [ ]  | `D09 T06 §3`  | User Account System                           | none  |    11 |
-| [ ]  | `D09 T06 §4`  | Authentication API                            | none  |     7 |
 | [ ]  | `D09 T06 §5`  | User Home Directories                         | none  |     5 |
-| [ ]  | `D09 T06 §6`  | Login Screen UI                               | none  |    10 |
-| [ ]  | `D09 T06 §7`  | Login Flow                                    | none  |     7 |
-| [ ]  | `D09 T06 §8`  | Lock Screen                                   | none  |     7 |
 | [ ]  | `D09 T06 §9`  | User Switching                                | none  |     5 |
 | [ ]  | `D09 T06 §10` | File Permissions                              | none  |     9 |
 | [ ]  | `D09 T06 §11` | UAC-Equivalent Elevation                      | none  |     9 |
@@ -2652,16 +2720,6 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T01 §6`  | FLAC Decoder (Stretch)                                                                                                 | none  |     2 |
 | [ ]  | `D10 T01 §7`  | Unified Audio Loader                                                                                                   | none  |     7 |
 | [ ]  | `D10 T01 §9`  | Volume Control Popup                                                                                                   | none  |     6 |
-| [ ]  | `D10 T08 §10` | Window Management (`user32.dll`)                                                                                       | none  |     4 |
-| [ ]  | `D10 T08 §11` | GDI Rendering (`gdi32.dll`)                                                                                            | none  |     3 |
-| [ ]  | `D10 T13 §13` | 9 more Windows function(s) of tier 1                                                                                   | none  |    12 |
-| [ ]  | `D10 T13 §14` | 1 more Windows function(s) of tier 1                                                                                   | none  |     4 |
-| [ ]  | `D10 T13 §16` | 3 more Windows function(s) of tier 1                                                                                   | none  |     6 |
-| [ ]  | `D10 T13 §17` | 4 more Windows function(s) of tier 1                                                                                   | none  |     7 |
-| [ ]  | `D10 T13 §19` | 3 more Windows function(s) of tier 1                                                                                   | none  |     6 |
-| [ ]  | `D10 T13 §21` | 6 more Windows function(s) of tier 1                                                                                   | none  |     9 |
-| [ ]  | `D10 T13 §22` | 1 more Windows function(s) of tier 1                                                                                   | none  |     4 |
-| [ ]  | `D10 T13 §2`  | Tier 1 Functions: Window                                                                                               | none  |     9 |
 | [ ]  | `D10 T08 §12` | Shell & Icon API (`shell32.dll`)                                                                                       | none  |     3 |
 | [ ]  | `D10 T13 §15` | 7 more Windows function(s) of tier 2                                                                                   | none  |    10 |
 | [ ]  | `D10 T13 §3`  | Tier 2 Functions: Documents                                                                                            | none  |     6 |
@@ -2672,19 +2730,16 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T04 §7`  | F8 Recovery Environment                                                                                                | none  |    10 |
 | [ ]  | `D10 T04 §8`  | Factory Reset                                                                                                          | none  |     8 |
 | [ ]  | `D10 T04 §9`  | Startup Repair                                                                                                         | none  |     8 |
-| [ ]  | `D10 T05 §1`  | Screensaver System                                                                                                     | none  |    12 |
 | [ ]  | `D10 T05 §3`  | Desktop Widget Framework                                                                                               | none  |     9 |
 | [ ]  | `D10 T06 §1`  | High Contrast Mode                                                                                                     | none  |     7 |
 | [ ]  | `D10 T06 §2`  | Large Text / DPI Override                                                                                              | none  |     5 |
 | [ ]  | `D10 T06 §3`  | Sticky Keys                                                                                                            | none  |     8 |
 | [ ]  | `D10 T06 §6`  | Mouse Keys                                                                                                             | none  |     7 |
 | [ ]  | `D10 T06 §7`  | Reduced Motion & Color Blind Mode                                                                                      | none  |     7 |
-| [ ]  | `D10 T05 §2`  | Screensaver → Lock Screen                                                                                              | none  |     5 |
 | [ ]  | `D10 T07 §8`  | EXE Format Precedence                                                                                                  | none  |     6 |
 | [ ]  | `D10 T07 §9`  | Minimal User-Mode Runtime                                                                                              | none  |     7 |
 | [x]  | `D10 T07 §10` | Section 3's open findings                                                                                              | none  |     6 |
 | [ ]  | `D10 T07 §11` | Native PE carries what EIF carried                                                                                     | none  |     9 |
-| [ ]  | `D10 T06 §4`  | Large Cursor                                                                                                           | none  |     6 |
 | [ ]  | `D10 T08 §3`  | C Runtime (`msvcrt.dll`)                                                                                               | none  |    13 |
 | [ ]  | `D10 T08 §4`  | NT Runtime Stubs (`ntdll.dll`)                                                                                         | none  |     8 |
 | [ ]  | `D10 T08 §8`  | Error API                                                                                                              | none  |     5 |
@@ -2746,7 +2801,6 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T01 §10` | `mmsys.cpl` -- Sound Settings Applet                                                                                   | none  |     9 |
 | [ ]  | `D10 T12 §1`  | Kernel Debugger (GDB RSP Stub)                                                                                         | none  |     9 |
 | [ ]  | `D10 T05 §4`  | Built-in Widgets                                                                                                       | none  |     8 |
-| [ ]  | `D10 T05 §8`  | Screen Saver Selector                                                                                                  | none  |     8 |
 | [ ]  | `D10 T13 §23` | 3 more Windows function(s) of tier 3                                                                                   | none  |     6 |
 | [ ]  | `D10 T13 §4`  | Tier 3 Functions: Media                                                                                                | none  |     5 |
 | [ ]  | `D11 T15 §13` | Import Music                                                                                                           | none  |     5 |
@@ -2757,9 +2811,6 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T02 §5`  | File Operations                                                                                                        | none  |     2 |
 | [ ]  | `D10 T02 §6`  | Selection Tool (Stretch)                                                                                               | none  |     2 |
 | [ ]  | `D10 T13 §6`  | Tier 5 Functions: Desktop                                                                                              | none  |     9 |
-| [ ]  | `D10 T13 §7`  | GPU Tier Functions: Direct3D 11 and DXGI                                                                               | none  |     8 |
-| [ ]  | `D10 T13 §8`  | GPU Tier Methods: Direct3D 11 by Interface                                                                             | none  |     8 |
-| [ ]  | `D10 T13 §9`  | The GPU Tier in `--needs`: Resolved Names and Methods                                                                  | none  |     7 |
 | [ ]  | `D10 T13 §12` | 2 more Windows function(s) of tier 6                                                                                   | none  |     5 |
 | [ ]  | `D10 T06 §9`  | Import Magnifier                                                                                                       | none  |     5 |
 | [ ]  | `D10 T06 §5`  | Screen Magnifier                                                                                                       | none  |     6 |
@@ -2943,7 +2994,6 @@ The bundled applications are the proof that the platform beneath them is complet
 | [ ]  | `D11 T15 §21` | Moved Rows Carry the Old Text's Hash               | none        |     6 |
 | [ ]  | `D11 T15 §22` | Impossible SDK's cxx part here                     | none        |     6 |
 | [ ]  | `D11 T15 §23` | Reproducible Build Check for Imported Programs     | none        |     5 |
-| [ ]  | `D11 T15 §26` | The First Programs Open on the Desktop             | none        |     7 |
 | [ ]  | `D11 T05 §21` | Recto Transfer to the SDK Build                    | none        |     7 |
 | [ ]  | `D11 T16 §1`  | Office Source Import and Provenance                | none        |     7 |
 | [ ]  | `D11 T16 §2`  | Office Boundary Check on Import                    | none        |     5 |
@@ -2994,7 +3044,6 @@ The kernel libraries, the process ABI, ntdll, the Win32 subsystem in user mode, 
 | [ ]  | `D12 T06 §5`  | Unit Test Framework (`itest.h`)                                             | none        |     5 |
 | [ ]  | `D12 T06 §6`  | Debugger Enhancements                                                       | none        |     5 |
 | [ ]  | `D12 T06 §7`  | IxUI Starter Templates (`ixui-new`)                                         | none        |     6 |
-| [ ]  | `D12 T06 §9`  | User-Space Runtime Licensing                                                | none        |     4 |
 | [ ]  | `D12 T06 §8`  | SDK Release Pipeline                                                        | none        |     5 |
 | [ ]  | `D12 T07 §1`  | API Coverage Tracker                                                        | none        |     4 |
 | [ ]  | `D12 T07 §2`  | Bring-Up Ladder Framework                                                   | none        |     4 |
@@ -3146,28 +3195,14 @@ The installer, the release pipeline, hosting and the status page run when there 
 
 The architecture abstraction layer, the AArch64 port and processor-group scaling are cheapest once the x86-64 system is whole, so they follow the release.
 
-| Done | Section       | Deliverable                                   | Needs | Items |
-| :--: | ------------- | --------------------------------------------- | ----- | ----: |
-| [ ]  | `D16 T01 §1`  | Define HAL Interface                          | none  |    15 |
-| [ ]  | `D16 T01 §2`  | Create arch/x86_64/ and Move Files            | none  |    16 |
-| [ ]  | `D16 T01 §3`  | Update Makefile                               | none  |     5 |
-| [ ]  | `D16 T01 §4`  | Update Include Paths                          | none  |     3 |
-| [ ]  | `D16 T01 §5`  | Verify 4-Platform Boot                        | none  |     5 |
-| [ ]  | `D16 T02 §1`  | UEFI AA64 Bootloader                          | none  |     6 |
-| [ ]  | `D16 T02 §2`  | Exception Vectors + EL1 Entry                 | none  |     5 |
-| [ ]  | `D16 T02 §3`  | GICv3 Interrupt Controller                    | none  |     5 |
-| [ ]  | `D16 T02 §4`  | ARM Generic Timer                             | none  |     5 |
-| [ ]  | `D16 T02 §5`  | TTBR Page Tables                              | none  |     5 |
-| [ ]  | `D16 T02 §6`  | PSCI SMP Bringup                              | none  |     5 |
-| [ ]  | `D16 T02 §7`  | SVC Syscall Entry                             | none  |     5 |
-| [ ]  | `D16 T02 §8`  | NEON/SVE Context Switch                       | none  |     4 |
-| [ ]  | `D16 T02 §9`  | ARM Security Features                         | none  |     5 |
-| [ ]  | `D16 T02 §10` | QEMU AArch64 Test Suite                       | none  |     5 |
-| [ ]  | `D16 T03 §1`  | Raise MAX_CPUS and Dynamic Per-CPU Allocation | none  |     8 |
-| [ ]  | `D16 T03 §2`  | PROCESSOR_NUMBER Type                         | none  |     3 |
-| [ ]  | `D16 T03 §3`  | KeSetTargetProcessorDpcEx                     | none  |     3 |
-| [ ]  | `D16 T03 §4`  | GROUP_AFFINITY for Affinity APIs              | none  |     2 |
-| [ ]  | `D16 T03 §5`  | MADT Parsing for >64 LAPICs                   | none  |     2 |
+| Done | Section      | Deliverable                                   | Needs | Items |
+| :--: | ------------ | --------------------------------------------- | ----- | ----: |
+| [ ]  | `D16 T02 §9` | ARM Security Features                         | none  |     6 |
+| [ ]  | `D16 T03 §1` | Raise MAX_CPUS and Dynamic Per-CPU Allocation | none  |     8 |
+| [ ]  | `D16 T03 §2` | PROCESSOR_NUMBER Type                         | none  |     3 |
+| [ ]  | `D16 T03 §3` | KeSetTargetProcessorDpcEx                     | none  |     3 |
+| [ ]  | `D16 T03 §4` | GROUP_AFFINITY for Affinity APIs              | none  |     2 |
+| [ ]  | `D16 T03 §5` | MADT Parsing for >64 LAPICs                   | none  |     2 |
 
 ### Phase 18 -- Future research
 

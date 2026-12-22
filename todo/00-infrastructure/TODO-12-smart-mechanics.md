@@ -32,6 +32,10 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |  10   |   §10   | Spiral detector threshold: rebase, redesign and legacy stop handling -- 5 left when its review chain stopped | §5              |  [ ]   |
 | ⭐  |  11   |   §11   | Review follow-up: Each judge use names its key and its providers -- 2 closing-pass P1s, fixed, to review     | §8              |  [ ]   |
 | ⭐  |  12   |   §12   | The judge's uses replayed on Opus 5.6                                                                        | §2              |  [ ]   |
+| ⭐  |  13   |   §13   | Review follow-ups converge: one open follow-up a file                                                        | --              |  [ ]   |
+| ⭐  |  14   |   §14   | The time a review or a push takes is used                                                                    | --              |  [ ]   |
+| ⭐  |  15   |   §15   | A section too big to finish is split before it starts                                                        | --              |  [ ]   |
+| 💎  |  16   |   §16   | Gemini reviews what Astra's provider refuses                                                                 | --              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -580,5 +584,73 @@ The judge defaults to `claude-opus-5-5` because every use acts on a replay that 
 - [ ] Commit: `"mechanics: a replay names its model, and the judge uses are replayed on Opus 5.6"`
 
 **Test checkpoint:** a replay request with a model carries it and one without is byte for byte today's; each use's replay file names the model, the score and the cost.
+
+## 13. Review Follow-ups Converge
+
+> **Spawned-by:** root
+
+> **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
+
+Finished product sections made 1.42 follow-ups each from 9 to 16 December and 1.14 from 16 to 23 December (51 of 36, 25 of 22). At 1 or more the roadmap never ends, whatever the speed. The samples are small and lean to hard kernel and file system work. The rules of Q115 stand: a parity gap is built, a lineage stays open while it shrinks, a P1 always files.
+
+- [ ] One open follow-up for each parent file: `scripts/review_spawn.py` adds a new P2 or P3 to the one that is open; only a P1 or a parity gap gets a section of its own
+- [ ] An open follow-up that would pass 8 open items closes to new findings and the next one opens, so joining never makes a section too big to finish
+- [ ] A follow-up says whether the first release waits for it (`00-infrastructure/TODO-06` §64); one without the line counts as needed
+- [ ] When a file reaches its third generation of follow-ups, the next section must replace the mechanism, and the spawner writes that into it; FAT32 and the native file calls are there now
+- [ ] Fold the follow-ups that are open today by the same rule, item by item, and lose none: the count of open items before and after is in the commit
+- [ ] Commit: `"mechanics: review follow-ups converge"`
+
+**Test checkpoint:** fixtures show a P2 joining, a P1 and a parity gap filing, a full follow-up handing over, and a third generation asking for a replacement.
+
+## 14. The Time a Review or a Push Takes Is Used
+
+> **Spawned-by:** root
+
+> **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
+
+In 48 hours of the run, about 21 were spent in review commands, 10 in builds and tests and 7 in other waits. Nothing of the next section was ready when they ended.
+
+- [ ] While a review or a push runs, the run prepares the next section outside the tree: its text, its dependencies, the files it edits, and a draft of the plan prompt, kept in the session scratchpad
+- [ ] The preparation names the commit it was read at, and is checked against the tree before use, because the section in hand may still change the same files
+- [ ] No source is edited and no build or suite is started meanwhile; the rules on the tree during a push stand
+- [ ] Decide with a replay on three finished sections whether the round and the performance pass can read one candidate at the same time, and change the dispatcher only if no finding is lost
+- [ ] Hours a section spends waiting are in `run-health.json`, before and after
+- [ ] Commit: `"run: the next section is ready when a review ends"`
+
+**Test checkpoint:** two sections in a row start with a prepared plan, and the replay's findings are listed beside the ones found one after the other.
+
+## 15. A Section Too Big to Finish Is Split Before It Starts
+
+> **Spawned-by:** root
+
+> **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
+
+45 open rows have more than 15 items, 17 of them in the focus plan: `03-memory-concurrency/TODO-06` §1 has 356 and `08-graphics-ui/TODO-08` §1 has 114. Many items are done, so the plan's count says little.
+
+- [ ] The plan's Items column shows open items beside all items, and `--next` prints both
+- [ ] `scripts/overnight/section-manifest.py` judges a section by its open items; more than 8 is split before its first edit, or carries the written waiver the tool already checks
+- [ ] Split the focus plan's sections that still have more than 8 open items, each part a section that works by itself, with every item in exactly one part
+- [ ] Tick what the running system already does, with its evidence, before splitting; an item is never ticked because its function exists
+- [ ] Commit: `"todo: big sections are split before they start"`
+
+**Test checkpoint:** no focus row that can start has more than 8 open items without a waiver, and the item count before and after the split is the same.
+
+## 16. Gemini Reviews What Astra's Provider Refuses
+
+> **Spawned-by:** root
+
+> **Requested-by:** the operator, 2026-12-22: "Build in a special reviewer for jsut this special case."
+
+Three sections are built and wait for a review that Astra's provider refuses by its content rules: `02-kernel-core/TODO-35` §10, `05-storage-filesystems/TODO-06` §1 and `05-storage-filesystems/TODO-04` §26. The operator, 2026-12-22: Gemini 4 Neon at high effort reviews this special case when its usage allows, and when neither can, main signs off "without finishing the review and record the reasons in the records". Astra stays the only reviewer everywhere else.
+
+- [ ] After two refusals in a row for one section and candidate, `scripts/codex-dispatch.sh` sends the same prompt and lenses to Gemini 4 Neon at high effort through `agy`, read-only, when `scripts/watcher/usage_left.py` shows usage left
+- [ ] An outage, a time-out, a usage limit, a missing verdict or an unwelcome finding never opens it; a test plants each one and shows that it stays shut
+- [ ] The receipt names the reviewer, both refusals and the candidate; the stamp gate accepts it for this case only, and the stamp says the same
+- [ ] When Gemini cannot either, the section is stamped without the finished review: the stamp and `todo/answers.md` name the missing passes, the commit and the reason, and the gate checks that they do
+- [ ] `CLAUDE.md`, the pin, the STOP row of `.claude/skills/three-pass-review.md` and the text of `review_refusal.py` say so in the same commit
+- [ ] Finish the three waiting sections with it and take out their `Needs: third-party` lines
+- [ ] Commit: `"review: Gemini reviews what the first reviewer's provider refuses"`
+
+**Test checkpoint:** a planted double refusal reaches the fallback and stamps, and each other planted failure does not.
 
 ---

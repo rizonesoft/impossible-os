@@ -58,17 +58,18 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## Implementation Order
 
-| Step | Section                                     | 💎/⭐ | Dependency                                                                                     |
-| ---- | ------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------- |
-| 1    | §1 Automated regression test suite          | ⭐    | `01-boot-platform/TODO-14` serial marker; `scripts/build.sh`                                   |
-| 2    | §2 QEMU validation (`qemu-test.sh`)         | ⭐    | §1 test suite; `build.sh run`                                                                  |
-| 3    | §6 Performance benchmarks                   | ⭐    | §2 QEMU; `01-boot-platform/TODO-14` boot stage timing                                          |
-| 4    | §8 Crash analytics review (QA build + soak) | 💎    | `D03T10` KASAN flags; `D02T27` crash dumps                                                     |
-| 5    | §3 Hyper-V certification                    | 💎    | §1; `D10T11 §8` OOBE; `04-drivers-hardware/TODO-09-hypervisor-abstraction.md §1` HV detect     |
-| 6    | §4 VirtualBox certification                 | 💎    | §1; §3 (parallel)                                                                              |
-| 7    | §5 Real hardware checklist                  | 💎    | §8 soak pass; §3 §4 VM pass                                                                    |
-| 8    | §7 Release readiness checklist              | ⭐    | §1–§6, §8, §9 all done; compat gate (D12T07 §12)                                               |
-| 9    | §9 Demo image functional gate               | ⭐    | `scripts/test-smoke-matrix.sh`; `scripts/qemu-input.sh`; D06T03 §2 §3 §5; D09T08 §1; D08T08 §1 |
+| Step | Section                                        | 💎/⭐ | Dependency                                                                                     |
+| ---- | ---------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------- |
+| 1    | §1 Automated regression test suite             | ⭐    | `01-boot-platform/TODO-14` serial marker; `scripts/build.sh`                                   |
+| 2    | §2 QEMU validation (`qemu-test.sh`)            | ⭐    | §1 test suite; `build.sh run`                                                                  |
+| 3    | §6 Performance benchmarks                      | ⭐    | §2 QEMU; `01-boot-platform/TODO-14` boot stage timing                                          |
+| 4    | §8 Crash analytics review (QA build + soak)    | 💎    | `D03T10` KASAN flags; `D02T27` crash dumps                                                     |
+| 5    | §3 Hyper-V certification                       | 💎    | §1; `D10T11 §8` OOBE; `04-drivers-hardware/TODO-09-hypervisor-abstraction.md §1` HV detect     |
+| 6    | §4 VirtualBox certification                    | 💎    | §1; §3 (parallel)                                                                              |
+| 7    | §5 Real hardware checklist                     | 💎    | §8 soak pass; §3 §4 VM pass                                                                    |
+| 8    | §7 Release readiness checklist                 | ⭐    | §1–§6, §8, §9 all done; compat gate (D12T07 §12)                                               |
+| 9    | §9 Demo image functional gate                  | ⭐    | `scripts/test-smoke-matrix.sh`; `scripts/qemu-input.sh`; D06T03 §2 §3 §5; D09T08 §1; D08T08 §1 |
+| 10   | §10 The scoreboard beside Windows 11 and Linux | ⭐    | §9                                                                                             |
 
 ---
 
@@ -328,6 +329,26 @@ Two public testers of the published image (2026-12-08) ran it under KVM at 7 vCP
 - [ ] No placeholder controls: every visible menu entry, control and window button (minimize, maximize, close) acts, or is hidden in a release build; a scripted click pass over the shell's menus asserts it.
 - [ ] Wire the gate into `.github/workflows/release.yml` so a demo image cannot publish without it.
 - [ ] Commit: "qa: demo image functional gate, typed input and no placeholder controls"
+
+## 10. The Scoreboard: Measured Beside Windows 11 and Linux
+
+> **Spawned-by:** root
+
+> **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
+
+The [manifesto](../../docs/manifesto.md) says better than Windows and Linux combined, and that every claim is measured. 1,447 comparison rows in the roadmap are planned claims today. §6 measures Impossible OS against its own last version; this section measures it against the other two.
+
+- [ ] One script runs the same tests on Impossible OS, a Windows 11 and a Linux desktop on the same machine settings, each several times, and records versions, settings and the spread
+- [ ] Time: to a usable desktop, a program's first window, input to picture, and an update with its restarts
+- [ ] Load: idle memory, and how quickly the window in use answers while the machine is busy
+- [ ] Files: one large copy, many small files, and what is left whole after a power cut
+- [ ] Battery life waits for a real notebook and is listed as not measured until then
+- [ ] Publish the table on the site from the recorded results, also where Impossible OS loses; a value that was not measured says so
+- [ ] A claim of "faster", "smaller" or "safer" on the site or in the README links to its number or says planned; a check refuses one that does neither
+- [ ] Read the licence terms of each system on publishing benchmarks before the first table goes out
+- [ ] Commit: `"qa: the scoreboard beside Windows 11 and Linux"`
+
+**Test checkpoint:** two runs on one machine agree within their recorded spread, and a claim without a number fails the site check. Test on: WSL2 dev host (KVM).
 
 ---
 

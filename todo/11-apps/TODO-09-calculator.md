@@ -124,7 +124,7 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 
 **Import:** calculator
 
-Calculator is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §26.
+Calculator is developed in its own repository and proved on Windows. This section brings its whole source and its tests here and builds them; opening it on the desktop is `11-apps/TODO-15` §25.
 
 - [ ] Copy the pinned program with `python3 scripts/imports.py --pull calculator` into `src/apps/calculator/`
 - [ ] Build it in the OS build and run its engine tests on the build host

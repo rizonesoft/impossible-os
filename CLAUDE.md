@@ -148,7 +148,7 @@ Three enforced policies; full text and rationale at [docs/infrastructure/code-st
 
 ## Product North Star -- Complete, Compatible, Better
 
-Impossible OS is not trying to be a partial Windows clone or a Linux-alike with renamed APIs. The target is broader: Win11 compatibility where that is the right surface, Linux compatibility where that expands reach, and a cleaner, faster, more refined system than either one.
+**The goal is one operating system that is better than Windows and Linux combined** (operator, 2026-12-23): the programs and ease of one, the openness and control of the other, and the faults of neither. The [manifesto](docs/manifesto.md) says it in eight points, and a section that ships something a person meets is judged against them. Win11 compatibility where that is the right surface and Linux compatibility where that expands reach are the way there; matching them is the floor. "Better" is measured on the same machine ([the scoreboard](todo/15-installer-release/TODO-04-release-qa.md#10-the-scoreboard-measured-beside-windows-11-and-linux)), and a claim without a number says planned.
 
 **Completion-first, not checklist-first.** Finishing the listed checklist items is not enough if the feature is still obviously incomplete, fragile, poorly wired, or missing adjacent work that a real user would immediately hit next. When implementation reveals that nearby work is required for credible completeness, the agent must either:
 
@@ -322,6 +322,7 @@ Canonical path is `.githooks/` (activated by `core.hooksPath`). Every heavy pre-
 
 **One session runs everything (2026-11-07).** `bash scripts/run.sh start [--engine claude|agy]` starts either Claude Code or Antigravity CLI interchangeably through the same Stop guard, heartbeat, review pin, and test gates, then `attach` to watch it and talk to it (the desktop shortcuts do this; `watch` is the same with the keyboard off), and `stop` from your own shell to stop it. Design and reasons: [the run supervisor](docs/specs/2026-11-07-run-supervisor-design.md).
 
+- **Nothing waits on this PC for long (2026-12-23).** Push at every stamp, and at the latest when the oldest commit is 4 hours old or there are 15 (operator, 2026-12-23: "all repos push promptly when it is safe or appropriate"), also when a section's stamp waits for a reviewer: the pre-push gates decide. On 2026-12-22, 64 commits had waited 19 hours, unseen by CI.
 - **One push per section, watched to green (operator decision 2026-11-11).** A section is committed, reviewed and stamped locally, then pushed once. Nothing else starts until that push has cleared the pre-push gates and `python3 scripts/overnight/ci-wait.py .` reports CI green for the commit (exit 124 = still running, issue it again). A gate refusal or a red CI is fixed with a test and pushed again; a failure where no step of ours ran is re-run up to three times, then recorded and passed. No work is done in parallel with a push. Every session's rebase and push run inside the push lock (`scripts/push_lock.py`).
 - **A failure stops one item, never the run.** After 2 refused rollovers a section is reverted, parked with its reason, and the queue moves on.
 - **`run.sh start` refuses only** a missing tool or a permission deny on a pipeline skill. There are no canary runs.

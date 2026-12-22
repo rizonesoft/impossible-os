@@ -41,7 +41,7 @@
 **Website:** [impossibleos.co](https://impossibleos.co/) · **Documentation:** [impossibleos.co/docs](https://impossibleos.co/docs/), generated from [`docs/`](docs/index.md) · **Design system:** [`docs/design/`](docs/design/index.md) · **Live design mockup:** [impossibleos.co/design](https://impossibleos.co/design/)
 
 > [!NOTE]
-> **Status: pre-alpha, targeting a first public release on <!-- project:release_date_long -->August 8, 2028<!-- /project -->.** It boots on real hardware and runs a desktop, but it is not ready for daily use. The roadmap spans <!-- project:stat_todo_files -->243<!-- /project --> planning files across <!-- project:stat_todo_domains -->18<!-- /project --> domains, and <!-- project:stat_test_suites -->4,589<!-- /project --> kernel test suites (<!-- project:stat_test_assertions -->28,010<!-- /project --> assertion sites) run after every commit.
+> **Status: pre-alpha, targeting a first public release on <!-- project:release_date_long -->August 8, 2028<!-- /project -->.** It boots on real hardware and runs a desktop, but it is not ready for daily use. The roadmap spans <!-- project:stat_todo_files -->244<!-- /project --> planning files across <!-- project:stat_todo_domains -->18<!-- /project --> domains, and <!-- project:stat_test_suites -->4,589<!-- /project --> kernel test suites (<!-- project:stat_test_assertions -->28,010<!-- /project --> assertion sites) run after every commit.
 
 ## Contents
 
@@ -61,6 +61,8 @@
 ## Why Impossible OS
 
 *"It always seems impossible until it's done."* Nelson Mandela
+
+**The goal: one operating system that is better than Windows and Linux combined, and measured to prove it.** The [manifesto](docs/manifesto.md) says what that means.
 
 They said building a fully functional, feature-rich operating system from scratch was impossible, so we named it after the challenge. Everything is written from the ground up: a custom UEFI bootloader, a 64-bit SMP kernel, a compositing desktop, and everything in between.
 
@@ -217,11 +219,11 @@ Install the local git hooks (lint on commit, line counts and README sync after c
 
 ## Documentation
 
-The documentation site at [impossibleos.co/docs](https://impossibleos.co/docs/) is generated from the Markdown in [`docs/`](docs/index.md) by [`scripts/site/build.py`](scripts/site/build.py) on every push. The same generator keeps the website and this README honest: project facts come from [`project.json`](project.json), and a drift check fails the commit on a dead link, a stale fact or an undocumented new roadmap file. <!-- project:stat_docs_covered -->243<!-- /project --> of the roadmap files are documented so far; the [coverage page](https://impossibleos.co/docs/coverage.html) tracks the rest.
+The documentation site at [impossibleos.co/docs](https://impossibleos.co/docs/) is generated from the Markdown in [`docs/`](docs/index.md) by [`scripts/site/build.py`](scripts/site/build.py) on every push. The same generator keeps the website and this README honest: project facts come from [`project.json`](project.json), and a drift check fails the commit on a dead link, a stale fact or an undocumented new roadmap file. <!-- project:stat_docs_covered -->244<!-- /project --> of the roadmap files are documented so far; the [coverage page](https://impossibleos.co/docs/coverage.html) tracks the rest.
 
 ## Roadmap
 
-Development is planned in [`todo/`](todo/TODO-00-INDEX.md): <!-- project:stat_todo_files -->243<!-- /project --> planning files across <!-- project:stat_todo_domains -->18<!-- /project --> domains, from boot and the kernel core through drivers, the desktop, applications and the installer. Each file breaks its subsystem into sections with tests, a verification plan, and a comparison against Windows 11 and Linux.
+Development is planned in [`todo/`](todo/TODO-00-INDEX.md): <!-- project:stat_todo_files -->244<!-- /project --> planning files across <!-- project:stat_todo_domains -->18<!-- /project --> domains, from boot and the kernel core through drivers, the desktop, applications and the installer. Each file breaks its subsystem into sections with tests, a verification plan, and a comparison against Windows 11 and Linux.
 
 ## FAQ
 

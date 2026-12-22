@@ -2751,11 +2751,19 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
 
 > **User impact:** today an SDK or Brand release reaches the OS only when a person runs the import, checks it and pushes it, so the OS falls behind its sources unseen (operator, 2026-12-12, `todo/answers.md` Q144 and Q145).
 
+**Requested-by:** the operator, 2026-12-12 (Q144, Q145) and 2026-12-22: imports "in full (source code also)", with drift "managed through implemented mechanisms"
+
 Every source in `todo/imports.json` is covered, not only the SDK (Q145): Impossible Brand comes in through the `brand` import kind, which the [graphics asset foundation](../08-graphics-ui/TODO-01-graphics-asset-foundation.md) sections 11 to 15 build.
 
 - [ ] A new release tag of any imported source, or its Heliograph release message (`impossible/apps` for the SDK, Brand's own for the asset pack, or new assets in the pack), starts an import of that tag in a throwaway worktree
 - [ ] The import runs the full build, the boot matrix and the source's own checks (the SDK tests, the brand asset checks); all green lands it on main under the push lock, with no person
 - [ ] A red import files a section naming what broke, and the pin stays where it was
+  - The owning project gets one Heliograph request with the first failing test; the same commit is never tried or reported twice
+- [ ] A source with no release is not forgotten: `python3 scripts/imports.py --behind` prints each pin, the newest commit with green CI, and the days and releases between, and exits 1 past 7 days or one release
+  - A source that cannot be read is unknown, never in step. The run calls it between sections; a daily GitHub workflow only reports, so nothing races the run
+- [ ] `python3 scripts/imports.py --update <source>` is the one import command behind both triggers: it runs `--alone` (`11-apps/TODO-15` §24) first and refuses a copy changed by hand
+- [ ] An update is reviewed as every import is: the commit names the source's own review receipts, and the reviewer here reads the seam and every change without one
+- [ ] Each source's state is a row in the SDK's family map (`00-infrastructure/TODO-10` §34)
 - [ ] Every import commit carries the ABI manifest diff between the old and the new pin
 - [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending; for Brand, the new icons, wallpapers and cursor sets waiting
 - [ ] Every `--propose` pull request is tracked until merged, with an alert after a few days open

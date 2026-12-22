@@ -11,5 +11,6 @@ One page per roadmap file, each following the [page contract](../contributing/do
 | [Architecture Abstraction Layer](arch-abstraction-layer.md) | HAL header, `src/kernel/arch/` split, `ARCH=` build variable; where the x86-64 code lives today |
 | [AArch64 Kernel Port](aarch64-kernel-port.md) | `BOOTAA64.EFI`, GICv3, generic timer, PSCI, `SVC`, NEON and SVE, PAN, BTI, PAC and MTE |
 | [SMP Scaling and Processor Groups](smp-scaling-processor-groups.md) | The 16-CPU limit, MADT parsing, processor groups, `KeSetTargetProcessorDpcEx`, group affinity |
+| [Raspberry Pi 3, 4 and 5](raspberry-pi.md) | The boards' own loader, device tree, controllers, card image, updates, Windows programs on ARM |
 
 Longer-range research on the same subjects is in [Future Research](../research/index.md).

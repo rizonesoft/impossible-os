@@ -1,7 +1,8 @@
 # Contributing to Impossible OS
 
 Thank you for your interest in contributing to Impossible OS! This guide covers
-everything you need to get started.
+everything you need to get started. What we are building, and how we judge it, is
+in the [manifesto](docs/manifesto.md).
 
 ---
 

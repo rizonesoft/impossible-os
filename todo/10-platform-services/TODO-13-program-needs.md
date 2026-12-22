@@ -38,7 +38,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 | 💎  |   4   | §4 Tier 3 functions: media                               | §23, §1, `TODO-01` §1, §2                                                                  |  [ ]   |
 | 💎  |   5   | §5 Tier 4 functions: network                             | §1, `07-networking/TODO-01` §3, `07-networking/TODO-02` §5, §8                             |  [ ]   |
 | 💎  |   6   | §6 Tier 5 functions: desktop                             | §2, `08-graphics-ui/TODO-09` §5, `08-graphics-ui/TODO-08` §8                               |  [ ]   |
-| 💎  |   7   | §7 GPU tier functions: Direct3D 11 and DXGI              | §1, §2, `TODO-07` §7 (PE programs run)                                                     |  [ ]   |
+| 💎  |   7   | §7 GPU tier functions: Direct3D 11 and DXGI              | §24, §1, §2, `TODO-07` §7 (PE programs run)                                                |  [ ]   |
 | 💎  |   8   | §8 GPU tier methods: Direct3D 11 by interface            | §7                                                                                         |  [ ]   |
 | ⭐  |   9   | §9 The GPU tier in `--needs`: resolved names and methods | --                                                                                         |  [ ]   |
 | 💎  |  10   | §10 11 more Windows function(s) of tier 0                | `TODO-08` §2, §5, §6                                                                       |  [ ]   |
@@ -55,6 +55,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 | 💎  |  21   | §21 6 more Windows function(s) of tier 1                 | §1, `08-graphics-ui/TODO-14` §5, §6                                                        |  [ ]   |
 | 💎  |  22   | §22 1 more Windows function(s) of tier 1                 | §1, `08-graphics-ui/TODO-14` §5, §6                                                        |  [ ]   |
 | 💎  |  23   | §23 3 more Windows function(s) of tier 3                 | §1, `TODO-01` §1, §2                                                                       |  [ ]   |
+| 💎  |  24   | §24 A processor renderer behind Direct3D 11              | §1, §2                                                                                     |  [ ]   |
 
 ---
 
@@ -447,6 +448,25 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] `waveOutRestart` of `winmm.dll` acts as on Windows, whichever section builds it
 - [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
 - [ ] Commit: `"needs: impossible-sdk-tier-3-waveoutgetposition"`
+
+## 24. A Processor Renderer Behind Direct3D 11
+
+> **Spawned-by:** root
+
+**Design:** n/a -- a renderer behind an interface, it designs nothing
+
+**Requested-by:** the operator, 2026-12-23: "For the screensaver import, the SDK should most likely support GPU implementations as well, right?"
+
+§7 and §8 stand on a processor renderer that no section builds. With it a program always gets a device, also on a machine without a graphics driver, as Windows does with its own software renderer.
+
+- [ ] Evaluate a permissively licensed renderer before writing one (licence read from its file, size, what it needs from the OS), and record the choice in `todo/answers.md`
+- [ ] It draws what the GPU tier lists and no more: triangles, textures, blending, scissor and the compiled shaders of §8, on as many processors as the caller allows
+- [ ] `D3D11CreateDevice` gives this device when no driver offers one, and says which kind it is, so a program can choose a lighter picture
+- [ ] A frame that takes too long never slows the window in use: its threads run below the desktop's
+- [ ] Tests compare drawn pictures with stored ones, exact for solid fills and within a stated tolerance for filtered ones
+- [ ] Commit: `"gpu tier: a processor renderer, so every program gets a device"`
+
+**Test checkpoint:** with no graphics driver, a program creates a device, draws and presents a textured triangle, and the picture matches. Test on: WSL2 dev host (KVM and TCG).
 
 ---
 
