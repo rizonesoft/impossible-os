@@ -324,7 +324,7 @@ def test_a_session_opened_beside_a_start_still_in_its_checks_is_no_failed_start(
     world.shown_before = len(world.told)
     passes(3)
     said = world.told[world.shown_before:]
-    assert state["active"] == {} and said == ["Brand on call: Another session was opened first and has its requests."]
+    assert state["active"] == {} and said == []
     assert world.calls.count("start") == 1 and "stop" not in world.calls
 
 
@@ -696,6 +696,21 @@ def test_only_an_empty_prompt_after_a_finished_turn_is_idle():
     assert on_call.idle(f"Done.\n----\n{claude}\u00a0\n----\n  auto mode on\n", "claude")
     assert not on_call.idle(f"Done. 1 shell still running\n----\n{claude}\u00a0\n----\n", "claude")
     assert not on_call.idle(f"Thinking (esc to interrupt)\n----\n{claude}\n----\n", "claude")
+
+
+@pytest.mark.parametrize("was_up", [False, True])
+def test_a_live_session_of_someone_else_keeps_the_request_and_nobody_is_told(desk, was_up):
+    """2026-12-22, Minesweeper: a session was working on the request, and the notice said "It did not start"."""
+    world, state, _projects, passes = desk
+    world.ask("r1")
+    passes()
+    if was_up:
+        passes()                                                       # seen with its marker, then replaced
+    world.ours = False
+    passes(3)
+    assert world.live and "Brand" not in state["active"]
+    assert not [t for t in world.told if "with a request open" in t or "Finished" in t]
+    assert world.calls.count("start") == 1 and "stop" not in world.calls
 
 
 def test_a_failed_start_names_its_reason_because_the_window_is_gone(desk):
