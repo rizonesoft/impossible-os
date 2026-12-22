@@ -722,6 +722,7 @@ fi
 # heavy.sh: a heavy hook job goes through bosun when it is installed and runs
 # directly when it is not, with the command's own exit status either way.
 HV="$REPO_ROOT/scripts/hooks/heavy.sh"
+unset IMPOSSIBLE_OS_PUSH_WAIT_DIR          # set when a push runs this pack: the fixture below is not the push's job
 HV_DIR="$(mktemp -d -t heavy-test.XXXXXX)"
 cat > "$HV_DIR/bosun" <<'HVEOF'
 #!/usr/bin/env bash
@@ -754,15 +755,16 @@ else
     t_fail "heavy.sh runs the job directly when bosun is not installed (rc=$HV_RC)"
 fi
 HV_SITES=0
+grep -qF 'heavy.sh" bash "$REPO_ROOT/scripts/overnight/tests/run-all.sh"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh" bash "$REPO_ROOT/scripts/test-tooling.sh"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh "${CI_PARITY_LOCKED[@]}"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh bash scripts/build.sh' "$REPO_ROOT/scripts/hooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh bash scripts/test.sh' "$REPO_ROOT/scripts/hooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh" bash "$REPO_ROOT/scripts/static-analysis.sh"' "$REPO_ROOT/scripts/hooks/static-analysis-gate.sh" && HV_SITES=$((HV_SITES + 1))
-if [ "$HV_SITES" = "5" ]; then
+if [ "$HV_SITES" = "6" ]; then
     t_pass "every heavy pre-push step runs through heavy.sh"
 else
-    t_fail "every heavy pre-push step runs through heavy.sh ($HV_SITES of 5)"
+    t_fail "every heavy pre-push step runs through heavy.sh ($HV_SITES of 6)"
 fi
 # The parity lock is taken inside the queued job: a push waiting in the queue
 # holds no lock, and a lock that times out reads 75 (skip), never a pass.

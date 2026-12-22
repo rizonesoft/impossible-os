@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -26,6 +27,8 @@ EXIT_REFUSED = 3
 EXIT_PUSH_TIMEOUT = 124      # the locked command ran past PUSH_SECS and its group was stopped (timeout's own code)
 PUSH_SECS = 3600             # the pre-push gates (the CI-parity suite among them) run before the push
 LOCK_POLL = 1.0
+QUEUE_SECS = 3600            # the most time in bosun's queue that a push may add to PUSH_SECS
+WAIT_DIR_ENV = "IMPOSSIBLE_OS_PUSH_WAIT_DIR"    # scripts/hooks/heavy.sh keeps a non-empty file here while it queues
 GROUP_GRACE = 2.0            # seconds a finished command's group has to empty
 LOCK_BOUND_SLACK = 5.0       # how much longer the wrapper waits on the lock-bound command than its bound
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM}
@@ -74,10 +77,32 @@ _LOCK_SUPERVISOR = (
     "    raise SystemExit(128 + signum)\n"
     "for _s in (signal.SIGTERM, signal.SIGINT):\n"
     "    signal.signal(_s, _on_sig)\n"
-    "p = subprocess.Popen(sys.argv[2:], close_fds=False)\n"
+    "wait_dir, queue = sys.argv[2], float(sys.argv[3])\n"
+    "def _queued():\n"
+    "    try:\n"
+    "        with os.scandir(wait_dir) as it:\n"
+    "            return any(e.stat().st_size for e in it)\n"
+    "    except OSError:\n"
+    "        return False\n"                       # fail-direction: an unreadable mark adds no time
+    "def _wait(p):\n"
+    "    global queue\n"
+    "    end = time.monotonic() + secs\n"
+    "    while True:\n"
+    "        start = time.monotonic()\n"
+    "        queued = bool(wait_dir) and queue > 0 and _queued()\n"
+    "        if start >= end and not queued:\n"
+    "            raise subprocess.TimeoutExpired(p.args, secs)\n"
+    "        try:\n"
+    "            return p.wait(timeout=min(1.0, queue if queued else end - start) if wait_dir else end - start)\n"
+    "        except subprocess.TimeoutExpired:\n"
+    "            if queued:\n"
+    "                spent = min(queue, time.monotonic() - start)\n"
+    "                queue -= spent\n"
+    "                end += spent\n"
+    "p = subprocess.Popen(sys.argv[4:], close_fds=False)\n"
     "rc = 124\n"
     "try:\n"
-    "    rc = p.wait(timeout=secs)\n"
+    "    rc = _wait(p)\n"
     "except subprocess.TimeoutExpired:\n"
     "    os.killpg(0, signal.SIGKILL)\n"
     "    rc = 124\n"
@@ -90,13 +115,14 @@ _LOCK_SUPERVISOR = (
 )
 
 
-def lock_bound(argv: list[str], secs: float) -> list[str]:
+def lock_bound(argv: list[str], secs: float, wait_dir: str = "") -> list[str]:
     """`argv` run under a surviving Python group supervisor in the SAME process group (no separate session),
     for a command that holds the push lock: an outer `os.killpg(proc.pid, SIGKILL)` kills the supervisor,
     the direct child, and every grandchild atomically; if the outer wrapper is killed, the supervisor enforces
     `secs` via `os.killpg(0, SIGKILL)` and kills any lock-holding peer processes in its group when the direct
-    child exits early."""
-    return [sys.executable, "-c", _LOCK_SUPERVISOR, f"{secs:g}", *argv]
+    child exits early. Time in which `wait_dir` holds a non-empty file (a heavy job waiting for its slot in bosun's
+    queue) does not count toward `secs`, up to QUEUE_SECS in all."""
+    return [sys.executable, "-c", _LOCK_SUPERVISOR, f"{secs:g}", wait_dir, f"{QUEUE_SECS:g}", *argv]
 
 
 def lock_bound_expired(rc: int) -> bool:
@@ -171,7 +197,7 @@ def push_locked(argv: list[str]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)    # inheritable: the command holds it too
     try:
-        end = time.monotonic() + PUSH_SECS
+        end = time.monotonic() + PUSH_SECS + QUEUE_SECS     # the longest another push may hold it
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -191,19 +217,21 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
     (transport, a credential helper) is stopped with its whole group then, so it never keeps the lock, even when
     this wrapper is killed outright. The group is also stopped when this wrapper exits early (an interrupt, a
     SIGTERM) and when the command exits leaving a member of its group running, since any member holds the lock."""
+    waits = tempfile.TemporaryDirectory(prefix="push-wait-", ignore_cleanup_errors=True)
     try:
-        bound = lock_bound(argv, max(0.0, end - time.monotonic()))
+        bound = lock_bound(argv, max(0.0, end - time.monotonic()), waits.name)
     except Refused as exc:
         print(f"push-lock: {exc}", file=sys.stderr)
         return EXIT_REFUSED
     old = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     # The bound leads the group and holds the lock descriptor with it: if this wrapper is killed outright, the
     # bound still stops the command at `end` and the lock is freed then.
-    env = {**os.environ, "IMPOSSIBLE_OS_PUSH_LOCK_HELD": "1", "IMPOSSIBLE_OS_PUSH_LOCK_FD": str(fd)}
+    env = {**os.environ, "IMPOSSIBLE_OS_PUSH_LOCK_HELD": "1", "IMPOSSIBLE_OS_PUSH_LOCK_FD": str(fd),
+           WAIT_DIR_ENV: waits.name}
     proc = subprocess.Popen(bound, pass_fds=(fd,), process_group=0, env=env)  # LIFECYCLE-WAIVER: stopped with its group below
     try:
         try:
-            rc = proc.wait(timeout=max(0.0, end - time.monotonic()) + GROUP_GRACE + LOCK_BOUND_SLACK)
+            rc = proc.wait(timeout=max(0.0, end - time.monotonic()) + QUEUE_SECS + GROUP_GRACE + LOCK_BOUND_SLACK)
         except subprocess.TimeoutExpired:
             rc = EXIT_PUSH_TIMEOUT
         if lock_bound_expired(rc):
@@ -214,6 +242,7 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
     finally:
         _stop_group(proc)
         signal.signal(signal.SIGTERM, old)
+        waits.cleanup()
 
 
 def _parent(pid: int) -> int:

@@ -23,7 +23,7 @@ _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE
 # own, so a test that holds its own lock never makes it wait (the autostart test failed so on 2026-12-05).
 SESSION_ENV_KEYS = frozenset(
     "OVERNIGHT_SEQUENCER_RUN TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK"
-    " CODEX_REVIEWER_DISPATCH".split())
+    " CODEX_REVIEWER_DISPATCH IMPOSSIBLE_OS_PUSH_WAIT_DIR".split())
 
 
 def is_session_key(key: str) -> bool:

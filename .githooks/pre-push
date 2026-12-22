@@ -373,7 +373,7 @@ if [ -f "$CP_MATCH" ]; then
     echo ""
     echo "Pre-push: control-plane change in this push -- gating on the runner suite:"
     printf '%s\n' "$CP_HITS" | sort -u | sed 's/^/  touched: /'
-    if ! bash "$REPO_ROOT/scripts/overnight/tests/run-all.sh"; then
+    if ! bash "$REPO_ROOT/scripts/hooks/heavy.sh" bash "$REPO_ROOT/scripts/overnight/tests/run-all.sh"; then
       echo ""
       echo -e "\033[31mRunner test suite failed -- push blocked\033[0m"
       echo "  A control-plane change did not pass the overnight-runner tests."
