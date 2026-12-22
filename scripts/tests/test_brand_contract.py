@@ -1456,6 +1456,10 @@ class ContractGeneration(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         self.assertEqual(self.gate("--staged")[0], 1)                          # stale contract staged
 
+    def test_the_hang_limit_leaves_room_for_a_busy_host(self):
+        # 7 s of processor time on a host that gives this process one part in thirty.
+        self.assertGreaterEqual(bc._COMPILE_DEADLINE_S, 7 * 30)
+
     def test_the_cursor_install_follows_the_guest_directory_variable(self):
         build = self.tmp / "build"
         def make(*extra):

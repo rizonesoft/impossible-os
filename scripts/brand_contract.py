@@ -1347,7 +1347,9 @@ _BC_COMMON_PRELUDE = """\
 
 
 _TU_EXTRACT_CACHE = {}
-_COMPILE_DEADLINE_S = 45.0
+# This bounds a hang, it is no speed target: the work is 7 s of processor time, which took 28 s at a load of 50 on
+# 6 processors, and at 45 s it refused two pushes on 2026-12-22 and 23 with nothing wrong in the contract.
+_COMPILE_DEADLINE_S = 240.0
 
 
 def _compile_extractors(tree: Tree) -> dict:
