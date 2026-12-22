@@ -18,6 +18,7 @@ T0 = datetime.datetime(2026, 12, 16, 12, 0, tzinfo=datetime.timezone.utc)
 
 
 DATED = dict(on_call.NO_FLOOR)
+CLAUDE_WEEK = on_call.DATED_ORDER
 
 
 class Fake(on_call.World):
@@ -118,7 +119,8 @@ def project(name="Brand", lane="impossible/brand", enabled=True):
 
 @pytest.fixture
 def desk(tmp_path, monkeypatch):
-    monkeypatch.setattr(on_call, "NO_FLOOR", {})            # the rule as it always is; its dated exception has its own test
+    monkeypatch.setattr(on_call, "NO_FLOOR", {})            # the rules as they always are: each dated exception has its own test
+    monkeypatch.setattr(on_call, "DATED_ORDER", (T0, on_call.ORDER))
     world, state = Fake(), on_call.load_state(tmp_path / "state.json")
     projects = [project(), project("OS", "impossible/main", False)]
 
@@ -450,6 +452,24 @@ def test_without_usage_nothing_starts_oliver_writes_once_and_it_starts_after_the
     world.percent["agy"] = 100
     passes()
     assert world.calls.count("start") == 1
+
+
+def test_claude_goes_first_until_the_end_of_the_operators_week(desk, monkeypatch):
+    """Operator, 2026-12-22: Impossible projects start in Claude for a week; the floors and the fallbacks stay."""
+    world, _state, _projects, passes = desk
+    monkeypatch.setattr(on_call, "DATED_ORDER", CLAUDE_WEEK)
+    first = datetime.datetime(2026, 12, 22, 1, 20, tzinfo=datetime.timezone.utc)
+    last = datetime.datetime(2026, 12, 28, 21, 59, tzinfo=datetime.timezone.utc)              # 23:59 where the operator is
+    after = last + datetime.timedelta(minutes=1)
+    full = {"agy": (96, ""), "claude": (58, ""), "codex": (50, "")}
+    assert [on_call.choose(full, at) for at in (first, last, after)] == ["claude", "claude", "agy"]
+    low = {**full, "claude": (19, "")}
+    assert on_call.choose(low, last) == "agy" and on_call.choose({**low, "agy": (19, "")}, last) == "codex"
+    world.clock = last
+    world.percent.update(agy=96, claude=58, codex=50)
+    world.ask("a")
+    passes()
+    assert world.engine == "claude"
 
 
 def test_codex_has_no_floor_until_the_end_of_the_operators_week(desk, monkeypatch):

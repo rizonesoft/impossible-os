@@ -16,6 +16,7 @@ The operator allowed this start on 2026-12-16, as the one exception to "a run st
   for another project's work, is woken where it is, whatever its engine: one line typed into its empty prompt, once a
   request, never over a draft or into a turn. With less than 20% of its usage left it is not, and Oliver says so;
 - Codex has no such floor until the end of 2026-12-26 (operator, 2026-12-19);
+- until the end of 2026-12-28 Claude goes first, then Gemini, then Codex (operator, 2026-12-22); the floors stay;
 - one start a request. A start that fails, or a session that ends with the request open, is reported, not repeated;
 - `.conclave/on-call.toml` switches each project's starts on or off.
 
@@ -57,6 +58,10 @@ LEAST = 20                                             # percent of its usage a 
 # Codex limit"; past its limit Codex runs on credits he holds for it). It ends by itself.
 NO_FLOOR = {"codex": datetime.datetime(2026, 12, 27, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))}
 ORDER = ("agy", "claude", "codex")             # Codex last: it costs the most, and every review needs it
+# Another order until then (operator, 2026-12-22, to Oliver: "For the next week, let's start impossible projects in
+# Claude"). It ends by itself, and ORDER holds again.
+DATED_ORDER = (datetime.datetime(2026, 12, 29, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+               ("claude", "agy", "codex"))
 LABEL = {"agy": "Gemini", "codex": "Codex", "claude": "Claude"}
 CADENCE = pathlib.Path.home() / "cadence/bin/cadence"
 # Each tool's prompt with nothing typed: Codex and Antigravity draw a hint there.
@@ -435,16 +440,21 @@ def low(usage, engine, now):
     return usage[engine][0] is not None and usage[engine][0] < least(engine, now)
 
 
+def order(now):
+    until, first = DATED_ORDER
+    return first if now < until else ORDER
+
+
 def choose(usage, now):
     """The first runner in the operator's order with enough of its usage left, or None."""
-    return next((e for e in ORDER if usage[e][0] is not None and usage[e][0] >= least(e, now)), None)
+    return next((e for e in order(now) if usage[e][0] is not None and usage[e][0] >= least(e, now)), None)
 
 
 def out_of_usage(world, p, state, reqs, usage, open_engine=None):
     """Nothing may start. Oliver is told, once a request; a message that failed is tried
     again at the next passes, three times at most."""
     figures = ", ".join(f"{LABEL[e]} {usage[e][0]:.0f}% left" if usage[e][0] is not None else f"{LABEL[e]} could not be read"
-                        for e in ORDER)
+                        for e in order(world.now()))
     new = [r for r in reqs if f"asked {r['id']}" not in state["told"]]
     if new:                                            # a later request is its own message, with its own name in it
         state["told"].update({f"asked {r['id']}": world.now().isoformat() for r in new})
