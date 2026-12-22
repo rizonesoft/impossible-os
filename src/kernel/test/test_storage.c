@@ -1389,7 +1389,7 @@ static uint8_t ata_serving_port_in(uint16_t port)
 static void ata_serving_port_out(uint16_t port, uint8_t val)
 {
     if (port == 0x1F2u)
-        s_ata_count = val;
+        s_ata_count = val ? val : 256u;
     if (port == 0x1F3u)
         s_ata_lba = val;
     if (port == 0x1F4u)
@@ -1460,9 +1460,9 @@ static void test_ata_write_of_any_count(void)
     static const struct ata_test_io io = { ata_storing_port_in, ata_storing_port_out, 0, 0, ata_storing_word };
     static const struct { uint32_t count; int refused; int rc; int commands; uint32_t words; } rows[] = {
         { 255u, 0, 0, 1, 255u * 256u },
-        { 256u, 0, 0, 2, 256u * 256u },
+        { 256u, 0, 0, 1, 256u * 256u },
         { 264u, 0, 0, 2, 264u * 256u },
-        { 520u, 2, -1, 2, 255u * 256u },    /* the second of three refused: the third is not sent */
+        { 520u, 2, -1, 2, 256u * 256u },    /* the second of three refused: the third is not sent */
     };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
@@ -1491,11 +1491,11 @@ static void test_ata_write_of_any_count(void)
         flushes = s_ata_flushes;
         second = s_ata_lbas[1];
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)rows[i].rc, "a write says how it ended");
-        TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 255 sectors a command");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 256 sectors a command");
         TEST_ASSERT_EQ(words, rows[i].words, "every word of the commands taken is sent");
         TEST_ASSERT_EQ(wrong, 0u, "each sector in its place");
         TEST_ASSERT_EQ(flushes, words / 256u == rows[i].count ? (uint32_t)commands : 1u, "each command flushed");
-        TEST_ASSERT(commands < 2 || second == 1255u, "the second where the first ended");
+        TEST_ASSERT(commands < 2 || second == 1256u, "the second where the first ended");
     }
     pmm_free_run(buf, 65u);
 }
@@ -1503,12 +1503,12 @@ static void test_ata_write_of_any_count(void)
 static void test_ata_read_of_any_count(void)
 {
     static const struct ata_test_io io = { ata_serving_port_in, ata_serving_port_out, 0, ata_serving_word, 0 };
-    static const struct { uint32_t count; int commands; } rows[] = { { 255u, 1 }, { 256u, 2 }, { 264u, 2 } };
+    static const struct { uint32_t count; int commands; } rows[] = { { 255u, 1 }, { 256u, 1 }, { 264u, 2 } };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint16_t *buf = (uint16_t *)pmm_alloc_run(33u);     /* 264 sectors */
     uint32_t i, k, wrong, asked, second;
-    int rc, past, commands;
+    int rc, past, more, commands;
 
     TEST_ASSERT(buf != 0, "a buffer");
     if (!buf)
@@ -1526,16 +1526,18 @@ static void test_ata_read_of_any_count(void)
         asked = s_ata_asked;
         second = s_ata_lbas[1];
         past = ata_read(0x0FFFFFFFu, 2u, buf);
+        more = ata_read_sectors(1000u, 257u, buf);
         ata_test_set_io((const struct ata_test_io *)0);
         (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
         for (wrong = 0, k = 0; k < rows[i].count; k++)
             wrong += buf[k * 256u] != k;
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a read of any count succeeds");
         TEST_ASSERT_EQ(asked, rows[i].count, "after asking for all of it");
-        TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 255 sectors a command");
-        TEST_ASSERT(commands < 2 || second == 1255u, "the second where the first ended");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 256 sectors a command");
+        TEST_ASSERT(commands < 2 || second == 1256u, "the second where the first ended");
         TEST_ASSERT_EQ(wrong, 0u, "each sector in its place");
         TEST_ASSERT_EQ((uint64_t)(int64_t)past, (uint64_t)(int64_t)-1, "one past the last LBA28 sector is refused");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)more, (uint64_t)(int64_t)-1, "and one command of 257 sectors");
     }
     pmm_free_run(buf, 33u);
 }

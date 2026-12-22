@@ -2714,7 +2714,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Round 1: the FAT32 page and `fat32_run_fsck` say lost clusters are kept, and `tests/perf-baseline.json` describes what the benchmark measures
 - [x] Round 2: any read that ran out of time has its channel reset first, one still busy at the end included; its late data could answer the next read (`Storage: late ATA data answers no other command`)
 - [x] Round 2: the loader publishes a TSC rate only once five windows in a row agree on it to 1/32, as their median, against the PM timer and against Stall alike (`boot_rate_add`), so a pause of either counter spoils no rate
-- [x] Round 2: a disk read or write of more than 255 sectors on the ATA driver is split; the count was cut to 8 bits and the rest reported as done (`Storage: an ATA read of any count`)
+- [x] Round 2: a disk read or write of more than one command holds on the ATA driver is split; the count was cut to 8 bits and the rest reported as done (`Storage: an ATA read of any count`)
 - [x] Round 2: `test_perf_syscall` gates on the eighth fastest yield, so one pause of the counter decides nothing, and its stopped counter test runs with a stopped clock too
 - [x] Round 2: the ATA tests give the ports back before an assertion logs, and `tests/perf-baseline.json` holds measured values with a unit each
 - [x] Round 3: a fake ATA disk takes the channel ready and gives the real one its state back, a reset still owed included (`ata_test_set_io`), and its resets are not logged to a disk
@@ -2742,6 +2742,9 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - Fixed at `dab893d3c`; reviewed with the rest of NTFS -> XREF: 05-storage-filesystems/TODO-02 section 8
   - P2, round pass at `d6f8f18e4`, `src/kernel/fs/ntfs/ntfs_io.c:263-264`
   - Recommendation: Read only the requested intersection with initialized data and zero the remaining logical bytes. Test reads wholly beyond init_size and reads crossing it inside an 8 KiB cluster.
+- [x] Performance: one ATA command takes 256 sectors, its count sent as 0, so a 128 KiB write is one command and one cache flush (`Storage: an ATA write of any count`)
+- [x] Performance: a 32-bit HPET reader writes the shared count only once it is a quarter of a wrap old (`hpet_epoch_due`), and the tick renews it every eighth time
+- [x] Performance: the PM timer's port and width are read from the FADT once, when the table is taken
 
 ---
 

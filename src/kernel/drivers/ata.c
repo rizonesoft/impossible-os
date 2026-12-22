@@ -119,7 +119,7 @@ static struct ata_drive drives[2];  /* [0] = master, [1] = slave */
  * never keeps a preempted owner from finishing its transaction (a polling
  * waiter stays runnable and, on one CPU, starved the owner until the budget
  * ran out). A spinlock would hold IRQs off across a PIO transfer. */
-#define ATA_COMMAND_SECTORS 255u         /* the most one command's 8-bit count takes, 0 aside */
+#define ATA_COMMAND_SECTORS 256u         /* the most one command takes; its 8-bit count is then 0 */
 #define ATA_LBA28_SECTORS   0x10000000u
 #define ATA_TRANSACTION_MS 5000u   /* from the wait for the channel to the completion */
 static mutex_t s_ata_channel = MUTEX_INIT("ata_channel");
@@ -679,16 +679,15 @@ int ata_init(void)
     return s_ata_attempted ? BOOT_PROBE_FAILED : BOOT_PROBE_ABSENT;
 }
 
-static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, struct ata_txn *txn)
+static int ata_read_sectors_locked(uint32_t lba, uint32_t count, void *buffer, struct ata_txn *txn)
 {
     uint16_t *buf = (uint16_t *)buffer;
-    uint8_t sc = count;
     uint32_t i, j;
 
     if (!drives[0].present)
         return -1;
 
-    if (count == 0)
+    if (count == 0 || count > ATA_COMMAND_SECTORS)
         return -1;
 
     /* Wait for drive to be ready */
@@ -699,7 +698,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, st
     outb(ATA_DRIVE_HEAD, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
 
     /* Set sector count and LBA */
-    outb(ATA_SECT_CNT, sc);
+    outb(ATA_SECT_CNT, (uint8_t)count);    /* 256 is sent as 0 */
     outb(ATA_LBA_LO,  (uint8_t)(lba & 0xFF));
     outb(ATA_LBA_MID, (uint8_t)((lba >> 8) & 0xFF));
     outb(ATA_LBA_HI,  (uint8_t)((lba >> 16) & 0xFF));
@@ -708,7 +707,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, st
     outb(ATA_COMMAND, ATA_CMD_READ_SECTORS);
 
     /* Read each sector */
-    for (i = 0; i < sc; i++) {
+    for (i = 0; i < count; i++) {
         ata_delay();
 
         if (ata_wait_drq(txn->deadline) != 0)
@@ -725,16 +724,15 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, st
     return ata_command_result(ata_read_status, txn->deadline);
 }
 
-static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer, struct ata_txn *txn)
+static int ata_write_sectors_locked(uint32_t lba, uint32_t count, const void *buffer, struct ata_txn *txn)
 {
     const uint16_t *buf = (const uint16_t *)buffer;
-    uint8_t sc = count;
     uint32_t i, j;
 
     if (!drives[0].present)
         return -1;
 
-    if (count == 0)
+    if (count == 0 || count > ATA_COMMAND_SECTORS)
         return -1;
 
     if (ata_ready_for_command(txn) < 0)
@@ -743,7 +741,7 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     /* Select drive + LBA mode + top 4 bits */
     outb(ATA_DRIVE_HEAD, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
 
-    outb(ATA_SECT_CNT, sc);
+    outb(ATA_SECT_CNT, (uint8_t)count);    /* 256 is sent as 0 */
     outb(ATA_LBA_LO,  (uint8_t)(lba & 0xFF));
     outb(ATA_LBA_MID, (uint8_t)((lba >> 8) & 0xFF));
     outb(ATA_LBA_HI,  (uint8_t)((lba >> 16) & 0xFF));
@@ -751,7 +749,7 @@ static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buf
     /* Send WRITE SECTORS command */
     outb(ATA_COMMAND, ATA_CMD_WRITE_SECTORS);
 
-    for (i = 0; i < sc; i++) {
+    for (i = 0; i < count; i++) {
         ata_delay();
 
         if (ata_wait_drq(txn->deadline) != 0)
@@ -787,12 +785,12 @@ static int ata_flush_locked(struct ata_txn *txn)
     return ata_command_result(ata_read_status, txn->deadline);
 }
 
-int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
+int ata_read_sectors(uint32_t lba, uint32_t count, void *buffer)
 {
     struct ata_txn txn;
     int rc;
 
-    if (!drives[0].present || count == 0)
+    if (!drives[0].present || count == 0 || count > ATA_COMMAND_SECTORS)
         return -1;
     if (ata_channel_take(&txn) != 0)
         return -1;
@@ -802,12 +800,12 @@ int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer)
     return rc;
 }
 
-int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer)
+int ata_write_sectors(uint32_t lba, uint32_t count, const void *buffer)
 {
     struct ata_txn txn;
     int rc;
 
-    if (!drives[0].present || count == 0)
+    if (!drives[0].present || count == 0 || count > ATA_COMMAND_SECTORS)
         return -1;
     if (ata_channel_take(&txn) != 0)
         return -1;
@@ -830,7 +828,7 @@ static int ata_transfer(uint64_t lba, uint32_t count, uint8_t *rd, const uint8_t
         int rc;
 
         n = count - done < ATA_COMMAND_SECTORS ? count - done : ATA_COMMAND_SECTORS;
-        rc = rd ? ata_read_sectors(at, (uint8_t)n, rd + off) : ata_write_sectors(at, (uint8_t)n, wr + off);
+        rc = rd ? ata_read_sectors(at, n, rd + off) : ata_write_sectors(at, n, wr + off);
         if (rc != 0)
             return rc;
     }

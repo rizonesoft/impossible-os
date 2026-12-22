@@ -84,6 +84,7 @@ static inline uint8_t inb_acpi(uint16_t port)
 /* ---- Internal state ---- */
 
 static const struct acpi_fadt *fadt_ptr = (const struct acpi_fadt *)0;
+static unsigned int s_pmtimer_port, s_pmtimer_bits;     /* from the FADT, once; port 0 for none */
 static uint16_t pm1a_cnt_port = 0;
 
 /* Sleep type values parsed from the DSDT \_Sx_ objects. INVALID means the
@@ -1296,6 +1297,9 @@ static int acpi_init_inner(void)
 
     fadt = (const struct acpi_fadt *)fadt_hdr;
     fadt_ptr = fadt;
+    /* The loader's own rule, X_PM_TMR_BLK first: both ends then use one timer or none. */
+    if (!boot_fadt_pm_timer((const unsigned char *)fadt, fadt->header.length, &s_pmtimer_port, &s_pmtimer_bits))
+        s_pmtimer_port = s_pmtimer_bits = 0;
 
     /* Extract PM1a control block port. A legacy System-I/O address must fit in
      * 16 bits: narrowing a malformed value such as 0x10000 to uint16_t yields
@@ -2700,24 +2704,12 @@ uint64_t acpi_get_hpet_base(void)
 
 uint16_t acpi_get_pmtimer_port(void)
 {
-    unsigned int port = 0, bits = 0;
-
-    /* The loader's own rule, X_PM_TMR_BLK first: both ends then use one timer or none. */
-    if (!boot_fadt_pm_timer((const unsigned char *)fadt_ptr, fadt_ptr ? fadt_ptr->header.length : 0u, &port, &bits))
-        return 0;
-    return (uint16_t)port;
+    return (uint16_t)s_pmtimer_port;
 }
 
 int acpi_pmtimer_is_32bit(void)
 {
-    if (!fadt_ptr)
-        return 0;
-    /* flags is at FADT offset 112 (4 bytes) -- needs length >= 116 (same
-     * bounds rule as acpi_hw_reduced); a short table cannot prove TMR_VAL_EXT. */
-    if (fadt_ptr->header.length < 116)
-        return 0;
-    /* FADT flags bit 8: TMR_VAL_EXT -- 1 = 32-bit PM Timer */
-    return (fadt_ptr->flags & (1u << 8)) ? 1 : 0;
+    return s_pmtimer_bits == 32u;
 }
 
 static inline uint32_t pmtimer_inl(uint16_t port)

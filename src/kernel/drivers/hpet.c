@@ -21,6 +21,8 @@
 /* Configuration bits */
 #define HPET_ENABLE_CNF 0x01    /* Enable main counter */
 
+#define HPET_EPOCH_STALE (1ull << 30)    /* counts: a quarter of a 32-bit wrap */
+
 /* State */
 static volatile uint8_t *s_base;     /* UC-mapped MMIO base */
 static uint64_t s_freq_hz;           /* counter frequency in Hz */
@@ -133,28 +135,38 @@ uint64_t hpet_extend(uint64_t last, uint32_t raw)
     return last + (uint32_t)(raw - (uint32_t)last);
 }
 
-uint64_t hpet_read_counter(void)
+int hpet_epoch_due(uint64_t last, uint64_t now)
+{
+    return now - last >= HPET_EPOCH_STALE;
+}
+
+/* The count goes on from s_extended whoever wrote it, so a reader need not write its own:
+ * it does once s_extended is a quarter of a wrap old, or always for `publish`. */
+static uint64_t hpet_read_narrow(int publish)
 {
     uint64_t last, now;
 
-    if (!s_available) return 0;
-    if (s_wide)
-        return hpet_rd64(HPET_COUNTER);
     /* The counter is read after the count it extends, so it is never behind
      * it. A CPU that loses the exchange lost it to a later or equal count, or
      * has the later one itself and tries again. */
     last = __atomic_load_n(&s_extended, __ATOMIC_ACQUIRE);
     now = hpet_extend(last, hpet_rd32(HPET_COUNTER));
-    while (now > last &&
+    while (now > last && (publish || hpet_epoch_due(last, now)) &&
            !__atomic_compare_exchange_n(&s_extended, &last, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         ;
     return now;
 }
 
+uint64_t hpet_read_counter(void)
+{
+    if (!s_available) return 0;
+    return s_wide ? hpet_rd64(HPET_COUNTER) : hpet_read_narrow(0);
+}
+
 void hpet_sync(void)
 {
     if (s_available && !s_wide)
-        (void)hpet_read_counter();
+        (void)hpet_read_narrow(1);
 }
 
 uint64_t hpet_ns(void)

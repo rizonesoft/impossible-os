@@ -545,12 +545,12 @@ void mono_clock_pmtmr_advance(void)
 {
     static uint32_t s_skip;
 
-    hpet_sync();
-    if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) != MONO_SRC_PMTMR)
-        return;
     if (++s_skip < PMTMR_ADVANCE_TICKS)
         return;
     s_skip = 0;
+    hpet_sync();
+    if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) != MONO_SRC_PMTMR)
+        return;
     mono_pmtmr_bank();
 }
 

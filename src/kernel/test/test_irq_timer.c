@@ -494,6 +494,8 @@ static void test_hpet_narrow_counter_goes_on(void)
     TEST_ASSERT_EQ(c, 0x100000010ull, "and past a wrap");
     TEST_ASSERT_EQ(hpet_extend(c, 0x10u), c, "and stays while the counter does");
     TEST_ASSERT_EQ(hpet_extend(c, 0x0Fu), 0x20000000Full, "to the next one");
+    TEST_ASSERT(!hpet_epoch_due(c, c + 0x3FFFFFFFull), "a reader leaves a fresh count alone");
+    TEST_ASSERT(hpet_epoch_due(c, c + 0x40000000ull), "and renews one a quarter of a wrap old");
 }
 
 static void test_hpet_consistency(void)
