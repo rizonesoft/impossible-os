@@ -488,12 +488,15 @@ def _mirror_tree(src_root: Path, dst_root: Path, exclude_rels: set[str],
                  *, prune_dir: Path | None = None, deadline: float | None = None) -> None:
     """Mirror src_root into dst_root with real directories and file-level symlinks,
     excluding exact normalized relative paths in exclude_rels (and skipping .git, build,
-    runtime .claude/overnight, .claude/worktrees, any brand-contract-ext-* extraction
-    workspace, and prune_dir so single or concurrent repo-local TMPDIR never recurses).
+    untracked session state and caches, any brand-contract-ext-* extraction workspace, and
+    prune_dir so single or concurrent repo-local TMPDIR never recurses). Session state grows
+    without end: .remember and .claude/state were 30,000 of the 36,000 files linked on
+    2026-12-22, which ran a loaded host past the deadline. The other tracked .claude files
+    stay visible, because a source can probe for them.
     Uses incremental os.scandir() with bounded-interval deadline checks."""
     norm_excl = {os.path.normpath(p).lstrip("./") for p in exclude_rels if p}
-    skip_top = {".git", "build"}
-    skip_rel = {".claude/overnight", ".claude/worktrees"}
+    skip_top = {".git", "build", ".remember", ".cache", ".ruff_cache"}
+    skip_rel = {".claude/overnight", ".claude/worktrees", ".claude/state"}
     prune_resolved = prune_dir.resolve() if prune_dir is not None else None
     mirror_deadline = None
     if deadline is not None:

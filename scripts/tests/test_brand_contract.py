@@ -2129,7 +2129,11 @@ class SubreaperShimReaper(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # Tracked .claude agent file MUST be mirrored; embedded .claude/worktrees MUST be skipped.
+            # Tracked .claude agent file MUST be mirrored; embedded .claude/worktrees MUST be skipped,
+            # and so must untracked session state, which grows without end.
+            for state in (".claude/state", ".remember", ".cache"):
+                (root / state).mkdir(parents=True)
+                (root / state / "session.json").write_text("{}")
             (root / ".claude/agents").mkdir(parents=True)
             (root / ".claude/agents/checks-runner.md").write_text("# ok\n")
             (root / ".claude/worktrees/w1/build").mkdir(parents=True)
@@ -2149,6 +2153,8 @@ class SubreaperShimReaper(unittest.TestCase):
             bc._mirror_tree(root, dst, {"include/build_info.h"}, prune_dir=work2)
             self.assertTrue((dst / ".claude/agents/checks-runner.md").is_symlink())
             self.assertFalse((dst / ".claude/worktrees").exists())
+            for state in (".claude/state", ".remember", ".cache"):
+                self.assertFalse((dst / state).exists(), state)
             self.assertFalse((dst / "tmp/brand-contract-ext-worker1").exists())
             self.assertFalse((dst / "tmp/brand-contract-ext-worker2").exists())
             self.assertTrue((dst / "include/brand-contract-ext-common/options.h").is_symlink())

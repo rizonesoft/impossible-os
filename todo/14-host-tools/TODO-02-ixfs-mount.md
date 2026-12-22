@@ -171,6 +171,7 @@ Found while writing the host-tools docs pages (`00-infrastructure/TODO-10` §26)
   - Waiting on it: the bad-strings crash smoke leg reads `C:\Impossible\System\crashdump.log` back through this parser -> XREF: `01-boot-platform/TODO-10-bare-metal-hardening.md` §19 (item: "read `crashdump.log` back off the fixture disk")
 - [ ] Refuse a read-write mount unless every metadata structure the kernel checks is maintained, or maintain them
   - The kernel keeps a CRC32C data-block checksum table, a journal, block refcounts and snapshots; `ixfs-core.c` updates none of them, so a host write leaves blocks the kernel reports as corrupt.
+  - Version 3 (redo journal, `todo/answers.md` Q183) mounts read-only until the tool's writes go through the journal in the kernel's order: new data, blocks and descriptor, flush, commit record, flush, places. Test: a host write cut at each device write, then mounted by the kernel. <- XREF: 05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §1 (item: "Host tools on version 3")
 - [ ] Implement cross-directory rename (or return `EXDEV`): `ixfs_fuse_rename` resolves only the source's parent, so `mv a/x b/y` renames `x` to `y` inside `a/`
 - [ ] Implement truncate to a non-zero size and free blocks on truncate to zero (today size 0 returns success without freeing; any other size returns `ENOSYS`)
 - [ ] Update the usage examples in the tool, its header comment and this file: `:2` is now the BlackBox FAT32 partition; IXFS is `:3` (and `:4` under A/B)
