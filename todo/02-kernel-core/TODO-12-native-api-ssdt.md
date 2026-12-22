@@ -2761,6 +2761,11 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - P3, completion pass at `fe7721059`, `include/boot/boot_recovery_helpers.h:858-866`
   - Recommendation: Specify five agreeing nonzero samples in the record and documentation if skipping invalid windows is intentional. Otherwise reset the agreement history on rejected windows and cover the interrupted sequence.
 
+- [x] The yield baseline incorrectly promises a skip whenever fewer than ten yields are timed
+  - Fixed: a skip only when the counter was seen to stand still, a failure otherwise; the span is 10^9 cycles or two changes of the uptime second
+  - P3, reconciliation pass at `5a84ea7ea`, `tests/perf-baseline.json:33`
+  - Recommendation: Describe the one-billion-cycle span and uptime bound. State that fewer than ten timed yields skip only when a counter standstill was observed, otherwise they fail.
+
 ---
 
 ## 48. File names in every script through the native calls
