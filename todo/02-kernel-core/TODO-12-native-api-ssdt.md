@@ -115,6 +115,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  50   | Native file paths the Windows way: NtDeleteFile and handle-relative names                                                  | §48                                     |  [ ]   |
 | 💎  |  51   | Review follow-up: Volume facts from the volume: serial, sizes and file system name -- 3 left when its review chain stopped | §49                                     |  [x]   |
 | 💎  |  52   | Review follow-up: The mount check trusts one read, and power off waits for a running hive save                             | §51                                     |  [x]   |
+| 💎  |  53   | Review follow-up 5: Native signatures of the file services -- 3 left when its review chain stopped                         | §47                                     |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -2726,6 +2727,22 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Redesign after round 4: a pass of `test_perf_syscall` proves eight truly quick yields whatever one standstill did, swept over 0 to 12 of them; one that leaves too few to tell is a skip
 - [x] Round 4: a new kernel stack is cleared after its guard is in place, and the guard page is never written
 
+- [x] HPET rollover can permanently freeze monotonic time
+  - Fixed at `dab893d3c`: `hpet_extend` carries a 32-bit count past its wrap (the round 4 item above); round 5 read it and named nothing there
+  - P1, round pass at `d6f8f18e4`, `src/kernel/time/mono_clock.c:281-287`
+- [x] A damaged NTFS run can prevent read progress indefinitely
+  - Fixed at `dab893d3c`; reviewed with the rest of NTFS -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P1, round pass at `d6f8f18e4`, `src/kernel/fs/ntfs/ntfs_io.c:107-115`
+  - Recommendation: Validate run extents during decoding and calculate the remaining byte span with checked arithmetic. Reject any selected run that cannot produce a positive chunk. Add a damaged-run regression that requires an error.
+- [x] One counter pause still changes the yield gate from failure to success
+  - Fixed at `99349e04b`: the redesign after round 4 above, swept over 0 to 12 quick yields
+  - P2, round pass at `d6f8f18e4`, `user/test/test_perf_syscall.c:114-126`
+  - Recommendation: Use independently corroborated measurements or classify measurements whose verdict depends on either potentially shortened sample as inconclusive and repeat them. Add the six-quick-yield reproduction with the production span and ceiling.
+- [x] Nonresident NTFS reads ignore the initialized data boundary
+  - Fixed at `dab893d3c`; reviewed with the rest of NTFS -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P2, round pass at `d6f8f18e4`, `src/kernel/fs/ntfs/ntfs_io.c:263-264`
+  - Recommendation: Read only the requested intersection with initialized data and zero the remaining logical bytes. Test reads wholly beyond init_size and reads crossing it inside an 8 KiB cluster.
+
 ---
 
 ## 48. File names in every script through the native calls
@@ -3412,6 +3429,33 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
 > **Accepted:** [L] No test fails a real running save under a waiting flush (reason: hive saving is not on yet) -> XREF: 02-kernel-core/TODO-14 §17 (item: "A test fails a real running save while a checked flush waits for it (TODO-12 §52 completion)" at line 805)
 > **Accepted:** [M] The periodic hive save runs on the desktop thread and can wait for the volume (reason: older than this section, hive saving is not on yet) -> XREF: 02-kernel-core/TODO-35 §1 (item: "Lazy writer: a worker thread saves marked hives on a 5 s cadence" at line 87)
 > **Quality reviewed:** 2026-12-18 | Astra, 11 passes (2 plan, 6 round, 2 performance, 1 completion) | round, performance and completion P3 at `9df606f27`, their open findings in TODO-14 section 17 | scope: kernel-code-quality
+
+## 53. Review follow-up 5: Native signatures of the file services
+
+> **Spawned-by:** section 47 (review)
+
+> **User impact:** none today: the three findings are fixed. Until the NTFS section's review has read the fixes, a mistake in one could still show wrong file data.
+
+Section 47 (Review follow-up 4: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+All three are in the NTFS driver and are fixed. The NTFS roadmap's section 8 reviews them with everything else that changed there, so this section starts no review of its own subject: it closes when that one is stamped.
+
+- [x] Missing compressed units are still reported as zero-filled data
+  - Fixed at `6419d6fa3`; reviewed there -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P2, round pass at `ad2e4bf27`, `src/kernel/fs/ntfs/ntfs_compress.c:272-296`
+  - Recommendation: Track logical coverage independently from allocated clusters. Require explicit sparse mappings for zero-filled initialized ranges and reject uncovered VCNs. Add a mounted-reader regression with an entirely missing second compression unit.
+- [x] Cache allocation failure bypasses MFT sector-tear verification
+  - Fixed at `6419d6fa3`; reviewed there -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P2, round pass at `ad2e4bf27`, `src/kernel/fs/ntfs/ntfs_cache.c:188-190`
+  - Recommendation: Apply fixup after every successful raw read regardless of cache availability. Make only lookup and insertion conditional on cache initialization. Exercise a record whose mapping pairs cross a sector trailer with caching disabled.
+- [x] Concurrent cache eviction can substitute another inode's data
+  - Fixed at `6419d6fa3`; reviewed there -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P2, round pass at `ad2e4bf27`, `src/kernel/fs/ntfs/ntfs_cache.c:192-199`
+  - Recommendation: Serialize cache lookup and copying with victim selection, replacement and invalidation using a per-volume lock. Keep disk I/O outside the lock and recheck the cache before inserting a miss.
+
+- [ ] Section 8 of the NTFS roadmap is stamped, and its review names none of the three findings -> XREF: 05-storage-filesystems/TODO-02 section 8
+
+---
 
 ## OS Comparison
 
