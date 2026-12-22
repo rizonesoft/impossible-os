@@ -103,14 +103,14 @@ static int blkdev_ata_read(uint64_t lba, uint32_t count, void *buf,
                              void *driver_data)
 {
     (void)driver_data;
-    return ata_read_sectors((uint32_t)lba, (uint8_t)count, buf);
+    return ata_read(lba, count, buf);
 }
 
 static int blkdev_ata_write(uint64_t lba, uint32_t count,
                               const void *buf, void *driver_data)
 {
     (void)driver_data;
-    return ata_write_sectors((uint32_t)lba, (uint8_t)count, buf);
+    return ata_write(lba, count, buf);
 }
 
 static int blkdev_ata_flush(void *driver_data)

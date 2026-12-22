@@ -1,6 +1,6 @@
 {
-  "total_suites": 4571,
-  "total_assertions": 27852,
+  "total_suites": 4572,
+  "total_assertions": 27865,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -22,7 +22,7 @@
     {"file": "test_boot_health.c", "suites": 6, "assertions": 20},
     {"file": "test_boot_health_check.c", "suites": 35, "assertions": 46},
     {"file": "test_boot_history.c", "suites": 20, "assertions": 108},
-    {"file": "test_boot_info.c", "suites": 93, "assertions": 484},
+    {"file": "test_boot_info.c", "suites": 93, "assertions": 490},
     {"file": "test_boot_init.c", "suites": 26, "assertions": 105},
     {"file": "test_boot_perf_budget.c", "suites": 15, "assertions": 22},
     {"file": "test_boot_policy.c", "suites": 64, "assertions": 350},
@@ -111,7 +111,7 @@
     {"file": "test_smbios_parse.c", "suites": 11, "assertions": 20},
     {"file": "test_smp_lifecycle.c", "suites": 35, "assertions": 138},
     {"file": "test_smp_rendezvous.c", "suites": 28, "assertions": 131},
-    {"file": "test_storage.c", "suites": 50, "assertions": 346},
+    {"file": "test_storage.c", "suites": 51, "assertions": 353},
     {"file": "test_swap.c", "suites": 1, "assertions": 4},
     {"file": "test_syscall_filter.c", "suites": 8, "assertions": 42},
     {"file": "test_time.c", "suites": 26, "assertions": 146},

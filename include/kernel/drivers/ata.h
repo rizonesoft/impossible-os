@@ -47,6 +47,11 @@ int ata_read_sectors(uint32_t lba, uint8_t count, void *buffer);
  * Returns 0 on success, -1 on error. */
 int ata_write_sectors(uint32_t lba, uint8_t count, const void *buffer);
 
+/* The same for any count, in as many commands as it takes. 0, or -1 when a
+ * command failed (those before it took effect) or the range ends past LBA28. */
+int ata_read(uint64_t lba, uint32_t count, void *buffer);
+int ata_write(uint64_t lba, uint32_t count, const void *buffer);
+
 /* Flush the master drive's write cache: 0 once the drive reports the flush
  * finished without error, -1 on an error, a drive fault or a timeout. */
 int ata_flush(void);

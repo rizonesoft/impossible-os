@@ -1,7 +1,6 @@
 {
-  "_comment": "Impossible OS user-mode perf baselines. Populated by test_perf_*.exe binaries emitting [PERF] <metric>=<value_ns> lines (see user/include/test.h UTEST_PERF). Today the consumer is the test itself -- binaries hardcode thresholds via UTEST_ASSERT. A future libc JSON helper (TODO-04 §8 deferred) will read this file and let the launcher auto-FAIL on drift > tolerance. Until then, this file is a structured record of expected values for trend analysis in CI and on bare metal.",
+  "_comment": "Impossible OS user-mode perf baselines, one entry per metric a test_perf_*.exe binary prints as [PERF] <metric>=<value> (user/include/test.h UTEST_PERF), in the metric's own _unit. Nothing reads the file yet: the gate is the test's own UTEST_ASSERT, and only sys_yield_min_cycles has one. A later libc JSON helper (TODO-04 §8 deferred) will let the launcher fail on drift past the platform's tolerance. A platform is listed under a metric once it has been measured there.",
   "_schema_version": 1,
-  "_units": "nanoseconds",
   "_platforms": {
     "tcg": {
       "_comment": "QEMU TCG: slowest runner, WSL2 default. Pure x86 emulation, no hardware assist.",
@@ -23,25 +22,24 @@
   "metrics": {
     "sys_yield_ns": {
       "_owner": "user/test/test_perf_syscall.c",
-      "_description": "INT 0x80 round-trip to SYS_YIELD handler (returns 0); median of the best 32-sample round of a span of rounds. APPROXIMATE -- uses a fixed 2 GHz TSC assumption, so reported ns scales with (real_tsc_hz / 2e9). For a TSC-Hz-independent gate, see sys_yield_cycles.",
-      "tcg":  { "expected": 6000,  "ceiling": 50000 },
-      "kvm":  { "expected": 300,   "ceiling": 500 },
-      "whpx": { "expected": 300,   "ceiling": 500 },
-      "bare": { "expected": 200,   "ceiling": 300 }
+      "_unit": "nanoseconds",
+      "_description": "sys_yield_cycles at a fixed 2 GHz, so APPROXIMATE: it scales with (real_tsc_hz / 2e9). Reported, not asserted: the gate is sys_yield_min_cycles.",
+      "tcg": { "expected": 65000 },
+      "kvm": { "expected": 41000 }
     },
     "sys_yield_cycles": {
       "_owner": "user/test/test_perf_syscall.c",
-      "_description": "Raw TSC cycle count for the sys_yield round-trip; median of the best 32-sample round of a span of rounds. Reported, not asserted: the gate is sys_yield_min_cycles.",
-      "tcg":  { "expected": 12000, "ceiling": 200000 },
-      "kvm":  { "expected": 600,   "ceiling": 2000 },
-      "whpx": { "expected": 600,   "ceiling": 2000 },
-      "bare": { "expected": 400,   "ceiling": 1200 }
+      "_unit": "TSC cycles",
+      "_description": "INT 0x80 round-trip to the SYS_YIELD handler: the lowest median of any 32-sample round. Reported, not asserted: the gate is sys_yield_min_cycles. Measured 2026-12-22, two runs each.",
+      "tcg": { "expected": 130000 },
+      "kvm": { "expected": 81000 }
     },
     "sys_yield_min_cycles": {
       "_owner": "user/test/test_perf_syscall.c",
-      "_description": "Third fastest sample of the best 32-sample round, in TSC cycles. The gate: test_perf_syscall.exe asserts it below CYCLE_CEILING (400000), one bound for every platform, so the TSC rate and the host's load do not decide it.",
-      "tcg":  { "expected": 115000, "ceiling": 400000 },
-      "kvm":  { "ceiling": 400000 },
+      "_unit": "TSC cycles",
+      "_description": "The same round-trip: the fastest sample that three rounds confirm (the third lowest of the rounds' fastest). The gate: test_perf_syscall.exe asserts it below CYCLE_CEILING, one bound for every platform, so neither the TSC rate nor the host's load decides it. Measured 2026-12-22, two runs each.",
+      "tcg": { "expected": 126000, "ceiling": 400000 },
+      "kvm": { "expected": 73000, "ceiling": 400000 },
       "whpx": { "ceiling": 400000 },
       "bare": { "ceiling": 400000 }
     }

@@ -2703,12 +2703,17 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Plan pass: `test_perf_syscall` ends when the TSC stops and counts no round of no cycles (`measure_span`, four cases on a counter it drives itself)
 - [x] Round 1: an ATA read, and IDENTIFY, counts only once the command ended without error; a disk that vanished inside the last sector had its made-up words returned as good data (`Storage: an ATA read counts once it ended`)
 - [x] Round 1: a disk that ran out of time ready, its data never offered, has its channel reset before the next command (`Storage: late ATA data answers no other command`)
-- [x] Round 1: the loader takes the highest of three samples against the PM timer, and none against Stall when they disagree, so one TSC standstill makes no rate low and uneven overruns make none high
+- [x] Round 1: the loader no longer trusts the first PM timer sample, nor Stall samples that disagree (rule replaced in round 2)
 - [x] Round 1: a startup minimum trusts a measured TSC rate only when the TSC is invariant (`smp_delay_hz`)
 - [x] Round 1: the kernel finds the PM timer by the loader's rule, `X_PM_TMR_BLK` first (`acpi_get_pmtimer_port`)
 - [x] Round 1: the clock test's freeze takes the PM timer's writer lock, so no tick banks a newer count than the frozen one
-- [x] Round 1: `test_perf_syscall` gates on the third fastest sample, which one stall cannot shorten, and stops after one to two seconds whatever the TSC rate
+- [x] Round 1: `test_perf_syscall` stops after one to two seconds whatever the TSC rate
 - [x] Round 1: the FAT32 page and `fat32_run_fsck` say lost clusters are kept, and `tests/perf-baseline.json` describes what the benchmark measures
+- [x] Round 2: any read that ran out of time has its channel reset first, one still busy at the end included; its late data could answer the next read (`Storage: late ATA data answers no other command`)
+- [x] Round 2: the loader publishes a TSC rate only once three windows in a row agree on it to 1/32, against the PM timer and against Stall alike (`boot_rate_add`), so a pause of either counter spoils no rate
+- [x] Round 2: a disk read or write of more than 255 sectors on the ATA driver is split; the count was cut to 8 bits and the rest reported as done (`Storage: an ATA read of any count`)
+- [x] Round 2: `test_perf_syscall` gates on the fastest sample that three rounds confirm, so one spoiled round decides nothing, and its stopped counter test runs with a stopped clock too
+- [x] Round 2: the ATA tests give the ports back before an assertion logs, and `tests/perf-baseline.json` holds measured values with a unit each
 
 ---
 
