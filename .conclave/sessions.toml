@@ -330,6 +330,21 @@ repository = "../Imprint"
 session = "impossible-imprint-codex"
 
 [[session]]
+name = "iodine"
+kind = "campaign"
+engine = "claude"
+repository = "../Iodine"
+session = "impossible-iodine-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "iodine-codex"
+kind = "session"
+engine = "codex"
+repository = "../Iodine"
+session = "impossible-iodine-codex"
+
+[[session]]
 name = "magnifier"
 kind = "campaign"
 engine = "claude"

@@ -85,6 +85,7 @@ implements_after: TODO-04
 | 💎  |  19   | Post-ship follow-up backfill (2026-07-31 cohort)            | D02 T33 §7 (ceiling)                            |  [ ]   |
 | 💎  |  20   | Boot trend JSON writer hardening (defer/linearize/fallback) | §3                                              |  [ ]   |
 | 💎  |  21   | Per-driver degraded-state registry for storage              | §2, T10 §27                                     |  [ ]   |
+| 💎  |  22   | Speed and resource limits in the test gate                  | §1                                              |  [ ]   |
 
 ---
 
@@ -611,6 +612,28 @@ From the stamped section 2 (filed 2026-08-14 by the `01-boot-platform/TODO-10 §
 > - THE MASK IS NOT THE DEGRADED SET, and shipping it as one would have inverted this section's purpose. CONFIRMED at `src/kernel/main/boot_storage.c:531`: `storage_unsafe` is populated only for FATAL-fallback steps that ended SKIP, while the `else if (async_rc == BOOT_DEGRADED)` branch marks only the aggregate span and leaves the mask zero, and the sequential branch (`:560`) discards every initializer's return value. A `degraded_storage_drivers` array built from it would read EMPTY for a driver that explicitly failed. The redo either builds one mask meaning "not fully healthy" (SKIP-excluded plus completed-`BOOT_DEGRADED`, with the sequential branch capturing return values) or names the field `excluded_storage_drivers` for the narrower meaning it actually has.
 > - No positional name array pinned by a `_Static_assert`: the assert pins numeric bit layout and cannot prove a string still names its driver. Use named `{bit, name}` entries, the same reasoning that replaced `(1u << i)` with `storage_unsafe_bit[]` at `src/kernel/main/boot_storage.c:389`. Publish the finalized mask BEFORE the AHCI suppression branch (`boot_storage.c:576`), not merely before `blkdev_register_all()`, so the first consumer decision reads a settled value.
 > - Wiring the redo must carry: a row in the `## Top-level keys` table of `docs/boot/boot-health-schema.md`, which declares itself the canonical wire format and enumerates every key with requiredness. Adding an optional field is not a `schema_version` bump, but leaving it undocumented ships a key whose degraded-versus-excluded meaning no consumer can resolve.
+
+---
+
+## 22. Speed and Resource Limits in the Test Gate
+
+> **Spawned-by:** root
+
+> Operator, 2026-12-22: "Speed tests and low resource usage tests should be build into all Impossible repos."
+
+-> XREF: `todo/08-graphics-ui/TODO-08-window-manager.md` §8 (frame cost), `todo/02-kernel-core/TODO-26-power-management.md` §25 (idle time per processor), `todo/15-installer-release/TODO-04-release-qa.md` §6 (the release benchmark), `todo/03-memory-concurrency/TODO-03-advanced-allocator.md` §19 (the comparison with Linux)
+
+**Design:** n/a -- measurements, nothing drawn.
+
+- [ ] The smoke test reads four numbers from one boot and fails over a limit: time to the desktop, processor time in 10 idle seconds, memory in use at the desktop, and key or click to picture
+- [ ] The limits stand in `tests/perf-baseline.json`, one for each accelerator, with the measured value, the date and the commit they came from; a missing one fails
+- [ ] Start from the measured value plus a tenth, and key or click to picture at 50 ms; a limit is raised only with a reason beside it
+- [ ] On a busy host the count of work decides, not the clock: frames drawn, pixels redrawn, timer interrupts while idle
+- [ ] Memory, handles and drawing objects after 1,000 window actions are what they were after 100
+- [ ] A planted fault for each limit (a slow start, a busy loop, a leak, a full redraw) makes the gate fail
+- [ ] Commit: `"test: limits on boot time, idle use, desktop memory and click to picture"`
+
+**Test checkpoint:** `bash scripts/test-smoke.sh` prints the four numbers beside their limits on KVM and TCG, and each planted fault fails it.
 
 ---
 

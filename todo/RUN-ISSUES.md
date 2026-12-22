@@ -20,11 +20,6 @@ Scheduled work is not kept here. On 2026-11-11 nine items moved to `00-infrastru
 - [ ] The heartbeat's ownership check and liveness probe have six open review findings
   - Listed in `00-infrastructure/TODO-12-smart-mechanics.md` section 7 (P1: unbounded first probe, `mktemp` before the deadline). Done when an attended session fixes them in `heartbeat.sh` and `run-common.sh` with regressions and section 7's round and performance pass are clean.
 
-### Operator only: repository settings on GitHub, which the run never changes
-
-- [ ] `docs-release.yml` cannot publish: a repository ruleset forbids creating refs, so its first push of `docs-releases` and tag `docs-releases-root` is refused (GH013, "creations being restricted", runs 44516180310, 44728573543, 44896771652)
-  - Done when the ruleset excludes those two refs from its creation restriction (or the operator picks another home for frozen release docs) and the workflow's next run is green.
-
 ### Watch: questions a number answers, not tasks
 
 - [ ] Sections shipped per day. About 7 a day on 2026-11-11, against 1,649 open sections and a plan that grows; one push per section with a CI wait adds about 25 minutes a section. Read `supervisor-state.json` after a week before tuning anything.

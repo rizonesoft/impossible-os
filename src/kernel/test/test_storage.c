@@ -1728,6 +1728,61 @@ static void test_ata_unended_command(void)
     }
 }
 
+/* A disk that reads 0 for s_ata_blank reads of the status once a sector has moved. */
+static uint32_t s_ata_blank;
+static uint8_t ata_gone_port_in(uint16_t port)
+{
+    if (port != 0x1F7u)
+        return s_ata_blank ? 0x00u : ata_after_reset_in(port);
+    s_ata_unended_reads++;
+    if (s_ata_unended_words <= 256u && s_ata_blank) {
+        s_ata_blank--;
+        return 0x00u;
+    }
+    return s_ata_unended_words && s_ata_fake_commands ? 0x48u : 0x40u;
+}
+
+/* A disk gone between two sectors is not waited for, and gets no other command. One that reads 0
+ * in passing is still there. */
+static void test_ata_vanished_disk_is_not_waited_for(void)
+{
+    static const struct ata_test_io io = { ata_gone_port_in, ata_quiet_port_out, ata_fake_stall,
+                                           ata_unended_word_in, ata_unended_word_out };
+    static const struct { int write; uint32_t blank; int rc; } rows[] = {
+        { 0, 0xFFFFFFFFu, -1 }, { 1, 0xFFFFFFFFu, -1 }, { 0, 1u, 0 }, { 1, 1u, 0 },
+    };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    static uint8_t sectors[1024];
+    uint32_t i, reads;
+    int first, second, commands;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_fake_diag = 0x01u;
+    s_ata_fake_head = 0xA0u;
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 100u);
+        ata_test_set_io(&io);
+        s_ata_fake_commands = 0;
+        s_ata_quiet_resets = 0;
+        s_ata_unended_reads = 0;
+        s_ata_unended_words = 512u;
+        s_ata_blank = rows[i].blank;
+        first = rows[i].write ? ata_write_sectors(0, 2, sectors) : ata_read_sectors(0, 2, sectors);
+        reads = s_ata_unended_reads;
+        s_ata_fake_commands = 0;
+        second = ata_flush();
+        commands = s_ata_fake_commands;
+        ata_test_set_io((const struct ata_test_io *)0);
+        (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+        TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)rows[i].rc, "a disk that went away fails");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)second, (uint64_t)(int64_t)rows[i].rc, "and so does what comes next");
+        TEST_ASSERT_EQ(s_ata_quiet_resets, rows[i].rc ? 1u : 0u, "after a reset");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)commands, rows[i].rc ? 0ull : 1ull, "with no command sent to it");
+        TEST_ASSERT(rows[i].rc == 0 || reads <= 4u, "and nothing is waited for");
+    }
+}
+
 /* A good master with a slave that shows s_ata_quiet, before its data (s_ata_unended_words 0) or after. */
 static int s_ata_slave_selected;
 static uint32_t s_ata_pair_words;                   /* of the command under way, still to be read */
@@ -2446,6 +2501,8 @@ void test_register_storage(void)
     test_suite_register_cat("Storage: an ATA command that never ended", test_ata_unended_command, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: a failed ATA slave holds up no master",
                             test_ata_failed_slave_holds_up_no_master, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: a vanished ATA disk is not waited for",
+                            test_ata_vanished_disk_is_not_waited_for, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

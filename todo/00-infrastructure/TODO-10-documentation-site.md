@@ -1524,6 +1524,9 @@ The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fo
 - [ ] `README.md` lists both repositories in "Programs and SDK", with the Fonts website linked beside its repository
   - Test: in ImpossibleFonts, `python3 tools/links.py` finds `https://fonts.impossibleos.co/` in `README.md` and `gh-pages/index.html` on `main`
   - Test: `python3 scripts/site/build.py --check` exits 0
+- [ ] The site and `README.md` link every family site and repository from one list: SDK, Fonts, Brand (`https://brand.impossibleos.co/`), Calculator, Sudoku, Minesweeper, Screensavers and Iodine (`rizonesoft/Iodine`)
+  - Requested by the operator 2026-12-22. Impossible SDK publishes the list; a pull that fails keeps the last good copy, and an address or repository that does not answer in public is not linked
+- [ ] The site and `README.md` are read against what ships today, and every stale claim is corrected
 - [ ] Commit: `"site: link Impossible Brand and Impossible Fonts"`
 
 **Test checkpoint:** the live page shows the three links after the deploy. Test on: WSL2 dev host, the published site.

@@ -44,6 +44,7 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 | Parity    |  10   | VM and bare-metal storage matrix                    | §1-§9           |  [ ]   |
 | Parity    |  11   | VirtIO-blk offline state is total                   | §10             |  [ ]   |
 | Parity    |  12   | The ATA boot probe times its reset                  | none            |  [ ]   |
+| Parity    |  13   | One place decides every ATA wait and reset          | §12             |  [ ]   |
 
 ## 1. Storage Driver Capability Matrix
 
@@ -164,6 +165,29 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] Commit: `"ata: the boot probe times its reset before it reads a status"`
 
 **Test checkpoint:** `make test-storage` passes, with `ata_init` run against no counter and a counter that stops.
+
+---
+
+## 13. One Place Decides Every ATA Wait and Reset
+
+> **Spawned-by:** root
+
+> **User impact:** an IDE disk that fails or is pulled out can hold up every other request to that channel for as long as 5 seconds each time.
+
+Section 47 of `02-kernel-core/TODO-12` had five performance findings in a row on `src/kernel/drivers/ata.c`, each a way out of a wait that the fix before it had not covered. Each is fixed, but the rules still stand in six loops.
+
+-> XREF: `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §47 (the fixes so far)
+
+**Design:** n/a -- driver internals, nothing drawn.
+
+- [ ] One function takes the phase of a command, the status read and the time left, and says: read again, done, or failed, with the state the channel is left in
+- [ ] Every loop that reads the status goes through it, the boot probe and the reset included, and nothing else sets `s_ata_channel_state`
+- [ ] A test walks every phase with every kind of status (busy, ready, data asked for, error with and without data, 0, 0xFF) and checks the answer, the next state and the reads spent
+- [ ] A bus left floating (0xFF) that stays so is told from a busy disk by the other task file registers, so a disk that is gone does not cost each command its whole time
+- [ ] A write or a flush the disk is still busy with keeps its time to end, and the time others wait for the channel meanwhile is bounded and logged
+- [ ] Commit: `"ata: one function decides every wait and reset"`
+
+**Test checkpoint:** `make test-storage` passes with the table test, and it fails for each row whose answer is changed.
 
 ---
 

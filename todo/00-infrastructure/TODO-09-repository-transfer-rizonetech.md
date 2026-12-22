@@ -240,8 +240,7 @@ GitHub transfers repository data, but the project should not trust complex setti
 - [x] **Team / collaborator permissions match §1 access model:** `gh api repos/rizonetech/impossible-os/collaborators` returns only `rizonesoft admin`; `gh api repos/rizonetech/impossible-os/teams` returns `[]` (matches §1 baseline of solo-collaborator + zero teams; org-team creation is §2 O6).
 - [x] **`.github/CODEOWNERS` updated:** F3 fix shipped -- replaced 7 instances of `@derickpayne` (handle did not resolve, predates transfer) with `@rizonesoft` (id `8640728`, the actual maintainer login). Verified via `gh api users/rizonesoft` returning the real user record. F3 detail in preflight §5 Findings.
 - [x] **Repo-level Actions policy and workflow permissions preserved:** `gh api repos/rizonetech/impossible-os/actions/permissions` returns `enabled: true`, `allowed_actions: all`, `sha_pinning_required: false`; default workflow permissions `read`; Pages workflow retains its `permissions: contents: read, pages: write, id-token: write` block (source file unchanged). Org-level Actions policy (O2) is still operator-only via `admin:org` probe.
-- [/] **Unused repository secret:** `BOOTLOADER_REPO_TOKEN` (created 2026-03-14) is still listed and nothing in the tree reads it (`.yml`/`.sh`/`.py` scan, 2026-11-08).
-  - **operator-gated:** deleting or keeping a credential is the owner's call; values are not API-readable.
+- [x] **Unused repository secret:** `BOOTLOADER_REPO_TOKEN` (created 2026-03-14), which nothing in the tree read, was deleted on 2026-12-22 with the operator's yes.
 - [x] **Pages environment + deployment-source preserved:** `gh api repos/rizonetech/impossible-os/environments` returns id `13147855799` (same node id `EN_kwDORgIuVs8AAAADD6xbtw` as §1 baseline); Pages settings `cname: "impossibleos.co"` preserved; latest deployment id `4503518780` ref `main` sha `ec2b7c00` attached to `rizonetech/impossible-os` per `gh api repos/rizonetech/impossible-os/deployments`.
 - [/] **Release workflow under the owning account:** `release.yml` bakes in no owner, and the last release `v26.3.18-alpha.821` (2026-03-18) is preserved.
   - **operator-gated:** tag-read and asset upload are proven only by a real release under `rizonesoft`, and cutting a release is an outward-facing owner action.
@@ -250,7 +249,7 @@ GitHub transfers repository data, but the project should not trust complex setti
 - [/] **Copilot / autonomous-agent policy:** **operator-gated**, the same personal-account setting as the section 2 item "Preserve the AI-system boundary"; no public API can read it.
 - [x] Commit: `"docs/github: record post-transfer settings audit"`
 
-**Test checkpoint:** The settings audit closes only after direct inspection or a successful workflow run proves each setting survived or was intentionally recreated. **Status (re-judged 2026-11-08):** F1 is closed (the ruleset bypass was restored at the 2026-09-27 move-back); three owner-gated items remain `[/]`: the Copilot coding-agent setting, the unused `BOOTLOADER_REPO_TOKEN`, and a first release under `rizonesoft`. The 2026-04-27 status was 7 of 11 verified with F1 blocking pushes. 3 findings (F1/F2/F3) captured in [preflight §5](../../docs/infrastructure/repository-transfer-preflight.md#5-post-transfer-settings-workflows-secrets-and-environments-audit); F3 fix already shipped in this commit.
+**Test checkpoint:** The settings audit closes only after direct inspection or a successful workflow run proves each setting survived or was intentionally recreated. **Status (re-judged 2026-11-08):** F1 is closed (the ruleset bypass was restored at the 2026-09-27 move-back); two owner-gated items remain `[/]`: the Copilot coding-agent setting and a first release under `rizonesoft`. The 2026-04-27 status was 7 of 11 verified with F1 blocking pushes. 3 findings (F1/F2/F3) captured in [preflight §5](../../docs/infrastructure/repository-transfer-preflight.md#5-post-transfer-settings-workflows-secrets-and-environments-audit); F3 fix already shipped in this commit.
 
 > **Test runner:** N/A (post-transfer GitHub-state audit, no kernel/usermode/desktop test surface) | validation: re-run the §5 "Preserved verbatim" probe block in `repository-transfer-preflight.md` and diff against the live `gh api` output; F1 / F2 / F3 owner-actions visible in §5 Findings table.
 > **Notes:**
@@ -262,7 +261,7 @@ GitHub transfers repository data, but the project should not trust complex setti
 >
 > **Verified:** 2026-04-27 | commit `26b9d290` | 7/11 items | build N/A (audit + docs) | lint clean, todo-graph 8/8 | F3 CODEOWNERS fix included; secret-value item corrected [x]->[/] in 2026-06-16 review (API cannot prove secret values)
 > **Quality reviewed:** 2026-06-16 | Codex 3x (adversarial, consistency, perf) | 2M fixed, 0 open | scope: N/A (docs/GitHub-audit; re-adversarial skipped -- docs-status fixes, no code)
-> **Deferred:** [awaiting-operator] three owner actions remain after the move-back, none API-drivable or safe for an unattended pass: the Copilot coding-agent setting, keeping or deleting the unused `BOOTLOADER_REPO_TOKEN`, and a first release under `rizonesoft` (re-judged 2026-11-08)
+> **Deferred:** [awaiting-operator] two owner actions remain after the move-back, none API-drivable or safe for an unattended pass: the Copilot coding-agent setting and a first release under `rizonesoft` (re-judged 2026-12-22)
 
 ---
 

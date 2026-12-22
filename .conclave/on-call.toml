@@ -130,6 +130,12 @@ repository = "../Imprint"
 enabled = false
 
 [[project]]
+name = "Iodine"
+lane = "impossible/iodine"
+repository = "../Iodine"
+enabled = true
+
+[[project]]
 name = "Magnifier"
 lane = "impossible/magnifier"
 repository = "../Magnifier"

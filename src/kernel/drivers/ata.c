@@ -495,7 +495,9 @@ static int ata_command_abandoned(uint8_t status)
 
 /* --- Wait for DRQ to set ---
  * A device that ran out of time, busy or ready, may still offer the data asked for: that would be
- * read as the answer to the next command, so the channel is reset first. */
+ * read as the answer to the next command, so the channel is reset first. A status of 0, read twice,
+ * is no disk at all, and nothing is waited for. A bus left floating reads 0xFF, which a busy disk
+ * may show too (the other bits mean nothing then), so that one has until the deadline. */
 static int ata_wait_drq(uint64_t deadline)
 {
     uint32_t polls = 0;
@@ -509,6 +511,11 @@ static int ata_wait_drq(uint64_t deadline)
             return ata_command_failed(status);
         if (status & ATA_SR_DRQ)
             return 0;
+        if (status == 0) {
+            ata_delay();
+            if (inb(ATA_STATUS) == 0)
+                break;
+        }
     } while (ata_poll_again(deadline, &polls));
 
     return ata_command_abandoned(status);

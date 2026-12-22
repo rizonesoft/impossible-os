@@ -1342,3 +1342,7 @@ A: (run decision, 2026-12-22; revised the same day after the plan pass) Two jour
 Limit: a commit record that reads back as its older copy after its own flush completed is not told from a cut before it was written. A device that undoes a completed flush is outside the fault model of Q171, and no layout on that device alone settles it.
 
 Costs: two areas of 68 blocks or more (272 KiB each) on a volume of 32 MiB and up, about 1.3 MiB each at 32 GiB; an overwrite is written twice, in parts; a change is on the disk only after a flush or about 5 seconds, as on Windows and Linux, where today each write goes out at once; a version 3 volume is read-only from a Linux host. Reversal: before version 3 ships, nothing; after it, the layout is fixed by the format number.
+
+## Q184 (12-user-platform-sdk/TODO-06 section 9): under what licence may a closed-source app link the SDK's runtime?
+
+A: (operator, 2026-12-22) GPL-3.0 with a linking exception modelled on the GCC Runtime Library Exception. The kernel stays GPL-3.0-only. The exception's text is checked against every vendored library the runtime links before it is applied. Reversal: hard once apps ship, since a permission given with a released runtime cannot be taken back for that release; before the first SDK release it is a change of text.

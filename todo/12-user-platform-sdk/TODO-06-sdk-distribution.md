@@ -316,11 +316,9 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 
 > **Spawned-by:** root
 
-**Needs:** owner-decision
-
 Filed 2026-11-21 from GitHub issue #5 (rizonesoft/impossible-os#5). The kernel stays GPL-3.0-only, and a program that only runs on it is not bound by it. A program that links the SDK's runtime (`libc.lib`, the Win32 import libraries and DLLs, `libixui.a`) would be, so today no closed-source app can be built against the SDK. Settle this before §8 publishes an SDK.
 
-- [ ] Owner decides the runtime licence: a GPL-3.0 linking exception modelled on the GCC Runtime Library Exception, or MPL-2.0 / LGPL-3.0 for the runtime libraries only; record it with its reversal cost in `todo/answers.md`.
+- [x] Owner decides the runtime licence: GPL-3.0 with a linking exception modelled on the GCC Runtime Library Exception (operator, 2026-12-22, `todo/answers.md` Q184).
 - [ ] Confirm every vendored library the runtime links (`src/libs/PROVENANCE.md`) permits the chosen licence.
 - [ ] Apply it: the exception or licence text in the tree, SPDX headers on the runtime sources, and `CREDITS.md` plus the §1 SDK ZIP carry it.
 - [ ] Publish a licensing page under `docs/sdk/` that says what an app author may ship, and answer issue #5 with a link.
