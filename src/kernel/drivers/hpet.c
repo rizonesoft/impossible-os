@@ -135,38 +135,40 @@ uint64_t hpet_extend(uint64_t last, uint32_t raw)
     return last + (uint32_t)(raw - (uint32_t)last);
 }
 
-int hpet_epoch_due(uint64_t last, uint64_t now)
+uint64_t hpet_count_from(uint64_t *epoch, uint32_t (*raw)(void), int publish)
 {
-    return now - last >= HPET_EPOCH_STALE;
+    for (;;) {
+        uint64_t last = __atomic_load_n(epoch, __ATOMIC_ACQUIRE);
+        uint64_t now = hpet_extend(last, raw());
+
+        /* The count goes on from the epoch whoever wrote it, so a reader leaves a fresh one
+         * alone: writing it each time has every CPU contend for its line. */
+        if (now != last && (publish || now - last >= HPET_EPOCH_STALE)) {
+            if (__atomic_compare_exchange_n(epoch, &last, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return now;
+        } else if (__atomic_load_n(epoch, __ATOMIC_ACQUIRE) == last) {
+            return now;
+        }
+        /* The epoch moved while the counter was read. A reader held up there for a whole wrap
+         * has a count that is one short, so it reads again. */
+    }
 }
 
-/* The count goes on from s_extended whoever wrote it, so a reader need not write its own:
- * it does once s_extended is a quarter of a wrap old, or always for `publish`. */
-static uint64_t hpet_read_narrow(int publish)
+static uint32_t hpet_raw32(void)
 {
-    uint64_t last, now;
-
-    /* The counter is read after the count it extends, so it is never behind
-     * it. A CPU that loses the exchange lost it to a later or equal count, or
-     * has the later one itself and tries again. */
-    last = __atomic_load_n(&s_extended, __ATOMIC_ACQUIRE);
-    now = hpet_extend(last, hpet_rd32(HPET_COUNTER));
-    while (now > last && (publish || hpet_epoch_due(last, now)) &&
-           !__atomic_compare_exchange_n(&s_extended, &last, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        ;
-    return now;
+    return hpet_rd32(HPET_COUNTER);
 }
 
 uint64_t hpet_read_counter(void)
 {
     if (!s_available) return 0;
-    return s_wide ? hpet_rd64(HPET_COUNTER) : hpet_read_narrow(0);
+    return s_wide ? hpet_rd64(HPET_COUNTER) : hpet_count_from(&s_extended, hpet_raw32, 0);
 }
 
 void hpet_sync(void)
 {
     if (s_available && !s_wide)
-        (void)hpet_read_narrow(1);
+        (void)hpet_count_from(&s_extended, hpet_raw32, 1);
 }
 
 uint64_t hpet_ns(void)

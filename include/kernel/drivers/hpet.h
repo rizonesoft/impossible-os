@@ -29,8 +29,9 @@ void hpet_sync(void);
 /* The first count at or after `last` whose low 32 bits are `raw`. */
 uint64_t hpet_extend(uint64_t last, uint32_t raw);
 
-/* Whether a reader at `now` should publish its count over the one kept at `last`. */
-int hpet_epoch_due(uint64_t last, uint64_t now);
+/* The count of a 32-bit counter read by `raw`, going on from `*epoch`. It is written back
+ * once `*epoch` is a quarter of a wrap old, or always for `publish`. */
+uint64_t hpet_count_from(uint64_t *epoch, uint32_t (*raw)(void), int publish);
 
 /* Convert HPET counter value to nanoseconds. */
 uint64_t hpet_ns(void);
