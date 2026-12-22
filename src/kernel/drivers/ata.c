@@ -505,17 +505,18 @@ static int ata_wait_drq(uint64_t deadline)
 
     do {
         status = inb(ATA_STATUS);
+        if (status == 0) {
+            ata_delay();
+            status = inb(ATA_STATUS);   /* the second read is the answer, whatever it says */
+            if (status == 0)
+                break;
+        }
         if (status & ATA_SR_BSY)
             continue;   /* no other bit means anything while BSY is set */
         if (status & (ATA_SR_ERR | ATA_SR_DF))
             return ata_command_failed(status);
         if (status & ATA_SR_DRQ)
             return 0;
-        if (status == 0) {
-            ata_delay();
-            if (inb(ATA_STATUS) == 0)
-                break;
-        }
     } while (ata_poll_again(deadline, &polls));
 
     return ata_command_abandoned(status);

@@ -1730,26 +1730,32 @@ static void test_ata_unended_command(void)
 
 /* A disk that reads 0 for s_ata_blank reads of the status once a sector has moved. */
 static uint32_t s_ata_blank;
+static uint32_t s_ata_blank_ms;                     /* how long such a read takes */
 static uint8_t ata_gone_port_in(uint16_t port)
 {
     if (port != 0x1F7u)
         return s_ata_blank ? 0x00u : ata_after_reset_in(port);
     s_ata_unended_reads++;
     if (s_ata_unended_words <= 256u && s_ata_blank) {
+        uint64_t until = uptime_ns() + s_ata_blank_ms * 1000000ull;
+
         s_ata_blank--;
+        while (uptime_ns() < until)
+            ;
         return 0x00u;
     }
     return s_ata_unended_words && s_ata_fake_commands ? 0x48u : 0x40u;
 }
 
 /* A disk gone between two sectors is not waited for, and gets no other command. One that reads 0
- * in passing is still there. */
+ * in passing is still there, and is not given up when the time runs out on that read. */
 static void test_ata_vanished_disk_is_not_waited_for(void)
 {
     static const struct ata_test_io io = { ata_gone_port_in, ata_quiet_port_out, ata_fake_stall,
                                            ata_unended_word_in, ata_unended_word_out };
-    static const struct { int write; uint32_t blank; int rc; } rows[] = {
-        { 0, 0xFFFFFFFFu, -1 }, { 1, 0xFFFFFFFFu, -1 }, { 0, 1u, 0 }, { 1, 1u, 0 },
+    static const struct { int write; uint32_t blank, ms; int rc; } rows[] = {
+        { 0, 0xFFFFFFFFu, 0u, -1 }, { 1, 0xFFFFFFFFu, 0u, -1 }, { 0, 1u, 0u, 0 }, { 1, 1u, 0u, 0 },
+        { 0, 1u, 120u, 0 }, { 1, 1u, 120u, 0 },
     };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
@@ -1768,6 +1774,7 @@ static void test_ata_vanished_disk_is_not_waited_for(void)
         s_ata_unended_reads = 0;
         s_ata_unended_words = 512u;
         s_ata_blank = rows[i].blank;
+        s_ata_blank_ms = rows[i].ms;
         first = rows[i].write ? ata_write_sectors(0, 2, sectors) : ata_read_sectors(0, 2, sectors);
         reads = s_ata_unended_reads;
         s_ata_fake_commands = 0;

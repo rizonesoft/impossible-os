@@ -2766,6 +2766,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - Performance pass on `c1f23e4e8`: the same wait after an error with data still asked for. The next command looks once, then resets (`ata_command_failed`), in both waits
   - Performance pass on `33dbe7ed5`: the boot probe of a slave left the same waits to the master. Every failed command now leaves the channel through two functions, and the probe selects the master again (`Storage: a failed ATA slave holds up no master`)
   - Performance pass on `9d14735a5`: a disk gone between two sectors was waited for until the deadline. A status of 0, read twice, now ends the wait (`Storage: a vanished ATA disk is not waited for`); a floating bus (0xFF) reads as a busy disk and keeps the deadline
+  - Performance pass on `2870b520e`: the second read of a passing 0 is itself the answer, so a disk ready on it is not given up at the deadline
   - One function for every wait and reset, with a test of the class: `04-drivers-hardware/TODO-13` §13
   - Declined for a disk still busy with a write or a flush: it may be storing, and a flush may take longer than the 5 s a caller waits, so a reset each time would never let it end
 - [x] The yield baseline incorrectly promises a skip whenever fewer than ten yields are timed
