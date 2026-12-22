@@ -50,7 +50,10 @@ int ntfs_read_mft_record_raw(struct ntfs_volume *vol, uint64_t inode,
             return NTFS_ERR_IO;
         }
     } else {
-        /* Early boot -- linear fallback (single-run MFT) */
+        /* Before the map is loaded only the first records can be found: they
+         * are always in the first run. Any other would be a guess. */
+        if (inode >= NTFS_FIRST_RUN_RECORDS)
+            return NTFS_ERR_IO;
         byte_offset = vol->mft_byte_offset + (inode * (uint64_t)vol->frs_size);
         lba = byte_offset / (uint64_t)vol->bytes_per_sector;
     }
@@ -101,6 +104,11 @@ int ntfs_read_mft_record_raw(struct ntfs_volume *vol, uint64_t inode,
         klog(LOG_DEBUG, "ntfs", "MFT Record %u: not in-use (deleted/free)",
              inode);
         return NTFS_ERR_FREE;
+    }
+    if (hdr->used_size > vol->frs_size) {
+        klog(LOG_WARN, "ntfs", "MFT Record %u: %u bytes in use of %u", inode,
+             (uint64_t)hdr->used_size, (uint64_t)vol->frs_size);
+        return NTFS_ERR_BAD_RECORD;
     }
 
     klog(LOG_DEBUG, "ntfs",

@@ -122,65 +122,11 @@ static int log_read(struct ntfs_volume *vol, uint64_t offset,
                                 vol->log_size, offset, length, buffer);
 }
 
-/* Write a range of bytes to the $LogFile via its data runs.
- * Works by reading the containing cluster(s), patching, and writing back. */
+/* Write a range of bytes to the $LogFile through its data runs. */
 static int log_write(struct ntfs_volume *vol, uint64_t offset,
                       uint32_t length, const void *data)
 {
-    uint64_t cluster_size = vol->cluster_size;
-    uint64_t start_cluster_off = (offset / cluster_size) * cluster_size;
-    uint32_t patch_off = (uint32_t)(offset - start_cluster_off);
-    uint32_t total_bytes = patch_off + length;
-    uint32_t clusters_needed = (total_bytes + (uint32_t)cluster_size - 1) /
-                                (uint32_t)cluster_size;
-    uint32_t bounce_size = clusters_needed * (uint32_t)cluster_size;
-    uint8_t *bounce;
-    int i;
-    uint64_t vcn_start;
-    uint64_t run_vcn_end;
-
-    bounce = (uint8_t *)kmalloc(bounce_size);
-    if (!bounce)
-        return -1;
-
-    /* Read existing cluster content */
-    if (ntfs_read_data(vol, vol->log_runs, vol->log_run_count,
-                        vol->log_size, start_cluster_off,
-                        bounce_size, bounce) < 0) {
-        kfree(bounce);
-        return -1;
-    }
-
-    /* Patch in the new data */
-    ntfs_memcpy(bounce + patch_off, data, length);
-
-    /* Write back */
-    vcn_start = start_cluster_off / cluster_size;
-    for (i = 0; i < vol->log_run_count; i++) {
-        run_vcn_end = vol->log_runs[i].vcn_start + vol->log_runs[i].length;
-        if (vcn_start >= vol->log_runs[i].vcn_start &&
-            vcn_start < run_vcn_end) {
-            uint64_t vcn_in_run = vcn_start - vol->log_runs[i].vcn_start;
-            uint64_t disk_lcn = vol->log_runs[i].lcn + vcn_in_run;
-            uint64_t lba = disk_lcn * vol->sectors_per_cluster;
-            uint32_t sects = bounce_size / vol->bytes_per_sector;
-
-            if (vol->log_runs[i].lcn == NTFS_LCN_SPARSE) {
-                kfree(bounce);
-                return -1;
-            }
-
-            if (blkdev_write(vol->dev, lba, sects, bounce) != 0) {
-                kfree(bounce);
-                return -1;
-            }
-            kfree(bounce);
-            return 0;
-        }
-    }
-
-    kfree(bounce);
-    return -1;
+    return ntfs_write_clusters(vol, vol->log_runs, vol->log_run_count, offset, length, data);
 }
 
 /* Compute the circular file offset for a given write position.
@@ -195,48 +141,66 @@ static uint64_t log_circular_offset(struct ntfs_volume *vol, uint64_t pos)
 int ntfs_log_restart_area(const uint8_t *page)
 {
     uint16_t area = ntfs_le16(page + RSTR_RESTART_AREA_OFF);
+    uint32_t fixups_end = ntfs_le16(page + 0x04) + 2u * ntfs_le16(page + 0x06);
 
     if (ntfs_le32(page + RSTR_SYSTEM_PAGE_SIZE_OFF) != LOG_DEFAULT_PAGE_SIZE ||
         ntfs_le32(page + RSTR_LOG_PAGE_SIZE_OFF) != LOG_DEFAULT_PAGE_SIZE ||
-        area < RSTR_HEADER_SIZE || (area & 7u) != 0 || area > LOG_DEFAULT_PAGE_SIZE - RESTART_AREA_SIZE)
+        area < RSTR_HEADER_SIZE || area < fixups_end || (area & 7u) != 0 ||
+        area > LOG_DEFAULT_PAGE_SIZE - RESTART_AREA_SIZE)
         return -1;
     return area;
 }
 
-/* Read the first of the two restart pages that is whole, and give where its
- * restart area begins, or -1 with no such page. Each is written on its own, so a
- * power cut leaves one of them. *any says whether either claims to be one: a log
- * that was emptied has none. */
-static int log_read_restart(struct ntfs_volume *vol, uint8_t *page, int *any)
+/* Read the newer of the two restart pages that are whole, and give where its
+ * restart area begins; *copy says which it is. Each is written on its own, so a
+ * power cut leaves one of them. With none: NTFS_ERR_IO when one could not be
+ * read, NTFS_ERR_NOT_FOUND when both are blank, else NTFS_ERR_BAD_MAGIC. */
+static int log_read_restart(struct ntfs_volume *vol, uint8_t *page, uint32_t *copy)
 {
-    uint32_t copy;
-    int area;
+    uint64_t lsn, best_lsn = 0;
+    uint32_t i, magic, blank = 0;
+    int area, best = NTFS_ERR_BAD_MAGIC;
 
-    *any = 0;
-    for (copy = 0; copy < 2; copy++) {
-        if (log_read(vol, copy * LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) != LOG_DEFAULT_PAGE_SIZE ||
-            ntfs_le32(page) != RSTR_MAGIC)
+    /* The second pass over the better copy leaves it in the page. */
+    for (i = 0; i < 3; i++) {
+        uint32_t n = i < 2 ? i : *copy;
+
+        if (i == 2 && best < 0)
+            break;
+        if (log_read(vol, n * LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) != LOG_DEFAULT_PAGE_SIZE) {
+            if (best < 0 || i == 2)
+                best = NTFS_ERR_IO;
             continue;
-        *any = 1;
-        if (ntfs_apply_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector) != NTFS_OK)
+        }
+        magic = ntfs_le32(page);
+        if (magic == 0 || magic == 0xFFFFFFFFu)
+            blank++;
+        if (magic != RSTR_MAGIC || ntfs_apply_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector) != NTFS_OK)
             continue;
         area = ntfs_log_restart_area(page);
-        if (area >= 0)
-            return area;
+        if (area < 0)
+            continue;
+        lsn = ntfs_le64(page + area + RESTART_CURRENT_LSN_OFF);
+        if (best < 0 || lsn > best_lsn) {
+            best = area;
+            best_lsn = lsn;
+            *copy = n;
+        }
     }
-    return -1;
+    return best == NTFS_ERR_BAD_MAGIC && blank == 2 ? NTFS_ERR_NOT_FOUND : best;
 }
 
 int ntfs_log_set_restart(struct ntfs_volume *vol, uint64_t lsn, int forget)
 {
     uintptr_t phys = pmm_alloc_contiguous(1);
     uint8_t *page;
-    int area, any, rc = NTFS_ERR_BAD_MAGIC;
+    uint32_t from = 0;
+    int area, rc;
 
     if (!phys)
         return NTFS_ERR_IO;
     page = (uint8_t *)mm_phys_to_hhdm(phys);
-    area = log_read_restart(vol, page, &any);
+    rc = area = log_read_restart(vol, page, &from);
     if (area >= 0) {
         uint32_t client = (uint32_t)area + ntfs_le16(page + area + RESTART_CLIENT_ARRAY_OFF);
 
@@ -247,9 +211,12 @@ int ntfs_log_set_restart(struct ntfs_volume *vol, uint64_t lsn, int forget)
             ntfs_le64_write(page + client + CLIENT_RESTART_LSN_OFF, lsn);
         }
         rc = ntfs_regenerate_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector);
+        /* The page this came from goes last, once the other is on the disk. */
         if (rc == NTFS_OK &&
-            (log_write(vol, 0, LOG_DEFAULT_PAGE_SIZE, page) < 0 ||
-             log_write(vol, LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) < 0))
+            (log_write(vol, (1u - from) * LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) < 0 ||
+             blkdev_sync(vol->dev) != 0 ||
+             log_write(vol, from * LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) < 0 ||
+             blkdev_sync(vol->dev) != 0))
             rc = NTFS_ERR_IO;
     }
     pmm_free_frame(phys);
@@ -274,7 +241,8 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     struct ntfs_attr_header data_ah;
     const uint8_t *data_attr;
     struct ntfs_nonres_header nrhdr;
-    int restart_offset, any;
+    int restart_offset;
+    uint32_t copy = 0;
     const uint8_t *restart;
     const uint8_t *client;
     uint32_t client_array_offset;
@@ -347,8 +315,16 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     }
     page = (uint8_t *)mm_phys_to_hhdm(page_phys);
 
-    restart_offset = log_read_restart(vol, page, &any);
-    if (restart_offset < 0 && !any) {
+    /* Two restart pages and one of records, at the least. */
+    if (vol->log_size < 3u * LOG_DEFAULT_PAGE_SIZE || vol->log_size % LOG_DEFAULT_PAGE_SIZE != 0) {
+        klog(LOG_ERROR, "ntfs", "journal: $LogFile of %llu bytes is damaged", vol->log_size);
+        pmm_free_frame(page_phys);
+        kfree(vol->log_runs);
+        vol->log_runs = NULL;
+        return NTFS_ERR_BAD_MAGIC;
+    }
+    restart_offset = log_read_restart(vol, page, &copy);
+    if (restart_offset == NTFS_ERR_NOT_FOUND) {
         klog(LOG_WARN, "ntfs",
              "journal: no valid RSTR page -- $LogFile may be empty");
         /* Initialize defaults for a fresh volume */
@@ -369,7 +345,7 @@ int ntfs_journal_init(struct ntfs_volume *vol)
         pmm_free_frame(page_phys);
         kfree(vol->log_runs);
         vol->log_runs = NULL;
-        return NTFS_ERR_BAD_MAGIC;
+        return restart_offset;
     }
     vol->log_page_size = LOG_DEFAULT_PAGE_SIZE;
 

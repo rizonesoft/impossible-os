@@ -257,7 +257,6 @@ int64_t ntfs_read_compressed_data(struct ntfs_volume *vol,
         int ri;
         uint64_t cu_disk_clusters = 0;
         int cu_is_sparse = 1;
-        uint64_t cu_first_lcn = 0;
 
         if (want > avail)
             want = avail;
@@ -269,7 +268,6 @@ int64_t ntfs_read_compressed_data(struct ntfs_volume *vol,
          * are allocated across that range. */
         cu_disk_clusters = 0;
         cu_is_sparse = 1;
-        cu_first_lcn = 0;
 
         for (ri = 0; ri < run_count; ri++) {
             uint64_t run_start = runs[ri].vcn_start;
@@ -288,12 +286,7 @@ int64_t ntfs_read_compressed_data(struct ntfs_volume *vol,
                                         run_end : cu_end_vcn;
                 uint64_t overlap = overlap_end - overlap_start;
 
-                if (cu_is_sparse) {
-                    /* First non-sparse run -- record its LCN */
-                    uint64_t vcn_offset = overlap_start - run_start;
-                    cu_first_lcn = runs[ri].lcn + vcn_offset;
-                    cu_is_sparse = 0;
-                }
+                cu_is_sparse = 0;
                 cu_disk_clusters += overlap;
             }
         }
@@ -327,21 +320,13 @@ int64_t ntfs_read_compressed_data(struct ntfs_volume *vol,
                 return -1;
             }
 
-            /* Read compressed data from disk. The compressed clusters are
-             * contiguous starting at cu_first_lcn. */
-            {
-                uint64_t disk_lba = (cu_first_lcn * cluster_size) /
-                                    vol->bytes_per_sector;
-                uint32_t sect_count = comp_bytes / vol->bytes_per_sector;
-                if (sect_count == 0)
-                    sect_count = 1;
-
-                if (blkdev_read(vol->dev, disk_lba, sect_count,
-                                comp_buf) != 0) {
-                    kfree(comp_buf);
-                    kfree(decomp_buf);
-                    return -1;
-                }
+            /* The compressed bytes are the unit's first clusters, in as many
+             * runs as the volume had room for. */
+            if (ntfs_read_data(vol, runs, run_count, (cu_start_vcn + cu_clusters) * cluster_size,
+                               cu_start_vcn * cluster_size, comp_bytes, comp_buf) != (int64_t)comp_bytes) {
+                kfree(comp_buf);
+                kfree(decomp_buf);
+                return -1;
             }
 
             /* Decompress */

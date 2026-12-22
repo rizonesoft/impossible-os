@@ -83,6 +83,7 @@ Wire `ntfs_write_data()` and `ntfs_truncate()` from `ntfs_data_write.c` into `nt
 - [ ] Audit `ntfs_truncate()`: verify freed cluster range is journaled in `$LogFile` before `$Bitmap` bits are cleared; verify run-list shrink is journaled
 - [ ] `ntfs_write_encrypted_data()` ends in `ntfs_write_data()`, which hands an encrypted attribute straight back to it: write the encrypted bytes to the clusters instead, with a test
 - [ ] `ntfs_journal_init()` on an emptied `$LogFile` (no restart page): write fresh restart pages, with a test; until then `ntfs_txn_commit()` fails on such a volume
+- [ ] Files in more than 64 runs, or whose `$DATA` continues in extension records, read and write whole; today they are refused with an error, with a test of 65 runs and of two records
 - [ ] Dirty-on-write: before the first write to any mounted volume, set `vol->volume_dirty = 1` and write `VOLUME_IS_DIRTY` flag to `$Volume` `FLAGS` field; cleared by clean unmount or journal replay
 - [ ] Clean unmount: `ntfs_vfs_unmount()` → call `cache_flush(dev)` (block cache) → `ntfs_journal_checkpoint(vol)` → clear `VOLUME_IS_DIRTY` in `$Volume`
 - [ ] Compressed-write `$STANDARD_INFORMATION` timestamps: `ntfs_write_compressed_data()` skips `update_std_info_times()`, leaving compressed writes with stale mod/MFT-change times; stamp before the compressed MFT commit. (TODO-08 §13 review.)
@@ -139,6 +140,8 @@ Wire `ntfs_recovery_replay()` (which already exists in `ntfs_recovery.c`) into t
 > [!NOTE]
 > The mount sequence must be: read BPB → init MFT cache → read `$Volume` FLAGS → if `VOLUME_IS_DIRTY (bit 0)` set in `$VOLUME_INFORMATION`, call `ntfs_recovery_replay(vol)` before registering the VFS node → if replay returns error: log warning, mount read-only, set `vol->read_only = 1`. This matches Windows' chkdsk-on-dirty and Linux's `ntfs3` `ntfs_load_sb()` dirty check.
 
+- [ ] Replay reports a write that failed: `redo_pass()` and `undo_pass()` return an error, and `ntfs_recovery_replay()` then keeps the log and the dirty flag, with a test
+- [ ] Two commits at once do not write the restart pages at the same time: one lock around `ntfs_log_set_restart()` that may wait for the disk
 - [ ] In `ntfs_vfs_mount()`: after MFT cache init, read `$Volume` inode 3 `$VOLUME_INFORMATION` attribute; check `flags & NTFS_VOLUME_IS_DIRTY (0x0001)`; if set: log `[NTFS] Dirty volume on %s -- running journal replay`; call `ntfs_recovery_replay(vol)`
 - [ ] On replay success: `vol->volume_dirty = 0`; log `[NTFS] Recovery complete -- %u transactions replayed`; continue mount normally
 - [ ] On replay failure: log `[NTFS] Recovery failed on %s -- mounting read-only`; set `vol->read_only = 1`; return VFS handle with write ops nulled out

@@ -440,12 +440,19 @@ struct ntfs_nonres_header {
     uint64_t init_size;      /* 0x38: Initialized size in bytes */
 };
 
+/* The least an attribute header takes, with its value in the record and without. */
+#define NTFS_RES_HEADER_SIZE     0x18u
+#define NTFS_NONRES_HEADER_SIZE  0x40u
+/* The records that are always in the first run of $MFT. */
+#define NTFS_FIRST_RUN_RECORDS   16u
+
 /* Decode data runs from a non-resident attribute.
  * attr: raw pointer to the attribute (from iterator).
  * runs: output array to fill with decoded runs.
  * max_runs: capacity of runs[].
  * nrhdr: if non-NULL, filled with non-resident header fields.
- * Returns the number of runs decoded (0..max_runs), or -1 on error. */
+ * Returns the number of runs decoded (0..max_runs), or -1 when the list is
+ * damaged or has more runs than there is room for. */
 int ntfs_decode_data_runs(const uint8_t *attr, struct ntfs_data_run *runs,
                           int max_runs, struct ntfs_nonres_header *nrhdr);
 
@@ -1220,6 +1227,11 @@ int ntfs_journal_init(struct ntfs_volume *vol);
 /* Where the restart area of a restart page begins, or -1 when its pages are not
  * the 4 KiB every one is read as, or the area does not lie in the page. */
 int ntfs_log_restart_area(const uint8_t *page);
+
+/* Write [offset, offset + length) of a file into the clusters of its runs, from
+ * src or, with src NULL, zeros. Fails when a byte has no cluster. */
+int ntfs_write_clusters(struct ntfs_volume *vol, const struct ntfs_data_run *runs, int run_count,
+                        uint64_t offset, uint64_t length, const uint8_t *src);
 
 /* Put an LSN in both restart pages, and with `forget` make it the oldest that
  * recovery needs. With neither page whole both are left as they are. */

@@ -272,8 +272,9 @@ int64_t ntfs_read_file_data(const uint8_t *record,
                                                runs, run_count,
                                                nrhdr.real_size,
                                                file_offset, on_disk, buffer);
+            /* A part with no cluster is damage, not the file's end. */
             if (got < 0 || (uint64_t)got < on_disk)
-                return got;
+                return -1;
         }
         ntfs_memset((uint8_t *)buffer + on_disk, 0, length - on_disk);
         return (int64_t)length;

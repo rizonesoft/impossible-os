@@ -1092,8 +1092,13 @@ void partition_mount_filesystems(int active_slot)
             /* Load MFT record allocator (NTFS spec 12.3).
              * Enables ntfs_alloc_mft_record() / ntfs_free_mft_record().
              * Requires bitmap to be loaded first.
-             * Non-fatal: write operations will fail gracefully. */
-            ntfs_mft_alloc_load(ntfs_vol);
+             * Without the bitmap only writes fail. Without the map of where
+             * the records are nothing past the first ones can be found, so
+             * the volume is not mounted. */
+            if (ntfs_mft_alloc_load(ntfs_vol) != NTFS_OK && ntfs_vol->mft_data_run_count == 0) {
+                klog(LOG_ERROR, "ntfs", "%s: the MFT's own run list is damaged; not mounted", name);
+                continue;
+            }
 
             /* Load system metafiles ($Volume label, $Bitmap, $UpCase, $MFTMirr).
              * Non-fatal: individual failures are logged but mount continues. */

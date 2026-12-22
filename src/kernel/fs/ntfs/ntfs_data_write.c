@@ -76,14 +76,11 @@ static int update_std_info_times(uint8_t *rec, struct ntfs_mft_header *hdr,
 /* Write [offset, offset + length) of a file into its clusters, from src or,
  * with src NULL, zeros. Fails when a byte has no cluster to go to; zeros need
  * none in a sparse run, which reads as zeros. */
-static int write_nonres_clusters(struct ntfs_volume *vol,
-                                  const struct ntfs_data_run *runs,
-                                  int run_count,
-                                  uint64_t offset, uint64_t length,
-                                  const uint8_t *src)
+int ntfs_write_clusters(struct ntfs_volume *vol, const struct ntfs_data_run *runs, int run_count,
+                        uint64_t offset, uint64_t length, const uint8_t *src)
 {
     uint64_t cs = vol->cluster_size, bs = vol->bytes_per_sector;
-    uint64_t pos = offset, end = offset + length, run_start = 0;
+    uint64_t pos = offset, end = offset + length;
     uint8_t *bounce;
     int ri, rc = NTFS_OK;
 
@@ -94,8 +91,12 @@ static int write_nonres_clusters(struct ntfs_volume *vol,
         return NTFS_ERR_IO;
 
     for (ri = 0; ri < run_count && pos < end && rc == NTFS_OK; ri++) {
+        uint64_t run_start = runs[ri].vcn_start * cs;
         uint64_t run_end = run_start + runs[ri].length * cs;
         uint64_t stop = end < run_end ? end : run_end;
+
+        if (pos < run_start)
+            break;
 
         if (runs[ri].lcn == NTFS_LCN_SPARSE && pos < stop) {
             if (src)
@@ -126,7 +127,6 @@ static int write_nonres_clusters(struct ntfs_volume *vol,
                 rc = NTFS_ERR_IO;
             pos += chunk;
         }
-        run_start = run_end;
     }
     kfree(bounce);
     return rc == NTFS_OK && pos < end ? NTFS_ERR_IO : rc;
@@ -156,7 +156,7 @@ static int rewrite_nonres_attr(uint8_t *rec, uint32_t attr_off,
         last_vcn--;
 
     encoded = ntfs_encode_data_runs(runs, run_count, run_buf, 512);
-    if (encoded <= 0)
+    if (encoded <= 0 || (uint32_t)run_off + (uint32_t)encoded > ntfs_le32(rec + attr_off + 0x04))
         return NTFS_ERR_IO;
 
     ntfs_le64_write(rec + attr_off + 0x18, last_vcn);     /* last_vcn */
@@ -346,7 +346,7 @@ int ntfs_write_data(struct ntfs_volume *vol, uint64_t inode,
         /* What lies between the initialized part and this write was never
          * written: it must read as zeros once the initialized size covers it. */
         if (offset > nrhdr.init_size) {
-            rc = write_nonres_clusters(vol, runs, run_count, nrhdr.init_size,
+            rc = ntfs_write_clusters(vol, runs, run_count, nrhdr.init_size,
                                        offset - nrhdr.init_size, NULL);
             if (rc != NTFS_OK) {
                 if (txn) { ntfs_txn_abort(txn); ntfs_txn_free(txn); }
@@ -356,7 +356,7 @@ int ntfs_write_data(struct ntfs_volume *vol, uint64_t inode,
         }
 
         /* Write data to clusters */
-        rc = write_nonres_clusters(vol, runs, run_count,
+        rc = ntfs_write_clusters(vol, runs, run_count,
                                     offset, length,
                                     (const uint8_t *)buffer);
         if (rc != NTFS_OK) {

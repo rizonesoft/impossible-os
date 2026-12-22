@@ -2728,6 +2728,14 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Redesign after round 4: a pass of `test_perf_syscall` proves eight truly quick yields whatever one standstill did, swept over 0 to 12 of them; one that leaves too few to tell is a skip
 - [x] Round 4: the journal's restart pages are read and written by their real layout in one place (`ntfs_log_set_restart`), for open, commit, close and recovery; a damaged pair is left as it is
 - [x] Round 4: a new kernel stack is cleared after its guard is in place, and the guard page is never written
+- [x] Round 5: an NTFS run list with no end, with damage after a sound run, or short of what it declares is refused; a file part with no cluster is an error, not its end
+- [x] Round 5: an attribute must lie inside the used part of its record (`attr_at`), and the used part inside the record
+- [x] Round 5: a compressed unit is read from every run it lies in; it was read from the first run on, into another file's clusters
+- [x] Round 5: a volume whose MFT run list is damaged is not mounted, and only the first 16 records are ever found without that list
+- [x] Round 5: one writer (`ntfs_write_clusters`) serves files and the journal, and puts each byte by its run's own start
+- [x] Round 5: a power cut always leaves one whole restart page: the sound copy is replaced last. Unreadable, empty and damaged logs are told apart
+- [x] Round 5: recovery that cannot read the whole log, or cannot reset it, fails and leaves the volume dirty
+- [x] Round 5: `$MFT`'s sizes and runs change together or not at all when it grows
 - [x] Found by that work: an NTFS write across two runs lost the second part, one into a sparse run was lost whole, and a file could not grow inside its last cluster
 
 ---

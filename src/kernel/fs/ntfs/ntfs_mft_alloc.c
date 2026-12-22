@@ -471,9 +471,12 @@ update_sizes:
                     vol->mft_data_runs, vol->mft_data_run_count,
                     run_buf, (int)sizeof(run_buf));
 
-                if (encoded > 0) {
-                    /* Update non-resident header sizes */
-                    uint16_t dr_off = ntfs_le16(attr + 0x20);
+                uint16_t dr_off = ntfs_le16(attr + 0x20);
+                uint32_t old_attr_len = ntfs_le32(attr + 0x04);
+
+                /* Sizes and runs change together or not at all. */
+                if (encoded > 0 && dr_off + (uint32_t)encoded <= old_attr_len) {
+                    const struct ntfs_data_run *last = &vol->mft_data_runs[vol->mft_data_run_count - 1];
                     uint64_t new_data_size = vol->mft_data_size;
                     uint64_t new_alloc = vol->mft_total_records *
                                         (uint64_t)vol->frs_size;
@@ -481,10 +484,7 @@ update_sizes:
                     new_alloc = ((new_alloc + vol->cluster_size - 1) /
                                  vol->cluster_size) * vol->cluster_size;
 
-                    /* Update last VCN */
-                    uint64_t total_vcn = new_alloc / vol->cluster_size;
-                    ntfs_le64_write(attr + 0x18,
-                                    total_vcn > 0 ? total_vcn - 1 : 0);
+                    ntfs_le64_write(attr + 0x18, last->vcn_start + last->length - 1u);
 
                     /* Update alloc/real/init sizes */
                     ntfs_le64_write(attr + 0x28, new_alloc);
@@ -492,18 +492,8 @@ update_sizes:
                     ntfs_le64_write(attr + 0x38, new_data_size);
 
                     /* Copy encoded runs over old runs */
-                    uint32_t old_attr_len = ntfs_le32(attr + 0x04);
-                    uint32_t new_runs_end = dr_off + (uint32_t)encoded;
-                    uint32_t new_attr_len =
-                        (new_runs_end + 7) & ~7u; /* align 8 */
-                    if (new_attr_len <= old_attr_len) {
-                        /* Runs fit in existing space */
-                        ntfs_memset(attr + dr_off, 0,
-                                    old_attr_len - dr_off);
-                        ntfs_memcpy(attr + dr_off, run_buf,
-                                    (uint32_t)encoded);
-                    }
-                    /* else: runs too long, skip on-disk update for now */
+                    ntfs_memset(attr + dr_off, 0, old_attr_len - dr_off);
+                    ntfs_memcpy(attr + dr_off, run_buf, (uint32_t)encoded);
 
                     ntfs_write_mft_record(vol, NTFS_INODE_MFT, mft_rec);
                 }

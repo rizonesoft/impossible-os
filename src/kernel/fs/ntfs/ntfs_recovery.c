@@ -178,11 +178,11 @@ static int analysis_pass(struct ntfs_volume *vol,
     *txn_count = 0;
     *record_count = 0;
 
-    data_area_size = vol->log_size - vol->log_data_start;
-    if (data_area_size == 0) {
-        klog(LOG_WARN, "ntfs", "recovery: empty log data area");
-        return 0;
+    if (vol->log_page_size != LOG_DEFAULT_PAGE_SIZE || vol->log_size <= vol->log_data_start) {
+        klog(LOG_ERROR, "ntfs", "recovery: the log has no room for records");
+        return NTFS_ERR_BAD_MAGIC;
     }
+    data_area_size = vol->log_size - vol->log_data_start;
 
     /* Start scanning from the data area start.
      * Walk forward page by page looking for valid RCRD pages. */
@@ -204,9 +204,8 @@ static int analysis_pass(struct ntfs_volume *vol,
         /* Read one log page */
         if (recovery_log_read(vol, page_offset,
                                (uint32_t)vol->log_page_size,
-                               page_buf) < 0) {
-            break;
-        }
+                               page_buf) != (int)vol->log_page_size)
+            return NTFS_ERR_IO;
 
         magic = ntfs_le32(page_buf + 0x00);
         if (magic != RCRD_MAGIC ||
@@ -321,6 +320,10 @@ static int analysis_pass(struct ntfs_volume *vol,
 
         scan_pos += vol->log_page_size;
         scanned_bytes += vol->log_page_size;
+    }
+    if (total_records >= max_records) {
+        klog(LOG_ERROR, "ntfs", "recovery: more than %d records", (uint64_t)max_records);
+        return NTFS_ERR_FULL;
     }
 
     klog(LOG_INFO, "ntfs",
@@ -782,6 +785,13 @@ int ntfs_recovery_replay(struct ntfs_volume *vol)
                                    txn_table, &txn_count,
                                    records, &record_count,
                                    RECOVERY_MAX_RECORDS);
+    if (total_scanned < 0) {
+        /* Nothing is replayed from part of a log, and the volume stays dirty. */
+        klog(LOG_ERROR, "ntfs", "recovery: the log cannot be read (rc=%d)", (uint64_t)total_scanned);
+        kfree(txn_table);
+        kfree(records);
+        return total_scanned;
+    }
 
     /* Count committed vs active transactions */
     for (i = 0; i < txn_count; i++) {
@@ -806,25 +816,21 @@ int ntfs_recovery_replay(struct ntfs_volume *vol)
     kfree(txn_table);
     kfree(records);
 
-    /* ---- Clear dirty flag ---- */
-    rc = clear_dirty_flag(vol);
-    if (rc != NTFS_OK) {
-        klog(LOG_ERROR, "ntfs",
-             "recovery: failed to clear dirty flag (rc=%d)",
-             (uint64_t)rc);
-    }
-
-    /* ---- Reset $LogFile ---- */
-    rc = reset_logfile(vol);
-    if (rc != NTFS_OK) {
-        klog(LOG_WARN, "ntfs",
-             "recovery: failed to reset $LogFile (rc=%d)",
-             (uint64_t)rc);
-    }
+    /* ---- What was replayed, then the log, then the dirty flag ----
+     * Each is on the disk before the next, so a cut or an error at any point
+     * leaves a volume that is recovered again. */
+    rc = blkdev_sync(vol->dev) == 0 ? reset_logfile(vol) : NTFS_ERR_IO;
+    if (rc == NTFS_OK)
+        rc = clear_dirty_flag(vol);
 
     /* Invalidate MFT cache since records may have changed */
     if (vol->mft_cache_loaded)
         ntfs_cache_invalidate(vol, 0);
+
+    if (rc != NTFS_OK) {
+        klog(LOG_ERROR, "ntfs", "recovery: not finished, the volume stays dirty (rc=%d)", (uint64_t)rc);
+        return rc;
+    }
 
     klog(LOG_INFO, "ntfs",
          "[NTFS] Recovery complete: %u transactions replayed, "

@@ -73,7 +73,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | third-party |    27 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                 | none        |     5 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none        |   103 |
-| [/]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none        |    39 |
+| [/]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none        |    47 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                           | none        |     9 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                      | none        |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                  | none        |    14 |
@@ -297,4 +297,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=dba71d9b4a7e3671b40c2d13b6426e478eca1131bb7cb770421aa7949c9edc4e -->
+<!-- track: end sha256=3da14ade6b28ede764a041be2d559f2fb22b571f5557daf55b5ce7d9a742d158 -->

@@ -26,6 +26,33 @@
  *   For non-resident: (run-list fields -- decoded in §4)
  * ============================================================================ */
 
+/* The attribute at `offset` of a record, or NULL where it, its name, its value
+ * or its run list would not lie inside the part of the record in use. The end
+ * mark has only a type. */
+static const uint8_t *attr_at(const uint8_t *record, uint32_t offset, uint32_t used)
+{
+    const uint8_t *a = record + offset;
+    uint32_t length;
+
+    if (offset > used || used - offset < 4u)
+        return NULL;
+    if (ntfs_le32(a) == NTFS_ATTR_END)
+        return a;
+    if (used - offset < NTFS_RES_HEADER_SIZE)
+        return NULL;
+    length = ntfs_le32(a + 0x04);
+    if (length < NTFS_RES_HEADER_SIZE || length > used - offset)
+        return NULL;
+    if (a[0x09] != 0 && ntfs_le16(a + 0x0A) + 2u * a[0x09] > length)
+        return NULL;
+    if (a[0x08] != 0)
+        return length > NTFS_NONRES_HEADER_SIZE && ntfs_le16(a + 0x20) >= NTFS_NONRES_HEADER_SIZE &&
+               ntfs_le16(a + 0x20) < length ? a : NULL;
+    if (ntfs_le16(a + 0x14) > length || ntfs_le32(a + 0x10) > length - ntfs_le16(a + 0x14))
+        return NULL;
+    return a;
+}
+
 const uint8_t *ntfs_attr_first(const uint8_t *record,
                                const struct ntfs_mft_header *hdr)
 {
@@ -36,7 +63,7 @@ const uint8_t *ntfs_attr_first(const uint8_t *record,
     if (hdr->attrs_offset < 0x18 || hdr->attrs_offset >= hdr->used_size)
         return NULL;
 
-    return record + hdr->attrs_offset;
+    return attr_at(record, hdr->attrs_offset, hdr->used_size);
 }
 
 const uint8_t *ntfs_attr_next(const uint8_t *attr, const uint8_t *record,
@@ -66,7 +93,7 @@ const uint8_t *ntfs_attr_next(const uint8_t *attr, const uint8_t *record,
     if (type == NTFS_ATTR_END)
         return NULL;
 
-    return record + offset;
+    return attr_at(record, offset, used_size);
 }
 
 int ntfs_attr_parse(const uint8_t *attr, struct ntfs_attr_header *out)
