@@ -1822,7 +1822,7 @@ def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
                            start_new_session=True)
         assert "rc=124" in r.stdout, r
         fields = dict(x.split("=") for x in r.stdout.split())
-        assert float(fields["end"]) <= int(fields["deadline"]) + 0.15, r.stdout   # by the deadline, plus exit slack
+        assert float(fields["end"]) <= int(fields["deadline"]) + 0.4, r.stdout    # plus exit slack; a KILL a second later ends 0.6 past it or more
         started = [int(x) for x in pids.read_text().split()] if pids.exists() else []
         assert started, "the query never launched the client: the test proved nothing"   # .6 to .8: 20 cs or more left
         # And the TERM-ignoring client was ended. timeout KILLs the client and its own group together, so it can be

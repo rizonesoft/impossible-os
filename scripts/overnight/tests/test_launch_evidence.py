@@ -272,12 +272,13 @@ def test_the_broker_ends_a_review_past_its_runtime_limit(tmp_path):
     import time
     repo = _repo(tmp_path / "r")
     fake = tmp_path / "companion.js"
-    # Prints and does not end on its own within the limit; bounded at 20 s so a
+    # Prints and does not end on its own within the limit; bounded at 60 s so a
     # broken limit cannot leave it running.
     fake.write_text("setInterval(() => process.stdout.write('.'), 200);\n"
-                    "setTimeout(() => process.exit(0), 20000);\n")
+                    "setTimeout(() => process.exit(0), 60000);\n")
+    # The limit covers reading the candidate too, which took over 2 s on a loaded host (2026-12-22).
     env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_OUTAGE_OVERRIDE": "1",
-           "CODEX_REVIEW_MAX_SECS": "2"}
+           "CODEX_REVIEW_MAX_SECS": "12"}
     r = subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
                         f"[review-kind: adversarial] {TODO} section 1 body"],
                        capture_output=True, text=True, timeout=60, cwd=repo, env=env)
@@ -285,7 +286,7 @@ def test_the_broker_ends_a_review_past_its_runtime_limit(tmp_path):
     log = pathlib.Path(json.loads(r.stdout.strip().splitlines()[-1])["logFile"])
     done = pathlib.Path(str(log) + ".done")
     t = time.monotonic()
-    while not done.exists() and time.monotonic() - t < 45:
+    while not done.exists() and time.monotonic() - t < 80:
         time.sleep(0.5)
     assert done.exists() and done.read_text().strip() == "124", (done.exists(), log.read_text()[-200:])
 

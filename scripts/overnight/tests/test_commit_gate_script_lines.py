@@ -428,13 +428,13 @@ def test_nested_substitutions_stay_polynomial():
         for _ in range(depth):
             cmd = wrap.format(cmd)
         gate._sub_script_tokens.cache_clear()
-        t = time.perf_counter()
+        t = time.thread_time()  # its own work: on a loaded host the wall clock counts other processes too
         assert gate._bash_is_git_commit(cmd) == (False, False), wrap
-        return time.perf_counter() - t
+        return time.thread_time() - t
 
     for wrap in ('echo "a[$({})]"', 'echo @("$({})")', 'eval "$({})"', 'bash -c "$({})"',
                  'echo ${{a["$({})"]}}'):
-        shallow, deep = min(took(wrap, 3) for _ in range(3)), min(took(wrap, 8) for _ in range(3))
+        shallow, deep = min(took(wrap, 3) for _ in range(7)), min(took(wrap, 8) for _ in range(7))
         assert deep < shallow * 9, (wrap, shallow, deep)  # 8/3 the depth: quadratic is ~7x, doubling 32x
 
 

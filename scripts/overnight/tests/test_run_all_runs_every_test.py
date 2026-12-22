@@ -437,8 +437,9 @@ def test_a_file_longer_than_the_timeout_runs_in_batches_that_each_fit():
     batches of RUN_ALL_CHUNK tests, each under its own timeout, and the counts are summed.
     """
     slow = "import time\n\n\n" + "".join(
-        f"def test_{n}(tmp_path):\n    time.sleep(3)\n\n\n" for n in "abc")
-    done = _suite({"test_slow.py": slow}, env_extra={"RUN_ALL_TIMEOUT": "6", "RUN_ALL_CHUNK": "1"})
+        f"def test_{n}(tmp_path):\n    time.sleep(7)\n\n\n" for n in "abc")
+    # Together over the timeout, each far under it: a batch's own start took 3 s on a loaded host (2026-12-22).
+    done = _suite({"test_slow.py": slow}, env_extra={"RUN_ALL_TIMEOUT": "20", "RUN_ALL_CHUNK": "1"})
     assert done.returncode == 0, done.stdout
     assert "ok   test_slow.py (pytest: 3 passed)" in done.stdout, done.stdout
     hang = "import time\n\n\ndef test_a(tmp_path):\n    time.sleep(30)\n\n\ndef test_b(tmp_path):\n    pass\n"
