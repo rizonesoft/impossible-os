@@ -380,7 +380,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T10 §31` | Docs Search Quality and Automated Accessibility Audit                                                                 | none        |     7 |
 | [x]  | `D00 T10 §32` | Review-Class Nets: Fail Direction and Bounded Waits in Site Tooling                                                   | none        |     4 |
 | [x]  | `D00 T10 §33` | Docs Search Typo Tolerance and Wider Accessibility Audit                                                              | none        |     9 |
-| [ ]  | `D00 T10 §34` | Links to SDK, Brand and Fonts                                                                                         | none        |     6 |
+| [ ]  | `D00 T10 §34` | Links to SDK, Brand and Fonts                                                                                         | none        |     7 |
 | [x]  | `D00 T11 §1`  | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
 | [x]  | `D00 T11 §2`  | The lane map and the commit check                                                                                     | none        |     5 |
 | [x]  | `D00 T11 §3`  | Section claims on origin                                                                                              | none        |     1 |

@@ -1526,6 +1526,9 @@ The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fo
   - Test: `python3 scripts/site/build.py --check` exits 0
 - [ ] The site and `README.md` link every family site and repository from one list: SDK, Fonts, Brand (`https://brand.impossibleos.co/`), Calculator, Sudoku, Minesweeper, Screensavers and Iodine (`rizonesoft/Iodine`)
   - Requested by the operator 2026-12-22. Impossible SDK publishes the list; a pull that fails keeps the last good copy, and an address or repository that does not answer in public is not linked
+- [ ] What this repository takes from the family reports into the one map Impossible SDK will own: a row for each entry of `todo/imports.json`, and the results of the docs check (`build.py --freshness`) and `site-live.yml`
+  - Requested by the operator 2026-12-22: "everything should be kept in sync, and there should be no drift". Each repository repairs only itself; waits for the SDK's map and tool
+  - Test: a planted stale import, stale page and changed live page each show as behind in the map's status
 - [ ] The site and `README.md` are read against what ships today, and every stale claim is corrected
 - [ ] Commit: `"site: link Impossible Brand and Impossible Fonts"`
 

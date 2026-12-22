@@ -3298,7 +3298,7 @@ Operator decision 2026-12-16 (`todo/answers.md` Q160), superseding the three int
   - Closed Deferred citing this section, here and in TODO-14; sections 41, 42, 44, 52, 56 and 59 stay open for findings in code that stays. The worker-hosts plan keeps only what runs suites.
 - [ ] Main finishes the review: a round over the fixes after `d7ae37c64` (`run-common.sh`, `run.sh`, `heartbeat.sh`, `run-desktop.sh`, `watcher.sh`), then performance and completion
   - Six rounds ran on 2026-12-16; the sixth one's three findings are fixed and tested, not yet read by Astra. Leave `REVIEW_BASE` unset.
-- [ ] Main drops the last lane stash and removes `../impossible-os-lane-17`
+- [x] Main drops the last lane stash and removes `../impossible-os-lane-17` (2026-12-22; its review records are in `~/backups/impossible-os-lane-17-records-20261222`)
   - The stash is `lane5 D08 T12 section 6 tested timer fixes` (`97e3f2baa`), kept in `~/backups/impossible-os-lane-branches-20261216.bundle`.
   - The worktree goes when no session is open in it and it holds nothing that is not on main.
 

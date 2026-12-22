@@ -201,7 +201,9 @@ Embedded minimal timezone table: UTC, UTC±1 through ±14, plus named entries (U
 > [!NOTE]
 > `uptime_ms()`: `return (system_get_ticks() - g_boot_ticks) * 1000 / PIT_TARGET_FREQ`. With `PIT_TARGET_FREQ=100` and a uint64 counter this is safe for ~5.8 × 10¹⁵ ms. Existing `uptime()` returns seconds -- keep it; add `uptime_ms()` beside it. `sys_uptime()` (SYS_UPTIME=12) currently returns seconds; add an optional arg: if called with arg `1` → return ms (ABI-compatible: existing callers pass no arg / 0 and get seconds). Shell `uptime` command: `elapsed_s = uptime()`; `d = elapsed_s/86400; h = (elapsed_s%86400)/3600; m = (elapsed_s%3600)/60; s = elapsed_s%60`; `kprintf("Up %ud %uh %um %us\n", d, h, m, s)`.
 
-- [ ] `uint64_t uptime_ms(void)` in `timer.c` / `timer.h`: `(system_get_ticks() * 1000) / PIT_TARGET_FREQ`
+- [ ] `uint64_t uptime_ms(void)` in `timer.c` / `timer.h`, from the monotonic clock (`uptime_ns()`), never from a tick count
+  - The tick rate changes at run time (`lapic_timer_hz`, `src/kernel/drivers/lapic.c:1495-1528`, set by the timer resolution), so `ticks * 1000 / PIT_TARGET_FREQ` miscounts. A test raises the rate and checks that the time does not jump.
+  - The lane copy of this work is dropped (`todo/answers.md` Q160) and built fresh here
 - [ ] Verify `system_get_ticks()` returns `uint64_t` (not uint32 -- avoids 49-day wrap); fix return type in `pit.h` / `timer.h` if it's currently uint32_t
 - [ ] `sys_uptime()` extended: argument 0 or absent → seconds; argument 1 → ms; update dispatch handler
 - [ ] `uptime` shell command in `src/shell/cmds.c`: parse `uptime()`; format "Xd Xh Xm Xs"; `kprintf()`
