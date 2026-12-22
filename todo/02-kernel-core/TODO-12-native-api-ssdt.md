@@ -2688,7 +2688,8 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_write.c:123-135`
   - Recommendation: Use a recovery-specific append cursor for the newly created directory and its monotonically generated short names. Retain checked allocation and publication ordering. Add a many-orphan fixture with a device-read bound proportional to the recovered entries.
 
-- [ ] The reconciliation pass of section 44's last state is owed: Q158, and the commit that corrects the startup delay comment
+- [x] The reconciliation pass of section 44's last state is owed: Q158, and the commit that corrects the startup delay comment
+  - Read by this section's completion pass at `fe7721059`: the comment is right, the benchmark is superseded by `99349e04b`, and Q158's three limits hold
   - The pass cap ended the chain before any pass judged them. Q158 declines the three findings below, so a pass first says whether its limits hold; a finding it upholds is fixed here.
   - It also covers `b0a55fc5e`, which no pass has read: `user/test/test_perf_syscall.c` takes rounds for 10^9 cycles and judges the best, because one round at the start measured the CI engine and not the kernel.
 - [x] AP startup still trusts an intermittently stalled loader calibration
@@ -2703,7 +2704,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - Declined by Q158, which the plan pass found defensible: a live calibration test that fails on a TSC that loses time is right to fail
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/test/test_ap_bringup.c:229-244`
   - Recommendation: Separate calibration arithmetic assertions from live counter qualification. Detect interrupted progress and exclude invalid samples before asserting against the loader. Add a deterministic intermittent-stop-and-recovery case.
-- [x] Plan pass: `test_perf_syscall` ends when the TSC stops and counts no round of no cycles (`measure_span`, four cases on a counter it drives itself)
+- [x] Plan pass: `test_perf_syscall` ends when the TSC stops and counts no round of no cycles (`measure`, four cases on a counter it drives itself)
 - [x] Round 1: an ATA read, and IDENTIFY, counts only once the command ended without error; a disk that vanished inside the last sector had its made-up words returned as good data (`Storage: an ATA read counts once it ended`)
 - [x] Round 1: a disk that ran out of time ready, its data never offered, has its channel reset before the next command (`Storage: late ATA data answers no other command`)
 - [x] Round 1: the loader no longer trusts the first PM timer sample, nor Stall samples that disagree (rule replaced in round 2)
@@ -2713,9 +2714,9 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Round 1: `test_perf_syscall` stops after one to two seconds whatever the TSC rate
 - [x] Round 1: the FAT32 page and `fat32_run_fsck` say lost clusters are kept, and `tests/perf-baseline.json` describes what the benchmark measures
 - [x] Round 2: any read that ran out of time has its channel reset first, one still busy at the end included; its late data could answer the next read (`Storage: late ATA data answers no other command`)
-- [x] Round 2: the loader publishes a TSC rate only once five windows in a row agree on it to 1/32, as their median, against the PM timer and against Stall alike (`boot_rate_add`), so a pause of either counter spoils no rate
+- [x] Round 2: the loader publishes a TSC rate only once five windows in a row agree on it to 1/32, as their median, against the PM timer and Stall alike (`boot_rate_add`); a window that measured nothing is passed over
 - [x] Round 2: a disk read or write of more than one command holds on the ATA driver is split; the count was cut to 8 bits and the rest reported as done (`Storage: an ATA read of any count`)
-- [x] Round 2: `test_perf_syscall` gates on the eighth fastest yield, so one pause of the counter decides nothing, and its stopped counter test runs with a stopped clock too
+- [x] Round 2: `test_perf_syscall` gates on the eighth fastest yield (the tenth since the redesign after round 4), and its stopped counter test runs with a stopped clock too
 - [x] Round 2: the ATA tests give the ports back before an assertion logs, and `tests/perf-baseline.json` holds measured values with a unit each
 - [x] Round 3: a fake ATA disk takes the channel ready and gives the real one its state back, a reset still owed included (`ata_test_set_io`), and its resets are not logged to a disk
 - [x] Round 3: a write of any count is tested through a disk that checks each word, and one refused part way sends no more (`Storage: an ATA write of any count`)
@@ -2746,6 +2747,19 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Performance: a 32-bit HPET reader writes the shared count only once it is 1/256 of a wrap old, so a gap of nearly a whole wrap between reads still counts; the tick renews it for an HPET that is not the clock (`hpet_count_from`)
 - [x] Performance 2: a 32-bit HPET reader held up for a whole wrap reads again (`HPET: a 32-bit counter goes on`)
 - [x] Performance: the PM timer's port and width are read from the FADT once, when the table is taken
+
+- [x] [record] The yield baseline describes the superseded eighth-fastest gate
+  - Fixed: the text names the tenth fastest and its limits, and the expected values are measured again, two runs on each engine
+  - P3, completion pass at `fe7721059`, `tests/perf-baseline.json:33-35`
+  - Recommendation: Describe the tenth-fastest statistic and both measurement limits. Verify or refresh the expected values using the redesigned benchmark and mark the earlier checklist descriptions as superseded.
+- [x] [plan-delivery] The ATA write fixture checks only one word per sector
+  - Fixed: every word carries its place, in the read test too; a driver that repeats the first word fails (`Storage: an ATA write of any count`)
+  - P3, completion pass at `fe7721059`, `src/kernel/test/test_storage.c:1430-1435`
+  - Recommendation: Initialize every word with a deterministic pattern incorporating its sector and position, then compare every received word against that pattern while retaining the partial-refusal and flush assertions.
+- [x] [record] Calibration agreement is over valid samples, not consecutive windows
+  - Fixed: skipping a window that measured nothing is meant; Q158, the loader page and the Round 2 item above say so
+  - P3, completion pass at `fe7721059`, `include/boot/boot_recovery_helpers.h:858-866`
+  - Recommendation: Specify five agreeing nonzero samples in the record and documentation if skipping invalid windows is intentional. Otherwise reset the agreement history on rejected windows and cover the interrupted sequence.
 
 ---
 

@@ -1402,13 +1402,19 @@ static void ata_serving_port_out(uint16_t port, uint8_t val)
     s_ata_fake_commands++;
 }
 
+/* The w-th word of the transfer: no two in a command are alike, nor two at one place in two commands. */
+static uint16_t ata_pattern(uint32_t w)
+{
+    return (uint16_t)(w + (w >> 16) * 257u);
+}
+
 static uint16_t ata_serving_word(uint16_t port)
 {
     (void)port;
-    return (uint16_t)(s_ata_words++ / 256u);
+    return ata_pattern(s_ata_words++);
 }
 
-/* The same disk written to: it checks each sector carries its own number, and refuses the
+/* The same disk written to: it checks every word is the one due, and refuses the
  * command numbered s_ata_refused, 0 for none. */
 static uint32_t s_ata_wrong, s_ata_flushes;
 static int s_ata_refused;
@@ -1430,7 +1436,7 @@ static void ata_storing_port_out(uint16_t port, uint8_t val)
 static void ata_storing_word(uint16_t port, uint16_t val)
 {
     (void)port;
-    if (s_ata_words % 256u == 0 && val != s_ata_words / 256u)
+    if (val != ata_pattern(s_ata_words))
         s_ata_wrong++;
     s_ata_words++;
 }
@@ -1473,8 +1479,8 @@ static void test_ata_write_of_any_count(void)
     TEST_ASSERT(buf != 0, "a buffer");
     if (!buf)
         return;
-    for (k = 0; k < 520u; k++)
-        buf[k * 256u] = (uint16_t)k;
+    for (k = 0; k < 520u * 256u; k++)
+        buf[k] = ata_pattern(k);
     TEST_KLOG_SUPPRESS("ata");
     for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         s_ata_words = s_ata_asked = s_ata_wrong = s_ata_flushes = 0;
@@ -1493,7 +1499,7 @@ static void test_ata_write_of_any_count(void)
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)rows[i].rc, "a write says how it ended");
         TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 256 sectors a command");
         TEST_ASSERT_EQ(words, rows[i].words, "every word of the commands taken is sent");
-        TEST_ASSERT_EQ(wrong, 0u, "each sector in its place");
+        TEST_ASSERT_EQ(wrong, 0u, "each word in its place");
         TEST_ASSERT_EQ(flushes, words / 256u == rows[i].count ? (uint32_t)commands : 1u, "each command flushed");
         TEST_ASSERT(commands < 2 || second == 1256u, "the second where the first ended");
     }
@@ -1515,8 +1521,8 @@ static void test_ata_read_of_any_count(void)
         return;
     TEST_KLOG_SUPPRESS("ata");
     for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-        for (k = 0; k < 264u; k++)
-            buf[k * 256u] = 0xFFFFu;
+        for (k = 0; k < 264u * 256u; k++)
+            buf[k] = (uint16_t)~ata_pattern(k);
         s_ata_words = s_ata_asked = 0;
         s_ata_fake_commands = 0;
         (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5000u);
@@ -1529,13 +1535,13 @@ static void test_ata_read_of_any_count(void)
         more = ata_read_sectors(1000u, 257u, buf);
         ata_test_set_io((const struct ata_test_io *)0);
         (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
-        for (wrong = 0, k = 0; k < rows[i].count; k++)
-            wrong += buf[k * 256u] != k;
+        for (wrong = 0, k = 0; k < rows[i].count * 256u; k++)
+            wrong += buf[k] != ata_pattern(k);
         TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "a read of any count succeeds");
         TEST_ASSERT_EQ(asked, rows[i].count, "after asking for all of it");
         TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 256 sectors a command");
         TEST_ASSERT(commands < 2 || second == 1256u, "the second where the first ended");
-        TEST_ASSERT_EQ(wrong, 0u, "each sector in its place");
+        TEST_ASSERT_EQ(wrong, 0u, "each word in its place");
         TEST_ASSERT_EQ((uint64_t)(int64_t)past, (uint64_t)(int64_t)-1, "one past the last LBA28 sector is refused");
         TEST_ASSERT_EQ((uint64_t)(int64_t)more, (uint64_t)(int64_t)-1, "and one command of 257 sectors");
     }

@@ -24,15 +24,15 @@
       "_owner": "user/test/test_perf_syscall.c",
       "_unit": "nanoseconds",
       "_description": "sys_yield_cycles at a fixed 2 GHz, so APPROXIMATE: it scales with (real_tsc_hz / 2e9). Reported, not asserted: the gate is sys_yield_cycles.",
-      "tcg": { "expected": 62000 },
-      "kvm": { "expected": 37000 }
+      "tcg": { "expected": 61000 },
+      "kvm": { "expected": 36000 }
     },
     "sys_yield_cycles": {
       "_owner": "user/test/test_perf_syscall.c",
       "_unit": "TSC cycles",
-      "_description": "INT 0x80 round-trip to the SYS_YIELD handler: the eighth fastest of a third of a second of yields. The gate: test_perf_syscall.exe asserts it below CYCLE_CEILING, one bound for every platform, so neither the TSC rate nor the host's load decides it. Measured 2026-12-22, two runs each.",
-      "tcg": { "expected": 124000, "ceiling": 400000 },
-      "kvm": { "expected": 73000, "ceiling": 400000 },
+      "_description": "INT 0x80 round-trip to the SYS_YIELD handler: the tenth fastest of a third of a second of yields. The gate: test_perf_syscall.exe asserts it below CYCLE_CEILING, one bound for every platform, so neither the TSC rate nor the host's load decides it. Its limits: one interruption can make two yields look quick, so a pass proves eight, and with eight or nine quick ones either verdict may come; fewer than ten timed is a skip. Measured 2026-12-22, two runs each: 72332 and 70853 on KVM, 125188 and 117247 on TCG.",
+      "tcg": { "expected": 121000, "ceiling": 400000 },
+      "kvm": { "expected": 72000, "ceiling": 400000 },
       "whpx": { "ceiling": 400000 },
       "bare": { "ceiling": 400000 }
     }
