@@ -19,6 +19,44 @@ import on_call  # noqa: E402
 import record  # noqa: E402
 
 
+class Unpushed(unittest.TestCase):
+    """Commits only this machine holds are named, however new a rebase made them look."""
+
+    def setUp(self):
+        self.family = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.family)
+        self.now = int(time.time())
+
+    def git(self, repo, *a, at=0):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_DATE": f"@{at or self.now} +0000",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env, timeout=30)
+
+    def checkout(self, name, ages, behind=0):
+        repo = self.family / name
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+        self.git(repo, "checkout", "-q", "-b", "remote")
+        for _ in range(behind):
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "theirs")
+        self.git(repo, "update-ref", "refs/remotes/origin/main", "remote")
+        self.git(repo, "checkout", "-q", "main")
+        for h in ages:
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "ours", at=self.now - h * 3600)
+
+    def test_old_or_many_commits_are_named_and_fresh_ones_are_not(self):
+        self.checkout("Old", [19, 1])
+        self.checkout("Many", [0] * record.UNPUSHED_N)
+        self.checkout("Fresh", [3, 0])
+        self.checkout("Even", [])
+        self.checkout("Apart", [20], behind=5)
+        self.assertEqual(record.unpushed_alerts(self.family, self.now), [
+            "ALERT unpushed Apart: 1 commit(s) only on this machine, the oldest 20 h old, and 5 on GitHub it lacks",
+            f"ALERT unpushed Many: {record.UNPUSHED_N} commit(s) only on this machine, the oldest 0 h old",
+            "ALERT unpushed Old: 2 commit(s) only on this machine, the oldest 19 h old"])
+
+
 class LoopAlerts(unittest.TestCase):
     def test_ordinal_chain_on_main_alerts(self):
         subjects = [f"overnight: integrator shadow cycle {o} redesign pass fixes"

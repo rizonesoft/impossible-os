@@ -401,6 +401,29 @@ def stash_alerts(listing: str, now: int, max_age: int = 3600) -> list[str]:
     return out
 
 
+# Work that only this machine holds is lost with it, and no CI has seen it (operator, 2026-12-23: "make sure that all
+# repos push promptly when it is safe or appropriate"; that night main held 64 commits, 19 h old).
+UNPUSHED_S = 4 * 3600
+UNPUSHED_N = 15
+
+
+def unpushed_alerts(family: Path, now: int) -> list[str]:
+    """ALERT for each checkout in FAMILY whose main holds commits origin/main lacks: the oldest written UNPUSHED_S ago
+    or more, or UNPUSHED_N of them. The author date counts, because a rebase makes every committer date new."""
+    alerts = []
+    for repo in sorted(p.parent for p in family.glob("*/.git") if p.is_dir()):  # a worktree's .git is a file
+        dates = sh("git", "-C", str(repo), "log", "origin/main..main", "--format=%at").split()
+        if not dates:
+            continue
+        hours = (now - min(map(int, dates))) // 3600
+        if hours * 3600 < UNPUSHED_S and len(dates) < UNPUSHED_N:
+            continue
+        behind = sh("git", "-C", str(repo), "rev-list", "--count", "main..origin/main").strip()
+        apart = f", and {behind} on GitHub it lacks" if behind not in ("", "0") else ""
+        alerts.append(f"ALERT unpushed {repo.name}: {len(dates)} commit(s) only on this machine, the oldest {hours} h old{apart}")
+    return alerts
+
+
 def infra_share_alerts(passes: dict) -> list[str]:
     """Product first (CLAUDE.md Operating Mandate): machinery waits while it takes over a third of the passes."""
     total = sum(passes.values())
@@ -472,6 +495,8 @@ def main() -> int:
         for a in stall_alerts(name, screen, *stall_facts(repos.get(name, ""), ask_until - time.monotonic(),
                                                                 born.get(name, 0))):
             print(a)
+    for a in unpushed_alerts(ROOT.parent, now):
+        print(a)
     a = image_alert(img)
     if a:
         print(a)
