@@ -727,6 +727,7 @@ def test_historical_reconciliation_requires_base_and_scopes_to_historical_endpoi
         "scripts/review_spawn.py",
         "scripts/overnight/verify_tier.py",
         "scripts/overnight/review_result.py",
+        "scripts/overnight/review_refusal.py",
         "scripts/overnight/manifest-line.py",
         "scripts/overnight/review_runtime_limit.py",
         "scripts/overnight/review_warden.py",

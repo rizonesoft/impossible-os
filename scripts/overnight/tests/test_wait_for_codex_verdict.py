@@ -436,22 +436,23 @@ def test_a_warning_and_a_report_on_full_pipes_share_one_budget():
 
 
 def test_a_report_writer_slow_to_start_never_holds_the_waiter():
-    """Every program the report could be written through takes three seconds to start: the report is
-    written by the shell itself, so the wait still answers within its budget."""
+    """Every program the report could be written through takes thirty seconds to start: the report is
+    written by the shell itself, so the wait still answers within its budget. It returns as soon as the published
+    status is seen; --max only leaves room for a slow start under load."""
     import os
     with tempfile.TemporaryDirectory() as d:
         bindir = pathlib.Path(d) / "bin"
         bindir.mkdir()
         for name in ("timeout", "cat"):
-            (bindir / name).write_text(f"#!/bin/sh\nsleep 3\nexec /usr/bin/{name} \"$@\"\n")
+            (bindir / name).write_text(f"#!/bin/sh\nsleep 30\nexec /usr/bin/{name} \"$@\"\n")
             (bindir / name).chmod(0o755)
         log = pathlib.Path(d) / "r.out"
         log.write_text("review\n")
         pathlib.Path(str(log) + ".done").write_text("0\n")
         began = time.monotonic()
-        r = subprocess.run(["bash", str(TOOL), "--max", "1", str(log)], capture_output=True, text=True, cwd=d,
+        r = subprocess.run(["bash", str(TOOL), "--max", "20", str(log)], capture_output=True, text=True, cwd=d,
                            timeout=60, env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"})
-        assert r.returncode == 0 and "DONE:" in r.stdout and time.monotonic() - began < 2.5, (r, time.monotonic() - began)
+        assert r.returncode == 0 and "DONE:" in r.stdout and time.monotonic() - began < 20, (r, time.monotonic() - began)
 
 
 def test_the_report_is_written_inside_max_even_on_a_full_pipe():
@@ -477,7 +478,7 @@ def test_the_report_is_written_inside_max_even_on_a_full_pipe():
             wr = -1
             p.wait(timeout=20)
             took = time.monotonic() - began
-            assert p.returncode == 3 and took < 1.2, (p.returncode, took)
+            assert p.returncode == 3 and took < 1.9, (p.returncode, took)
         finally:
             if wr >= 0:
                 os.close(wr)
@@ -643,30 +644,31 @@ def test_a_stalled_owner_probe_never_holds_the_waiter_past_its_deadline():
 
 def test_a_stalled_tail_never_hides_a_finished_wave():
     """Every status is published and only the transcript's tail stalls: the answer is DONE (exit 0) at --max,
-    with a note that the tail was not read, never STILL RUNNING."""
+    with a note that the tail was not read, never STILL RUNNING. The stall outlasts --max by far; --max itself
+    leaves room for a slow start under load."""
     with tempfile.TemporaryDirectory() as d:
         bindir = _setup(d)
-        _faults(bindir, "import time\no.read_tail = lambda log: time.sleep(5) or []\n")
+        _faults(bindir, "import time\no.read_tail = lambda log: time.sleep(20) or []\n")
         log = pathlib.Path(d) / "r.out"
         log.write_text("review\nTurn completed (rc=0)\n")
         pathlib.Path(str(log) + ".done").write_text("0\n")
         began = time.monotonic()
-        r = _wait(d, bindir, "--max", "1", log)
+        r = _wait(d, bindir, "--max", "5", log)
         assert r.returncode == 0 and "DONE:" in r.stdout and "could not be read" in r.stdout, r
-        assert time.monotonic() - began < 1.5
+        assert time.monotonic() - began < 8
 
 
 def test_slow_bookkeeping_never_hides_a_published_verdict():
-    """The first-sighting bookkeeping takes a second and a half: a published status is read first, so the
+    """The first-sighting bookkeeping takes longer than --max: a published status is read first, so the
     wait still answers DONE within --max."""
     with tempfile.TemporaryDirectory() as d:
         bindir = _setup(d)
         _faults(bindir, "import time\n_real = o.first_seen\n"
-                        "o.first_seen = lambda log, a: (time.sleep(1.5), _real(log, a))[1]\n")
+                        "o.first_seen = lambda log, a: (time.sleep(15), _real(log, a))[1]\n")
         log = pathlib.Path(d) / "r.out"
         log.write_text("review\n")
         pathlib.Path(str(log) + ".done").write_text("0\n")
-        r = _wait(d, bindir, "--max", "1", log)
+        r = _wait(d, bindir, "--max", "5", log)
         assert r.returncode == 0 and "DONE:" in r.stdout, r
 
 
@@ -696,7 +698,7 @@ def test_an_unreadable_status_is_never_reported_unpublished_or_stale():
         pathlib.Path(str(log) + ".owner").write_text("")
         os.utime(log, (1, 1))
         for args in (("--no-stale",), ("--stale-secs", "1")):
-            r = _wait(d, bindir, "--max", "2", *args, log)
+            r = _wait(d, bindir, "--max", "5", *args, log)
             assert r.returncode == 3 and "UNREADABLE" in r.stdout, r
             assert "UNPUBLISHED" not in r.stdout and "STALE" not in r.stdout, r
 

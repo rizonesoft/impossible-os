@@ -206,11 +206,26 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 
 The Impossible SDK imported and wired. Its own engine and glyph work is tracked in the SDK's plan; this row completes when the import lands here.
 
-| Done | Section      | Deliverable           | Needs | Items |
-| :--: | ------------ | --------------------- | ----- | ----: |
-| [ ]  | `D11 T15 §1` | Import Impossible SDK | none  |     6 |
+| Done | Section       | Deliverable                               | Needs | Items |
+| :--: | ------------- | ----------------------------------------- | ----- | ----: |
+| [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs | none  |     7 |
+| [ ]  | `D11 T15 §1`  | Import Impossible SDK                     | none  |     6 |
 
-## 6. The UI framework engines
+## 6. The programs come in
+
+Calculator, Minesweeper, Sudoku and Screensavers in full, source and tests (operator, 2026-12-22), kept in step by a check that moves the pins. Then what a PE program needs to run. Opening them on the desktop is `D11 T15 §26`, which waits for the window functions and the interface engines.
+
+| Done | Section       | Deliverable                        | Needs | Items |
+| :--: | ------------- | ---------------------------------- | ----- | ----: |
+| [ ]  | `D11 T15 §25` | Imports Stay in Step by Themselves | none  |     7 |
+| [ ]  | `D11 T09 §7`  | Import Calculator                  | none  |     4 |
+| [ ]  | `D11 T15 §12` | Import Minesweeper                 | none  |     4 |
+| [ ]  | `D11 T15 §19` | Import Sudoku                      | none  |     4 |
+| [ ]  | `D10 T05 §7`  | Import Screensavers                | none  |     4 |
+| [ ]  | `D10 T07 §6`  | Import Resolution                  | none  |     8 |
+| [ ]  | `D10 T07 §7`  | PE Execution                       | none  |    11 |
+
+## 7. The UI framework engines
 
 The engines on the SDK. Sections moved to the SDK (Q123) show as such here.
 
@@ -241,7 +256,7 @@ The engines on the SDK. Sections moved to the SDK (Q123) show as such here.
 | [ ]  | `D08 T18 §23` | Shell Data Stores                           | none  |     8 |
 | [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids          | none  |     8 |
 
-## 7. The desktop in the picture
+## 8. The desktop in the picture
 
 The Start menu, taskbar, desktop icons and File Explorer of the [interactive mockup](https://impossibleos.co/design/), as specified in [the shell specification](../docs/design/shell.md) (operator, 2026-12-10).
 
@@ -270,7 +285,7 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 | [ ]  | `D09 T09 §9`  | Fonts Folder                               | none  |     6 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured  | none  |     6 |
 
-## 8. Memory faster than Windows and Linux
+## 9. Memory faster than Windows and Linux
 
 Memory is used only when touched, a full PC makes room, compresses and then uses the page file, keeping the window in use quick, and only when both are full is an allocation refused, instead of killing a program, and copying a process is nearly free (operator, 2026-12-11). It waits for phase 3, whose idle processors do the clearing, and is measured against Linux on the same machine: the benchmark comes first, so each later section records what it gained (operator, 2026-12-15, who also added the per-processor caches, 2 MiB pages and compaction).
 
@@ -299,4 +314,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=05dbea664b7a541f74d5175e34fac390cc783f0e479da3585006f453e19fd53e -->
+<!-- track: end sha256=4e6e846e071a01efb59a9ba19e61988c718231e98d8b283645ee2196b2014463 -->

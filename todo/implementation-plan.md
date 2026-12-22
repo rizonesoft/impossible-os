@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1129 of 3053 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1129 of 3056 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -430,7 +430,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T35 §10`, `D02 T35 §12`, `D02 T35 §11`, `D02 T35 §8`, `D05 T06 §1`, `D05 T06 §12`, `D05 T06 §13`, `D05 T06 §14`, `D05 T06 §15`, `D02 T14 §18`, `D05 T06 §3`, `D05 T04 §26`, `D05 T04 §28`, `D02 T12 §53`, `D05 T02 §8`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §27`, `D05 T04 §19`, `D05 T04 §20`, `D04 T13 §12`, `D00 T11 §61`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D00 T06 §63`, `D00 T06 §62`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §13`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D01 T24 §17`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §17`, `D03 T06 §18`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §19`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §7`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D08 T01 §21`, `D08 T01 §22`, `D08 T02 §1`, `D08 T02 §8`, `D08 T02 §9`, `D08 T02 §10`, `D08 T02 §2`, `D08 T02 §11`, `D08 T02 §12`, `D08 T02 §13`, `D08 T02 §14`, `D08 T02 §15`, `D08 T02 §16`, `D08 T02 §17`, `D08 T15 §1`, `D08 T15 §28`, `D08 T02 §18`, `D10 T03 §10`, `D09 T08 §9`, `D11 T13 §10`, `D11 T13 §6`, `D09 T11 §1`, `D09 T11 §2`, `D09 T11 §6`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D09 T09 §9`, `D08 T08 §10`, `D03 T03 §19`, `D03 T01 §17`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §17`, `D03 T03 §4`, `D03 T03 §18`, `D03 T03 §3`, `D03 T05 §2`, `D03 T05 §12`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D02 T35 §10`, `D02 T35 §12`, `D02 T35 §11`, `D02 T35 §8`, `D05 T06 §1`, `D05 T06 §12`, `D05 T06 §13`, `D05 T06 §14`, `D05 T06 §15`, `D02 T14 §18`, `D05 T06 §3`, `D05 T04 §26`, `D05 T04 §28`, `D02 T12 §53`, `D05 T02 §8`, `D05 T04 §23`, `D02 T12 §45`, `D02 T12 §46`, `D05 T04 §27`, `D05 T04 §19`, `D05 T04 §20`, `D04 T13 §12`, `D00 T11 §61`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D00 T06 §63`, `D00 T06 §62`, `D02 T33 §11`, `D06 T03 §2`, `D06 T03 §6`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §13`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D01 T24 §17`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §17`, `D03 T06 §18`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §19`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T07 §7`, `D09 T02 §1`, `D08 T01 §11`, `D08 T01 §16`, `D08 T01 §17`, `D08 T01 §12`, `D08 T01 §13`, `D08 T01 §15`, `D08 T01 §14`, `D08 T01 §20`, `D08 T01 §21`, `D08 T01 §22`, `D08 T02 §1`, `D08 T02 §8`, `D08 T02 §9`, `D08 T02 §10`, `D08 T02 §2`, `D08 T02 §11`, `D08 T02 §12`, `D08 T02 §13`, `D08 T02 §14`, `D08 T02 §15`, `D08 T02 §16`, `D08 T02 §17`, `D08 T15 §1`, `D08 T15 §28`, `D08 T02 §18`, `D10 T03 §10`, `D09 T08 §9`, `D11 T13 §10`, `D11 T13 §6`, `D09 T11 §1`, `D09 T11 §2`, `D09 T11 §6`, `D11 T15 §24`, `D11 T15 §1`, `D11 T15 §25`, `D11 T09 §7`, `D11 T15 §12`, `D11 T15 §19`, `D10 T05 §7`, `D10 T07 §6`, `D10 T07 §7`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D09 T09 §9`, `D08 T08 §10`, `D03 T03 §19`, `D03 T01 §17`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §16`, `D03 T03 §17`, `D03 T03 §4`, `D03 T03 §18`, `D03 T03 §3`, `D03 T05 §2`, `D03 T05 §12`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                          | Needs       | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ----------- | ----: |
@@ -543,7 +543,15 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T11 §1`  | CPL Framework                                                                                        | none        |     5 |
 | [ ]  | `D09 T11 §2`  | Control Panel Host App                                                                               | none        |    10 |
 | [ ]  | `D09 T11 §6`  | Fonts Page in Settings                                                                               | none        |     5 |
+| [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none        |     7 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none        |     6 |
+| [ ]  | `D11 T15 §25` | Imports Stay in Step by Themselves                                                                   | none        |     7 |
+| [ ]  | `D11 T09 §7`  | Import Calculator                                                                                    | none        |     4 |
+| [ ]  | `D11 T15 §12` | Import Minesweeper                                                                                   | none        |     4 |
+| [ ]  | `D11 T15 §19` | Import Sudoku                                                                                        | none        |     4 |
+| [ ]  | `D10 T05 §7`  | Import Screensavers                                                                                  | none        |     4 |
+| [ ]  | `D10 T07 §6`  | Import Resolution                                                                                    | none        |     8 |
+| [ ]  | `D10 T07 §7`  | PE Execution                                                                                         | none        |    11 |
 | [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                     | none        |     2 |
 | [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                   | none        |     2 |
 | [ ]  | `D08 T18 §3`  | Layout Panels                                                                                        | none        |     2 |
@@ -2299,8 +2307,6 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
 | [x]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    55 |
-| [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
-| [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |
 | [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                              | none  |     8 |
 | [ ]  | `D10 T07 §2`  | Windows x64 Syscall ABI                                     | none  |     9 |
 | [ ]  | `D10 T08 §1`  | Win32 Type Definitions                                      | none  |     3 |
@@ -2740,7 +2746,6 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T01 §10` | `mmsys.cpl` -- Sound Settings Applet                                                                                   | none  |     9 |
 | [ ]  | `D10 T12 §1`  | Kernel Debugger (GDB RSP Stub)                                                                                         | none  |     9 |
 | [ ]  | `D10 T05 §4`  | Built-in Widgets                                                                                                       | none  |     8 |
-| [ ]  | `D10 T05 §7`  | Import Screensavers                                                                                                    | none  |     5 |
 | [ ]  | `D10 T05 §8`  | Screen Saver Selector                                                                                                  | none  |     8 |
 | [ ]  | `D10 T13 §23` | 3 more Windows function(s) of tier 3                                                                                   | none  |     6 |
 | [ ]  | `D10 T13 §4`  | Tier 3 Functions: Media                                                                                                | none  |     5 |
@@ -2851,7 +2856,6 @@ The bundled applications are the proof that the platform beneath them is complet
 | [ ]  | `D11 T08 §3`  | File Operations                                    | none        |     2 |
 | [ ]  | `D11 T08 §4`  | Editing Features                                   | none        |     2 |
 | [ ]  | `D11 T08 §5`  | File Associations + App Registration               | none        |     4 |
-| [ ]  | `D11 T09 §7`  | Import Calculator                                  | none        |     5 |
 | [ ]  | `D11 T09 §6`  | Calculator                                         | none        |     2 |
 | [ ]  | `D11 T09 §1`  | Standard Calculator UI                             | none        |     2 |
 | [ ]  | `D11 T09 §2`  | Arithmetic Engine                                  | none        |     2 |
@@ -2930,17 +2934,16 @@ The bundled applications are the proof that the platform beneath them is complet
 | [ ]  | `D11 T15 §9`  | Import Disk Map                                    | none        |     5 |
 | [ ]  | `D11 T15 §10` | Import Icon Editor                                 | none        |     5 |
 | [ ]  | `D11 T15 §11` | Import Image Writer                                | none        |     5 |
-| [ ]  | `D11 T15 §12` | Import Minesweeper                                 | none        |     5 |
 | [ ]  | `D11 T15 §14` | Import Hex Editor                                  | none        |     5 |
 | [ ]  | `D11 T15 §15` | Import Perihelion                                  | none        |     5 |
 | [ ]  | `D11 T15 §16` | Import Rename                                      | none        |     5 |
 | [ ]  | `D11 T15 §17` | Import Solitaire                                   | none        |     5 |
 | [ ]  | `D11 T15 §18` | Import Sound Recorder                              | none        |     5 |
-| [ ]  | `D11 T15 §19` | Import Sudoku                                      | none        |     5 |
 | [ ]  | `D11 T15 §20` | Import Weather                                     | none        |     5 |
 | [ ]  | `D11 T15 §21` | Moved Rows Carry the Old Text's Hash               | none        |     6 |
 | [ ]  | `D11 T15 §22` | Impossible SDK's cxx part here                     | none        |     6 |
 | [ ]  | `D11 T15 §23` | Reproducible Build Check for Imported Programs     | none        |     5 |
+| [ ]  | `D11 T15 §26` | The First Programs Open on the Desktop             | none        |     7 |
 | [ ]  | `D11 T05 §21` | Recto Transfer to the SDK Build                    | none        |     7 |
 | [ ]  | `D11 T16 §1`  | Office Source Import and Provenance                | none        |     7 |
 | [ ]  | `D11 T16 §2`  | Office Boundary Check on Import                    | none        |     5 |
