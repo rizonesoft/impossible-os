@@ -247,6 +247,10 @@ typedef struct {
 #define KLOG_RING_SIZE 1000
 
 const klog_entry_t *klog_get_ring(uint32_t *out_count, uint32_t *out_head);
+
+/* Copy the entry numbered `seq` out of the ring. 0 when the ring no longer (or
+ * not yet) holds it: a writer that waits for a disk is overtaken this way. */
+int klog_copy_entry(uint64_t seq, klog_entry_t *out);
 uint64_t klog_get_seq(void);
 
 /* ring + count + head + monotonic seq, all from ONE lock acquisition.
@@ -539,6 +543,7 @@ int  klog_defer_active(uint32_t state);/* effective deferral: ACTIVE set AND DIS
 int  klog_slow_media_detected(void);   /* 1 if a flush exceeded KLOG_SLOW_MEDIA_MS (slow boot media) */
 struct vfs_node;
 int klog_lines_durable(struct vfs_node *f, uint32_t start, int written); /* may a cursor pass the lines added? */
+int klog_separator_owed(int owed, int written, int durable, uint32_t size, uint32_t start);
 int klog_chunks_durable(struct vfs_node *f, uint32_t start, uint32_t end); /* the same, written in chunks */
 uint32_t klog_flush_window(uint64_t cur_seq, uint64_t cursor); /* bounded unflushed count (<= KLOG_RING_SIZE) */
 uint32_t klog_lost_count(uint64_t cur_seq, uint64_t cursor);   /* entries lost to ring overflow (> KLOG_RING_SIZE) */

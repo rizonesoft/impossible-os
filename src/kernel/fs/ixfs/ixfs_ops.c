@@ -319,8 +319,8 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset, uint32_t size
     const uint32_t part = IXFS_WRITE_PART(vol);
     uint32_t done = 0;
 
-    if (vol->read_only || size > 0xFFFFFFFFu - offset)
-        return -1;                      /* a file's size is 32 bits; past it the offset would start over */
+    if (vol->read_only || (uint64_t)offset + size > 0x100000000ull)
+        return -1;                      /* past the last 32-bit offset it would start over at 0 */
     while (done < size) {               /* a write of no byte changes neither EOF nor times */
         const uint32_t at = offset + done;
         uint32_t n = part * IXFS_BLOCK_SIZE - at % IXFS_BLOCK_SIZE;
@@ -1431,7 +1431,7 @@ static int ixfs_vfs_flush(struct vfs_node *node)
     /* With nothing owed, only the device's own cache is left; a commit ends
      * with its record past the device's cache. */
     if (!ixfs_owes_writes(v->vol))
-        return blkdev_sync(v->vol->dev) == 0 ? 0 : -1;
+        return ixfs_sync(v->vol);
     return ixfs_commit(v->vol);
 }
 

@@ -1652,6 +1652,31 @@ static void test_klog_cursor_waits_for_the_flush(void)
     s_kl_flush_rc = 0;
     TEST_ASSERT(klog_chunks_durable(&n, 100u, 100u) == 1 && s_kl_flushes == 2u && n.size == 150u,
                 "and passes them once it did");
+    TEST_ASSERT(klog_separator_owed(1, 1, 1, 200u, 100u) == 0 && klog_separator_owed(1, 0, 1, 100u, 100u) == 1,
+                "a separator is owed until it is on the medium");
+    TEST_ASSERT(klog_separator_owed(1, 1, 0, 100u, 100u) == 1, "one taken out with its lines is owed again");
+    TEST_ASSERT(klog_separator_owed(0, 0, 0, 150u, 100u) == 1 && klog_separator_owed(0, 0, 0, 100u, 100u) == 0,
+                "and one is after lines that could not be taken out");
+}
+
+/* A reader of the ring gets the entry it asked for, or none. */
+static void test_klog_copy_entry(void)
+{
+    static klog_entry_t e;
+    uint64_t seq;
+    uint32_t i;
+
+    klog_set_level("TESTCOPY", LOG_DEBUG);      /* test mode keeps INFO lines out of the ring */
+    klog(LOG_INFO, "TESTCOPY", "the entry asked for");
+    klog_remove_override("TESTCOPY");
+    seq = klog_get_seq();
+    for (i = 1; i <= 64u && i <= seq; i++)
+        if (klog_copy_entry(seq - i, &e) && e.message[0] == 't' && e.message[4] == 'e' && e.message[10] == 'a')
+            break;
+    TEST_ASSERT(i <= 64u && i <= seq, "an entry in the ring is copied");
+    TEST_ASSERT_EQ(klog_copy_entry(klog_get_seq() + 1000u, &e), 0, "one not written yet is not");
+    if (seq > KLOG_RING_SIZE)
+        TEST_ASSERT_EQ(klog_copy_entry(seq - KLOG_RING_SIZE - 1u, &e), 0, "nor one written over");
 }
 
 /* klog_dispatch_slot bins a log tag to its per-subsystem file slot (0-5) for the
@@ -1938,6 +1963,7 @@ void test_register_klog(void)
                             test_klog_defer_active, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: disk sink drains only where it may wait",
                             test_klog_disk_flush_context, TEST_CAT_BOOT);
+    test_suite_register_cat("klog: a ring entry is copied whole", test_klog_copy_entry, TEST_CAT_BOOT);
     test_suite_register_cat("klog: a log's cursor waits for the flush",
                             test_klog_cursor_waits_for_the_flush, TEST_CAT_BOOT);
     test_suite_register_cat("Klog: ring write", test_klog_ring_write, TEST_CAT_BOOT);

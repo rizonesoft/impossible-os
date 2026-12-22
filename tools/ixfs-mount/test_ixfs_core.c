@@ -85,19 +85,21 @@ int main(int argc, char **argv)
     }
 
     printf("\nROOT directory (inode %u):\n", vol->sb.s_root_inode);
-    ixfs_readdir(vol, &root, print_entry, NULL);
+    int bad = ixfs_readdir(vol, &root, print_entry, NULL) != 0;
 
     /* Lookup test */
     printf("\nLookup test: ");
     uint32_t ino = ixfs_lookup(vol, &root, "Impossible");
-    if (ino != 0) {
+    if (ino == IXFS_LOOKUP_ERROR) {
+        bad = 1;
+    } else if (ino != 0) {
         struct ixfs_inode dir_inode;
         if (ixfs_read_inode(vol, ino, &dir_inode) == 0 &&
             (dir_inode.i_mode & IXFS_S_DIR)) {
             printf("Impossible/ found (inode %u)\n", ino);
 
             printf("\nImpossible/ contents:\n");
-            ixfs_readdir(vol, &dir_inode, print_entry, NULL);
+            bad |= ixfs_readdir(vol, &dir_inode, print_entry, NULL) != 0;
         }
     } else {
         printf("Impossible/ not found in root\n");
@@ -105,6 +107,10 @@ int main(int argc, char **argv)
 
     ixfs_close(vol);
     disk_close(disk);
+    if (bad) {
+        fprintf(stderr, "Part of the volume could not be read\n");
+        return 1;
+    }
     printf("\nAll tests passed.\n");
     return 0;
 }

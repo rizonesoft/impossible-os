@@ -63,7 +63,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                        | none        |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                          | none        |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                              | none        |     5 |
-| [ ]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                          | none        |    13 |
+| [ ]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                          | none        |    20 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                             | none        |     9 |
 | [ ]  | `D05 T06 §13` | Extents Past the Inode                                                                         | none        |     2 |
 | [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                                                           | none        |     2 |
@@ -296,4 +296,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=ea74e4daaa5f0a113460365db5c17c841dc3c2de5ec6a1726135ca7c9adfb924 -->
+<!-- track: end sha256=0f045cdcf434b119355c79d5946a830f2cb796eedbea900ab827531ffc468812 -->

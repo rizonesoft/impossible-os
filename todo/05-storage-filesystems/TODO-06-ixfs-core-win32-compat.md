@@ -11,11 +11,11 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 > **Goal:** First verify every IXFS subsystem is correct against its spec (and fix two known doc bugs), then upgrade inodes from 128-byte v2 to 256-byte v3, and finally implement the complete Win32 compatibility layer -- case-insensitive paths, ADS, security descriptors, hard links, symlinks, EAs, object IDs, and a v3 format tool. **This is the P0 blocker for all Win32 apps that touch the filesystem.**
 
 > [!IMPORTANT]
-> IXFS is on v2 inodes (128 bytes, 32 per block). Two known doc bugs in `ixfs.h`: (1) line ~14 stale comment "indirect block pointers" -- IXFS uses extent trees, not indirect blocks; (2) line ~163 dir-entry comment "64 bytes each" -- actual struct is `d_inode(4) + d_name[252] = 256 bytes, 16 per block`. Fix both in §12 before any structural work. §2 (v3 inode) is a **breaking on-disk format change** -- bump `IXFS_VERSION → 3`, update `IXFS_INODES_PER_BLOCK` from 32 to 16, and make v2 volumes mount read-only. All subsequent sections (§3–§10) depend on v3 inodes being in place. Do **not** delete `todo-old/010-Kernel-Foundations/TODO-040-Filesystem/TODO-040.11-IXFS.md` yet -- TODO-07 still consumes its remaining sections.
+> IXFS is on format version 3 with 128-byte inodes, 32 per block. Two known doc bugs in `ixfs.h`: (1) line ~14 stale comment "indirect block pointers" -- IXFS uses extent trees, not indirect blocks; (2) line ~163 dir-entry comment "64 bytes each" -- actual struct is `d_inode(4) + d_name[252] = 256 bytes, 16 per block`. Fix both in §12 before any structural work. §2 (v3 inode) is a **breaking on-disk format change** -- bump `IXFS_VERSION → 3`, update `IXFS_INODES_PER_BLOCK` from 32 to 16, and make v2 volumes mount read-only. All subsequent sections (§3–§10) depend on v3 inodes being in place. Do **not** delete `todo-old/010-Kernel-Foundations/TODO-040-Filesystem/TODO-040.11-IXFS.md` yet -- TODO-07 still consumes its remaining sections.
 
 ## Inputs
 
-- `include/kernel/fs/ixfs.h` -- `struct ixfs_inode` (128B v2); `struct ixfs_dir_entry` (actually 256B but comment says 64B); `IXFS_VERSION=2`; snapshot/scrub API stubs; §1–2 extend it
+- `include/kernel/fs/ixfs.h` -- `struct ixfs_inode` (128 bytes); `struct ixfs_dir_entry` (actually 256B but comment says 64B); `IXFS_VERSION=3`; snapshot/scrub API stubs; §1–2 extend it
 - `src/kernel/fs/ixfs/ixfs_internal.h` -- `ixfs_strcmp()` declared (line 121); §3 adds `ixfs_name_cmp()`
 - `src/kernel/fs/ixfs/ixfs_core.c`, `ixfs_alloc.c`, `ixfs_inode.c`, `ixfs_extent.c`, `ixfs_journal.c`, `ixfs_cow.c`, `ixfs_format.c`, `ixfs_ops.c`, `ixfs_test.c` -- working v2 implementation; §1 and §12 to §15 check each; §2–10 extend them
 - → XREF: `05-storage-filesystems/TODO-05-win32-file-io-api.md §2` -- `FILE_OBJECT`/`HANDLE` table must exist before §3 (ADS `CreateFile` path) and §9 (`OpenFileById`) can wire up
@@ -26,7 +26,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 ## Outcome
 
 - All eight IXFS subsystems verified correct; two header doc bugs fixed.
-- v3 256-byte inodes on disk; v2 volumes mount read-only; `IXFS_INODES_PER_BLOCK = 16`; `IXFS_VERSION = 3`.
+- 256-byte inodes on disk in format version 4; older volumes mount read-only; `IXFS_INODES_PER_BLOCK = 16`; `IXFS_VERSION = 4`.
 - Case-insensitive path resolution via `ixfs_name_cmp()` in all directory lookups.
 - ADS via `i_ads_first` inode chain; `filename:streamname` path syntax; `FindFirstStreamW` enumeration.
 - Security descriptors: hash-deduped table in reserved inodes; `GetFileSecurity`/`SetFileSecurity`; parent DACL inheritance.
@@ -42,7 +42,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | ⭐  | Order | Deliverable                                                                            | Depends On                                                     | Status |
 | --- | :---: | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
 | 💎  |   1   | §1 Crash safety -- one redo journal for all metadata, every block read checked (Q172)  | Working v2 foundation                                          |  [ ]   |
-| ⭐  |   2   | §2 Extended inode v3 -- 256B, 10 new fields, v2 read-only mount, `IXFS_VERSION=3`      | §1 (subsystems verified before on-disk format change)          |  [ ]   |
+| ⭐  |   2   | §2 Extended inode v3 -- 256B, 10 new fields, older volumes read-only, `IXFS_VERSION=4`      | §1 (subsystems verified before on-disk format change)          |  [ ]   |
 | ⭐  |   3   | §3 Case-insensitive paths -- `ixfs_name_cmp()`, FNV1a fold-to-lower, per-mount override | §1 (crash safety before any new IXFS feature, Q164)            |  [ ]   |
 | 💎  |   4   | §4 Alternate Data Streams -- `i_ads_first` chain, `filename:stream` syntax, `FindFirstStreamW` | §2 (`i_ads_first` in v3 inode)                          |  [ ]   |
 | 💎  |   5   | §5 Security descriptors -- hash-deduped table, `i_security_id`, `GetFileSecurity`, DACL inherit | §2 (`i_security_id` in v3 inode)                       |  [ ]   |
@@ -78,7 +78,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - **An area's size** is every bitmap block of the volume, their checksum block, and 64 more (16 on a volume under 32 MiB). No single operation needs more, and neither does a mount repair that touches every group.
 - **Recovery** runs before the bitmap is read, and never guesses. A sector is written whole or not at all, so a commit record that fails its checksum is damage and not a cut. The higher of the two numbers is the last commit, because the area it is not in is the only one ever written over. Its descriptor and blocks must all agree, and are written where they differ.
 - **When recovery refuses.** A read error in either area, a damaged record, a damaged last transaction, or a superblock with a higher number than both: nothing is replayed, and the volume mounts read-only when its own superblock is sound. The older transaction is never used instead.
-- **Failures.** A write that fails before the commit record leaves everything owed, for the next try. A failure of the commit record or its flush makes the volume read-only. A failure in place after the commit makes it read-only too, with nothing lost: the journal holds it.
+- **Failures.** A write that fails before the commit record leaves everything owed, for the next try. A device flush that fails makes the volume read-only: the device may have dropped earlier writes, and a later flush that works says nothing about those. A failure of the commit record or its flush makes the volume read-only. A failure in place after the commit makes it read-only too, with nothing lost: the journal holds it.
 - **Room.** A commit runs before an operation that might not fit, before one that needs blocks the last commit still calls used, at a flush, at shutdown, and about every 5 seconds. Every write is split into parts that fit, new data and overwrites alike; each part is whole or absent after a crash.
 - **Mount repairs commit first.** The bitmap rule holds only when the committed bitmap covers every block a file owns, so what the mount check marks used is committed before the volume is writable; if that fails it stays read-only.
 - **Checksums.** Every block but the superblock, the journal and the checksum table has an entry. A table block holds 1,023 entries and its own CRC32C, seeded with its number. The superblock holds one CRC32C over all the table blocks' own, so an older copy of a table block is caught at mount, which is then read-only. Its own covers all 512 bytes.
@@ -102,6 +102,13 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] The mount check counts a version 3 superblock with the wrong journal length as damage, and the host tool reads 128-byte inodes (its mirror was 92 bytes)
 - [x] A write that crosses 4 GiB is refused whole; it carried on at the front of the file
 - [x] A log chunk that landed only in part passes no line before its flush (`klog_chunks_durable()`)
+- [x] A replayed superblock passes the mount's own version and layout checks (`ixfs_mount_identity()`), and a wrong read of it is refused
+- [x] A lost part of the checksum table fails the reads it covers; a volume whose root folder nothing vouches for is not mounted, and `ixfs_scrub()` checks the table itself
+- [x] A failed device flush ends writing (`ixfs_sync()`); a failed write while a damaged volume settles keeps what is owed and tries again
+- [x] VirtIO block requests are cut to the device's own limit (`virtio_blk_piece()`)
+- [x] A disk log flush holds the file from its first size to its rollback, and copies each ring entry whole (`klog_copy_entry()`)
+- [x] The host reader checks every version 3 block and the table; a version number changed by damage opens nothing to writes
+- [x] `mkfs-ixfs` writes the superblock last and synced, refuses more than 32 GiB, and fails when a file cannot be copied
 - [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
 **Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data (a rename that replaces is section 12), with the unsynced writes before the cut kept, lost, reordered and torn at a sector. The same cuts are made after a failed and retried write into a journal area, during a recovery and during a mount repair. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it: the one before for every cut before the commit record is written, the one after for every cut past that record's flush, and between the two whichever the disk kept, whichever area is in use. A second overwrite of a new block that fails, with its cache slot evicted first, leaves the first overwrite's bytes after a flush and a remount. A mount after a finished commit replays nothing. One wrong byte in each kind of block fails the read and the next read of it, and what was owed is on the disk. An older copy of a checksum block mounts read-only, and a read error or a damaged record in the journal replays nothing. A version 2 volume mounts read-only, a volume `mkfs-ixfs` made passes the kernel's check, and the host tool reads one the kernel wrote. Test on: QEMU TCG, QEMU KVM, bare metal.

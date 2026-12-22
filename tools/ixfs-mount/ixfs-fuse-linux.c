@@ -29,7 +29,8 @@ static ixfs_vol_t *g_vol;
 /* --- Path resolution --- */
 
 /* Resolve a FUSE path (e.g. "/Impossible/Fonts") to an inode number.
- * Returns 0 on failure. */
+ * Returns 0 when nothing has that name, IXFS_LOOKUP_ERROR when a folder on
+ * the way could not be read. */
 static uint32_t resolve_path(const char *path)
 {
     struct ixfs_inode inode;
@@ -43,7 +44,7 @@ static uint32_t resolve_path(const char *path)
     /* Start from root */
     ino = g_vol->sb.s_root_inode;
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
-        return 0;
+        return IXFS_LOOKUP_ERROR;
 
     /* Walk path components */
     strncpy(buf, path, sizeof(buf) - 1);
@@ -55,11 +56,11 @@ static uint32_t resolve_path(const char *path)
             return 0;  /* not a directory */
 
         ino = ixfs_lookup(g_vol, &inode, tok);
-        if (ino == 0)
-            return 0;  /* not found */
+        if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+            return ino;
 
         if (ixfs_read_inode(g_vol, ino, &inode) != 0)
-            return 0;
+            return IXFS_LOOKUP_ERROR;
 
         tok = strtok_r(NULL, "/", &save);
     }
@@ -79,8 +80,8 @@ static int ixfs_fuse_getattr(const char *path, struct stat *st,
     memset(st, 0, sizeof(*st));
 
     ino = resolve_path(path);
-    if (ino == 0)
-        return -ENOENT;
+    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+        return ino == 0 ? -ENOENT : -EIO;
 
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
@@ -138,8 +139,8 @@ static int ixfs_fuse_readdir(const char *path, void *buf,
     (void)flags;
 
     ino = resolve_path(path);
-    if (ino == 0)
-        return -ENOENT;
+    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+        return ino == 0 ? -ENOENT : -EIO;
 
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
@@ -152,9 +153,7 @@ static int ixfs_fuse_readdir(const char *path, void *buf,
 
     rc.buf = buf;
     rc.filler = filler;
-    ixfs_readdir(g_vol, &inode, readdir_cb, &rc);
-
-    return 0;
+    return ixfs_readdir(g_vol, &inode, readdir_cb, &rc) == 0 ? 0 : -EIO;
 }
 
 static int ixfs_fuse_open(const char *path, struct fuse_file_info *fi)
@@ -163,8 +162,8 @@ static int ixfs_fuse_open(const char *path, struct fuse_file_info *fi)
     uint32_t ino;
 
     ino = resolve_path(path);
-    if (ino == 0)
-        return -ENOENT;
+    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+        return ino == 0 ? -ENOENT : -EIO;
 
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
@@ -184,8 +183,8 @@ static int ixfs_fuse_read(const char *path, char *buf, size_t size,
     (void)fi;
 
     ino = resolve_path(path);
-    if (ino == 0)
-        return -ENOENT;
+    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+        return ino == 0 ? -ENOENT : -EIO;
 
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
@@ -210,8 +209,8 @@ static int ixfs_fuse_write(const char *path, const char *buf, size_t size,
         return -EROFS;
 
     ino = resolve_path(path);
-    if (ino == 0)
-        return -ENOENT;
+    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+        return ino == 0 ? -ENOENT : -EIO;
 
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
@@ -246,7 +245,8 @@ static int ixfs_fuse_create(const char *path, mode_t mode,
         *slash = '\0';
 
     uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0) return -ENOENT;
+    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
+        return parent_ino == 0 ? -ENOENT : -EIO;
 
     struct ixfs_inode parent_inode;
     if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
@@ -277,7 +277,8 @@ static int ixfs_fuse_mkdir(const char *path, mode_t mode)
         *slash = '\0';
 
     uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0) return -ENOENT;
+    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
+        return parent_ino == 0 ? -ENOENT : -EIO;
 
     struct ixfs_inode parent_inode;
     if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
@@ -306,7 +307,8 @@ static int ixfs_fuse_unlink(const char *path)
         *slash = '\0';
 
     uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0) return -ENOENT;
+    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
+        return parent_ino == 0 ? -ENOENT : -EIO;
 
     struct ixfs_inode parent_inode;
     if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
@@ -343,7 +345,8 @@ static int ixfs_fuse_rename(const char *from, const char *to, unsigned int flags
     if (new_name) new_name++; else new_name = to;
 
     uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0) return -ENOENT;
+    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
+        return parent_ino == 0 ? -ENOENT : -EIO;
 
     struct ixfs_inode parent_inode;
     if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
@@ -461,6 +464,7 @@ int main(int argc, char *argv[])
     args = (struct fuse_args)FUSE_ARGS_INIT(0, NULL);
     fuse_opt_add_arg(&args, argv[0]);
     fuse_opt_add_arg(&args, argv[2]);
+    fuse_opt_add_arg(&args, "-s");      /* the volume and its file position are one state: one call at a time */
     fuse_opt_add_arg(&args, "-o");
     fuse_opt_add_arg(&args, g_vol->bitmap ? "default_permissions" : "default_permissions,ro");
     /* Forward any extra FUSE options from argv[3..] */

@@ -434,6 +434,7 @@ static int fsck_read_checked(struct fsck_scan *s, uint32_t blk, void *buf)
     } else if (ixfs_checksum_verify(s->vol, blk, buf) != 0) {
         if (s->r->listing_checksum_errors != 0xFFFFFFFFu)
             s->r->listing_checksum_errors++;
+        return -1;                          /* and nothing is taken from it */
     }
     return 0;
 }

@@ -367,22 +367,26 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
         ixfs_checksum_free(vol);
         return -1;
     }
-    for (bi = 0; bi < vol->sb.s_checksum_blocks && rc == 0; bi++) {
+    /* Version 3 keeps the sound part of a damaged table. A lost entry is 0,
+     * which no block matches: what cannot be checked is not read. */
+    for (bi = 0; bi < vol->sb.s_checksum_blocks && (rc == 0 || own); bi++) {
         const uint64_t base = (uint64_t)bi * per;
         uint64_t n = base < vol->checksum_count ? vol->checksum_count - base : 0;
 
-        if (ixfs_disk_read(vol, start + bi, entries) != 0) {
-            rc = -1;
-            break;
-        }
         if (n > per)
             n = per;
+        if (ixfs_disk_read(vol, start + bi, entries) != 0) {
+            rc = -1;
+            continue;                       /* the table is allocated zeroed */
+        }
         if (own) {
             const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
 
             vol->checksum_crc[bi] = ixfs_checksum_block_crc(entries, bi);
-            if (vol->checksum_crc[bi] != stored)
+            if (vol->checksum_crc[bi] != stored) {
                 rc = -1;
+                continue;
+            }
         }
         __builtin_memcpy(vol->checksum_table + base, entries, n * sizeof(uint32_t));
     }
@@ -391,7 +395,8 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
         rc = -1;
     if (rc != 0) {
         klog(LOG_ERROR, "ixfs", "the checksum table cannot be read or is damaged");
-        ixfs_checksum_free(vol);
+        if (!own)
+            ixfs_checksum_free(vol);
     }
     return rc;
 }
@@ -447,15 +452,17 @@ void ixfs_checksum_update(struct ixfs_volume *vol, uint32_t block,
 }
 
 /* Check a block just read against its entry: 0 when it is what was written,
- * -1 when it is not or, in version 3, when a covered block has no entry. With
- * no table (one that could not be loaded) nothing can be checked. */
+ * -1 when it is not or, in version 3, when a covered block has no entry or
+ * the volume no table (no memory for it). */
 int ixfs_checksum_verify(struct ixfs_volume *vol, uint32_t block,
                           const void *data)
 {
     uint32_t stored, computed;
 
-    if (!vol->checksum_table || !ixfs_checksum_covers(vol, block))
+    if (!ixfs_checksum_covers(vol, block))
         return 0;
+    if (!vol->checksum_table)
+        return vol->sb.s_version >= 3u ? -1 : 0;
     stored = vol->checksum_table[block];
     if (stored == 0 && vol->sb.s_version < 3u)
         return 0;

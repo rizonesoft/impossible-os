@@ -147,7 +147,8 @@ int ixfs_op_begin(struct ixfs_volume *vol, uint32_t slots, uint32_t blocks)
 {
     struct ixfs_journal *j = &vol->j;
 
-    if (vol->read_only || !j->on || j->op_active || blocks > IXFS_OP_BLOCKS)
+    ixfs_settle(vol);
+    if (vol->read_only || !j->on || j->op_active || j->damaged || blocks > IXFS_OP_BLOCKS)
         return -1;
     if ((!ixfs_op_fits(vol, slots, blocks) ||
          (j->pending != 0 && vol->sb.s_free_blocks < j->pending + blocks)) &&
@@ -350,6 +351,22 @@ static int ixfs_write_places(struct ixfs_volume *vol, uint32_t n)
     return 0;
 }
 
+/* Everything written is on the medium when this returns 0. A device that fails
+ * a flush may have dropped any write before it, one already counted as written
+ * too, and a later flush that works says nothing about those. So the volume
+ * stops here: the disk's last commit is whole in the journal, and the next
+ * mount puts it in its places. */
+int ixfs_sync(struct ixfs_volume *vol)
+{
+    if (blkdev_sync(vol->dev) == 0)
+        return 0;
+    if (!vol->read_only) {
+        ixfs_enter_read_only(vol);
+        klog(LOG_ERROR, "ixfs", "the device failed a flush; the volume is now read-only");
+    }
+    return -1;
+}
+
 int ixfs_commit(struct ixfs_volume *vol)
 {
     struct ixfs_journal *j = &vol->j;
@@ -368,11 +385,11 @@ int ixfs_commit(struct ixfs_volume *vol)
         return -1;
     }
     /* New data first, in place: nothing on the disk names it yet. Then the
-     * transaction, whole. A failure up to here leaves everything owed. */
+     * transaction, whole. A write that fails up to here leaves everything owed. */
     if (ixfs_cache_flush(vol) != 0)
         return -1;
     n = ixfs_stage(vol, seq, &sb);
-    if (ixfs_run_io(vol, ixfs_area_start(vol, seq) + 1u, n + 1u, j->stage, 1) != 0 || blkdev_sync(vol->dev) != 0)
+    if (ixfs_run_io(vol, ixfs_area_start(vol, seq) + 1u, n + 1u, j->stage, 1) != 0 || ixfs_sync(vol) != 0)
         return -1;
     if (ixfs_write_record(vol, seq, n) != 0 || blkdev_sync(vol->dev) != 0) {
         /* The record may be on the medium or not: which of the two volumes the
@@ -418,8 +435,10 @@ void ixfs_settle(struct ixfs_volume *vol)
 {
     if (!vol->j.damaged || vol->read_only || vol->j.op_active)
         return;
+    /* What was accepted before is still owed when a write fails: no operation
+     * starts from here on, and the next commit tries again. */
     if (vol->j.on && ixfs_commit(vol) != 0 && !vol->read_only)
-        ixfs_enter_read_only(vol);
+        return;
     vol->read_only = 1;
     klog(LOG_ERROR, "ixfs", "a block failed its checksum; the volume is now read-only");
 }
@@ -611,10 +630,11 @@ static void ixfs_committer(void *arg)
         for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++) {
             struct ixfs_volume *vol = &volumes[vi];
 
-            if (!vol->in_use || vol->read_only || ixfs_vol_lock(vol) != 0)
+            if (!vol->in_use || ixfs_vol_lock(vol) != 0)
                 continue;
             if (!vol->read_only)
                 (void)ixfs_commit(vol);
+            ixfs_settle(vol);
             ixfs_vol_unlock(vol);
         }
     }
@@ -633,7 +653,7 @@ int ixfs_seal_volume(struct ixfs_volume *vol)
     if (ixfs_vol_lock(vol) != 0)
         return -1;
     if (!vol->read_only) {
-        if ((ixfs_commit(vol) != 0 && ixfs_commit(vol) != 0) || blkdev_sync(vol->dev) != 0) {
+        if ((ixfs_commit(vol) != 0 && ixfs_commit(vol) != 0) || ixfs_sync(vol) != 0) {
             rc = -1;                        /* a disk that fails once may work again */
             if (!vol->read_only)
                 ixfs_enter_read_only(vol);

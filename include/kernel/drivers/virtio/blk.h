@@ -215,6 +215,7 @@ int virtio_blk_init(void);
 /* Read 'count' sectors starting at LBA into 'buffer'.
  * Returns 0 on success, -1 on error. */
 int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer);
+uint32_t virtio_blk_piece(uint32_t size_max, uint32_t blk_size, uint32_t count);
 
 /* Write 'count' sectors starting at LBA from 'buffer'.
  * Returns 0 on success, -1 on error. */

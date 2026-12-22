@@ -17,8 +17,10 @@
  *   Blocks data_start..:  Data blocks
  * ============================================================================ */
 
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -39,6 +41,7 @@
 #define IXFS_INLINE_FLAG     0x02
 #define IXFS_BLOCKS_PER_GROUP   (IXFS_BLOCK_SIZE * 8)
 #define IXFS_CSUMS_PER_BLOCK    1023u
+#define IXFS_MAX_BYTES          (256ull * IXFS_BLOCKS_PER_GROUP * IXFS_BLOCK_SIZE)   /* IXFS_MAX_BLOCK_GROUPS */
 #define IXFS_JOURNAL_MORE       64u
 #define IXFS_JOURNAL_MORE_SMALL 16u
 #define IXFS_JOURNAL_SMALL      8192u
@@ -418,6 +421,10 @@ static uint32_t create_file(uint32_t parent_ino, const char *name,
             remaining -= chunk;
         }
         inode->i_extent_count = (uint8_t)ext_idx;
+        if (remaining > 0) {
+            fprintf(stderr, "mkfs-ixfs: '%s' is in too many pieces\n", name);
+            exit(1);
+        }
     }
 
     /* Add to parent directory */
@@ -427,33 +434,35 @@ static uint32_t create_file(uint32_t parent_ino, const char *name,
 
 /* ---- Populate from host directory ---- */
 
+/* An image without a file it was to hold is not made. */
+static void populate_failed(const char *path, const char *why)
+{
+    fprintf(stderr, "mkfs-ixfs: cannot copy '%s': %s\n", path, why);
+    exit(1);
+}
+
 static void populate_dir(uint32_t ixfs_parent_ino, const char *host_path)
 {
     DIR *d = opendir(host_path);
     struct dirent *ent;
     char child_path[4096];
 
-    if (!d) {
-        fprintf(stderr, "mkfs-ixfs: cannot open '%s': %s\n",
-                host_path, strerror(errno));
-        return;
-    }
+    if (!d)
+        populate_failed(host_path, strerror(errno));
 
-    while ((ent = readdir(d)) != NULL) {
+    while (errno = 0, (ent = readdir(d)) != NULL) {
         struct stat st;
 
         if (strcmp(ent->d_name, ".") == 0 ||
             strcmp(ent->d_name, "..") == 0)
             continue;
 
-        snprintf(child_path, sizeof(child_path), "%s/%s",
-                 host_path, ent->d_name);
+        if ((size_t)snprintf(child_path, sizeof(child_path), "%s/%s",
+                             host_path, ent->d_name) >= sizeof(child_path))
+            populate_failed(host_path, "a path in it is too long");
 
-        if (stat(child_path, &st) != 0) {
-            fprintf(stderr, "  skip '%s': %s\n",
-                    child_path, strerror(errno));
-            continue;
-        }
+        if (stat(child_path, &st) != 0)
+            populate_failed(child_path, strerror(errno));
 
         if (S_ISDIR(st.st_mode)) {
             uint32_t cino = create_directory(ixfs_parent_ino, ent->d_name);
@@ -464,16 +473,15 @@ static void populate_dir(uint32_t ixfs_parent_ino, const char *host_path)
             uint8_t *buf;
             uint32_t fino;
 
-            if (!fp) continue;
+            if (!fp)
+                populate_failed(child_path, strerror(errno));
 
             buf = (uint8_t *)calloc(1, (size_t)(st.st_size + 1));
-            if (!buf) { fclose(fp); continue; }
+            if (!buf)
+                populate_failed(child_path, "out of memory");
 
-            if (st.st_size > 0) {
-                size_t rd = fread(buf, 1, (size_t)st.st_size, fp);
-                if (rd < (size_t)st.st_size)
-                    memset(buf + rd, 0, (size_t)st.st_size - rd);
-            }
+            if (fread(buf, 1, (size_t)st.st_size, fp) != (size_t)st.st_size)
+                populate_failed(child_path, ferror(fp) ? "read error" : "it became shorter while it was read");
             fclose(fp);
 
             fino = create_file(ixfs_parent_ino, ent->d_name,
@@ -484,8 +492,30 @@ static void populate_dir(uint32_t ixfs_parent_ino, const char *host_path)
             free(buf);
         }
     }
+    if (errno != 0)
+        populate_failed(host_path, strerror(errno));
 
     closedir(d);
+}
+
+/* ---- Write the image ---- */
+
+static int write_at(FILE *fp, uint64_t at, const void *data, size_t size)
+{
+    return fseeko(fp, (off_t)at, SEEK_SET) == 0 && fwrite(data, 1, size, fp) == size && fflush(fp) == 0 &&
+           (fsync(fileno(fp)) == 0 || errno == EINVAL) ? 0 : -1;     /* EINVAL: a pipe or the like */
+}
+
+/* The superblock goes last: a run cut short leaves no volume, neither this one
+ * nor the one that was there. */
+static int write_image(FILE *fp, uint64_t offset)
+{
+    static const uint8_t none[IXFS_BLOCK_SIZE];
+
+    return write_at(fp, offset, none, sizeof(none)) == 0 &&
+           write_at(fp, offset + IXFS_BLOCK_SIZE, g_disk + IXFS_BLOCK_SIZE,
+                    (size_t)g_disk_size - IXFS_BLOCK_SIZE) == 0 &&
+           write_at(fp, offset, g_disk, IXFS_BLOCK_SIZE) == 0 ? 0 : -1;
 }
 
 /* ---- Parse size string ---- */
@@ -547,6 +577,11 @@ int main(int argc, char *argv[])
 
     if (!output) {
         fprintf(stderr, "mkfs-ixfs: -o output.img is required\n");
+        return 1;
+    }
+
+    if (size > IXFS_MAX_BYTES) {
+        fprintf(stderr, "mkfs-ixfs: a volume is at most 32 GiB\n");
         return 1;
     }
 
@@ -685,13 +720,6 @@ int main(int argc, char *argv[])
             free(g_disk);
             return 1;
         }
-        if (fseeko(fp, (off_t)offset, SEEK_SET) != 0) {
-            fprintf(stderr, "mkfs-ixfs: seek error to offset %llu\n",
-                    (unsigned long long)offset);
-            fclose(fp);
-            free(g_disk);
-            return 1;
-        }
     } else {
         /* Create new standalone image */
         fp = fopen(output, "wb");
@@ -703,15 +731,17 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (fwrite(g_disk, 1, (size_t)g_disk_size, fp) !=
-        (size_t)g_disk_size) {
-        fprintf(stderr, "mkfs-ixfs: write error\n");
+    if (write_image(fp, offset) != 0) {
+        fprintf(stderr, "mkfs-ixfs: write error: %s\n", strerror(errno));
         fclose(fp);
         free(g_disk);
         return 1;
     }
-
-    fclose(fp);
+    if (fclose(fp) != 0) {
+        fprintf(stderr, "mkfs-ixfs: write error: %s\n", strerror(errno));
+        free(g_disk);
+        return 1;
+    }
     printf("mkfs-ixfs: done -- %u/%u blocks used, %u inodes, "
            "label=\"%s\"\n",
            (uint32_t)(total_blocks - g_sb.s_free_blocks),

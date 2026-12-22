@@ -90,6 +90,16 @@ static int virtio_blk_read_held(uint64_t lba, uint32_t count, void *buffer)
     return -1;
 }
 
+/* The blocks one request may carry, of `count` left: a device can name the
+ * most bytes it takes in one (size_max, 0 for no limit), and no caller knows
+ * that number. */
+uint32_t virtio_blk_piece(uint32_t size_max, uint32_t blk_size, uint32_t count)
+{
+    const uint32_t most = blk_size != 0 ? size_max / blk_size : 0;
+
+    return most != 0 && count > most ? most : count;
+}
+
 /* Held across the prefetch and merge state as well as the request: the
  * device gate serialises a cache hit, a refill and a write's invalidation,
  * so a read never returns bytes a completed write replaced. */
@@ -100,7 +110,14 @@ int virtio_blk_read(uint64_t lba, uint32_t count, void *buffer)
 
     if (virtio_blk_queue_enter(&qi) != 0)
         return -1;
-    rc = virtio_blk_read_held(lba, count, buffer);
+    do {
+        const uint32_t n = virtio_blk_piece(topo.size_max, topo.blk_size, count);
+
+        rc = virtio_blk_read_held(lba, n, buffer);
+        lba += n;
+        count -= n;
+        buffer = (void *)((uintptr_t)buffer + (uint64_t)n * topo.blk_size);
+    } while (rc == 0 && count != 0);
     virtio_blk_queue_exit(qi);
     return rc;
 }
@@ -155,7 +172,14 @@ int virtio_blk_write(uint64_t lba, uint32_t count, const void *buffer)
 
     if (virtio_blk_queue_enter(&qi) != 0)
         return -1;
-    rc = virtio_blk_write_held(lba, count, buffer);
+    do {
+        const uint32_t n = virtio_blk_piece(topo.size_max, topo.blk_size, count);
+
+        rc = virtio_blk_write_held(lba, n, buffer);
+        lba += n;
+        count -= n;
+        buffer = (const void *)((uintptr_t)buffer + (uint64_t)n * topo.blk_size);
+    } while (rc == 0 && count != 0);
     virtio_blk_queue_exit(qi);
     return rc;
 }

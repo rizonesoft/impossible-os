@@ -1911,8 +1911,19 @@ static void test_ahci_registry_told(void)
                 "what has not changed is not written again");
 }
 
+/* A device may name the most bytes it takes in one request. */
+static void test_virtio_blk_piece(void)
+{
+    TEST_ASSERT_EQ(virtio_blk_piece(0, 512u, 128u), 128u, "a device with no limit takes it whole");
+    TEST_ASSERT_EQ(virtio_blk_piece(4096u, 512u, 128u), 8u, "one of 4 KiB takes eight sectors");
+    TEST_ASSERT_EQ(virtio_blk_piece(4096u, 512u, 3u), 3u, "and a shorter rest whole");
+    TEST_ASSERT_EQ(virtio_blk_piece(5000u, 4096u, 2u), 1u, "only whole blocks");
+    TEST_ASSERT_EQ(virtio_blk_piece(100u, 512u, 2u), 2u, "a limit below one block leaves the driver to refuse it");
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("VirtIO: a request is cut to the device's limit", test_virtio_blk_piece, TEST_CAT_STORAGE);
     test_suite_register_cat("AHCI: the registry is told of a port", test_ahci_registry_told, TEST_CAT_STORAGE);
     test_suite_register_cat("partition: one extended container is walked once",
                             test_mbr_duplicate_extended, TEST_CAT_STORAGE);

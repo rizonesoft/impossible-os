@@ -291,6 +291,7 @@ void ixfs_journal_drop(struct ixfs_volume *vol, uint32_t block);
 int  ixfs_commit(struct ixfs_volume *vol);
 /* After a read that failed its checksum: commit what is owed, then read-only. */
 void ixfs_settle(struct ixfs_volume *vol);
+int  ixfs_sync(struct ixfs_volume *vol);
 
 /* --- ixfs_cow.c: Copy-on-Write + Snapshots --- */
 int      ixfs_refcount_init(struct ixfs_volume *vol);

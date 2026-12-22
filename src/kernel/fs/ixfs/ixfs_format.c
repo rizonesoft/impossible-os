@@ -420,6 +420,46 @@ static int ixfs_read_superblock(struct ixfs_volume *vol)
     return 0;
 }
 
+/* The version decides what may be done with the volume. -1: nothing. */
+static int ixfs_mount_version(struct ixfs_volume *vol)
+{
+    if (vol->sb.s_magic != IXFS_MAGIC) {
+        klog(LOG_ERROR, "ixfs", "IXFS: bad magic (0x%x, expected 0x%x)", (uint64_t)vol->sb.s_magic,
+             (uint64_t)IXFS_MAGIC);
+        return -1;
+    }
+    if (vol->sb.s_version == 0 || vol->sb.s_version > IXFS_VERSION) {
+        klog(LOG_ERROR, "ixfs", "IXFS: unsupported version %u", (uint64_t)vol->sb.s_version);
+        return -1;
+    }
+    if (vol->sb.s_version < IXFS_VERSION) {
+        vol->read_only = 1;
+        klog(LOG_WARN, "ixfs", "v%u volume mounted read-only: only version %u is written",
+             (uint64_t)vol->sb.s_version, (uint64_t)IXFS_VERSION);
+    }
+    return 0;
+}
+
+/* Read the superblock and take nothing from the volume before its version and
+ * its layout hold. */
+static int ixfs_mount_identity(struct ixfs_volume *vol)
+{
+    if (ixfs_read_superblock(vol) != 0) {
+        klog(LOG_ERROR, "ixfs", "IXFS: cannot read superblock");
+        return -1;
+    }
+    if (ixfs_mount_version(vol) != 0)
+        return -1;
+    if (!ixfs_bitmap_geometry_ok(&vol->sb, vol->dev)) {
+        klog(LOG_ERROR, "ixfs", "IXFS: bitmap geometry invalid (%u blocks, bitmap %u+%u)",
+             (uint64_t)vol->sb.s_total_blocks, (uint64_t)vol->sb.s_bitmap_start,
+             (uint64_t)vol->sb.s_bitmap_blocks);
+        return -1;
+    }
+    ixfs_mount_superblock(vol);
+    return 0;
+}
+
 /* Finish or refuse the last transaction before anything else is read, since
  * its blocks may be any of the volume's. 0, or -1 when the device must not be
  * mounted: it has blocks to replay and takes no write. */
@@ -429,10 +469,8 @@ static int ixfs_mount_journal(struct ixfs_volume *vol)
     case IXFS_JR_CLEAN:
         return 0;
     case IXFS_JR_REPLAYED:
-        if (ixfs_read_superblock(vol) != 0)
-            return -1;
-        ixfs_mount_superblock(vol);
-        return 0;
+        /* The replay wrote a whole superblock: anything else is a wrong read. */
+        return ixfs_mount_identity(vol) == 0 && !vol->sb_damaged ? 0 : -1;
     case IXFS_JR_REFUSED:
         klog(LOG_WARN, "ixfs", "IXFS: journal damaged or unreadable, volume mounted read-only");
         vol->read_only = 1;
@@ -473,43 +511,12 @@ static int ixfs_mount_bitmap(struct ixfs_volume *vol)
     return 0;
 }
 
-/* The version decides what may be done with the volume. -1: nothing. */
-static int ixfs_mount_version(struct ixfs_volume *vol)
-{
-    if (vol->sb.s_magic != IXFS_MAGIC) {
-        klog(LOG_ERROR, "ixfs", "IXFS: bad magic (0x%x, expected 0x%x)", (uint64_t)vol->sb.s_magic,
-             (uint64_t)IXFS_MAGIC);
-        return -1;
-    }
-    if (vol->sb.s_version == 0 || vol->sb.s_version > IXFS_VERSION) {
-        klog(LOG_ERROR, "ixfs", "IXFS: unsupported version %u", (uint64_t)vol->sb.s_version);
-        return -1;
-    }
-    if (vol->sb.s_version < IXFS_VERSION) {
-        vol->read_only = 1;
-        klog(LOG_WARN, "ixfs", "v%u volume mounted read-only: only version %u is written",
-             (uint64_t)vol->sb.s_version, (uint64_t)IXFS_VERSION);
-    }
-    return 0;
-}
-
 static int ixfs_mount_steps(struct ixfs_volume *vol)
 {
     struct ixfs_vnode *root;
 
-    if (ixfs_read_superblock(vol) != 0) {
-        klog(LOG_ERROR, "ixfs", "IXFS: cannot read superblock");
+    if (ixfs_mount_identity(vol) != 0)
         return -1;
-    }
-    if (ixfs_mount_version(vol) != 0)
-        return -1;
-    if (!ixfs_bitmap_geometry_ok(&vol->sb, vol->dev)) {
-        klog(LOG_ERROR, "ixfs", "IXFS: bitmap geometry invalid (%u blocks, bitmap %u+%u)",
-             (uint64_t)vol->sb.s_total_blocks, (uint64_t)vol->sb.s_bitmap_start,
-             (uint64_t)vol->sb.s_bitmap_blocks);
-        return -1;
-    }
-    ixfs_mount_superblock(vol);
     if (vol->sb.s_version >= 3u && !vol->sb_damaged && ixfs_mount_journal(vol) != 0)
         return -1;
     /* A device without a write path mounts read-only whatever the format. */
@@ -644,6 +651,28 @@ int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
     return rc;
 }
 
+/* The checksum table's own blocks: each must be whole and the one in memory.
+ * One the next commit rewrites is left out. */
+static void ixfs_scrub_table(struct ixfs_volume *vol, uint32_t *buf, struct ixfs_scrub_result *res)
+{
+    uint32_t bi, stored;
+
+    for (bi = 0; vol->sb.s_version >= 3u && bi < vol->sb.s_checksum_blocks; bi++) {
+        if (vol->checksum_dirty[bi / 8u] & (1u << (bi % 8u)))
+            continue;
+        if (ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, buf) != 0) {
+            res->unreadable++;
+            continue;
+        }
+        res->checked++;
+        stored = buf[IXFS_CSUMS_PER_BLOCK];
+        if (ixfs_checksum_block_crc(buf, bi) == stored && stored == vol->checksum_crc[bi])
+            continue;
+        klog(LOG_WARN, "ixfs", "scrub: checksum table block %u corrupted", (uint64_t)vol->sb.s_checksum_start + bi);
+        res->corrupted++;
+    }
+}
+
 /* Read every block of `vol` in use that has a checksum and hold it to it: the
  * metadata too, but for what carries its own (ixfs_checksum_covers).
  * In use is what the bitmap marks and, when `in_use` is given, what the check
@@ -670,6 +699,7 @@ int ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixf
     buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!buf) return -1;
 
+    ixfs_scrub_table(vol, (uint32_t *)buf, res);
     for (i = 1; i < vol->sb.s_total_blocks; i++) {
         int owned = in_use && (in_use[i / 8u] & (1u << (i % 8u)));
         uint32_t stored, computed;

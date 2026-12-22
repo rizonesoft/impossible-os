@@ -5,8 +5,11 @@ An image from mkfs-ixfs is given a last transaction whose block never reached
 its place, as a power cut leaves one: the reader shows the volume as that commit
 left it, writes nothing, and takes nothing from a journal that is damaged.
 """
+import os
 import pathlib
+import resource
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -16,6 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BLOCK = 4096
 SB = struct.Struct("<IIIQQIIIIIIII32sIIIIIIIIIIIQI364s")
 JOURNAL_START, JOURNAL_BLOCKS, JOURNAL_SEQ, CHECKSUM, SERIAL = 14, 15, 16, 23, 24
+TABLE, PER_TABLE = 21, 1023
 VERSION, DATA_START = 1, 11
 
 
@@ -57,12 +61,12 @@ class HostReader(unittest.TestCase):
         cls.fresh = (cls.tmp / "fresh").read_bytes()
         cls.sb = SB.unpack_from(cls.fresh)
 
-    def read(self, image):
+    def read(self, image, rc=0):
         path = self.tmp / "image"
         path.write_bytes(image)
         r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=30)
         self.assertEqual(path.read_bytes(), bytes(image), "the reader wrote the image")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, rc, r.stderr)
         return r.stdout, r.stderr
 
     def committed(self, seq=1, spoil=None):
@@ -71,7 +75,13 @@ class HostReader(unittest.TestCase):
         name = image.index(b"before.txt", self.sb[DATA_START] * BLOCK)
         block = name // BLOCK
         listing = image[block * BLOCK:(block + 1) * BLOCK].replace(b"before.txt", b"after.txt\0")
-        blocks = [(block, bytes(listing)), (0, superblock(image, _16=seq))]
+        table = list(struct.unpack_from(f"<{PER_TABLE}I", image, self.sb[TABLE] * BLOCK))
+        table[block] = crc32c(listing)
+        own = crc32c(struct.pack(f"<{PER_TABLE + 1}I", *table, 0))
+        crcs = [own] + [struct.unpack_from("<I", image, (self.sb[TABLE] + i + 1) * BLOCK - 4)[0]
+                        for i in range(1, self.sb[TABLE + 1])]
+        blocks = [(block, bytes(listing)), (self.sb[TABLE], struct.pack(f"<{PER_TABLE + 1}I", *table, own)),
+                  (0, superblock(image, _16=seq, _26=crc32c(struct.pack(f"<{len(crcs)}I", *crcs))))]
         serial = self.sb[SERIAL]
         desc = struct.pack("<IIII16x", 0x4458584A, serial, seq, len(blocks))
         desc += b"".join(struct.pack("<II", b, crc32c(d)) for b, d in blocks)
@@ -100,7 +110,7 @@ class HostReader(unittest.TestCase):
 
     def test_a_damaged_journal_gives_nothing(self):
         # the record's count, the descriptor, a block it holds, its superblock
-        for spoil in (12, BLOCK + 8, 2 * BLOCK + 900, 3 * BLOCK + 60):
+        for spoil in (12, BLOCK + 8, 2 * BLOCK + 900, 4 * BLOCK + 60):
             with self.subTest(spoil=spoil):
                 out, err = self.read(self.committed(spoil=spoil))
                 self.assertIn("before.txt", out)
@@ -115,7 +125,56 @@ class HostReader(unittest.TestCase):
         image = bytearray(self.fresh)
         struct.pack_into("<I", image, 4, 2)
         out, _ = self.read(image)
+        self.assertIn("read-only", out, "a version number changed by damage opened the volume to writes")
+        struct.pack_into("<I", image, 128, crc32c(image[:112]))
+        out, _ = self.read(image)
         self.assertIn("read-write", out)
+
+    def test_a_damaged_block_is_not_read(self):
+        image = bytearray(self.fresh)
+        name = image.index(b"before.txt", self.sb[DATA_START] * BLOCK)
+        image[name] ^= 1
+        out, err = self.read(image, rc=1)
+        self.assertNotIn("efore.txt", out)
+        self.assertIn("could not be read", err)
+
+    def test_a_damaged_table_vouches_for_nothing(self):
+        image = bytearray(self.fresh)
+        image[self.sb[TABLE] * BLOCK + 4000] ^= 1
+        path = self.tmp / "image"
+        path.write_bytes(image)
+        r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("checksum table is damaged", r.stderr)
+
+    def mkfs(self, *args, **kw):
+        return subprocess.run([self.tmp / "mkfs", *args], capture_output=True, text=True, timeout=60, **kw)
+
+    def test_mkfs_cut_short_leaves_no_volume(self):
+        path = self.tmp / "cut"
+        path.write_bytes(bytes(BLOCK) + self.fresh)
+
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4 << 20, 4 << 20))
+
+        r = self.mkfs("-o", path, "-s", "8M", "--offset", str(BLOCK), preexec_fn=limit)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(path.read_bytes()[BLOCK:2 * BLOCK], bytes(BLOCK), "a superblock over half a volume")
+        r = self.mkfs("-o", path, "-s", "8M", "--offset", str(BLOCK))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(path.stat().st_size, BLOCK + (8 << 20))
+
+    def test_mkfs_refuses_what_it_cannot_hold(self):
+        r = self.mkfs("-o", self.tmp / "big", "-s", "33G")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("32 GiB", r.stderr)
+        tree = self.tmp / "gone"
+        tree.mkdir()
+        os.symlink("nowhere", tree / "link")
+        r = self.mkfs("-o", self.tmp / "part", "-s", "8M", "--populate", tree)
+        self.assertEqual(r.returncode, 1, "a file was left out and the image called done")
+        self.assertIn("link", r.stderr)
 
 
 if __name__ == "__main__":

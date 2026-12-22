@@ -1792,6 +1792,19 @@ const klog_entry_t *klog_get_ring(uint32_t *out_count, uint32_t *out_head)
     return klog_ring;
 }
 
+int klog_copy_entry(uint64_t seq, klog_entry_t *out)
+{
+    unsigned long flags;
+    int held;
+
+    spin_lock_irqsave(&s_klog_lock, &flags);
+    held = seq < klog_ring_seq && klog_ring_seq - seq <= KLOG_RING_SIZE;
+    if (held)
+        *out = klog_ring[seq % KLOG_RING_SIZE];
+    spin_unlock_irqrestore(&s_klog_lock, flags);
+    return held;
+}
+
 uint64_t klog_get_seq(void)
 {
     /* ACQUIRE, not a plain load: klog_emit() advances klog_ring_seq under

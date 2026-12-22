@@ -1234,12 +1234,22 @@ int klog_chunks_durable(struct vfs_node *f, uint32_t start, uint32_t end)
     return klog_lines_durable(f, start, 1);
 }
 
+/* Whether the next JSON flush must first end the line the file stops in:
+ * `owed` before this flush, `written` by it. Lines that are not durable were
+ * taken out, the separator with them; if some of them stayed, where the file
+ * now stops is not known, and an empty line does no harm. */
+int klog_separator_owed(int owed, int written, int durable, uint32_t size, uint32_t start)
+{
+    return durable ? owed && !written : owed || size > start;
+}
+
 /* Run the actual flush. The caller MUST already own the `flushing` guard (this is
  * the shared body behind klog_disk_flush() and the forced klog_disk_flush_all()). */
 static void klog_disk_flush_locked(void)
 {
     uint32_t ring_count, ring_head;
     const klog_entry_t *ring;
+    static klog_entry_t entry;      /* the `flushing` guard owns it */
     struct vfs_node *logfile;
     uint32_t i;
 
@@ -1339,6 +1349,10 @@ static void klog_disk_flush_locked(void)
             if (logfile) {
                 if (batch) {
                     uint32_t batch_pos = 0;
+                    uint32_t gone = 0;          /* entries overtaken since the last one kept */
+                    /* Held to the end: lines that are not durable are cut off
+                     * again, and nobody else's may lie behind them. */
+                    const int held = vfs_write_begin(logfile);
                     const uint32_t file_start = (uint32_t)logfile->size;
                     uint32_t write_offset = file_start;
                     int      write_failed = 0;  /* any short/error vfs_write */
@@ -1363,12 +1377,9 @@ static void klog_disk_flush_locked(void)
                     /* Iterate from oldest unflushed to newest.
                      * Ring slot for sequence s is: s % KLOG_RING_SIZE.
                      *
-                     * Note: entries are read without holding s_klog_lock.
-                     * Concurrent writers may overwrite the oldest slots
-                     * during iteration. This is inherent ring buffer
-                     * behavior -- a 1000-entry ring is lossy under extreme
-                     * load. The alternative (locking during disk I/O) would
-                     * block all klog() callers. */
+                     * Each entry is copied under s_klog_lock, which is not
+                     * held during disk I/O: entries the ring lost meanwhile
+                     * leave one line that says so. */
                     /* Splash progress: report entries actually PERSISTED so the count
                      * never overstates what reached disk -- the cb fires after each
                      * successful chunk write (and the final write), not as entries are
@@ -1386,10 +1397,17 @@ static void klog_disk_flush_locked(void)
                         pcb(0, flush_total);
 
                     for (uint64_t s = start_seq; s < cur_seq; s++) {
-                        uint32_t idx = (uint32_t)(s % KLOG_RING_SIZE);
-
                         char line[256];
-                        int pos = format_entry(&ring[idx], line, 256);
+                        int pos;
+
+                        if (klog_copy_entry(s, &entry)) {
+                            gone = 0;
+                            pos = format_entry(&entry, line, 256);
+                        } else if (gone++ == 0) {
+                            pos = snprintf(line, sizeof(line), "--- log entries lost while the log was written ---\n");
+                        } else {
+                            continue;
+                        }
 
                         /* Flush batch if it would overflow. Stop on the FIRST
                          * short/error write: continuing would place later chunks at
@@ -1397,8 +1415,8 @@ static void klog_disk_flush_locked(void)
                          * file. The cursor is retained (below) so the whole range
                          * retries next call. */
                         if (batch_pos + (uint32_t)pos > batch_size - 1) {
-                            if (vfs_write(logfile, write_offset, batch_pos,
-                                          batch) != (int)batch_pos) {
+                            if (vfs_write_held(logfile, write_offset, batch_pos,
+                                               batch) != (int)batch_pos) {
                                 write_failed = 1;
                                 break;
                             }
@@ -1419,7 +1437,7 @@ static void klog_disk_flush_locked(void)
 
                     /* Final flush of remaining data (skipped once a write failed). */
                     if (!write_failed && batch_pos > 0) {
-                        if (vfs_write(logfile, write_offset, batch_pos, batch)
+                        if (vfs_write_held(logfile, write_offset, batch_pos, batch)
                                 != (int)batch_pos)
                             write_failed = 1;
                     }
@@ -1432,6 +1450,7 @@ static void klog_disk_flush_locked(void)
                      * follow-up, where the true flush-end is the right place. */
 
                     flush_ok = klog_lines_durable(logfile, file_start, !write_failed);
+                    vfs_write_end(logfile, held);
                 }
 
                 kernel_log_size = (uint32_t)logfile->size;
@@ -1589,9 +1608,12 @@ static void klog_disk_flush_locked(void)
             /* Create events.jsonl on first flush */
             struct vfs_node *f = vfs_open(jsonl_path,
                                           VFS_O_WRITE | VFS_O_CREATE);
-            if (f) { jsonl_file_size = (uint32_t)f->size; vfs_close(f); }
+            if (f) {
+                jsonl_file_size = (uint32_t)f->size;
+                vfs_close(f);
+                jsonl_inited = 1;           /* a file that was refused is created next time */
+            }
             jsonl_flush_seq = 0;
-            jsonl_inited = 1;
         }
 
         /* Rotate events.jsonl if needed */
@@ -1624,7 +1646,9 @@ static void klog_disk_flush_locked(void)
                      * split logs are deliberately best-effort -- kernel.log is the
                      * durable copy -- so they are NOT the precedent here.) */
                     struct vfs_node *jf = vfs_open(jsonl_path, VFS_O_WRITE);
+                    const int jheld = jf ? vfs_write_begin(jf) : 0;
                     const uint32_t jfile_start = jf ? (uint32_t)jf->size : 0;
+                    int separated = 0;
                     uint32_t woff = jfile_start;                  /* last fully-committed offset */
                     int jwrite_ok = (jf != (struct vfs_node *)0);
                     uint64_t jcommitted = jstart;  /* seq durably written so far */
@@ -1640,9 +1664,9 @@ static void klog_disk_flush_locked(void)
                             jsonl_resync_nl = 0;
                         } else {
                             uint8_t nl = (uint8_t)'\n';
-                            if (vfs_write(jf, woff, 1, &nl) == 1) {
+                            if (vfs_write_held(jf, woff, 1, &nl) == 1) {
                                 woff += 1;
-                                jsonl_resync_nl = 0;
+                                separated = 1;
                             } else {
                                 /* Cannot write the separator -> cannot safely replay
                                  * (records would merge onto the partial tail). Abort
@@ -1655,8 +1679,10 @@ static void klog_disk_flush_locked(void)
                     }
 
                     for (uint64_t s = jstart; s < jcur_seq; s++) {
-                        uint32_t idx = (uint32_t)(s % KLOG_RING_SIZE);
-                        const klog_entry_t *e = &ring[idx];
+                        const klog_entry_t *e = &entry;
+
+                        if (!klog_copy_entry(s, &entry))
+                            continue;       /* overtaken; kernel.log says so */
                         const char *lvl = ((uint32_t)e->level < 5)
                             ? lvl_names[e->level] : "?";
 
@@ -1727,7 +1753,7 @@ static void klog_disk_flush_locked(void)
                         /* Chunk-flush when this line would overflow jbuf; a single
                          * line (<= 512) always fits the 16 KB buffer afterward. */
                         if (jpos + (uint32_t)len > jsize) {
-                            if (vfs_write(jf, woff, jpos, jbuf) != (int)jpos) {
+                            if (vfs_write_held(jf, woff, jpos, jbuf) != (int)jpos) {
                                 jwrite_ok = 0;
                                 break;
                             }
@@ -1745,7 +1771,7 @@ static void klog_disk_flush_locked(void)
                     /* Final partial chunk; a short write here cannot hole a later
                      * chunk (none follows). */
                     if (jwrite_ok && jpos > 0) {
-                        if (vfs_write(jf, woff, jpos, jbuf) != (int)jpos)
+                        if (vfs_write_held(jf, woff, jpos, jbuf) != (int)jpos)
                             jwrite_ok = 0;
                         else
                             woff += jpos;
@@ -1758,14 +1784,17 @@ static void klog_disk_flush_locked(void)
                         /* The cursor passes only lines on the medium. */
                         const int durable = klog_chunks_durable(jf, jfile_start, woff);
                         uint32_t real_size = (uint32_t)jf->size;  /* incl. any partial */
-                        vfs_close(jf);
+
+                        jsonl_resync_nl = klog_separator_owed(jsonl_resync_nl, separated, durable, real_size,
+                                                              jfile_start);
                         if (!durable) {
                             /* All of it again next time; what cannot be taken out is there twice. */
                             jcommitted = jstart;
                             jsonl_file_size = real_size;
                         } else if (jwrite_ok) {
                             jsonl_file_size = woff;
-                        } else if (vfs_truncate(jsonl_path, woff) == 0) {
+                        } else if (real_size <= woff ||
+                                   (jf->ops && jf->ops->truncate && jf->ops->truncate(jf, woff) == 0)) {
                             /* Rolled the partial failed chunk back: file is clean at
                              * the last committed offset, tail replays from jcommitted. */
                             jsonl_file_size = woff;
@@ -1798,6 +1827,8 @@ static void klog_disk_flush_locked(void)
                                  "events.jsonl: write+rollback failed; %u rec(s) salvaged, partial may remain",
                                  (unsigned)lines);
                         }
+                        vfs_write_end(jf, jheld);
+                        vfs_close(jf);
                     }
                     /* Advance to the last fully-committed chunk (== jcur_seq on full
                      * success); a mid-window failure retries only the uncommitted

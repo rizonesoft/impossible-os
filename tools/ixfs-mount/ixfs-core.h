@@ -27,6 +27,7 @@ typedef struct ixfs_vol {
     int read_only;              /* 1 = no write reaches the disk (version 3) */
     uint8_t *txn;               /* the last transaction: its descriptor, then its blocks; NULL if none */
     uint32_t txn_count;         /* blocks it holds */
+    uint32_t *sums;             /* version 3: every block's checksum; NULL if not loaded */
 } ixfs_vol_t;
 
 /* Directory entry callback -- return 0 to continue, non-zero to stop */
@@ -48,7 +49,8 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk);
 /* Close a volume (frees the vol struct, does NOT close the disk ctx) */
 void ixfs_close(ixfs_vol_t *vol);
 
-/* Read a block of the volume, from the last transaction when it holds it. */
+/* Read a block of the volume, from the last transaction when it holds it. -1
+ * too when, in version 3, it is not what its checksum says. */
 int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf);
 
 /* --- Inode operations --- */
@@ -61,11 +63,14 @@ uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint32_t file_block)
 
 /* --- Directory operations --- */
 
-/* Enumerate directory entries (skips deleted, . and ..) */
+/* Enumerate directory entries (skips deleted, . and ..). -1 when part of the
+ * folder could not be read; what could be was passed on. */
 int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
                  ixfs_readdir_cb callback, void *ctx);
 
-/* Look up a name in a directory. Returns inode number or 0 on not found. */
+/* Look up a name in a directory. Returns the inode number, 0 when it is not
+ * there, IXFS_LOOKUP_ERROR when the folder could not be read. */
+#define IXFS_LOOKUP_ERROR 0xFFFFFFFFu
 uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
                      const char *name);
 

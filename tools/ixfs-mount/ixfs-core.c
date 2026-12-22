@@ -41,24 +41,6 @@ int ixfs_disk_write_block(ixfs_disk_ctx_t *disk, uint32_t block, const void *buf
 
 /* --- Volume operations --- */
 
-int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
-{
-    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->txn;
-
-    for (uint32_t i = 0; i < vol->txn_count; i++)
-        if (d->jd_target[i].jt_block == block) {
-            memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
-            return 0;
-        }
-    return ixfs_disk_read_block(vol->disk, block, buf);
-}
-
-/* Every write goes through here, so a read-only volume takes none. */
-static int vol_write_block(ixfs_vol_t *vol, uint32_t block, const void *buf)
-{
-    return vol->read_only ? -1 : ixfs_disk_write_block(vol->disk, block, buf);
-}
-
 /* CRC32C (Castagnoli), as the kernel's ixfs_crc32c. */
 static uint32_t crc32c(const void *data, size_t len)
 {
@@ -72,6 +54,47 @@ static uint32_t crc32c(const void *data, size_t len)
     }
     return ~crc;
 }
+
+/* Version 3: whether a block read from its place is the one last written there.
+ * The superblock, the checksum table and the journal prove themselves. Every
+ * other block in use has a checksum; 0 stands for none, or for one that lies
+ * in a damaged part of the table. */
+static int block_sound(const ixfs_vol_t *vol, uint32_t block, const void *buf)
+{
+    const struct ixfs_superblock *sb = &vol->sb;
+    uint32_t crc;
+
+    if (block == 0 || block - sb->s_checksum_start < sb->s_checksum_blocks ||
+        block - sb->s_journal_start < sb->s_journal_blocks)
+        return 1;
+    if (!vol->sums || block >= sb->s_total_blocks || block / IXFS_CSUMS_PER_BLOCK >= sb->s_checksum_blocks)
+        return 0;
+    crc = crc32c(buf, IXFS_BLOCK_SIZE);
+    return vol->sums[block] == (crc ? crc : 1u);
+}
+
+int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
+{
+    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->txn;
+
+    for (uint32_t i = 0; i < vol->txn_count; i++)
+        if (d->jd_target[i].jt_block == block) {
+            memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+            return 0;
+        }
+    if (ixfs_disk_read_block(vol->disk, block, buf) != 0)
+        return -1;
+    return vol->sb.s_version < 3u || block_sound(vol, block, buf) ? 0 : -1;
+}
+
+/* Every write goes through here, so a read-only volume takes none. */
+static int vol_write_block(ixfs_vol_t *vol, uint32_t block, const void *buf)
+{
+    return vol->read_only ? -1 : ixfs_disk_write_block(vol->disk, block, buf);
+}
+
+/* Version 2: s_checksum covers the first 112 bytes. */
+#define SB_V2_COVERED 112u
 
 /* Version 3: s_checksum covers all 512 bytes, itself taken as 0. */
 static int sb_sound(const struct ixfs_superblock *sb)
@@ -177,6 +200,43 @@ damaged:
     return -1;
 }
 
+/* Load the checksum table, the last transaction's copy where it has one. -1
+ * when part of it is damaged: the blocks that part covers then do not read. */
+static int load_checksums(ixfs_vol_t *vol)
+{
+    const uint32_t n = vol->sb.s_checksum_blocks;
+    uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)], *own, bi;
+    int rc = 0;
+
+    if (n == 0 || n > vol->sb.s_total_blocks / IXFS_CSUMS_PER_BLOCK + 1u)
+        return -1;
+    own = calloc(n, sizeof(uint32_t));
+    vol->sums = calloc((size_t)n * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
+    if (!own || !vol->sums) {
+        free(own);
+        return -1;
+    }
+    for (bi = 0; bi < n; bi++) {
+        uint32_t stored;
+
+        if (ixfs_read_block(vol, vol->sb.s_checksum_start + bi, blk) != 0) {
+            rc = -1;
+            continue;
+        }
+        stored = blk[IXFS_CSUMS_PER_BLOCK];
+        blk[IXFS_CSUMS_PER_BLOCK] = bi;
+        own[bi] = crc32c(blk, sizeof(blk));
+        if (own[bi] == stored)
+            memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, blk, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
+        else
+            rc = -1;
+    }
+    if (crc32c(own, (size_t)n * sizeof(uint32_t)) != vol->sb.s_table_crc)
+        rc = -1;
+    free(own);
+    return rc;
+}
+
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
 {
     ixfs_vol_t *vol;
@@ -208,12 +268,16 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         return NULL;
     }
 
-    if (vol->sb.s_version > IXFS_VERSION_WRITE) {
+    /* A damaged version number must not open a newer volume to this writer. */
+    if (vol->sb.s_version != IXFS_VERSION_WRITE || crc32c(&vol->sb, SB_V2_COVERED) != vol->sb.s_checksum)
         vol->read_only = 1;
+    if (vol->sb.s_version > IXFS_VERSION_WRITE) {
         if (!sb_sound(&vol->sb))
             fprintf(stderr, "ixfs: the superblock fails its checksum: reading the disk as it is\n");
         else if (load_last_transaction(vol) != 0)
             fprintf(stderr, "ixfs: the journal is damaged: reading the disk without its last transaction\n");
+        if (load_checksums(vol) != 0)
+            fprintf(stderr, "ixfs: the checksum table is damaged: what it covers cannot be read\n");
     }
     return vol;
 }
@@ -225,6 +289,7 @@ void ixfs_close(ixfs_vol_t *vol)
         ixfs_flush(vol);
     free(vol->bitmap);
     free(vol->txn);
+    free(vol->sums);
     free(vol);
 }
 
@@ -275,6 +340,7 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
 {
     uint32_t total_entries = (uint32_t)(dir_inode->i_size / sizeof(struct ixfs_dir_entry));
     uint8_t block_buf[IXFS_BLOCK_SIZE];
+    int rc = 0;
 
     for (uint32_t i = 0; i < total_entries; i++) {
         uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
@@ -284,11 +350,10 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
         const struct ixfs_dir_entry *de;
 
         disk_block = ixfs_extent_lookup(dir_inode, blk_idx);
-        if (disk_block == 0)
-            break;
-
-        if (ixfs_read_block(vol, disk_block, block_buf) != 0)
-            break;
+        if (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0) {
+            rc = -1;
+            continue;
+        }
 
         de = (const struct ixfs_dir_entry *)(block_buf + blk_off);
 
@@ -304,14 +369,16 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
 
         /* Read the inode for this entry */
         struct ixfs_inode entry_inode;
-        if (ixfs_read_inode(vol, de->d_inode, &entry_inode) != 0)
+        if (ixfs_read_inode(vol, de->d_inode, &entry_inode) != 0) {
+            rc = -1;
             continue;
+        }
 
         if (callback(de, &entry_inode, ctx) != 0)
             return 0;  /* caller requested stop */
     }
 
-    return 0;
+    return rc;
 }
 
 uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
@@ -328,11 +395,8 @@ uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
         const struct ixfs_dir_entry *de;
 
         disk_block = ixfs_extent_lookup(dir_inode, blk_idx);
-        if (disk_block == 0)
-            break;
-
-        if (ixfs_read_block(vol, disk_block, block_buf) != 0)
-            break;
+        if (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0)
+            return IXFS_LOOKUP_ERROR;
 
         de = (const struct ixfs_dir_entry *)(block_buf + blk_off);
 
@@ -830,13 +894,15 @@ int ixfs_flush(ixfs_vol_t *vol)
     {
         uint8_t blk[IXFS_BLOCK_SIZE];
         memset(blk, 0, IXFS_BLOCK_SIZE);
+        vol->sb.s_checksum = crc32c(&vol->sb, SB_V2_COVERED);
         memcpy(blk, &vol->sb, sizeof(struct ixfs_superblock));
         if (vol_write_block(vol, 0, blk) != 0)
             return -1;
     }
 
     /* Flush file handle */
-    fflush(vol->disk->fp);
+    if (fflush(vol->disk->fp) != 0)
+        return -1;
     vol->dirty = 0;
     return 0;
 }
