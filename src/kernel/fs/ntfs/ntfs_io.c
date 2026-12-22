@@ -70,7 +70,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
                        void *buffer)
 {
     uint8_t *buf = (uint8_t *)buffer;
-    uint64_t cluster_size;
+    uint64_t cluster_size, cluster_frames;     /* a bounce buffer takes a whole cluster */
     uint64_t bytes_read = 0;
     int i;
 
@@ -78,6 +78,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
         return -1;
 
     cluster_size = vol->cluster_size;
+    cluster_frames = (cluster_size + 4095u) / 4096u;
 
     /* Cap read at real_size */
     if (file_offset >= real_size)
@@ -132,8 +133,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
                 /* Handle trailing partial cluster */
                 if (full_bytes < chunk) {
                     /* Read one more cluster into a bounce buffer */
-                    uintptr_t bounce_phys = pmm_alloc_contiguous(1);
-                    uint8_t *bounce = (uint8_t *)mm_phys_to_hhdm(bounce_phys);
+                    uint8_t *bounce = (uint8_t *)pmm_alloc_run(cluster_frames);
                     uint64_t trail_lba;
                     if (!bounce)
                         return -1;
@@ -143,17 +143,16 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
                     if (blkdev_read(vol->dev, trail_lba,
                                     vol->sectors_per_cluster,
                                     bounce) != 0) {
-                        pmm_free_frame(bounce_phys);
+                        pmm_free_run(bounce, cluster_frames);
                         return -1;
                     }
                     ntfs_memcpy(buf + bytes_read + full_bytes, bounce,
                                 chunk - full_bytes);
-                    pmm_free_frame(bounce_phys);
+                    pmm_free_run(bounce, cluster_frames);
                 }
             } else {
                 /* Partial cluster read -- use bounce buffer */
-                uintptr_t bounce_phys = pmm_alloc_contiguous(1);
-                uint8_t *bounce = (uint8_t *)mm_phys_to_hhdm(bounce_phys);
+                uint8_t *bounce = (uint8_t *)pmm_alloc_run(cluster_frames);
                 uint64_t pos = 0;
                 uint64_t cur_off = cluster_off;
                 uint64_t cur_lcn = disk_lcn;
@@ -172,7 +171,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
                     if (blkdev_read(vol->dev, lba,
                                     vol->sectors_per_cluster,
                                     bounce) != 0) {
-                        pmm_free_frame(bounce_phys);
+                        pmm_free_run(bounce, cluster_frames);
                         return -1;
                     }
                     ntfs_memcpy(buf + bytes_read + pos,
@@ -183,7 +182,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
                     cur_lcn++;
                 }
 
-                pmm_free_frame(bounce_phys);
+                pmm_free_run(bounce, cluster_frames);
             }
         }
 

@@ -92,9 +92,11 @@ struct ata_test_io {
     uint8_t (*in)(uint16_t port);
     void (*out)(uint16_t port, uint8_t val);
     int (*stall)(uint32_t us);      /* the measured wait; NULL for timer_stall_us() */
-    uint16_t (*in16)(uint16_t port);   /* data words read; NULL reads 0. Words written are dropped */
+    uint16_t (*in16)(uint16_t port);   /* data words read; NULL reads 0 */
+    void (*out16)(uint16_t port, uint16_t val);   /* data words written; NULL drops them */
 };
 void ata_test_set_io(const struct ata_test_io *io);
+int ata_test_state(int set);
 /* Make the reset under way overdue in ms, instead of after the standard's 31 s. */
 void ata_test_reset_due_in(uint32_t ms);
 /* How the last channel reset was logged: 1 with the channel still held,

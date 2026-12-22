@@ -313,6 +313,13 @@ static void test_sleep_ms_with_irqs_off(void)
     TEST_ASSERT(span < 200000000ULL, "and returns");
 }
 
+/* Started behind its floor, the clock stands still until it catches up, and a
+ * wait on it ends when its reads run out. */
+static void test_mono_clock_starts_running(void)
+{
+    TEST_ASSERT_EQ(mono_clock_test_start_gap(), 0ull, "the clock goes on from the time already elapsed");
+}
+
 static uint64_t test_stopped_counter(void)
 {
     return 12345u;
@@ -682,6 +689,7 @@ void test_register_irq_timer(void)
         test_gsi_reverse_map, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: system timer selected",
         test_system_timer_selected, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: the clock starts running", test_mono_clock_starts_running, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep ends when its counter stops",

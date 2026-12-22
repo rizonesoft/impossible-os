@@ -186,6 +186,7 @@ int mono_clock_source_stopped(uint32_t src);
 uint32_t mono_clock_test_freeze(void);
 void mono_clock_test_mark_stopped(uint32_t src, int stopped);
 void mono_clock_test_thaw(uint32_t src);
+uint64_t mono_clock_test_start_gap(void);
 #endif
 
 /* Demote the active monotonic source from from_src to to_src at runtime (the

@@ -2,11 +2,10 @@
  * test_perf_syscall.c -- perf binary: syscall latency baseline
  *
  * Measures round-trip ring 3 -> kernel -> ring 3 for the cheapest wired
- * syscall (SYS_YIELD, handler returns 0). Takes rounds of N samples for
- * SPAN_CYCLES, reports the lowest round median via UTEST_PERF as
- * `[PERF] sys_yield_ns=<n>` (scraped by the launcher's XML/JSON emit path
- * and log parsers) and GATES on the fastest sample three rounds confirm
- * (load-tolerant -- see CYCLE_CEILING).
+ * syscall (SYS_YIELD, handler returns 0). Times yields for SPAN_CYCLES,
+ * reports the FASTEST-th fastest via UTEST_PERF (scraped by the launcher's
+ * XML/JSON emit path and log parsers) and GATES on it (load-tolerant -- see
+ * CYCLE_CEILING).
  *
  * Baseline policy (today, pre tests/perf-baseline.json consumer):
  *   - The binary itself owns the threshold via UTEST_ASSERT. A future
@@ -52,30 +51,31 @@ static uint64_t read_tsc(void)
  * assertion below is cycle-based and does not depend on this. */
 #define TSC_HZ_ASSUMED  2000000000ULL
 
-/* Cycle ceiling for the fastest-of-N sys_yield round-trip. Cycle-based so
- * a 4 GHz TSC host and a 2 GHz TSC host are compared against the same
- * bound -- a 50_000 ns ceiling on the synthetic 2 GHz report would
- * fail spuriously on any > 2 GHz CPU.
+/* Cycle ceiling for a sys_yield round-trip. Cycle-based so a 4 GHz TSC host
+ * and a 2 GHz TSC host are compared against the same bound -- a 50_000 ns
+ * ceiling on the synthetic 2 GHz report would fail spuriously on any > 2 GHz
+ * CPU.
  *
- * The gate uses the fastest sample, not the median: under TCG the guest TSC tracks HOST
- * time, so unrelated host load inflates most samples and drags the
- * median past any fixed bound. The fastest sample is one that
- * escaped host preemption, while a real syscall-path regression
- * inflates every sample INCLUDING it. CONFIRM_ROUNDS rounds must have
- * one as fast: a TSC that stands still once shortens samples in two
- * rounds at most, the ones it begins and ends in.
+ * The gate passes when FASTEST yields came in under it. It takes the fastest,
+ * not the median: under TCG the guest TSC tracks HOST time, so unrelated host
+ * load inflates most samples, while a real syscall-path regression inflates
+ * every one. It takes more than one because a TSC that stands still once makes
+ * two samples short at most, the ones it begins and ends in: six of the eight
+ * were truly that fast.
  *
  * 400k is about 3 times the settled TCG cost (126k cycles, measured
  * 2026-12-22; KVM 73k). The room is for a loaded host. Raise it only for a real,
- * understood regression -- never to mask one. */
+ * understood regression -- never to mask one. More than one standstill in
+ * a run is outside what this survives. */
 #define CYCLE_CEILING  400000ULL
+#define FASTEST        8u
 
-/* How long rounds are taken for, about a third of a second at 3 GHz. Under
+/* How long yields are timed for, about a third of a second at 3 GHz. Under
  * TCG the same kernel's yield costs two to four times its settled value for
  * the first 150 to 200 ms of this program, and then falls by itself
  * (2026-12-15: 296k to 456k cycles, then 115k, in five runs of five). How
- * high it starts changed with kernel code that no yield runs, so one round at
- * the start says little. A slower yield path is slower in every round. */
+ * high it starts changed with kernel code that no yield runs, so the
+ * start says little. A slower yield path is slower all the way. */
 #define SPAN_CYCLES    1000000000ULL
 
 /* And no longer than this many changes of sys_uptime()'s second, one to two
@@ -83,95 +83,66 @@ static uint64_t read_tsc(void)
  * the launcher gives this program. */
 #define SPAN_SECONDS   2
 
-#define N_SAMPLES 32
-#define CONFIRM_ROUNDS 3
-
-/* Rounds in a row with a sample of no cycles at all, after which the counter
- * counts as stopped. The yields still take time then: about 0.4 s under TCG. */
-#define STILL_ROUNDS 256u
+/* Yields in a row of no cycles at all, after which the counter counts as
+ * stopped. The yields still take time then: about 0.4 s under TCG. */
+#define STILL_YIELDS 8192u
 
 typedef uint64_t (*counter_fn)(void);
 typedef void (*yield_fn)(void);
 typedef long (*seconds_fn)(void);
 
-/* One measurement round: N samples, sorted; returns via out-params the
- * fastest and the median. Sorting is insertion sort (N=32; O(N^2) fine). 0 when the
- * counter stood still over a sample: such a round measured nothing. */
-static int measure_round(counter_fn now, yield_fn yield, uint64_t *min_out, uint64_t *median_out)
+/* Time yields for `span` cycles or SPAN_SECONDS, or until the counter counts
+ * as stopped. Returns how many were timed; 0 means the counter does not run. *out is the
+ * FASTEST-th fastest, all ones when there were fewer: too slow to tell is no
+ * pass, unless the counter stopped before it could be told. */
+static unsigned int measure(counter_fn now, yield_fn yield, seconds_fn seconds, uint64_t span, uint64_t *out)
 {
-    uint64_t samples[N_SAMPLES];
-    unsigned int i, j;
-    for (i = 0; i < N_SAMPLES; i++) {
-        uint64_t t0 = now();
-        yield();
-        uint64_t t1 = now();
-        samples[i] = t1 - t0;
-    }
-    for (i = 1; i < N_SAMPLES; i++) {
-        uint64_t key = samples[i];
-        j = i;
-        while (j > 0 && samples[j - 1] > key) {
-            samples[j] = samples[j - 1];
-            j--;
-        }
-        samples[j] = key;
-    }
-    *min_out = samples[0];
-    *median_out = samples[N_SAMPLES / 2];
-    return samples[0] != 0;
-}
-
-/* Rounds for `span` cycles or SPAN_SECONDS. *min_out is the least that
- * CONFIRM_ROUNDS rounds' fastest samples reached (the third lowest of them),
- * *median_out the lowest round median. 0 when the counter gave fewer rounds. It
- * ends with the counter stopped too, on what was measured before. */
-static int measure_span(counter_fn now, yield_fn yield, seconds_fn seconds, uint64_t span,
-                        uint64_t *min_out, uint64_t *median_out)
-{
-    uint64_t begun = now(), low[CONFIRM_ROUNDS], min, median, t;
+    uint64_t begun = now(), low[FASTEST], t0, d, t;
     long since = seconds();
-    unsigned int still = 0, i;
+    unsigned int still = 0, timed = 0, i;
 
-    for (i = 0; i < CONFIRM_ROUNDS; i++)
+    for (i = 0; i < FASTEST; i++)
         low[i] = ~0ULL;
-    *median_out = ~0ULL;
     do {
-        if (!measure_round(now, yield, &min, &median)) {
-            if (++still == STILL_ROUNDS)
+        t0 = now();
+        yield();
+        d = now() - t0;
+        if (d == 0) {
+            if (++still == STILL_YIELDS)
                 break;
             continue;
         }
         still = 0;
-        for (i = 0; i < CONFIRM_ROUNDS; i++) {
-            if (min < low[i]) {
+        timed++;
+        for (i = 0; i < FASTEST; i++) {
+            if (d < low[i]) {
                 t = low[i];
-                low[i] = min;
-                min = t;
+                low[i] = d;
+                d = t;
             }
         }
-        if (median < *median_out)
-            *median_out = median;
     } while (now() - begun < span && seconds() - since < SPAN_SECONDS);
-    *min_out = low[CONFIRM_ROUNDS - 1];
-    return *min_out != ~0ULL;
+    *out = low[FASTEST - 1u];
+    return still != 0 && timed < FASTEST ? 0 : timed;
 }
 
-/* A counter that a yield moves by s_fake_cost, but for the yields it stands
- * still, and less by s_fake_lost in the 32nd and 33rd, which end one round and
- * begin the next. A second is s_fake_second yields, 0 for a clock that stopped. */
-static uint64_t s_fake_now, s_fake_cost = 100, s_fake_lost;
-static unsigned int s_fake_yields, s_fake_stop, s_fake_resume, s_fake_second = 1000;
+/* Time that a yield moves by s_fake_cost, or by 100 in the first s_fake_quick,
+ * and a counter of it that stands still from s_fake_at for s_fake_still. A
+ * second is s_fake_second yields, 0 for a clock that stopped. */
+static uint64_t s_fake_time, s_fake_cost = 100, s_fake_at, s_fake_still;
+static unsigned int s_fake_yields, s_fake_second = 1000, s_fake_quick;
 
 static uint64_t fake_now(void)
 {
-    return s_fake_now;
+    uint64_t into = s_fake_time > s_fake_at ? s_fake_time - s_fake_at : 0;
+
+    return s_fake_time - (into < s_fake_still ? into : s_fake_still);
 }
 
 static void fake_yield(void)
 {
     s_fake_yields++;
-    if (s_fake_yields < s_fake_stop || s_fake_yields >= s_fake_resume)
-        s_fake_now += s_fake_cost - (s_fake_yields == 32 || s_fake_yields == 33 ? s_fake_lost : 0);
+    s_fake_time += s_fake_yields <= s_fake_quick ? 100 : s_fake_cost;
 }
 
 static long fake_seconds(void)
@@ -179,16 +150,28 @@ static long fake_seconds(void)
     return s_fake_second ? (long)(s_fake_yields / s_fake_second) : 0;
 }
 
-static int fake_span(unsigned int stop, unsigned int resume, uint64_t *min_out)
+static unsigned int fake_span(uint64_t at, uint64_t still, uint64_t *out)
 {
-    uint64_t median;
-
-    s_fake_now = 0;
+    s_fake_time = 0;
     s_fake_yields = 0;
-    s_fake_stop = stop;
-    s_fake_resume = resume;
-    *min_out = 0;
-    return measure_span(fake_now, fake_yield, fake_seconds, 100000 * s_fake_cost, min_out, &median);
+    s_fake_at = at;
+    s_fake_still = still;
+    return measure(fake_now, fake_yield, fake_seconds, 100000 * s_fake_cost, out);
+}
+
+/* One standstill at every half yield of a hundred, of several lengths: how
+ * many change what a yield of s_fake_cost is found to cost. */
+static unsigned int fake_sweep(void)
+{
+    static const unsigned int halves[] = { 1, 3, 20, 150 };
+    unsigned int at, k, wrong = 0;
+    uint64_t cycles;
+
+    for (k = 0; k < 4; k++)
+        for (at = 0; at < 200; at++)
+            if (!fake_span(at * (s_fake_cost / 2), halves[k] * (s_fake_cost / 2), &cycles) || cycles != s_fake_cost)
+                wrong++;
+    return wrong;
 }
 
 static long real_seconds(void)
@@ -205,49 +188,42 @@ int main(void)
 {
     UTEST_BEGIN("test_perf_syscall");
 
-    uint64_t min_cycles = 0, median_cycles = 0;
+    uint64_t cycles = 0;
 
-    UTEST_ASSERT(fake_span(~0u, ~0u, &min_cycles) && min_cycles == 100, "a running counter is measured");
-    UTEST_ASSERT(fake_span(40, 200, &min_cycles) && min_cycles == 100, "a stall adds no round of no cycles");
-    UTEST_ASSERT(fake_span(140, ~0u, &min_cycles) && min_cycles == 100, "one that stops ends the measurement");
-    UTEST_ASSERT(!fake_span(70, ~0u, &min_cycles), "two rounds are too few to confirm");
+    UTEST_ASSERT(fake_span(0, 0, &cycles) && cycles == 100, "a running counter is measured");
+    UTEST_ASSERT(fake_span(3900, ~0ULL, &cycles) == 39 && cycles == 100, "one that stops ends the measurement");
+    UTEST_ASSERT(!fake_span(300, ~0ULL, &cycles), "one that stops too soon to tell gives none");
     s_fake_second = 0;
-    UTEST_ASSERT(!fake_span(0, ~0u, &min_cycles), "a dead one gives none");
-    UTEST_ASSERT(s_fake_yields == STILL_ROUNDS * N_SAMPLES, "in bounded time, with no clock either");
-    s_fake_second = 1000;
-    UTEST_ASSERT(fake_span(~0u, ~0u, &min_cycles) && s_fake_yields < 2100, "a slow one ends by the clock");
+    UTEST_ASSERT(!fake_span(0, ~0ULL, &cycles), "nor does a dead one");
+    UTEST_ASSERT(s_fake_yields == STILL_YIELDS, "in bounded time, with no clock either");
+    s_fake_second = 100;
+    UTEST_ASSERT(fake_span(0, 0, &cycles) && s_fake_yields <= 200, "a slow one ends by the clock");
+    UTEST_ASSERT(fake_sweep() == 0, "one standstill changes no fast yield");
     s_fake_cost = 500000;
-    s_fake_lost = 350000;
-    UTEST_ASSERT(fake_span(~0u, ~0u, &min_cycles) && min_cycles == 500000, "a short stall hides no slow yield");
+    s_fake_quick = 5;
+    UTEST_ASSERT(fake_sweep() == 0, "nor a slow one, after five quick yields");
+    s_fake_quick = 0;
+    UTEST_ASSERT(measure(fake_now, fake_yield, fake_seconds, 3 * s_fake_cost, &cycles) == 3 &&
+                 cycles >= CYCLE_CEILING, "too few yields to tell are no pass");
 
     /* Warm: exercise the syscall path once so we do not bill a cold-I$
      * miss against the measurement. */
     sys_yield();
 
-    if (!measure_span(read_tsc, real_yield, real_seconds, SPAN_CYCLES, &min_cycles, &median_cycles)) {
+    if (!measure(read_tsc, real_yield, real_seconds, SPAN_CYCLES, &cycles)) {
         UTEST_SKIP("the TSC does not run, so there is nothing to time a yield with");
         UTEST_END();
         return g_fail;
     }
 
-    /* cycles -> ns: ns = cycles * 1e9 / hz. Order matters to avoid
-     * overflow on large cycle counts. TCG can easily hit 1e5 cycles
-     * for a single syscall; 1e5 * 1e9 = 1e14, fits uint64_t
-     * comfortably. Approximate (TSC_HZ_ASSUMED is a fixed 2 GHz). */
-    uint64_t median_ns = (median_cycles * 1000000000ULL) / TSC_HZ_ASSUMED;
+    /* Approximate: TSC_HZ_ASSUMED is a fixed 2 GHz. */
+    UTEST_PERF("sys_yield_ns", cycles / (TSC_HZ_ASSUMED / 1000000000ULL));
+    UTEST_PERF("sys_yield_cycles", cycles);
 
-    /* The median is the lowest of any round; the minimum the gate uses is
-     * reported alongside. */
-    UTEST_PERF("sys_yield_ns", median_ns);
-    UTEST_PERF("sys_yield_cycles", median_cycles);
-    UTEST_PERF("sys_yield_min_cycles", min_cycles);
-
-    /* Assert on the fastest cycles (TSC-Hz-independent, host-load-tolerant --
-     * see CYCLE_CEILING comment). A synthetic-ns threshold would fail
-     * on > 2 GHz CPUs because the 2 GHz assumption above inflates the
-     * reported ns by `real_hz / 2e9`. */
-    UTEST_ASSERT(min_cycles < CYCLE_CEILING,
-                 "sys_yield min < 400k cycles (TSC-Hz-independent, load-tolerant)");
+    /* In cycles, so that neither the TSC rate nor the host's load decides it
+     * (see CYCLE_CEILING). */
+    UTEST_ASSERT(cycles < CYCLE_CEILING,
+                 "sys_yield < 400k cycles (TSC-Hz-independent, load-tolerant)");
 
     UTEST_END();
     return g_fail;

@@ -68,18 +68,31 @@ static spinlock_t s_pmtmr_wlock = SPINLOCK_INIT;
  * mono_floor only writes when the candidate advances. Cacheline-isolated: hit by
  * every read while the ISR writes the PMTMR epoch above, so no false-sharing. */
 static uint64_t  s_mono_floor __attribute__((aligned(64)));
-/* HPET re-anchor: added to hpet_ns() so a demotion TO HPET continues from the
- * old source's value instead of HPET's native absolute counter. 0 until/unless
- * HPET becomes a demotion target (PMTMR/LAPIC re-anchor via their own epochs;
+/* HPET re-anchor: added to hpet_ns() so the clock, started on HPET or demoted to
+ * it, continues from the value before instead of HPET's native absolute counter.
+ * 0 until then (PMTMR/LAPIC re-anchor via their own epochs;
  * TSC is never a demotion target). Read coherently inside the HPET case, which a
  * reader only enters after acquire-loading s_active_src==HPET (published last in
- * mono_clock_demote, after this store). */
+ * mono_clock_init and mono_clock_demote, after this store). */
 static int64_t   s_hpet_offset_ns;
 /* Serializes concurrent demotions AND makes the anchor-sample -> re-anchor ->
  * publish transition nonpreemptible (taken irqsave): otherwise a PASSIVE demoter
  * preempted between re-anchor and publish would let the target advance, so the
  * first post-publish reader leaps forward by the delay. */
 static spinlock_t s_demote_lock = SPINLOCK_INIT;
+
+static uint64_t mono_raw_ns(uint32_t s);
+static void mono_source_reanchor(uint32_t to_src, uint64_t anchor_ns);
+
+#ifdef KERNEL_TESTS
+/* How far the clock stood behind its floor when it started: it would have
+ * stood still for that long. */
+static uint64_t s_test_start_gap;
+uint64_t mono_clock_test_start_gap(void)
+{
+    return s_test_start_gap;
+}
+#endif
 
 static uint64_t mono_floor(uint64_t cand)
 {
@@ -264,6 +277,22 @@ void mono_clock_init(void)
         klog(LOG_WARN, "time", "Monotonic clock: no source available");
         return;
     }
+
+    /* The HPET counts from when it was enabled, so it too goes on from the time
+     * elapsed on the tick fallback: behind the floor, the clock would stand
+     * still until the counter caught up, and every wait on it would end early. */
+    if (chosen == MONO_SRC_HPET) {
+        extern uint64_t uptime_ns(void);
+
+        mono_source_reanchor(MONO_SRC_HPET, mono_floor(uptime_ns()));
+    }
+#ifdef KERNEL_TESTS
+    {
+        uint64_t raw = mono_raw_ns(chosen), at = __atomic_load_n(&s_mono_floor, __ATOMIC_RELAXED);
+
+        s_test_start_gap = raw < at ? at - raw : 0;
+    }
+#endif
 
     /* A release fence pairs the fully-seeded descriptors + PMTMR epoch with the
      * acquire-load of s_active_src in mono_ns(): a reader that sees the chosen
@@ -568,8 +597,8 @@ static uint64_t mono_raw_ns(uint32_t s)
     }
 
     case MONO_SRC_HPET:
-        /* hpet_ns() is HPET's native absolute counter; the offset (0 unless HPET
-         * is a demotion target) re-bases it onto the old source's value. */
+        /* hpet_ns() is HPET's native absolute counter; the offset re-bases
+         * it onto the time before it was the source, at init or a demotion. */
         return hpet_ns() +
                (uint64_t)__atomic_load_n(&s_hpet_offset_ns, __ATOMIC_ACQUIRE);
 

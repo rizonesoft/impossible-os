@@ -2710,10 +2710,18 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Round 1: `test_perf_syscall` stops after one to two seconds whatever the TSC rate
 - [x] Round 1: the FAT32 page and `fat32_run_fsck` say lost clusters are kept, and `tests/perf-baseline.json` describes what the benchmark measures
 - [x] Round 2: any read that ran out of time has its channel reset first, one still busy at the end included; its late data could answer the next read (`Storage: late ATA data answers no other command`)
-- [x] Round 2: the loader publishes a TSC rate only once three windows in a row agree on it to 1/32, against the PM timer and against Stall alike (`boot_rate_add`), so a pause of either counter spoils no rate
+- [x] Round 2: the loader publishes a TSC rate only once five windows in a row agree on it to 1/32, as their median, against the PM timer and against Stall alike (`boot_rate_add`), so a pause of either counter spoils no rate
 - [x] Round 2: a disk read or write of more than 255 sectors on the ATA driver is split; the count was cut to 8 bits and the rest reported as done (`Storage: an ATA read of any count`)
-- [x] Round 2: `test_perf_syscall` gates on the fastest sample that three rounds confirm, so one spoiled round decides nothing, and its stopped counter test runs with a stopped clock too
+- [x] Round 2: `test_perf_syscall` gates on the eighth fastest yield, so one pause of the counter decides nothing, and its stopped counter test runs with a stopped clock too
 - [x] Round 2: the ATA tests give the ports back before an assertion logs, and `tests/perf-baseline.json` holds measured values with a unit each
+- [x] Round 3: a partial read of an NTFS cluster over 4 KiB reads into a buffer of the whole cluster (`ntfs: a partial read of a large cluster`); whole reads of 256 sectors now reach it
+- [x] Round 3: a log page size on disk that one frame does not hold is refused (`ntfs_log_page_size`); the restart page was read into one frame at any size
+- [x] Round 3: a fake ATA disk takes the channel ready and gives the real one its state back, a reset still owed included (`ata_test_set_io`), and its resets are not logged to a disk
+- [x] Round 3: a write of any count is tested through a disk that checks each word, and one refused part way sends no more (`Storage: an ATA write of any count`)
+- [x] Round 3: too few yields to tell is a failure of `test_perf_syscall`, and only a counter that stopped before it could be told is a skip
+- [x] Round 3: both rate estimators are tested as a class, one interruption at every position and of several lengths; two in one measurement are out of scope (`todo/answers.md` Q158)
+- [x] Found by that work: started on the HPET, the clock stood still until the HPET caught up with the boot ticks (about a second), so waits on it ended early (`mono_clock_init`)
+- [x] Found by that work: a new kernel stack still held what a dead program left in its frames; `kstack_alloc` clears it. The same writes made a yield five times as slow under TCG
 
 ---
 

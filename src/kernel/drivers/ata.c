@@ -96,8 +96,11 @@ static inline uint16_t inw(uint16_t port)
 static inline void outw(uint16_t port, uint16_t val)
 {
 #ifdef KERNEL_TESTS
-    if (s_ata_test_io)
+    if (s_ata_test_io) {
+        if (s_ata_test_io->out16)
+            s_ata_test_io->out16(port, val);
         return;
+    }
 #endif
     __asm__ volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
 }
@@ -876,7 +879,6 @@ uint32_t ata_test_probe(void)
 {
     struct ata_drive was[2] = { drives[0], drives[1] };
     uint32_t attempted = s_ata_attempted, usable = s_ata_usable, found;
-    uint8_t state = s_ata_channel_state;
 
     ata_probe_drives();
     found = s_ata_attempted;
@@ -884,7 +886,6 @@ uint32_t ata_test_probe(void)
     drives[1] = was[1];
     s_ata_attempted = attempted;
     s_ata_usable = usable;
-    s_ata_channel_state = state;
     return found;
 }
 
@@ -932,11 +933,37 @@ void ata_test_reset_due_in(uint32_t ms)
     s_ata_reset_by = ata_now_ns() + ms * 1000000ull;
 }
 
+/* The channel's state; one of 0 or more replaces it. */
+int ata_test_state(int set)
+{
+    int was = s_ata_channel_state;
+
+    if (set >= 0)
+        s_ata_channel_state = (uint8_t)set;
+    return was;
+}
+
+/* The state of the channel is the disk's: a stand-in starts ready, and the disk gets back what
+ * it had, a reset still owed included. */
 void ata_test_set_io(const struct ata_test_io *io)
 {
+    static uint8_t real_state, real_status;
+    static uint64_t real_reset_by;
+
+    if (io && !s_ata_test_io) {
+        real_state = s_ata_channel_state;
+        real_status = s_ata_stuck_status;
+        real_reset_by = s_ata_reset_by;
+    }
+    if (io) {
+        s_ata_channel_state = ATA_CH_READY;
+    } else if (s_ata_test_io) {
+        s_ata_channel_state = real_state;
+        s_ata_stuck_status = real_status;
+        s_ata_reset_by = real_reset_by;
+    }
     s_ata_test_io = io;
     s_ata_test_reset_held = -1;
-    s_ata_channel_state = ATA_CH_READY;   /* another device: what the last one left is not its state */
 }
 
 int ata_test_reset_logged_held(void)

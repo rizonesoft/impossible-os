@@ -1213,6 +1213,10 @@ struct ntfs_txn {
  * Called during NTFS volume mount. */
 int ntfs_journal_init(struct ntfs_volume *vol);
 
+/* The log page size a restart page states, 0 stating the default, or 0 for one
+ * no log page buffer (a frame) holds. */
+uint32_t ntfs_log_page_size(uint32_t on_disk);
+
 /* Begin a new transaction.
  * Returns a transaction context, or NULL on failure. */
 struct ntfs_txn *ntfs_txn_begin(struct ntfs_volume *vol);

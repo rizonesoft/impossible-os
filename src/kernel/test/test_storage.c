@@ -1043,7 +1043,7 @@ static int ata_fake_stall(uint32_t us)
     return 0;
 }
 
-static const struct ata_test_io s_ata_busy_io = { ata_busy_port_in, ata_busy_port_out, ata_fake_stall, 0 };
+static const struct ata_test_io s_ata_busy_io = { ata_busy_port_in, ata_busy_port_out, ata_fake_stall, 0, 0 };
 
 /* Start a holder thread and wait for it to own the channel; its tid, or -1
  * with no thread left behind, on which the caller must stop. */
@@ -1088,6 +1088,7 @@ static void test_ata_channel_serializes(void)
 
     if (tid < 0)
         return;
+    TEST_KLOG_SUPPRESS("ata");      /* a reset logged to a disk would meet the stand-in */
     ata_test_set_io(&s_ata_busy_io);
     before = ata_test_channel(1, ATA_TEST_SKEW_NONE, 0);
     flush = ata_flush();
@@ -1297,7 +1298,7 @@ static uint16_t ata_probe_word(uint16_t port)
 
 static void test_ata_probe_leaves_a_failed_channel(void)
 {
-    static const struct ata_test_io io = { ata_probe_port_in, ata_late_port_out, 0, ata_probe_word };
+    static const struct ata_test_io io = { ata_probe_port_in, ata_late_port_out, 0, ata_probe_word, 0 };
     static const struct { uint8_t status; int commands; uint32_t answered; } rows[] = {
         { 0x80u, 1, 1u },       /* busy for good */
         { 0x40u, 1, 1u },       /* ready, the data phase never comes */
@@ -1344,7 +1345,7 @@ static uint16_t ata_ending_word(uint16_t port)
 
 static void test_ata_read_counts_once_it_ended(void)
 {
-    static const struct ata_test_io io = { ata_ending_port_in, ata_late_port_out, 0, ata_ending_word };
+    static const struct ata_test_io io = { ata_ending_port_in, ata_late_port_out, 0, ata_ending_word, 0 };
     static const struct { uint8_t end; int rc; const char *what; } rows[] = {
         { 0x50u, 0, "a read that ended is good" },
         { 0xFFu, -1, "one whose disk went away is not" },
@@ -1407,9 +1408,101 @@ static uint16_t ata_serving_word(uint16_t port)
     return (uint16_t)(s_ata_words++ / 256u);
 }
 
+/* The same disk written to: it checks each sector carries its own number, and refuses the
+ * command numbered s_ata_refused, 0 for none. */
+static uint32_t s_ata_wrong, s_ata_flushes;
+static int s_ata_refused;
+static uint8_t ata_storing_port_in(uint16_t port)
+{
+    if (port == 0x1F7u && s_ata_refused != 0 && s_ata_fake_commands == s_ata_refused)
+        return 0x51u;
+    return ata_serving_port_in(port);
+}
+
+static void ata_storing_port_out(uint16_t port, uint8_t val)
+{
+    if (port == 0x1F7u && val == 0xE7u)
+        s_ata_flushes++;
+    else
+        ata_serving_port_out(port, val);
+}
+
+static void ata_storing_word(uint16_t port, uint16_t val)
+{
+    (void)port;
+    if (s_ata_words % 256u == 0 && val != s_ata_words / 256u)
+        s_ata_wrong++;
+    s_ata_words++;
+}
+
+/* A stand-in takes the channel ready, and the disk gets back the state it had. */
+static void test_ata_stand_in_keeps_state(void)
+{
+    static const struct ata_test_io io = { ata_serving_port_in, ata_serving_port_out, 0, ata_serving_word, 0 };
+    int real = ata_test_state(-1), owed, seen, back;
+
+    for (owed = 0; owed < 4 && owed == real; owed++)
+        ;
+    (void)ata_test_state(owed);
+    ata_test_set_io(&io);
+    seen = ata_test_state(-1);
+    ata_test_set_io((const struct ata_test_io *)0);
+    back = ata_test_state(real);
+    TEST_ASSERT_EQ((uint64_t)back, (uint64_t)owed, "a state the disk was left in outlives the stand-in");
+    ata_test_set_io(&io);
+    back = ata_test_state(-1);
+    ata_test_set_io((const struct ata_test_io *)0);
+    TEST_ASSERT_EQ((uint64_t)seen, (uint64_t)back, "which starts the same whatever that was");
+}
+
+static void test_ata_write_of_any_count(void)
+{
+    static const struct ata_test_io io = { ata_storing_port_in, ata_storing_port_out, 0, 0, ata_storing_word };
+    static const struct { uint32_t count; int refused; int rc; int commands; uint32_t words; } rows[] = {
+        { 255u, 0, 0, 1, 255u * 256u },
+        { 256u, 0, 0, 2, 256u * 256u },
+        { 264u, 0, 0, 2, 264u * 256u },
+        { 520u, 2, -1, 2, 255u * 256u },    /* the second of three refused: the third is not sent */
+    };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint16_t *buf = (uint16_t *)pmm_alloc_run(65u);     /* 520 sectors */
+    uint32_t i, k, words, wrong, flushes, second;
+    int rc, commands;
+
+    TEST_ASSERT(buf != 0, "a buffer");
+    if (!buf)
+        return;
+    for (k = 0; k < 520u; k++)
+        buf[k * 256u] = (uint16_t)k;
+    TEST_KLOG_SUPPRESS("ata");
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        s_ata_words = s_ata_asked = s_ata_wrong = s_ata_flushes = 0;
+        s_ata_fake_commands = 0;
+        s_ata_refused = rows[i].refused;
+        (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 5000u);
+        ata_test_set_io(&io);
+        rc = ata_write(1000u, rows[i].count, buf);
+        ata_test_set_io((const struct ata_test_io *)0);
+        (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+        commands = s_ata_fake_commands;
+        words = s_ata_words;
+        wrong = s_ata_wrong;
+        flushes = s_ata_flushes;
+        second = s_ata_lbas[1];
+        TEST_ASSERT_EQ((uint64_t)(int64_t)rc, (uint64_t)(int64_t)rows[i].rc, "a write says how it ended");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)commands, (uint64_t)(int64_t)rows[i].commands, "in 255 sectors a command");
+        TEST_ASSERT_EQ(words, rows[i].words, "every word of the commands taken is sent");
+        TEST_ASSERT_EQ(wrong, 0u, "each sector in its place");
+        TEST_ASSERT_EQ(flushes, words / 256u == rows[i].count ? (uint32_t)commands : 1u, "each command flushed");
+        TEST_ASSERT(commands < 2 || second == 1255u, "the second where the first ended");
+    }
+    pmm_free_run(buf, 65u);
+}
+
 static void test_ata_read_of_any_count(void)
 {
-    static const struct ata_test_io io = { ata_serving_port_in, ata_serving_port_out, 0, ata_serving_word };
+    static const struct ata_test_io io = { ata_serving_port_in, ata_serving_port_out, 0, ata_serving_word, 0 };
     static const struct { uint32_t count; int commands; } rows[] = { { 255u, 1 }, { 256u, 2 }, { 264u, 2 } };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
@@ -1484,7 +1577,7 @@ static void ata_fake_port_out(uint16_t port, uint8_t val)
  * (performance pass 7 P2). */
 static void test_ata_reset_logged_after_channel_given(void)
 {
-    static const struct ata_test_io io = { ata_fake_port_in, ata_fake_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_fake_port_in, ata_fake_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc, held;
@@ -1525,7 +1618,7 @@ static uint8_t ata_quiet_port_in(uint16_t port)
 
 static void ata_late_data(uint8_t quiet)
 {
-    static const struct ata_test_io io = { ata_quiet_port_in, ata_quiet_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_quiet_port_in, ata_quiet_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     static uint8_t sector[512];
@@ -1596,8 +1689,8 @@ static void ata_timed_port_out(uint16_t port, uint8_t val)
  * is, without a second reset. */
 static void test_ata_reset_is_proven_by_the_diagnostic(void)
 {
-    static const struct ata_test_io bad_io = { ata_fake_port_in, ata_fake_port_out, ata_fake_stall, 0 };
-    static const struct ata_test_io slow_io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io bad_io = { ata_fake_port_in, ata_fake_port_out, ata_fake_stall, 0, 0 };
+    static const struct ata_test_io slow_io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int first, second, head, passed, slow, slow2, aged, after, late;
@@ -1665,7 +1758,7 @@ static void test_ata_reset_is_proven_by_the_diagnostic(void)
  * owner resets again, and none reads a status or issues a command. */
 static void test_ata_unmeasured_reset_is_not_trusted(void)
 {
-    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int first, second, third;
@@ -1702,7 +1795,7 @@ static void test_ata_unmeasured_reset_is_not_trusted(void)
  * controller may ignore a shorter reset or show a passing idle status. */
 static void test_ata_reset_keeps_the_standard_times(void)
 {
-    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, 0, 0 };
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, 0, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -1729,7 +1822,7 @@ static void test_ata_reset_keeps_the_standard_times(void)
  * next caller resets at once instead of waiting on a channel known stuck. */
 static void test_ata_reset_fits_the_deadline(void)
 {
-    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_timed_port_in, ata_timed_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint64_t late_reset;
@@ -1781,7 +1874,7 @@ static uint8_t ata_busy_drq_port_in(uint16_t port)
  * returning 512 bytes the device never offered. */
 static void test_ata_drq_while_busy_moves_no_data(void)
 {
-    static const struct ata_test_io io = { ata_busy_drq_port_in, ata_late_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_busy_drq_port_in, ata_late_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint8_t buf[512] = { 0 };
@@ -1827,7 +1920,7 @@ static void ata_slow_port_out(uint16_t port, uint8_t val)
  * of status reads: the flush is bounded by time, not by the read count. */
 static void test_ata_slow_flush_completes(void)
 {
-    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -1847,7 +1940,7 @@ static void test_ata_slow_flush_completes(void)
  * answers (performance pass at f29c23b1b, P2). */
 static void test_ata_deadline_covers_the_command(void)
 {
-    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_slow_port_in, ata_slow_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     uint64_t start, ms;
@@ -1888,7 +1981,7 @@ static uint8_t ata_late_port_in(uint16_t port)
  * command, though the device is ready for one. */
 static void test_ata_no_command_after_the_deadline(void)
 {
-    static const struct ata_test_io io = { ata_late_port_in, ata_late_port_out, ata_fake_stall, 0 };
+    static const struct ata_test_io io = { ata_late_port_in, ata_late_port_out, ata_fake_stall, 0, 0 };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
     int rc;
@@ -2191,6 +2284,9 @@ void test_register_storage(void)
                             test_ata_probe_leaves_a_failed_channel, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA read counts once it ended",
                             test_ata_read_counts_once_it_ended, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA stand-in keeps the state", test_ata_stand_in_keeps_state,
+                            TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA write of any count", test_ata_write_of_any_count, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA read of any count", test_ata_read_of_any_count, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: late ATA data answers no other command",
                             test_ata_late_data_answers_no_other_command, TEST_CAT_STORAGE);

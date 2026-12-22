@@ -835,16 +835,19 @@ boot_tsc_hz_from_pm_sample(unsigned long long t0a, unsigned long long t0b,
     return boot_tsc_hz_from_pm((t1a + (t1b - t1a) / 2ULL) - (t0a + (t0b - t0a) / 2ULL), pm_ticks);
 }
 
-/* When a rate measured against another counter is known. Either counter may
- * stand still for a moment, and the thread may lose the CPU, and no single
- * window shows it. So a rate counts once BOOT_RATE_AGREE windows in a row give
- * it to 1/BOOT_RATE_SPREAD_DIV, and then it is the highest of them. One event,
- * however long, spoils in part only the windows it begins and ends in, and
- * those are two at most: a third disagrees with them, or was not spoiled. A
- * window that measured nothing (rate 0) is passed over. */
-#define BOOT_RATE_AGREE       3u
+/* When a rate measured against another counter is known. What it is built to
+ * survive is one interruption in a measurement, of any length: either counter
+ * stands still, or the thread loses the CPU, and no single window shows it.
+ * A rate counts once BOOT_RATE_AGREE windows in a row give it to
+ * 1/BOOT_RATE_SPREAD_DIV, and then it is their median. An interruption spoils
+ * in part only the windows it begins and ends in: two of the five, so the
+ * median is a true one or lies between true ones. A window that measured
+ * nothing (rate 0) is passed over. Two interruptions are outside that: the
+ * rate is then unknown, or within 1/BOOT_RATE_SPREAD_DIV of the true one,
+ * which one window of the five still gives. */
+#define BOOT_RATE_AGREE       5u
 #define BOOT_RATE_SPREAD_DIV  32ULL
-#define BOOT_RATE_WINDOWS     12u          /* tried before the rate is unknown */
+#define BOOT_RATE_WINDOWS     16u          /* tried before the rate is unknown */
 
 struct boot_rate_run {
     unsigned long long hz[BOOT_RATE_AGREE];    /* the last ones, 0 = none yet */
@@ -854,18 +857,19 @@ struct boot_rate_run {
 static inline unsigned long long
 boot_rate_add(struct boot_rate_run *run, unsigned long long hz)
 {
-    unsigned long long lo = hz, hi = hz;
-    unsigned int i;
+    unsigned long long sorted[BOOT_RATE_AGREE], low;
+    unsigned int i, j;
 
     if (hz == 0ULL)
         return 0ULL;
-    for (i = 0u; i + 1u < BOOT_RATE_AGREE; i++) {
-        run->hz[i] = run->hz[i + 1u];
-        lo = run->hz[i] < lo ? run->hz[i] : lo;
-        hi = run->hz[i] > hi ? run->hz[i] : hi;
+    for (i = 0u; i < BOOT_RATE_AGREE; i++) {
+        run->hz[i] = i + 1u < BOOT_RATE_AGREE ? run->hz[i + 1u] : hz;
+        for (j = i; j > 0u && sorted[j - 1u] > run->hz[i]; j--)
+            sorted[j] = sorted[j - 1u];
+        sorted[j] = run->hz[i];
     }
-    run->hz[i] = hz;
-    return hi - lo <= lo / BOOT_RATE_SPREAD_DIV ? hi : 0ULL;
+    low = sorted[0];
+    return sorted[BOOT_RATE_AGREE - 1u] - low <= low / BOOT_RATE_SPREAD_DIV ? sorted[BOOT_RATE_AGREE / 2u] : 0ULL;
 }
 
 /* PM-timer ticks a window spans (2 ms), and the TSC ticks one may take before
@@ -890,7 +894,7 @@ static inline unsigned long long
 boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
                           void *ctx, unsigned int bits)
 {
-    struct boot_rate_run run = { { 0ULL, 0ULL, 0ULL } };
+    struct boot_rate_run run = { { 0ULL } };
     unsigned int sample;
 
     if (!pm_read || !tsc_read)
@@ -948,7 +952,7 @@ typedef int (*boot_stall_fn)(void *ctx, unsigned int usec);
 static inline unsigned long long
 boot_tsc_calibrate_stall_run(boot_stall_fn stall, boot_tsc_read_fn tsc_read, void *ctx)
 {
-    struct boot_rate_run run = { { 0ULL, 0ULL, 0ULL } };
+    struct boot_rate_run run = { { 0ULL } };
     unsigned int window;
 
     if (!stall || !tsc_read)

@@ -10,6 +10,7 @@
 #include "kernel/test/test.h"
 #include "kernel/fs/ntfs.h"
 #include "kernel/drivers/blkdev.h"
+#include "kernel/mm/pmm.h"
 #include "kernel/fs/vfs.h"
 #include "libc/string.h"
 #include "kernel/fs/vfs.h"
@@ -420,6 +421,58 @@ static void s49_ntfs_vol(struct ntfs_volume *vol, struct blkdev *dev)
     vol->bitmap_loaded = 1;
 }
 
+/* A device whose every byte is its sector's number, noting whether a frame past the first that
+ * the read would fill belongs to nobody. It writes one frame, so a short buffer is not overrun. */
+static uint32_t s_ntfs_unowned;
+static int ntfs_numbered_read(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    uint32_t i;
+
+    (void)data;
+    if (mm_hhdm_to_phys(buf) != 0)
+        for (i = 8u; i < count; i += 8u)
+            s_ntfs_unowned += pmm_frame_is_free(mm_hhdm_to_phys(buf) + i * 512u) ? 1u : 0u;
+    for (i = 0; i < count && i < 8u; i++)
+        memset((uint8_t *)buf + i * 512u, (int)((lba + i) & 0xFFu), 512u);
+    return 0;
+}
+
+/* A read that ends or starts inside an 8 KiB cluster reads that cluster whole, into a buffer
+ * that holds it. */
+static void test_ntfs_partial_read_of_large_cluster(void)
+{
+    static struct ntfs_volume vol;
+    static struct blkdev dev;
+    static uint8_t out[8192 + 1];
+    struct ntfs_data_run run;
+    int64_t got_tail, got_inner;
+
+    s49_ntfs_vol(&vol, &dev);
+    dev.read = ntfs_numbered_read;
+    vol.sectors_per_cluster = 16u;
+    vol.cluster_size = 8192u;
+    memset(&run, 0, sizeof(run));
+    run.lcn = 2u;
+    run.length = 4u;
+    s_ntfs_unowned = 0;
+    got_tail = ntfs_read_data(&vol, &run, 1, 8193u, 0, 8193u, out);
+    got_inner = ntfs_read_data(&vol, &run, 1, 32768u, 512u, 100u, out);
+    TEST_ASSERT_EQ((uint64_t)got_tail, 8193ull, "a read one byte into the second cluster is whole");
+    TEST_ASSERT_EQ(out[8192], 48u, "with that cluster's first byte");
+    TEST_ASSERT_EQ((uint64_t)got_inner, 100ull, "a read inside a cluster is whole");
+    TEST_ASSERT_EQ(out[0], 33u, "from its own sector");
+    TEST_ASSERT_EQ(s_ntfs_unowned, 0u, "each through a buffer of a whole cluster");
+}
+
+static void test_ntfs_log_page_size(void)
+{
+    TEST_ASSERT_EQ(ntfs_log_page_size(4096u), 4096u, "a log page of a frame is read");
+    TEST_ASSERT_EQ(ntfs_log_page_size(0u), 4096u, "none stated is the default");
+    TEST_ASSERT_EQ(ntfs_log_page_size(8192u), 0u, "one past the buffer is refused");
+    TEST_ASSERT_EQ(ntfs_log_page_size(0xFFFFFFFFu), 0u, "so is any size there is not");
+    TEST_ASSERT_EQ(ntfs_log_page_size(3000u), 0u, "or one that is no power of two");
+}
+
 /* What a read-only NTFS volume says of itself: its serial, flags and name.
  * Its bitmap counts 920 free clusters whole, but the sizes are refused until
  * the loader proves that bitmap is the volume's (05-storage-filesystems TODO-02). */
@@ -490,6 +543,9 @@ void test_register_ntfs_parse(void)
                             test_ntfs_listing_metadata_without_nodes, TEST_CAT_FS);
     test_suite_register_cat("ntfs: extension lookup without an owner",
                             test_ntfs_attr_find_ext_without_owner, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: a partial read of a large cluster",
+                            test_ntfs_partial_read_of_large_cluster, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: a log page fits its buffer", test_ntfs_log_page_size, TEST_CAT_FS);
     test_suite_register_cat("ntfs: index entry short stream",
                             test_ntfs_index_entry_short_stream, TEST_CAT_FS);
     test_suite_register_cat("ntfs: index entry sentinel",

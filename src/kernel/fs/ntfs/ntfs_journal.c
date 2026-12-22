@@ -192,6 +192,15 @@ static uint64_t log_circular_offset(struct ntfs_volume *vol, uint64_t pos)
     return vol->log_data_start + (pos % data_area_size);
 }
 
+uint32_t ntfs_log_page_size(uint32_t on_disk)
+{
+    if (on_disk == 0)
+        return LOG_DEFAULT_PAGE_SIZE;
+    if (on_disk < 512u || on_disk > LOG_DEFAULT_PAGE_SIZE || (on_disk & (on_disk - 1u)) != 0)
+        return 0;
+    return on_disk;
+}
+
 /* ============================================================================
  * ntfs_journal_init -- Read and parse $LogFile at mount time
  *
@@ -320,10 +329,15 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     }
 
     /* Parse restart page header */
-    vol->log_page_size = ntfs_le32(page + 0x0C);  /* LogPageSize at 0x0C */
-
-    if (vol->log_page_size == 0)
-        vol->log_page_size = LOG_DEFAULT_PAGE_SIZE;
+    vol->log_page_size = ntfs_log_page_size(ntfs_le32(page + 0x0C));  /* LogPageSize at 0x0C */
+    if (vol->log_page_size == 0) {
+        klog(LOG_ERROR, "ntfs", "journal: a log page of %u bytes is not supported",
+             (uint64_t)ntfs_le32(page + 0x0C));
+        pmm_free_frame(page_phys);
+        kfree(vol->log_runs);
+        vol->log_runs = NULL;
+        return NTFS_ERR_BAD_MAGIC;
+    }
 
     /* RestartOffset -- where the LFS_RESTART_AREA starts within the page */
     restart_offset = ntfs_le16(page + 0x10);  /* RestartOffset at 0x10 */

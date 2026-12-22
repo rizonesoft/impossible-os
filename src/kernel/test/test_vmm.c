@@ -1001,7 +1001,14 @@ static void test_kstack_guard_lifecycle(void)
         TEST_ASSERT(tlb_test_rounds() > rounds0, "install shot the guard down on the other CPUs");
 
     /* The answer says its frames went back; another CPU may have them now. */
+    __builtin_memset((void *)base, 0x5A, 2 * KSTACK_PAGE_SIZE);
     TEST_ASSERT_EQ(kstack_free(base, 2), KSTACK_FREED, "release succeeds");
+    base = kstack_alloc(2, label);
+    if (!base) { TEST_SKIP("no frames for a second guarded stack"); return; }
+    for (c = 0u; c < 2u * KSTACK_PAGE_SIZE && *(const uint8_t *)(base + c) == 0u; c++)
+        ;
+    TEST_ASSERT_EQ(c, 2u * KSTACK_PAGE_SIZE, "a new stack holds nothing of what its frames held");
+    TEST_ASSERT_EQ(kstack_free(base, 2), KSTACK_FREED, "and is released");
 }
 
 static void deferred_release_steps(void)

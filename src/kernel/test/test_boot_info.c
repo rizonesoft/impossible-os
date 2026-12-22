@@ -2467,42 +2467,37 @@ static void test_tsc_pm_timer_calibration(void)
     env.delay_at_read = 0u;
     hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
     {
-        unsigned int reads_one_sample = env.reads / BOOT_RATE_AGREE, at;
+        /* One interruption in a measurement, at every eighth of a window and of several lengths, a
+         * short one at every half of its own, so that two windows share it too: the TSC stands
+         * still, the PM timer does, or the CPU is away while both run. */
+        unsigned int window = env.reads / BOOT_RATE_AGREE, kind, at, k, wrong, unknown;
+        const unsigned int lengths[] = { window / 40u, window / 4u, window, 3u * window };
 
-        /* The last TSC read of sample one is among these. */
-        for (at = reads_one_sample - 3u; at <= reads_one_sample + 3u; at++) {
-            mock_pm_init(&env);
-            env.delay_at_read = at;
-            env.delay_ticks = 4000000ULL;          /* 2 ms at 2 GHz */
-            hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
-            TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL,
-                           "an SMI at the final endpoint is refused, not read as 4 GHz");
+        for (kind = 0u; kind < 3u; kind++) {
+            wrong = unknown = 0u;
+            for (k = 0u; k < 4u; k++) {
+                for (at = 1u; at <= BOOT_RATE_AGREE * window; at += k == 0u ? window / 80u : window / 8u) {
+                    mock_pm_init(&env);
+                    if (kind == 0u) {
+                        env.still_from = at;
+                        env.still_to = at + lengths[k];
+                    } else if (kind == 1u) {
+                        env.pm_still_from = at;
+                        env.pm_still_to = at + lengths[k];
+                    } else {
+                        env.delay_at_read = at;
+                        env.delay_ticks = lengths[k] * env.tsc_step;
+                    }
+                    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+                    if (hz == 0ULL)
+                        unknown++;
+                    else if (hz < 1995000000ULL || hz > 2005000000ULL)
+                        wrong++;
+                }
+            }
+            TEST_ASSERT_EQ(wrong, 0u, "one interruption anywhere, of any length, moves no rate");
+            TEST_ASSERT_EQ(unknown, 0u, "nor hides one");
         }
-
-        /* The TSC stands still for half a sample's reads, inside one or across two. */
-        for (unsigned int half = 0u; half <= 2u; half++) {
-            mock_pm_init(&env);
-            env.still_from = reads_one_sample / 4u + half * (reads_one_sample / 2u);
-            env.still_to = env.still_from + reads_one_sample / 2u;
-            hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
-            TEST_ASSERT(env.lost != 0ULL, "the TSC lost time");
-            TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "one standstill never makes the rate low");
-        }
-
-        /* One that covers a whole window and part of those around it. */
-        mock_pm_init(&env);
-        env.still_from = reads_one_sample / 2u;
-        env.still_to = env.still_from + 2u * reads_one_sample;
-        hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
-        TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "nor does a long one");
-
-        /* The PM timer stands still instead, for as long as a window lasts. */
-        mock_pm_init(&env);
-        env.pm_still_from = reads_one_sample + reads_one_sample / 2u;
-        env.pm_still_to = env.pm_still_from + reads_one_sample;
-        hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
-        TEST_ASSERT(env.pm_lost != 0ULL, "the PM timer lost time");
-        TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "and a PM timer that pauses makes it no higher");
     }
 
     /* A stopped timer is abandoned on the TSC budget, not after millions of reads. */
@@ -2738,8 +2733,8 @@ struct mock_stall_env {
     unsigned long long step;     /* TSC ticks one Stall takes */
     unsigned long long extra;    /* added to the step of the call numbered extra_at */
     unsigned int extra_at;
-    unsigned long long lost[2];  /* taken from the step of the call lost_at and the next */
-    unsigned int lost_at;        /* 0 = never */
+    unsigned long long still_at; /* the TSC stands still from here, */
+    unsigned long long still;    /* for this long */
     unsigned long long odd;      /* added to every other step, from the first */
     unsigned int calls;
     unsigned int fail_at;        /* 1-based Stall call that fails; 0 = never */
@@ -2747,7 +2742,10 @@ struct mock_stall_env {
 
 static unsigned long long mock_stall_tsc(void *ctx)
 {
-    return ((struct mock_stall_env *)ctx)->tsc;
+    struct mock_stall_env *e = (struct mock_stall_env *)ctx;
+    unsigned long long into = e->tsc > e->still_at ? e->tsc - e->still_at : 0ULL;
+
+    return e->tsc - (into < e->still ? into : e->still);
 }
 
 static int mock_stall(void *ctx, unsigned int usec)
@@ -2759,8 +2757,6 @@ static int mock_stall(void *ctx, unsigned int usec)
     if (e->fail_at != 0u && e->calls == e->fail_at)
         return -1;
     e->tsc += e->step + (e->calls == e->extra_at ? e->extra : 0ULL);
-    if (e->lost_at != 0u && (e->calls == e->lost_at || e->calls == e->lost_at + 1u))
-        e->tsc -= e->lost[e->calls - e->lost_at];
     e->tsc += (e->calls & 1u) ? e->odd : 0ULL;
     return 0;
 }
@@ -2769,28 +2765,30 @@ static int mock_stall(void *ctx, unsigned int usec)
 static void test_tsc_stall_calibration(void)
 {
     struct mock_stall_env e;
-    unsigned int at;
+    unsigned int at, k, wrong = 0u;
+    static const unsigned long long lengths[] = { 50000ULL, 500000ULL, 2000000ULL, 6000000ULL };
 
-    e.lost[0] = e.lost[1] = 0ULL; e.lost_at = 0u; e.odd = 0ULL;
+    e.still_at = e.still = 0ULL; e.odd = 0ULL;
     e.tsc = 1000ULL; e.step = 2000000ULL; e.extra = 0ULL; e.extra_at = 0u; e.calls = 0u; e.fail_at = 0u;
     TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
                    "2 million ticks per 1 ms Stall is 2 GHz");
     TEST_ASSERT_EQ(e.calls, BOOT_RATE_AGREE, "as soon as enough samples agree");
 
-    e.tsc = 1000ULL; e.calls = 0u; e.extra = 3000000ULL; e.extra_at = 2u;
-    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
-                   "an overrunning Stall sample agrees with no other");
-
-    /* The TSC stands still once, inside one sample or across two, and runs on. */
-    for (at = 1u; at <= BOOT_RATE_AGREE; at++) {
-        e.tsc = 1000ULL; e.calls = 0u; e.lost_at = at; e.lost[0] = 1000000ULL; e.lost[1] = 0ULL;
-        TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
-                       "half a sample lost never makes the rate low");
-        e.tsc = 1000ULL; e.calls = 0u; e.lost[0] = 900000ULL; e.lost[1] = 1000000ULL;
-        TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
-                       "nor does time lost across two");
+    /* One interruption, at every eightieth of a window and of several lengths: the TSC stands
+     * still, or one Stall overruns. */
+    for (k = 0u; k < 4u; k++) {
+        for (at = 0u; at <= 80u * BOOT_RATE_AGREE; at++) {
+            e.tsc = 1000ULL; e.calls = 0u; e.still_at = 1000ULL + at * 25000ULL; e.still = lengths[k];
+            wrong += boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e) != 2000000000ULL;
+        }
+        e.still = 0ULL;
+        for (at = 1u; at <= BOOT_RATE_AGREE; at++) {
+            e.tsc = 1000ULL; e.calls = 0u; e.extra = lengths[k]; e.extra_at = at;
+            wrong += boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e) != 2000000000ULL;
+        }
+        e.extra = 0ULL;
     }
-    e.lost_at = 0u;
+    TEST_ASSERT_EQ(wrong, 0u, "one interruption anywhere, of any length, moves no rate");
 
     /* Stall(1 ms) that takes 1.5 ms every other time: neither length is known to be the true one. */
     e.tsc = 1000ULL; e.calls = 0u; e.odd = 1000000ULL;
@@ -2800,15 +2798,15 @@ static void test_tsc_stall_calibration(void)
 
     /* One true sample among four that overran unevenly. */
     {
-        struct boot_rate_run run = { { 0ULL, 0ULL, 0ULL } };
-        static const unsigned long long khz[] = { 2000000u, 2800000u, 2900000u, 3000000u, 3100000u };
+        struct boot_rate_run run = { { 0ULL } };
+        static const unsigned long long uneven[] = { 2000000u, 2800000u, 2900000u, 3000000u, 3100000u };
+        static const unsigned long long spoiled[] = { 2001000u, 1950000u, 0u, 1949000u, 2000000u };
 
         for (at = 0u; at < 5u; at++)
-            TEST_ASSERT_EQ(boot_rate_add(&run, khz[at] * 1000ULL), 0ULL, "uneven overruns agree on no rate");
-        (void)boot_rate_add(&run, 2010000000ULL);
-        TEST_ASSERT_EQ(boot_rate_add(&run, 0ULL), 0ULL, "a window that measured nothing is passed over");
-        (void)boot_rate_add(&run, 2000000000ULL);
-        TEST_ASSERT_EQ(boot_rate_add(&run, 2000000000ULL), 2010000000ULL, "three that agree give the highest");
+            TEST_ASSERT_EQ(boot_rate_add(&run, uneven[at] * 1000ULL), 0ULL, "uneven overruns agree on no rate");
+        for (at = 0u; at < 5u; at++)
+            TEST_ASSERT_EQ(boot_rate_add(&run, spoiled[at] * 1000ULL), 0ULL, "four windows are too few");
+        TEST_ASSERT_EQ(boot_rate_add(&run, 2002000000ULL), 2000000000ULL, "two spoiled a little move it no way");
     }
 
     e.calls = 0u;

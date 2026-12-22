@@ -21,7 +21,7 @@
 
 #define KSTACK_PAGE_SIZE 4096u
 
-/* Allocate `pages` usable pages plus the guard. Returns the direct-map address
+/* Allocate `pages` usable pages, all zero, plus the guard. Returns the direct-map address
  * of the LOWEST usable byte (the guard is the page below it), or 0 when no run
  * or no guard is available (logged). `label` names the guard in a fault report
  * and must outlive the stack (a string literal). */
