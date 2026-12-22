@@ -279,6 +279,8 @@ def main() -> int:
                             _finish(p, script_out[p], [got[p][k] for k in range(want[p])])
                     if p in results:
                         finished += 1
+                        if results[p][1]:
+                            passed_now(p)
                         print(f"run-all: [{finished}/{total}] {time.monotonic() - t0:.0f} s "
                               f"{'ok' if results[p][1] else 'FAILED'} {p.name}", file=sys.stderr, flush=True)
                 if cancel_sig[0]:
@@ -293,6 +295,24 @@ def main() -> int:
                         time.sleep(0.05)
                     return 128 + cancel_sig[0]   # leaving the pool waits for every thread's group and tag kill
         return 0
+
+    # RUN_ALL_RECEIPTS names the file of receipts: a test file that passed on the same content of all it can reach
+    # (reach.py) is not run again. Only the push sets it; a run by hand, or with no readable receipts, runs everything.
+    stands: list[pathlib.Path] = []
+    if env.get("RUN_ALL_RECEIPTS"):
+        sys.path.insert(0, str(here))
+        import reach
+        receipts, reached = reach.Receipts(pathlib.Path(env["RUN_ALL_RECEIPTS"])), reach.Reach(repo)
+        keys = {p: reached.key(p.relative_to(repo).as_posix()) for p in files}
+        stands = [p for p in files if receipts.stands(p.name, keys[p])]
+        files = [p for p in files if p not in stands]
+        print(f"run-all: {len(files)} files to run, {len(stands)} passed on the same content", file=sys.stderr, flush=True)
+
+        def passed_now(p: pathlib.Path) -> None:
+            receipts.add(p.name, keys[p])
+    else:
+        def passed_now(p: pathlib.Path) -> None:
+            pass
 
     if rc_cancel := _run_files(files, jobs):
         return rc_cancel
@@ -313,8 +333,11 @@ def main() -> int:
         body = "\n".join(f"       | {ln}" for ln in out.rstrip("\n").splitlines())
         ok_line = f"  ok   {label} (pytest: {summary})" if summary else f"  ok   {label}"
         print(ok_line if ok else (f"  FAIL {label}\n{body}" if body else f"  FAIL {label}"))
-    print(f"== {passed} passed, {failed} failed ==")
-    return 0 if failed == 0 and passed > 0 else 1
+    for p in stands:
+        print(f"  same {p.name}: passed before on the same content, not run")
+    also = f", {len(stands)} not run (passed on the same content)" if stands else ""
+    print(f"== {passed} passed, {failed} failed{also} ==")
+    return 0 if failed == 0 and passed + len(stands) > 0 else 1
 
 
 if __name__ == "__main__":

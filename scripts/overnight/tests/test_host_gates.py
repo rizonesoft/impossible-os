@@ -45,7 +45,7 @@ def test_refusal_a_missing_gate_is_not_a_skip():
 
 
 def test_every_listed_gate_exists_and_prepush_fires_on_sources():
-    assert len(GATES) == 6
+    assert len(GATES) == 5
     assert all((REPO / g).is_file() for g in GATES)
     hook = (REPO / ".githooks/pre-push").read_text()
     assert "scripts/host-gates.sh" in hook
@@ -55,6 +55,15 @@ def test_every_listed_gate_exists_and_prepush_fires_on_sources():
         assert re.search(pattern, path), path
     assert not re.search(pattern, "docs/x.md")
     assert not re.search(pattern, "todo/x.md")
+
+
+def test_no_host_gate_needs_the_kernel_build_and_the_object_check_follows_it():
+    """An interrupted build left no object, and the push was refused for it (2026-12-23)."""
+    for gate in GATES:
+        assert "build/kernel/" not in (REPO / gate).read_text(), gate
+    hook = (REPO / ".githooks/pre-push").read_text()
+    check = hook.index('tools/atomic-claim-check/check.sh" --required')
+    assert hook.index("CI_PARITY=1 TIMEOUT=") < hook.index("CI-parity: PASS") < check
 
 
 if __name__ == "__main__":

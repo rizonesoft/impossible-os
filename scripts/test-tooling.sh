@@ -755,7 +755,7 @@ else
     t_fail "heavy.sh runs the job directly when bosun is not installed (rc=$HV_RC)"
 fi
 HV_SITES=0
-grep -qF 'heavy.sh" bash "$REPO_ROOT/scripts/overnight/tests/run-all.sh"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
+grep -qF 'heavy.sh" bash "$REPO_ROOT/scripts/hooks/run-at-commit.sh"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh" bash "$REPO_ROOT/scripts/test-tooling.sh"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh "${CI_PARITY_LOCKED[@]}"' "$REPO_ROOT/.githooks/pre-push" && HV_SITES=$((HV_SITES + 1))
 grep -qF 'heavy.sh bash scripts/build.sh' "$REPO_ROOT/scripts/hooks/pre-push" && HV_SITES=$((HV_SITES + 1))

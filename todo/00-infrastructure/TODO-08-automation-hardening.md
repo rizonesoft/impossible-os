@@ -2062,14 +2062,16 @@ The runner batches several sections' fixes into one commit per round, so every s
 
 `.githooks/pre-push` runs all of `scripts/overnight/tests/run-all.sh` for any change in `scripts/overnight/control-plane-manifest.txt` (`RUNNER_SUITE_AT_COMMIT=1` also runs it at commit). The tooling pack already runs only the nested suites a changed path can reach (`TEST_TOOLING_CHANGED_PATHS`); the runner suite has no such scope.
 
-- [ ] `run-all.sh` takes the pushed paths and runs only the suites whose imports or named files reach one of them, naming every skipped suite in its summary
-  - With the path list absent, empty or unreadable every suite runs, as now; CI passes none and keeps full coverage
-- [ ] A change to `run-all.sh`, `run_all.py`, `conftest.py` or the reach map itself runs every suite
-- [ ] Regression: a push touching only `scripts/mechanics.py` runs the mechanics, review-gate and review-spawn suites and skips the lane lifecycle suites; a push touching the reach map runs all
-- [ ] The push suite judges the pushed commit, not the working tree: it runs over an export of the pushed head, as the commit-time copy runs over the staged tree (`.githooks/lib/staged-tree.sh`)
+- [x] The push runs only the test files whose reach changed since they last passed, and names every other one in its summary
+  - `scripts/overnight/tests/reach.py` derives the reach from what a test names and imports; `RUN_ALL_RECEIPTS` names the receipts, and without them, or with an unreadable file, every test file runs
+  - A name put together at run time is not seen, so a receipt counts for 7 days only
+- [x] A change to `run-all.sh`, `run_all.py`, `conftest.py` or `reach.py` itself runs every test file
+- [x] Regression (`test_suite_receipts.py`): a change runs the files that reach it and no other, a change to the reach map runs all, and a failure, an old receipt and an unreadable one skip nothing
+- [x] The push suite judges the pushed commit, not the working tree: `scripts/hooks/run-at-commit.sh` runs it over an export of the pushed head
   - On 2026-12-08 and 12-09 three main pushes failed `test_stub_lint_coverage.py` on a symbol reference in uncommitted TODO text, and the lane lifecycle suites ran uncommitted `lanes.py`; each retry cost about 40 minutes
-  - The commit-time lint Check 7 has the same flaw for a partly staged TODO: it excludes files outside the commit but reads a staged file from the working tree, so uncommitted text in it moves the population (2026-12-09, TODO-11 section 37)
-- [ ] The suites that do run go side by side within a processor budget, and one that passed on the same inputs is skipped by its receipt
+- [ ] The commit-time lint Check 7 judges a partly staged TODO by its staged text
+  - It excludes files outside the commit but reads a staged file from the working tree, so uncommitted text in it moves the population (2026-12-09, TODO-11 section 37)
+- [x] The suites that do run go side by side, three at a time within one bosun slot, and one that passed on the same inputs is skipped by its receipt
   - On 2026-12-22 a push of 62 commits took 33 minutes to be refused, and the next was past 45 minutes in this suite with a load of 41 on 6 processors
   - Part of it is done: since 2026-12-23 the batches of one file run side by side and the suite prints each file as it ends
   - A push that was cut short does not start over: the receipt of a file that passed stands for the same content

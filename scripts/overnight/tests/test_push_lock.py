@@ -275,5 +275,5 @@ def test_a_queue_that_never_ends_is_bounded(tmp_path, monkeypatch):
 
 def test_the_runner_suite_waits_its_turn_like_the_other_heavy_gates():
     hook = (SCRIPTS.parent / ".githooks/pre-push").read_text()
-    runs = [ln for ln in hook.splitlines() if "run-all.sh" in ln and not ln.lstrip().startswith("#")]
-    assert runs and all("scripts/hooks/heavy.sh" in ln for ln in runs), runs
+    calls = [ln for ln in hook.replace("\\\n", " ").splitlines() if "run-all.sh" in ln and not ln.lstrip().startswith("#")]
+    assert calls and all("scripts/hooks/heavy.sh" in ln for ln in calls), calls

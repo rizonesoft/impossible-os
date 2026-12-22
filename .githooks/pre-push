@@ -373,7 +373,15 @@ if [ -f "$CP_MATCH" ]; then
     echo ""
     echo "Pre-push: control-plane change in this push -- gating on the runner suite:"
     printf '%s\n' "$CP_HITS" | sort -u | sed 's/^/  touched: /'
-    if ! bash "$REPO_ROOT/scripts/hooks/heavy.sh" bash "$REPO_ROOT/scripts/overnight/tests/run-all.sh"; then
+    # The suite runs over the pushed commit's files, and a test file that passed on the same content of all it can
+    # reach is not run again (scripts/overnight/tests/reach.py), so a push that was cut short goes on where it stopped.
+    CP_OID=""
+    while IFS=' ' read -r _l _loid _r _roid; do
+      case "${_loid:-}" in *[!0]*) CP_OID="$_loid"; break ;; esac
+    done <<< "$PUSH_RECORDS"
+    if ! RUN_ALL_RECEIPTS="$REPO_ROOT/.claude/state/runner-suite-receipts.json" STAGED_TREE_TIMEOUT=3400 \
+         bash "$REPO_ROOT/scripts/hooks/heavy.sh" bash "$REPO_ROOT/scripts/hooks/run-at-commit.sh" "${CP_OID:-HEAD}" \
+         scripts/overnight/tests/run-all.sh; then
       echo ""
       echo -e "\033[31mRunner test suite failed -- push blocked\033[0m"
       echo "  A control-plane change did not pass the overnight-runner tests."
@@ -559,6 +567,12 @@ else
   CI_PARITY_RC=$?
   if [ "$CI_PARITY_RC" = "0" ]; then
     echo -e "\033[32m  CI-parity: PASS\033[0m"
+    # It disassembles the object that build just made. As a host gate it ran before the build and refused a push
+    # on 2026-12-23 because an interrupted build had left no object.
+    if ! bash "$REPO_ROOT/tools/atomic-claim-check/check.sh" --required; then
+      echo "Pre-push: the atomic claim check failed on the object just built. CI would go red on this push." >&2
+      exit 1
+    fi
   elif [ "$CI_PARITY_RC" = "75" ] && [ "${#CI_PARITY_LOCKED[@]}" -gt 0 ]; then
     echo -e "\033[33m  CI-parity SKIPPED: another test run held $CI_PARITY_LOCK for 600s\033[0m"
   else

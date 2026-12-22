@@ -61,7 +61,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T35 §9`  | Review follow-up: Two Alternating Registry Journals                                            | none  |    15 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none  |   103 |
 | [x]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none  |    47 |
-| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                        | none  |     6 |
+| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                        | none  |     7 |
 | [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                   | none  |     7 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                            | none  |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                    | none  |     6 |
@@ -514,4 +514,4 @@ The ARM64 port, then the three boards, one image for all of them (operator, 2026
 | [ ]  | `D16 T04 §27` | Proof on Real Boards                      | bare-metal |     7 |
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 
-<!-- track: end sha256=4c5649701f2ea8950321da128998af92e717306dad9985c3f7b4d2b5c6cd60c4 -->
+<!-- track: end sha256=50ad22b478f5fc36b04ea6b579aa77c56ab101b7859a046b6b652eb98b3e8a61 -->
