@@ -1728,6 +1728,80 @@ static void test_ata_unended_command(void)
     }
 }
 
+/* A good master with a slave that shows s_ata_quiet, before its data (s_ata_unended_words 0) or after. */
+static int s_ata_slave_selected;
+static uint32_t s_ata_pair_words;                   /* of the command under way, still to be read */
+static uint8_t ata_pair_port_in(uint16_t port)
+{
+    if (s_ata_quiet_resets != 0)
+        return ata_after_reset_in(port);
+    if (port != 0x1F7u)
+        return 0x00u;
+    s_ata_unended_reads++;
+    if (s_ata_pair_words)
+        return 0x48u;
+    return s_ata_slave_selected ? s_ata_quiet : 0x40u;
+}
+
+static void ata_pair_port_out(uint16_t port, uint8_t val)
+{
+    ata_quiet_port_out(port, val);
+    if (port == 0x1F6u)
+        s_ata_slave_selected = (val & 0x10u) != 0;
+    if (port == 0x1F7u)
+        s_ata_pair_words = val != 0xECu ? 0u : s_ata_slave_selected ? s_ata_unended_words : 256u;
+}
+
+static uint16_t ata_pair_word_in(uint16_t port)
+{
+    (void)port;
+    s_ata_pair_words--;
+    return 1u;
+}
+
+/* What the probe of the slave leaves behind does not hold up the master's first command. */
+static void test_ata_failed_slave_holds_up_no_master(void)
+{
+    static const struct ata_test_io io = { ata_pair_port_in, ata_pair_port_out, ata_fake_stall, ata_pair_word_in, 0 };
+    static const struct { uint8_t status; uint32_t words, answered, resets, looks; } rows[] = {
+        { 0x80u, 0u, 2u, 1u, 0u },          /* busy for good */
+        { 0x40u, 0u, 2u, 1u, 0u },          /* its data never comes */
+        { 0x49u, 0u, 2u, 1u, 2u },          /* refused, and asking for data: before it, and after */
+        { 0x49u, 256u, 2u, 1u, 2u },
+        { 0x48u, 256u, 2u, 1u, 0u },        /* read, and still asking to be read */
+        { 0x80u, 256u, 2u, 1u, 0u },        /* read, and then busy for good */
+        { 0x41u, 0u, 2u, 0u, 1u },          /* refused, and done */
+        { 0xFFu, 0u, 1u, 0u, 1u },          /* not there, on a floating bus */
+    };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    uint32_t i, answered, reads;
+    int rc;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_fake_diag = 0x01u;
+    s_ata_fake_head = 0xA0u;
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        ata_test_set_io(&io);
+        (void)ata_test_state(0);
+        s_ata_quiet_resets = 0;
+        s_ata_pair_words = 0;
+        s_ata_quiet = rows[i].status;
+        s_ata_unended_words = rows[i].words;
+        answered = ata_test_probe();
+        (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 100u);
+        s_ata_unended_reads = 0;
+        rc = ata_flush();
+        reads = s_ata_unended_reads;
+        ata_test_set_io((const struct ata_test_io *)0);
+        (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+        TEST_ASSERT_EQ(answered, rows[i].answered, "drives that answered");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)rc, 0ull, "the master's first command runs");
+        TEST_ASSERT_EQ(s_ata_quiet_resets, rows[i].resets, "after a reset where the slave needs one");
+        TEST_ASSERT(rows[i].resets == 0 || reads == rows[i].looks, "with no wait before it");
+    }
+}
+
 /* A channel busy until reset that notes when the reset was asserted, when it
  * was released, and when a status register was first read after that. With
  * s_ata_srst_slow set it stays busy after the reset until that is cleared, or
@@ -2370,6 +2444,8 @@ void test_register_storage(void)
     test_suite_register_cat("Storage: late ATA data answers no other command",
                             test_ata_late_data_answers_no_other_command, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command that never ended", test_ata_unended_command, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: a failed ATA slave holds up no master",
+                            test_ata_failed_slave_holds_up_no_master, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

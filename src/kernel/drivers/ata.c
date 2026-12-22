@@ -473,12 +473,23 @@ static void ata_report_reset(int reset)
     klog(LOG_WARN, "ata", "channel was not idle (status 0x%x); reset it", (uint64_t)(uint32_t)reset);
 }
 
-/* A command failed and the disk is not busy: it has ended, unless the disk still asks for data. That
- * goes by itself or not at all, so the next command looks once and then resets. */
+/* Every command that fails, the probe's too, leaves the channel through one of these two, so that
+ * the next command waits for nothing that cannot come. */
+
+/* The disk is not busy and reports an error: the command has ended, unless the disk still asks for
+ * data. That goes by itself or not at all, so the next command looks once and then resets. */
 static int ata_command_failed(uint8_t status)
 {
     if (status & ATA_SR_DRQ)
         s_ata_channel_state = ATA_CH_STUCK;
+    return -1;
+}
+
+/* Only a reset ends the command. */
+static int ata_command_abandoned(uint8_t status)
+{
+    s_ata_stuck_status = status;
+    s_ata_channel_state = ATA_CH_RESET_DUE;
     return -1;
 }
 
@@ -500,9 +511,7 @@ static int ata_wait_drq(uint64_t deadline)
             return 0;
     } while (ata_poll_again(deadline, &polls));
 
-    s_ata_stuck_status = status;
-    s_ata_channel_state = ATA_CH_RESET_DUE;
-    return -1;  /* timeout */
+    return ata_command_abandoned(status);
 }
 
 /* Wait for the command to end. One that ran out of time leaves the channel due for a reset when
@@ -522,9 +531,7 @@ static int ata_end_command(const struct ata_txn *txn, int reading)
     } else if (!(status & ATA_SR_DRQ) || (status & (ATA_SR_ERR | ATA_SR_DF))) {
         return ata_command_failed(status);
     }
-    s_ata_stuck_status = status;
-    s_ata_channel_state = ATA_CH_RESET_DUE;
-    return -1;
+    return ata_command_abandoned(status);
 }
 
 
@@ -541,6 +548,7 @@ static uint32_t s_ata_usable;
  * with ERR/DF, so a disk is present but unusable. */
 static int ata_identify_drive(uint8_t drive_num)
 {
+    static const struct ata_txn no_deadline = { 0, ATA_NO_RESET };
     uint8_t select = (drive_num == 0) ? ATA_MASTER : ATA_SLAVE;
     uint16_t identify_data[256];
     uint8_t status;
@@ -571,6 +579,7 @@ static int ata_identify_drive(uint8_t drive_num)
     if (ata_wait_bsy() < 0) {
         klog(LOG_ERROR, "ata", "drive %u: stuck busy after IDENTIFY",
              (uint64_t)drive_num);
+        (void)ata_command_abandoned(inb(ATA_STATUS));
         return BOOT_PROBE_FAILED;
     }
 
@@ -591,7 +600,7 @@ static int ata_identify_drive(uint8_t drive_num)
 
     /* The data counts once the command has ended without error (ata_read_sectors_locked). */
     ata_delay();
-    if (ata_command_result(ata_read_status, 0) != 0) {
+    if (ata_end_command(&no_deadline, 1) != 0) {
         klog(LOG_ERROR, "ata", "drive %u: IDENTIFY did not end (status 0x%x)",
              (uint64_t)drive_num, (uint64_t)inb(ATA_STATUS));
         return BOOT_PROBE_FAILED;
@@ -657,6 +666,12 @@ static void ata_probe_drives(void)
             klog(LOG_WARN, "ata", "ATA slave identified but not supported for I/O");
         if (rc == BOOT_PROBE_FAILED)
             break;
+    }
+    /* The next command reads the status before it selects a drive, and a slave that is not there
+     * may read as busy for good. */
+    if (s_ata_channel_state == ATA_CH_READY) {
+        outb(ATA_DRIVE_HEAD, ATA_MASTER);
+        ata_delay();
     }
 }
 
