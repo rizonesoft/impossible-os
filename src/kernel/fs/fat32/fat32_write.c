@@ -303,6 +303,8 @@ static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir,
  *
  * A case-only difference between the requested name and dst's stored long name
  * keeps the stored spelling. */
+#define RENAME_REPLACE_SLOTS 16     /* src's run and dst: 4 sectors at most, and their FAT links */
+
 static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
                                 const struct fat32_dirent_loc *src,
                                 const struct fat32_dirent_loc *dst, const char *new_name)
@@ -334,8 +336,10 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
             goto out;
     }
 
-    /* src's data and chain must be on the device before anything can publish it. */
-    if (scache_flush(vol) != 0)
+    /* src's data and chain must be on the device before anything can publish it. Sectors the
+     * device keeps refusing hold their slots: with too few left, src's or dst's could be
+     * thrown out between the steps below, and a switch that fails could not be undone. */
+    if (scache_flush(vol) != 0 || !scache_has_room(vol, RENAME_REPLACE_SLOTS))
         goto out;
 
     /* Whatever can fail without losing anything fails here. Reading dst's sector now,
@@ -589,6 +593,7 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
+    struct fat32_dir_entry was = *de;
     uint32_t fc = ((uint32_t)de->first_cluster_hi << 16)
                 | (uint32_t)de->first_cluster_lo;
     uint32_t keep_last = 0;   /* last kept cluster of a shrink, 0 = none */
@@ -642,9 +647,8 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
     }
 
     /* The entry reaches the device BEFORE any cluster returns to the
-     * free pool, as in fat32_delete_file_vol. fat32_write_sectors_multi
-     * writes straight to the device and touches the cache only after
-     * the write succeeded, so a -1 here changed nothing anywhere. Its
+     * free pool, as in fat32_delete_file_vol. Unless the device has the
+     * change, the entry is put back as it was and nothing is freed. Its
      * success is the ordering point: the frees below only dirty the
      * cache, which reaches the device after this write. (A volatile
      * DEVICE cache can still reorder them: that barrier is the FAT32
@@ -655,7 +659,8 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
         de->first_cluster_lo = 0;
     }
     de->file_size = new_size;
-    if (fat32_write_sectors_multi(vol, sector, 1, buf) != 0) {
+    if (fat32_dir_change_entry(vol, sector, (uint32_t)((uint8_t *)de - buf), &was, buf) !=
+        FAT32_ENTRY_LANDED) {
         fat32_run_list_free(&runs);
         return -1;
     }
@@ -854,14 +859,8 @@ int fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const 
         filetime_to_dos_datetime(filetime_from_unix_seconds(atime_p->seconds), tz_bias, &date, &time);
         de->access_date = date;
     }
-    rc = fat32_write_dir_sector(vol, sector, buf);
-    if (rc == 0 && fat32_dir_flush_entry(vol, sector, (uint32_t)((uint8_t *)de - buf), &was, de) !=
-                   FAT32_ENTRY_LANDED) {
-        *de = was;
-        (void)fat32_write_dir_sector(vol, sector, buf);
-        scache_told(vol, sector);
-        rc = -1;
-    }
+    rc = fat32_dir_change_entry(vol, sector, (uint32_t)((uint8_t *)de - buf), &was, buf) ==
+         FAT32_ENTRY_LANDED ? 0 : -1;
     /* Attributes and times only: the names and their windows stand. */
     if (attributes != 0 && vol->dir_cached_cluster == f->dir_cluster)
         fat32_dir_listing_drop(vol);

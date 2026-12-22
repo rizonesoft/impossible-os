@@ -676,14 +676,34 @@ int fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
     uint8_t buf[512];
     const uint8_t *there = buf + offset;
 
-    if (scache_flush(vol) == 0)
+    int rc = scache_flush_watch(vol, sector, buf);
+
+    if (rc == 0)
         return FAT32_ENTRY_LANDED;
-    /* Around the cache, which holds what was meant to be written. */
-    if (blkdev_read(vol->dev, sector, 1, buf) != 0)
+    /* The flush has the device's answer, or got none: ask then, around the cache, which
+     * holds what was meant to be written. An answer in hand is never asked for again. */
+    if (rc < 0 && blkdev_read(vol->dev, sector, 1, buf) != 0)
         return FAT32_ENTRY_UNKNOWN;
     if (__builtin_memcmp(there, after, sizeof(*after)) == 0)
         return FAT32_ENTRY_LANDED;
     return __builtin_memcmp(there, before, sizeof(*before)) == 0 ? FAT32_ENTRY_NOT_LANDED : FAT32_ENTRY_UNKNOWN;
+}
+
+int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
+                           const struct fat32_dir_entry *was, uint8_t *buf)
+{
+    struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[offset];
+    int landed;
+
+    if (fat32_write_dir_sector(vol, sector, buf) != 0)
+        return FAT32_ENTRY_NOT_LANDED;
+    landed = fat32_dir_flush_entry(vol, sector, offset, was, de);
+    if (landed != FAT32_ENTRY_LANDED) {
+        *de = *was;
+        (void)fat32_write_dir_sector(vol, sector, buf);
+        scache_told(vol, sector);
+    }
+    return landed;
 }
 
 int fat32_dir_flush_loc(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
@@ -2363,14 +2383,14 @@ int fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf
 /* Point `f`'s entry at its first data cluster `cluster` (the file had none), and when
  * `new_size` is not 0 record that size in the same sector write, so a first write that
  * fits its cluster publishes both at once. 0 when the entry now names `cluster`; -1 when
- * nothing was written; FAT32_LINK_UNSURE when the entry's write failed, so the disk may or
+ * it does not, here or on the disk; FAT32_LINK_UNSURE when the disk may or
  * may not name `cluster`: the caller keeps the cluster and the volume is marked for
  * repair, so no clean marker is set over the space it may leave lost. */
 int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
                              uint32_t new_size)
 {
     uint8_t *buf = (uint8_t *)kmalloc(512);
-    struct fat32_dir_entry *de;
+    struct fat32_dir_entry *de, was;
     uint32_t sector, off;
     int rc = -1;
 
@@ -2378,13 +2398,15 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
         return -1;
     if (fat32_own_entry(vol, f, buf, &sector, &off) == 0) {
         de = (struct fat32_dir_entry *)&buf[off];
+        was = *de;
         de->first_cluster_hi = (uint16_t)(cluster >> 16);
         de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
         if (new_size != 0) {
             de->file_size = new_size;
             fat32_stamp_modify(de);
         }
-        rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : FAT32_LINK_UNSURE;
+        rc = fat32_dir_change_entry(vol, sector, off, &was, buf);
+        rc = rc == FAT32_ENTRY_LANDED ? 0 : rc == FAT32_ENTRY_NOT_LANDED ? -1 : FAT32_LINK_UNSURE;
         if (rc == FAT32_LINK_UNSURE)
             fat32_ask_repair(vol);   /* the caller keeps the cluster: fsck reclaims it */
     }
@@ -2488,7 +2510,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
 int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size)
 {
     uint8_t *buf = (uint8_t *)kmalloc(512);
-    struct fat32_dir_entry *de;
+    struct fat32_dir_entry *de, was;
     uint32_t sector, off;
     int rc = -1;
 
@@ -2496,9 +2518,10 @@ int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32
         return -1;
     if (fat32_own_entry(vol, f, buf, &sector, &off) == 0) {
         de = (struct fat32_dir_entry *)&buf[off];
+        was = *de;
         de->file_size = new_size;
         fat32_stamp_modify(de);
-        rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : -1;
+        rc = fat32_dir_change_entry(vol, sector, off, &was, buf) == FAT32_ENTRY_LANDED ? 0 : -1;
     }
     kfree(buf);
     return rc;

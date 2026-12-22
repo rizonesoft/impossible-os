@@ -127,6 +127,7 @@ typedef struct {
     uint8_t  dirty;        /* 1 = modified, needs write-back; or SCACHE_MEMORY_ONLY */
     uint8_t  dir;          /* 1 = written as directory entries (fat32_write_dir_sector) */
     uint8_t  told;         /* 1 = its writer already knows these bytes did not land */
+    uint8_t  stuck;        /* 1 = writing it to free the slot failed; its writer is yet to hear */
 } scache_entry_t;
 
 /* Modified and never to be written: what a sealed rename left in the cache. The slot stays,
@@ -396,14 +397,23 @@ int      fat32_label_from_field(const uint8_t *raw, char *label);
 void     fat32_short_name_to_str_cp(const uint8_t *raw, uint32_t cp, int lower, char *out);
 void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);
 
-/* Sector cache. scache_flush returns 0 when every dirty sector reached
- * blkdev_write, -1 when any write failed (failed slots stay dirty for
- * retry) -- mid-sequence callers may ignore it, durability boundaries
- * (fat32_flush_disk -> vfs_flush) must not. */
+/* Sector cache. scache_flush writes every dirty sector and returns 0 when the device has all
+ * of them but the directory sectors whose failure was already reported, or that
+ * scache_told names: those stay dirty and are tried at each flush. -1 when any other write
+ * failed, when a volume takes no writes, and for as long as a FAT sector is owed. So 0
+ * orders what the caller wrote since its last flush, and says nothing of older directory
+ * changes: a caller that needs the whole volume on the device (a flush the user asked for,
+ * an unmount, a repair, a rename to a free name) uses scache_flush_all. Sectors kept in
+ * memory only (scache_keep_in_memory) count in neither. */
 int      scache_flush(struct fat32_volume *vol);
 void     scache_keep_in_memory(struct fat32_volume *vol);
 /* As scache_flush, but -1 for as long as anything is owed, whoever was told of it. */
 int      scache_flush_all(struct fat32_volume *vol);
+/* As scache_flush, but 1 in place of -1 when the write of `sector` failed and the device
+ * could be read back: `device` (512 bytes) then holds what is there. */
+int      scache_flush_watch(struct fat32_volume *vol, uint32_t sector, uint8_t *device);
+/* 1 when at least `slots` slots are free or can be taken without a write. */
+int      scache_has_room(const struct fat32_volume *vol, int slots);
 /* The writer of the directory sector knows its bytes may not land: no later flush of
  * another operation fails over them. */
 void     scache_told(struct fat32_volume *vol, uint32_t sector);
@@ -636,6 +646,10 @@ int      fat32_dir_rewrite_entry(struct fat32_volume *vol,
 #define FAT32_ENTRY_LANDED      0
 #define FAT32_ENTRY_NOT_LANDED  (-1)
 #define FAT32_ENTRY_UNKNOWN     (-2)
+/* Write `buf`, the sector with one entry changed from `was`, and say whether the device has the
+ * change. Unless it has, the entry is put back as it was, owed to the device. */
+int      fat32_dir_change_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
+                                const struct fat32_dir_entry *was, uint8_t *buf);
 int      fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
                                const struct fat32_dir_entry *before, const struct fat32_dir_entry *after);
 int      fat32_dir_flush_loc(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,

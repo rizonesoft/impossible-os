@@ -462,6 +462,33 @@ static int drop_one_name(struct fat32_volume *vol, struct fsck_name *name, const
     return 0;
 }
 
+#define FSCK_MAX_DEPTH 1024u    /* no path of FAT32_MAX_NAME parts goes deeper */
+
+/* 1 when `upper` is `dir` or a directory above it, by the ".." entries. 0 when it is not, or
+ * when they cannot be followed to the root. */
+static int holds_directory(struct fat32_volume *vol, uint32_t upper, uint32_t dir, uint32_t max_cluster)
+{
+    uint8_t buf[512];
+    uint32_t depth;
+
+    if (upper == vol->bpb.root_cluster)
+        return 1;
+    for (depth = 0; depth < FSCK_MAX_DEPTH && dir != vol->bpb.root_cluster; depth++) {
+        const struct fat32_dir_entry *up = (const struct fat32_dir_entry *)&buf[32];
+
+        if (dir == upper)
+            return 1;
+        if (dir < 2 || dir >= max_cluster ||
+            fat32_read_sector(vol, cluster_to_sector(vol, dir), buf) != 0 ||
+            __builtin_memcmp(up->name, "..         ", 11) != 0 || !(up->attr & FAT32_ATTR_DIRECTORY))
+            return 0;
+        dir = ((uint32_t)up->first_cluster_hi << 16) | up->first_cluster_lo;
+        if (dir == 0)           /* the root, by its number here */
+            return 0;
+    }
+    return 0;
+}
+
 /* scan_directory: read one directory's entries (its own chain is already
  * marked in `visited`), marking every file chain it names and putting each
  * subdirectory reached for the first time on `q`. Returns the count of
@@ -472,8 +499,9 @@ static int drop_one_name(struct fat32_volume *vol, struct fsck_name *name, const
  * A directory entry naming a directory already walked is a second path into
  * it: a cycle (an entry pointing back at an ancestor, or the root) or a
  * directory shared by two parents. It is never descended again, which is what
- * keeps a cyclic tree from walking forever; repair drops the entry, since the
- * directory and everything under it stay reachable through the first path. */
+ * keeps a cyclic tree from walking forever. Repair drops the entry of a cycle,
+ * since no directory can hold itself. A directory with two parents is refused:
+ * nothing says which of the two names is its own. */
 static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                                uint8_t *dir_seen, uint8_t *dir_chain,
                                struct fsck_names *names, struct fsck_rename *rn, uint32_t dir_cluster,
@@ -613,6 +641,12 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     owner = -1;
                 }
             }
+            if (owner == 0 && again && (de->attr & FAT32_ATTR_DIRECTORY) && bitset_test(dir_seen, fc) &&
+                !holds_directory(vol, fc, dir_cluster, max_cluster)) {
+                klog(LOG_WARN, "fsck", "directory at cluster %u is named by two directories; "
+                     "nothing is dropped", (uint64_t)fc);
+                owner = -1;
+            }
             if (owner < 0) {
                 *traversal_failed = 1;
                 if (fix)
@@ -630,7 +664,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                          (uint64_t)fc);
                 else
                     klog(LOG_WARN, "fsck", "directory at cluster %u reached twice "
-                         "(a cycle or a shared directory)", (uint64_t)fc);
+                         "(a cycle)", (uint64_t)fc);
                 if (fix) {
                     struct fat32_dirent_loc loc;
 

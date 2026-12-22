@@ -1098,6 +1098,14 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] `fat32_set_basic` (attributes and times in one entry write) settles a failed write by the same rule: the entry's sector landed, torn or not at all
   - Today it puts the old entry back in the cache only, while the device may hold the new or a torn one until a later flush (02-kernel-core/TODO-35 section 10 review). Test: each of the three outcomes, then remount and read the entry.
 - [x] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
+- [x] Round 1: a replace is refused while owed sectors leave fewer than 16 slots, so its source can always be put back (`FAT32: a failed replace keeps its source`)
+- [x] Round 1: the entry is judged by the flush's own read-back; an answer in hand is never asked for again (same test)
+- [x] Round 1: every write, failed ones too, owes the device a sync, set in `fat32_dev_write` alone (`FAT32: a failed write still owes a sync`)
+- [x] Round 1: the repair drops a directory's second name only when it closes a cycle; two parents of one directory are refused (`FAT32: fsck keeps both names of a shared directory`)
+- [x] Round 1: size, first cluster, truncate and times go through `fat32_dir_change_entry`, which puts an unconfirmed change back (`FAT32: a failed size leaves one entry`)
+- [x] Round 1: a sector that takes no writes keeps its slot and another is taken, a clean one first (`FAT32: the sector cache keeps what did not land`)
+- [x] Round 1: the fault table reads the device right after the fault, asserts each repair's result and tears inside a changed entry
+- [x] Round 1: the header says what each flush promises, and a refilled slot starts with no old marks
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

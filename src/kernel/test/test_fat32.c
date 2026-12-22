@@ -59,6 +59,7 @@ struct fx_volume {
     uint32_t             fail_read_skip;    /* reads of that LBA to let through first */
     int                  fail_read_once;    /* the failing read disarms the fault */
     uint64_t             fail_write_lba;    /* FX_NO_FAULT when disarmed */
+    uint32_t             fail_write_more;   /* and as many sectors after it */
     uint64_t             landed_fail_lba;   /* written, then reported failed; FX_NO_FAULT when disarmed */
     uint64_t             torn_fail_lba;     /* its first torn_bytes written, then reported failed */
     uint32_t             torn_bytes;
@@ -147,7 +148,8 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
 
     if (lba + count > fx->sectors)
         return -1;
-    if (fx->fail_write_lba >= lba && fx->fail_write_lba < lba + count)
+    if (fx->fail_write_lba != FX_NO_FAULT && fx->fail_write_lba < lba + count &&
+        lba <= fx->fail_write_lba + fx->fail_write_more)
         return -1;
     if (fx->torn_fail_lba >= lba && fx->torn_fail_lba < lba + count) {
         memcpy(fx->disk + fx->torn_fail_lba * 512u,
@@ -3035,6 +3037,8 @@ static const char *const fx_new_name = "a new file name.txt";
 
 struct fx_table_volume {
     uint32_t sub, kept, src, target, sector[2];
+    struct fat32_dir_entry entry;       /* the source's, and where in its cluster */
+    uint32_t entry_at;
 };
 
 /* The root fills one sector and six entries of a second; `split` puts the target there. A new
@@ -3060,6 +3064,9 @@ static void fx_table_setup(struct fx_volume *fx, struct fx_table_volume *tv, int
         fx_same_file(&b, &a);
         TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx->vol, &b), 0, "two names of one file");
     }
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, fx_src_name, &a), 1, "the source is found");
+    tv->entry = a.de;
+    tv->entry_at = a.byte_offset;
     tv->kept = fx_cluster_of(fx->vol, FX_ROOT_CLUSTER, "KEPT");
     tv->src = fx_cluster_of(fx->vol, FX_ROOT_CLUSTER, fx_src_name);
     tv->target = fx_cluster_of(fx->vol, FX_ROOT_CLUSTER, "TARGET.TXT");
@@ -3067,6 +3074,8 @@ static void fx_table_setup(struct fx_volume *fx, struct fx_table_volume *tv, int
     tv->sector[1] = cluster_to_sector(fx->vol, fat32_get_fat_entry(fx->vol, FX_ROOT_CLUSTER));
     fx_cold(fx);
 }
+
+static const filetime_t fx_table_time = { .seconds = 1000000000 };
 
 static int fx_table_run(struct fx_volume *fx, int op)
 {
@@ -3082,9 +3091,21 @@ static int fx_table_run(struct fx_volume *fx, int op)
     case OP_RMDIR:   return fat32_rmdir(fx->vol, FX_ROOT_CLUSTER, "KEPT");
     case OP_BASIC:
         fx_file_from_entry(fx, fx_src_name, &f);
-        return fat32_set_attr(fx->vol, &f, FAT32_ATTR_HIDDEN);
+        return fat32_set_basic(fx->vol, &f, NULL, &fx_table_time, NULL, FAT32_ATTR_HIDDEN);
     default:         return fat32_fsck(fx->vol, 1) == 0 ? 0 : -1;
     }
+}
+
+/* What the source's entry is after a change of its attributes and time: all of it, or none. */
+static void fx_table_basic(struct fat32_volume *vol, const struct fx_table_volume *tv, int rc)
+{
+    struct fat32_dirent_loc at;
+
+    TEST_ASSERT_EQ(fat32_dir_lookup(vol, FX_ROOT_CLUSTER, fx_src_name, &at), 1, "the changed file is found");
+    TEST_ASSERT_EQ((at.de.attr & FAT32_ATTR_HIDDEN) != 0, rc == 0, "the attribute is there only if reported");
+    TEST_ASSERT_EQ(at.de.modify_date != tv->entry.modify_date, rc == 0, "and so is the time");
+    if (rc != 0)
+        TEST_ASSERT_EQ(__builtin_memcmp(&at.de, &tv->entry, sizeof(at.de)), 0, "and no other byte differs");
 }
 
 /* The names of a volume after `op`; `rc` its result, or 1 when only what no fault may break is asked. */
@@ -3132,15 +3153,34 @@ static void fx_table_names(struct fat32_volume *vol, const struct fx_table_volum
     }
 }
 
+/* The power goes: the next mount has the device's bytes alone. The cluster its new name had
+ * before the repair, 0 for none. */
+static uint32_t fx_table_power_off(struct fx_volume *after, const struct fx_volume *fx,
+                                   const struct fx_table_volume *tv, int op, int rc)
+{
+    uint32_t made;
+
+    memcpy(after->disk, fx->disk, FX_SECTORS * 512u);
+    scache_invalidate(after->vol);
+    fat32_dir_cache_invalidate(after->vol);
+    after->vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+    after->vol->read_only = 0;
+    after->vol->mounted_read_only = 0;
+    made = fx_cluster_of(after->vol, FX_ROOT_CLUSTER, fx_new_name);
+    TEST_ASSERT_EQ(fat32_fsck(after->vol, 1), 0, "the next mount's repair succeeds");
+    fx_table_names(after->vol, tv, op, rc == 0 && !fx->vol->read_only ? 0 : 1);     /* sealed: either name */
+    after->vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    return made;
+}
+
 static void fx_table_case(struct fx_volume *after, int op, int split, uint32_t which, uint32_t from,
                           int mode, int reads, int lasts, int *fired)
 {
     struct fx_volume fx;
     struct fx_table_volume tv;
     struct fat32_file root;
-    struct fat32_dirent_loc src;
     struct vfs_node *n;
-    uint32_t made;
+    uint32_t made, there;
     int rc, owed;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -3150,7 +3190,8 @@ static void fx_table_case(struct fx_volume *after, int op, int split, uint32_t w
     fx.fault_from = from;
     fx.fault_to = lasts ? ~0u : from + 1u;
     fx.fault_landed = mode == 1 ? ~0u : 0u;
-    fx.fault_tear = mode == 2 ? 256u : 0u;
+    /* A tear falls inside the entry when it is one entry that changes. */
+    fx.fault_tear = mode != 2 ? 0u : op == OP_BASIC && which == 0u ? tv.entry_at + 16u : 256u;
     fx.fault_reads = reads;
     fx.fault_seen = 0u;
     fx.fault_lba = tv.sector[which];
@@ -3162,6 +3203,9 @@ static void fx_table_case(struct fx_volume *after, int op, int split, uint32_t w
     if (op != OP_REPAIR)
         fx_table_names(fx.vol, &tv, op, rc);
     made = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, fx_new_name);
+    there = fx_table_power_off(after, &fx, &tv, op, rc);
+    if (op == OP_CREATE || op == OP_MKDIR)
+        TEST_ASSERT(there == 0u || made == there, "a name the device has is not hidden, though not reported");
 
     if (made != 0u && op != OP_RENAME)
         TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, fx_new_name) != 0, "a name in use is taken");
@@ -3181,16 +3225,8 @@ static void fx_table_case(struct fx_volume *after, int op, int split, uint32_t w
         TEST_ASSERT(made == 0u || fx_cluster_of(fx.vol, tv.sub, "MORE.TXT") != made, "from clusters of its own");
     }
 
-    /* The power goes now: the next mount has the device's bytes alone. */
-    memcpy(after->disk, fx.disk, FX_SECTORS * 512u);
-    scache_invalidate(after->vol);
-    fat32_dir_cache_invalidate(after->vol);
-    after->vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
-    after->vol->read_only = 0;
-    after->vol->mounted_read_only = 0;
-    (void)fat32_fsck(after->vol, 1);
-    fx_table_names(after->vol, &tv, op, rc == 0 && !fx.vol->read_only ? 0 : 1);     /* sealed: either name */
-    after->vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    if (lasts)                          /* else the device is well: read below */
+        (void)fx_table_power_off(after, &fx, &tv, op, rc);
 
     fx.fault_lba = FX_NO_FAULT;
     if (!fx.vol->read_only) {
@@ -3199,10 +3235,14 @@ static void fx_table_case(struct fx_volume *after, int op, int split, uint32_t w
         if (op == OP_REPAIR && rc != 0)
             TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the next repair succeeds");
         fx_table_names(fx.vol, &tv, op, op == OP_REPAIR ? 0 : rc);
-        if (op == OP_BASIC && fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, fx_src_name, &src) == 1)
-            TEST_ASSERT_EQ((src.de.attr & FAT32_ATTR_HIDDEN) != 0, rc == 0, "the change is there only if reported");
-        TEST_ASSERT(fat32_fsck(fx.vol, 0) <= (op == OP_REPLACE && rc != 0 ? 1 : 0),
-                    "with nothing left to repair but a chain without a name");
+        if (op == OP_BASIC)
+            fx_table_basic(fx.vol, &tv, rc);
+        if (op == OP_CREATE || op == OP_MKDIR)
+            TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, fx_new_name), made, "the name stays as it was");
+        if (op != OP_REPLACE || rc == 0)
+            TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing left to repair");
+        else
+            TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "but a chain without a name");
     }
     fx_close(&fx);
 }
@@ -3232,8 +3272,8 @@ static void test_fat32_directory_write_fault_table(void)
 }
 
 /* The cache's own promises: with every slot modified and one sector refusing writes, that
- * sector's bytes are never the ones thrown out, and a slot whose write landed though reported
- * failed is free; a FAT sector of zeros is no dead directory entry, and stays owed. */
+ * sector's bytes are never the ones thrown out and another sector gives up its slot; one
+ * whose write landed though reported failed is free; a FAT sector of zeros is no dead directory entry, and stays owed. */
 static void test_fat32_cache_keeps_what_did_not_land(void)
 {
     struct fx_volume fx;
@@ -3258,8 +3298,8 @@ static void test_fat32_cache_keeps_what_did_not_land(void)
         fx.fault_landed = landed ? ~0u : 0u;
         fx.fault_lba = base;
         memset(buf, 0x77, sizeof(buf));
-        TEST_ASSERT_EQ(fat32_write_sector(fx.vol, base + SCACHE_SLOTS, buf) == 0, landed,
-                       "a slot is freed only when its bytes are on the device");
+        TEST_ASSERT_EQ(fat32_write_sector(fx.vol, base + SCACHE_SLOTS, buf), 0,
+                       "a sector that takes no writes costs no other its slot");
         TEST_ASSERT_EQ(fat32_read_sector(fx.vol, base, back), 0, "the sector reads");
         TEST_ASSERT_EQ(back[0], 0u, "as it was written");
         TEST_ASSERT_EQ(scache_flush(fx.vol) == 0, landed, "its writer hears of it");
@@ -3322,6 +3362,81 @@ static void test_fat32_rename_waits_for_what_is_owed(void)
         TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing to repair");
         fx_close(&fx);
     }
+}
+
+/* What a replace and the cache must hold on to when more than one thing fails. */
+static void test_fat32_replace_keeps_its_source(void)
+{
+    struct fx_volume fx;
+    struct fx_table_volume tv;
+    uint8_t buf[512];
+    uint32_t i;
+    int crowded;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    for (crowded = 0; crowded < 2; crowded++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_table_setup(&fx, &tv, OP_REPLACE, 1);
+        fx.fault_from = 0u;
+        fx.fault_to = ~0u;
+        if (crowded) {
+            /* All slots but one hold sectors that take no writes. */
+            memset(buf, 0x41, sizeof(buf));
+            fx.fail_write_lba = FX_SECTORS - SCACHE_SLOTS;
+            fx.fail_write_more = SCACHE_SLOTS - 1u;
+            for (i = 1; i < SCACHE_SLOTS; i++)
+                TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, FX_SECTORS - i, buf), 0, "a sector stays owed");
+            TEST_ASSERT(scache_flush(fx.vol) != 0, "its writer hears of it");
+            TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "and no one else");
+        } else {
+            fx.fail_read_skip = 1u;     /* the first read-back answers, the next would not */
+            fx.fault_reads = 1;
+        }
+        fx.fault_lba = tv.sector[1];
+        TEST_ASSERT(fx_table_run(&fx, OP_REPLACE) != 0, "a switch that did not land is no replace");
+        fx.fault_lba = FX_NO_FAULT;
+        fx.fail_read_lba = FX_NO_FAULT;
+        fx.fail_write_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, fx_src_name), tv.src, "the source has its name");
+        scache_flush_all(fx.vol);
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, fx_src_name), tv.src, "on the device too");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "TARGET.TXT"), tv.target, "as the target has its data");
+        fx_close(&fx);
+    }
+}
+
+/* The first half of a sector lands with a live change, the rest differs in dead entries: the
+ * cache owes nothing, and the device still owes the change a sync. */
+static void test_fat32_failed_write_owes_a_sync(void)
+{
+    struct fx_volume fx;
+    uint8_t buf[512];
+    uint32_t base;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    base = cluster_to_sector(fx.vol, 100u);
+    memset(buf, 0xE5, sizeof(buf));
+    memset(buf, 0x41, 32u);
+    TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, base, buf), 0, "one live entry");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    fx.vol->dirty_since_sync = 0;
+    memset(buf + 12, 0x42, 8u);
+    memset(buf + 481, 0x42, 31u);
+    TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, base, buf), 0, "it changes, and a dead one");
+    fx.fault_from = 0u;
+    fx.fault_to = ~0u;
+    fx.fault_tear = 256u;
+    fx.fault_lba = base;
+    (void)scache_flush(fx.vol);
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "nothing is owed");
+    TEST_ASSERT_EQ(fx.disk[base * 512u + 12u], 0x42u, "the change is on the device");
+    TEST_ASSERT_EQ(fx.vol->dirty_since_sync, 1u, "and the next flush syncs it");
+    fx.fault_lba = FX_NO_FAULT;
+    fx_close(&fx);
 }
 
 /* An entry torn between two chains can name a third file's cluster. It is not that file under
@@ -5689,10 +5804,10 @@ static void test_fat32_write_reports_only_recorded_bytes(void)
 }
 
 /* The first write to a chainless file points its entry at a new cluster. If that
- * directory write fails, the write must fail. The cluster must stay allocated:
- * the entry may have landed, and a freed cluster the disk still references
- * would be handed to the next file that allocates. */
-static void test_fat32_unlinked_first_cluster_fails_write(void)
+ * directory write fails, the write must fail. The cluster goes back only when the
+ * device shows the entry without it. When it cannot be asked the entry may have landed,
+ * and a freed cluster the disk still references would be handed to the next file. */
+static void fx_unlinked_first_cluster(int unknown)
 {
     struct fx_volume fx;
     struct fat32_file f;
@@ -5710,19 +5825,31 @@ static void test_fat32_unlinked_first_cluster_fails_write(void)
     free_before = fx_free_clusters(&fx);
     TEST_ASSERT_EQ(fx.vol->needs_repair, 0, "the volume starts with nothing to repair");
 
-    fx.fail_write_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.fault_from = 0u;
+    fx.fault_to = ~0u;
+    fx.fault_landed = unknown ? ~0u : 0u;
+    fx.fault_reads = unknown;
+    fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
     TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 3, (const uint8_t *)"42\n"), -1,
                    "a write whose cluster cannot be linked fails");
-    fx.fail_write_lba = FX_NO_FAULT;
-    TEST_ASSERT_EQ(fx.vol->needs_repair, 1,
-                   "the cluster it keeps marks the volume for repair, so no clean marker covers it");
+    fx.fault_lba = FX_NO_FAULT;
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->needs_repair, unknown,
+                   "a cluster it keeps marks the volume for repair, so no clean marker covers it");
     TEST_ASSERT_EQ(f.first_cluster, 0u, "the file object keeps no unlinked chain");
-    TEST_ASSERT_EQ(fx_free_clusters(&fx), free_before - 1u,
-                   "the cluster was not returned to the free pool");
+    TEST_ASSERT_EQ(fx_free_clusters(&fx), free_before - (uint32_t)unknown,
+                   "the cluster is returned only when no entry can name it");
     TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 3, (const uint8_t *)"42\n"), 3,
                    "the write succeeds once the device recovers");
     TEST_ASSERT_EQ(fx_size_on_disk(&fx, "empty.txt"), 3u, "and the entry records it");
     fx_close(&fx);
+}
+
+static void test_fat32_unlinked_first_cluster_fails_write(void)
+{
+    TEST_KLOG_SUPPRESS("fat32");
+    fx_unlinked_first_cluster(0);
+    fx_unlinked_first_cluster(1);
 }
 
 /* A directory whose cluster cannot be read is an error, never an empty listing:
@@ -7662,12 +7789,13 @@ static void test_fat32_alloc_reads_fat_sector_once_uncached(void)
     memset(blk, 'd', sizeof(blk));
     for (k = 0; k < SCACHE_SLOTS; k++)
         (void)fat32_write_sector(fx.vol, FX_SECTORS - 1u - k, blk);
-    fx.fail_write_lba = FX_SECTORS - 1u;          /* the oldest dirty sector cannot be written back */
+    fx.fail_write_lba = FX_SECTORS - SCACHE_SLOTS;    /* no dirty sector can be written back */
+    fx.fail_write_more = SCACHE_SLOTS - 1u;
     fx.vol->fsinfo_next_free = 2u;
     fx.watch_lo = FX_RESERVED;
     fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
     fx.watch_sectors = 0;
-    TEST_KLOG_EXPECT("fat32", "Write-back of sector 4095 failed");
+    TEST_KLOG_EXPECT("fat32", "Write-back of sector");
     TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 0u,
                    "the allocation cannot be recorded through the stuck cache, so none is made");
     fx.fail_write_lba = FX_NO_FAULT;
@@ -7731,10 +7859,11 @@ static void test_fat32_free_chain_cycle_with_stuck_cache_ends(void)
     memset(blk, 'd', sizeof(blk));
     for (k = 0; k < SCACHE_SLOTS; k++)
         (void)fat32_write_sector(fx.vol, FX_SECTORS - 1u - k, blk);
-    fx.fail_write_lba = FX_SECTORS - 1u;
+    fx.fail_write_lba = FX_SECTORS - SCACHE_SLOTS;
+    fx.fail_write_more = SCACHE_SLOTS - 1u;
     fx.vol->fsinfo_free_count = 100u;
     before = fx.vol->fsinfo_free_count;
-    TEST_KLOG_EXPECT("fat32", "Write-back of sector 4095 failed");
+    TEST_KLOG_EXPECT("fat32", "Write-back of sector");
     fat32_free_chain(fx.vol, 200u);
     fx.fail_write_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, before, "the release ends, counting nothing it could not clear");
@@ -8012,6 +8141,74 @@ static void fx_plant_dir_entry(struct fx_volume *fx, uint32_t dir, const char *n
                                uint32_t target)
 {
     fx_plant_entry(fx, dir, name83, target, FAT32_ATTR_DIRECTORY);
+}
+
+/* A size whose write is reported failed: the entry, here and on the device, is the one the
+ * write's result tells of, so a rename copies no older one. */
+static void test_fat32_failed_size_leaves_one_entry(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    int unknown;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    for (unknown = 0; unknown < 2; unknown++) {
+        uint32_t size;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "GROWS.TXT");
+        fx_file_from_entry(&fx, "GROWS.TXT", &f);
+        TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 5, (const uint8_t *)"hello"), 5, "five bytes");
+        (void)fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "GROWS.TXT");      /* its sector is cached */
+        fx.fault_from = 0u;
+        fx.fault_to = ~0u;
+        fx.fault_landed = ~0u;
+        fx.fault_reads = unknown;
+        fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+        size = fat32_file_ops.write(&f.node, 5, 3, (const uint8_t *)"abc") == 3 ? 8u : 5u;
+        TEST_ASSERT_EQ(size, unknown ? 5u : 8u, "a size the device shows is there, one it does not is not");
+        TEST_ASSERT_EQ(f.file_size, size, "the open file agrees");
+        fx.fault_reads = 0;
+        fx.fail_read_lba = FX_NO_FAULT;
+        if (unknown)
+            fx.fault_landed = 0u;       /* the device keeps the size nobody was told of */
+        TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "GROWS.TXT", "GROWN.TXT", 0u) != 0, unknown,
+                       "a rename waits while the entry is not known");
+        fx.fault_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "the device is well");
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_size_on_disk(&fx, unknown ? "GROWS.TXT" : "GROWN.TXT"), size, "and has that size");
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing to repair");
+        fx_close(&fx);
+    }
+}
+
+/* Two directories that name one: neither name is dropped, since nothing says which is its own.
+ * An entry that names a directory above it is dropped. */
+static void test_fat32_fsck_shared_directory_keeps_both_names(void)
+{
+    struct fx_volume fx;
+    uint32_t a, b, c;
+    int cycle;
+
+    TEST_KLOG_SUPPRESS("fsck");
+    for (cycle = 0; cycle < 2; cycle++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "A");
+        fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "B");
+        a = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "A");
+        b = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "B");
+        fat32_create_dir_vol(fx.vol, a, "C");
+        c = fx_cluster_of(fx.vol, a, "C");
+        fx_plant_dir_entry(&fx, cycle ? c : b, "AGAIN      ", cycle ? a : c);
+        scache_flush(fx.vol);
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), cycle ? 0 : -1, "a cycle is repaired, two parents are not");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, a, "C"), c, "the directory keeps its name");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, cycle ? c : b, "AGAIN"), cycle ? 0u : c, "and the other, unless a cycle");
+        fx_close(&fx);
+    }
 }
 
 /* A directory entry that leads back to the root, or to a grandparent, ends the
@@ -14552,6 +14749,14 @@ void test_register_fat32(void)
                             test_fat32_rename_waits_for_what_is_owed, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck drops a name only of one file renamed",
                             test_fat32_fsck_unlike_entries_are_not_one_file, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failed replace keeps its source", test_fat32_replace_keeps_its_source,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failed write still owes a sync", test_fat32_failed_write_owes_a_sync,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failed size leaves one entry", test_fat32_failed_size_leaves_one_entry,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck keeps both names of a shared directory",
+                            test_fat32_fsck_shared_directory_keeps_both_names, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a failing directory sector keeps what it owes",
                             test_fat32_bad_directory_sector_keeps_what_it_owes, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a failed rename is taken back or stops the volume",
