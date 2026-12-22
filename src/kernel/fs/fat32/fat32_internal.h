@@ -125,14 +125,13 @@ typedef struct {
     uint32_t last_access;  /* monotonic counter for LRU eviction */
     uint8_t  valid;        /* 1 = slot contains valid data */
     uint8_t  dirty;        /* 1 = modified, needs write-back; or SCACHE_MEMORY_ONLY */
+    uint8_t  dir;          /* 1 = written as directory entries (fat32_write_dir_sector) */
+    uint8_t  told;         /* 1 = its writer already knows these bytes did not land */
 } scache_entry_t;
 
 /* Modified and never to be written: what a sealed rename left in the cache. The slot stays,
  * so lookups go on seeing it, and no flush writes it or fails on it. */
 #define SCACHE_MEMORY_ONLY 2u
-/* Modified, and maybe as the device has it: the read that would have told failed. A flush
- * that cannot write it asks again (scache_settle_dir). */
-#define SCACHE_UNSETTLED   3u
 
 /* Forward declaration */
 struct fat32_volume;
@@ -403,7 +402,12 @@ void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);
  * (fat32_flush_disk -> vfs_flush) must not. */
 int      scache_flush(struct fat32_volume *vol);
 void     scache_keep_in_memory(struct fat32_volume *vol);
-void     scache_settle_dir(struct fat32_volume *vol, uint32_t sector);
+/* As scache_flush, but -1 for as long as anything is owed, whoever was told of it. */
+int      scache_flush_all(struct fat32_volume *vol);
+/* The writer of the directory sector knows its bytes may not land: no later flush of
+ * another operation fails over them. */
+void     scache_told(struct fat32_volume *vol, uint32_t sector);
+int      fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void *buf);
 void     scache_invalidate(struct fat32_volume *vol);
 
 /* Sector I/O */
@@ -627,10 +631,25 @@ int      fat32_dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster,
 /* Write loc->de back over the short entry it was read from. */
 int      fat32_dir_rewrite_entry(struct fat32_volume *vol,
                                  const struct fat32_dirent_loc *loc);
-/* Delete the short entry on the device, then its LFN run. -1 = the entry is still
- * there. loc->de must hold the entry, so a failed removal can restore it. */
+/* What a flush of one short entry came to, read back from the device when the flush failed:
+ * it holds the new 32 bytes, still the old ones, or something else or an error. */
+#define FAT32_ENTRY_LANDED      0
+#define FAT32_ENTRY_NOT_LANDED  (-1)
+#define FAT32_ENTRY_UNKNOWN     (-2)
+int      fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
+                               const struct fat32_dir_entry *before, const struct fat32_dir_entry *after);
+int      fat32_dir_flush_loc(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
+                             const struct fat32_dir_entry *before, const struct fat32_dir_entry *after);
+/* loc->de back over the short entry after a change that is not known to have landed: the
+ * device gets it at the next flush, which fails no other operation over it. */
+void     fat32_dir_put_back(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
+/* Delete the short entry on the device, then its LFN run: FAT32_ENTRY_LANDED, or the entry
+ * is put back and nothing else changed. loc->de must hold the entry. */
 int      fat32_dir_remove_entries(struct fat32_volume *vol,
                                   const struct fat32_dirent_loc *loc);
+/* The two halves of it, for a caller that has a step between them. */
+int      fat32_dir_remove_short(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
+void     fat32_dir_remove_run(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
 /* Delete only the LFN run, on the device, leaving the file under its 8.3 name.
  * -1 = it failed and the long name is put back, on the device unless the log says not. */
 int      fat32_dir_drop_long_name(struct fat32_volume *vol,
@@ -639,12 +658,6 @@ int      fat32_dir_drop_long_name(struct fat32_volume *vol,
  * whatever the device still holds keeps its long name. */
 int      fat32_dir_hide_entry(struct fat32_volume *vol,
                               const struct fat32_dirent_loc *loc);
-/* Whether the device has exactly the short entry `loc` gives. */
-int      fat32_dir_entry_intact(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
-/* 0 = the device was read and holds no live entry at `loc`; 1 = it holds one,
- * or could not be read. */
-int      fat32_dir_entry_on_device(struct fat32_volume *vol,
-                                   const struct fat32_dirent_loc *loc);
 /* Take back a just-published entry that never reached the device, from the
  * cache, without touching the device. */
 int      fat32_dir_discard_entries(struct fat32_volume *vol,
@@ -668,7 +681,8 @@ int      fat32_find_free_dir_slots(struct fat32_volume *vol,
 int      fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
                          const char *name, const struct fat32_dir_entry *de,
                          struct fat32_dirent_loc *loc);
-/* Make a staged entry live, its run first. The caller flushes. */
+/* Make a staged entry live on the device, its run first: FAT32_ENTRY_LANDED, _NOT_LANDED (no
+ * reader of the device sees it; discard it), or _UNKNOWN. */
 int      fat32_dir_commit(struct fat32_volume *vol,
                           const struct fat32_dirent_loc *loc);
 /* The rename record. write: `from` is renamed to `to`. Both writers do what they can

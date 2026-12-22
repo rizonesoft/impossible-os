@@ -2286,7 +2286,7 @@ int fat32_mark_clean(struct fat32_volume *vol)
      * are what a later mount cannot rebuild, and this is shutdown's only
      * write-back of a volume it leaves dirty. */
     int info_rc = fat32_fsinfo_flush(vol);
-    int cache_rc = scache_flush(vol);
+    int cache_rc = scache_flush_all(vol);
     int flushed = info_rc == 0 && cache_rc == 0;
 
     vol->sealed = 1;   /* no replace starts after this, until fat32_mark_dirty */

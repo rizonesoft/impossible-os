@@ -443,25 +443,18 @@ static int name_entry(struct fat32_volume *vol, const struct fsck_name *name, st
     return -1;
 }
 
-/* Remove an entry, and where the device does not confirm it, ask: none there, it went. */
-static int remove_or_gone(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
-{
-    if (fat32_dir_remove_entries(vol, loc) == 0)
-        return 0;
-    return fat32_dir_entry_on_device(vol, loc) ? -1 : fat32_dir_discard_entries(vol, loc);
-}
-
 /* Leave the chain that two entries name with one of them. The second goes; when it cannot,
  * and the device still has that very entry, the first goes instead: `name`, its slot in the
  * directory's table, or NULL when the directory has none. -1: both may remain. */
 static int drop_one_name(struct fat32_volume *vol, struct fsck_name *name, const struct fat32_dirent_loc *second)
 {
     struct fat32_dirent_loc first;
+    int rc = fat32_dir_remove_entries(vol, second);
 
-    if (remove_or_gone(vol, second) == 0)
+    if (rc == FAT32_ENTRY_LANDED)
         return 0;
-    if (!name || !fat32_dir_entry_intact(vol, second) || name_entry(vol, name, &first) != 0 ||
-        remove_or_gone(vol, &first) != 0)
+    if (!name || rc != FAT32_ENTRY_NOT_LANDED || name_entry(vol, name, &first) != 0 ||
+        fat32_dir_remove_entries(vol, &first) != FAT32_ENTRY_LANDED)
         return -1;
     klog(LOG_WARN, "fsck", "the second name of cluster %u cannot be dropped; the first is",
          (uint64_t)name->fc);
@@ -597,7 +590,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * length is the file's?), and dropping either could hide data:
              * refused, as is a first name that cannot be read. The kept name's
              * walk already proved the chain holds that size. */
-            if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY)) {
+            if (owner > 0) {
                 struct fat32_dirent_loc first;
 
                 if (name_entry(vol, named, &first) != 0) {
@@ -606,6 +599,16 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     owner = -1;
                 } else if (first.de.file_size != de->file_size) {
                     klog(LOG_WARN, "fsck", "two names of cluster %u record different sizes; "
+                         "nothing is dropped", (uint64_t)fc);
+                    owner = -1;
+                } else if (((first.de.attr ^ de->attr) & ~FAT32_ATTR_ARCHIVE) != 0 ||
+                           __builtin_memcmp(&first.de.create_time_tenth, &de->create_time_tenth,
+                                            sizeof(*de) - __builtin_offsetof(struct fat32_dir_entry,
+                                                                             create_time_tenth)) != 0) {
+                    /* A rename gives the new entry every byte after the name's own (some
+                     * systems set the archive bit). An entry torn between two chains does not
+                     * match the file whose cluster it happens to name. */
+                    klog(LOG_WARN, "fsck", "two entries of cluster %u are not one file renamed; "
                          "nothing is dropped", (uint64_t)fc);
                     owner = -1;
                 }
@@ -930,7 +933,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
 
     /* What the repair staged is a repair once the device has it: until then a live
      * file's cluster may still read free there. */
-    if (fix && !traversal_failed && scache_flush(vol) != 0) {
+    if (fix && !traversal_failed && scache_flush_all(vol) != 0) {
         klog(LOG_ERROR, "fsck", "the repair did not reach the device");
         repair_failed = 1;
     }

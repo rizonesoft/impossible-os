@@ -72,8 +72,9 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
 | 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [x]   |
 | 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [x]   |
-| 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [ ]   |
+| 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [/]   |
 | 💎  |  27   | Names and paths as long as Windows allows                                             | §25                                                |  [ ]   |
+| 💎  |  28   | The FAT32 in-use mark is on the device before the first change                        | §26                                                |  [ ]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -1064,19 +1065,50 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 Section 24 compares a directory sector with the device after a failed write, so a write nothing depends on is let go. Each caller asks for that comparison itself (seven places in `src/kernel/fs/fat32/fat32_dir.c`), and its last four plan passes each found one more place or fault combination. This section moves the decision into the sector cache, where every failed write passes once.
 
-- [ ] The flush in `src/kernel/fs/fat32/fat32_core.c` settles every failed sector by one rule: equal to the device or differing only in dead entries, let go; anything else, or a read that fails, stays owed and is asked again
-- [ ] The callers in `src/kernel/fs/fat32/fat32_dir.c` no longer settle; the per-call-site helper is removed
-- [ ] An entry change (publish, remove, put back) reports landed, not landed or unknown from one read-back, and the rename, delete and repair code acts on that answer alone
-- [ ] One test covers the class: create, rename, replace, unlink, rmdir and repair, each with every directory write failing, torn or landing unconfirmed, and with the read-back working or failing
-  - After each case the file has one whole name, an unrelated file opens, writes, renames and closes, and the next repair leaves nothing to fix.
-- [ ] Later findings of section 24's reviews that need two or more disk faults at once are settled here
-- [ ] The first in-use mark of a session, for a write or for a repair asked for, is synced to the device before anything relies on it, outside the volume lock
-  - Today a drive's own write cache can lose it in a power cut, so the next mount skips the repair (section 25's last plan pass). Test: put back only what was synced, mount, and see the repair run.
-- [ ] `fat32_set_basic` (attributes and times in one entry write) settles a failed write by the same rule: the entry's sector landed, torn or not at all
-  - Today it puts the old entry back in the cache only, while the device may hold the new or a torn one until a later flush (02-kernel-core/TODO-35 section 10 review). Test: each of the three outcomes, then remount and read the entry.
-- [ ] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
+**Approach:**
 
-**Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass unchanged.
+- **Kind.** A cached sector remembers whether it holds directory entries; only the directory writers set that and every other write and refill clears it, so the dead-entry rule never reads a FAT, FSInfo or data sector.
+- **Rule.** After a failed write the flush reads the device once, around the cache:
+  - The same bytes: the write landed. The slot is clean, a device sync is owed, and the flush does not fail over it.
+  - A directory sector that differs only where both sides are dead (or a long-name slot with no file): let go. The slot takes the device's bytes. The flush fails over it only when no flush has yet failed for these bytes: the writer that staged them must know that they are not there, and nobody after it needs to.
+  - Anything else, or a failed read: owed, and asked again at each flush. A volume that is read-only or cannot write its in-use mark stops the flush as today, with no read.
+- **Who hears of it.** A directory sector still owed fails the flush of the operation that wrote it. Later operations on other files are not failed for it, except a rename to a free name: it copies the old entry and may have to stop all writes, so it is refused until nothing is owed. An explicit volume flush and the unmount are, as long as anything is owed. A FAT or data sector still owed fails every flush: a growth relies on it.
+- **Eviction** frees a slot only when the bytes landed; it never lets a staged entry go behind its writer.
+- **Outcome.** One function flushes an entry change and answers landed, not landed or unknown for the entry's 32 bytes, against the bytes before and after. Landed counts as done. Otherwise the change fails, the cache holds the old bytes and owes them, and each caller keeps what the device may still name:
+  - Create, of a file or a directory: not landed frees the new chain. Unknown fails too, but the new entry stays live in the cache and owed, with its chain: the name is taken, a delete works, and no second file can get the name or the clusters.
+  - Remove: the chain is freed only on landed. The long-name slots go after that; until then a put-back is one byte and the whole name returns.
+  - Replace keeps its order, source first, so a crash never leaves the target name missing. The source's long-name slots stay until the switch landed, so a switch that did not land puts the source back whole and both files, and any open one, are as before. An unknown switch stays owed in the cache under the target name, with the old chain kept and a repair asked for.
+  - Rename to a free name: only when the device may hold both names does the volume take no more writes until repair, as today. That is the one exception to other files going on, because a write through either name could free the data of the other.
+- **Space.** A chain can be lost space at worst, never have two owners. Recovering lost chains is 02-kernel-core/TODO-12 section 45.
+- **Fault model.** A drive returns a sector as written, as it was, or as a read error. A write reported failed can leave the first part of the sector new and the rest old; the retry overwrites it. A tear inside one 32-byte entry that no retry repairs before a power cut is outside the model, but the repair still drops a second name only when both entries, of files or of directories, agree in everything after the name. The name-case byte and the archive bit are left out, because other systems change them in a rename.
+
+- [x] The flush in `src/kernel/fs/fat32/fat32_core.c` settles every failed sector by one rule: equal to the device or differing only in dead entries, let go; anything else, or a read that fails, stays owed and is asked again
+- [x] The callers in `src/kernel/fs/fat32/fat32_dir.c` no longer settle; the per-call-site helper is removed
+- [x] An entry change (publish, remove, put back) reports landed, not landed or unknown from one read-back, and the rename, delete and repair code acts on that answer alone
+- [x] One test covers the class: create, rename, replace, unlink, rmdir and repair, each with every directory write failing, torn or landing unconfirmed, and with the read-back working or failing
+  - After each case the file has one whole name and the next repair leaves nothing to fix but lost space. An unrelated file opens, writes and closes, except after a rename that may have left both names, which refuses writes.
+- [x] A replace whose switch does not land puts the source entry back, and a create whose entry is unknown keeps it live, with its chain (plan pass)
+  - Test: the publication lands, its read-back and its removal fail, the same name is refused as taken, and the next file made gets other clusters, before and after a repair.
+- [x] Bytes a flush has already failed for are let go without failing the next flush (plan pass)
+- [x] A replace that fails gives the source back with its long name (plan pass)
+- [x] The repair drops a second name, of a file or a directory, only when both entries agree in all a rename copies (plan pass)
+- [x] A rename to a free name is refused while the cache owes the device anything, so a volume it seals loses no other file's name (plan pass)
+- [x] Tests for the cache alone: with all 64 slots dirty a staged entry is never evicted unlanded, and a failed FAT sector full of zeros stays owed (plan advice)
+- [x] Later findings of section 24's reviews that need two or more disk faults at once are settled here
+- [x] `fat32_set_basic` (attributes and times in one entry write) settles a failed write by the same rule: the entry's sector landed, torn or not at all
+  - Today it puts the old entry back in the cache only, while the device may hold the new or a torn one until a later flush (02-kernel-core/TODO-35 section 10 review). Test: each of the three outcomes, then remount and read the entry.
+- [x] Commit: `"fs/fat32: the sector cache decides what a failed write still owes"`
+
+**Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
+
+> **Test runner:** `scripts\debug\kernel\run-fs-tests.bat` (SUITE=fs): "FAT32: every directory write that fails, for every operation", "the sector cache keeps what did not land", "a rename waits for what the cache owes" and "fsck drops a name only of one file renamed" pass.
+
+> **Notes:**
+> - What shipped: `scache_after_failure()` and `scache_flush_all()` (`fat32_core.c`), one answer per entry change from `fat32_dir_flush_entry()` (`fat32_dir.c`), and create, delete, rename, replace and repair acting on it alone.
+> - How it integrates: a directory sector still owed fails its own operation once, then only an explicit flush, an unmount, a repair and a rename to a free name.
+> - Downstream effects: a write that landed whole though reported failed now counts as done, so section 24's tests of it also fail the read-back.
+> - Canonical doc: [`docs/storage/fat32-vfs.md`](../../docs/storage/fat32-vfs.md), Failed writes.
+> - Scope boundary: the in-use mark is section 28; lost chains are recovered by 02-kernel-core/TODO-12 section 45; a torn 32-byte entry that nothing repairs before a power cut is outside the model.
 
 ---
 
@@ -1113,6 +1145,31 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 - [x] Every deletion adds a full directory reread during boot cleanup
   - P2, round pass at `79ef6e9bd`, `src/kernel/fs/fat32/fat32_dir.c:853-869`
   - Settled in section 25 at `c2f3db01b`: the scan that reread the directory is removed.
+
+---
+
+## 28. The FAT32 in-use mark is on the device before the first change
+
+> **Spawned-by:** §26 (split)
+
+> **User impact:** a power cut soon after the first write of a session can lose the mark from the drive's own cache, so the next start skips the repair and trusts a half-written volume.
+
+**Approach:**
+
+- **In-use mark.** Setting it, or reading it already set at mount, advances a counter; a device sync records the counter it covered, so a mark only seen on the device counts as not yet synced.
+  - One function takes the volume lock for a change: it marks the volume, drops the lock, syncs, takes the lock again and starts its checks over (sealed, read-only, reclaims pending, the counter), until the mark it holds is a synced one. A failed sync refuses the change, and the next one tries again.
+  - Every VFS change and an online repair go through it. The mount syncs the mark before its own repair writes anything; a sync that fails there leaves the repair undone and the volume read-only.
+  - A mark made by a lookup or a read is synced once when its operation drops the lock, except inside a device flush callback, which already holds the sync mutex; there the next sync covers it.
+  - The device sync loops while the counter moved under it, so a mark made in a flush callback is covered by the sync that called it. From a caller that cannot sleep it tries the sync mutex once, as the volume lock does.
+
+- [ ] The first in-use mark of a session, for a write or for a repair asked for, is synced to the device before anything relies on it, outside the volume lock
+  - An online repair and the mount's own repair wait for it too, a mark only read at mount included. A failed sync refuses the change.
+- [ ] A lookup, a read or a stat that asks for a repair syncs the mark once after it drops the volume lock
+- [ ] Test: from a clean mount, FAT[1] is synced in use before the first other device write; put back only what was synced, mount, and see the repair run
+- [ ] Test: a failed sync refuses the change and writes nothing else, the next one succeeds, and a lookup inside a flush callback neither hangs nor leaves its mark unsynced
+- [ ] Commit: `"fs/fat32: the in-use mark is on the device before the first change"`
+
+**Test checkpoint:** the mark tests pass, and fail with the sync before the first change taken out.
 
 ---
 
