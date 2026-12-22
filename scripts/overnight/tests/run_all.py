@@ -216,45 +216,71 @@ def main() -> int:
         out = ("[run-all: output truncated]\n" if truncated[0] else "") + buf.decode("utf-8", errors="replace")
         return (124, f"{out}\nrun-all: timed out after {timeout}s\n") if timed_out else (rc or 0, out)
 
-    def _run_file(path: pathlib.Path) -> tuple[str, bool, str, str]:
-        try:
-            extra = uncalled_tests(path)
-        except (OSError, SyntaxError) as exc:
-            return path.name, False, "", f"uncalled_tests failed: {exc}\n"
-        if not extra:
-            rc, out = _run_child(["python3", str(path)])
-            return path.name, rc == 0, "", "" if rc == 0 else out
-        if not has_pytest:
-            return f"{path.name} (holds tests only pytest runs; pytest is not installed)", False, "", ""
-        rc1, out1 = _run_child(["python3", str(path)])
-        if rc1 != 0:
-            return path.name, False, "", out1
-        counts: dict[str, int] = {}
-        fails: list[str] = []
-        for i in range(0, len(extra), chunk):   # every batch runs, so a failure early hides none later
-            rc2, out2 = _run_child(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                                    *[f"{path}::{n}" for n in extra[i:i + chunk]]])
-            if rc2 != 0:
-                fails.append(out2)
-                continue
-            for num, word in batch_counts(out2):
-                counts[word] = counts.get(word, 0) + num
+    results: dict[pathlib.Path, tuple[str, bool, str, str]] = {}
+
+    def _finish(path: pathlib.Path, script_out: str, batches: list[tuple[int, str]]) -> None:
+        """Record PATH's result from its script run and its pytest batches."""
+        fails = [out for rc, out in batches if rc != 0]
         if fails:
-            return path.name, False, "", "".join([out1, *fails]) if out1 else "".join(fails)
+            results[path] = (path.name, False, "", "".join([script_out, *fails]))
+            return
+        counts: dict[str, int] = {}
+        for _rc, out in batches:
+            for num, word in batch_counts(out):
+                counts[word] = counts.get(word, 0) + num
         singular = {v: k for k, v in _PYTEST_PLURAL.items()}
         summary = ", ".join(f"{n} {singular.get(w, w) if n == 1 else w}" for w, n in counts.items())
-        return path.name, True, summary, ""
+        results[path] = (path.name, True, summary, "")
 
-    results: dict[pathlib.Path, tuple[str, bool, str, str]] = {}
     def _run_files(paths: list[pathlib.Path], workers: int) -> int:
-        """Run PATHS into results; 0, or the exit code of a cancelled suite."""
+        """Run PATHS into results; 0, or the exit code of a cancelled suite.
+
+        A file's script runs first, then its pytest batches as separate jobs of the same pool. One file's batches in a
+        row held a push for over 40 minutes on 2026-12-23 (224 tests), while the other workers stood idle.
+        """
+        extras: dict[pathlib.Path, list[str]] = {}
+        script_out: dict[pathlib.Path, str] = {}
+        got: dict[pathlib.Path, dict[int, tuple[int, str]]] = {}
+        want: dict[pathlib.Path, int] = {}
+        t0, total, finished = time.monotonic(), len(paths), 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            fmap = {pool.submit(_run_file, p): p for p in paths}
-            pending = set(fmap)
+            jobs_of: dict[concurrent.futures.Future, tuple[pathlib.Path, int]] = {}   # the batch number, -1 = the script
+            for p in paths:
+                try:
+                    extras[p] = uncalled_tests(p)
+                except (OSError, SyntaxError) as exc:
+                    results[p] = (p.name, False, "", f"uncalled_tests failed: {exc}\n")
+                    continue
+                if extras[p] and not has_pytest:
+                    results[p] = (f"{p.name} (holds tests only pytest runs; pytest is not installed)", False, "", "")
+                    continue
+                jobs_of[pool.submit(_run_child, ["python3", str(p)])] = (p, -1)
+            pending = set(jobs_of)
             while pending:
                 done, pending = concurrent.futures.wait(pending, timeout=0.05)
                 for fut in done:
-                    results[fmap[fut]] = fut.result()
+                    p, n = jobs_of[fut]
+                    rc, out = fut.result()
+                    if n < 0:
+                        if rc != 0 or not extras[p]:
+                            results[p] = (p.name, rc == 0, "", "" if rc == 0 else out)
+                        else:
+                            script_out[p], got[p] = out, {}
+                            starts = range(0, len(extras[p]), chunk)   # every batch runs: an early failure hides none later
+                            want[p] = len(starts)
+                            for k, i in enumerate(starts):
+                                f = pool.submit(_run_child, ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                                             *[f"{p}::{name}" for name in extras[p][i:i + chunk]]])
+                                jobs_of[f] = (p, k)
+                                pending.add(f)
+                    else:
+                        got[p][n] = (rc, out)
+                        if len(got[p]) == want[p]:
+                            _finish(p, script_out[p], [got[p][k] for k in range(want[p])])
+                    if p in results:
+                        finished += 1
+                        print(f"run-all: [{finished}/{total}] {time.monotonic() - t0:.0f} s "
+                              f"{'ok' if results[p][1] else 'FAILED'} {p.name}", file=sys.stderr, flush=True)
                 if cancel_sig[0]:
                     _ = [fut.cancel() for fut in pending]
                     with lock:

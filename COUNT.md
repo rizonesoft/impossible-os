@@ -35,12 +35,12 @@
 | **Shell scripts** (`.sh`)         |     148 |     115094 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7494 |
-| **Python** (`.py`)                |     472 |     234749 |
+| **Python** (`.py`)                |     472 |     234793 |
 | **JavaScript** (`.js`)            |       5 |       2132 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2453 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **741** | **366454** |
+| **Subtotal**                      | **741** | **366498** |
 
 ## Documentation & Project Metadata
 

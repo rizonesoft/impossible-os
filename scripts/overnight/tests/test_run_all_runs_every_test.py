@@ -447,6 +447,24 @@ def test_a_file_longer_than_the_timeout_runs_in_batches_that_each_fit():
     assert done.returncode != 0 and "timed out after 3.0s" in done.stdout, done.stdout
 
 
+def test_one_files_batches_run_side_by_side_and_progress_is_printed():
+    """Two batches of one file meet: each waits for the other's mark, which batches run in a row never see.
+
+    On 2026-12-23 one file of 224 tests ran its nine batches in a row for over 40 minutes, and a push was stopped at its
+    60-minute limit with no test failing and no line saying where it was.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        meet = "".join(
+            f"def test_{me}(tmp_path):\n    (M / '{me}').touch()\n    end = time.monotonic() + 40\n"
+            f"    while not (M / '{other}').exists():\n        assert time.monotonic() < end, 'ran alone'\n"
+            "        time.sleep(0.05)\n\n\n" for me, other in ("ab", "ba"))
+        body = f"import pathlib\nimport time\nM = pathlib.Path({d!r})\n\n\n" + meet
+        done = _suite({"test_meet.py": body}, env_extra={"RUN_ALL_CHUNK": "1", "RUN_ALL_JOBS": "2"})
+    assert done.returncode == 0, done.stdout
+    assert "ok   test_meet.py (pytest: 2 passed)" in done.stdout, done.stdout
+    assert "[1/1]" in done.stdout + (done.stderr or ""), done.stderr
+
+
 def test_a_failing_batch_does_not_stop_the_later_batches():
     """Every batch runs: a failure in the first still reports a failure in the last."""
     body = ("def test_a(tmp_path):\n    assert False, 'first-batch-ran'\n\n\n"
