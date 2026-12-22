@@ -41,7 +41,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 | ⭐  | Order | Deliverable                                                                            | Depends On                                                     | Status |
 | --- | :---: | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Crash safety -- one redo journal for all metadata, every block read checked (Q172)  | Working v2 foundation                                          |  [ ]   |
+| 💎  |   1   | §1 Crash safety -- one redo journal for all metadata, every block read checked (Q172)  | Working v2 foundation                                          |  [/]   |
 | ⭐  |   2   | §2 Extended inode v3 -- 256B, 10 new fields, older volumes read-only, `IXFS_VERSION=4`      | §1 (subsystems verified before on-disk format change)          |  [ ]   |
 | ⭐  |   3   | §3 Case-insensitive paths -- `ixfs_name_cmp()`, FNV1a fold-to-lower, per-mount override | §1 (crash safety before any new IXFS feature, Q164)            |  [ ]   |
 | 💎  |   4   | §4 Alternate Data Streams -- `i_ads_first` chain, `filename:stream` syntax, `FindFirstStreamW` | §2 (`i_ads_first` in v3 inode)                          |  [ ]   |
@@ -63,7 +63,11 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 ## 1. Crash Safety: the Redo Journal and Metadata Checksums
 
+**Needs:** third-party
+
 > **Spawned-by:** root
+
+> **Waiting for (2026-12-22):** reviewer access. The provider's content filter refused two passes in a row over the fixes of round 1 (`ab5a3111c`). The code is built and its suites pass; a round on that fix range, performance and completion are still owed, and the section has no stamp until they return.
 
 > **Order (2026-12-18, `todo/answers.md` Q164):** IXFS stays the system file system and crash safety comes first: this section is built before any new IXFS feature (sections 2 to 10 depend on it).
 

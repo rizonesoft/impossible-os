@@ -286,6 +286,23 @@ def test_the_dispatcher_appends_the_lenses_and_passes_a_review_with_every_verdic
     assert log.rstrip().endswith("Turn completed (rc=0)")
 
 
+def test_refusal_the_third_pass_after_two_provider_refusals_is_not_dispatched(tmp_path, monkeypatch):
+    import datetime
+    import json
+    monkeypatch.setitem(globals(), "FAKE_COMPANION", "console.log('[codex] Codex error: This content was flagged for "
+                        "possible cybersecurity risk.'); process.exit(1);")
+    first, _ = _dispatch(tmp_path, "completion", "")
+    second, _ = _dispatch(tmp_path, "completion", "")
+    assert "REFUSED" in first.stdout + first.stderr and "STOP" not in first.stdout + first.stderr
+    assert "STOP" in second.stdout + second.stderr
+    rows = [json.loads(line) for line in (tmp_path / "reviews/manifest.jsonl").read_text().splitlines()]
+    assert [(r["rc"], r["provider_refused"]) for r in rows if "rc" in r] == [(1, True), (1, True)]
+    third, _ = _dispatch(tmp_path, "completion", "")
+    assert third.returncode == 2 and "BLOCK -- STOP" in third.stderr and "third-party" in third.stderr
+    monkeypatch.setenv("REVIEW_AFTER_REFUSALS", datetime.date.today().isoformat())
+    assert _dispatch(tmp_path, "completion", "")[0].returncode == 1         # sent, and refused again
+
+
 def test_refusal_a_review_that_skips_a_lens_is_incomplete_not_clean(tmp_path):
     done, _prompt = _dispatch(tmp_path, "completion", "looks fine to me\nLENS record: clean\nHIGHEST: none\n")
     assert done.returncode == 3, (done.returncode, done.stderr)

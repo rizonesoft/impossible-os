@@ -1,4 +1,7 @@
 """review_refusal.py: a review the provider refused is named, with what to do next (2026-12-18)."""
+import datetime
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -53,3 +56,80 @@ def test_the_reviewer_is_still_asked_about_untrusted_input_and_grades_it():
         text = pin_tool.lens_block(pin, kind, ["src/kernel/registry_hive_files.c"])
         assert "malformed, damaged or untrusted input at a trust boundary all count, however rare" in text, kind
         assert "opens a security hole" in text, kind
+
+
+HIVES = "todo/02-kernel-core/TODO-35-unblocked-deferral-backfill.md"
+# Every finished pass of section 10 of HIVES on 2026-12-21 and 22, in order: T refused, F returned a verdict.
+SECTION_10 = "FTFFFFFFTFFFFFFFFTTTTTTT"
+
+
+class Chain:
+    """A section's receipts, written as the dispatcher writes them: judged first, then recorded."""
+
+    def __init__(self, tmp_path, old_receipts=False):
+        self.dir, self.old, self.n = tmp_path, old_receipts, 0
+        self.manifest = tmp_path / "manifest.jsonl"
+
+    def _run(self, *args, **env):
+        return subprocess.run([sys.executable, str(TOOL), *args, "--manifest", str(self.manifest)],
+                              capture_output=True, text=True, timeout=30, env={**os.environ, **env})
+
+    def ended(self, refused, section=10, rc=None, text=None):
+        self.n += 1
+        log = self.dir / f"{self.n}.out"
+        log.write_text(text or (REFUSED if refused else "- HIGHEST: P1\n"))
+        said = self._run(str(log), "--todo", HIVES, "--section", str(section)).stdout.split(" ")[0]
+        row = {"kind": "reconciliation", "todo": HIVES, "section": section, "logFile": str(log),
+               "rc": int(refused) if rc is None else rc}
+        if not self.old:
+            row["provider_refused"] = refused
+        with self.manifest.open("a") as f:
+            f.write(json.dumps({"kind": "reconciliation", "todo": HIVES, "section": section}) + "\n")   # its launch
+            f.write(json.dumps(row) + "\n")
+        return said
+
+    def may_start(self, section=10, **env):
+        return self._run("--gate", "--todo", HIVES, "--section", str(section), **env).returncode == 0
+
+
+def test_the_second_refusal_in_a_row_stops_the_section(tmp_path):
+    """Section 10 was told to reword seven times in a row; its receipts have no provider_refused field."""
+    chain = Chain(tmp_path, old_receipts=True)
+    said = []
+    for c in SECTION_10:
+        if not chain.may_start():
+            break
+        said.append(chain.ended(c == "T"))
+    assert [s for s in said if s] == ["REFUSED", "REFUSED", "REFUSED", "STOP"]
+    assert len(said) == len(SECTION_10) - 5                 # five of the seven are never sent
+
+
+def test_a_returned_verdict_starts_the_count_again(tmp_path):
+    chain = Chain(tmp_path)
+    assert [chain.ended(True), chain.ended(False), chain.ended(True)] == ["REFUSED", "", "REFUSED"]
+    assert chain.may_start()
+
+
+def test_another_failure_neither_counts_nor_resets(tmp_path):
+    chain = Chain(tmp_path)
+    chain.ended(True)
+    assert chain.ended(False, rc=1, text="[codex] Codex error: stream disconnected\n") == ""
+    assert chain.may_start()
+    assert chain.ended(True) == "STOP" and not chain.may_start()
+
+
+def test_two_sections_do_not_share_a_count(tmp_path):
+    chain = Chain(tmp_path)
+    assert [chain.ended(True, section=10), chain.ended(True, section=1)] == ["REFUSED", "REFUSED"]
+    assert chain.ended(True, section=10) == "STOP"
+    assert not chain.may_start(10) and chain.may_start(1)
+
+
+def test_only_todays_date_starts_a_stopped_section_again(tmp_path):
+    chain = Chain(tmp_path)
+    chain.ended(True)
+    chain.ended(True)
+    today = datetime.date.today()
+    assert chain.may_start(REVIEW_AFTER_REFUSALS=today.isoformat())
+    assert not chain.may_start(REVIEW_AFTER_REFUSALS=(today - datetime.timedelta(days=1)).isoformat())
+    assert not chain.may_start(REVIEW_AFTER_REFUSALS="1")

@@ -336,6 +336,16 @@ candidate_id() {
     fi
 }
 case "$KIND" in plan|round|performance|completion|reconciliation) PIN_KIND=1 ;; esac
+# After two provider refusals in a row no pass of the section starts, of any kind (2026-12-22: seven in a row, each
+# answered with "reword"). REVIEW_AFTER_REFUSALS=<today> starts it again.
+if [ -n "$TODO_PATH" ] && [ -n "$SECTION" ]; then
+    GATE_RC=0
+    REFUSAL_STOP="$(timeout -k 5 60 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" --gate \
+        --manifest "$REVIEWS_DIR/manifest.jsonl" --todo "$TODO_PATH" --section "$SECTION")" || GATE_RC=$?
+    if [ "$GATE_RC" != "0" ]; then
+        echo "[$SELF_NAME] BLOCK -- ${REFUSAL_STOP:-whether the provider refused this section could not be read}" >&2; exit 2
+    fi
+fi
 # An older kind (re-adversarial, adversarial, ...) is never counted against the cap, so a section already reviewed
 # on the pinned schedule may not run one (2026-12-02: the PE loader core section dispatched a re-adversarial at 53 of 55).
 # Exit 5 from --pass-allowed is that refusal; a section still on the older kinds has no counted pass and keeps them.
@@ -925,8 +935,13 @@ print("true" if d.get("generated_only_dirty") else "false")
     # else PASS_LIMIT_SECS, six times the longest of 247 checked passes on record (280 s on 2026-11-23).
     run_companion "$(cd "$REVIEWS_DIR" && pwd)" "$LOG_RW"
     # A turn the provider refused read no verdict: name it and say how to reword, so the same prompt is not sent
-    # again (2026-12-17/18: 18 file-system passes refused and re-sent unchanged). Its receipt keeps the failed rc.
-    if [ "$rc" != "0" ] && REFUSAL="$(timeout -k 5 30 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" "$LOG_RW")"; then
+    # again (2026-12-17/18: 18 file-system passes refused and re-sent unchanged), or, the second time in a row, to
+    # stop. Its receipt keeps the failed rc and says provider_refused.
+    PROVIDER_REFUSED=false
+    REFUSAL_OF=()
+    [ -z "$TODO_PATH" ] || [ -z "$SECTION" ] || REFUSAL_OF=(--manifest "$REVIEWS_DIR/manifest.jsonl" --todo "$TODO_PATH" --section "$SECTION")
+    if [ "$rc" != "0" ] && REFUSAL="$(timeout -k 5 60 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" "$LOG_RW" "${REFUSAL_OF[@]}")"; then
+        PROVIDER_REFUSED=true
         say "[$SELF_NAME] $REFUSAL"
     fi
     if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ]; then
@@ -1015,6 +1030,7 @@ print("true" if d.get("generated_only_dirty") else "false")
         "int:ts=$LAUNCH_TS" "kind=$KIND" "todo=$TODO_PATH" "opt:int:section=$SECTION" "jobId=direct:$STAMP-$$" \
         "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$REC_HEAD" "index_tree=$REC_INDEX" \
         "worktree_sha256=$REC_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
+        "bool:provider_refused=$PROVIDER_REFUSED" \
         "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=$([ "$SCOPED" = "1" ] && printf '%s' "$FIX_FROM")" \
         "opt:bool:deep=$([ "$KIND" != "plan" ] && { [ "$SECTION_DEEP" = "1" ] && echo true || echo false; })" \
         "opt:base=${BASE_OID:-}" "opt:diff_id=$DIFF_ID" "bool:done_file=true" \
