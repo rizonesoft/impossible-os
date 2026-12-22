@@ -1657,6 +1657,73 @@ static void test_ata_late_data_answers_no_other_command(void)
     ata_late_data(0x80u);       /* busy until the time ran out */
 }
 
+/* A disk that moves all the data of a command and then reads s_ata_quiet until it is reset. */
+static uint32_t s_ata_unended_words;                /* of the first command, still to be moved */
+static uint32_t s_ata_unended_reads;                /* of the status, before a reset */
+static uint8_t ata_unended_port_in(uint16_t port)
+{
+    if (port != 0x1F7u || s_ata_fake_commands != 1 || s_ata_quiet_resets != 0)
+        return ata_after_reset_in(port);
+    s_ata_unended_reads++;
+    return s_ata_unended_words ? 0x48u : s_ata_quiet;
+}
+
+static uint16_t ata_unended_word_in(uint16_t port)
+{
+    (void)port;
+    s_ata_unended_words--;
+    return 0;
+}
+
+static void ata_unended_word_out(uint16_t port, uint16_t val)
+{
+    (void)port;
+    (void)val;
+    s_ata_unended_words--;
+}
+
+/* What only a reset can end is reset by the next command at once. A write or a flush the disk is
+ * still busy with is left to end: here it does, and no reset cuts it off. */
+static void test_ata_unended_command(void)
+{
+    static const struct ata_test_io io = { ata_unended_port_in, ata_quiet_port_out, ata_fake_stall,
+                                           ata_unended_word_in, ata_unended_word_out };
+    static const struct { char op; uint8_t status; uint32_t resets; } rows[] = {
+        { 'r', 0x80u, 1u }, { 'r', 0x48u, 1u }, { 'w', 0x48u, 1u }, { 'f', 0x48u, 1u },
+        { 'w', 0x80u, 0u }, { 'f', 0x80u, 0u }, { 'r', 0x41u, 0u }, { 'r', 0x49u, 0u },
+    };
+    const struct ata_drive *d = ata_get_drive(0);
+    int was_present = d ? d->present : 0;
+    static uint8_t sector[512];
+    uint32_t i, reads;
+    int first, second;
+
+    TEST_KLOG_SUPPRESS("ata");
+    s_ata_fake_diag = 0x01u;
+    s_ata_fake_head = 0xA0u;
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        (void)ata_test_channel(1, ATA_TEST_SKEW_NONE, 100u);
+        ata_test_set_io(&io);
+        s_ata_fake_commands = 0;
+        s_ata_quiet_resets = 0;
+        s_ata_quiet = rows[i].status;
+        s_ata_unended_words = rows[i].op == 'f' ? 0u : 256u;
+        first = rows[i].op == 'r' ? ata_read_sectors(0, 1, sector)
+              : rows[i].op == 'w' ? ata_write_sectors(0, 1, sector) : ata_flush();
+        if (rows[i].resets == 0)
+            s_ata_quiet = 0x40u;                    /* it ended after all */
+        s_ata_unended_reads = 0;
+        second = ata_flush();
+        reads = s_ata_unended_reads;
+        ata_test_set_io((const struct ata_test_io *)0);
+        (void)ata_test_channel(was_present, ATA_TEST_SKEW_NONE, 5000u);
+        TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)-1, "a command that did not end fails");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)second, 0ull, "the next one runs");
+        TEST_ASSERT_EQ(s_ata_quiet_resets, rows[i].resets, "after a reset only where nothing else ends it");
+        TEST_ASSERT(rows[i].resets == 0 || reads == 0, "and with no wait before that reset");
+    }
+}
+
 /* A channel busy until reset that notes when the reset was asserted, when it
  * was released, and when a status register was first read after that. With
  * s_ata_srst_slow set it stays busy after the reset until that is cleared, or
@@ -2298,6 +2365,7 @@ void test_register_storage(void)
     test_suite_register_cat("Storage: an ATA read of any count", test_ata_read_of_any_count, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: late ATA data answers no other command",
                             test_ata_late_data_answers_no_other_command, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: an ATA command that never ended", test_ata_unended_command, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

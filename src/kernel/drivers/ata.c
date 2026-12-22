@@ -495,6 +495,28 @@ static int ata_wait_drq(uint64_t deadline)
     return -1;  /* timeout */
 }
 
+/* Wait for the command to end. One that ran out of time leaves the channel due for a reset when
+ * only a reset can end it: a read, or data still asked for once all of it was moved. A disk busy
+ * with a write or a flush may still be storing, and a flush may take longer than any caller waits,
+ * so that one is left to end by itself. */
+static int ata_end_command(const struct ata_txn *txn, int reading)
+{
+    uint8_t status;
+
+    if (ata_command_result(ata_read_status, txn->deadline) == 0)
+        return 0;
+    status = inb(ATA_STATUS);
+    if (status & ATA_SR_BSY) {
+        if (!reading)
+            return -1;
+    } else if (!(status & ATA_SR_DRQ) || (status & (ATA_SR_ERR | ATA_SR_DF))) {
+        return -1;                  /* ended, with an error */
+    }
+    s_ata_stuck_status = status;
+    s_ata_channel_state = ATA_CH_RESET_DUE;
+    return -1;
+}
+
 
 /* Drives that answered IDENTIFY (attempted) and that completed it (usable).
  * Written only by the CPU running ata_init, read by that same CPU right after
@@ -721,7 +743,7 @@ static int ata_read_sectors_locked(uint32_t lba, uint32_t count, void *buffer, s
     /* A device that went away or failed inside a sector leaves words of its own making: what was
      * read counts once the command has ended without error. */
     ata_delay();
-    return ata_command_result(ata_read_status, txn->deadline);
+    return ata_end_command(txn, 1);
 }
 
 static int ata_write_sectors_locked(uint32_t lba, uint32_t count, const void *buffer, struct ata_txn *txn)
@@ -765,11 +787,11 @@ static int ata_write_sectors_locked(uint32_t lba, uint32_t count, const void *bu
      * 400 ns settle after the last data word and after each command issue
      * lets the device raise BSY before its status is read as final. */
     ata_delay();
-    if (ata_command_result(ata_read_status, txn->deadline) != 0)
+    if (ata_end_command(txn, 0) != 0)
         return -1;
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
     ata_delay();
-    return ata_command_result(ata_read_status, txn->deadline);
+    return ata_end_command(txn, 0);
 }
 
 static int ata_flush_locked(struct ata_txn *txn)
@@ -782,7 +804,7 @@ static int ata_flush_locked(struct ata_txn *txn)
     ata_delay();
     outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
     ata_delay();
-    return ata_command_result(ata_read_status, txn->deadline);
+    return ata_end_command(txn, 0);
 }
 
 int ata_read_sectors(uint32_t lba, uint32_t count, void *buffer)
