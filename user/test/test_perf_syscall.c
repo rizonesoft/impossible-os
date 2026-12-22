@@ -56,19 +56,24 @@ static uint64_t read_tsc(void)
  * ceiling on the synthetic 2 GHz report would fail spuriously on any > 2 GHz
  * CPU.
  *
- * The gate passes when FASTEST yields came in under it. It takes the fastest,
- * not the median: under TCG the guest TSC tracks HOST time, so unrelated host
- * load inflates most samples, while a real syscall-path regression inflates
- * every one. It takes more than one because a TSC that stands still once makes
- * two samples short at most, the ones it begins and ends in: six of the eight
- * were truly that fast.
+ * A pass proves that NEEDED yields truly took less, whatever one standstill of
+ * the TSC did. Only a sample that holds part of a standstill reads short: the
+ * two it begins and ends in, at most. Those wholly inside it read zero and are
+ * not counted. So of NEEDED + FORGED samples under the ceiling, NEEDED are true.
+ * With one or two fewer truly quick yields than that sum, either verdict may come.
+ *
+ * It takes the fastest, not the median: under TCG the guest TSC tracks HOST
+ * time, so unrelated host load inflates most samples, while a real syscall-path
+ * regression inflates every one.
  *
  * 400k is about 3 times the settled TCG cost (126k cycles, measured
  * 2026-12-22; KVM 73k). The room is for a loaded host. Raise it only for a real,
  * understood regression -- never to mask one. More than one standstill in
  * a run is outside what this survives. */
 #define CYCLE_CEILING  400000ULL
-#define FASTEST        8u
+#define NEEDED         8u
+#define FORGED         2u
+#define FASTEST        (NEEDED + FORGED)
 
 /* How long yields are timed for, about a third of a second at 3 GHz. Under
  * TCG the same kernel's yield costs two to four times its settled value for
@@ -92,14 +97,14 @@ typedef void (*yield_fn)(void);
 typedef long (*seconds_fn)(void);
 
 /* Time yields for `span` cycles or SPAN_SECONDS, or until the counter counts
- * as stopped. Returns how many were timed; 0 means the counter does not run. *out is the
- * FASTEST-th fastest, all ones when there were fewer: too slow to tell is no
- * pass, unless the counter stopped before it could be told. */
+ * as stopped. *out is the FASTEST-th fastest, all ones when there were fewer:
+ * too slow to tell is no pass. Returns how many were timed, or 0, which says
+ * nothing about the yields: the counter stood still and left too few. */
 static unsigned int measure(counter_fn now, yield_fn yield, seconds_fn seconds, uint64_t span, uint64_t *out)
 {
     uint64_t begun = now(), low[FASTEST], t0, d, t;
     long since = seconds();
-    unsigned int still = 0, timed = 0, i;
+    unsigned int still = 0, stood = 0, timed = 0, i;
 
     for (i = 0; i < FASTEST; i++)
         low[i] = ~0ULL;
@@ -108,6 +113,7 @@ static unsigned int measure(counter_fn now, yield_fn yield, seconds_fn seconds, 
         yield();
         d = now() - t0;
         if (d == 0) {
+            stood = 1;
             if (++still == STILL_YIELDS)
                 break;
             continue;
@@ -123,7 +129,7 @@ static unsigned int measure(counter_fn now, yield_fn yield, seconds_fn seconds, 
         }
     } while (now() - begun < span && seconds() - since < SPAN_SECONDS);
     *out = low[FASTEST - 1u];
-    return still != 0 && timed < FASTEST ? 0 : timed;
+    return stood != 0 && timed < FASTEST ? 0 : timed;
 }
 
 /* Time that a yield moves by s_fake_cost, or by 100 in the first s_fake_quick,
@@ -174,6 +180,45 @@ static unsigned int fake_sweep(void)
     return wrong;
 }
 
+/* The same before slow yields come after `quick` fast ones: how many runs pass
+ * though fewer than NEEDED were fast, or fail though the counter never stopped
+ * and FASTEST were. */
+static unsigned int fake_edges(void)
+{
+    /* 500000 and 1000000 from the middle of a slow yield end in the middle of
+     * another: two samples read short, the most that one standstill can do. */
+    static const uint64_t lengths[] = { 0, 50, 150, 1000, 250000, 500000, 750000, 1000000, 1750000 };
+    unsigned int at, k, pass, wrong = 0;
+    uint64_t cycles, begin;
+
+    for (s_fake_quick = 0; s_fake_quick <= FASTEST + 2u; s_fake_quick++) {
+        for (at = 0; at < 2u * (s_fake_quick + 4u); at++) {
+            begin = at < 2u * s_fake_quick ? at * 50u
+                                           : s_fake_quick * 100u + (at - 2u * s_fake_quick) * (s_fake_cost / 2);
+            for (k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++) {
+                pass = fake_span(begin, lengths[k], &cycles) && cycles < CYCLE_CEILING;
+                if (pass ? s_fake_quick < NEEDED : lengths[k] == 0 && s_fake_quick >= FASTEST)
+                    wrong++;
+            }
+        }
+    }
+    s_fake_quick = 0;
+    return wrong;
+}
+
+/* A counter that runs again for the last yields before the clock ends the run:
+ * how many of those runs, all of fast yields, fail. */
+static unsigned int fake_late(void)
+{
+    unsigned int left, wrong = 0;
+    uint64_t cycles;
+
+    for (left = 0; left <= 2u * FASTEST; left++)
+        if (fake_span(0, 20000u - left * 50u, &cycles) && cycles >= CYCLE_CEILING)
+            wrong++;
+    return wrong;
+}
+
 static long real_seconds(void)
 {
     return sys_uptime();
@@ -199,10 +244,9 @@ int main(void)
     s_fake_second = 100;
     UTEST_ASSERT(fake_span(0, 0, &cycles) && s_fake_yields <= 200, "a slow one ends by the clock");
     UTEST_ASSERT(fake_sweep() == 0, "one standstill changes no fast yield");
+    UTEST_ASSERT(fake_late() == 0, "nor fails them when it leaves too few to tell");
     s_fake_cost = 500000;
-    s_fake_quick = 5;
-    UTEST_ASSERT(fake_sweep() == 0, "nor a slow one, after five quick yields");
-    s_fake_quick = 0;
+    UTEST_ASSERT(fake_edges() == 0, "and passes no run without the yields it needs");
     UTEST_ASSERT(measure(fake_now, fake_yield, fake_seconds, 3 * s_fake_cost, &cycles) == 3 &&
                  cycles >= CYCLE_CEILING, "too few yields to tell are no pass");
 
@@ -211,7 +255,7 @@ int main(void)
     sys_yield();
 
     if (!measure(read_tsc, real_yield, real_seconds, SPAN_CYCLES, &cycles)) {
-        UTEST_SKIP("the TSC does not run, so there is nothing to time a yield with");
+        UTEST_SKIP("the TSC stood still and left too few yields to tell");
         UTEST_END();
         return g_fail;
     }
