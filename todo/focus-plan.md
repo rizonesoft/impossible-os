@@ -63,7 +63,11 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                        | none        |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                          | none        |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                              | none        |     5 |
-| [ ]  | `D05 T06 §1`  | Subsystem Verification                                                                         | none        |    14 |
+| [ ]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                          | none        |     6 |
+| [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                             | none        |     9 |
+| [ ]  | `D05 T06 §13` | Extents Past the Inode                                                                         | none        |     2 |
+| [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                                                           | none        |     2 |
+| [ ]  | `D05 T06 §15` | Space a Crash Leaked                                                                           | none        |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none        |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none        |    10 |
 | [ ]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none        |     8 |
@@ -292,4 +296,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=aab2c21483dc326af44e02feca72bd7a22d3160cf9f2a37ee7a7e3c914bcf609 -->
+<!-- track: end sha256=8150feb04555417355ebf76cb9d95a666b69eff943ae1b8e349950bf837242f3 -->

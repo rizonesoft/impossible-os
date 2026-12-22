@@ -561,7 +561,7 @@ From the stamped section 3:
   - A full ring COUNTS rather than terminating, or an oversized array with a valid prefix would be truncated silently.
   - Over-long arrays are CANONICALIZED with a WARN rather than quarantined: the file parsed and its schema checked out, so the atomic rewrite repairs it and the history survives.
 - [/] C:\ fallback for `boot-trend.json`: BLOCKED on `ixfs_rename` refusing `VFS_RENAME_REPLACE_EXISTING`, which every publish needs.
-  - -> XREF: `05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md` §1 (item: "`ixfs_rename` honours `VFS_RENAME_REPLACE_EXISTING`")
+  - -> XREF: `05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md` §12 (item: "`ixfs_rename` honours `VFS_RENAME_REPLACE_EXISTING`")
   - SHIPPED half: `boot_trend_publish_json()` now refuses up front when BlackBox is absent (`src/kernel/main/boot_trend.c:255-262`) instead of allocating two 16 KiB buffers, parsing and rebuilding the document, and only then failing at `vfs_open` with a warning that read like an I/O error. No artifact was produced on that path before or after, so this states the limitation rather than adding one.
   - Open half, the parity fix: written, built, tested and reverted 2026-11-07; patch at `.claude/state/deferred-TODO-29-s20.patch`. It passed the suite and smoke while unable to publish on `C:`, because `C:` is IXFS and every path test compared strings only. Re-test on a real IXFS volume when applying it.
 

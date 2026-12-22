@@ -711,7 +711,7 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 > - Test gap: security-path negative tests need a live VFS file-handle fixture; registration checks cover all handlers.
 > **Verified:** 2026-07-02 | commit `24c110fb` | 16/16 items | build OK | abi 426/426 PASS
 > **Accepted:** [Critical] IOCP `idx+0x10000` pseudo-handles are globally guessable (cross-task inject/drain), no per-process OB isolation -> XREF: 02-kernel-core/TODO-05 §9 (item: "Migrate IO completion ports to OB handles" at line 372)
-> **Accepted:** [M] IXFS silently truncates names > 252 bytes on rename/create, so a 252-259 char op resolves to a different entry -> XREF: 05-storage-filesystems/TODO-06 §1 (item: "Reject over-length names" at line 91)
+> **Accepted:** [M] IXFS silently truncates names > 252 bytes on rename/create, so a 252-259 char op resolves to a different entry -> XREF: 05-storage-filesystems/TODO-06 §12 (item: "Reject over-length names" at line 297)
 > **Quality reviewed:** 2026-07-02 | Codex 8x (adversarial x2, consistency x2, perf x2, re-adversarial x2) | 4H+4M fixed, 1Crit+1M accepted-XREF | scope: kernel-code-quality
 
 ---
@@ -2740,7 +2740,7 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 - [x] IXFS lookup disagrees with the Unicode pattern fold: filed in 05-storage-filesystems/TODO-06 §3 (item: "Names in every script")
   - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2710-2712`
   - Recommendation: Include IXFS comparison and hashing in the plan, using identical Unicode folding for both. Define handling for existing names that become equivalent and exercise genuine Cyrillic case changes in both linear and indexed directories.
-- [x] UTF-8 expansion lets an IXFS create or rename truncate a name: refused here (`ixfs_name_storable`); its own status is 05-storage-filesystems/TODO-06 §1 (item: "Reject over-length names")
+- [x] UTF-8 expansion lets an IXFS create or rename truncate a name: refused here (`ixfs_name_storable`); its own status is 05-storage-filesystems/TODO-06 §12 (item: "Reject over-length names")
   - P2, plan pass at `44d8c16eb`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2707`
   - Recommendation: Reject encoded components exceeding each filesystem's actual storage capacity before any create or rename mutation. Test the IXFS byte boundary with multibyte names and verify rejection preserves the original directory entry.
 - [x] Renaming in an indexed IXFS directory leaves the new name unreachable: the hash is dropped on rename here; the indexed test is 05-storage-filesystems/TODO-06 §3 (item: "A native rename reaches IXFS")
@@ -3061,7 +3061,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
   - A read-only volume writes nothing: `ixfs_disk_write` refuses as `ixfs_write_block` does; a failed repair or undo write calls `ixfs_enter_read_only`, which marks the cache clean and clears the checksum dirty map, so reads go on and nothing more is written; what landed is a prefix the next mount finishes
   - An inode with an overflow extent block is damage (nothing writes one), and a zero superblock checksum is sound, as the mount reads it
   - An entry naming a free inode is kept: it opens nothing, can be deleted, and its inode is withheld from the allocator in memory until the next mount (`ixfs_inode_withheld`, at most 512, more mounts read-only)
-  - Orphans and blocks marked but unused are reported and left; giving that space back, and a name left by a crash between an unlink and a reuse, wait for the redo journal -> XREF: 05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §1 (item: "WAL journal")
+  - Orphans and blocks marked but unused are reported and left; giving that space back, and a name left by a crash between an unlink and a reuse, wait for the redo journal -> XREF: 05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md §15 (item: "Recovery gives back what a crash leaked")
   - `ixfs_fsck_volume` and the mount check repair only on complete evidence: a failed first flush (the scan would read stale listings), one unreadable inode, listing block or target, or one cross-link, and they report without writing anything
   - A flush stops at its first failed write (`ixfs_cache_flush`, `ixfs_checksum_flush`), so a repair that fails leaves a prefix of its writes and nothing after
   - A zero mode over any other non-zero field is damage, not a free inode (every free path zeroes the whole inode)
@@ -3207,7 +3207,7 @@ The partition findings moved to 05-storage-filesystems/TODO-03-volume-management
 > - A crash costs space, never a name: blocks in use are marked, a name with no file behind it is kept and its inode withheld; other damage or an unfinished scan mounts read-only, writing nothing (Q166).
 > - `fsck_gate()` alone allows a writable mount or a repair write, on positive evidence only (Q170); flushes stop at their first failed write, and a read-only volume writes nothing at the device layer.
 > - Lookup, readdir, the hash index, create, unlink and rename skip a stored name with no end; free inodes count from inode 2 everywhere.
-> - Not here: crash ordering and reclaiming leaked space (05-storage-filesystems/TODO-06 section 1), and registry hive recovery (TODO-14 section 17).
+> - Not here: crash ordering and reclaiming leaked space (05-storage-filesystems/TODO-06 sections 1 and 15), and registry hive recovery (TODO-14 section 17).
 
 - [x] The scratch-budget bypass admits unchecked writable volumes
   - an over-budget volume mounts read-only with a line saying why (Q170)

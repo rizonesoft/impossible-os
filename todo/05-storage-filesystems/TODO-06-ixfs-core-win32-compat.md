@@ -11,13 +11,13 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 > **Goal:** First verify every IXFS subsystem is correct against its spec (and fix two known doc bugs), then upgrade inodes from 128-byte v2 to 256-byte v3, and finally implement the complete Win32 compatibility layer -- case-insensitive paths, ADS, security descriptors, hard links, symlinks, EAs, object IDs, and a v3 format tool. **This is the P0 blocker for all Win32 apps that touch the filesystem.**
 
 > [!IMPORTANT]
-> IXFS is on v2 inodes (128 bytes, 32 per block). Two known doc bugs in `ixfs.h`: (1) line ~14 stale comment "indirect block pointers" -- IXFS uses extent trees, not indirect blocks; (2) line ~163 dir-entry comment "64 bytes each" -- actual struct is `d_inode(4) + d_name[252] = 256 bytes, 16 per block`. Fix both in §1 before any structural work. §2 (v3 inode) is a **breaking on-disk format change** -- bump `IXFS_VERSION → 3`, update `IXFS_INODES_PER_BLOCK` from 32 to 16, and make v2 volumes mount read-only. All subsequent sections (§3–§10) depend on v3 inodes being in place. Do **not** delete `todo-old/010-Kernel-Foundations/TODO-040-Filesystem/TODO-040.11-IXFS.md` yet -- TODO-07 still consumes its remaining sections.
+> IXFS is on v2 inodes (128 bytes, 32 per block). Two known doc bugs in `ixfs.h`: (1) line ~14 stale comment "indirect block pointers" -- IXFS uses extent trees, not indirect blocks; (2) line ~163 dir-entry comment "64 bytes each" -- actual struct is `d_inode(4) + d_name[252] = 256 bytes, 16 per block`. Fix both in §12 before any structural work. §2 (v3 inode) is a **breaking on-disk format change** -- bump `IXFS_VERSION → 3`, update `IXFS_INODES_PER_BLOCK` from 32 to 16, and make v2 volumes mount read-only. All subsequent sections (§3–§10) depend on v3 inodes being in place. Do **not** delete `todo-old/010-Kernel-Foundations/TODO-040-Filesystem/TODO-040.11-IXFS.md` yet -- TODO-07 still consumes its remaining sections.
 
 ## Inputs
 
 - `include/kernel/fs/ixfs.h` -- `struct ixfs_inode` (128B v2); `struct ixfs_dir_entry` (actually 256B but comment says 64B); `IXFS_VERSION=2`; snapshot/scrub API stubs; §1–2 extend it
 - `src/kernel/fs/ixfs/ixfs_internal.h` -- `ixfs_strcmp()` declared (line 121); §3 adds `ixfs_name_cmp()`
-- `src/kernel/fs/ixfs/ixfs_core.c`, `ixfs_alloc.c`, `ixfs_inode.c`, `ixfs_extent.c`, `ixfs_journal.c`, `ixfs_cow.c`, `ixfs_format.c`, `ixfs_ops.c`, `ixfs_test.c` -- working v2 implementation; §1 verifies each; §2–10 extend them
+- `src/kernel/fs/ixfs/ixfs_core.c`, `ixfs_alloc.c`, `ixfs_inode.c`, `ixfs_extent.c`, `ixfs_journal.c`, `ixfs_cow.c`, `ixfs_format.c`, `ixfs_ops.c`, `ixfs_test.c` -- working v2 implementation; §1 and §12 to §15 check each; §2–10 extend them
 - → XREF: `05-storage-filesystems/TODO-05-win32-file-io-api.md §2` -- `FILE_OBJECT`/`HANDLE` table must exist before §3 (ADS `CreateFile` path) and §9 (`OpenFileById`) can wire up
 - → XREF: `05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md §11` -- Win32 feature stubs that return empty ADS, default ACL are superseded here by real IXFS implementations
 - → XREF: `10-platform-services` Object Manager + Security TODO -- §5 security descriptors wire into `SeAccessCheck`; coordinate on `SECURITY_DESCRIPTOR` binary format and well-known SID constants
@@ -41,7 +41,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 | ⭐  | Order | Deliverable                                                                            | Depends On                                                     | Status |
 | --- | :---: | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Subsystem verification -- 8 passes, fix header doc bugs, each committed separately   | Working v2 foundation                                          |  [ ]   |
+| 💎  |   1   | §1 Crash safety -- one redo journal for all metadata, every block read checked (Q172)  | Working v2 foundation                                          |  [ ]   |
 | ⭐  |   2   | §2 Extended inode v3 -- 256B, 10 new fields, v2 read-only mount, `IXFS_VERSION=3`      | §1 (subsystems verified before on-disk format change)          |  [ ]   |
 | ⭐  |   3   | §3 Case-insensitive paths -- `ixfs_name_cmp()`, FNV1a fold-to-lower, per-mount override | §1 (crash safety before any new IXFS feature, Q164)            |  [ ]   |
 | 💎  |   4   | §4 Alternate Data Streams -- `i_ads_first` chain, `filename:stream` syntax, `FindFirstStreamW` | §2 (`i_ads_first` in v3 inode)                          |  [ ]   |
@@ -52,66 +52,57 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | ⭐  |   9   | §9 Object IDs -- `i_file_id` UUID, `FSCTL_CREATE_OR_GET_OBJECT_ID`, `OpenFileById`     | §2 (`i_file_id` in v3 inode)                                   |  [ ]   |
 | ⭐  |  10   | §10 Format tool v3 -- `ixfs_format()` v3: 256B inodes, SD table, USN region, quota region | §2–9 all stable                                             |  [ ]   |
 | 💎  |  11   | §11 Parity gate -- `ixfs_test.c` full suite, `bash scripts/build.sh clean run` passes  | §1–10 all complete                                             |  [ ]   |
+| ⭐  |  12   | §12 IXFS volume basics -- several volumes, long names refused, rename that replaces    | §1 (a replacing rename is one transaction)                     |  [ ]   |
+| ⭐  |  13   | §13 Extents past the inode -- a file grows past four runs                              | §1                                                             |  [ ]   |
+| ⭐  |  14   | §14 Block reference counts and snapshots                                               | §1                                                             |  [ ]   |
+| ⭐  |  15   | §15 Space a crash leaked is given back                                                 | §1                                                             |  [ ]   |
 
 > §2 (v3 inode), §3 (case-insensitive paths in-filesystem), §9 (object IDs), and §10 (v3 format tool) are `⭐` exclusive: no Linux native filesystem offers an in-kernel, casefold-at-lookup, Win32-compatible ADS+SD+EA+ObjectID-aware filesystem that is also the system volume. NTFS on Windows comes closest, but is closed-source and not redesignable. IXFS v3 is purpose-built for the Win32 semantic surface.
 
 ---
 
-## 1. Subsystem Verification
+## 1. Crash Safety: the Redo Journal and Metadata Checksums
 
-> **Order (2026-12-18, `todo/answers.md` Q164):** IXFS stays the system file system and crash safety comes first: this section, and its redo journal above all, is built before any new IXFS feature (sections 2 to 10 depend on it).
+> **Spawned-by:** root
 
-Eight independent verification passes -- one per subsystem. Fix known header doc bugs first. Each pass ends with a dedicated commit.
+> **Order (2026-12-18, `todo/answers.md` Q164):** IXFS stays the system file system and crash safety comes first: this section is built before any new IXFS feature (sections 2 to 10 depend on it).
 
-**Files:** `include/kernel/fs/ixfs.h` (fix doc bugs), then all `src/kernel/fs/ixfs/*.c` files audited per pass.
+> **Split (2026-12-22, Q172):** this was Subsystem Verification, 14 items over four subsystems. The volume basics are [section 12](#12-ixfs-volume-basics), the extent engine [section 13](#13-extents-past-the-inode), snapshots and reference counts [section 14](#14-block-reference-counts-and-snapshots), and the space a crash leaked [section 15](#15-space-a-crash-leaked).
 
-> [!NOTE]
-> Two confirmed doc bugs to fix before any other changes: (1) `ixfs.h` line ~14 comment says "indirect block pointers" -- IXFS uses extent trees, not indirect blocks; correct to "extent tree". (2) `ixfs.h` line ~163 comment says "64 bytes each" -- actual struct is `d_inode(4) + d_name[252] = 256 bytes`, 16 per block; correct both the comment and `IXFS_DIRENTS_PER_BLOCK` if it resolves incorrectly. Run `bash scripts/build.sh clean` after each fix.
+**Approach:** the design is Q172: every changed metadata block, bitmap block, checksum block and the superblock go whole into one transaction, committed before any of them reaches its place; recovery replays whole transactions only; every read into the cache is checked.
 
-- [ ] **Doc fixes**: fix comment at line ~14 ("indirect block pointers" → "extent tree"); fix comment at line ~163 ("64 bytes each" → "256 bytes each, 16 per block"); verify `IXFS_DIRENTS_PER_BLOCK = 4096 / 256 = 16`; commit `"ixfs: fix stale header comments -- extent tree, dir-entry 256 bytes"`
-- [ ] **Superblock**: verify `s_magic == IXFS_MAGIC (0x49584653)`, `s_version == 2`, CRC32C field, layout fields (`s_inode_table_block`, `s_bitmap_block`, `s_root_inode`); commit `"ixfs: verify superblock -- magic, version, CRC32C, layout"`
-- [ ] IXFS mounts more than one volume: `ixfs_init` and `ixfs_get_root` keep one global volume, so a test cannot mount its own
-  - Then the 02-kernel-core/TODO-12 section 48 rename and spelling tests move off C: onto a mounted fixture (XREF: TODO-12 section 49 reconciliation 4).
-- [ ] **Block allocator**: bitmap ops (set/clear/find-free), group hints, locality-aware alloc, flush on unmount; commit `"ixfs: verify block allocator -- bitmap, group hints, locality, flush"`
-- [ ] **Inode table**: 128B packed, 4 inline extents, overflow block, timestamps, `i_links`; clarify `i_ctime` is *creation* time (not POSIX "change" time) in comment; commit `"ixfs: verify inode table -- 128B, extents, timestamps, i_ctime=creation"`
-- [ ] **Extent engine**: block mapping, overflow extents, inline data ≤48 B, extent merging; commit `"ixfs: verify extent engine -- block map, overflow, inline data, merge"`
-    - Known gap (2026-12-15, font planning): `src/kernel/fs/ixfs/ixfs_extent.c` refuses a fifth run of blocks, so a fragmented folder or file stops growing. Write the overflow extents, and test a folder that grows to 4,000 entries on a fragmented volume (`C:\Impossible\Fonts`, `08-graphics-ui/TODO-02` §15)
+**Files:** `src/kernel/fs/ixfs/` (`ixfs_journal.c`, `ixfs_core.c`, `ixfs_format.c`, `ixfs_ops.c`, `ixfs_fsck.c`), `include/kernel/fs/ixfs.h`, `tools/mkfs-ixfs.c`
+
+- [ ] **Format version 3**: a journal large enough for the largest transaction and a checksum for every metadata block, from the kernel's formatter and `mkfs-ixfs` alike; a version 2 volume mounts read-only and says why
 - [ ] **WAL journal**: header, txn API (`ixfs_journal_begin`/`commit`/`abort`), wraparound, crash recovery replay; commit `"ixfs: verify WAL journal -- txn API, wraparound, crash recovery"`
+    - Today no transaction holds data (`todo/answers.md` Q93): a commit writes one COMMIT record and an empty header, the home blocks were flushed before it, and a journal with anything pending mounts read-only.
     - An unlink frees the inode before it clears the name (`ixfs_ops.c` `ixfs_unlink`) through an unordered write-back cache, so a crash can leave a name for an inode a later create reuses; the mount check refuses such a volume until one transaction carries both. <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
-    - **Known defect (2026-09-28, found while writing `docs/storage/ixfs-advanced.md`):** a journal entry holds only 4080 bytes of its 4096-byte block (`ixfs_txn_write`, `ixfs_journal.c:183`), and both `ixfs_txn_commit` (`:256-259`) and `ixfs_journal_recover` (`:116-119`) write the block back from the journal copy with the last 16 bytes zeroed.
-    - The journaled blocks are the block bitmap (`ixfs_alloc.c:196`), so each committed bitmap block loses the allocation bits for its last 128 blocks on disk; the next mount can hand those blocks out again. Fix: preserve all 4096 bytes on BOTH paths (entry header in a separate descriptor block, so the payload is a whole block); writing from the caller's buffer at commit alone would leave replay zero-tailing. Test with nonzero bitmap-tail bits across flush, remount and replay. Commit writes through the block cache (`ixfs_write_block`), so the loss lands on disk at flush or eviction.
-    - Recovery replays every DATA entry between tail and head without checking that a COMMIT record for its `je_txn_id` follows, so a torn transaction is half-applied; the checksum is an additive byte sum (`:8-15`), not CRC32C.
-    - State since 2026-12-03 (bootloader error recovery round 53, `todo/answers.md` Q93): commit no longer rewrites blocks from the journal, and mount never replays: a non-empty interval keeps the journal untouched and mounts read-only. The writer publishes only empty intervals, so nothing is crash-consistent yet.
-    - Round 54: transactions write no DATA records (`ixfs_txn_write` removed); the bitmap, superblock and inode are flushed through the cache before the COMMIT, and a failed step aborts the transaction.
     - Still owed here: whole-block redo records (descriptor plus 4096-byte payload, CRC32C), a writer that publishes the interval and flushes it before the home writes and retires it after, replay of committed transactions only, and a crash-injection test that kills between each step.
     - A failed write's rollback puts the freed bitmap into the cache (`ixfs_write_undo`), but a cache flush stops at its first failed write, so a superblock block that keeps failing holds the bitmap back and the block stays marked on the disk; the redo records above end it (02-kernel-core/TODO-35 section 10 reconciliation at `02a236a3a`)
     - A write that crosses the end of a file changes a block it already had in place (`ixfs_file_write`) and takes new blocks after it; when the inode write then fails before it is submitted, `ixfs_write_undo` frees the new blocks but the old block keeps the changed bytes in the cache, and a later flush writes them. Stage those bytes until the inode lands, or restore them, and test an inode failure on a write crossing the end: the file reads as it was, after a flush and a remount (02-kernel-core/TODO-35 section 10 review)
     - A truncate that shrinks a file can fail after the shorter inode reached the disk (the checksum table's write fails in `ixfs_cache_flush`); `ixfs_shrink` restores the old inode only in the cache, so a power cut before the next flush leaves a truncate reported failed done. Make the shrink and its rollback durable, and test that failure with a remount and no flush (02-kernel-core/TODO-35 section 10 review)
-    - Give back what a crash leaked: the mount check and the repair tool free nothing (`todo/answers.md` Q166, Q167), so names with no file behind them, inodes no folder names and blocks marked with no owner stay until recovery can prove each one; an inode holding data goes under a found folder. <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
     - Once a listing and its checksum commit as one record, the mount check treats any listing checksum failure as damage and mounts read-only, with a test of two swapped entries (02-kernel-core/TODO-12 section 51 round 14, `todo/answers.md` Q169)
     - A create's allocation reaches disk before anything that points at it, and a failed bitmap or superblock flush is reported, not dropped; today a create seals the volume read-only when an undo cannot be written (02-kernel-core/TODO-12 section 49).
-- [ ] **CoW + snapshots**: per-block refcount table (`ixfs_refcount_init`), `ixfs_cow_block`, snapshot create/restore/delete, max 8 snapshots; commit `"ixfs: verify CoW/snapshot -- refcount, cow_block, 8-snapshot limit"`
-  - The table on disk holds `IXFS_REFCOUNT_BLOCKS` (2) blocks, 8192 entries, while `ixfs_refcount_load` sizes it to the volume: a count past block 8191 lives only in memory and is lost at unmount; size the region from the volume at format, or rebuild the rest from ownership at mount. XREF: 02-kernel-core/TODO-12 section 51 (the repair tool reconciles only the kept entries)
-    - State since 2026-12-03 (bootloader error recovery round 54, `todo/answers.md` Q94): snapshot create, restore and delete refuse, and a volume carrying a snapshot mounts read-only; `ixfs_cow_block` stays.
-    - Still owed here: a live reference counted from allocation, truncate and unlink releasing only that reference, a durable backup before a snapshot is published, a staged restore, and a crash test.
-    - A block taken from the free pool gets count 1 in memory only (`ixfs_take_block`); the stored table is written at format and never again, so a remount restores a stale count and the next overwrite copies the block. Persist the count with the mapping, or rebuild counts from ownership at a writable mount (02-kernel-core/TODO-35 section 10 reconciliation at `02a236a3a`)
-- [ ] **Checksums**: per-block CRC32C, `ixfs_scrub()` full-volume scan, mismatch handling (log + mark block bad); commit `"ixfs: verify per-block CRC32C and ixfs_scrub()"`
-    - **Known mismatch bug (2026-04-18, diagnose-serial-log):** persistent checksum failure on data-region blocks 131 (x7 repeats) and 2307 (x2 repeats) during desktop asset read (C:\Impossible\Web\Wallpaper\default.jpg + fonts + icons). Pattern: same block number reports mismatch on each read; boot continues and assets load visibly. Investigate: (1) `ixfs_crc32c()` in `src/kernel/fs/ixfs/ixfs_core.c` vs `crc32c()` in `tools/mkfs-ixfs.c:139` -- diff polynomial/byte-order; (2) mkfs-ixfs.c:570-574 checksum-write loop runs AFTER populate_dir, but verify no post-populate writes (journal pre-image, refcount table) invalidate already-computed checksums; (3) is journal replay running on mount and bypassing `ixfs_checksum_update` via `ixfs_disk_write()` in `src/kernel/fs/ixfs/ixfs_journal.c:121`? Log didn't show "replayed N entries", so likely not the cause here. Reproduce: boot with test=1 and watch `X:\Logs\Serial_*.log` for `[WARN] ixfs: checksum mismatch on block 131`. Fix shape: either (a) mkfs writes correct checksums and kernel reads them correctly -- then checksums should match; diff the two crc32c implementations bit-for-bit, or (b) some runtime write path bypasses `ixfs_checksum_update()` -- audit all `ixfs_disk_write()` callers outside the cache-eviction path.
 - [ ] **Inode-table and checksum-table blocks carry a checksum**, and a block and its checksum commit as one journal record (`todo/answers.md` Q171)
     - Today neither table has one, and a data block's checksum lands after the block, so wrong data a device returns with success can pass: zeros read for an inode-table block look like free inodes to a create, which writes the block back over live ones. <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md section 52
     - Verified at every cache fill: a mismatch fails the read and seals the volume read-only, and a missing entry no longer passes as "none stored".
     - Then the mount check stops reading the inode table twice (`fsck_read_table`).
     - Test: one wrong read of a partly used inode-table block, of a listing, of a checksum block and of a file block under a partial write; each is refused and every older file stays whole.
-- [ ] **VFS callbacks**: `ixfs_ops.c` -- all 14 ops, dir entries, mount sequence; verify cross-directory rename works; commit `"ixfs: verify VFS callbacks -- all 14 ops, cross-dir rename"`
+- [ ] **Checksums**: per-block CRC32C, `ixfs_scrub()` full-volume scan, mismatch handling (log + mark block bad); commit `"ixfs: verify per-block CRC32C and ixfs_scrub()"`
+    - **Known mismatch bug (2026-04-18, diagnose-serial-log):** persistent checksum failure on data-region blocks 131 (x7 repeats) and 2307 (x2 repeats) during desktop asset read (C:\Impossible\Web\Wallpaper\default.jpg + fonts + icons). Pattern: same block number reports mismatch on each read; boot continues and assets load visibly. Investigate: (1) `ixfs_crc32c()` in `src/kernel/fs/ixfs/ixfs_core.c` vs `crc32c()` in `tools/mkfs-ixfs.c:139` -- diff polynomial/byte-order; (2) mkfs-ixfs.c:570-574 checksum-write loop runs AFTER populate_dir, but verify no post-populate writes (journal pre-image, refcount table) invalidate already-computed checksums; (3) is journal replay running on mount and bypassing `ixfs_checksum_update` via `ixfs_disk_write()` in `src/kernel/fs/ixfs/ixfs_journal.c:121`? Log didn't show "replayed N entries", so likely not the cause here. Reproduce: boot with test=1 and watch `X:\Logs\Serial_*.log` for `[WARN] ixfs: checksum mismatch on block 131`. Fix shape: either (a) mkfs writes correct checksums and kernel reads them correctly -- then checksums should match; diff the two crc32c implementations bit-for-bit, or (b) some runtime write path bypasses `ixfs_checksum_update()` -- audit all `ixfs_disk_write()` callers outside the cache-eviction path.
 - [ ] **Flush must reach the DEVICE**: ixfs flush writes fs caches without `blkdev_sync` and drops lower errors, so `vfs_flush() == 0` is not proof of durability -> XREF: `01-boot-platform/TODO-10` §28 (item: "PARKED: consume is left non-durable").
   - Callers already treat a zero return as a durability predicate and act irreversibly on it. The cross-boot crash path is the sharp case: it wants to retire the evidence page once `last-panic.txt` is written, and cannot, because a reset after a cache-only flush would lose the file AND the record. That retirement is parked on this item.
   - The fix is `blkdev_sync` on the underlying device plus error propagation, so a caller that needs stable storage can distinguish "cached" from "on the platter". Compare `src/kernel/fs/partition.c:103`, which already does the device-level call.
   - Second parked caller, same predicate: -> XREF: `01-boot-platform/TODO-14-boot-diagnostics.md §12` (item: "last-panic.txt durability is parked on the IXFS owner: flush never reaches the device"). Its `last-panic.txt` write retires the `0x80000` evidence page on `vfs_flush() == 0`, so a reset after a cache-only flush loses both the file and the record.
-- [ ] **Reject over-length names**: create and rename now refuse a name of `IXFS_MAX_NAME` bytes or more (`ixfs_name_storable`, 02-kernel-core/TODO-12 §48); left: a name-too-long status, not a bare -1. XREF: TODO-12 §13.
-- [ ] **`ixfs_rename` honours `VFS_RENAME_REPLACE_EXISTING`**: it refuses the flag outright (`ixfs_ops.c`), so nothing on `C:` can publish atomically through a temporary file.
-  - `test_vfs_rename_replace_ixfs_rejects` pins today's refusal and must change with this. Do not fall back to unlink-then-rename, which loses the old file on a crash between the two. Waiting on it: `01-boot-platform/TODO-29` §20 (item: "C:\ fallback for `boot-trend.json`").
+- [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
+
+**Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data, with the unsynced writes before the cut kept, lost and reordered. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it. One wrong byte in each kind of block fails the read. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
 
 ## 2. Extended Inode v3
+
+> **Version (2026-12-22, `todo/answers.md` Q172):** the redo journal and the metadata checksums of section 1 are format version 3, so this inode is version 4: read "version 3" and "v3" below as 4, and "v2" as version 3.
 
 Grow inode from 128 → 256 bytes. Add 10 new Win32-compatibility fields. Bump `IXFS_VERSION → 3`. Mount v2 volumes read-only with a clear error log.
 
@@ -287,6 +278,73 @@ Verify that after §1–10, IXFS matches NTFS on all Win32 compatibility feature
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===`
 - [ ] Boot QEMU → C: (IXFS v3): all kernel subsystems mount correctly; `ixfs_test.c` suite runs and logs `[IXFS-TEST] All tests PASS`
 - [ ] Commit: `"ixfs: Win32 compatibility complete -- ADS, SD, hard links, symlinks, EAs, ObjectIDs, v3 format"`
+
+---
+
+## 12. IXFS Volume Basics
+
+> **Spawned-by:** §1 (split)
+
+What is left of the pass over the subsystems that is neither crash safety, extents nor snapshots: each part checked against its description, and four gaps callers meet.
+
+- [ ] **Doc fixes** in `ixfs.h`: the header comments say extent tree, 256-byte directory entries and 16 a block; commit `"ixfs: fix stale header comments"`
+- [ ] **Superblock**: verify `s_magic == IXFS_MAGIC (0x49584653)`, `s_version == 2`, CRC32C field, layout fields (`s_inode_table_block`, `s_bitmap_block`, `s_root_inode`); commit `"ixfs: verify superblock -- magic, version, CRC32C, layout"`
+- [ ] IXFS mounts more than one volume: `ixfs_init` and `ixfs_get_root` keep one global volume, so a test cannot mount its own
+  - Then the 02-kernel-core/TODO-12 section 48 rename and spelling tests move off C: onto a mounted fixture (XREF: TODO-12 section 49 reconciliation 4).
+- [ ] **Block allocator**: bitmap ops (set/clear/find-free), group hints, locality-aware alloc, flush on unmount; commit `"ixfs: verify block allocator -- bitmap, group hints, locality, flush"`
+- [ ] **Inode table**: 128B packed, 4 inline extents, overflow block, timestamps, `i_links`; clarify `i_ctime` is *creation* time (not POSIX "change" time) in comment; commit `"ixfs: verify inode table -- 128B, extents, timestamps, i_ctime=creation"`
+- [ ] **VFS callbacks**: `ixfs_ops.c` -- all 14 ops, dir entries, mount sequence; verify cross-directory rename works; commit `"ixfs: verify VFS callbacks -- all 14 ops, cross-dir rename"`
+- [ ] **Reject over-length names**: create and rename now refuse a name of `IXFS_MAX_NAME` bytes or more (`ixfs_name_storable`, 02-kernel-core/TODO-12 §48); left: a name-too-long status, not a bare -1. XREF: TODO-12 §13.
+- [ ] **`ixfs_rename` honours `VFS_RENAME_REPLACE_EXISTING`**: it refuses the flag outright (`ixfs_ops.c`), so nothing on `C:` can publish atomically through a temporary file.
+  - `test_vfs_rename_replace_ixfs_rejects` pins today's refusal and must change with this. Do not fall back to unlink-then-rename, which loses the old file on a crash between the two. Waiting on it: `01-boot-platform/TODO-29` §20 (item: "C:\ fallback for `boot-trend.json`").
+- [ ] Commit: `"ixfs: volume basics checked; more than one volume mounts, and a rename can replace"`
+
+**Test checkpoint:** two IXFS volumes are mounted at once and a write to one never shows in the other; a name one byte too long is refused with its own status; a rename over an existing file leaves the old or the new file after a cut, never neither. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 13. Extents Past the Inode
+
+> **Spawned-by:** §1 (split)
+
+A file or folder is refused its fifth run of blocks, so a fragmented one stops growing.
+
+- [ ] **Extent engine**: block mapping, overflow extents, inline data ≤48 B, extent merging; commit `"ixfs: verify extent engine -- block map, overflow, inline data, merge"`
+    - Known gap (2026-12-15, font planning): `src/kernel/fs/ixfs/ixfs_extent.c` refuses a fifth run of blocks, so a fragmented folder or file stops growing. Write the overflow extents, and test a folder that grows to 4,000 entries on a fragmented volume (`C:\Impossible\Fonts`, `08-graphics-ui/TODO-02` §15)
+- [ ] Commit: `"ixfs: a file grows past four extents"`
+
+**Test checkpoint:** a folder grows to 4,000 entries and a file to 100 runs on a fragmented volume; both read back whole after a remount and after a cut at each write of the growth. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 14. Block Reference Counts and Snapshots
+
+> **Spawned-by:** §1 (split)
+
+Counts live in memory and drift from the disk, so snapshots refuse (`todo/answers.md` Q94).
+
+- [ ] **CoW + snapshots**: per-block refcount table (`ixfs_refcount_init`), `ixfs_cow_block`, snapshot create/restore/delete, max 8 snapshots; commit `"ixfs: verify CoW/snapshot -- refcount, cow_block, 8-snapshot limit"`
+  - The table on disk holds `IXFS_REFCOUNT_BLOCKS` (2) blocks, 8192 entries, while `ixfs_refcount_load` sizes it to the volume: a count past block 8191 lives only in memory and is lost at unmount; size the region from the volume at format, or rebuild the rest from ownership at mount. XREF: 02-kernel-core/TODO-12 section 51 (the repair tool reconciles only the kept entries)
+    - State since 2026-12-03 (bootloader error recovery round 54, `todo/answers.md` Q94): snapshot create, restore and delete refuse, and a volume carrying a snapshot mounts read-only; `ixfs_cow_block` stays.
+    - Still owed here: a live reference counted from allocation, truncate and unlink releasing only that reference, a durable backup before a snapshot is published, a staged restore, and a crash test.
+    - A block taken from the free pool gets count 1 in memory only (`ixfs_take_block`); the stored table is written at format and never again, so a remount restores a stale count and the next overwrite copies the block. Persist the count with the mapping, or rebuild counts from ownership at a writable mount (02-kernel-core/TODO-35 section 10 reconciliation at `02a236a3a`)
+- [ ] Commit: `"ixfs: reference counts are kept with the mapping, and snapshots work again"`
+
+**Test checkpoint:** a count past block 8191 survives a remount; a snapshot taken, changed under and restored gives back every byte, also after a cut at each write. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 15. Space a Crash Leaked
+
+> **Spawned-by:** §1 (split)
+
+A volume written before the redo journal can hold space nothing owns.
+
+- [ ] Recovery gives back what a crash leaked: blocks marked with no owner, inodes no folder names, and names with no file behind them
+  - The mount check and the repair tool free nothing today (`todo/answers.md` Q166, Q167); each is freed only once recovery can prove it, and an inode holding data goes under a found folder. <- XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §51
+- [ ] Commit: `"ixfs: recovery gives back space nothing owns"`
+
+**Test checkpoint:** a volume with each kind of leak is repaired, its free counts match its bitmap, and the found folder holds every inode that had data. Test on: QEMU TCG, QEMU KVM, bare metal.
 
 ---
 
