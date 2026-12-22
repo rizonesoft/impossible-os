@@ -87,7 +87,7 @@ A save never writes the journal the loaded state came from, nor the one proved t
 
 A start takes the newest state that proves whole by its checksums, and changes neither the hive nor a journal:
 
-1. the hive a cut save left in `SYSTEM.hive.new`, when no save as new was finished; else the hive with the newest journal when that save had not reached it; else the hive;
+1. the hive a cut save left in `SYSTEM.hive.new`, when no save as new was finished and no newer journal is whole; else the hive with the newest journal when that save had not reached it; else the hive;
 2. when the hive is damaged, the state with the highest save number: a journal, `SYSTEM.hive.new`, or a backup an earlier build left. While that backup cannot be read, or is of a newer format, the state is held, because the backup may be newer.
 
 A hive file that you put back by hand loads as it is. Once a save is finished, its journal is marked as done with, and a journal that is marked is never laid over a whole hive. When a crash left one unmarked, the start that loads the hive marks it; if it cannot, the log says so and the hive is saved again. One case needs your help: when the power went during a save and you put the hive of just before that save back from another system, before Impossible OS has started again, delete `SYSTEM.hive.log1`, `SYSTEM.hive.log2` and, when it is there, `SYSTEM.hive.new` with it. These files are then exactly what the cut save left, so the start would finish that save.

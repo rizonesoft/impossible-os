@@ -1118,6 +1118,7 @@ static const struct {
     { 1, HIVE_COPY_BAK, -1 }, { 2, HIVE_COPY_MAIN, 0 }, { 2, HIVE_COPY_BAK, -1 }, { 0, HIVE_COPY_BAK, -1 },
 };
 #define HIVE_STATES (sizeof(s_states) / sizeof(s_states[0]))
+#define HIVE_STATE_PENDING 1u   /* the newest journal over the whole hive it was made against */
 
 /* The journal a state names by 1, 2 or 3. */
 static uint32_t hive_nth_log(const hive_set_t *set, uint32_t nth)
@@ -1137,10 +1138,15 @@ static int hive_log_pending(const hive_set_t *set, uint32_t nth)
 
 /* Whether the file a save made of its own holds a later state than the hive, and no journal says
  * that save, or a later one, was finished: the save was cut short, and may have written over the
- * journal the last state was in. One that could only not be deleted is passed over. */
+ * journal the last state was in. One that could only not be deleted is passed over. A save that
+ * rested on it and was cut in turn left a journal with a higher number: that is tried first. */
 static int hive_new_pending(const hive_set_t *set)
 {
     const uint64_t sequence = hive_set_sequence(set, HIVE_COPY_NEW);
+
+    if (hive_log_pending(set, 1u) && hive_set_sequence(set, set->newer) > sequence &&
+        !(set->tried & (1u << HIVE_STATE_PENDING)))
+        return 0;
 
     return sequence > set->done && sequence > hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence;
 }

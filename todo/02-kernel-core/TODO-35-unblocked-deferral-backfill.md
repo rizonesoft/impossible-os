@@ -444,6 +444,8 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 > **Spawned-by:** section 9 (split)
 
+> **State (2026-12-22):** the save mechanism is replaced (Q182) and the scope is frozen: only a reachable loss of data or a failed done condition is still fixed here, the rest goes to a follow-up section. The last returned verdict read `2fd8ac295`; six reconciliation passes since ended in the reviewer provider's content filter and count for nothing. Next: one reconciliation pass over the changes since that commit; if it is refused too, no stamp, a Needs line, and the run goes on.
+
 Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
 
 - [x] Healthy loads and unchanged saves eagerly read the entire backup

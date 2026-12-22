@@ -13262,6 +13262,37 @@ static void test_fat32_hive_failed_saves_in_a_row(void)
     hx_close(&h);
 }
 
+/* Three saves cut one after the other, each once its journal is on the device: the second made a
+ * file of its own, the third rested on it. The newest state loads, that of the third's journal;
+ * with that journal damaged, the file's; and the next save finishes and leaves no such file. */
+static void test_fat32_hive_newest_of_cut_saves(void)
+{
+    static struct hx_fixture h;
+    uint8_t held = 9, stale = 9;
+    char own[24];
+    uint32_t p;
+
+    if (hx_open(&h) != 0)
+        return;
+    TEST_KLOG_SUPPRESS("hive");
+    hx_new_path(&h, own);
+    TEST_ASSERT_EQ(hx_save(&h, 'O'), 0, "a hive");
+    for (p = 0; p < 3u; p++) {
+        registry_test_hive_stop_after_journal();
+        TEST_ASSERT(hx_save(&h, (char)('P' + p)) != 0, "a save cut once its journal is written");
+    }
+    TEST_ASSERT(hx_at(h.hive) == 'O' && vfs_name_state(own) == VFS_NAME_PRESENT, "none reached the hive");
+    TEST_ASSERT(hx_load(&h, &held, &stale) == 'R' && held == 0 && stale == 1, "the newest loads");
+    p = hx_log_at(&h, 0) == 'R' ? 0 : 1u;
+    TEST_ASSERT(hx_write(h.log[p], HIVE_PAGE_SIZE + HX_VALUE_AT, 1u, "y") == 1 &&
+                    hx_load(&h, &held, &stale) == 'Q' && held == 0 && stale == 1,
+                "with its journal damaged, the one before loads, from the file");
+    TEST_ASSERT(hx_save(&h, 'S') == 0 && hx_load(&h, &held, &stale) == 'S' && stale == 0 &&
+                    vfs_name_state(own) == VFS_NAME_ABSENT,
+                "a save that finishes loads, and the file is gone");
+    hx_close(&h);
+}
+
 /* The file a cut save made of its own is all there is of the hive, and a setting in it reads wrong
  * once, so it seems no hive. Replacing it frees its name for a moment, in a write of its own on
  * this file system: the save reads it again, finds that it differs, and refuses. */
@@ -14280,6 +14311,8 @@ void test_register_fat32(void)
                             test_fat32_hive_late_read_refuses, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive file changed between two reads of a save is kept",
                             test_fat32_hive_changed_between_reads, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the newest of hive saves cut in a row", test_fat32_hive_newest_of_cut_saves,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: only the file a hive save made is left", test_fat32_hive_only_its_own_file,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,
