@@ -70,7 +70,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                                                           | none        |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                              | none        |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                         | none        |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none        |    21 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | none        |    27 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                 | none        |     5 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none        |   103 |
 | [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none        |    10 |
@@ -297,4 +297,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=86ed609616fce4127084c703cb5a4075cee29f24dd7b423848a83fdedb281641 -->
+<!-- track: end sha256=f5d4a0a63f0c5a1263385302eec3b46d522286ca462caf9c0010bcc340f8a39f -->

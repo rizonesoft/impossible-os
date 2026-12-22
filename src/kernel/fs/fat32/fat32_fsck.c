@@ -236,49 +236,64 @@ static void fsck_rename_report(struct fat32_volume *vol, const struct fsck_renam
         fat32_rename_record_clear(vol);
 }
 
-/* The directories still to scan, as a stack of first clusters that grows a
- * page at a time. Every directory enters it once, when its chain is first
- * marked, so it holds at most one entry per directory on the volume. */
+/* The directories of the volume in the order the walk found them, each with the one that named
+ * it: a list that grows by whole pages. Every directory enters it once, when its chain is
+ * first marked. */
+struct fsck_dir {
+    uint32_t cluster;
+    uint32_t parent;    /* its place in the list; the root's is its own */
+};
+
 struct fsck_dirq {
-    uint32_t *items;
+    struct fsck_dir *items;
     uint32_t  count;
+    uint32_t  at;       /* the one being scanned */
     uint32_t  cap;      /* entries the pages hold */
     uint32_t  pages;    /* 0 = none allocated */
 };
 
 static void dirq_release(struct fsck_dirq *q)
 {
-    if (q->pages > 0) {
-        uintptr_t base = mm_hhdm_to_phys(q->items);
-        uint32_t pg;
-
-        for (pg = 0; pg < q->pages; pg++)
-            pmm_free_frame(base + (uintptr_t)pg * 4096u);
-    }
-    q->items = (uint32_t *)0;
+    if (q->pages > 0)
+        pmm_free_run(q->items, q->pages);
+    q->items = (struct fsck_dir *)0;
     q->count = q->cap = q->pages = 0;
 }
 
-/* 0, or -1 when the stack cannot grow (the caller marks the walk failed). */
+/* 0, or -1 when the list cannot grow (the caller marks the walk failed). */
 static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
 {
     if (q->count == q->cap) {
-        uint32_t pages = q->pages ? q->pages * 2u : 1u;
-        uint32_t *grown = (uint32_t *)pmm_alloc_run(pages);
-        uint32_t i;
+        uint32_t pages = q->pages ? q->pages * 2u : 1u, count = q->count;
+        struct fsck_dir *grown = (struct fsck_dir *)pmm_alloc_run(pages);
 
         if (!grown)
             return -1;
-        for (i = 0; i < q->count; i++)
-            grown[i] = q->items[i];
+        if (count)
+            __builtin_memcpy(grown, q->items, count * sizeof(*grown));
         dirq_release(q);
         q->items = grown;
         q->pages = pages;
-        q->cap = pages * (4096u / sizeof(uint32_t));
-        q->count = i;
+        q->cap = pages * (4096u / sizeof(*grown));
+        q->count = count;
     }
-    q->items[q->count++] = cluster;
+    q->items[q->count].cluster = cluster;
+    q->items[q->count++].parent = q->at;
     return 0;
+}
+
+/* 1 when `cluster` is the directory being scanned or one above it, on the path the walk took.
+ * Its ".." entries are not asked: a damaged one would name any directory. */
+static int dirq_above(const struct fsck_dirq *q, uint32_t cluster)
+{
+    uint32_t at = q->at;
+
+    while (q->items[at].cluster != cluster) {
+        if (at == 0)
+            return 0;
+        at = q->items[at].parent;
+    }
+    return 1;
 }
 
 /* The first clusters the directory being scanned has named so far: an open-addressed
@@ -462,33 +477,6 @@ static int drop_one_name(struct fat32_volume *vol, struct fsck_name *name, const
     return 0;
 }
 
-#define FSCK_MAX_DEPTH 1024u    /* no path of FAT32_MAX_NAME parts goes deeper */
-
-/* 1 when `upper` is `dir` or a directory above it, by the ".." entries. 0 when it is not, or
- * when they cannot be followed to the root. */
-static int holds_directory(struct fat32_volume *vol, uint32_t upper, uint32_t dir, uint32_t max_cluster)
-{
-    uint8_t buf[512];
-    uint32_t depth;
-
-    if (upper == vol->bpb.root_cluster)
-        return 1;
-    for (depth = 0; depth < FSCK_MAX_DEPTH && dir != vol->bpb.root_cluster; depth++) {
-        const struct fat32_dir_entry *up = (const struct fat32_dir_entry *)&buf[32];
-
-        if (dir == upper)
-            return 1;
-        if (dir < 2 || dir >= max_cluster ||
-            fat32_read_sector(vol, cluster_to_sector(vol, dir), buf) != 0 ||
-            __builtin_memcmp(up->name, "..         ", 11) != 0 || !(up->attr & FAT32_ATTR_DIRECTORY))
-            return 0;
-        dir = ((uint32_t)up->first_cluster_hi << 16) | up->first_cluster_lo;
-        if (dir == 0)           /* the root, by its number here */
-            return 0;
-    }
-    return 0;
-}
-
 /* scan_directory: read one directory's entries (its own chain is already
  * marked in `visited`), marking every file chain it names and putting each
  * subdirectory reached for the first time on `q`. Returns the count of
@@ -642,7 +630,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                 }
             }
             if (owner == 0 && again && (de->attr & FAT32_ATTR_DIRECTORY) && bitset_test(dir_seen, fc) &&
-                !holds_directory(vol, fc, dir_cluster, max_cluster)) {
+                !dirq_above(q, fc)) {
                 klog(LOG_WARN, "fsck", "directory at cluster %u is named by two directories; "
                      "nothing is dropped", (uint64_t)fc);
                 owner = -1;
@@ -709,7 +697,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             if ((de->attr & FAT32_ATTR_DIRECTORY) && !again && bitset_test(visited, fc)) {
                 bitset_set(dir_seen, fc);
                 if (dirq_push(q, fc) != 0) {
-                    klog(LOG_ERROR, "fsck", "cannot grow the directory stack");
+                    klog(LOG_ERROR, "fsck", "cannot grow the directory list");
                     *traversal_failed = 1;
                 }
             }
@@ -754,7 +742,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     uint32_t pmm_pages = 0;
     uint32_t cross_links = 0;
     uint32_t i;
-    struct fsck_dirq q = { (uint32_t *)0, 0, 0, 0 };
+    struct fsck_dirq q = { (struct fsck_dir *)0, 0, 0, 0, 0 };
     struct fsck_rename rn;
 
     dir_seen = (uint8_t *)pmm_alloc_run(seen_pages * 2u);
@@ -788,8 +776,8 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
         *traversal_failed = 1;
     rn.has_from = rn.has_to = 0;
     rn.on_record = !*traversal_failed && fat32_rename_record_read(vol, &rn.rec);
-    while (q.count > 0 && !*traversal_failed) {
-        uint32_t dir = q.items[--q.count];
+    for (; q.at < q.count && !*traversal_failed; q.at++) {
+        uint32_t dir = q.items[q.at].cluster;
 
         cross_links += scan_directory(vol, visited, dir_seen, dir_chain, &names, &rn, dir,
                                       max_cluster, fix, traversal_failed, repair_failed, &q,

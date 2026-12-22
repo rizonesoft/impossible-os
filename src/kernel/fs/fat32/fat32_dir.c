@@ -571,6 +571,36 @@ static int dir_cursor_write(struct fat32_volume *vol, uint32_t cluster,
                                  byte_offset % 512u, entry);
 }
 
+/* 1 when the name of the directory at `dir_cluster` may be in the cache only, after a create
+ * or a delete of it that failed: a file made under it would be lost with it. */
+static int dir_name_owed(struct fat32_volume *vol, uint32_t dir_cluster)
+{
+    uint8_t disk[512];
+    int i;
+    uint32_t at;
+
+    for (i = 0; i < SCACHE_SLOTS; i++) {
+        const scache_entry_t *e = &vol->cache[i];
+
+        if (!e->valid || !e->dirty || !e->dir)
+            continue;
+        for (at = 0; at < 512u; at += 32u) {
+            const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&e->data[at];
+            const struct fat32_dir_entry *there = (const struct fat32_dir_entry *)&disk[at];
+
+            if (de->name[0] == 0x00 || (uint8_t)de->name[0] == 0xE5 || de->name[0] == '.' ||
+                de->attr == FAT32_ATTR_LFN || !(de->attr & FAT32_ATTR_DIRECTORY) ||
+                (((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) != dir_cluster)
+                continue;
+            return blkdev_read(vol->dev, e->sector, 1, disk) != 0 ||
+                   __builtin_memcmp(there->name, de->name, sizeof(de->name)) != 0 ||
+                   there->first_cluster_hi != de->first_cluster_hi ||
+                   there->first_cluster_lo != de->first_cluster_lo;
+        }
+    }
+    return 0;
+}
+
 /* A slot a deleted file left still holds that file's cluster and size, and a write
  * the power cuts short can land its beginning only. So a new entry is first written
  * whole with its first byte saying deleted, and only that byte changes afterwards:
@@ -596,7 +626,7 @@ int fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     (void)fat32_name_to_units(name, units);
     /* Everything before goes out first, so what is unwritten after a failure is this run. */
-    if (scache_flush(vol) != 0 ||
+    if (scache_flush(vol) != 0 || dir_name_owed(vol, dir_cluster) ||
         fat32_find_free_dir_slots(vol, dir_cluster, (uint32_t)slots + 1u,
                                   &sector, &offset, &cluster) != 0)
         goto out;
@@ -675,15 +705,10 @@ int fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
 {
     uint8_t buf[512];
     const uint8_t *there = buf + offset;
+    int is = scache_flush_watch(vol, sector, buf);
 
-    int rc = scache_flush_watch(vol, sector, buf);
-
-    if (rc == 0)
-        return FAT32_ENTRY_LANDED;
-    /* The flush has the device's answer, or got none: ask then, around the cache, which
-     * holds what was meant to be written. An answer in hand is never asked for again. */
-    if (rc < 0 && blkdev_read(vol->dev, sector, 1, buf) != 0)
-        return FAT32_ENTRY_UNKNOWN;
+    if (is != SCACHE_IS_READ)
+        return is == SCACHE_IS_WRITTEN ? FAT32_ENTRY_LANDED : FAT32_ENTRY_UNKNOWN;
     if (__builtin_memcmp(there, after, sizeof(*after)) == 0)
         return FAT32_ENTRY_LANDED;
     return __builtin_memcmp(there, before, sizeof(*before)) == 0 ? FAT32_ENTRY_NOT_LANDED : FAT32_ENTRY_UNKNOWN;
@@ -2417,10 +2442,9 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
 int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t attributes,
                         int check_only, uint32_t *old_chain)
 {
-    /* buf: the sector as written; buf + 512: its read-back after a failed
-     * write; buf + 1024: the sector as it was. */
-    uint8_t *buf = (uint8_t *)kmalloc(1536);
-    struct fat32_dir_entry *de;
+    uint8_t *buf = (uint8_t *)kmalloc(512);
+    struct fat32_dir_entry *de, was;
+    int landed;
     uint32_t sector, off, fc;
     uint8_t kept;
 
@@ -2460,7 +2484,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
      * old chain is handed back to the caller, which frees it only once the
      * device has made this sector durable. */
     fc = ((uint32_t)de->first_cluster_hi << 16) | (uint32_t)de->first_cluster_lo;
-    __builtin_memcpy(buf + 1024, buf, 512);
+    was = *de;
     de->attr = (uint8_t)((de->attr & (FAT32_ATTR_DIRECTORY | FAT32_ATTR_VOLUME_ID)) |
                          (attributes & (FAT32_ATTR_READ_ONLY | FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM)) |
                          FAT32_ATTR_ARCHIVE);
@@ -2468,31 +2492,20 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     de->first_cluster_lo = 0;
     de->file_size = 0;
     fat32_stamp_modify(de);
-    if (fat32_write_sectors_multi(vol, sector, 1, buf) != 0) {
-        /* An error is not proof the write did not land (a device can apply it
-         * and time out, or apply part of it): read the device back. The new
-         * sector there is a publication; the old one leaves the file as it
-         * was. Anything else (no answer, or a sector that is neither, such as
-         * a torn write) means the disk may hold an entry nothing here
-         * describes: the volume stops taking writes and keeps no clean
-         * marker, so the next mount repairs it; the chain stays allocated. */
-        int rd = vol->read_only ? -1 : blkdev_read(vol->dev, sector, 1, buf + 512);
-        int is_new = rd == 0 && __builtin_memcmp(buf + 512, buf, 512) == 0;
-        int is_old = rd == 0 && __builtin_memcmp(buf + 512, buf + 1024, 512) == 0;
-
-        if (!is_new) {
-            if (!is_old) {
-                fat32_ask_repair(vol);
-                vol->read_only = 1;
-                klog(LOG_ERROR, "fat32",
-                     "replace: entry write at sector %u unverifiable, volume read-only until repair",
-                     (uint64_t)sector);
-            }
-            kfree(buf);
-            fat32_dir_listing_drop(vol);
-            return -1;
+    /* An entry that is neither the old one nor the new (no answer, or a torn write) means the
+     * disk may hold one nothing here describes: the volume stops taking writes and keeps no
+     * clean marker, so the next mount repairs it; the chain stays allocated. */
+    landed = fat32_dir_change_entry(vol, sector, off, &was, buf);
+    if (landed != FAT32_ENTRY_LANDED) {
+        if (landed == FAT32_ENTRY_UNKNOWN) {
+            fat32_ask_repair(vol);
+            vol->read_only = 1;
+            klog(LOG_ERROR, "fat32", "replace: entry write at sector %u unverifiable, volume read-only until repair",
+                 (uint64_t)sector);
         }
-        fat32_sectors_written(vol, sector, 1, buf);
+        kfree(buf);
+        fat32_dir_listing_drop(vol);
+        return -1;
     }
     kfree(buf);
     f->first_cluster = 0;

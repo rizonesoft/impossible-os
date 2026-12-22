@@ -1106,6 +1106,12 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 1: a sector that takes no writes keeps its slot and another is taken, a clean one first (`FAT32: the sector cache keeps what did not land`)
 - [x] Round 1: the fault table reads the device right after the fault, asserts each repair's result and tears inside a changed entry
 - [x] Round 1: the header says what each flush promises, and a refilled slot starts with no old marks
+- [x] Round 2: a cycle is proven by the path the repair walked, never by a ".." entry, so a damaged one costs no name (`FAT32: fsck keeps both names of a shared directory`)
+- [x] Round 2: a directory whose own name may be in the cache only takes no new files or directories (`FAT32: a directory with an owed name takes no files`)
+- [x] Round 2: slots whose writes failed are asked again last, one a call, so a recovered device frees them without a flush (`FAT32: a recovered device frees the cache's slots`)
+- [x] Round 2: a flush tells what became of the watched sector alone; another sector's failure changes nothing, and the device is asked once (`FAT32: an entry's result is its own`)
+- [x] Round 2: a native overwrite is judged by its own 32 bytes through `fat32_dir_change_entry` (`FAT32: an overwrite ignores other owed entries`)
+- [x] Round 2: the header and the docs name the clean shutdown, not the unmount, as what flushes everything; section 18 owns the flush at every unmount
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

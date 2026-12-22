@@ -363,23 +363,28 @@ enum { SCACHE_OWED, SCACHE_LANDED, SCACHE_LET_GO };
 static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int let_go, uint8_t *disk, int *seen);
 static int scache_write_blocked(const struct fat32_volume *vol);
 
-/* The slot to take next: a free one, else the oldest whose writes are not known to fail, with
- * `clean_first` a clean one before any other. -1 when every slot's writes fail. */
+/* 1 when the last write of a slot failed, for its writer or to free the slot. */
+static int scache_failing(const scache_entry_t *e)
+{
+    return e->dirty && (e->stuck || e->told);
+}
+
+/* The slot to take next: a free one, else the least recently used, those whose last write
+ * failed after all others and, with `clean_first`, clean ones before any other. */
 static int scache_oldest(const struct fat32_volume *vol, int clean_first)
 {
-    int i, best = -1;
+    int i, best = 0, best_rank = 3;
 
     for (i = 0; i < SCACHE_SLOTS; i++) {
         const scache_entry_t *e = &vol->cache[i];
+        int rank = scache_failing(e) ? 2 : clean_first && e->dirty;
 
         if (!e->valid)
             return i;
-        if (e->dirty && (e->stuck || e->told))
-            continue;
-        if (best < 0 ||
-            (clean_first && !e->dirty != !vol->cache[best].dirty ? !e->dirty
-                                                                 : scache_age(vol, i) > scache_age(vol, best)))
+        if (rank < best_rank || (rank == best_rank && scache_age(vol, i) > scache_age(vol, best))) {
             best = i;
+            best_rank = rank;
+        }
     }
     return best;
 }
@@ -395,20 +400,22 @@ int scache_has_room(const struct fat32_volume *vol, int slots)
 
 static scache_entry_t *scache_evict(struct fat32_volume *vol)
 {
-    int lru_idx, tries;
+    int clean_first = 0, retried = 0;
 
-    /* The least recently used slot, but one whose writes are known to fail only when there is
-     * no other. A dirty sector whose write fails stays cached and dirty: dropping it would
-     * lose the only copy. The next choice is then a clean slot, which costs no device I/O,
-     * and with none the next oldest, each asked once. */
-    lru_idx = scache_oldest(vol, 0);
-    for (tries = 0; tries < SCACHE_SLOTS && lru_idx >= 0; tries++) {
-        scache_entry_t *e = &vol->cache[lru_idx];
+    /* A dirty sector whose write fails stays cached and dirty: dropping it would lose the
+     * only copy. The next choice is then a clean slot, which costs no device I/O, and with
+     * none the next oldest. Slots whose last write failed come last and one is asked a call,
+     * in turn, so a device that recovers gives them up and one that does not is not asked
+     * for all of them every time. */
+    for (;;) {
+        scache_entry_t *e = &vol->cache[scache_oldest(vol, clean_first)];
         uint8_t disk[512];
         int seen;
 
         if (!e->valid)
             return e;
+        if (scache_failing(e) && retried++)
+            break;
         if (!e->dirty || fat32_dev_write(vol, e->sector, 1, e->data) == 0 ||
             (!scache_write_blocked(vol) && scache_after_failure(vol, e, 0, disk, &seen) == SCACHE_LANDED)) {
             e->dirty = 0;
@@ -419,7 +426,8 @@ static scache_entry_t *scache_evict(struct fat32_volume *vol)
         if (scache_write_blocked(vol))
             break;          /* read-only, or no in-use marker: every other write fails too */
         e->stuck = 1;
-        lru_idx = scache_oldest(vol, 1);
+        e->last_access = ++vol->cache_access;
+        clean_first = 1;
     }
     return (scache_entry_t *)0;
 }
@@ -476,13 +484,18 @@ static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int
  * (scache_after_failure). The flush that first fails over a directory sector returns -1,
  * let go or owed, because its writer may be staging those bytes. A later one belongs to
  * another operation and fails over it only with `all`. A FAT or data sector fails every
- * flush while it is owed: a growth records its size on the strength of one. With `watch`,
- * a failure of that sector's write whose read-back answered copies the answer to `watched`
- * and makes the result 1 in place of -1. */
-static int scache_write_back(struct fat32_volume *vol, int all, uint32_t watch, uint8_t *watched)
+ * flush while it is owed: a growth records its size on the strength of one. `watch` gets
+ * what became of one sector, whatever the others did. */
+struct scache_watch {
+    uint32_t sector;
+    uint8_t *device;        /* 512 bytes, set with SCACHE_IS_READ */
+    int      is;
+};
+
+static int scache_write_back(struct fat32_volume *vol, int all, struct scache_watch *watch)
 {
     uint8_t disk[512];
-    int i, seen, answered = 0;
+    int i, seen;
     int rc = 0;
 
     for (i = 0; i < SCACHE_SLOTS; i++) {
@@ -498,32 +511,41 @@ static int scache_write_back(struct fat32_volume *vol, int all, uint32_t watch, 
         if (scache_write_blocked(vol))
             return -1;
         left = scache_after_failure(vol, e, 1, disk, &seen);
-        if (watched && seen && e->sector == watch) {
-            __builtin_memcpy(watched, disk, sizeof(disk));
-            answered = 1;
-        }
         if (left == SCACHE_LANDED)
             continue;
+        if (watch && e->sector == watch->sector) {
+            watch->is = seen ? SCACHE_IS_READ : SCACHE_IS_UNKNOWN;
+            if (seen)
+                __builtin_memcpy(watch->device, disk, sizeof(disk));
+        }
         if (!e->dir || !e->told || (all && left == SCACHE_OWED))
             rc = -1;
         e->told = 1;
     }
-    return rc != 0 && answered ? 1 : rc;
+    return rc;
 }
 
 int scache_flush(struct fat32_volume *vol)
 {
-    return scache_write_back(vol, 0, 0, (uint8_t *)0);
+    return scache_write_back(vol, 0, (struct scache_watch *)0);
 }
 
 int scache_flush_watch(struct fat32_volume *vol, uint32_t sector, uint8_t *device)
 {
-    return scache_write_back(vol, 0, sector, device);
+    struct scache_watch watch = { sector, device, SCACHE_IS_WRITTEN };
+    const scache_entry_t *e;
+
+    (void)scache_write_back(vol, 0, &watch);
+    e = scache_lookup(vol, sector);
+    /* A flush that stopped before this sector, as on a read-only volume, has not asked. */
+    if (watch.is == SCACHE_IS_WRITTEN && e && e->dirty)
+        watch.is = blkdev_read(vol->dev, sector, 1, device) == 0 ? SCACHE_IS_READ : SCACHE_IS_UNKNOWN;
+    return watch.is;
 }
 
 int scache_flush_all(struct fat32_volume *vol)
 {
-    return scache_write_back(vol, 1, 0, (uint8_t *)0);
+    return scache_write_back(vol, 1, (struct scache_watch *)0);
 }
 
 void scache_told(struct fat32_volume *vol, uint32_t sector)

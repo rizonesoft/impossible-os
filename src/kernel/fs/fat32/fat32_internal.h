@@ -403,14 +403,17 @@ void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);
  * failed, when a volume takes no writes, and for as long as a FAT sector is owed. So 0
  * orders what the caller wrote since its last flush, and says nothing of older directory
  * changes: a caller that needs the whole volume on the device (a flush the user asked for,
- * an unmount, a repair, a rename to a free name) uses scache_flush_all. Sectors kept in
- * memory only (scache_keep_in_memory) count in neither. */
+ * the clean marker of a shutdown, a repair, a rename to a free name) uses scache_flush_all.
+ * vfs_unmount calls neither. Sectors kept in memory only (scache_keep_in_memory) count in
+ * neither. */
 int      scache_flush(struct fat32_volume *vol);
 void     scache_keep_in_memory(struct fat32_volume *vol);
 /* As scache_flush, but -1 for as long as anything is owed, whoever was told of it. */
 int      scache_flush_all(struct fat32_volume *vol);
-/* As scache_flush, but 1 in place of -1 when the write of `sector` failed and the device
- * could be read back: `device` (512 bytes) then holds what is there. */
+/* As scache_flush, but says what became of `sector` alone: on the device as cached; not
+ * written, with what the device has in `device` (512 bytes); or not written and not read. The
+ * device is asked once. */
+enum { SCACHE_IS_WRITTEN, SCACHE_IS_READ, SCACHE_IS_UNKNOWN };
 int      scache_flush_watch(struct fat32_volume *vol, uint32_t sector, uint8_t *device);
 /* 1 when at least `slots` slots are free or can be taken without a write. */
 int      scache_has_room(const struct fat32_volume *vol, int slots);
