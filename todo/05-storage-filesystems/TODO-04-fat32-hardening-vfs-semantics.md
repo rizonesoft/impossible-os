@@ -1059,6 +1059,10 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 ## 26. One rule at the FAT32 sector cache for a write that fails
 
+**Needs:** third-party
+
+Reviewer access: the reviewer's provider refused both tries at round 3 on 2026-12-22 (its content filter), so nothing has read `b9caa3c71..70b08a7ff`, the fixes of round 2. Rounds 1 and 2 were answered and all 16 findings are fixed. Still to run when it answers: round 3 over that range, performance, completion, then the stamp.
+
 > **Spawned-by:** §24 (review)
 
 > **User impact:** on a disk with a failing directory sector, a combination of faults no call site thought of can still make saving or closing an unrelated file fail until the volume is mounted again.
