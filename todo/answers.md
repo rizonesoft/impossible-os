@@ -1166,6 +1166,8 @@ A: (run decision, 2026-12-15) No. With a TSC that has stopped and a CPU that nev
 
 A: (run decision, 2026-12-15) A counter that is absent, that is dead from the start, or that stops once and either stays stopped or runs again. Every wait then ends, and no startup minimum is cut short by a rate taken while the counter stood still. Not covered: a counter that stalls and resumes again and again within a millisecond, so that its rate looks plausible and is wrong. No measurement can be trusted on such a machine, the loader's included, and the only defence is to run every CPU startup delay at 100 GHz, which would cost about a third of a second of boot on healthy machines without a PM timer. Such a TSC is the drift watchdog's to find, where there is an HPET. Test fixtures need not survive a genuine clock failure in the instant they inject one, and a live calibration test that fails on a TSC that loses time is right to fail. Reversal: use `MONO_TSC_HZ_MAX` for every unmeasured delay in `smp_delay_us()`.
 
+Correction (2026-12-22): one stall did cut a startup minimum short where the loader measured against UEFI Stall, because it took the smallest of its five samples. It takes the median now, which one stall cannot make low, so the answer above holds as written.
+
 ## Q159 (08-graphics-ui TODO-01 §21, TODO-02 §13-§14, 10-platform-services TODO-03 §10): how the system font pack is shipped, kept safe and kept through an update
 
 Three choices the requests of Impossible Fonts (2026-12-15) left to the OS: whether Argon Narrow (GPL-2.0 with the font exception) ships, when a font that is not in the pack may be read, and where a font installed for all users lives when each slot is a whole `C:`.

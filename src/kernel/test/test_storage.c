@@ -1277,6 +1277,37 @@ static void ata_late_port_out(uint16_t port, uint8_t val)
         s_ata_fake_commands++;
 }
 
+/* The boot probe, by what the status register always reads: a master that stays busy, never
+ * offers its data or refuses may still be at work, so the slave gets no command. */
+static uint8_t s_ata_probe_status;
+static uint8_t ata_probe_port_in(uint16_t port)
+{
+    return port == 0x1F7u ? s_ata_probe_status : 0x00u;
+}
+
+static void test_ata_probe_leaves_a_failed_channel(void)
+{
+    static const struct ata_test_io io = { ata_probe_port_in, ata_late_port_out, 0 };
+    static const struct { uint8_t status; int commands; uint32_t answered; } rows[] = {
+        { 0x80u, 1, 1u },       /* busy for good */
+        { 0x40u, 1, 1u },       /* ready, the data phase never comes */
+        { 0x41u, 1, 1u },       /* refused */
+        { 0x00u, 2, 0u },       /* nothing there: the slave is asked too */
+    };
+    uint32_t i;
+
+    TEST_KLOG_SUPPRESS("ata");
+    ata_test_set_io(&io);
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        s_ata_probe_status = rows[i].status;
+        s_ata_fake_commands = 0;
+        TEST_ASSERT_EQ(ata_test_probe(), rows[i].answered, "drives that answered");
+        TEST_ASSERT_EQ((uint64_t)(int64_t)s_ata_fake_commands, (uint64_t)(int64_t)rows[i].commands,
+                       "IDENTIFY commands");
+    }
+    ata_test_set_io((const struct ata_test_io *)0);
+}
+
 /* What a disk that passed its reset leaves in the task file: diagnostic code 1
  * and the ATA signature. Any other port reads idle and ready. */
 static uint8_t s_ata_fake_diag = 0x01u;
@@ -1963,6 +1994,8 @@ void test_register_storage(void)
                             test_ata_deadline_covers_the_command, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: no ATA command starts past the deadline",
                             test_ata_no_command_after_the_deadline, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: the ATA probe leaves a failed channel alone",
+                            test_ata_probe_leaves_a_failed_channel, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: an ATA command ending in ERR fails", test_ata_command_result_reads_errors,
                             TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,

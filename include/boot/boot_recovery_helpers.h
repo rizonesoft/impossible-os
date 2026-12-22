@@ -899,8 +899,10 @@ boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
 
 /* The UEFI Stall fallback for the loader TSC estimate, used when there is no
  * PM timer port. Stall guarantees only a MINIMUM delay (UEFI 2.10 section
- * 7.5.2), so an overrun can only inflate a sample and the smallest of
- * BOOT_TSC_CAL_SAMPLES 1 ms samples is taken. Returns the rate in Hz, or 0
+ * 7.5.2), so an overrun inflates a sample, and a TSC that stands still for part
+ * of one deflates it. The median of BOOT_TSC_CAL_SAMPLES 1 ms samples is taken:
+ * one standstill touches two of them at most, so it never makes the rate low,
+ * and a startup delay timed by it is never short. Returns the rate in Hz, or 0
  * (unknown) when there is no Stall service, a Stall call fails, the TSC does
  * not advance across a sample, or the rate falls outside 100 MHz..10 GHz.
  * `stall` returns 0 on success. */
@@ -914,8 +916,8 @@ typedef int (*boot_stall_fn)(void *ctx, unsigned int usec);
 static inline unsigned long long
 boot_tsc_calibrate_stall_run(boot_stall_fn stall, boot_tsc_read_fn tsc_read, void *ctx)
 {
-    unsigned long long delta = 0ULL;
-    unsigned int sample;
+    unsigned long long sorted[BOOT_TSC_CAL_SAMPLES], delta;
+    unsigned int sample, i;
 
     if (!stall || !tsc_read)
         return 0ULL;
@@ -927,9 +929,11 @@ boot_tsc_calibrate_stall_run(boot_stall_fn stall, boot_tsc_read_fn tsc_read, voi
         b = tsc_read(ctx);
         if (b <= a)
             return 0ULL;
-        if (sample == 0u || b - a < delta)
-            delta = b - a;
+        for (i = sample; i > 0u && sorted[i - 1u] > b - a; i--)
+            sorted[i] = sorted[i - 1u];
+        sorted[i] = b - a;
     }
+    delta = sorted[BOOT_TSC_CAL_SAMPLES / 2u];
     if (delta < BOOT_TSC_CAL_MIN_DELTA || delta > BOOT_TSC_CAL_MAX_DELTA)
         return 0ULL;
     return delta * (1000000ULL / BOOT_TSC_CAL_STALL_US);

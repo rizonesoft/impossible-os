@@ -22197,9 +22197,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * deadline with it, so it must not come out high. First choice is the
      * ACPI PM timer, an independent 3.579545 MHz clock. Without one, UEFI
      * Stall(1 ms): Stall guarantees only a MINIMUM delay (UEFI 2.10 section
-     * 7.5.2), so an overrun can only inflate a sample and the smallest of
-     * several is taken. A Stall that overruns on every sample still inflates
-     * that estimate; only platforms with no PM timer (hardware-reduced ACPI)
+     * 7.5.2), so an overrun inflates a sample, a TSC that stands still for a
+     * moment deflates one, and the median of several is taken. A Stall that
+     * overruns on most samples still inflates that estimate; only platforms with no PM timer (hardware-reduced ACPI)
      * depend on it. */
     {
         UINT64 pm_hz = boot_tsc_calibrate_pm();

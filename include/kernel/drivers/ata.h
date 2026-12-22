@@ -72,6 +72,9 @@ const struct ata_drive *ata_get_drive(uint8_t drive_num);
 /* Present a drive without hardware, bound the wait for the channel and set
  * the preemption; returns the count of transactions that took the channel. */
 uint32_t ata_test_channel(int fake_present, int skew_at, uint32_t wait_ms);
+/* Probe both drives through ata_test_set_io()'s ports; returns how many answered.
+ * What the boot found is put back. */
+uint32_t ata_test_probe(void);
 /* Take and give the channel, touching no register; 0, or -1 past the budget. */
 int ata_test_channel_cycle(void);
 /* A kernel thread that holds the channel for hold_ms (0 = until released),

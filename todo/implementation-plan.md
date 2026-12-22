@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1128 of 3048 sections complete (37%).** 127 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1128 of 3048 sections complete (37%).** 128 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -447,7 +447,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none        |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | third-party |    27 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none        |     5 |
-| [ ]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none        |    10 |
+| [/]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none        |    11 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none        |     9 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none        |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none        |    14 |

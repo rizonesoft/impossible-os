@@ -39,7 +39,7 @@ UTEST_DEFINE_STATE();
 /* Serialise and read TSC. LFENCE + RDTSC is the standard ordering for
  * latency measurement on modern x86. Prevents out-of-order execution
  * from polluting the delta. */
-static inline uint64_t read_tsc(void)
+static uint64_t read_tsc(void)
 {
     uint32_t lo, hi;
     __asm__ __volatile__("lfence; rdtsc"
@@ -81,16 +81,24 @@ static inline uint64_t read_tsc(void)
 
 #define N_SAMPLES 32
 
+/* Rounds in a row with a sample of no cycles at all, after which the counter
+ * counts as stopped. The yields still take time then: about 0.4 s under TCG. */
+#define STILL_ROUNDS 256u
+
+typedef uint64_t (*counter_fn)(void);
+typedef void (*yield_fn)(void);
+
 /* One measurement round: N samples, sorted; returns via out-params the
- * min and median. Sorting is insertion sort (N=32; O(N^2) fine). */
-static void measure_round(uint64_t *min_out, uint64_t *median_out)
+ * min and median. Sorting is insertion sort (N=32; O(N^2) fine). 0 when the
+ * counter stood still over a sample: such a round measured nothing. */
+static int measure_round(counter_fn now, yield_fn yield, uint64_t *min_out, uint64_t *median_out)
 {
     uint64_t samples[N_SAMPLES];
     unsigned int i, j;
     for (i = 0; i < N_SAMPLES; i++) {
-        uint64_t t0 = read_tsc();
-        sys_yield();
-        uint64_t t1 = read_tsc();
+        uint64_t t0 = now();
+        yield();
+        uint64_t t1 = now();
         samples[i] = t1 - t0;
     }
     for (i = 1; i < N_SAMPLES; i++) {
@@ -104,27 +112,85 @@ static void measure_round(uint64_t *min_out, uint64_t *median_out)
     }
     *min_out = samples[0];
     *median_out = samples[N_SAMPLES / 2];
+    return samples[0] != 0;
+}
+
+/* The best round of `span` cycles; 0 when the counter gave none. It ends with
+ * the counter stopped too, on what was measured before. */
+static int measure_span(counter_fn now, yield_fn yield, uint64_t span, uint64_t *min_out, uint64_t *median_out)
+{
+    uint64_t begun = now(), min, median;
+    unsigned int still = 0;
+    int have = 0;
+
+    do {
+        if (!measure_round(now, yield, &min, &median)) {
+            if (++still == STILL_ROUNDS)
+                break;
+            continue;
+        }
+        still = 0;
+        if (!have || min < *min_out) {
+            *min_out = min;
+            *median_out = median;
+        }
+        have = 1;
+    } while (now() - begun < span);
+    return have;
+}
+
+/* A counter that a yield moves by 100, but for the yields it stands still. */
+static uint64_t s_fake_now;
+static unsigned int s_fake_yields, s_fake_stop, s_fake_resume;
+
+static uint64_t fake_now(void)
+{
+    return s_fake_now;
+}
+
+static void fake_yield(void)
+{
+    s_fake_yields++;
+    if (s_fake_yields < s_fake_stop || s_fake_yields >= s_fake_resume)
+        s_fake_now += 100;
+}
+
+static int fake_span(unsigned int stop, unsigned int resume, uint64_t *min_out)
+{
+    uint64_t median;
+
+    s_fake_now = 0;
+    s_fake_yields = 0;
+    s_fake_stop = stop;
+    s_fake_resume = resume;
+    *min_out = 0;
+    return measure_span(fake_now, fake_yield, 100000, min_out, &median);
+}
+
+static void real_yield(void)
+{
+    sys_yield();
 }
 
 int main(void)
 {
     UTEST_BEGIN("test_perf_syscall");
 
+    uint64_t min_cycles = 0, median_cycles = 0;
+
+    UTEST_ASSERT(fake_span(~0u, ~0u, &min_cycles) && min_cycles == 100, "a running counter is measured");
+    UTEST_ASSERT(fake_span(40, 200, &min_cycles) && min_cycles == 100, "a stall adds no round of no cycles");
+    UTEST_ASSERT(fake_span(40, ~0u, &min_cycles) && min_cycles == 100, "one that stops ends the measurement");
+    UTEST_ASSERT(!fake_span(0, ~0u, &min_cycles), "a dead one gives none");
+
     /* Warm: exercise the syscall path once so we do not bill a cold-I$
      * miss against the measurement. */
     sys_yield();
 
-    uint64_t min_cycles, median_cycles;
-    measure_round(&min_cycles, &median_cycles);
-
-    uint64_t begun = read_tsc();
-    while (read_tsc() - begun < SPAN_CYCLES) {
-        uint64_t min2, median2;
-        measure_round(&min2, &median2);
-        if (min2 < min_cycles) {
-            min_cycles = min2;
-            median_cycles = median2;
-        }
+    if (!measure_span(read_tsc, real_yield, SPAN_CYCLES, &min_cycles, &median_cycles)) {
+        UTEST_SKIP("the TSC does not run, so there is nothing to time a yield with");
+        UTEST_END();
+        return g_fail;
     }
 
     /* cycles -> ns: ns = cycles * 1e9 / hz. Order matters to avoid

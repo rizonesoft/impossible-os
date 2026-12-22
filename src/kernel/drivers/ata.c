@@ -577,6 +577,32 @@ void ata_probe_counts(uint32_t *attempted, uint32_t *usable)
     if (usable)    *usable    = s_ata_usable;
 }
 
+/* Identify both drives. A master that failed may still answer: its data phase would run into
+ * the slave's IDENTIFY, so the slave is then not asked. Nothing is lost by it, since this driver
+ * does no I/O to a slave, and with no master present no command follows on this channel. */
+static void ata_probe_drives(void)
+{
+    s_ata_attempted = 0u;
+    s_ata_usable    = 0u;
+    drives[1].present = 0;
+
+    for (uint8_t d = 0; d < 2u; d++) {
+        int rc = ata_identify_drive(d);   /* 0 = master, 1 = slave */
+        if (rc != BOOT_PROBE_ABSENT)
+            s_ata_attempted++;
+        /* Usable means the system can reach the disk. ata_read_sectors and
+         * blkdev registration serve the master only, so an identified slave
+         * is a disk that is present and unreachable: attempted, never usable
+         * (slave-only is FAILED, master plus slave is DEGRADED). */
+        if (rc == BOOT_PROBE_OK && d == 0u)
+            s_ata_usable++;
+        else if (rc == BOOT_PROBE_OK)
+            klog(LOG_WARN, "ata", "ATA slave identified but not supported for I/O");
+        if (rc == BOOT_PROBE_FAILED)
+            break;
+    }
+}
+
 int ata_init(void)
 {
     s_ata_attempted = 0u;
@@ -604,20 +630,7 @@ int ata_init(void)
         return BOOT_PROBE_FAILED;
     }
 
-    /* Identify both drives */
-    for (uint8_t d = 0; d < 2u; d++) {
-        int rc = ata_identify_drive(d);   /* 0 = master, 1 = slave */
-        if (rc != BOOT_PROBE_ABSENT)
-            s_ata_attempted++;
-        /* Usable means the system can reach the disk. ata_read_sectors and
-         * blkdev registration serve the master only, so an identified slave
-         * is a disk that is present and unreachable: attempted, never usable
-         * (slave-only is FAILED, master plus slave is DEGRADED). */
-        if (rc == BOOT_PROBE_OK && d == 0u)
-            s_ata_usable++;
-        else if (rc == BOOT_PROBE_OK)
-            klog(LOG_WARN, "ata", "ATA slave identified but not supported for I/O");
-    }
+    ata_probe_drives();
 
     if (drives[0].present) {
         uint64_t size_mb = (uint64_t)drives[0].sectors * ATA_SECTOR_SIZE / (1024 * 1024);
@@ -802,6 +815,20 @@ uint32_t ata_test_channel(int fake_present, int skew_at, uint32_t wait_ms)
     s_ata_test_skew_at = (uint8_t)skew_at;
     s_ata_test_skew_ns = 0;
     return s_ata_test_transactions;
+}
+
+uint32_t ata_test_probe(void)
+{
+    struct ata_drive was[2] = { drives[0], drives[1] };
+    uint32_t attempted = s_ata_attempted, usable = s_ata_usable, found;
+
+    ata_probe_drives();
+    found = s_ata_attempted;
+    drives[0] = was[0];
+    drives[1] = was[1];
+    s_ata_attempted = attempted;
+    s_ata_usable = usable;
+    return found;
 }
 
 /* Take the channel and give it back, with no register touched. */

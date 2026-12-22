@@ -2698,6 +2698,8 @@ struct mock_stall_env {
     unsigned long long step;     /* TSC ticks one Stall takes */
     unsigned long long extra;    /* added to the step of the call numbered extra_at */
     unsigned int extra_at;
+    unsigned long long lost[2];  /* taken from the step of the call lost_at and the next */
+    unsigned int lost_at;        /* 0 = never */
     unsigned int calls;
     unsigned int fail_at;        /* 1-based Stall call that fails; 0 = never */
 };
@@ -2716,6 +2718,8 @@ static int mock_stall(void *ctx, unsigned int usec)
     if (e->fail_at != 0u && e->calls == e->fail_at)
         return -1;
     e->tsc += e->step + (e->calls == e->extra_at ? e->extra : 0ULL);
+    if (e->lost_at != 0u && (e->calls == e->lost_at || e->calls == e->lost_at + 1u))
+        e->tsc -= e->lost[e->calls - e->lost_at];
     return 0;
 }
 
@@ -2723,7 +2727,9 @@ static int mock_stall(void *ctx, unsigned int usec)
 static void test_tsc_stall_calibration(void)
 {
     struct mock_stall_env e;
+    unsigned int at;
 
+    e.lost[0] = e.lost[1] = 0ULL; e.lost_at = 0u;
     e.tsc = 1000ULL; e.step = 2000000ULL; e.extra = 0ULL; e.extra_at = 0u; e.calls = 0u; e.fail_at = 0u;
     TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
                    "2 million ticks per 1 ms Stall is 2 GHz");
@@ -2731,7 +2737,18 @@ static void test_tsc_stall_calibration(void)
 
     e.tsc = 1000ULL; e.calls = 0u; e.extra = 3000000ULL; e.extra_at = 2u;
     TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
-                   "an overrunning Stall sample loses to the smallest");
+                   "an overrunning Stall sample is not the median");
+
+    /* The TSC stands still once, inside one sample or across two, and runs on. */
+    for (at = 1u; at <= BOOT_TSC_CAL_SAMPLES; at++) {
+        e.tsc = 1000ULL; e.calls = 0u; e.lost_at = at; e.lost[0] = 1000000ULL; e.lost[1] = 0ULL;
+        TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
+                       "half a sample lost never makes the rate low");
+        e.tsc = 1000ULL; e.calls = 0u; e.lost[0] = 900000ULL; e.lost[1] = 1000000ULL;
+        TEST_ASSERT(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e) >= 2000000000ULL,
+                    "nor does time lost across two");
+    }
+    e.lost_at = 0u;
 
     e.calls = 0u;
     TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run((boot_stall_fn)0, mock_stall_tsc, &e), 0ULL,

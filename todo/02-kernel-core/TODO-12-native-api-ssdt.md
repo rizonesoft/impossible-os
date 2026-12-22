@@ -109,7 +109,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  44   | Review follow-up 3: Native signatures of the file services                                                                 | §43, 05-storage-filesystems/TODO-04 §17 |  [x]   |
 | 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                                                  | §44                                     |  [ ]   |
 | 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                                              | §45                                     |  [ ]   |
-| 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped                         | §44                                     |  [ ]   |
+| 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped                         | §44                                     |  [/]   |
 | 💎  |  48   | File names in every script through the native calls                                                                        | 05-storage-filesystems/TODO-04 §25      |  [x]   |
 | 💎  |  49   | Volume facts from the volume: serial, sizes and file system name                                                           | §48                                     |  [x]   |
 | 💎  |  50   | Native file paths the Windows way: NtDeleteFile and handle-relative names                                                  | §48                                     |  [ ]   |
@@ -2659,43 +2659,48 @@ The performance half of section 44: each item names the redundant FAT lookup or 
 
 Section 44 (Review follow-up 3: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Recovery can publish FOUND before its allocation is durable
-  - Fixed at `a0b8f5afc`, to be confirmed by this section's round: the recovery is removed, lost chains stay allocated, Q151; rebuilt in section 45
+- [x] Recovery can publish FOUND before its allocation is durable
+  - Fixed at `a0b8f5afc`, confirmed by this section's plan pass (2026-12-22): the recovery is removed, lost chains stay allocated, Q151; rebuilt in section 45
   - P1, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:747-769`
   - Recommendation: Make the recovery directory allocation and initialization durable before publishing its parent entry. Apply the same ordering to directory extensions and repaired chain links. Inject a primary FAT write failure, discard the volume instance and verify a fresh mount can recover the original data.
-- [ ] A transient FAT read failure destroys the original recovery chain order
-  - Fixed at `a0b8f5afc`, to be confirmed by this section's round: no recovery rewrites a chain; `test_fat32_fsck_keeps_lost_chains`
+- [x] A transient FAT read failure destroys the original recovery chain order
+  - Fixed at `a0b8f5afc`, confirmed by this section's plan pass (2026-12-22): no recovery rewrites a chain; `test_fat32_fsck_keeps_lost_chains`
   - P1, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:726-735`
   - Recommendation: Distinguish a failed chain read from a completed traversal and stop salvage before the cycle pass whenever a chain is incomplete. Preserve the repair marker and test a transient reread failure on a nonmonotonic chain across remount.
-- [ ] An absent ATA device still satisfies command completion
-  - Fixed at `a0b8f5afc`, to be confirmed by this section's round: done needs DRDY; zero-status cases in `test_ata_command_result_reads_errors`
+- [x] An absent ATA device still satisfies command completion
+  - Fixed at `a0b8f5afc`, confirmed by this section's plan pass (2026-12-22): done needs DRDY; zero-status cases in `test_ata_command_result_reads_errors`
   - P1, round pass at `95dcb0ab8`, `src/kernel/drivers/ata.c:141-148`
   - Recommendation: Reject an absent-device status before accepting completion. Add status-sequence assertions for zero immediately and zero following BSY or DRQ.
-- [ ] A timed-out ATA data phase is handed to the next transaction
+- [x] A timed-out ATA data phase is handed to the next transaction
   - Fixed at `a0b8f5afc`, to be confirmed by this section's round: `ata_channel_idle`, one SRST, then refusal
+  - The boot probe was left out: it asked the slave after the master's IDENTIFY had timed out. Since 2026-12-22 `ata_probe_drives` stops at a master that failed (`Storage: the ATA probe leaves a failed channel alone`)
   - P2, round pass at `95dcb0ab8`, `src/kernel/drivers/ata.c:429-447`
   - Recommendation: Require an idle channel before programming another command and put a timed-out transaction through bounded recovery or mark the channel unavailable. Assert that a second transaction cannot program registers while the previous DRQ remains asserted.
-- [ ] Incomplete recovery still reports a clean filesystem to callers
-  - Fixed at `a0b8f5afc`, to be confirmed by this section's round: there is no recovery to be incomplete; since `ad813b4d9` a volume with kept chains is also not marked clean
+- [x] Incomplete recovery still reports a clean filesystem to callers
+  - Fixed at `a0b8f5afc`, confirmed by this section's plan pass (2026-12-22): there is no recovery to be incomplete; since `ad813b4d9` a volume with kept chains is also not marked clean
   - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_fsck.c:919-924`
   - Recommendation: Propagate a distinct incomplete-recovery result through fsck and mount, retain the dirty indication, and report outstanding recovery accurately while allowing the intended degraded mount. Assert the public dirty result and actual remount behavior.
-- [ ] Recovery repeatedly rescans the entire growing directory
-  - Fixed at `a0b8f5afc`, to be confirmed by this section's round: removed; the append cursor is in section 45's recovery item
+- [x] Recovery repeatedly rescans the entire growing directory
+  - Fixed at `a0b8f5afc`, confirmed by this section's plan pass (2026-12-22): removed; the append cursor is in section 45's recovery item
   - P2, round pass at `95dcb0ab8`, `src/kernel/fs/fat32/fat32_write.c:123-135`
   - Recommendation: Use a recovery-specific append cursor for the newly created directory and its monotonically generated short names. Retain checked allocation and publication ordering. Add a many-orphan fixture with a device-read bound proportional to the recovered entries.
 
 - [ ] The reconciliation pass of section 44's last state is owed: Q158, and the commit that corrects the startup delay comment
   - The pass cap ended the chain before any pass judged them. Q158 declines the three findings below, so a pass first says whether its limits hold; a finding it upholds is fixed here.
   - It also covers `b0a55fc5e`, which no pass has read: `user/test/test_perf_syscall.c` takes rounds for 10^9 cycles and judges the best, because one round at the start measured the CI engine and not the kernel.
-- [ ] AP startup still trusts an intermittently stalled loader calibration
+- [x] AP startup still trusts an intermittently stalled loader calibration
+  - One stall is fixed: the loader's Stall measurement takes the median of its samples, not the smallest (`boot_recovery: TSC calibrated against Stall, or unknown`). A counter that stalls again and again is declined by Q158
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/smp/smp.c:526-530`
   - Recommendation: Use the conservative maximum for minimum delays whenever no independent counter proves elapsed time. Add a regression covering a plausible but underestimated loader rate followed by recovery.
-- [ ] Freeze ownership can race genuine clock replacement
+- [x] Freeze ownership can race genuine clock replacement
+  - Declined by Q158, which the plan pass found defensible: a test fixture need not survive a genuine clock failure in the instant it injects one
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/time/mono_clock.c:1002-1028`
   - Recommendation: Serialize fixture ownership and restoration with real clock transitions, and distinguish synthetic rejection from genuine rejection. Exercise a real replacement between source selection and freeze publication.
-- [ ] Intermittent counter stalls still fail the live calibration regression
+- [x] Intermittent counter stalls still fail the live calibration regression
+  - Declined by Q158, which the plan pass found defensible: a live calibration test that fails on a TSC that loses time is right to fail
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/test/test_ap_bringup.c:229-244`
   - Recommendation: Separate calibration arithmetic assertions from live counter qualification. Detect interrupted progress and exclude invalid samples before asserting against the loader. Add a deterministic intermittent-stop-and-recovery case.
+- [x] Plan pass: `test_perf_syscall` ends when the TSC stops and counts no round of no cycles (`measure_span`, four cases on a counter it drives itself)
 
 ---
 
