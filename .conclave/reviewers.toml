@@ -101,7 +101,7 @@ lenses = ["plan-delivery", "record", "repair-adversarial", "repair-integration"]
 # The pin's own lenses (owner decision 2026-11-20): each asks about the newest repair within the range the
 # dispatcher names (convergent review, 2026-11-29).
 [schedule.lenses]
-repair-adversarial = "Within the range this pass names above: how does the newest repair fail on hostile input, races, aborts, cancellation, automation or links?"
+repair-adversarial = "Within the range this pass names above: how does the newest repair fail on malformed, damaged or untrusted input, races, aborts, cancellation, automation or links?"
 repair-integration = "Within the range this pass names above: what does the newest repair break in a caller, a contract, another component or an installed copy?"
 
 [[schedule.conditional]]

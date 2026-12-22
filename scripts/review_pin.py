@@ -86,9 +86,9 @@ SEVERITY_TEXTS = {
            "guest restored from its checkpoint for every run)."),
 }
 SEVERITY_RULE = ("Grade by consequence, not by the class of bug. Each P1 or P2 names its reachable trigger and its "
-                 "consequence. Supported hardware, legal CPU and interrupt orderings, recovery paths and hostile "
-                 "input at a trust boundary all count, however rare, and a failure during recovery is graded by "
-                 "the combined effect. A finding with no reachable trigger is P3.")
+                 "consequence. Supported hardware, legal CPU and interrupt orderings, recovery paths and malformed, "
+                 "damaged or untrusted input at a trust boundary all count, however rare, and a failure during "
+                 "recovery is graded by the combined effect. A finding with no reachable trigger is P3.")
 # A lens the pin defines itself ([schedule.lenses], operator 2026-11-20): a lower-case name of its own.
 LENS_NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 

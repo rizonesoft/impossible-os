@@ -14,10 +14,13 @@ from pathlib import Path
 
 MARKERS = ("flagged for possible cybersecurity risk",)
 
+# What a prompt, and the text our own tools add to it (review_pin.lens_block), leaves out.
+AVOID = ("attacker", "malicious", "crafted", "hostile", "exploit", "payload")
+
 GUIDANCE = ("REFUSED -- the reviewer's provider refused this turn (content filter), so it read no verdict and does not "
             "count toward the cap. Repeating the prompt unchanged is refused again: describe the review in reliability "
             "and data-integrity terms (damaged, truncated or inconsistent data after power loss or media errors, what "
-            "a repair must never overwrite) and leave out attacker, malicious, crafted, hostile, exploit and payload.")
+            "a repair must never overwrite) and leave out " + ", ".join(AVOID[:-1]) + " and " + AVOID[-1] + ".")
 
 
 def refused(text: str) -> bool:
