@@ -442,9 +442,11 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 ## 10. The Cost of Saving and Loading a Hive
 
+**Needs:** third-party
+
 > **Spawned-by:** section 9 (split)
 
-> **State (2026-12-22):** the save mechanism is replaced (Q182) and the scope is frozen: only a reachable loss of data or a failed done condition is still fixed here, the rest goes to a follow-up section. The last returned verdict read `2fd8ac295`; six reconciliation passes since ended in the reviewer provider's content filter and count for nothing. Next: one reconciliation pass over the changes since that commit; if it is refused too, no stamp, a Needs line, and the run goes on.
+> **State (2026-12-22):** built, tested and committed locally; not stamped, because its last review pass has no verdict. The last returned verdict read `2fd8ac295`. The reviewer's provider then refused seven reconciliation passes in a row (content filter), the last on `56999d86e` after our own lens text was corrected, so the review needs reviewer access from the provider. No further pass is sent until that is there. Nothing from `935791eaa` on is pushed before the verdict; the next step is one reconciliation pass over `2fd8ac295..HEAD` of the hive files, then the stamp.
 
 Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
 
@@ -456,7 +458,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Every save reserves a full-image journal buffer before detecting a no-op
   - P3, same pass; `hive_save_once` allocates the journal only once the compare finds a change
 - [x] Healthy operations read both installed journal payloads before deciding whether replay is needed
-  - P3, performance pass at `43c62db7f`; a journal's pages are read when it is laid (`hive_set_next`, `hive_set_alone_one`), and a body whose first page changed since is a read that fails
+  - P3, performance pass at `43c62db7f`; a journal's pages are read when it is laid (`hive_set_next`, `hive_set_twin`), and a body whose first page changed since is a read that fails
 - [x] The journal probe still reads each first disk block twice
   - P3, performance pass at `80687e3db`; `hive_read_bytes` keeps the probe's bytes and reads on from them
 - [x] Shrinking a hive leaves its historical maximum read cost in place
@@ -511,7 +513,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 
-**Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first page of each journal and of the backup, and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first page of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
+**Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 

@@ -31,6 +31,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                                          | §5              |  [ ]   |
 | ⭐  |  10   |   §10   | Spiral detector threshold: rebase, redesign and legacy stop handling -- 5 left when its review chain stopped | §5              |  [ ]   |
 | ⭐  |  11   |   §11   | Review follow-up: Each judge use names its key and its providers -- 2 closing-pass P1s, fixed, to review     | §8              |  [ ]   |
+| ⭐  |  12   |   §12   | The judge's uses replayed on Opus 5.6                                                                        | §2              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -564,3 +565,20 @@ Section 8 (Each judge use names its key and its providers) stopped its review ch
 
 ---
 
+## 12. The judge's uses replayed on Opus 5.6
+
+> **Spawned-by:** root
+
+> **Requested-by:** cadence/oliver-grant 1797891048986131-28073d (Replay the judge uses on Opus 5.6 so its default can move)
+
+The judge defaults to `claude-opus-5-5` because every use acts on a replay that passed on that model. Its owner moves the default once each use passes on `claude-opus-5-6`. Until then nothing changes.
+
+- [ ] A replay can name the judge's model: the request carries `model`, which `scripts/mechanics.py` does not pass today; a live use never sets it
+- [ ] duplicate-section, park-matcher, item-fate, review-scope, spiral-detector and loop-detect are replayed on `claude-opus-5-6`
+  - The recorded passes in `.conclave/mechanics.json` stay as they are, and the judge's daily cap holds, over two days when needed
+- [ ] The sender has pass or fail and the cost of each use, by `helio answer`
+- [ ] Commit: `"mechanics: a replay names its model, and the judge uses are replayed on Opus 5.6"`
+
+**Test checkpoint:** a replay request with a model carries it and one without is byte for byte today's; each use's replay file names the model, the score and the cost.
+
+---
