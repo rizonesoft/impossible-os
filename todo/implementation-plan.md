@@ -438,7 +438,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none        |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none        |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none        |     5 |
-| [ ]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none        |     6 |
+| [ ]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none        |     8 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                                   | none        |     9 |
 | [ ]  | `D05 T06 §13` | Extents Past the Inode                                                                               | none        |     2 |
 | [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                                                                 | none        |     2 |
