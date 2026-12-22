@@ -70,88 +70,66 @@ static int update_std_info_times(uint8_t *rec, struct ntfs_mft_header *hdr,
     return NTFS_OK;
 }
 
-/* Write a range of bytes into existing non-resident clusters.
- * Handles partial first/last clusters using per-run bounce buffers.
- * Writes only to runs that overlap [offset, offset+length). */
+/* The buffer a write goes through, a whole number of sectors of any size. */
+#define WRITE_CHUNK  4096u
+
+/* Write [offset, offset + length) of a file into its clusters, from src or,
+ * with src NULL, zeros. Fails when a byte has no cluster to go to; zeros need
+ * none in a sparse run, which reads as zeros. */
 static int write_nonres_clusters(struct ntfs_volume *vol,
                                   const struct ntfs_data_run *runs,
                                   int run_count,
                                   uint64_t offset, uint64_t length,
                                   const uint8_t *src)
 {
-    uint64_t cs = vol->cluster_size;
-    uint64_t bs = vol->bytes_per_sector;
-    uint64_t file_pos = 0;
-    int ri;
+    uint64_t cs = vol->cluster_size, bs = vol->bytes_per_sector;
+    uint64_t pos = offset, end = offset + length, run_start = 0;
+    uint8_t *bounce;
+    int ri, rc = NTFS_OK;
 
-    for (ri = 0; ri < run_count && length > 0; ri++) {
-        uint64_t run_bytes;
-        uint64_t run_end;
+    if (end < offset || bs == 0 || bs > WRITE_CHUNK)
+        return NTFS_ERR_IO;
+    bounce = (uint8_t *)kmalloc(WRITE_CHUNK);
+    if (!bounce)
+        return NTFS_ERR_IO;
 
-        if (runs[ri].lcn == NTFS_LCN_SPARSE) {
-            file_pos += runs[ri].length * cs;
-            continue;
+    for (ri = 0; ri < run_count && pos < end && rc == NTFS_OK; ri++) {
+        uint64_t run_end = run_start + runs[ri].length * cs;
+        uint64_t stop = end < run_end ? end : run_end;
+
+        if (runs[ri].lcn == NTFS_LCN_SPARSE && pos < stop) {
+            if (src)
+                rc = NTFS_ERR_IO;
+            else
+                pos = stop;
         }
+        while (pos < stop && rc == NTFS_OK) {
+            uint64_t at = runs[ri].lcn * cs + (pos - run_start);
+            uint64_t skip = at % bs;
+            uint64_t chunk = WRITE_CHUNK - skip;
+            uint32_t sects;
 
-        run_bytes = runs[ri].length * cs;
-        run_end   = file_pos + run_bytes;
-
-        /* Does this run overlap the write range? */
-        if (run_end <= offset) {
-            file_pos = run_end;
-            continue;
-        }
-        if (file_pos >= offset + length) {
-            break;
-        }
-
-        /* Overlap: [write_start, write_end) ∩ [file_pos, run_end) */
-        {
-            uint64_t write_start = (offset > file_pos) ? offset : file_pos;
-            uint64_t write_end   = (offset + length < run_end)
-                                     ? (offset + length) : run_end;
-            uint64_t intra_off   = write_start - file_pos;
-            uint64_t chunk       = write_end - write_start;
-
-            /* Compute first sector and last sector within this run. */
-            uint64_t first_sect  = (runs[ri].lcn * cs + intra_off) / bs;
-            uint64_t last_end    = (runs[ri].lcn * cs + intra_off + chunk
-                                    + bs - 1) / bs;
-            uint64_t sects       = last_end - first_sect;
-            uint32_t buf_size    = (uint32_t)(sects * bs);
-
-            uint8_t *bounce = (uint8_t *)kmalloc(buf_size);
-            if (!bounce)
-                return NTFS_ERR_IO;
-
-            /* Read-modify-write: start with current on-disk content. */
-            if (blkdev_read(vol->dev, first_sect, (uint32_t)sects, bounce) != 0) {
-                kfree(bounce);
-                return NTFS_ERR_IO;
+            if (chunk > stop - pos)
+                chunk = stop - pos;
+            sects = (uint32_t)((skip + chunk + bs - 1u) / bs);
+            /* Part of a sector: the rest of it stays. */
+            if ((skip != 0 || chunk % bs != 0) &&
+                blkdev_read(vol->dev, at / bs, sects, bounce) != 0) {
+                rc = NTFS_ERR_IO;
+                break;
             }
-
-            /* Copy the new data into the appropriate offset within bounce. */
-            {
-                uint64_t bounce_off = (intra_off % bs == 0)
-                    ? 0
-                    : (runs[ri].lcn * cs + intra_off) - first_sect * bs;
-                ntfs_memcpy(bounce + bounce_off, src, chunk);
-            }
-
-            if (blkdev_write(vol->dev, first_sect, (uint32_t)sects, bounce) != 0) {
-                kfree(bounce);
-                return NTFS_ERR_IO;
-            }
-
-            kfree(bounce);
-            src += chunk;
-            length -= chunk;
+            if (src)
+                ntfs_memcpy(bounce + skip, src + (pos - offset), chunk);
+            else
+                ntfs_memset(bounce + skip, 0, chunk);
+            if (blkdev_write(vol->dev, at / bs, sects, bounce) != 0)
+                rc = NTFS_ERR_IO;
+            pos += chunk;
         }
-
-        file_pos = run_end;
+        run_start = run_end;
     }
-
-    return NTFS_OK;
+    kfree(bounce);
+    return rc == NTFS_OK && pos < end ? NTFS_ERR_IO : rc;
 }
 
 /* Re-encode runs into the non-resident $DATA attribute header already in
@@ -160,7 +138,8 @@ static int write_nonres_clusters(struct ntfs_volume *vol,
  * Returns NTFS_OK or NTFS_ERR_IO. */
 static int rewrite_nonres_attr(uint8_t *rec, uint32_t attr_off,
                                 const struct ntfs_data_run *runs, int run_count,
-                                uint64_t alloc_size, uint64_t real_size)
+                                uint64_t alloc_size, uint64_t real_size,
+                                uint64_t init_size)
 {
     uint16_t run_off;
     uint64_t last_vcn = 0;
@@ -183,7 +162,7 @@ static int rewrite_nonres_attr(uint8_t *rec, uint32_t attr_off,
     ntfs_le64_write(rec + attr_off + 0x18, last_vcn);     /* last_vcn */
     ntfs_le64_write(rec + attr_off + 0x28, alloc_size);   /* alloc_size */
     ntfs_le64_write(rec + attr_off + 0x30, real_size);    /* real_size */
-    ntfs_le64_write(rec + attr_off + 0x38, real_size);    /* init_size */
+    ntfs_le64_write(rec + attr_off + 0x38, init_size < real_size ? init_size : real_size);
     ntfs_memcpy(rec + attr_off + run_off, run_buf, (uint64_t)encoded);
     /* Zero-out any leftover bytes from the old (smaller) run encoding up to
      * the next attribute. We trust the attribute total_length is unchanged
@@ -356,7 +335,19 @@ int ntfs_write_data(struct ntfs_volume *vol, uint64_t inode,
                              inode, (uint16_t)attr_off);
 
             rc = rewrite_nonres_attr(rec, attr_off, runs, run_count,
-                                      nrhdr.alloc_size, nrhdr.real_size);
+                                      nrhdr.alloc_size, nrhdr.real_size, nrhdr.init_size);
+            if (rc != NTFS_OK) {
+                if (txn) { ntfs_txn_abort(txn); ntfs_txn_free(txn); }
+                kfree(rec);
+                return rc;
+            }
+        }
+
+        /* What lies between the initialized part and this write was never
+         * written: it must read as zeros once the initialized size covers it. */
+        if (offset > nrhdr.init_size) {
+            rc = write_nonres_clusters(vol, runs, run_count, nrhdr.init_size,
+                                       offset - nrhdr.init_size, NULL);
             if (rc != NTFS_OK) {
                 if (txn) { ntfs_txn_abort(txn); ntfs_txn_free(txn); }
                 kfree(rec);
@@ -378,8 +369,9 @@ int ntfs_write_data(struct ntfs_volume *vol, uint64_t inode,
         if (needed > nrhdr.real_size) {
             nrhdr.real_size = needed;
             ntfs_le64_write(rec + attr_off + 0x30, nrhdr.real_size);
-            ntfs_le64_write(rec + attr_off + 0x38, nrhdr.real_size);
         }
+        if (needed > nrhdr.init_size)
+            ntfs_le64_write(rec + attr_off + 0x38, needed);
 
         /* Journal size change */
         if (txn)
@@ -566,25 +558,27 @@ int ntfs_truncate(struct ntfs_volume *vol, uint64_t inode, uint64_t new_size)
                              inode, (uint16_t)attr_off);
 
             rc = rewrite_nonres_attr(rec, attr_off, runs, run_count,
-                                      nrhdr.alloc_size, nrhdr.real_size);
+                                      nrhdr.alloc_size, nrhdr.real_size, nrhdr.init_size);
         } else {
             /* Grow: allocate clusters, extent runs */
             uint64_t new_clusters = (new_size + cs - 1) / cs;
             uint64_t old_clusters = nrhdr.alloc_size / cs;
-            uint64_t extra        = new_clusters - old_clusters;
+            uint64_t extra        = new_clusters > old_clusters ? new_clusters - old_clusters : 0;
             uint64_t hint = (run_count > 0 &&
                              runs[run_count - 1].lcn != NTFS_LCN_SPARSE)
                             ? runs[run_count - 1].lcn +
                               runs[run_count - 1].length
                             : vol->mft_lcn;
-            uint64_t new_lcn = ntfs_alloc_clusters(vol, extra, hint);
-            if (new_lcn == 0) {
+            uint64_t new_lcn = extra != 0 ? ntfs_alloc_clusters(vol, extra, hint) : 0;
+            if (extra != 0 && new_lcn == 0) {
                 if (txn) { ntfs_txn_abort(txn); ntfs_txn_free(txn); }
                 kfree(rec);
                 return NTFS_ERR_FULL;
             }
 
-            if (run_count > 0 &&
+            if (extra == 0) {
+                /* It fits the clusters it has. */
+            } else if (run_count > 0 &&
                 runs[run_count - 1].lcn != NTFS_LCN_SPARSE &&
                 runs[run_count - 1].lcn +
                     runs[run_count - 1].length == new_lcn) {
@@ -602,7 +596,7 @@ int ntfs_truncate(struct ntfs_volume *vol, uint64_t inode, uint64_t new_size)
                 run_count++;
             }
 
-            nrhdr.alloc_size = new_clusters * cs;
+            nrhdr.alloc_size = (old_clusters + extra) * cs;
             nrhdr.real_size  = new_size;
 
             if (txn)
@@ -613,7 +607,7 @@ int ntfs_truncate(struct ntfs_volume *vol, uint64_t inode, uint64_t new_size)
                              inode, (uint16_t)attr_off);
 
             rc = rewrite_nonres_attr(rec, attr_off, runs, run_count,
-                                      nrhdr.alloc_size, nrhdr.real_size);
+                                      nrhdr.alloc_size, nrhdr.real_size, nrhdr.init_size);
         }
 
         if (rc == NTFS_OK) {

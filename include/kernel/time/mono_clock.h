@@ -64,9 +64,9 @@ void mono_clock_tick_rebase_partial(uint32_t new_freq_hz, uint64_t partial_ns,
  * counter mask, return the ns to add for the masked delta. */
 uint64_t mono_pmtmr_delta_ns(uint32_t last_raw, uint32_t now_raw, uint32_t mask);
 
-/* Advance the PMTMR 64-bit epoch from the latest raw counter sample. Call from
- * the timer ISR when the active source is PMTMR (cheap; one port read). No-op
- * for other sources. ISR-safe (seqlock writer, interrupts already off). */
+/* Count the wraps of the counters that have them: the PMTMR's while it is the
+ * active source (one port read), and a 32-bit HPET's always. Call from the
+ * timer ISR. ISR-safe (seqlock writer, interrupts already off). */
 void mono_clock_pmtmr_advance(void);
 
 /* Unconditionally bank the PMTMR epoch (no skip counter), for the tick-quiesce

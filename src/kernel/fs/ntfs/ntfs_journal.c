@@ -40,6 +40,12 @@
 /* Default log page size (matches system page size in most NTFS volumes) */
 #define LOG_DEFAULT_PAGE_SIZE  4096
 
+/* Restart page header */
+#define RSTR_SYSTEM_PAGE_SIZE_OFF   0x10
+#define RSTR_LOG_PAGE_SIZE_OFF      0x14
+#define RSTR_RESTART_AREA_OFF       0x18
+#define RSTR_HEADER_SIZE            0x1E
+
 /* Restart area offsets within the restart page (after USA) */
 #define RESTART_CURRENT_LSN_OFF     0x00
 #define RESTART_LOG_CLIENTS_OFF     0x08
@@ -47,6 +53,7 @@
 #define RESTART_CLIENT_INUSE_OFF    0x0C
 #define RESTART_FLAGS_OFF           0x0E
 #define RESTART_SEQ_BITS_OFF        0x10
+#define RESTART_AREA_SIZE           0x30
 #define RESTART_LOG_FILE_SIZE_OFF   0x18
 #define RESTART_CLIENT_ARRAY_OFF    0x20
 #define RESTART_FILE_SIZE_OFF       0x28
@@ -192,13 +199,15 @@ static uint64_t log_circular_offset(struct ntfs_volume *vol, uint64_t pos)
     return vol->log_data_start + (pos % data_area_size);
 }
 
-uint32_t ntfs_log_page_size(uint32_t on_disk)
+int ntfs_log_restart_area(const uint8_t *page)
 {
-    if (on_disk == 0)
-        return LOG_DEFAULT_PAGE_SIZE;
-    if (on_disk < 512u || on_disk > LOG_DEFAULT_PAGE_SIZE || (on_disk & (on_disk - 1u)) != 0)
-        return 0;
-    return on_disk;
+    uint16_t area = ntfs_le16(page + RSTR_RESTART_AREA_OFF);
+
+    if (ntfs_le32(page + RSTR_SYSTEM_PAGE_SIZE_OFF) != LOG_DEFAULT_PAGE_SIZE ||
+        ntfs_le32(page + RSTR_LOG_PAGE_SIZE_OFF) != LOG_DEFAULT_PAGE_SIZE ||
+        area < RSTR_HEADER_SIZE || (area & 7u) != 0 || area > LOG_DEFAULT_PAGE_SIZE - RESTART_AREA_SIZE)
+        return -1;
+    return area;
 }
 
 /* ============================================================================
@@ -220,7 +229,7 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     const uint8_t *data_attr;
     struct ntfs_nonres_header nrhdr;
     uint32_t magic;
-    uint16_t restart_offset;
+    int restart_offset;
     const uint8_t *restart;
     const uint8_t *client;
     uint32_t client_array_offset;
@@ -329,23 +338,17 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     }
 
     /* Parse restart page header */
-    vol->log_page_size = ntfs_log_page_size(ntfs_le32(page + 0x0C));  /* LogPageSize at 0x0C */
-    if (vol->log_page_size == 0) {
-        klog(LOG_ERROR, "ntfs", "journal: a log page of %u bytes is not supported",
-             (uint64_t)ntfs_le32(page + 0x0C));
+    restart_offset = ntfs_log_restart_area(page);
+    if (restart_offset < 0) {
+        klog(LOG_ERROR, "ntfs", "journal: system pages of %u bytes and log pages of %u are not supported",
+             (uint64_t)ntfs_le32(page + RSTR_SYSTEM_PAGE_SIZE_OFF),
+             (uint64_t)ntfs_le32(page + RSTR_LOG_PAGE_SIZE_OFF));
         pmm_free_frame(page_phys);
         kfree(vol->log_runs);
         vol->log_runs = NULL;
         return NTFS_ERR_BAD_MAGIC;
     }
-
-    /* RestartOffset -- where the LFS_RESTART_AREA starts within the page */
-    restart_offset = ntfs_le16(page + 0x10);  /* RestartOffset at 0x10 */
-    if (restart_offset < 0x1E || restart_offset >= LOG_DEFAULT_PAGE_SIZE) {
-        klog(LOG_WARN, "ntfs", "journal: invalid restart offset %u",
-             (uint64_t)restart_offset);
-        restart_offset = 0x1E;
-    }
+    vol->log_page_size = LOG_DEFAULT_PAGE_SIZE;
 
     restart = page + restart_offset;
 
@@ -618,7 +621,7 @@ int ntfs_txn_commit(struct ntfs_txn *txn)
     {
         uintptr_t page_phys = pmm_alloc_contiguous(1);
         uint8_t *page;
-        uint16_t restart_offset;
+        int restart_offset;
         int rc;
 
         if (!page_phys)
@@ -636,9 +639,11 @@ int ntfs_txn_commit(struct ntfs_txn *txn)
                                vol->bytes_per_sector);
         (void)rc;
 
-        restart_offset = ntfs_le16(page + 0x10);
-        if (restart_offset >= vol->log_page_size)
-            restart_offset = 0x1E;
+        restart_offset = ntfs_log_restart_area(page);
+        if (restart_offset < 0) {
+            pmm_free_frame(page_phys);
+            return NTFS_ERR_BAD_MAGIC;
+        }
 
         /* Update CurrentLsn */
         ntfs_le64_write(page + restart_offset + RESTART_CURRENT_LSN_OFF,
@@ -746,7 +751,7 @@ void ntfs_journal_shutdown(struct ntfs_volume *vol)
     {
         uintptr_t page_phys = pmm_alloc_contiguous(1);
         uint8_t *page;
-        uint16_t restart_offset;
+        int restart_offset;
 
         if (page_phys) {
             page = (uint8_t *)mm_phys_to_hhdm(page_phys);
@@ -755,9 +760,7 @@ void ntfs_journal_shutdown(struct ntfs_volume *vol)
                 ntfs_apply_fixup(page, (uint32_t)vol->log_page_size,
                                   vol->bytes_per_sector);
 
-                restart_offset = ntfs_le16(page + 0x10);
-                if (restart_offset >= vol->log_page_size)
-                    restart_offset = 0x1E;
+                restart_offset = ntfs_log_restart_area(page);
 
                 ntfs_le64_write(
                     page + restart_offset + RESTART_CURRENT_LSN_OFF,

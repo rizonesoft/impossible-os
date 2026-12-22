@@ -170,10 +170,6 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
         return 0;
     }
     va = (uintptr_t)mm_phys_to_hhdm(phys);
-    /* The run may last have been a program's memory: none of it is left for a
-     * kernel stack to give away. */
-    __builtin_memset((void *)va, 0, (size_t)total * KSTACK_PAGE_SIZE);
-
     rc = vmm_install_stack_guard(va, phys, label);
     if (rc != VMM_GUARD_OK) {
         if (rc == VMM_GUARD_KEPT) {
@@ -190,6 +186,9 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
         pmm_free_contiguous(phys, total);
         return 0;
     }
+    /* The run may last have been a program's memory: none of it is left for a
+     * kernel stack to give away. The installer proved the direct map here. */
+    __builtin_memset((void *)(va + KSTACK_PAGE_SIZE), 0, (size_t)pages * KSTACK_PAGE_SIZE);
     return va + KSTACK_PAGE_SIZE;
 }
 

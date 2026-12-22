@@ -484,6 +484,18 @@ static void test_uptime_ns_monotonic(void)
     TEST_ASSERT(b >= a, "uptime_ns() monotonic non-decreasing");
 }
 
+/* A 32-bit HPET wraps in minutes: its count goes on, from wherever firmware had it. */
+static void test_hpet_narrow_counter_goes_on(void)
+{
+    uint64_t c = hpet_extend(0xFFFFFF00ull, 0xFFFFFFF0u);
+
+    TEST_ASSERT_EQ(c, 0xFFFFFFF0ull, "a count goes on");
+    c = hpet_extend(c, 0x10u);
+    TEST_ASSERT_EQ(c, 0x100000010ull, "and past a wrap");
+    TEST_ASSERT_EQ(hpet_extend(c, 0x10u), c, "and stays while the counter does");
+    TEST_ASSERT_EQ(hpet_extend(c, 0x0Fu), 0x20000000Full, "to the next one");
+}
+
 static void test_hpet_consistency(void)
 {
     /* hpet_ns() returns 0 when the HPET is absent/disabled */
@@ -689,6 +701,7 @@ void test_register_irq_timer(void)
         test_gsi_reverse_map, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: system timer selected",
         test_system_timer_selected, TEST_CAT_BOOT);
+    test_suite_register_cat("HPET: a 32-bit counter goes on", test_hpet_narrow_counter_goes_on, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: the clock starts running", test_mono_clock_starts_running, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);

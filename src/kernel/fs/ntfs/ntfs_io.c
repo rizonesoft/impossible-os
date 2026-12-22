@@ -83,7 +83,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
     /* Cap read at real_size */
     if (file_offset >= real_size)
         return 0;
-    if (file_offset + length > real_size)
+    if (length > real_size - file_offset)
         length = real_size - file_offset;
 
     while (bytes_read < length) {
@@ -233,6 +233,8 @@ int64_t ntfs_read_file_data(const uint8_t *record,
         /* Non-resident -- decode runs and read from disk */
         struct ntfs_data_run runs[NTFS_MAX_DATA_RUNS];
         struct ntfs_nonres_header nrhdr;
+        uint64_t on_disk = 0;
+        int64_t got;
         int run_count;
 
         run_count = ntfs_decode_data_runs(attr, runs, NTFS_MAX_DATA_RUNS,
@@ -240,28 +242,41 @@ int64_t ntfs_read_file_data(const uint8_t *record,
         if (run_count <= 0)
             return -1;
 
-        /* Check for compressed attribute (flag 0x0001 + compression_unit > 0) */
-        if ((ah.flags & NTFS_ATTR_FLAG_COMPRESSED) &&
-            nrhdr.compression_unit > 0) {
-            return ntfs_read_compressed_data(vol, runs, run_count,
-                                              nrhdr.real_size,
-                                              nrhdr.compression_unit,
-                                              file_offset, length, buffer);
-        }
+        if (file_offset >= nrhdr.real_size)
+            return 0;
+        if (length > nrhdr.real_size - file_offset)
+            length = nrhdr.real_size - file_offset;
+        /* Past the initialized size the clusters hold whatever was there
+         * before the file: it reads as zeros. */
+        if (file_offset < nrhdr.init_size)
+            on_disk = nrhdr.init_size - file_offset;
+        if (on_disk > length)
+            on_disk = length;
 
-        /* Check for encrypted attribute (flag 0x4000) -- EFS §9.3 */
-        if (ah.flags & NTFS_ATTR_FLAG_ENCRYPTED) {
-            /* Mutual exclusion: cannot be both compressed and encrypted */
-            if (ah.flags & NTFS_ATTR_FLAG_COMPRESSED)
+        if (on_disk != 0) {
+            /* Compressed (flag 0x0001 + compression_unit > 0) or encrypted
+             * (flag 0x4000, EFS); no attribute is both. */
+            if ((ah.flags & NTFS_ATTR_FLAG_COMPRESSED) &&
+                nrhdr.compression_unit > 0)
+                got = ntfs_read_compressed_data(vol, runs, run_count,
+                                                nrhdr.real_size,
+                                                nrhdr.compression_unit,
+                                                file_offset, on_disk, buffer);
+            else if (!(ah.flags & NTFS_ATTR_FLAG_ENCRYPTED))
+                got = ntfs_read_data(vol, runs, run_count, nrhdr.real_size,
+                                     file_offset, on_disk, buffer);
+            else if (ah.flags & NTFS_ATTR_FLAG_COMPRESSED)
                 return -1;
-            return ntfs_read_encrypted_data(vol, record, hdr,
-                                             runs, run_count,
-                                             nrhdr.real_size,
-                                             file_offset, length, buffer);
+            else
+                got = ntfs_read_encrypted_data(vol, record, hdr,
+                                               runs, run_count,
+                                               nrhdr.real_size,
+                                               file_offset, on_disk, buffer);
+            if (got < 0 || (uint64_t)got < on_disk)
+                return got;
         }
-
-        return ntfs_read_data(vol, runs, run_count, nrhdr.real_size,
-                              file_offset, length, buffer);
+        ntfs_memset((uint8_t *)buffer + on_disk, 0, length - on_disk);
+        return (int64_t)length;
     }
 }
 

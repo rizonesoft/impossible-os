@@ -413,6 +413,10 @@ int ntfs_decode_file_name(const uint8_t *record,
 /* Sentinel LCN value for sparse (unallocated) runs -- reads as all zeros */
 #define NTFS_LCN_SPARSE  ((uint64_t)-1)
 
+/* More clusters than any volume has. In bytes, at 2 MiB a cluster, the largest
+ * there is, it still fits 64 bits. */
+#define NTFS_MAX_CLUSTERS  (1ULL << 40)
+
 /* Attribute flags (at offset 0x0C in attribute header) */
 #define NTFS_ATTR_FLAG_COMPRESSED  0x0001  /* Data is LZNT1-compressed */
 #define NTFS_ATTR_FLAG_ENCRYPTED   0x4000  /* Data is encrypted (EFS) */
@@ -1213,9 +1217,9 @@ struct ntfs_txn {
  * Called during NTFS volume mount. */
 int ntfs_journal_init(struct ntfs_volume *vol);
 
-/* The log page size a restart page states, 0 stating the default, or 0 for one
- * no log page buffer (a frame) holds. */
-uint32_t ntfs_log_page_size(uint32_t on_disk);
+/* Where the restart area of a restart page begins, or -1 when its pages are not
+ * the 4 KiB every one is read as, or the area does not lie in the page. */
+int ntfs_log_restart_area(const uint8_t *page);
 
 /* Begin a new transaction.
  * Returns a transaction context, or NULL on failure. */

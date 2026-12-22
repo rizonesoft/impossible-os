@@ -2722,6 +2722,12 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Round 3: both rate estimators are tested as a class, one interruption at every position and of several lengths; two in one measurement are out of scope (`todo/answers.md` Q158)
 - [x] Found by that work: started on the HPET, the clock stood still until the HPET caught up with the boot ticks (about a second), so waits on it ended early (`mono_clock_init`)
 - [x] Found by that work: a new kernel stack still held what a dead program left in its frames; `kstack_alloc` clears it. The same writes made a yield five times as slow under TCG
+- [x] Round 4: a 32-bit HPET count goes on past its wrap (`hpet_extend`, kept by the timer tick); a wrap under the new anchor could have stopped the clock
+- [x] Round 4: a damaged NTFS run list is refused when it is read (`ntfs_decode_data_runs`); a run whose bytes overflowed kept a reader going for ever
+- [x] Round 4: an NTFS file reads as zeros past its initialized size, and a write past it zeroes the gap first; before, both showed what the clusters last held
+- [x] Round 4: the journal's restart page is read by its real layout, and refused when its pages are not 4 KiB (`ntfs_log_restart_area`)
+- [x] Round 4: a new kernel stack is cleared after its guard is in place, and the guard page is never written
+- [x] Found by that work: an NTFS write across two runs lost the second part, one into a sparse run was lost whole, and a file could not grow inside its last cluster
 
 ---
 

@@ -20,8 +20,14 @@ int hpet_available(void);
 /* Returns HPET frequency in Hz (0 if not available). */
 uint64_t hpet_frequency_hz(void);
 
-/* Read the HPET main counter value (64-bit, monotonically increasing). */
+/* Read the HPET main counter value (64-bit, monotonically increasing). A 32-bit
+ * counter wraps in 43 s at 100 MHz; its wraps are counted as long as something
+ * reads it once in each, which hpet_sync() from the timer tick does. */
 uint64_t hpet_read_counter(void);
+void hpet_sync(void);
+
+/* The first count at or after `last` whose low 32 bits are `raw`. */
+uint64_t hpet_extend(uint64_t last, uint32_t raw);
 
 /* Convert HPET counter value to nanoseconds. */
 uint64_t hpet_ns(void);

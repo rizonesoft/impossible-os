@@ -464,13 +464,160 @@ static void test_ntfs_partial_read_of_large_cluster(void)
     TEST_ASSERT_EQ(s_ntfs_unowned, 0u, "each through a buffer of a whole cluster");
 }
 
-static void test_ntfs_log_page_size(void)
+static void test_ntfs_log_restart_area(void)
 {
-    TEST_ASSERT_EQ(ntfs_log_page_size(4096u), 4096u, "a log page of a frame is read");
-    TEST_ASSERT_EQ(ntfs_log_page_size(0u), 4096u, "none stated is the default");
-    TEST_ASSERT_EQ(ntfs_log_page_size(8192u), 0u, "one past the buffer is refused");
-    TEST_ASSERT_EQ(ntfs_log_page_size(0xFFFFFFFFu), 0u, "so is any size there is not");
-    TEST_ASSERT_EQ(ntfs_log_page_size(3000u), 0u, "or one that is no power of two");
+    static uint8_t page[4096];
+
+    memset(page, 0, sizeof(page));
+    ntfs_put32(page + 0x10, 4096u);
+    ntfs_put32(page + 0x14, 4096u);
+    ntfs_put16(page + 0x18, 0x30u);
+    TEST_ASSERT_EQ(ntfs_log_restart_area(page), 0x30, "the area is where the header says");
+    ntfs_put32(page + 0x14, 8192u);
+    TEST_ASSERT_EQ(ntfs_log_restart_area(page), -1, "a log page past the buffer is refused");
+    ntfs_put32(page + 0x14, 4096u);
+    ntfs_put32(page + 0x10, 65536u);
+    TEST_ASSERT_EQ(ntfs_log_restart_area(page), -1, "so is a restart page past it");
+    ntfs_put32(page + 0x10, 4096u);
+    ntfs_put16(page + 0x18, 0xFF8u);
+    TEST_ASSERT_EQ(ntfs_log_restart_area(page), -1, "an area that runs out of the page");
+    ntfs_put16(page + 0x18, 0x10u);
+    TEST_ASSERT_EQ(ntfs_log_restart_area(page), -1, "and one inside the header");
+}
+
+/* A non-resident attribute of one run: `len_bytes` bytes of `length`, at cluster `lcn`. */
+static void ntfs_t_run_attr(uint8_t *a, uint64_t start_vcn, uint8_t len_bytes, uint64_t length, uint8_t lcn)
+{
+    uint32_t i;
+
+    memset(a, 0, 0x60);
+    ntfs_put32(a, 0x80u);
+    ntfs_put32(a + 0x04, 0x60u);
+    a[0x08] = 1;
+    ntfs_put32(a + 0x10, (uint32_t)start_vcn);
+    ntfs_put32(a + 0x14, (uint32_t)(start_vcn >> 32));
+    ntfs_put16(a + 0x20, 0x40u);
+    a[0x40] = (uint8_t)(0x10u | len_bytes);
+    for (i = 0; i < len_bytes; i++)
+        a[0x41 + i] = (uint8_t)(length >> (i * 8u));
+    a[0x41 + len_bytes] = lcn;
+}
+
+/* A run no volume can have once kept a reader going round for ever: its bytes came to zero. */
+static void test_ntfs_damaged_run_is_refused(void)
+{
+    static uint8_t a[0x60];
+    struct ntfs_data_run runs[4];
+
+    ntfs_t_run_attr(a, 0, 1, 4, 2);
+    TEST_ASSERT_EQ(ntfs_decode_data_runs(a, runs, 4, NULL), 1, "a sound run is read");
+    TEST_ASSERT_EQ(runs[0].length, 4ull, "with its length");
+    ntfs_t_run_attr(a, 0, 8, 1ull << 52, 2);
+    TEST_ASSERT_EQ(ntfs_decode_data_runs(a, runs, 4, NULL), -1, "a run of more bytes than 64 bits hold is refused");
+    ntfs_t_run_attr(a, 0, 1, 0, 2);
+    TEST_ASSERT_EQ(ntfs_decode_data_runs(a, runs, 4, NULL), -1, "so is one of no clusters");
+    ntfs_t_run_attr(a, 1ull << 63, 1, 4, 2);
+    TEST_ASSERT_EQ(ntfs_decode_data_runs(a, runs, 4, NULL), -1, "one that starts past any volume");
+    ntfs_t_run_attr(a, 0, 1, 4, 0x80u);
+    TEST_ASSERT_EQ(ntfs_decode_data_runs(a, runs, 4, NULL), -1, "one before the volume's start");
+    ntfs_t_run_attr(a, 0, 1, 4, 2);
+    ntfs_put32(a + 0x04, 0x42u);
+    TEST_ASSERT_EQ(ntfs_decode_data_runs(a, runs, 4, NULL), -1, "and one cut short by its attribute's end");
+}
+
+/* A disk in memory: 4 clusters of file data after 4 of file records, all 0xAA at first. */
+static uint8_t s_ntfs_disk[8 * 4096];
+static int ntfs_t_disk_read(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    (void)data;
+    if (lba + count > sizeof(s_ntfs_disk) / 512u)
+        return -1;
+    memcpy(buf, s_ntfs_disk + lba * 512u, count * 512u);
+    return 0;
+}
+static int ntfs_t_disk_write(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    (void)data;
+    if (lba + count > sizeof(s_ntfs_disk) / 512u)
+        return -1;
+    memcpy(s_ntfs_disk + lba * 512u, buf, count * 512u);
+    return 0;
+}
+
+/* How many of n bytes are not v. */
+static uint32_t ntfs_t_others(const uint8_t *b, uint8_t v, uint32_t n)
+{
+    uint32_t i, k = 0;
+
+    for (i = 0; i < n; i++)
+        k += b[i] != v ? 1u : 0u;
+    return k;
+}
+
+/* A file of 16000 bytes in two runs, 100 of them written: the rest reads as zeros, before and
+ * after a write past it, which no byte is lost of though it lies in both runs. */
+static void test_ntfs_unwritten_part_reads_zero(void)
+{
+    static struct ntfs_volume vol;
+    static struct blkdev dev;
+    static uint8_t rec[1024], out[16384], in[6000];
+    struct ntfs_data_run mft;
+    struct ntfs_mft_header hdr;
+    uint8_t *r = s_ntfs_disk + 5u * 1024u, *a = r + 0x38;
+    int64_t got;
+
+    s49_ntfs_vol(&vol, &dev);
+    dev.read = ntfs_t_disk_read;
+    dev.write = ntfs_t_disk_write;
+    vol.frs_size = 1024u;
+    vol.mft_data_run_count = 1;
+    memset(&mft, 0, sizeof(mft));
+    mft.length = 4u;
+    vol.mft_data_runs = &mft;
+    memset(s_ntfs_disk, 0xAA, sizeof(s_ntfs_disk));
+    memset(r, 0, 1024);
+    memcpy(r, "FILE", 4);
+    ntfs_put16(r + 0x04, 0x30);
+    ntfs_put16(r + 0x06, 3);
+    ntfs_put16(r + 0x14, 0x38);
+    ntfs_put16(r + 0x16, 1);
+    ntfs_put32(r + 0x18, 0x38 + 0x68);
+    ntfs_put32(r + 0x1C, 1024);
+    ntfs_t_run_attr(a, 0, 1, 2, 6);
+    a[0x43] = 0x11;                                   /* then two clusters before them */
+    a[0x44] = 2;
+    a[0x45] = 0xFE;
+    ntfs_put32(a + 0x18, 3);
+    ntfs_put32(a + 0x28, 16384);
+    ntfs_put32(a + 0x30, 16000);
+    ntfs_put32(a + 0x38, 100);
+    ntfs_put32(a + 0x60, 0xFFFFFFFFu);
+
+    TEST_ASSERT_EQ(ntfs_read_mft_record(&vol, 5, rec, &hdr), NTFS_OK, "the record reads");
+    memset(out, 0x55, sizeof(out));
+    got = ntfs_read_file_data(rec, &hdr, &vol, 0, sizeof(out), out);
+    TEST_ASSERT_EQ((uint64_t)got, 16000ull, "the file is read to its size");
+    TEST_ASSERT_EQ(ntfs_t_others(out, 0xAA, 100), 0u, "what was written is the disk's");
+    TEST_ASSERT_EQ(ntfs_t_others(out + 100, 0, 15900), 0u, "the rest is zeros");
+    TEST_ASSERT_EQ(ntfs_t_others(out + 16000, 0x55, 384), 0u, "and nothing past the size is touched");
+    got = ntfs_read_file_data(rec, &hdr, &vol, 9000, 50, out);
+    TEST_ASSERT_EQ((uint64_t)got, 50ull, "a read wholly past what was written is whole");
+    TEST_ASSERT_EQ(ntfs_t_others(out, 0, 50), 0u, "and zeros");
+
+    memset(in, 0x77, sizeof(in));
+    TEST_ASSERT_EQ(ntfs_write_data(&vol, 5, 5000, sizeof(in), in), NTFS_OK, "a write past it succeeds");
+    TEST_ASSERT_EQ(ntfs_read_mft_record(&vol, 5, rec, &hdr), NTFS_OK, "the record reads again");
+    got = ntfs_read_file_data(rec, &hdr, &vol, 0, sizeof(out), out);
+    TEST_ASSERT_EQ((uint64_t)got, 16000ull, "the file keeps its size");
+    TEST_ASSERT_EQ(ntfs_t_others(out, 0xAA, 100), 0u, "its start is as it was");
+    TEST_ASSERT_EQ(ntfs_t_others(out + 100, 0, 4900), 0u, "the gap is zeros");
+    TEST_ASSERT_EQ(ntfs_t_others(out + 5000, 0x77, 6000), 0u, "every byte written is read back");
+    TEST_ASSERT_EQ(ntfs_t_others(out + 11000, 0, 5000), 0u, "and what follows is still zeros");
+    TEST_ASSERT_EQ(ntfs_truncate(&vol, 5, 16384), NTFS_OK, "a file grows inside its last cluster");
+    TEST_ASSERT_EQ(ntfs_read_mft_record(&vol, 5, rec, &hdr), NTFS_OK, "and reads once more");
+    got = ntfs_read_file_data(rec, &hdr, &vol, 0, sizeof(out), out);
+    TEST_ASSERT_EQ((uint64_t)got, 16384ull, "at its new size");
+    TEST_ASSERT_EQ(ntfs_t_others(out + 11000, 0, 5384), 0u, "with zeros to the end");
 }
 
 /* What a read-only NTFS volume says of itself: its serial, flags and name.
@@ -545,7 +692,10 @@ void test_register_ntfs_parse(void)
                             test_ntfs_attr_find_ext_without_owner, TEST_CAT_FS);
     test_suite_register_cat("ntfs: a partial read of a large cluster",
                             test_ntfs_partial_read_of_large_cluster, TEST_CAT_FS);
-    test_suite_register_cat("ntfs: a log page fits its buffer", test_ntfs_log_page_size, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: a restart page fits its buffer", test_ntfs_log_restart_area, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: a damaged run is refused", test_ntfs_damaged_run_is_refused, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: an unwritten part reads as zeros",
+        test_ntfs_unwritten_part_reads_zero, TEST_CAT_FS);
     test_suite_register_cat("ntfs: index entry short stream",
                             test_ntfs_index_entry_short_stream, TEST_CAT_FS);
     test_suite_register_cat("ntfs: index entry sentinel",

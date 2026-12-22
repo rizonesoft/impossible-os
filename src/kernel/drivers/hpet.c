@@ -2,7 +2,7 @@
  * hpet.c -- HPET main counter driver
  *
  * Maps the HPET MMIO registers as UC, reads capabilities, enables the
- * free-running 64-bit main counter. Does NOT use timer comparators.
+ * free-running main counter, and carries a 32-bit one on to 64 bits. Does NOT use timer comparators.
  * ============================================================================ */
 
 #include "kernel/drivers/hpet.h"
@@ -15,6 +15,9 @@
 #define HPET_CFG_REG    0x010   /* General Configuration (32-bit) */
 #define HPET_COUNTER    0x0F0   /* Main Counter Value (64-bit) */
 
+/* Capability bits */
+#define HPET_CAP_64BIT  (1ULL << 13)    /* the main counter is 64 bits wide */
+
 /* Configuration bits */
 #define HPET_ENABLE_CNF 0x01    /* Enable main counter */
 
@@ -23,6 +26,8 @@ static volatile uint8_t *s_base;     /* UC-mapped MMIO base */
 static uint64_t s_freq_hz;           /* counter frequency in Hz */
 static uint64_t s_period_fs;         /* femtoseconds per tick */
 static int      s_available;
+static int      s_wide;              /* the counter is 64 bits wide */
+static uint64_t s_extended;          /* a 32-bit counter's count, wraps included */
 
 /* MMIO accessors */
 static inline uint32_t hpet_rd32(uint32_t offset)
@@ -99,10 +104,12 @@ int hpet_init(void)
     /* Enable the main counter */
     hpet_wr32(HPET_CFG_REG, hpet_rd32(HPET_CFG_REG) | HPET_ENABLE_CNF);
 
+    s_wide = (cap & HPET_CAP_64BIT) != 0;
+    s_extended = hpet_rd32(HPET_COUNTER);
     s_available = 1;
 
-    klog(LOG_INFO, "hpet", "HPET: %u MHz (%u fs/tick), counter enabled",
-         (uint64_t)(s_freq_hz / 1000000), (uint64_t)s_period_fs);
+    klog(LOG_INFO, "hpet", "HPET: %u MHz (%u fs/tick), %u-bit counter enabled",
+         (uint64_t)(s_freq_hz / 1000000), (uint64_t)s_period_fs, (uint64_t)(s_wide ? 64u : 32u));
 
     return 0;
 }
@@ -121,10 +128,33 @@ uint64_t hpet_frequency_hz(void)
     return s_available ? s_freq_hz : 0;
 }
 
+uint64_t hpet_extend(uint64_t last, uint32_t raw)
+{
+    return last + (uint32_t)(raw - (uint32_t)last);
+}
+
 uint64_t hpet_read_counter(void)
 {
+    uint64_t last, now;
+
     if (!s_available) return 0;
-    return hpet_rd64(HPET_COUNTER);
+    if (s_wide)
+        return hpet_rd64(HPET_COUNTER);
+    /* The counter is read after the count it extends, so it is never behind
+     * it. A CPU that loses the exchange lost it to a later or equal count, or
+     * has the later one itself and tries again. */
+    last = __atomic_load_n(&s_extended, __ATOMIC_ACQUIRE);
+    now = hpet_extend(last, hpet_rd32(HPET_COUNTER));
+    while (now > last &&
+           !__atomic_compare_exchange_n(&s_extended, &last, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        ;
+    return now;
+}
+
+void hpet_sync(void)
+{
+    if (s_available && !s_wide)
+        (void)hpet_read_counter();
 }
 
 uint64_t hpet_ns(void)
@@ -132,7 +162,7 @@ uint64_t hpet_ns(void)
     uint64_t ticks;
     if (!s_available) return 0;
 
-    ticks = hpet_rd64(HPET_COUNTER);
+    ticks = hpet_read_counter();
     /* ns = ticks * period_fs / 1000000 (fs -> ns). The naive product
      * ticks * period_fs overflows u64 after ~5 h of uptime (period_fs is up
      * to 1e8) even though the ns result stays in range for centuries. Split

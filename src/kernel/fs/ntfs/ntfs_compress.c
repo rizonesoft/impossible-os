@@ -911,6 +911,13 @@ int ntfs_write_compressed_data(struct ntfs_volume *vol, uint64_t inode,
     cu_bytes    = cu_clusters * cs;
     attr_off    = (uint32_t)(data_attr - rec);
 
+    /* Units between the initialized part and this write are not rewritten
+     * here, and would show what their clusters held before the file. */
+    if (nrhdr.init_size < nrhdr.real_size && offset > nrhdr.init_size) {
+        kfree(rec);
+        return NTFS_ERR_IO;
+    }
+
     txn = ntfs_txn_begin(vol);
     if (!txn) {
         kfree(rec);
@@ -941,7 +948,7 @@ int ntfs_write_compressed_data(struct ntfs_volume *vol, uint64_t inode,
         /* If this is a partial CU write, read back the existing data first */
         if (off_in_cu > 0 || chunk < cu_bytes) {
             int64_t rr = ntfs_read_compressed_data(vol, runs, run_count,
-                                                    nrhdr.real_size,
+                                                    nrhdr.init_size,
                                                     nrhdr.compression_unit,
                                                     cu_start, cu_bytes,
                                                     cu_plain);
@@ -1009,7 +1016,8 @@ int ntfs_write_compressed_data(struct ntfs_volume *vol, uint64_t inode,
                 ntfs_le64_write(rec + attr_off + 0x18, last_vcn);
                 ntfs_le64_write(rec + attr_off + 0x28, nrhdr.alloc_size);
                 ntfs_le64_write(rec + attr_off + 0x30, nrhdr.real_size);
-                ntfs_le64_write(rec + attr_off + 0x38, nrhdr.real_size);
+                ntfs_le64_write(rec + attr_off + 0x38, offset + length > nrhdr.init_size
+                                                       ? offset + length : nrhdr.init_size);
                 ntfs_memcpy(rec + attr_off + run_off, run_buf, (uint32_t)encoded);
             }
         }

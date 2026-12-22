@@ -447,7 +447,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none        |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | third-party |    27 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none        |     5 |
-| [/]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none        |    32 |
+| [/]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                           | none        |    38 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none        |     9 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none        |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none        |    14 |
@@ -2053,7 +2053,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T01 §7`  | Block-Level Disk Cache                                                  | none  |    10 |
 | [ ]  | `D05 T01 §8`  | Block-I/O QoS (IOPS / Bandwidth Caps)                                   | none  |     7 |
 | [ ]  | `D05 T02 §1`  | B+ Tree Mutation Audit + Journaling                                     | none  |     7 |
-| [ ]  | `D05 T02 §2`  | Write Data Path Wiring                                                  | none  |     8 |
+| [ ]  | `D05 T02 §2`  | Write Data Path Wiring                                                  | none  |    10 |
 | [ ]  | `D05 T02 §3`  | NTFS Volume Initialiser                                                 | none  |     7 |
 | [ ]  | `D05 T02 §4`  | `$Secure` Security Stream                                               | none  |     7 |
 | [ ]  | `D05 T02 §5`  | Dirty Volume Recovery Wiring                                            | none  |     8 |

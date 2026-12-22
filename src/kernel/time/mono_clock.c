@@ -545,6 +545,7 @@ void mono_clock_pmtmr_advance(void)
 {
     static uint32_t s_skip;
 
+    hpet_sync();
     if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) != MONO_SRC_PMTMR)
         return;
     if (++s_skip < PMTMR_ADVANCE_TICKS)
@@ -560,7 +561,9 @@ void mono_clock_pmtmr_sync(void)
      * quiesce, so bank right before masking and right after unmasking. A
      * sub-wrap (<~4.7 s 24-bit) quiesce window is then captured in one masked
      * delta and loses no wraps; the mono-wide floor blocks any backward step for
-     * a pathological longer quiesce. No-op unless PMTMR is the active source. */
+     * a pathological longer quiesce. No-op unless PMTMR is the active source or
+     * the HPET counts 32 bits. */
+    hpet_sync();
     if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) != MONO_SRC_PMTMR)
         return;
     mono_pmtmr_bank();
