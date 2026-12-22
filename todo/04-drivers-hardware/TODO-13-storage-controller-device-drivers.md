@@ -185,6 +185,7 @@ Section 47 of `02-kernel-core/TODO-12` had five performance findings in a row on
 - [ ] A test walks every phase with every kind of status (busy, ready, data asked for, error with and without data, 0, 0xFF) and checks the answer, the next state and the reads spent
 - [ ] A bus left floating (0xFF) that stays so is told from a busy disk by the other task file registers, so a disk that is gone does not cost each command its whole time
 - [ ] A write or a flush the disk is still busy with keeps its time to end, and the time others wait for the channel meanwhile is bounded and logged
+- [ ] A transfer names its direction: `ata_transfer` takes a null read buffer for a write and would send WRITE SECTORS; it refuses anything but one buffer, with a test that no command is sent (P3 from §47)
 - [ ] Commit: `"ata: one function decides every wait and reset"`
 
 **Test checkpoint:** `make test-storage` passes with the table test, and it fails for each row whose answer is changed.

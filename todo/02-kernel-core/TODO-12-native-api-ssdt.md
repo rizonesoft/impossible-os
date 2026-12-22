@@ -109,7 +109,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  44   | Review follow-up 3: Native signatures of the file services                                                                 | §43, 05-storage-filesystems/TODO-04 §17 |  [x]   |
 | 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                                                  | §44                                     |  [ ]   |
 | 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                                              | §45                                     |  [ ]   |
-| 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped                         | §44                                     |  [/]   |
+| 💎  |  47   | Review follow-up 4: Native signatures of the file services -- 6 left when its review chain stopped                         | §44                                     |  [x]   |
 | 💎  |  48   | File names in every script through the native calls                                                                        | 05-storage-filesystems/TODO-04 §25      |  [x]   |
 | 💎  |  49   | Volume facts from the volume: serial, sizes and file system name                                                           | §48                                     |  [x]   |
 | 💎  |  50   | Native file paths the Windows way: NtDeleteFile and handle-relative names                                                  | §48                                     |  [ ]   |
@@ -2660,7 +2660,7 @@ The performance half of section 44: each item names the redundant FAT lookup or 
 
 Section 44 (Review follow-up 3: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-> **NTFS is not reviewed here.** The NTFS changes this section's rounds led to (`83f5480ee..6419d6fa3`), their items and their open findings are section 8 of the NTFS roadmap, with its own plan pass and its own full review -> XREF: 05-storage-filesystems/TODO-02 section 8. The passes still owed here read everything else: the clock, the HPET, the loader's rates, ATA, kernel stacks, FAT32 and the yield benchmark.
+> **NTFS is not reviewed here.** The NTFS changes this section's rounds led to (`83f5480ee..6419d6fa3`), their items and their open findings are section 8 of the NTFS roadmap, with its own plan pass and its own full review -> XREF: 05-storage-filesystems/TODO-02 section 8. The passes here read everything else: the clock, the HPET, the loader's rates, ATA, kernel stacks, FAT32 and the yield benchmark.
 
 - [x] Recovery can publish FOUND before its allocation is durable
   - Fixed at `a0b8f5afc`, confirmed by this section's plan pass (2026-12-22): the recovery is removed, lost chains stay allocated, Q151; rebuilt in section 45
@@ -2773,6 +2773,21 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - Fixed: a skip only when the counter was seen to stand still, a failure otherwise; the span is 10^9 cycles or two changes of the uptime second
   - P3, reconciliation pass at `5a84ea7ea`, `tests/perf-baseline.json:33`
   - Recommendation: Describe the one-billion-cycle span and uptime bound. State that fewer than ten timed yields skip only when a counter standstill was observed, otherwise they fail.
+
+- [x] A null ATA read buffer selects the write path (P3, reconciliation pass at `ed705fa2e`): no caller passes one; filed in 04-drivers-hardware/TODO-13 section 13
+
+**Test checkpoint:** the storage, boot, X86 and filesystem suites pass on KVM and TCG, and the boot matrix passes but for `map:tcg-96M`.
+
+> **Test runner:** `scripts/debug/kernel/run-storage-tests.bat` and `scripts/debug/run-all-tests.bat` | expected: 0 failed
+> **Notes:**
+> - Every ATA command that fails leaves the channel through `ata_command_failed` or `ata_command_abandoned`; the next command finds it ready, looks once, or resets it.
+> - Loader rates need five windows that agree (`boot_rate_add`); the yield benchmark judges the tenth fastest of its samples (Q158).
+> - A 32-bit HPET counts on across wraps in `hpet_count_from`, renewed by the tick when it is not the clock.
+> - Limits: one function for every ATA wait is 04-drivers-hardware/TODO-13 section 13; the LAPIC rate from one sample is `02-kernel-core/TODO-08` section 23; NTFS is 05-storage-filesystems/TODO-02 section 8.
+>
+> **Verified:** 2026-12-22 | code at `ed705fa2e` | 47/47 items | build OK | tests 116660 kernel + 17 user PASS, smoke PASS, static analysis clean | at `2870b520e`, one ATA fix earlier: TCG 116619 + 17 PASS, boot matrix 52/53 legs PASS, `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run
+> **Accepted:** [M] A large image decode needs one run of frames and fails on a small machine -> XREF: 03-memory-concurrency/TODO-03 §3 (item: "Image decoding (`src/kernel/image.c`) and the accessibility tree's pool (`src/desktop/ui_access_tree.c`) take their large buffers from vmalloc" at line 437)
+> **Quality reviewed:** 2026-12-22 | Astra, 21 returned passes (3 plan, 5 round, 10 performance, 1 completion, 2 reconciliation) | round chain stopped by the spiral detector, its NTFS findings filed in section 53 and 05-storage-filesystems/TODO-02 section 8; performance clean and reconciliation at P3 on `ed705fa2e` | scope: kernel-code-quality
 
 ---
 
@@ -3465,11 +3480,11 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
 
 > **Spawned-by:** section 47 (review)
 
-> **User impact:** none today: the three findings are fixed. Until the NTFS section's review has read the fixes, a mistake in one could still show wrong file data.
+> **User impact:** none today: the five findings are fixed. Until the NTFS section's review has read the fixes, a mistake in one could still show wrong file data.
 
 Section 47 (Review follow-up 4: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-All three are in the NTFS driver and are fixed. The NTFS roadmap's section 8 reviews them with everything else that changed there, so this section starts no review of its own subject: it closes when that one is stamped.
+All five are in the NTFS driver and are fixed. The NTFS roadmap's section 8 reviews them with everything else that changed there, so this section starts no review of its own subject: it closes when that one is stamped.
 
 - [x] Missing compressed units are still reported as zero-filled data
   - Fixed at `6419d6fa3`; reviewed there -> XREF: 05-storage-filesystems/TODO-02 section 8
@@ -3484,7 +3499,16 @@ All three are in the NTFS driver and are fixed. The NTFS roadmap's section 8 rev
   - P2, round pass at `ad2e4bf27`, `src/kernel/fs/ntfs/ntfs_cache.c:192-199`
   - Recommendation: Serialize cache lookup and copying with victim selection, replacement and invalidation using a per-volume lock. Keep disk I/O outside the lock and recheck the cache before inserting a miss.
 
-- [ ] Section 8 of the NTFS roadmap is stamped, and its review names none of the three findings -> XREF: 05-storage-filesystems/TODO-02 section 8
+- [ ] Section 8 of the NTFS roadmap is stamped, and its review names none of the five findings -> XREF: 05-storage-filesystems/TODO-02 section 8
+
+- [x] The mount accepts an MFT map whose first VCN is nonzero
+  - Fixed at `6419d6fa3`; reviewed there -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P2, round pass at `ad2e4bf27`, `src/kernel/fs/ntfs/ntfs_mft_alloc.c:178-196`
+  - Recommendation: Require the base MFT map to begin at VCN zero, cover the required record range and contain no sparse extents. Translate records using the decoded VCNs and reject uncovered positions.
+- [x] Refusing a mount abandons the volume, MFT cache and bitmap
+  - Fixed at `6419d6fa3`; reviewed there -> XREF: 05-storage-filesystems/TODO-02 section 8
+  - P2, round pass at `ad2e4bf27`, `src/kernel/fs/partition.c:1098-1100`
+  - Recommendation: Provide a common NTFS volume teardown for partial initialization and invoke it before abandoning the mount. Verify allocation counts return to baseline after refusal.
 
 ---
 

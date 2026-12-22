@@ -73,8 +73,8 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                      | third-party |    27 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                 | none        |     5 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none        |   103 |
-| [/]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none        |    46 |
-| [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services                                     | none        |     4 |
+| [x]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none        |    47 |
+| [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services                                     | none        |     6 |
 | [/]  | `D05 T02 §8`  | NTFS damage, growth and recovery                                                               | none        |    27 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                           | none        |     9 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                      | none        |     8 |
@@ -299,4 +299,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                  | none  |    13 |
 
-<!-- track: end sha256=8a300ea9c6c761ba49dbbda127f702fcac2c54b6b7d10cc4c9073a253701ba45 -->
+<!-- track: end sha256=05dbea664b7a541f74d5175e34fac390cc783f0e479da3585006f453e19fd53e -->
