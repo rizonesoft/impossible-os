@@ -1643,6 +1643,15 @@ static void test_klog_cursor_waits_for_the_flush(void)
     s_kl_truncates = 0;
     n.size = 100u;
     TEST_ASSERT(klog_lines_durable(&n, 100u, 0) == 0 && s_kl_truncates == 0u, "with nothing added nothing is cut");
+    s_kl_flushes = 0;
+    TEST_ASSERT(klog_chunks_durable(&n, 100u, 100u) == 1 && s_kl_flushes == 0u, "no chunk and no byte needs no flush");
+    n.size = 150u;
+    TEST_ASSERT(klog_chunks_durable(&n, 100u, 100u) == 0 && s_kl_flushes == 1u,
+                "a first chunk written in part passes no line its flush did not land");
+    n.size = 150u;
+    s_kl_flush_rc = 0;
+    TEST_ASSERT(klog_chunks_durable(&n, 100u, 100u) == 1 && s_kl_flushes == 2u && n.size == 150u,
+                "and passes them once it did");
 }
 
 /* klog_dispatch_slot bins a log tag to its per-subsystem file slot (0-5) for the

@@ -4196,6 +4196,37 @@ static void test_ixfs_power_cut_at_each_write(void)
     ixfs_mc_release(vol);
 }
 
+/* A write that would pass 4 GiB, the largest offset a file has, is refused
+ * whole: carried on, it would start over at the front of the file. */
+static void test_ixfs_write_past_4gib(void)
+{
+    static const uint8_t old[4] = { 'k', 'e', 'e', 'p' }, new[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct vfs_node *f;
+    struct blkdev d;
+    uint32_t writes = 0;
+    uint8_t got[4] = { 0 };
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0 &&
+                    ixfs_mc_new(vol, "f", VFS_FILE, 0) == 0, "a volume with an empty file");
+    f = ixfs_dir_ops.finddir(ixfs_mc_root(vol), "f");
+    TEST_ASSERT(f != NULL, "is mounted");
+    if (f) {
+        TEST_ASSERT_EQ(ixfs_file_ops.write(f, 0, 4u, old), 4, "the file gets four bytes");
+        TEST_ASSERT_EQ(ixfs_file_ops.write(f, 0xFFFFFFFCu, 8u, new), -1, "a write across 4 GiB is refused");
+        TEST_ASSERT(ixfs_file_ops.read(f, 0, 4u, got) == 4 && __builtin_memcmp(got, old, 4) == 0 && f->size == 4u,
+                    "and the file is as it was");
+    }
+    ixfs_mc_release(vol);
+}
+
 /* A block the last commit still calls used is handed out only after the next
  * one, when the groups are counted again too; and a change to a block that is
  * new since the last commit is undone when it fails. */
@@ -9943,6 +9974,7 @@ void test_register_ixfs(void)
                             test_ixfs_folder_changes_cut_short, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a power cut at each write leaves the old tree or the new",
                             test_ixfs_power_cut_at_each_write, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a write past 4 GiB is refused", test_ixfs_write_past_4gib, TEST_CAT_FS);
     test_suite_register_cat("IXFS: blocks between two commits", test_ixfs_uncommitted_blocks, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a bad block fails each read of it", test_ixfs_bad_block_fails_each_read,
                             TEST_CAT_FS);

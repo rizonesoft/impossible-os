@@ -1224,6 +1224,16 @@ int klog_lines_durable(struct vfs_node *f, uint32_t start, int written)
     return 0;
 }
 
+/* The same for lines added in chunks, of which those up to `end` were written
+ * whole. A chunk that failed may still have left bytes behind `end`: those
+ * need the flush as well, even when no chunk before it was written. */
+int klog_chunks_durable(struct vfs_node *f, uint32_t start, uint32_t end)
+{
+    if (end == start && (uint32_t)f->size <= start)
+        return 1;                       /* nothing was added */
+    return klog_lines_durable(f, start, 1);
+}
+
 /* Run the actual flush. The caller MUST already own the `flushing` guard (this is
  * the shared body behind klog_disk_flush() and the forced klog_disk_flush_all()). */
 static void klog_disk_flush_locked(void)
@@ -1746,7 +1756,7 @@ static void klog_disk_flush_locked(void)
                         jcommitted = jcur_seq;
                     if (jf) {
                         /* The cursor passes only lines on the medium. */
-                        const int durable = woff == jfile_start || klog_lines_durable(jf, jfile_start, 1);
+                        const int durable = klog_chunks_durable(jf, jfile_start, woff);
                         uint32_t real_size = (uint32_t)jf->size;  /* incl. any partial */
                         vfs_close(jf);
                         if (!durable) {

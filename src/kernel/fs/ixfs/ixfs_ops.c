@@ -319,8 +319,8 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset, uint32_t size
     const uint32_t part = IXFS_WRITE_PART(vol);
     uint32_t done = 0;
 
-    if (vol->read_only)
-        return -1;
+    if (vol->read_only || size > 0xFFFFFFFFu - offset)
+        return -1;                      /* a file's size is 32 bits; past it the offset would start over */
     while (done < size) {               /* a write of no byte changes neither EOF nor times */
         const uint32_t at = offset + done;
         uint32_t n = part * IXFS_BLOCK_SIZE - at % IXFS_BLOCK_SIZE;
