@@ -82,7 +82,7 @@ Wire `ntfs_write_data()` and `ntfs_truncate()` from `ntfs_data_write.c` into `nt
 - [ ] Audit `ntfs_write_data()`: verify `ntfs_alloc_clusters()` call journals the `$Bitmap` cluster allocation; verify `$DATA` attribute length update in MFT is journaled
 - [ ] Audit `ntfs_truncate()`: verify freed cluster range is journaled in `$LogFile` before `$Bitmap` bits are cleared; verify run-list shrink is journaled
 - [ ] `ntfs_write_encrypted_data()` ends in `ntfs_write_data()`, which hands an encrypted attribute straight back to it: write the encrypted bytes to the clusters instead, with a test
-- [ ] `$LogFile` restart area: `RESTART_CLIENT_ARRAY_OFF` and the fields after it do not match the disk (client array offset is at 0x16); correct them against a real volume before the journal is used
+- [ ] `ntfs_journal_init()` on an emptied `$LogFile` (no restart page): write fresh restart pages, with a test; until then `ntfs_txn_commit()` fails on such a volume
 - [ ] Dirty-on-write: before the first write to any mounted volume, set `vol->volume_dirty = 1` and write `VOLUME_IS_DIRTY` flag to `$Volume` `FLAGS` field; cleared by clean unmount or journal replay
 - [ ] Clean unmount: `ntfs_vfs_unmount()` → call `cache_flush(dev)` (block cache) → `ntfs_journal_checkpoint(vol)` → clear `VOLUME_IS_DIRTY` in `$Volume`
 - [ ] Compressed-write `$STANDARD_INFORMATION` timestamps: `ntfs_write_compressed_data()` skips `update_std_info_times()`, leaving compressed writes with stale mod/MFT-change times; stamp before the compressed MFT commit. (TODO-08 §13 review.)

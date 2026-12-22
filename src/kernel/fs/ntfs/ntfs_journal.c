@@ -49,22 +49,15 @@
 /* Restart area offsets within the restart page (after USA) */
 #define RESTART_CURRENT_LSN_OFF     0x00
 #define RESTART_LOG_CLIENTS_OFF     0x08
-#define RESTART_CLIENT_FREE_OFF     0x0A
-#define RESTART_CLIENT_INUSE_OFF    0x0C
 #define RESTART_FLAGS_OFF           0x0E
 #define RESTART_SEQ_BITS_OFF        0x10
+#define RESTART_CLIENT_ARRAY_OFF    0x16
 #define RESTART_AREA_SIZE           0x30
-#define RESTART_LOG_FILE_SIZE_OFF   0x18
-#define RESTART_CLIENT_ARRAY_OFF    0x20
-#define RESTART_FILE_SIZE_OFF       0x28
-#define RESTART_LAST_LSN_DATA_LEN   0x30
-#define RESTART_RECORD_HDR_LEN      0x38
-#define RESTART_LOG_PAGE_DATA_OFF   0x40
-#define RESTART_LOG_AREA_LENGTH     0x48  /* Added: length of logging area */
 
 /* Client record offsets (relative to client array start) */
 #define CLIENT_OLDEST_LSN_OFF       0x00
 #define CLIENT_RESTART_LSN_OFF      0x08
+#define CLIENT_RECORD_SIZE          0xA0
 #define CLIENT_PREV_CLIENT_OFF      0x10
 #define CLIENT_NEXT_CLIENT_OFF      0x12
 #define CLIENT_SEQ_NUMBER_OFF       0x14
@@ -210,6 +203,59 @@ int ntfs_log_restart_area(const uint8_t *page)
     return area;
 }
 
+/* Read the first of the two restart pages that is whole, and give where its
+ * restart area begins, or -1 with no such page. Each is written on its own, so a
+ * power cut leaves one of them. *any says whether either claims to be one: a log
+ * that was emptied has none. */
+static int log_read_restart(struct ntfs_volume *vol, uint8_t *page, int *any)
+{
+    uint32_t copy;
+    int area;
+
+    *any = 0;
+    for (copy = 0; copy < 2; copy++) {
+        if (log_read(vol, copy * LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) != LOG_DEFAULT_PAGE_SIZE ||
+            ntfs_le32(page) != RSTR_MAGIC)
+            continue;
+        *any = 1;
+        if (ntfs_apply_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector) != NTFS_OK)
+            continue;
+        area = ntfs_log_restart_area(page);
+        if (area >= 0)
+            return area;
+    }
+    return -1;
+}
+
+int ntfs_log_set_restart(struct ntfs_volume *vol, uint64_t lsn, int forget)
+{
+    uintptr_t phys = pmm_alloc_contiguous(1);
+    uint8_t *page;
+    int area, any, rc = NTFS_ERR_BAD_MAGIC;
+
+    if (!phys)
+        return NTFS_ERR_IO;
+    page = (uint8_t *)mm_phys_to_hhdm(phys);
+    area = log_read_restart(vol, page, &any);
+    if (area >= 0) {
+        uint32_t client = (uint32_t)area + ntfs_le16(page + area + RESTART_CLIENT_ARRAY_OFF);
+
+        ntfs_le64_write(page + area + RESTART_CURRENT_LSN_OFF, lsn);
+        if (forget && ntfs_le16(page + area + RESTART_LOG_CLIENTS_OFF) != 0 &&
+            client >= (uint32_t)area + RESTART_AREA_SIZE && client <= LOG_DEFAULT_PAGE_SIZE - CLIENT_RECORD_SIZE) {
+            ntfs_le64_write(page + client + CLIENT_OLDEST_LSN_OFF, lsn);
+            ntfs_le64_write(page + client + CLIENT_RESTART_LSN_OFF, lsn);
+        }
+        rc = ntfs_regenerate_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector);
+        if (rc == NTFS_OK &&
+            (log_write(vol, 0, LOG_DEFAULT_PAGE_SIZE, page) < 0 ||
+             log_write(vol, LOG_DEFAULT_PAGE_SIZE, LOG_DEFAULT_PAGE_SIZE, page) < 0))
+            rc = NTFS_ERR_IO;
+    }
+    pmm_free_frame(phys);
+    return rc;
+}
+
 /* ============================================================================
  * ntfs_journal_init -- Read and parse $LogFile at mount time
  *
@@ -228,8 +274,7 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     struct ntfs_attr_header data_ah;
     const uint8_t *data_attr;
     struct ntfs_nonres_header nrhdr;
-    uint32_t magic;
-    int restart_offset;
+    int restart_offset, any;
     const uint8_t *restart;
     const uint8_t *client;
     uint32_t client_array_offset;
@@ -293,7 +338,7 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     klog(LOG_DEBUG, "ntfs", "journal: $LogFile size = %llu bytes, %d runs",
          vol->log_size, (uint64_t)vol->log_run_count);
 
-    /* Read the first restart page (4 KB at offset 0) */
+    /* Read the first whole restart page */
     page_phys = pmm_alloc_contiguous(1);
     if (!page_phys) {
         kfree(vol->log_runs);
@@ -302,45 +347,23 @@ int ntfs_journal_init(struct ntfs_volume *vol)
     }
     page = (uint8_t *)mm_phys_to_hhdm(page_phys);
 
-    if (log_read(vol, 0, LOG_DEFAULT_PAGE_SIZE, page) < 0) {
-        klog(LOG_ERROR, "ntfs", "journal: failed to read restart page 0");
+    restart_offset = log_read_restart(vol, page, &any);
+    if (restart_offset < 0 && !any) {
+        klog(LOG_WARN, "ntfs",
+             "journal: no valid RSTR page -- $LogFile may be empty");
+        /* Initialize defaults for a fresh volume */
+        vol->log_page_size = LOG_DEFAULT_PAGE_SIZE;
+        vol->log_current_lsn = 0;
+        vol->log_data_start = 2 * LOG_DEFAULT_PAGE_SIZE;
+        vol->log_write_pos = 0;
+        vol->log_seq_bits = 0;
+        /* spinlock already zeroed (unlocked) from kmalloc */
+        vol->journal_loaded = 1;
         pmm_free_frame(page_phys);
-        kfree(vol->log_runs);
-        vol->log_runs = NULL;
-        return NTFS_ERR_IO;
+        return NTFS_OK;
     }
-
-    /* Validate RSTR magic */
-    magic = ntfs_le32(page + 0x00);
-    if (magic != RSTR_MAGIC) {
-        /* Try second restart page at offset 0x1000 */
-        if (log_read(vol, 0x1000, LOG_DEFAULT_PAGE_SIZE, page) < 0 ||
-            ntfs_le32(page + 0x00) != RSTR_MAGIC) {
-            klog(LOG_WARN, "ntfs",
-                 "journal: no valid RSTR page -- $LogFile may be empty");
-            /* Initialize defaults for a fresh volume */
-            vol->log_page_size = LOG_DEFAULT_PAGE_SIZE;
-            vol->log_current_lsn = 0;
-            vol->log_data_start = 2 * LOG_DEFAULT_PAGE_SIZE;
-            vol->log_write_pos = 0;
-            vol->log_seq_bits = 0;
-            /* spinlock already zeroed (unlocked) from kmalloc */
-            vol->journal_loaded = 1;
-            pmm_free_frame(page_phys);
-            return NTFS_OK;
-        }
-    }
-
-    /* Apply fixup to restart page */
-    rc = ntfs_apply_fixup(page, LOG_DEFAULT_PAGE_SIZE, vol->bytes_per_sector);
-    if (rc != NTFS_OK) {
-        klog(LOG_WARN, "ntfs", "journal: restart page fixup failed (ignoring)");
-    }
-
-    /* Parse restart page header */
-    restart_offset = ntfs_log_restart_area(page);
     if (restart_offset < 0) {
-        klog(LOG_ERROR, "ntfs", "journal: system pages of %u bytes and log pages of %u are not supported",
+        klog(LOG_ERROR, "ntfs", "journal: no usable restart page (system pages of %u bytes, log pages of %u)",
              (uint64_t)ntfs_le32(page + RSTR_SYSTEM_PAGE_SIZE_OFF),
              (uint64_t)ntfs_le32(page + RSTR_LOG_PAGE_SIZE_OFF));
         pmm_free_frame(page_phys);
@@ -372,7 +395,7 @@ int ntfs_journal_init(struct ntfs_volume *vol)
         /* Parse client record (NTFS always has exactly 1 client) */
         if (log_clients >= 1) {
             client_array_offset = ntfs_le16(restart + RESTART_CLIENT_ARRAY_OFF);
-            if (restart_offset + client_array_offset + 0x28 <
+            if (restart_offset + client_array_offset + CLIENT_RECORD_SIZE <=
                 LOG_DEFAULT_PAGE_SIZE) {
                 client = restart + client_array_offset;
                 {
@@ -597,6 +620,7 @@ int ntfs_txn_commit(struct ntfs_txn *txn)
 {
     struct ntfs_volume *vol;
     uint64_t commit_lsn;
+    int rc;
 
     if (!txn || !txn->vol)
         return NTFS_ERR_IO;
@@ -616,55 +640,9 @@ int ntfs_txn_commit(struct ntfs_txn *txn)
         return NTFS_ERR_IO;
     }
 
-    /* Update the restart area with the new CurrentLsn.
-     * Read restart page, update CurrentLsn, write back. */
-    {
-        uintptr_t page_phys = pmm_alloc_contiguous(1);
-        uint8_t *page;
-        int restart_offset;
-        int rc;
-
-        if (!page_phys)
-            return NTFS_ERR_IO;
-        page = (uint8_t *)mm_phys_to_hhdm(page_phys);
-
-        /* Read restart page 0 */
-        if (log_read(vol, 0, (uint32_t)vol->log_page_size, page) < 0) {
-            pmm_free_frame(page_phys);
-            return NTFS_ERR_IO;
-        }
-
-        /* Apply fixup for reading */
-        rc = ntfs_apply_fixup(page, (uint32_t)vol->log_page_size,
-                               vol->bytes_per_sector);
-        (void)rc;
-
-        restart_offset = ntfs_log_restart_area(page);
-        if (restart_offset < 0) {
-            pmm_free_frame(page_phys);
-            return NTFS_ERR_BAD_MAGIC;
-        }
-
-        /* Update CurrentLsn */
-        ntfs_le64_write(page + restart_offset + RESTART_CURRENT_LSN_OFF,
-                         commit_lsn);
-
-        /* Regenerate fixup and write back restart page 0 */
-        ntfs_regenerate_fixup(page, (uint32_t)vol->log_page_size,
-                               vol->bytes_per_sector);
-        log_write(vol, 0, (uint32_t)vol->log_page_size, page);
-
-        /* Also update redundant restart page 1 */
-        ntfs_apply_fixup(page, (uint32_t)vol->log_page_size,
-                          vol->bytes_per_sector);
-        ntfs_le64_write(page + restart_offset + RESTART_CURRENT_LSN_OFF,
-                         commit_lsn);
-        ntfs_regenerate_fixup(page, (uint32_t)vol->log_page_size,
-                               vol->bytes_per_sector);
-        log_write(vol, vol->log_page_size, (uint32_t)vol->log_page_size, page);
-
-        pmm_free_frame(page_phys);
-    }
+    rc = ntfs_log_set_restart(vol, commit_lsn, 0);
+    if (rc != NTFS_OK)
+        return rc;
 
     txn->committed = 1;
 
@@ -747,33 +725,8 @@ void ntfs_journal_shutdown(struct ntfs_volume *vol)
          "Journal shutdown: final LSN %llu, %u bytes written",
          vol->log_current_lsn, vol->log_write_pos);
 
-    /* Update restart area one final time */
-    {
-        uintptr_t page_phys = pmm_alloc_contiguous(1);
-        uint8_t *page;
-        int restart_offset;
-
-        if (page_phys) {
-            page = (uint8_t *)mm_phys_to_hhdm(page_phys);
-
-            if (log_read(vol, 0, (uint32_t)vol->log_page_size, page) >= 0) {
-                ntfs_apply_fixup(page, (uint32_t)vol->log_page_size,
-                                  vol->bytes_per_sector);
-
-                restart_offset = ntfs_log_restart_area(page);
-
-                ntfs_le64_write(
-                    page + restart_offset + RESTART_CURRENT_LSN_OFF,
-                    vol->log_current_lsn);
-
-                ntfs_regenerate_fixup(page, (uint32_t)vol->log_page_size,
-                                       vol->bytes_per_sector);
-                log_write(vol, 0, (uint32_t)vol->log_page_size, page);
-            }
-
-            pmm_free_frame(page_phys);
-        }
-    }
+    if (ntfs_log_set_restart(vol, vol->log_current_lsn, 0) != NTFS_OK)
+        klog(LOG_WARN, "ntfs", "Journal shutdown: the restart pages do not have the final LSN");
 
     /* Free log data runs */
     if (vol->log_runs) {

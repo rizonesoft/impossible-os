@@ -1221,6 +1221,10 @@ int ntfs_journal_init(struct ntfs_volume *vol);
  * the 4 KiB every one is read as, or the area does not lie in the page. */
 int ntfs_log_restart_area(const uint8_t *page);
 
+/* Put an LSN in both restart pages, and with `forget` make it the oldest that
+ * recovery needs. With neither page whole both are left as they are. */
+int ntfs_log_set_restart(struct ntfs_volume *vol, uint64_t lsn, int forget);
+
 /* Begin a new transaction.
  * Returns a transaction context, or NULL on failure. */
 struct ntfs_txn *ntfs_txn_begin(struct ntfs_volume *vol);

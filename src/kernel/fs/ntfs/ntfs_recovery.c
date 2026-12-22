@@ -30,19 +30,9 @@
  * ============================================================================ */
 
 /* Page magic signatures */
-#define RSTR_MAGIC  0x52545352   /* "RSTR" */
 #define RCRD_MAGIC  0x44524352   /* "RCRD" */
 
 #define LOG_DEFAULT_PAGE_SIZE  4096
-
-/* Restart area offsets */
-#define RESTART_CURRENT_LSN_OFF     0x00
-#define RESTART_LOG_CLIENTS_OFF     0x08
-#define RESTART_CLIENT_ARRAY_OFF    0x20
-
-/* Client record offsets */
-#define CLIENT_OLDEST_LSN_OFF       0x00
-#define CLIENT_RESTART_LSN_OFF      0x08
 
 /* Log record header offsets */
 #define LOG_REC_THIS_LSN_OFF        0x00
@@ -219,16 +209,14 @@ static int analysis_pass(struct ntfs_volume *vol,
         }
 
         magic = ntfs_le32(page_buf + 0x00);
-        if (magic != RCRD_MAGIC) {
-            /* Not a valid record page -- skip */
+        if (magic != RCRD_MAGIC ||
+            ntfs_apply_fixup(page_buf, (uint32_t)vol->log_page_size,
+                             vol->bytes_per_sector) != NTFS_OK) {
+            /* Not a record page, or one not written whole -- skip */
             scan_pos += vol->log_page_size;
             scanned_bytes += vol->log_page_size;
             continue;
         }
-
-        /* Apply fixup to the record page */
-        ntfs_apply_fixup(page_buf, (uint32_t)vol->log_page_size,
-                          vol->bytes_per_sector);
 
         /* Scan records within this page.
          * Records start after the page header (typically offset 0x40). */
@@ -711,89 +699,11 @@ static int clear_dirty_flag(struct ntfs_volume *vol)
 
 static int reset_logfile(struct ntfs_volume *vol)
 {
-    uintptr_t page_phys;
-    uint8_t *page;
-    uint16_t restart_offset;
+    int rc = ntfs_log_set_restart(vol, vol->log_current_lsn, 1);
 
-    page_phys = pmm_alloc_contiguous(1);
-    if (!page_phys)
-        return NTFS_ERR_IO;
-    page = (uint8_t *)mm_phys_to_hhdm(page_phys);
-
-    /* Read restart page 0 */
-    if (recovery_log_read(vol, 0, (uint32_t)vol->log_page_size, page) < 0) {
-        pmm_free_frame(page_phys);
-        return NTFS_ERR_IO;
-    }
-
-    ntfs_apply_fixup(page, (uint32_t)vol->log_page_size,
-                      vol->bytes_per_sector);
-
-    restart_offset = ntfs_le16(page + 0x10);
-    if (restart_offset >= vol->log_page_size)
-        restart_offset = 0x1E;
-
-    /* Update CurrentLsn to current value */
-    ntfs_le64_write(page + restart_offset + RESTART_CURRENT_LSN_OFF,
-                     vol->log_current_lsn);
-
-    /* Reset client's oldest LSN to current (no old records to retain) */
-    {
-        uint16_t client_array_off = ntfs_le16(
-            page + restart_offset + RESTART_CLIENT_ARRAY_OFF);
-        if (restart_offset + client_array_off + 0x10 <
-            vol->log_page_size) {
-            uint8_t *client = page + restart_offset + client_array_off;
-            ntfs_le64_write(client + CLIENT_OLDEST_LSN_OFF,
-                             vol->log_current_lsn);
-            ntfs_le64_write(client + CLIENT_RESTART_LSN_OFF,
-                             vol->log_current_lsn);
-        }
-    }
-
-    /* Write back both restart pages */
-    ntfs_regenerate_fixup(page, (uint32_t)vol->log_page_size,
-                           vol->bytes_per_sector);
-
-    {
-        /* Write restart page 0 using log data runs */
-        uint64_t page0_lcn;
-        int ri;
-        uint64_t lba;
-
-        /* Find the LCN for offset 0 in the log runs */
-        for (ri = 0; ri < vol->log_run_count; ri++) {
-            if (vol->log_runs[ri].vcn_start == 0 &&
-                vol->log_runs[ri].lcn != NTFS_LCN_SPARSE) {
-                lba = vol->log_runs[ri].lcn * vol->sectors_per_cluster;
-                blkdev_write(vol->dev, lba,
-                             (uint32_t)vol->log_page_size /
-                                 vol->bytes_per_sector,
-                             page);
-
-                /* Write restart page 1 */
-                page0_lcn = vol->log_runs[ri].lcn;
-                {
-                    uint64_t page1_offset = vol->log_page_size;
-                    uint64_t page1_clusters = page1_offset /
-                                               vol->cluster_size;
-                    uint64_t lcn1 = page0_lcn + page1_clusters;
-                    uint64_t lba1 = lcn1 * vol->sectors_per_cluster;
-                    blkdev_write(vol->dev, lba1,
-                                 (uint32_t)vol->log_page_size /
-                                     vol->bytes_per_sector,
-                                 page);
-                }
-                break;
-            }
-        }
-    }
-
-    /* Reset write position for fresh logging */
+    if (rc != NTFS_OK)
+        return rc;
     vol->log_write_pos = 0;
-
-    pmm_free_frame(page_phys);
-
     klog(LOG_INFO, "ntfs", "$LogFile restart area reset for fresh writes");
     return NTFS_OK;
 }

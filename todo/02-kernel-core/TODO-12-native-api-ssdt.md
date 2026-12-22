@@ -2726,7 +2726,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
 - [x] Round 4: a damaged NTFS run list is refused when it is read (`ntfs_decode_data_runs`); a run whose bytes overflowed kept a reader going for ever
 - [x] Round 4: an NTFS file reads as zeros past its initialized size, and a write past it zeroes the gap first; before, both showed what the clusters last held
 - [x] Redesign after round 4: a pass of `test_perf_syscall` proves eight truly quick yields whatever one standstill did, swept over 0 to 12 of them; one that leaves too few to tell is a skip
-- [x] Round 4: the journal's restart page is read by its real layout, and refused when its pages are not 4 KiB (`ntfs_log_restart_area`)
+- [x] Round 4: the journal's restart pages are read and written by their real layout in one place (`ntfs_log_set_restart`), for open, commit, close and recovery; a damaged pair is left as it is
 - [x] Round 4: a new kernel stack is cleared after its guard is in place, and the guard page is never written
 - [x] Found by that work: an NTFS write across two runs lost the second part, one into a sparse run was lost whole, and a file could not grow inside its last cluster
 

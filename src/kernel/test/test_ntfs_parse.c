@@ -8,6 +8,7 @@
 #ifdef KERNEL_TESTS
 
 #include "kernel/test/test.h"
+#include "kernel/mm/heap.h"
 #include "kernel/fs/ntfs.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/mm/pmm.h"
@@ -620,6 +621,76 @@ static void test_ntfs_unwritten_part_reads_zero(void)
     TEST_ASSERT_EQ(ntfs_t_others(out + 11000, 0, 5384), 0u, "with zeros to the end");
 }
 
+/* Closing the journal puts its last LSN in both restart pages, and leaves damaged ones as they are. */
+static void test_ntfs_journal_close(void)
+{
+    static struct ntfs_volume vol;
+    static struct blkdev dev;
+    static uint8_t page[4096];
+    struct ntfs_data_run run;
+    uint8_t *disk = s_ntfs_disk + 4u * 4096u;
+    uint32_t round, i;
+
+    for (round = 0; round < 4; round++) {
+        s49_ntfs_vol(&vol, &dev);
+        dev.read = ntfs_t_disk_read;
+        dev.write = ntfs_t_disk_write;
+        vol.log_runs = kmalloc(sizeof(*vol.log_runs));
+        TEST_ASSERT(vol.log_runs != NULL, "the run is allocated");
+        if (!vol.log_runs)
+            return;
+        memset(vol.log_runs, 0, sizeof(*vol.log_runs));
+        vol.log_runs->lcn = 4u;
+        vol.log_runs->length = 2u;
+        vol.log_run_count = 1;
+        run = *vol.log_runs;
+        vol.log_size = 8192u;
+        vol.log_page_size = 4096u;
+        vol.log_current_lsn = 0x1122334455667788ull;
+        vol.journal_loaded = 1;
+
+        memset(page, 0, sizeof(page));
+        memcpy(page, "RSTR", 4);
+        ntfs_put16(page + 0x04, 0x1E);
+        ntfs_put16(page + 0x06, 9);
+        ntfs_put32(page + 0x10, 4096u);
+        ntfs_put32(page + 0x14, round == 1 ? 8192u : 4096u);
+        ntfs_put16(page + 0x18, 0x30u);
+        ntfs_put16(page + 0x38, 1);                   /* one client, 0x40 after the area's start */
+        ntfs_put16(page + 0x46, 0x40u);
+        TEST_ASSERT_EQ(ntfs_regenerate_fixup(page, 4096u, 512u), NTFS_OK, "the page is made");
+        if (round == 2)
+            page[1022] ^= 0xFFu;                      /* a sector of an older write */
+        memcpy(disk, page, 4096);
+        memset(disk + 4096, 0, 4096);
+        if (round == 3) {                             /* only the second is whole */
+            memcpy(disk + 4096, page, 4096);
+            disk[1022] ^= 0xFFu;
+        }
+        ntfs_journal_shutdown(&vol);
+        if (round == 1 || round == 2) {
+            for (i = 0; i < 4096u && disk[i] == page[i]; i++)
+                ;
+            TEST_ASSERT_EQ(i, 4096u, "a damaged page is left as it is");
+            TEST_ASSERT_EQ(ntfs_t_others(disk + 4096, 0, 4096), 0u, "and is not copied to the second");
+            continue;
+        }
+        for (i = 0; i < 2; i++) {
+            memcpy(page, disk + i * 4096u, 4096);
+            TEST_ASSERT_EQ(ntfs_apply_fixup(page, 4096u, 512u), NTFS_OK, "a restart page is sound");
+            TEST_ASSERT_EQ(*(uint64_t *)(page + 0x30), 0x1122334455667788ull, "and has the last LSN");
+            TEST_ASSERT_EQ(*(uint64_t *)(page + 0x70), 0ull, "and its client's own is kept");
+        }
+        vol.log_runs = &run;
+        vol.log_run_count = 1;
+        TEST_ASSERT_EQ(ntfs_log_set_restart(&vol, 0x99u, 1), NTFS_OK, "the log is forgotten up to an LSN");
+        memcpy(page, disk, 4096);
+        TEST_ASSERT_EQ(ntfs_apply_fixup(page, 4096u, 512u), NTFS_OK, "the page is still sound");
+        TEST_ASSERT_EQ(*(uint64_t *)(page + 0x70), 0x99ull, "the oldest that recovery needs is that one");
+        TEST_ASSERT_EQ(*(uint64_t *)(page + 0x78), 0x99ull, "and so is where it starts");
+    }
+}
+
 /* What a read-only NTFS volume says of itself: its serial, flags and name.
  * Its bitmap counts 920 free clusters whole, but the sizes are refused until
  * the loader proves that bitmap is the volume's (05-storage-filesystems TODO-02). */
@@ -693,6 +764,7 @@ void test_register_ntfs_parse(void)
     test_suite_register_cat("ntfs: a partial read of a large cluster",
                             test_ntfs_partial_read_of_large_cluster, TEST_CAT_FS);
     test_suite_register_cat("ntfs: a restart page fits its buffer", test_ntfs_log_restart_area, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: closing the journal keeps damage", test_ntfs_journal_close, TEST_CAT_FS);
     test_suite_register_cat("ntfs: a damaged run is refused", test_ntfs_damaged_run_is_refused, TEST_CAT_FS);
     test_suite_register_cat("ntfs: an unwritten part reads as zeros",
         test_ntfs_unwritten_part_reads_zero, TEST_CAT_FS);
