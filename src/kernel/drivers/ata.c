@@ -301,7 +301,8 @@ static int ata_soft_reset(void)
 
 /* What one owner of the channel leaves for the next. Guarded by s_ata_channel.
  * READY      the last command ended, or the disk may still end it by itself.
- * STUCK      found busy with no time left for a reset: looked at once, then reset.
+ * STUCK      found busy with no time left for a reset, or asking for data after an
+ *            error: looked at once, then reset.
  * RESET_DUE  a reset was not measured, not passed or overdue: no status is
  *            read and nothing is trusted before another, measured reset.
  * RESETTING  a measured reset is under way: waited for, never started over
@@ -472,6 +473,15 @@ static void ata_report_reset(int reset)
     klog(LOG_WARN, "ata", "channel was not idle (status 0x%x); reset it", (uint64_t)(uint32_t)reset);
 }
 
+/* A command failed and the disk is not busy: it has ended, unless the disk still asks for data. That
+ * goes by itself or not at all, so the next command looks once and then resets. */
+static int ata_command_failed(uint8_t status)
+{
+    if (status & ATA_SR_DRQ)
+        s_ata_channel_state = ATA_CH_STUCK;
+    return -1;
+}
+
 /* --- Wait for DRQ to set ---
  * A device that ran out of time, busy or ready, may still offer the data asked for: that would be
  * read as the answer to the next command, so the channel is reset first. */
@@ -485,7 +495,7 @@ static int ata_wait_drq(uint64_t deadline)
         if (status & ATA_SR_BSY)
             continue;   /* no other bit means anything while BSY is set */
         if (status & (ATA_SR_ERR | ATA_SR_DF))
-            return -1;
+            return ata_command_failed(status);
         if (status & ATA_SR_DRQ)
             return 0;
     } while (ata_poll_again(deadline, &polls));
@@ -510,7 +520,7 @@ static int ata_end_command(const struct ata_txn *txn, int reading)
         if (!reading)
             return -1;
     } else if (!(status & ATA_SR_DRQ) || (status & (ATA_SR_ERR | ATA_SR_DF))) {
-        return -1;                  /* ended, with an error */
+        return ata_command_failed(status);
     }
     s_ata_stuck_status = status;
     s_ata_channel_state = ATA_CH_RESET_DUE;

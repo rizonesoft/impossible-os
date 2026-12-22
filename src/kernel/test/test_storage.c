@@ -1688,9 +1688,13 @@ static void test_ata_unended_command(void)
 {
     static const struct ata_test_io io = { ata_unended_port_in, ata_quiet_port_out, ata_fake_stall,
                                            ata_unended_word_in, ata_unended_word_out };
-    static const struct { char op; uint8_t status; uint32_t resets; } rows[] = {
-        { 'r', 0x80u, 1u }, { 'r', 0x48u, 1u }, { 'w', 0x48u, 1u }, { 'f', 0x48u, 1u },
-        { 'w', 0x80u, 0u }, { 'f', 0x80u, 0u }, { 'r', 0x41u, 0u }, { 'r', 0x49u, 0u },
+    static const struct { char op; uint8_t status; uint32_t resets, looks; } rows[] = {
+        { 'r', 0x80u, 1u, 0u }, { 'r', 0x48u, 1u, 0u }, { 'w', 0x48u, 1u, 0u }, { 'f', 0x48u, 1u, 0u },
+        /* An error with data still asked for: after the data, and ('e') in place of it. The second
+         * look is for the log. */
+        { 'r', 0x49u, 1u, 2u }, { 'w', 0x68u, 1u, 2u }, { 'f', 0x49u, 1u, 2u }, { 'e', 0x49u, 1u, 2u },
+        { 'w', 0x80u, 0u, 0u }, { 'f', 0x80u, 0u, 0u }, { 'r', 0x41u, 0u, 0u }, { 'r', 0x49u, 0u, 0u },
+        { 'e', 0x49u, 0u, 0u },
     };
     const struct ata_drive *d = ata_get_drive(0);
     int was_present = d ? d->present : 0;
@@ -1707,8 +1711,8 @@ static void test_ata_unended_command(void)
         s_ata_fake_commands = 0;
         s_ata_quiet_resets = 0;
         s_ata_quiet = rows[i].status;
-        s_ata_unended_words = rows[i].op == 'f' ? 0u : 256u;
-        first = rows[i].op == 'r' ? ata_read_sectors(0, 1, sector)
+        s_ata_unended_words = rows[i].op == 'f' || rows[i].op == 'e' ? 0u : 256u;
+        first = rows[i].op == 'r' || rows[i].op == 'e' ? ata_read_sectors(0, 1, sector)
               : rows[i].op == 'w' ? ata_write_sectors(0, 1, sector) : ata_flush();
         if (rows[i].resets == 0)
             s_ata_quiet = 0x40u;                    /* it ended after all */
@@ -1720,7 +1724,7 @@ static void test_ata_unended_command(void)
         TEST_ASSERT_EQ((uint64_t)(int64_t)first, (uint64_t)(int64_t)-1, "a command that did not end fails");
         TEST_ASSERT_EQ((uint64_t)(int64_t)second, 0ull, "the next one runs");
         TEST_ASSERT_EQ(s_ata_quiet_resets, rows[i].resets, "after a reset only where nothing else ends it");
-        TEST_ASSERT(rows[i].resets == 0 || reads == 0, "and with no wait before that reset");
+        TEST_ASSERT(rows[i].resets == 0 || reads == rows[i].looks, "and with no wait before that reset");
     }
 }
 
