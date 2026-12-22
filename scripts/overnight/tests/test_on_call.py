@@ -2,6 +2,7 @@
 """The on-call service (scripts/watcher/on_call.py): when a stopped runner may start for a request, and when not."""
 import datetime
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -310,6 +311,40 @@ def test_only_passes_in_a_row_close_it(desk):
     assert "stop" not in world.calls
     passes()
     assert world.calls[-1] == "stop"
+
+
+def test_a_session_opened_beside_a_start_still_in_its_checks_is_no_failed_start(desk):
+    """2026-12-22, Minesweeper: another start was live 3 minutes into the service's own checks, and the operator was told
+    that it did not start and to start it himself."""
+    world, state, _projects, passes = desk
+    world.ask("a")
+    passes()
+    assert world.calls.count("start") == 1
+    world.live, world.ours, world.reqs[0]["state"] = True, False, "taken"
+    world.shown_before = len(world.told)
+    passes(3)
+    said = world.told[world.shown_before:]
+    assert state["active"] == {} and said == ["Brand on call: Another session was opened first and has its requests."]
+    assert world.calls.count("start") == 1 and "stop" not in world.calls
+
+
+# What a program's brief (docs/unattended-prompt.md, "On call") has a run ask when .git/on-call is there at its start.
+OWN_START = """for i in $(seq 30); do m=$(cat .git/on-call-session 2>/dev/null); if [ -n "$m" ] || [ ! -e .git/on-call ]; then break; fi; sleep 2; done; [ -n "$m" ] && [ "$m" = "$(tmux display-message -p -t "$TMUX_PANE" '#{session_id} #{session_created}')" ] && echo 'on call' || echo 'not on call'"""
+
+
+@pytest.mark.parametrize("marked, said", [("$7 100", "on call"), ("$8 100", "not on call"), (None, "not on call")])
+def test_only_the_run_the_service_started_is_on_call(tmp_path, marked, said):
+    """2026-12-22: Minesweeper's own campaign found the note of a start beside it and took the on-call brief for its own."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/on-call").write_text("a\n")
+    if marked:
+        (tmp_path / ".git/on-call-session").write_text(marked)
+    for name, body in (("tmux", "echo '$7 100'"), ("sleep", ":")):
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMUX_PANE": "%1"}
+    out = subprocess.run(["bash", "-c", OWN_START], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == said
 
 
 def test_every_request_is_reported_whatever_was_said_of_another(desk):

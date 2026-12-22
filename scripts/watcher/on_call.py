@@ -387,6 +387,9 @@ def follow(world, p, state, reqs):
         world.forget(p["path"])
         mine = [r for r in reqs if (r["id"] in act["ids"] and r["state"] in ("open", "taken"))
                 or (r["id"] in state["tried"] and r["state"] == "taken")]
+        if alive and not act.get("up"):                # another start came first; that session is live and has the requests
+            world.tell(f"{name} on call", "Another session was opened first and has its requests.", stay=False)
+            return
         said = "" if act.get("up") else world.start_said(p["path"])
         how = "Its session ended" if act.get("up") else f"It did not start ({said})," if said else \
             "It did not start, its window says why,"
