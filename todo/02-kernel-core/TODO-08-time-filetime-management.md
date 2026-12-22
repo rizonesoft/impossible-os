@@ -765,6 +765,7 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 - [ ] Measure the TSC from the two snapshots and publish it once, before `mono_clock_init()`; every user of the rate reads that one value
   - A snapshot whose reads are not tight is taken again; under 200 ms between them waits for the rest; longer than 2 s uses HPET, or the last snapshot that cannot have wrapped
 - [ ] Measure the LAPIC timer over the time that really passed; take a sample again when its two ends are not tight, and keep the median of three
+  - Seen 2026-12-22 on a busy host: one boot calibrated to 1070 MHz where others gave 1001 and 1004, its tick ran about 7% slow, and `ap_bringup: TSC rate from the tick` failed
 - [ ] Use a rate the hypervisor or CPUID declares only where it is exact: check the leaf exists, never mix up TSC and LAPIC rates, and drop the approximate CPUID `0x16` guess
   - Order: hypervisor, then the two snapshots, then CPUID `0x15`, then the loader; log any two that differ by more than 0.1%
 - [ ] Before halting for want of a LAPIC rate, measure it against the TSC; keep the PIT fallback as it is

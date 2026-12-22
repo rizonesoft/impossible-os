@@ -507,15 +507,17 @@ static void test_hpet_narrow_counter_goes_on(void)
     TEST_ASSERT_EQ(hpet_extend(c, 0x0Fu), 0x20000000Full, "to the next one");
 
     s_fake_epoch = 0x100ull;
-    s_fake_raw = 0x40000000u;
-    TEST_ASSERT_EQ(hpet_count_from(&s_fake_epoch, fake_hpet_raw, 0), 0x40000000ull, "a reader has the count");
+    s_fake_raw = 0x010000FFu;
+    TEST_ASSERT_EQ(hpet_count_from(&s_fake_epoch, fake_hpet_raw, 0), 0x010000FFull, "a reader has the count");
     TEST_ASSERT_EQ(s_fake_epoch, 0x100ull, "and leaves a fresh epoch alone");
-    s_fake_raw = 0x40000100u;
+    s_fake_raw = 0x000000FFu;                   /* the longest gap a reader may leave: 255/256 of a wrap on */
+    TEST_ASSERT_EQ(hpet_extend(s_fake_epoch, s_fake_raw), 0x1000000FFull, "a wrap is counted after a long gap");
+    s_fake_raw = 0x01000100u;
     (void)hpet_count_from(&s_fake_epoch, fake_hpet_raw, 0);
-    TEST_ASSERT_EQ(s_fake_epoch, 0x40000100ull, "but renews one a quarter of a wrap old");
-    s_fake_raw = 0x40000101u;
+    TEST_ASSERT_EQ(s_fake_epoch, 0x01000100ull, "but renews one 1/256 of a wrap old");
+    s_fake_raw = 0x01000101u;
     (void)hpet_count_from(&s_fake_epoch, fake_hpet_raw, 1);
-    TEST_ASSERT_EQ(s_fake_epoch, 0x40000101ull, "as the tick always does");
+    TEST_ASSERT_EQ(s_fake_epoch, 0x01000101ull, "as the tick always does");
 
     /* Held up between the epoch and the counter while the ticks took the count past a wrap. */
     s_fake_epoch = 0ull;

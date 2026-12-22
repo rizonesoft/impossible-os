@@ -21,7 +21,7 @@
 /* Configuration bits */
 #define HPET_ENABLE_CNF 0x01    /* Enable main counter */
 
-#define HPET_EPOCH_STALE (1ull << 30)    /* counts: a quarter of a 32-bit wrap */
+#define HPET_EPOCH_STALE (1ull << 24)    /* counts: 1/256 of a 32-bit wrap, 0.17 s at 100 MHz */
 
 /* State */
 static volatile uint8_t *s_base;     /* UC-mapped MMIO base */

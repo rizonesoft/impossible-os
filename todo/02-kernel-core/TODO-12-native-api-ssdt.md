@@ -2743,7 +2743,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - P2, round pass at `d6f8f18e4`, `src/kernel/fs/ntfs/ntfs_io.c:263-264`
   - Recommendation: Read only the requested intersection with initialized data and zero the remaining logical bytes. Test reads wholly beyond init_size and reads crossing it inside an 8 KiB cluster.
 - [x] Performance: one ATA command takes 256 sectors, its count sent as 0, so a 128 KiB write is one command and one cache flush (`Storage: an ATA write of any count`)
-- [x] Performance: a 32-bit HPET reader writes the shared count only once it is a quarter of a wrap old; the tick renews it for an HPET that is not the clock (`hpet_count_from`)
+- [x] Performance: a 32-bit HPET reader writes the shared count only once it is 1/256 of a wrap old, so a gap of nearly a whole wrap between reads still counts; the tick renews it for an HPET that is not the clock (`hpet_count_from`)
 - [x] Performance 2: a 32-bit HPET reader held up for a whole wrap reads again (`HPET: a 32-bit counter goes on`)
 - [x] Performance: the PM timer's port and width are read from the FADT once, when the table is taken
 
