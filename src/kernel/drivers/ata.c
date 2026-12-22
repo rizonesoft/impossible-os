@@ -85,12 +85,20 @@ static inline uint8_t inb(uint16_t port)
 static inline uint16_t inw(uint16_t port)
 {
     uint16_t ret;
+#ifdef KERNEL_TESTS
+    if (s_ata_test_io)
+        return s_ata_test_io->in16 ? s_ata_test_io->in16(port) : 0u;
+#endif
     __asm__ volatile ("inw %1, %0" : "=a"(ret) : "Nd"(port));
     return ret;
 }
 
 static inline void outw(uint16_t port, uint16_t val)
 {
+#ifdef KERNEL_TESTS
+    if (s_ata_test_io)
+        return;
+#endif
     __asm__ volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
 }
 
@@ -459,7 +467,9 @@ static void ata_report_reset(int reset)
     klog(LOG_WARN, "ata", "channel was not idle (status 0x%x); reset it", (uint64_t)(uint32_t)reset);
 }
 
-/* --- Wait for DRQ to set --- */
+/* --- Wait for DRQ to set ---
+ * A device that ran out of time ready, with its data neither offered nor refused, may still offer
+ * it: that would be read as the answer to the next command, so the channel is reset first. */
 static int ata_wait_drq(uint64_t deadline)
 {
     uint32_t polls = 0;
@@ -475,6 +485,10 @@ static int ata_wait_drq(uint64_t deadline)
             return 0;
     } while (ata_poll_again(deadline, &polls));
 
+    if (!(status & ATA_SR_BSY)) {
+        s_ata_stuck_status = status;
+        s_ata_channel_state = ATA_CH_RESET_DUE;
+    }
     return -1;  /* timeout */
 }
 
@@ -539,6 +553,14 @@ static int ata_identify_drive(uint8_t drive_num)
     /* Read 256 words of identify data */
     for (i = 0; i < 256; i++)
         identify_data[i] = inw(ATA_DATA);
+
+    /* The data counts once the command has ended without error (ata_read_sectors_locked). */
+    ata_delay();
+    if (ata_command_result(ata_read_status, 0) != 0) {
+        klog(LOG_ERROR, "ata", "drive %u: IDENTIFY did not end (status 0x%x)",
+             (uint64_t)drive_num, (uint64_t)inb(ATA_STATUS));
+        return BOOT_PROBE_FAILED;
+    }
 
     /* Extract LBA28 sector count (words 60-61). A drive past 128 GiB reports
      * 0x0FFFFFFF here, so 0 means no LBA addressing at all: this LBA-only
@@ -694,7 +716,10 @@ static int ata_read_sectors_locked(uint32_t lba, uint8_t count, void *buffer, st
             buf[i * 256 + j] = inw(ATA_DATA);
     }
 
-    return 0;
+    /* A device that went away or failed inside a sector leaves words of its own making: what was
+     * read counts once the command has ended without error. */
+    ata_delay();
+    return ata_command_result(ata_read_status, txn->deadline);
 }
 
 static int ata_write_sectors_locked(uint32_t lba, uint8_t count, const void *buffer, struct ata_txn *txn)
@@ -821,6 +846,7 @@ uint32_t ata_test_probe(void)
 {
     struct ata_drive was[2] = { drives[0], drives[1] };
     uint32_t attempted = s_ata_attempted, usable = s_ata_usable, found;
+    uint8_t state = s_ata_channel_state;
 
     ata_probe_drives();
     found = s_ata_attempted;
@@ -828,6 +854,7 @@ uint32_t ata_test_probe(void)
     drives[1] = was[1];
     s_ata_attempted = attempted;
     s_ata_usable = usable;
+    s_ata_channel_state = state;
     return found;
 }
 

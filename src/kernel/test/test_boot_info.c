@@ -2349,6 +2349,8 @@ struct mock_pm_env {
     unsigned int reads;
     unsigned int delay_at_read;            /* 0 = none */
     unsigned long long delay_ticks;
+    unsigned int still_from, still_to;     /* reads between which the TSC stands still, time not */
+    unsigned long long lost;
 };
 
 static unsigned long long mock_pm_tsc(void *ctx)
@@ -2358,7 +2360,9 @@ static unsigned long long mock_pm_tsc(void *ctx)
     if (e->delay_at_read != 0u && e->reads == e->delay_at_read)
         e->tsc += e->delay_ticks;
     e->tsc += e->tsc_step;
-    return e->tsc;
+    if (e->reads >= e->still_from && e->reads < e->still_to)
+        e->lost += e->tsc_step;
+    return e->tsc - e->lost;
 }
 
 static unsigned int mock_pm_read(void *ctx)
@@ -2379,6 +2383,8 @@ static void mock_pm_init(struct mock_pm_env *e)
     e->reads = 0u;
     e->delay_at_read = 0u;
     e->delay_ticks = 0ULL;
+    e->still_from = e->still_to = 0u;
+    e->lost = 0ULL;
 }
 
 /* The PM timer the loader calibrates the TSC against. */
@@ -2455,14 +2461,27 @@ static void test_tsc_pm_timer_calibration(void)
     env.delay_at_read = 0u;
     hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
     {
-        unsigned int reads_one_sample = env.reads;
-        mock_pm_init(&env);
-        env.delay_at_read = reads_one_sample;      /* the last TSC read of sample one */
-        env.delay_ticks = 4000000ULL;              /* 2 ms at 2 GHz */
-        hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
-        TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL,
-                       "an SMI at the final endpoint is refused, not read as 4 GHz");
-        TEST_ASSERT(env.reads > reads_one_sample, "a second sample was taken");
+        unsigned int reads_one_sample = env.reads / BOOT_TSC_PM_SAMPLES, at;
+
+        /* The last TSC read of sample one is among these. */
+        for (at = reads_one_sample - 3u; at <= reads_one_sample + 3u; at++) {
+            mock_pm_init(&env);
+            env.delay_at_read = at;
+            env.delay_ticks = 4000000ULL;          /* 2 ms at 2 GHz */
+            hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+            TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL,
+                           "an SMI at the final endpoint is refused, not read as 4 GHz");
+        }
+
+        /* The TSC stands still for half a sample's reads, inside one or across two. */
+        for (unsigned int half = 0u; half <= 2u; half++) {
+            mock_pm_init(&env);
+            env.still_from = reads_one_sample / 4u + half * (reads_one_sample / 2u);
+            env.still_to = env.still_from + reads_one_sample / 2u;
+            hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+            TEST_ASSERT(env.lost != 0ULL, "the TSC lost time");
+            TEST_ASSERT_EQ(hz / 10000000ULL, 200ULL, "one standstill never makes the rate low");
+        }
     }
 
     /* A stopped timer is abandoned on the TSC budget, not after millions of reads. */
@@ -2700,6 +2719,7 @@ struct mock_stall_env {
     unsigned int extra_at;
     unsigned long long lost[2];  /* taken from the step of the call lost_at and the next */
     unsigned int lost_at;        /* 0 = never */
+    unsigned long long odd;      /* added to every other step, from the first */
     unsigned int calls;
     unsigned int fail_at;        /* 1-based Stall call that fails; 0 = never */
 };
@@ -2720,6 +2740,7 @@ static int mock_stall(void *ctx, unsigned int usec)
     e->tsc += e->step + (e->calls == e->extra_at ? e->extra : 0ULL);
     if (e->lost_at != 0u && (e->calls == e->lost_at || e->calls == e->lost_at + 1u))
         e->tsc -= e->lost[e->calls - e->lost_at];
+    e->tsc += (e->calls & 1u) ? e->odd : 0ULL;
     return 0;
 }
 
@@ -2729,7 +2750,7 @@ static void test_tsc_stall_calibration(void)
     struct mock_stall_env e;
     unsigned int at;
 
-    e.lost[0] = e.lost[1] = 0ULL; e.lost_at = 0u;
+    e.lost[0] = e.lost[1] = 0ULL; e.lost_at = 0u; e.odd = 0ULL;
     e.tsc = 1000ULL; e.step = 2000000ULL; e.extra = 0ULL; e.extra_at = 0u; e.calls = 0u; e.fail_at = 0u;
     TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
                    "2 million ticks per 1 ms Stall is 2 GHz");
@@ -2745,10 +2766,16 @@ static void test_tsc_stall_calibration(void)
         TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
                        "half a sample lost never makes the rate low");
         e.tsc = 1000ULL; e.calls = 0u; e.lost[0] = 900000ULL; e.lost[1] = 1000000ULL;
-        TEST_ASSERT(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e) >= 2000000000ULL,
-                    "nor does time lost across two");
+        TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 2000000000ULL,
+                       "nor does time lost across two");
     }
     e.lost_at = 0u;
+
+    /* Stall(1 ms) that takes 1.5 ms every other time: neither length is known to be the true one. */
+    e.tsc = 1000ULL; e.calls = 0u; e.odd = 1000000ULL;
+    TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run(mock_stall, mock_stall_tsc, &e), 0ULL,
+                   "samples that disagree give no rate, not 3 GHz");
+    e.odd = 0ULL;
 
     e.calls = 0u;
     TEST_ASSERT_EQ(boot_tsc_calibrate_stall_run((boot_stall_fn)0, mock_stall_tsc, &e), 0ULL,

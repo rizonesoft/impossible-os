@@ -18,6 +18,7 @@
  *   3. Fall back to triple fault
  * ============================================================================ */
 
+#include "boot/boot_recovery_helpers.h"   /* boot_fadt_pm_timer */
 #include "kernel/acpi.h"
 #include "kernel/boot_info.h"
 #include "kernel/mm/vmm.h"
@@ -2699,12 +2700,12 @@ uint64_t acpi_get_hpet_base(void)
 
 uint16_t acpi_get_pmtimer_port(void)
 {
-    if (!fadt_ptr)
+    unsigned int port = 0, bits = 0;
+
+    /* The loader's own rule, X_PM_TMR_BLK first: both ends then use one timer or none. */
+    if (!boot_fadt_pm_timer((const unsigned char *)fadt_ptr, fadt_ptr ? fadt_ptr->header.length : 0u, &port, &bits))
         return 0;
-    /* pm_timer_block is at FADT offset 76 (4 bytes) -- needs length >= 80. */
-    if (fadt_ptr->header.length < 80)
-        return 0;
-    return (uint16_t)fadt_ptr->pm_timer_block;
+    return (uint16_t)port;
 }
 
 int acpi_pmtimer_is_32bit(void)

@@ -1002,8 +1002,16 @@ uint32_t mono_clock_test_freeze(void)
 {
     uint32_t src = __atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE);
 
-    s_test_frozen_at[src] = src == MONO_SRC_PMTMR ? mono_pmtmr_count() : mono_raw_ns(src);
+    uint64_t irqf;
+
+    /* No tick may bank a newer count than the one frozen: the next reader would see a full wrap. */
+    if (src != MONO_SRC_PMTMR)
+        s_test_frozen_at[src] = mono_raw_ns(src);
+    spin_lock_irqsave(&s_pmtmr_wlock, &irqf);
+    if (src == MONO_SRC_PMTMR)
+        s_test_frozen_at[src] = mono_pmtmr_count();
     (void)__atomic_fetch_or(&s_test_frozen, 1u << src, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&s_pmtmr_wlock, irqf);
     return src;
 }
 

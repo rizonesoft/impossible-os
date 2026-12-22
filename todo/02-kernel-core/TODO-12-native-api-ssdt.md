@@ -2689,7 +2689,7 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - The pass cap ended the chain before any pass judged them. Q158 declines the three findings below, so a pass first says whether its limits hold; a finding it upholds is fixed here.
   - It also covers `b0a55fc5e`, which no pass has read: `user/test/test_perf_syscall.c` takes rounds for 10^9 cycles and judges the best, because one round at the start measured the CI engine and not the kernel.
 - [x] AP startup still trusts an intermittently stalled loader calibration
-  - One stall is fixed: the loader's Stall measurement takes the median of its samples, not the smallest (`boot_recovery: TSC calibrated against Stall, or unknown`). A counter that stalls again and again is declined by Q158
+  - One stall is fixed: the loader's Stall measurement counts only samples that agree, where it took the smallest (`boot_recovery: TSC calibrated against Stall, or unknown`). A counter that stalls again and again is declined by Q158
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/smp/smp.c:526-530`
   - Recommendation: Use the conservative maximum for minimum delays whenever no independent counter proves elapsed time. Add a regression covering a plausible but underestimated loader rate followed by recovery.
 - [x] Freeze ownership can race genuine clock replacement
@@ -2701,6 +2701,14 @@ Section 44 (Review follow-up 3: Native signatures of the file services) stopped 
   - P2, reconciliation pass at `7f50fb47f`, `src/kernel/test/test_ap_bringup.c:229-244`
   - Recommendation: Separate calibration arithmetic assertions from live counter qualification. Detect interrupted progress and exclude invalid samples before asserting against the loader. Add a deterministic intermittent-stop-and-recovery case.
 - [x] Plan pass: `test_perf_syscall` ends when the TSC stops and counts no round of no cycles (`measure_span`, four cases on a counter it drives itself)
+- [x] Round 1: an ATA read, and IDENTIFY, counts only once the command ended without error; a disk that vanished inside the last sector had its made-up words returned as good data (`Storage: an ATA read counts once it ended`)
+- [x] Round 1: a disk that ran out of time ready, its data never offered, has its channel reset before the next command (`Storage: late ATA data answers no other command`)
+- [x] Round 1: the loader takes the highest of three samples against the PM timer, and none against Stall when they disagree, so one TSC standstill makes no rate low and uneven overruns make none high
+- [x] Round 1: a startup minimum trusts a measured TSC rate only when the TSC is invariant (`smp_delay_hz`)
+- [x] Round 1: the kernel finds the PM timer by the loader's rule, `X_PM_TMR_BLK` first (`acpi_get_pmtimer_port`)
+- [x] Round 1: the clock test's freeze takes the PM timer's writer lock, so no tick banks a newer count than the frozen one
+- [x] Round 1: `test_perf_syscall` gates on the third fastest sample, which one stall cannot shorten, and stops after one to two seconds whatever the TSC rate
+- [x] Round 1: the FAT32 page and `fat32_run_fsck` say lost clusters are kept, and `tests/perf-baseline.json` describes what the benchmark measures
 
 ---
 

@@ -850,14 +850,17 @@ typedef unsigned int (*boot_pm_read_fn)(void *ctx);
 typedef unsigned long long (*boot_tsc_read_fn)(void *ctx);
 
 /* The TSC rate against the PM timer, read through `pm_read` (a `bits`-wide
- * counter) and `tsc_read`: the first of BOOT_TSC_PM_SAMPLES samples whose
+ * counter) and `tsc_read`: the highest of BOOT_TSC_PM_SAMPLES samples whose
  * endpoints are certain (boot_tsc_hz_from_pm_sample), or 0 when none is, the
  * TSC runs backwards, or the timer does not cover the window within the TSC
- * budget (a stopped or absent timer). */
+ * budget (a stopped or absent timer). Certain endpoints keep a sample from
+ * reading high, and a TSC that stands still for a moment makes it read low: one
+ * standstill touches two samples at most, so the highest is the true rate. */
 static inline unsigned long long
 boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
                           void *ctx, unsigned int bits)
 {
+    unsigned long long best = 0ULL;
     unsigned int sample;
 
     if (!pm_read || !tsc_read)
@@ -888,24 +891,28 @@ boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
             }
             if (ticks >= BOOT_TSC_PM_WINDOW_TICKS) {
                 unsigned long long hz = boot_tsc_hz_from_pm_sample(t0a, t0b, ta, tb, ticks);
-                if (hz != 0ULL)
-                    return hz;
-                break;                      /* uncertain endpoints: take another sample */
+                if (hz > best)              /* 0 is uncertain endpoints */
+                    best = hz;
+                break;
             }
         }
     }
-    return 0ULL;
+    return best;
 }
 
 /* The UEFI Stall fallback for the loader TSC estimate, used when there is no
  * PM timer port. Stall guarantees only a MINIMUM delay (UEFI 2.10 section
  * 7.5.2), so an overrun inflates a sample, and a TSC that stands still for part
- * of one deflates it. The median of BOOT_TSC_CAL_SAMPLES 1 ms samples is taken:
- * one standstill touches two of them at most, so it never makes the rate low,
- * and a startup delay timed by it is never short. Returns the rate in Hz, or 0
- * (unknown) when there is no Stall service, a Stall call fails, the TSC does
- * not advance across a sample, or the rate falls outside 100 MHz..10 GHz.
- * `stall` returns 0 on success. */
+ * of one deflates it; nothing in a set tells the two apart. So a set of
+ * BOOT_TSC_CAL_SAMPLES 1 ms samples counts only when all but one of them agree
+ * with its median, to an eighth of it, and a set that does not is taken again,
+ * BOOT_TSC_CAL_SETS times at most. One standstill touches two samples at most,
+ * so it never makes the rate low. A Stall that overruns by the same amount
+ * every time still makes it high. Returns the rate in Hz, or 0 (unknown) when no
+ * set agrees, there is no Stall service, a Stall call fails, the TSC does not
+ * advance across a sample, or the rate falls outside 100 MHz..10 GHz. `stall`
+ * returns 0 on success. */
+#define BOOT_TSC_CAL_SETS       4u
 #define BOOT_TSC_CAL_SAMPLES    5u
 #define BOOT_TSC_CAL_STALL_US   1000u
 #define BOOT_TSC_CAL_MIN_DELTA  100000ULL     /* 100 MHz over 1 ms */
@@ -916,24 +923,32 @@ typedef int (*boot_stall_fn)(void *ctx, unsigned int usec);
 static inline unsigned long long
 boot_tsc_calibrate_stall_run(boot_stall_fn stall, boot_tsc_read_fn tsc_read, void *ctx)
 {
-    unsigned long long sorted[BOOT_TSC_CAL_SAMPLES], delta;
-    unsigned int sample, i;
+    unsigned long long sorted[BOOT_TSC_CAL_SAMPLES], delta = 0ULL;
+    unsigned int set, sample, agree, i;
 
     if (!stall || !tsc_read)
         return 0ULL;
-    for (sample = 0u; sample < BOOT_TSC_CAL_SAMPLES; sample++) {
-        unsigned long long a = tsc_read(ctx), b;
+    for (set = 0u; set < BOOT_TSC_CAL_SETS; set++) {
+        for (sample = 0u; sample < BOOT_TSC_CAL_SAMPLES; sample++) {
+            unsigned long long a = tsc_read(ctx), b;
 
-        if (stall(ctx, BOOT_TSC_CAL_STALL_US) != 0)
-            return 0ULL;
-        b = tsc_read(ctx);
-        if (b <= a)
-            return 0ULL;
-        for (i = sample; i > 0u && sorted[i - 1u] > b - a; i--)
-            sorted[i] = sorted[i - 1u];
-        sorted[i] = b - a;
+            if (stall(ctx, BOOT_TSC_CAL_STALL_US) != 0)
+                return 0ULL;
+            b = tsc_read(ctx);
+            if (b <= a)
+                return 0ULL;
+            for (i = sample; i > 0u && sorted[i - 1u] > b - a; i--)
+                sorted[i] = sorted[i - 1u];
+            sorted[i] = b - a;
+        }
+        delta = sorted[BOOT_TSC_CAL_SAMPLES / 2u];
+        for (agree = 0u, i = 0u; i < BOOT_TSC_CAL_SAMPLES; i++)
+            agree += sorted[i] >= delta - delta / 8ULL && sorted[i] <= delta + delta / 8ULL;
+        if (agree >= BOOT_TSC_CAL_SAMPLES - 1u)
+            break;
     }
-    delta = sorted[BOOT_TSC_CAL_SAMPLES / 2u];
+    if (set == BOOT_TSC_CAL_SETS)
+        return 0ULL;
     if (delta < BOOT_TSC_CAL_MIN_DELTA || delta > BOOT_TSC_CAL_MAX_DELTA)
         return 0ULL;
     return delta * (1000000ULL / BOOT_TSC_CAL_STALL_US);

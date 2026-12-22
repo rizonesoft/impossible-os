@@ -148,6 +148,10 @@ uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz);
  * there is none. Pure. */
 uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
 
+/* The same for a delay that must last: 0 unless the TSC is invariant, since any
+ * other may have sped up since its rate was measured. Pure. */
+uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz, int invariant);
+
 /* The TSC rate to time waits with on a machine whose loader gave none: the
  * cycles over SMP_TICK_SPAN ticks, MONO_TSC_HZ_MAX at most. A pending tick is up
  * to one period late, so the span is counted as SMP_TICK_SPAN - 1 periods, and a

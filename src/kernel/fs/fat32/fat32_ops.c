@@ -81,7 +81,7 @@ void fat32_unlock(struct fat32_volume *vol)
  * a chain. 0 on success. A link the FAT copies took only in part may already
  * name `next`, so it goes back to the free pool only once `last` is marked the
  * end again in every copy; if that cannot be done it stays allocated (a lost
- * cluster fsck reclaims), never free while a copy links to it. */
+ * cluster, which fsck keeps), never free while a copy links to it. */
 int fat32_link_fresh(struct fat32_volume *vol, uint32_t last, uint32_t next)
 {
     if (fat32_set_fat_link(vol, last, next) == 0)
@@ -842,7 +842,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                  * A failed WRITE of it is NOT followed by a free: it can fail
                  * after the entry's sector landed, and freeing a cluster the
                  * disk references would hand it to a second file. Left
-                 * allocated, it is at worst a lost cluster fsck reclaims; a
+                 * allocated, it is at worst a lost cluster, which fsck keeps; a
                  * failure before any write frees it. */
                 int lrc = (scache_flush(vol) == 0)
                         ? fat32_link_first_cluster(vol, f, cluster, end > f->file_size ? end : 0) : -1;

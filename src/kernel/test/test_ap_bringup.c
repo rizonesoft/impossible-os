@@ -191,6 +191,8 @@ static void test_pick_tsc_hz(void)
     TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN - 1), 0ull, "too slow refused");
     TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX + 1), 0ull, "too fast refused");
     TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0), 0ull, "nothing measured: no guess");
+    TEST_ASSERT_EQ(smp_delay_hz(0, 3 * g, 1), 3 * g, "a delay trusts the loader on an invariant TSC");
+    TEST_ASSERT_EQ(smp_delay_hz(0, 3 * g, 0), 0ull, "and no rate on one that may speed up");
     if (smp_cpu_count() > 1)
         TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
 }

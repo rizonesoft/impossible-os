@@ -515,10 +515,15 @@ uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz)
     return smp_us_to_tsc(us, known_hz ? known_hz : MONO_TSC_HZ_MAX);
 }
 
+uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz, int invariant)
+{
+    return invariant ? smp_pick_tsc_hz(mono_hz, loader_hz) : 0u;
+}
+
 /* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
  * are minimums from the MP startup protocol, so a counter has to show that the
  * time passed. Where none can, the raw TSC waits at the clock's or the loader's
- * rate, or with neither at one it cannot exceed; never at the rate measured
+ * rate, or with neither, or a rate that may change, at one it cannot exceed; never at the rate measured
  * against the tick. Interrupts may be masked. */
 static void smp_delay_us(uint32_t us)
 {
@@ -527,7 +532,8 @@ static void smp_delay_us(uint32_t us)
     if (timer_stall_us(us) == 0)
         return;
     smp_wait_begin(&w, us);
-    w.budget = smp_min_ticks(us, smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq()));
+    w.budget = smp_min_ticks(us, smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq(),
+                                              cpu_has(CPU_FEATURE_TSC_INV)));
     while (!smp_wait_over(&w))
         __asm__ volatile("pause");
 }
