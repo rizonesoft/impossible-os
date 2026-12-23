@@ -52,13 +52,13 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | 💎  |   5   | §5 Thumbnail, preview, and multi-size asset cache                                        | §4           |  [ ]   |
 | ⭐  |   6   | §6 Recorded scene lists and deterministic re-render for shell and Win32k                 | §2, §3, §5   |  [ ]   |
 | 💎  |   7   | §7 SVG runtime -- vendored plutovg + plutosvg, clipPath, system SVG profile              | §3, §4       |  [ ]   |
-| 💎  |   8   | §8 Icon engine -- parts, deterministic incremental generation, validation                | §4, §7, §12  |  [ ]   |
-| ⭐  |   9   | §9 Missing icons -- detect, draft-generate, queue for polish                             | §8, §11, §12 |  [ ]   |
-| ⭐  |  10   | §10 Automatic icon polish and promotion -- rubric, scoring, review sheet, no manual step | §9, §12      |  [ ]   |
+| 💎  |   8   | §8 Icon engine -- parts, deterministic incremental generation, validation                | §4, §7, §13  |  [ ]   |
+| ⭐  |   9   | §9 Missing icons -- detect, draft-generate, queue for polish                             | §8, §11, §13 |  [ ]   |
+| ⭐  |  10   | §10 Automatic icon polish and promotion -- rubric, scoring, review sheet, no manual step | §9, §13      |  [ ]   |
 | ⭐  |  11   | §11 Icon and cursor contract for Impossible Brand -- generated, drift-checked            | --           |  [x]   |
-| ⭐  |  12   | §12 Brand import kind -- explicit resource mappings, upgrade keeps other resources       | --           |  [ ]   |
-| ⭐  |  13   | §13 Switch-over to the brand pack -- reconcile, import, split the icon spec              | §11, §12     |  [ ]   |
-| ⭐  |  14   | §14 Adopt redesigned defaults from the brand pack -- wallpaper and cursor theme          | §12, §15     |  [ ]   |
+| ⭐  |  12   | §12 Art import kind -- icons, cursors, wallpapers, sounds and Brand, each pinned         | --           |  [ ]   |
+| ⭐  |  13   | §13 Switch-over to the pinned art -- reconcile, import, split the icon spec              | §11, §12     |  [ ]   |
+| ⭐  |  14   | §14 Adopt redesigned defaults -- wallpaper, cursor theme and sound set                   | §13, §15     |  [ ]   |
 | 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build              | --           |  [ ]   |
 | ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
 | ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
@@ -67,6 +67,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | 💎  |  20   | §20 Animated cursors -- every frame, its own delay, a timer, cursor-only redraw          | §14          |  [ ]   |
 | 💎  |  21   | §21 Fonts import kind -- Impossible Fonts pinned, drift refused                          | §12          |  [ ]   |
 | 💎  |  22   | §22 Every family in the image, and an image sized by its content                         | §21          |  [ ]   |
+| 💎  |  23   | §23 The sound sets in the image                                                          | §13, §14     |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -287,7 +288,7 @@ Impossible OS is SVG-first: icons, cursors and shell glyphs are drawn from SVG a
 
 > **Spawned-by:** root
 
-Moving to Impossible Brand ([brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md)): the OS keeps the interface and Impossible Brand builds the art tools. §12 registers the source and marks this section `**Moved:** impossible-brand`, after which its items are kept in Impossible Brand's roadmap; until then this section is not built here, which is why it depends on §12.
+Moving to [Impossible Icons](https://github.com/rizonesoft/ImpossibleIcons), which took the icon drawings and their engine over from Impossible Brand on 2026-12-23: the OS keeps the interface and Impossible Icons builds the art tools. §13 registers the source and marks this section `**Moved:** impossible-icons`, after which its items are kept in Impossible Icons' roadmap; until then this section is not built here, which is why it depends on §13.
 
 **Design:** [`icons.md#the-set`](../../docs/design/icons.md#the-set), [`icons.md#adding-or-changing-an-icon`](../../docs/design/icons.md#adding-or-changing-an-icon)
 
@@ -312,7 +313,7 @@ A host tool that builds the icon set from shared parts, so the set stays consist
 
 > **Spawned-by:** root
 
-Moving to Impossible Brand ([brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md)): the OS keeps the interface and Impossible Brand builds the art tools. §12 registers the source and marks this section `**Moved:** impossible-brand`, after which its items are kept in Impossible Brand's roadmap; until then this section is not built here, which is why it depends on §12.
+Moving to [Impossible Icons](https://github.com/rizonesoft/ImpossibleIcons), which took the icon drawings and their engine over from Impossible Brand on 2026-12-23: the OS keeps the interface and Impossible Icons builds the art tools. §13 registers the source and marks this section `**Moved:** impossible-icons`, after which its items are kept in Impossible Icons' roadmap; until then this section is not built here, which is why it depends on §13.
 
 **Design:** [`icons.md#what-happens-when-an-icon-is-missing`](../../docs/design/icons.md#what-happens-when-an-icon-is-missing), [`icons.md#drafts-awaiting-polish`](../../docs/design/icons.md#drafts-awaiting-polish)
 
@@ -341,7 +342,7 @@ Decided 2026-09-28: when any section, the unattended run included, needs an icon
 
 > **Spawned-by:** root
 
-Moving to Impossible Brand ([brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md)): the OS keeps the interface and Impossible Brand builds the art tools. §12 registers the source and marks this section `**Moved:** impossible-brand`, after which its items are kept in Impossible Brand's roadmap; until then this section is not built here, which is why it depends on §12.
+Moving to [Impossible Icons](https://github.com/rizonesoft/ImpossibleIcons), which took the icon drawings and their engine over from Impossible Brand on 2026-12-23: the OS keeps the interface and Impossible Icons builds the art tools. §13 registers the source and marks this section `**Moved:** impossible-icons`, after which its items are kept in Impossible Icons' roadmap; until then this section is not built here, which is why it depends on §13.
 
 **Design:** [`icons.md#what-happens-when-an-icon-is-missing`](../../docs/design/icons.md#what-happens-when-an-icon-is-missing), [`icons.md#small-size-rules`](../../docs/design/icons.md#small-size-rules)
 
@@ -420,94 +421,116 @@ Impossible Brand draws the art; the OS owns what the art must satisfy ([brand sp
 > - Canonical doc: `docs/design/icons.md#how-are-icons-rendered`; decisions Q64 and Q65 in `todo/answers.md`.
 > - Moving the converter, asset validator and installers onto the contract is §16; kernel loader and packer hardening is §15.
 
-## 12. Brand Import Kind -- Explicit Resource Mappings
+## 12. Art Import Kind, Five Sources
 
 > **Spawned-by:** root
+> **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
 **Design:** [`icons.md#the-set`](../../docs/design/icons.md#the-set)
 
-Impossible Brand publishes the art as a pack pinned by commit ([brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md#what-is-the-brand-pack)). `scripts/imports.py` today accepts one destination folder under `src/` per source and replaces it whole, so it cannot bring art into `resources/` without putting fonts and boot files at risk. This section adds a `brand` kind whose destinations are explicit, non-overlapping paths under `resources/`, and registers Impossible Brand as a source.
+The art of the OS comes from five public repositories, each pinned by its own commit. `scripts/imports.py` today accepts one destination folder under `src/` per source and replaces it whole, so it cannot bring art into `resources/` without putting fonts and boot files at risk. This section adds one `art` kind whose destinations are explicit, non-overlapping paths under `resources/`, so that none of the five needs code of its own. It is proved on fixtures; §13 registers the five sources and pulls them.
 
-- [ ] `brand` kind in `scripts/imports.py` and `todo/imports.json`: a source of this kind carries `paths`, an object mapping a top-level path of the pack to one destination under `resources/`
-  - The mappings: `icons/src` to `resources/icons/src`, `icons/color` to `resources/icons/color`, `cursors` to `resources/cursors`, `identity/png` to `resources/logo`, `identity/logo.svg`, the wordmarks, `identity/src` and `identity/shortcuts` to `resources/brand`, `wallpapers` to `resources/backgrounds`
-  - `identity/desktop-preview.png` to `resources/brand/desktop-preview.png`; every file and tree pair is compared with `reconcile/paths.json` at the pinned commit (Impossible Brand, 2026-12-13, Heliograph 1797152323206022-41434f)
-  - Check 42 refuses a destination outside `resources/`, two mappings that overlap, a destination that holds `resources/fonts` or `resources/boot`, and a copy whose tree differs from the pinned one at any mapped destination
-  - `--pull impossible-brand` replaces only the mapped destinations; every other file under `resources/` keeps its bytes
-- [ ] Register `impossible-brand` (repository `ImpossibleBrand`, kind `brand`) with this section as its import section, carrying `**Import:** impossible-brand`
-  - Pin `brand-2026.12.23.2` (`26bd494b0af3de8ab28312e3359d1be5884177b0`) or later: its `folder_fonts` icon (16, 24 and 48 px) goes to the Fonts folder, and `app_fonts` stays the program's
-  - **Requested-by:** impossible/brand 1798039717349478-7d7925
-- [ ] Mark §8, §9 and §10 `**Moved:** impossible-brand` with their rows under `moved` in `todo/imports.json`
-  - As the app sections were closed behind their import on 2026-11-23; their items are then kept in Impossible Brand's roadmap
-  - The inventory item of §9 stays here with §11
-- [ ] Unit tests for the brand kind: upgrade isolation, refused mappings, and a build that still packs
-  - An upgrade fixture with a changed icon and a changed cursor leaves `resources/fonts`, `resources/boot` and `resources/system` byte-identical
-  - An overlapping mapping and a mapping into `resources/fonts` are each refused; after the pull the build still produces `icons.ires` and the boot logo PNGs
-- [ ] Commit: `"imports: brand kind with explicit resource mappings, Impossible Brand registered"`
+| Source                  | Repository             | Mapping                                                                                                                                |
+| ----------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `impossible-icons`      | `ImpossibleIcons`      | `icons/src`, `icons/color` and `icons/apps` (the program icons), each to the same name under `resources/icons`                         |
+| `impossible-cursors`    | `ImpossibleCursors`    | `cursors` to `resources/cursors`                                                                                                       |
+| `impossible-wallpapers` | `ImpossibleWallpapers` | `wallpapers` to `resources/backgrounds`                                                                                                |
+| `impossible-sounds`     | `ImpossibleSounds`     | `sounds/<set>/os-format` to `resources/sounds/<set>`, one mapping for each of the three sets                                           |
+| `impossible-brand`      | `ImpossibleBrand`      | only `identity/...`: `identity/png` to `resources/logo`; the logo, wordmarks, preview, sources and shortcut icons to `resources/brand` |
 
-**Test checkpoint:** `python3 scripts/imports.py --check` exits 0 with `impossible-brand` registered; the upgrade fixture test passes and fails if `--pull` is changed to replace `resources/` whole. Test on: WSL2 dev host.
+- [ ] `art` kind in `scripts/imports.py` and `todo/imports.json`: a source of this kind carries `paths`, an object mapping each path of its repository to one destination under `resources/`
+  - The mappings are the table above; each source's `LICENSE`, its `manifest.json` where it has one, and Brand's `defaults.json` go to `resources/packs/<source>/`
+  - A sound set the manifest names and no mapping brings is refused by name, so a new set is a decision and never a silent gap
+- [ ] Check 42 covers every source of this kind
+  - It refuses a destination outside `resources/`, two mappings that overlap, within one source or between two, and a destination that holds `resources/fonts` or `resources/boot`
+  - It refuses a copy whose tree differs from the pinned one at any mapped destination
+  - One section may carry one `**Import:** <source>` line for each source it brings; today the check allows one line in all
+- [ ] `--pull <source>` replaces only that source's destinations; every other file under `resources/`, the other four sources' included, keeps its bytes
+- [ ] Unit tests for the art kind: upgrade isolation, refused mappings, and a build that still packs
+  - A changed icon in one fixture source leaves the other four, `resources/fonts`, `resources/boot` and `resources/system` byte-identical
+  - A mapping that overlaps another source's and a mapping into `resources/fonts` are each refused; after the pull the build still produces `icons.ires` and the boot logo PNGs
+- [ ] Commit: `"imports: one art kind for five sources"`
 
-## 13. Switch-over to the Brand Pack
+**Test checkpoint:** `python3 scripts/imports.py --check` exits 0 on a fixture with five sources of this kind and on this repository; the upgrade fixture test passes and fails if `--pull` is changed to replace `resources/` whole. Test on: WSL2 dev host.
+
+## 13. Switch-over to the Pinned Art
 
 > **Spawned-by:** root
+> **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
 **Design:** [`icons.md#what-happens-when-an-icon-is-missing`](../../docs/design/icons.md#what-happens-when-an-icon-is-missing), [`icons.md#adding-or-changing-an-icon`](../../docs/design/icons.md#adding-or-changing-an-icon)
 
-The art was seeded into Impossible Brand from OS commit `75c468c32` on 2026-11-25 ([brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md#in-what-order), phase 4). This section makes the pinned pack the only source of the OS's art, keeps only the interface half of the icon spec here, and routes a missing icon through Impossible Brand's pinned engine instead of drawing it in this repository.
+The art left this repository at OS commit `75c468c32` on 2026-11-25 ([brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md#in-what-order), phase 4) and was divided on 2026-12-23: icons, cursors, wallpapers and sounds each have a repository of their own, and Impossible Brand keeps the logo, the identity, the colours, the drawing rules and `defaults.json`. This section makes the five pinned sources (§12) the only source of the OS's art, keeps only the interface half of the icon spec here, and routes a missing icon through the pinned engine of Impossible Icons instead of drawing it in this repository. Impossible Brand keeps its old copies of the art until this section is done.
 
 - [ ] Three-way reconciliation of every art path against the seed (`75c468c32`), recording the reconciled OS commit in `todo/imports.json`
-  - Each OS change since the seed, including deletions and renames, is carried into Impossible Brand without overwriting work done there
+  - The paths are those of the table in §12. `reconcile/paths.json` exists only in Impossible Icons and in Impossible Brand; from Brand's, only the `identity/` entries count, because its other entries are the old copies
+  - Each OS change since the seed, including deletions and renames, is carried into the repository that owns the file now, without overwriting work done there
   - If the OS art changes again before the pull, reconcile again first
-  - Brand's repairs win over the OS copies for the joins that let the background through: both bins, Start, Computer, the removable drive and Network (Impossible Brand, 2026-12-12, Heliograph 1797111923186632-fefbd3 and 1797112027780777-ce3f0b)
+  - The repairs made since the seed win over the OS copies for the joins that let the background through: both bins, Start, Computer, the removable drive and Network (Impossible Brand, 2026-12-12, Heliograph 1797111923186632-fefbd3 and 1797112027780777-ce3f0b)
   - Test: at 256 px no pixel between two opaque neighbours in those icons has alpha below 250
-- [ ] Pull the pack (`--pull impossible-brand`, §12) so the mapped destinations become the imported copies
-  - A hand edit of OS art then fails Check 42 and is made in Impossible Brand instead
+- [ ] Register the five sources with this section as their import section, in the same commit as their first pull, each with its own `**Import:**` line here and its own pinned commit
+  - Not earlier: the copies here cannot equal a pin before the reconciliation above
+  - The pin of Impossible Icons holds `folder_fonts` (16, 24 and 48 px): it goes to the Fonts folder, and `app_fonts` stays the program's
+  - **Requested-by:** impossible/brand 1798039717349478-7d7925
+- [ ] Mark §8, §9 and §10 `**Moved:** impossible-icons` with their rows under `moved` in `todo/imports.json`
+  - As the app sections were closed behind their import on 2026-11-23; their items are then kept in Impossible Icons' roadmap
+  - The inventory item of §9 stays here with §11
+- [ ] `CREDITS.md` has a row for each source and licence: MIT for the icons and cursors, CC BY 4.0 for the wallpapers and sounds, Adwaita's own licence for the Linux cursors, and Brand's
+- [ ] Pull the five sources (`--pull <source>`, §12) so the mapped destinations become the imported copies
+  - A hand edit of OS art then fails Check 42 and is made in the repository that owns the file
   - `resources/logo.svg` and `gh-pages/logo.svg` are derived from the imported logo by the site build, never copied by hand
-- [ ] Split `docs/design/icons.md` into the interface half, which stays, and a link to Impossible Brand's `docs/icons.md` for the art
+- [ ] Split `docs/design/icons.md` into the interface half, which stays, and links to Impossible Icons' `docs/` for the art
   - Stays: names, provider, the SVG profile, tokens, sizes, rendering, and how a name is wired into the shell
-  - Goes to Impossible Brand: grid, palette, light, small-size rules and the drawings
-- [ ] Missing-icon flow through the pinned Impossible Brand engine, drafting into `resources/brand-drafts/` and requesting in `docs/design/brand-requests.json`
-  - The §11 inventory finds a `colour` name the pinned pack lacks; the engine from the pinned commit drafts it from existing parts only, and the build packs it like any icon
+  - Goes: the grid, light, small-size rules and drawings to Impossible Icons; the palette and the drawing rules every product shares to Impossible Brand
+- [ ] Missing-icon flow through the pinned Impossible Icons engine, drafting into `resources/icon-drafts/`, recorded in `docs/design/icon-requests.json` and asked of lane `impossible/icons`
+  - The §11 inventory finds a `colour` name the pinned icons lack; the engine from the pinned commit drafts it from existing parts only, and the build packs it like any icon
   - The request records name, kind, what, metaphor, needed by and the draft digest
-  - Sync on a pin move: an unmodified draft the pack now holds as finished is removed with its request in the same commit; an edited draft is kept and reported, never deleted
-  - The check fails a draft that duplicates a finished pack icon and still matches its digest
-- [ ] Retire `scripts/convert-icons.sh` for Impossible Brand's renderer; until then sources keep literal colours (§11)
-- [ ] Update the `CLAUDE.md` paragraph on original artwork and `.claude/skills/` icon guidance to point at Impossible Brand
+  - Sync on a pin move: an unmodified draft the source now holds as finished is removed with its request in the same commit; an edited draft is kept and reported, never deleted
+  - The check fails a draft that duplicates a finished icon and still matches its digest
+- [ ] Retire `scripts/convert-icons.sh` for the renderer of Impossible Icons; until then sources keep literal colours (§11)
+- [ ] Update the `CLAUDE.md` paragraph on original artwork and `.claude/skills/` icon guidance: each kind of art names its repository and lane
+- [ ] Tell `cadence/oliver-grant` and the five lanes when the switch is done, so that Impossible Brand can remove its old copies
 - [ ] Unit tests: a fixture missing `printer` produces a validated draft and one request; a pin move that brings `printer` removes the unmodified draft and its request; an edited draft survives the same move
-- [ ] Commit: `"brand: the OS art comes from the Impossible Brand pack"`
+- [ ] Commit: `"art: the OS art comes from its five pinned sources"`
 
 **Test checkpoint:** after the pull, `bash scripts/build.sh` ends `=== BUILD OK ===` and the desktop shows the same icons and cursors as before at 100% and 200%; `python3 scripts/imports.py --check` and `python3 scripts/site/build.py --check` exit 0. Test on: WSL2 dev host, QEMU TCG.
 
-## 14. Adopt Redesigned Defaults from the Brand Pack
+## 14. Adopt Redesigned Defaults from the Pinned Art
 
 > **Spawned-by:** root
+> **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
 **Design:** [`icons.md#what-about-cursors`](../../docs/design/icons.md#what-about-cursors), [brand split design](https://github.com/rizonesoft/ImpossibleBrand/blob/main/docs/specs/2026-11-25-brand-split-design.md#what-is-the-brand-pack)
 
-The pinned Impossible Brand pack names which of its assets are the shipped defaults, so a redesign reaches users by moving the pin, never by hand-copying files. The pack's manifest carries a `defaults` map: the wallpaper pair (light and dark), the cursor theme, and later sounds or other themed sets. Today the default wallpaper is the literal `C:\Impossible\Web\Wallpaper\default.jpg`, written by `src/kernel/registry.c` into `HKLM\SYSTEM\Theme\Wallpaper` and `HKU\Default\Desktop\Wallpaper` and read by `src/desktop/desktop.c`; the cursor is one fixed Adwaita set named in `src/kernel/drivers/cursor.c` `cursor_filenames[]`, with no theme setting at all.
+Which wallpaper, cursor theme and sound set the OS ships as its default is one decision, kept in Impossible Brand's `defaults.json`, so a redesign reaches users by moving a pin, never by hand-copying files. The file names them (`wallpaper`, `cursor_theme`, `sound_set`); the files themselves come from the pinned Wallpapers, Cursors and Sounds sources (§12). Where the file has no such key, the `default` of the product's own manifest is taken: on 2026-12-23 it has no `sound_set`, and Impossible Sounds names Four notes. Today the default wallpaper is the literal `C:\Impossible\Web\Wallpaper\default.jpg`, written by `src/kernel/registry.c` into `HKLM\SYSTEM\Theme\Wallpaper` and `HKU\Default\Desktop\Wallpaper` and read by `src/desktop/desktop.c`; the cursor is one fixed Adwaita set named in `src/kernel/drivers/cursor.c` `cursor_filenames[]`, with no theme setting at all.
 
-- [ ] Import reads the pack's `defaults` map when the pin moves (§12) and refuses a default that names an asset missing from the pack
-- [ ] Shipped default wallpaper comes from `defaults.wallpaper` (light and dark pair)
+- [ ] Moving any of the five pins (§12) reads Brand's `defaults.json` and refuses a default that its product's pinned source does not hold
+  - The error names the default, the source and its pin; a key found neither there nor in the product's manifest is an error too
+- [ ] Shipped default wallpaper comes from `wallpaper` (light and dark pair)
   - `registry.c` seeds `HKLM\SYSTEM\Theme\Wallpaper` and the default user's value from a generated header, not a literal
   - The light or dark member follows the theme, as `08-graphics-ui/TODO-03-theme-system.md` specifies
-- [ ] Shipped default cursor theme comes from `defaults.cursor_theme`, stored as `HKLM\SYSTEM\Theme\CursorTheme`
+- [ ] Shipped default cursor theme comes from `cursor_theme`, stored as `HKLM\SYSTEM\Theme\CursorTheme`
   - Three themes ship: "Windows 11 style" (the new default), "Mac style" and "Linux style" (Adwaita)
   - Each theme is a folder under `C:\Impossible\System\Cursors\<theme>\`
 - [ ] Cursor loader reads the theme folder named by `CursorTheme`, falling back to the default theme, then to the built-in cursors
   - Owned in `src/kernel/drivers/cursor.c` (`cursor_filenames[]` becomes a per-theme path); -> XREF: §15 for the hardened parser it loads through
 - [ ] Upgrade keeps an explicit user choice: only an unset value or a fresh install takes the new default
-  - A value the user set (wallpaper or cursor theme) is never overwritten by a pin move
-- [ ] Settings > Personalization lists every pack wallpaper pair and every cursor theme, so earlier defaults stay selectable
-- [ ] Cursor themes in this order: Windows 11 (the pack default), Mac (pack), then the current Adwaita set as a third built-in theme named Linux
-  - Adwaita stays in `resources/cursors` with its LGPL v3 or CC-BY-SA 3.0 credit; the Brand pack holds only original art (operator, 2026-12-12, Q145)
+  - A value the user set (wallpaper, cursor theme or sound set) is never overwritten by a pin move
+- [ ] Shipped default sound set comes from `sound_set`, stored as `HKLM\SYSTEM\Sound\SoundSet`
+  - The sets are put into the image by §23; `09-desktop-shell/TODO-02-file-associations-resources.md` §7 plays them
+- [ ] Every wallpaper pair and cursor theme is installed with a list a picker can read (name, title, files), so earlier defaults stay selectable
+  - The pickers are built where their pages are: `09-desktop-shell/TODO-11-control-panel.md` §3 for wallpapers and cursors, `10-platform-services/TODO-01-audio-system.md` §10 for sounds
+- [ ] Cursor themes in this order: Windows 11 (the default), Mac, then Adwaita as the theme named Linux (operator, 2026-12-12, Q145)
+  - All three come from Impossible Cursors, whose `cursors/themes.json` names each theme's folder and licence; Adwaita keeps its LGPL v3 or CC-BY-SA 3.0 credit
   - -> XREF: `09-desktop-shell/TODO-11-control-panel.md` `desk.cpl` wallpaper picker and `main.cpl` cursor theme picker
-- [ ] Every installed cursor copy carries its licence notice: `make sysroot-cursors` installs `resources/cursors/COPYING` beside the Adwaita cursors, and each pack theme's notice beside its folder
+- [ ] Every installed cursor copy carries its licence notice: `make sysroot-cursors` installs `resources/cursors/COPYING` beside the Adwaita cursors, and each original theme's notice beside its folder
   - Found by Impossible Brand on 2026-12-13 at 35688c5f (Heliograph 1797116345912989-447b6a): 11 binaries copied, `COPYING` omitted
 - [ ] Cursor blending treats premultiplied BGRA as premultiplied, blending it once: the 24 px edge pixel (65,65,65,73) over black gives 65, not 18
   - `src/kernel/drivers/cursor.c:437` keeps premultiplied pixels and the blender at `:646` weights them again (Brand, same message); verify source-over on light and dark and keep the fallback sprites intact
-- [ ] Unit tests: a fixture pack with a new default wallpaper changes the shipped default, leaves an explicit choice alone, and keeps the old wallpaper in the picker list; a missing default asset fails the import
-- [ ] Commit: `"brand: shipped defaults follow the pack's defaults map"`
+- [ ] Unit tests: a fixture `defaults.json` with a new default wallpaper changes the shipped default, leaves an explicit choice alone, and keeps the old wallpaper in the installed list; a default its source does not hold fails the import
+- [ ] Commit: `"art: shipped defaults follow Brand's defaults.json"`
 
-**Test checkpoint:** with a fixture pack whose `defaults.wallpaper` names a new pair, a fresh image boots to that wallpaper, an image whose user set a wallpaper keeps it after the upgrade, and the picker lists both pairs; a fixture whose default names a missing file makes `python3 scripts/imports.py --pull impossible-brand` exit 1 naming it. Test on: QEMU TCG.
+**Test checkpoint:** with a fixture `defaults.json` whose `wallpaper` names a new pair, a fresh image boots to that wallpaper, an image whose user set a wallpaper keeps it after the upgrade, and the installed list holds both pairs; a fixture whose default names a set that is not there makes `python3 scripts/imports.py --pull impossible-brand` exit 1 naming it. Test on: QEMU TCG.
 
 ## 15. Asset Loader and Packer Integrity
 
@@ -648,11 +671,11 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 ## 20. Animated cursors
 
 > **Spawned-by:** root
-> **User impact:** The Windows 11, Mac and Linux busy and progress cursors from Impossible Brand stand still, so a busy program looks frozen instead of working.
+> **User impact:** The Windows 11, Mac and Linux busy and progress cursors from Impossible Cursors stand still, so a busy program looks frozen instead of working.
 
 **Design:** [`icons.md#what-about-cursors`](../../docs/design/icons.md#what-about-cursors)
 
-The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only the one image closest to 24 px and drops the other frames and their `delay` fields, so every animated cursor in the brand pack shows its first frame forever. The artwork is complete; the driver plays it.
+The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only the one image closest to 24 px and drops the other frames and their `delay` fields, so every animated cursor of the pinned set shows its first frame forever. The artwork is complete; the driver plays it.
 
 - [ ] Load every frame of the chosen nominal size, in file order, with each frame's own `delay` in milliseconds
   - Read the chosen frames by their table-of-contents offsets instead of the whole file: Brand's Windows 11 and Mac wait, watch and progress cursors are 1,658,512 bytes each, the first 96 px frame starts at byte 772,912, and the loader reads at most 512 KiB (`XCUR_MAX_FILE`) (Impossible Brand finding, 2026-12-13, Heliograph 1797186027353634-7ca172)
@@ -663,7 +686,7 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 - [ ] Redraw only the cursor's saved area on each frame step, through the same dirty path a move uses
 - [ ] The hotspot stays where the frame defines it across frames, so a click lands on the same pixel during animation
 - [ ] Changing the cursor shape (busy to arrow) resets to its first frame and never shows a frame of the previous shape
-- [ ] Test: the Windows 11, Mac and Linux wait and progress cursors of the pinned brand pack load all their frames with their delays, step at those delays under a fake clock, and redraw only the cursor rectangle
+- [ ] Test: the Windows 11, Mac and Linux wait and progress cursors of the pinned Impossible Cursors load all their frames with their delays, step at those delays under a fake clock, and redraw only the cursor rectangle
 - [ ] Measure idle CPU with a busy cursor animating against a static cursor, and record both
 
 **Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the frame-load, timing and hotspot tests; on QEMU TCG the busy cursor visibly rotates with the mouse still, and serial shows the frame count and period chosen for each animated cursor.
@@ -675,7 +698,7 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 
 **Design:** n/a -- imports files, it designs nothing
 
-Impossible Fonts is the system font pack: 262 static files, 35 families, one flat folder `system/` with `manifest.json`, the substitutes and the licences. This section adds a `fonts` kind beside the `brand` kind of §12 and pins the first pack. The requests are Heliograph 1797363053056270-adde98 (import), 1797363359256166-b69033 (management) and 1797364674807114-1ad2f5 (growth), and the design is [the font system](https://github.com/rizonesoft/ImpossibleFonts/blob/main/docs/specs/2026-12-15-font-system-design.md).
+Impossible Fonts is the system font pack: 262 static files, 35 families, one flat folder `system/` with `manifest.json`, the substitutes and the licences. This section adds a `fonts` kind beside the `art` kind of §12 and pins the first pack. The requests are Heliograph 1797363053056270-adde98 (import), 1797363359256166-b69033 (management) and 1797364674807114-1ad2f5 (growth), and the design is [the font system](https://github.com/rizonesoft/ImpossibleFonts/blob/main/docs/specs/2026-12-15-font-system-design.md).
 
 - [ ] `fonts` kind in `scripts/imports.py` and `todo/imports.json`: `system` maps to one destination under `resources/fonts/`, outside the files kept there today
   - The Bismuth PSF folder (`families/bismuth/fonts/psf`) is a second mapping of the same entry at the same commit; `path` stays the key for `system`, which the sync check in Impossible Fonts reads
@@ -688,7 +711,7 @@ Impossible Fonts is the system font pack: 262 static files, 35 families, one fla
 - [ ] `CREDITS.md` row for each licence of the pack: OFL 1.1, MIT, LPPL 1.3c (GUST), Bitstream Vera, and Argon Narrow as separate data (`todo/answers.md` Q159)
   - Test: a check fails when a family in `manifest.json` has no `licences/` folder or its licence has no row
 - [ ] Write down how the pack stays in step: releases arrive by Heliograph, the copy is never edited, a change is proposed on an `impossible-os/` branch of ImpossibleFonts
-  - The lane `impossible/fonts` is named beside the SDK and Brand lanes in `CLAUDE.md` and `docs/infrastructure/sessions.md`; no work waits for its answer
+  - The lane `impossible/fonts` is named beside the SDK, Brand and art lanes in `CLAUDE.md` and `docs/infrastructure/sessions.md`; no work waits for its answer
   - Test: the fixture for a moved pin reports the old and new commit, and `python3 scripts/site/build.py --check` exits 0
 - [ ] Commit: `"imports: fonts kind, Impossible Fonts pinned"`
 
@@ -715,6 +738,26 @@ Impossible Fonts is the system font pack: 262 static files, 35 families, one fla
 - [ ] Commit: `"build: every system font in the image, disk size from content"`
 
 **Test checkpoint:** the built image holds every font of the manifest and boots in the smoke matrix; the too-small fixture stops with both numbers. Test on: WSL2 dev host, QEMU TCG + KVM.
+
+---
+
+## 23. The Sound Sets in the Image
+
+> **Spawned-by:** root
+> **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
+
+**Design:** n/a -- installs files, it draws nothing
+
+Impossible Sounds is pinned by §12: three sets of six sounds (startup, shutdown, notify, error, recycle, click), and a `manifest.json` that names each event, file, length, format and SHA-256. Each sound comes as a master (48 kHz, 24 bit, stereo, for people who edit) and in the OS format (22,050 Hz, 16 bit, mono). The import takes the OS format and the manifest, not the masters. This section puts them into the image; `09-desktop-shell/TODO-02-file-associations-resources.md` §7 plays them once there is an audio path.
+
+- [ ] The build installs the `os` files of every set under `C:\Impossible\Media\<set>\` and `manifest.json` in `C:\Impossible\Media\`, from the pinned copy
+  - Which files are installed is read from `manifest.json`, never a list typed here
+- [ ] Every installed file is byte for byte the pinned one: the content-credentials chunk (`C2PA`) stays in it
+- [ ] The CC BY 4.0 notice of the sounds is installed beside them and has its `CREDITS.md` row
+- [ ] Host test on the built image: the 18 `os` files have the size and SHA-256 of `manifest.json`; a file the manifest names and the source lacks stops the build with its path
+- [ ] Commit: `"sounds: the Impossible Sounds sets in the image"`
+
+**Test checkpoint:** a host check reads the built image back and finds the 18 files with the digests of the pinned `manifest.json`; the image still boots in the smoke matrix. Test on: WSL2 dev host, QEMU TCG + KVM.
 
 ---
 

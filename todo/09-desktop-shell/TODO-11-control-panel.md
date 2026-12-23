@@ -132,14 +132,14 @@ Nine applets: `sysdm.cpl` (System), `desk.cpl` (Display), `ncpa.cpl` (Network), 
 
 - [ ] `src/apps/control/applets/sysdm.c` -- OS/CPU/RAM/uptime/hostname; Computer Name field + Apply
 - [ ] Environment Variables dialog in `sysdm.c`: System (admin) and User lists; Edit/New/Delete writes Registry and broadcasts `WM_SETTINGCHANGE` -> XREF: `02-kernel-core/TODO-22` §9
-- [ ] `src/apps/control/applets/desk.c` -- GOP mode list; DPI dropdown; wallpaper picker; accent color swatches; Dark/Light toggle
+- [ ] `src/apps/control/applets/desk.c` -- GOP mode list; DPI dropdown; wallpaper picker with every installed pair (`08-graphics-ui/TODO-01` §14); accent color swatches; Dark/Light toggle
 - [ ] `gop_get_mode_list(modes_out, max)` helper (read existing GOP mode table from bootloader hand-off)
 - [ ] `src/apps/control/applets/ncpa.c` -- DHCP/Static; IP/Mask/Gateway/DNS fields; hostname; `net_get_status()`
 - [ ] `src/apps/control/applets/mmsys.c` -- volume `CTRL_SLIDER`; mute; test sound (forward ref to audio TODO)
 - [ ] `src/apps/control/applets/timedate.c` -- analog clock render; timezone dropdown; 12/24h; NTP sync; manual fields
 - [ ] `void draw_analog_clock(gfx_surface_t *s, int cx, int cy, int r, struct datetime *dt)` -- hands via `gfx_draw_line()`
 - [ ] `src/apps/control/applets/powercfg.c` -- screen/sleep sliders; Shutdown/Restart/Sleep buttons; battery stub
-- [ ] `src/apps/control/applets/main.c` -- cursor theme scan + picker; size/speed sliders; hand-swap toggle
+- [ ] `src/apps/control/applets/main.c` -- cursor theme picker with every installed theme (`08-graphics-ui/TODO-01` §14); size/speed sliders; hand-swap toggle
 - [ ] `src/apps/control/applets/intl.c` -- date/time/decimal/thousands/currency fields; Registry write
 - [ ] `src/apps/control/applets/taskbar.c` -- auto-hide toggle only (fixed 48 px bottom taskbar); `WM_TASKBAR_CHANGED` broadcast
 - [ ] Register all 9 in `g_cpl_entries[]` with name, description, icon_id, and category

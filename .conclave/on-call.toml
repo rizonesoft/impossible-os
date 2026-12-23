@@ -269,3 +269,27 @@ name = "OS"
 lane = "impossible/main"
 repository = "."
 enabled = false
+
+[[project]]
+name = "Icons"
+lane = "impossible/icons"
+repository = "../Icons"
+enabled = false
+
+[[project]]
+name = "Cursors"
+lane = "impossible/cursors"
+repository = "../Cursors"
+enabled = false
+
+[[project]]
+name = "Wallpapers"
+lane = "impossible/wallpapers"
+repository = "../Wallpapers"
+enabled = false
+
+[[project]]
+name = "Sounds"
+lane = "impossible/sounds"
+repository = "../Sounds"
+enabled = false

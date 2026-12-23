@@ -11,7 +11,7 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 > **Goal:** Build the plumbing that makes double-click work -- extension-to-app Registry mapping, first-boot defaults, Open With dialog, INI-format `.lnk` shortcuts with desktop integration, Recycle Bin icon state, system sounds (WAV player), and a font manager app.
 
 > [!IMPORTANT]
-> **Already exists**: `icon_for_extension(const char *ext)` in `icon_store.h` -- returns `system_icon_t` for any file extension. `RegOpenKeyEx/RegSetValueEx/RegGetValue` + `HKCR` support in `registry.h`. `vfs_open/read/write/create` in `vfs.h`. `task_exec(data, size)` in `task.h`. `context_menu_show()` (08-graphics-ui/TODO-09 §1) for right-click menus. `dialog_input()` (08-graphics-ui/TODO-06 §8) + `CTRL_LISTVIEW` (08-graphics-ui/TODO-06 §1) for Open With dialog. `ttf_get()` + `ttf_draw_string()` in `font_mgr.h` for font preview. `gfx_blit_alpha()` for shortcut arrow overlay. `notify_send()` (TODO-09 §5) for install success toasts. **Missing**: `file_assoc_*`, `shortcut_*`, `trash_*`, WAV player, font manager app, `ttf_mgr_reload()`. **WAV audio**: depends on `04-drivers-hardware/TODO-18-audio-drivers.md` (AC97/HDA driver); §7 implements the WAV parser + player stub that logs to serial if the audio driver is not yet live. Complete sections in order: extension mapping → default associations → shortcut files → desktop shortcut integration → recycle bin → Open With dialog → system sounds → font manager.
+> **Already exists**: `icon_for_extension(const char *ext)` in `icon_store.h` -- returns `system_icon_t` for any file extension. `RegOpenKeyEx/RegSetValueEx/RegGetValue` + `HKCR` support in `registry.h`. `vfs_open/read/write/create` in `vfs.h`. `task_exec(data, size)` in `task.h`. `context_menu_show()` (08-graphics-ui/TODO-09 §1) for right-click menus. `dialog_input()` (08-graphics-ui/TODO-06 §8) + `CTRL_LISTVIEW` (08-graphics-ui/TODO-06 §1) for Open With dialog. `ttf_get()` + `ttf_draw_string()` in `font_mgr.h` for font preview. `gfx_blit_alpha()` for shortcut arrow overlay. `notify_send()` (TODO-09 §5) for install success toasts. **Missing**: `file_assoc_*`, `shortcut_*`, `trash_*`, system sounds, font manager app, `ttf_mgr_reload()`. **System sounds**: §7 plays the files of Impossible Sounds with the WAV decoder and the mixer of `10-platform-services/TODO-01-audio-system.md` (§3, §2) and waits for both. Complete sections in order: extension mapping → default associations → shortcut files → desktop shortcut integration → recycle bin → Open With dialog → system sounds → font manager.
 
 ## Inputs
 
@@ -23,11 +23,11 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 - -> XREF: `D08 T18 §20` -- the app model builds registration and default-app resolution on §1, §3 and §4
 - `include/desktop/controls.h` (08-graphics-ui/TODO-06) -- `CTRL_LISTVIEW`, `dialog_input()` -- used by §3 Open With app list and §8 font list
 - `include/font_mgr.h` -- `ttf_get()`, `ttf_draw_string()` -- used by §8 font preview rendering
-- `include/gfx.h` -- `gfx_blit_alpha()`, `gfx_fill_rounded_rect()`, `gfx_draw_line()` -- used by §5 shortcut arrow overlay and §7 system sounds UI stub
+- `include/gfx.h` -- `gfx_blit_alpha()`, `gfx_fill_rounded_rect()`, `gfx_draw_line()` -- used by §5 shortcut arrow overlay
 - `include/desktop/notify.h` (08-graphics-ui/TODO-11 §5) -- `notify_send()` -- §8 font install success toast
 - → XREF: `08-graphics-ui/TODO-11-startmenu-tray-notifications.md §1` -- Start Menu reads `.lnk` files from `C:\Users\Default\AppData\StartMenu\`; §5 must create those default shortcuts on first boot
 - → XREF: `08-graphics-ui/TODO-08-window-manager.md §3` -- desktop icons double-click calls `file_assoc_open()` from §1
-- → XREF: `04-drivers-hardware/TODO-18-audio-drivers.md` (AC97/HDA audio) -- §7 WAV player requires audio output driver; use serial log stub until driver is live
+- → XREF: `04-drivers-hardware/TODO-18-audio-drivers.md` (AC97/HDA audio) -- §7 plays through the audio mixer (`10-platform-services/TODO-01-audio-system.md` §2), which needs an audio driver
 - Related (no stable XREF target): `11-apps/TODO-*` (File Manager) -- File Manager double-click calls `file_assoc_open()` from §1; File Manager copy/delete integrates with §6 Recycle Bin
 
 ## Outcome
@@ -38,7 +38,7 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 - Start Menu auto-populated from `.lnk` files under `C:\Users\Default\AppData\StartMenu\`.
 - Recycle Bin icon switches between empty/full based on `trash_count()`; right-click → empty/open.
 - Open With dialog lists registered apps + "Always use" option writes new HKCR default.
-- System sounds (startup, error, notify, click) via minimal WAV parser → AC97/HDA PCM stub.
+- System sounds (startup, shutdown, notify, error, recycle, click) from the chosen Impossible Sounds set, through the audio mixer.
 - Font manager app: list/preview/install/remove TTF fonts; set default font Registry key.
 
 ## Implementation Order
@@ -51,8 +51,8 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 | 💎  |   4   | §4 Shortcut files (.lnk) -- INI parse/execute/create; `shortcut_execute()` stub                   | §1 (`.lnk` association → `shortcut_execute()`); `vfs_read` (exists)                                                                         |  [ ]   |
 | 💎  |   5   | §5 Desktop shortcut integration -- .lnk detection, arrow overlay, Start Menu, first-boot defaults | §4 shortcut parse; D08 T08 §4 desktop icon rendering                                                                                        |  [ ]   |
 | 💎  |   6   | §6 Recycle Bin icon states -- `trash_count()`, ICON_RECYCLE_BIN_EMPTY/FULL, right-click menu      | §1 `file_assoc_open()` for double-click "Open Recycle Bin"; `context_menu_show()` (08-graphics-ui/TODO-09 §1); `trash_count()` (TODO-04 §1) |  [ ]   |
-| 💎  |   7   | §7 System sounds -- WAV parser, PCM → audio stub, Registry enable, startup chime                  | §2 (first-boot associations must be stable); audio driver 04-drivers-hardware/TODO-18 forward ref                                           |  [ ]   |
-| 💎  |   8   | §8 Font manager app -- list/preview/install/remove TTF, set default                               | §7 stable; `ttf_get()` + `vfs_readdir_entry()` (both exist)                                                                                 |  [/]   |
+| 💎  |   7   | §7 System sounds -- the chosen Impossible Sounds set on its events, through the mixer             | `08-graphics-ui/TODO-01` §23, `10-platform-services/TODO-01` §2, `10-platform-services/TODO-01` §3                                          |  [ ]   |
+| 💎  |   8   | §8 Font manager app -- list/preview/install/remove TTF, set default                               | `ttf_get()` + `vfs_readdir_entry()` (both exist)                                                                                            |  [/]   |
 | 💎  |   9   | §9 Icon extraction -- EIF SVG and PE ICO resources at any size                                    | §1                                                                                                                                          |  [ ]   |
 
 ---
@@ -87,7 +87,7 @@ Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `n
 - [ ] `void file_assoc_defaults_init(void)`: guard flag check; iterate table; `file_assoc_set()` for each; persist flag
 - [ ] Special-case `.lnk` in `file_assoc_open()`: if `kstrcmp(ext, "lnk") == 0` → `shortcut_execute(filepath)` directly (§3)
 - [ ] `.ttf`, `.otf`, `.ttc` and `.fon` → `fontview.exe` with the path as argument (`11-apps/TODO-13` §10)
-  - These files show the Brand icon `file_font`; the viewer, the Fonts folder and the Fonts page in Settings show `app_fonts` (operator, 2026-12-15, Heliograph 1797366963763233-427612)
+  - These files show the icon `file_font` of Impossible Icons; the viewer, the Fonts folder and the Fonts page in Settings show `app_fonts` (operator, 2026-12-15, Heliograph 1797366963763233-427612)
 - [ ] `file_assoc_defaults_init()` called from `desktop_init()` after Registry is live
 - [ ] Commit: `"file_assoc: first-boot defaults -- txt/png/zip/lnk/font HKCR entries, FirstBoot guard flag"`
 
@@ -162,21 +162,31 @@ Desktop renderer detects `.lnk` files; uses `Icon=` field + `Description=` as la
 
 ## 7. System Sounds
 
-WAV files (22050 Hz mono 16-bit) in `resources/sounds/`; install to `C:\Impossible\Media\`. Minimal WAV parser: 44-byte header, feed PCM samples to AC97/HDA driver (`04-drivers-hardware/TODO-18-audio-drivers.md`). Play on: boot splash finish, error dialogs, toast notifications, shutdown. Registry `HKLM\SYSTEM\Sound\SystemSounds` enable/disable.
+> **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
-**Files:** `src/kernel/sound/wav.c` (new), `include/kernel/sound/wav.h` (new), `src/desktop/system_sounds.c` (new)
+The sounds are the sets of Impossible Sounds, pinned and installed by `08-graphics-ui/TODO-01-graphics-asset-foundation.md` §23. This section plays them on their events, through the mixer.
+
+**Files:** `src/desktop/system_sounds.c` (new), `include/desktop/system_sounds.h` (new)
 
 > [!NOTE]
-> WAV header layout: `RIFF` (4), file size (4), `WAVE` (4), `fmt ` (4), chunk size (4), audio format (2, must be 1=PCM), num channels (2), sample rate (4), byte rate (4), block align (2), bits per sample (2, must be 16), `data` (4), data size (4) = 44 bytes total. Validate: check `audio_format==1`, `num_channels==1`, `sample_rate==22050`, `bits_per_sample==16`; on mismatch: log warning and skip. PCM output: call `audio_write_pcm(samples, sample_count)` from audio driver; if driver not live: serial log `[sound] play: %s (%u samples) -- audio not ready`. **Sound events**: `system_sound_play(SOUND_STARTUP)` called from `boot_splash_finish()`; `SOUND_ERROR` from `MessageBox(…, MB_ICONERROR)`; `SOUND_NOTIFY` from `notify_send()`; `SOUND_CLICK` from button click handler; `SOUND_RECYCLE` from `trash_delete()`. Sound assets: add `resources/sounds/*.wav` to build system copy to `C:\Impossible\Media\`.
+> **No second WAV reader.** The files are decoded by `audio_load_wav()` (`10-platform-services/TODO-01-audio-system.md` §3), which walks the RIFF chunks. The files are 22,050 Hz, 16 bit, mono and carry a content-credentials chunk (`C2PA`), so a reader that takes a 44-byte header and plays the rest is wrong: it walks the chunks to `fmt ` and `data`. The mixer (§2 there) converts to what the device takes.
 
-- [ ] `typedef struct { uint16_t audio_format; uint16_t channels; uint32_t sample_rate; uint16_t bits_per_sample; uint32_t data_offset; uint32_t data_size; } wav_header_t;`
-- [ ] `int wav_parse_header(const uint8_t *buf, uint32_t size, wav_header_t *out)` -- validate RIFF/WAVE/fmt/data chunks; return 0 or -1
-- [ ] `int wav_play(const char *path)` -- `vfs_open()` + `vfs_read()`; `wav_parse_header()`; `audio_write_pcm(pcm_samples, sample_count)` stub; return 0
-- [ ] `typedef enum { SOUND_STARTUP, SOUND_CLICK, SOUND_ERROR, SOUND_NOTIFY, SOUND_SHUTDOWN, SOUND_RECYCLE } sound_event_t;`
-- [ ] `void system_sound_play(sound_event_t ev)` -- check `HKLM\SYSTEM\Sound\SystemSounds` DWORD; if disabled: return; map event → WAV path; `wav_play()`
-- [ ] Wire: `boot_splash_finish()` → `system_sound_play(SOUND_STARTUP)`; `notify_send()` (08-graphics-ui/TODO-11 §5) → `system_sound_play(SOUND_NOTIFY)` if sound enabled; `MessageBox(MB_ICONERROR)` → `SOUND_ERROR`; `trash_delete()` → `SOUND_RECYCLE`
-- [ ] Build: add `resources/sounds/` with stub silent WAV files (44-byte header + 1 sample); replace with real assets later
-- [ ] Commit: `"system_sounds: WAV parser, PCM output stub, SOUND_* events wired to splash/notify/dialog"`
+- [ ] `system_sound_event_t`: `SOUND_STARTUP`, `SOUND_SHUTDOWN`, `SOUND_NOTIFY`, `SOUND_ERROR`, `SOUND_RECYCLE`, `SOUND_CLICK`, the six names of the `events` map in the installed `manifest.json`
+- [ ] `system_sounds_load(set)` reads `manifest.json` and decodes the six sounds of the set `HKLM\SYSTEM\Sound\SoundSet` names
+  - Only the chosen set is in memory, in `pmm_alloc_run()` buffers; choosing another loads it whole, then swaps it in and frees the old one once no stream plays from it
+  - An unknown set falls back to the shipped default; a file that does not decode leaves its event silent with one log line
+- [ ] `system_sound_play(event)` returns at once and never waits for the sound; it does nothing when `HKLM\SYSTEM\Sound\SystemSounds` (DWORD) is 0
+  - `SystemSounds` is the one name of the setting; the sound page writes the same value
+  - `SOUND_CLICK` stays off by default, as Impossible Sounds advises
+- [ ] Wire: `boot_splash_finish()`, shutdown, `notify_send()`, `MessageBox(MB_ICONERROR)` and `trash_delete()` each play their event
+  - Shutdown waits for its sound at most as long as the sound lasts, and not at all without an audio device
+- [ ] Decoder tests on what these files hold: a real file of the pinned set gives exactly the samples of its `data` chunk, and so does a file with a chunk of odd length before `data`
+- [ ] Unit tests: a fixture set plays the right file for each event; the setting at 0 plays nothing; a set changed while a sound plays neither cuts it off nor leaks its buffers; a damaged file is silent
+- [ ] Commit: `"system sounds: the chosen Impossible Sounds set plays on its events"`
+
+**Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the sound tests; on QEMU with a sound device writing to a file, the recording holds the startup sound of the default set after boot and nothing with `SystemSounds` at 0. Test on: WSL2 dev host, QEMU.
+
+---
 
 ## 8. Font Manager App
 
@@ -213,7 +223,7 @@ The shell and the Win32 icon APIs need one path that returns an application's ic
 | 💎  | Open With dialog                | ✅ "Open with" dialog; "Always use               | ✅ GNOME/KDE "Open With" dialog; writes                           | ⬜ §3 -- `CTRL_LISTVIEW` HKCR app scan; "Browse…"                       |
 | ⭐  | Shortcut files                  | ✅ Binary Shell Link format (.lnk);              | ✅ XDG `.desktop` files (INI-like); `xdg-open`                    | ⬜ §4 -- `⭐` plain-text INI `.lnk` (human-readable                     |
 | 💎  | Recycle Bin                     | ✅ Recycle Bin; Restore; auto-purge; right-click | ✅ GNOME/KDE Trash (`~/.local/share/Trash`); `trash-cli`; restore | ⬜ §6 -- `C:\Recycle\`; `.meta` sidecars; MaxSize from                  |
-| 💎  | System sounds                   | ✅ Sound schemes; WinMM `PlaySound`; per-event   | ✅ PulseAudio/PipeWire; sound themes; `gsettings` per-event;      | ⬜ §7 -- 44-byte WAV parser; `audio_write_pcm()` stub                   |
+| 💎  | System sounds                   | ✅ Sound schemes; WinMM `PlaySound`; per-event   | ✅ PulseAudio/PipeWire; sound themes; `gsettings` per-event;      | ⬜ §7 -- three original sets, chosen in Settings                        |
 | 💎  | Font manager                    | ✅ Settings → Personalization → Fonts;           | ✅ GNOME Font Viewer; KDE Font                                    | ⬜ §8 -- 640×480 px app; 4-size preview                                 |
 
 > **After §1–§8:** Impossible OS has a complete file association and resource stack. The `⭐` differentiator is the human-readable INI `.lnk` shortcut format -- unlike Windows' binary COM Shell Link structure or Linux's XDG `.desktop` (which is similar but XDG-namespaced), Impossible OS `.lnk` files can be created and edited in any text editor, lowering the barrier for system administration and making the format durable across versions.
@@ -228,6 +238,6 @@ The shell and the Win32 icon APIs need one path that returns an application's ic
 - [ ] Desktop shows `.lnk` files with arrow overlay in lower-left corner of icon
 - [ ] `trash_delete("C:\\Users\\Default\\Documents\\test.txt")` → file in `C:\Recycle\`
   - Recycle Bin icon switches to ICON_RECYCLE_BIN_FULL; `trash_count()` → 1; right-click → "Empty Recycle Bin" → confirm → `trash_count()` → 0; icon → ICON_RECYCLE_BIN_EMPTY
-- [ ] `system_sound_play(SOUND_ERROR)` → serial log `[sound] play: error.wav (N samples) -- audio not ready` (stub path before audio driver live)
+- [ ] `system_sound_play(SOUND_ERROR)` plays the error sound of the chosen set, and nothing with `HKLM\SYSTEM\Sound\SystemSounds` at 0
 - [ ] Font viewer: a double-click on a `.ttf` opens it with samples and Install (`11-apps/TODO-13` §10)
 - [ ] Commit: `"file-assoc+shortcuts+resources: extension mapping, .lnk, trash, sounds complete"`

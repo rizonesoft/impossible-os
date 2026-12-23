@@ -2753,10 +2753,10 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
 
 **Requested-by:** the operator, 2026-12-12 (Q144, Q145) and 2026-12-22: imports "in full (source code also)", with drift "managed through implemented mechanisms"
 
-Every source in `todo/imports.json` is covered, not only the SDK (Q145): Impossible Brand comes in through the `brand` import kind, which the [graphics asset foundation](../08-graphics-ui/TODO-01-graphics-asset-foundation.md) sections 11 to 15 build.
+Every source in `todo/imports.json` is covered, not only the SDK (Q145): the art comes in through the `art` import kind, which the [graphics asset foundation](../08-graphics-ui/TODO-01-graphics-asset-foundation.md) sections 11 to 15 and 23 build, from five sources with a pin each: Impossible Icons, Cursors, Wallpapers, Sounds and Brand (operator, 2026-12-23).
 
-- [ ] A new release tag of any imported source, or its Heliograph release message (`impossible/apps` for the SDK, Brand's own for the asset pack, or new assets in the pack), starts an import of that tag in a throwaway worktree
-- [ ] The import runs the full build, the boot matrix and the source's own checks (the SDK tests, the brand asset checks); all green lands it on main under the push lock, with no person
+- [ ] A new release tag of any imported source, or its Heliograph release message (`impossible/apps` for the SDK, each art source's own lane, or new assets on its main), starts an import of that tag in a throwaway worktree
+- [ ] The import runs the full build, the boot matrix and the source's own checks (the SDK tests, the art checks of §12 and §14 there); all green lands it on main under the push lock, with no person
 - [ ] A red import files a section naming what broke, and the pin stays where it was
   - The owning project gets one Heliograph request with the first failing test; the same commit is never tried or reported twice
 - [ ] A source with no release is not forgotten: `python3 scripts/imports.py --behind` prints each pin, the newest commit with green CI, and the days and releases between, and exits 1 past 7 days or one release
@@ -2765,14 +2765,14 @@ Every source in `todo/imports.json` is covered, not only the SDK (Q145): Impossi
 - [ ] An update is reviewed as every import is: the commit names the source's own review receipts, and the reviewer here reads the seam and every change without one
 - [ ] Each source's state is a row in the SDK's family map (`00-infrastructure/TODO-10` §34)
 - [ ] Every import commit carries the ABI manifest diff between the old and the new pin
-- [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending; for Brand, the new icons, wallpapers and cursor sets waiting
+- [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending; for the five art sources, the new icons, cursors, wallpapers and sounds waiting
 - [ ] Every `--propose` pull request is tracked until merged, with an alert after a few days open
 - [ ] Heliograph handshake: the SDK announces a release, the OS answers with the pin it took
 - [ ] Fixture tests in `scripts/tests/test_imports.py`: a source 8 days ahead is over the limit, and one with red CI offers its last green commit
   - A failing test keeps the old pin and sends one request, not two; a hand-edited copy is refused
 - [ ] Commit: `"imports: every imported source updates itself, end to end"`
 
-**Test checkpoint:** a fixture SDK tag and a fixture Brand release are each imported in a throwaway worktree, a green run lands it (with its ABI diff, or its asset list), a red run files a section and leaves the pin, and the watcher digest shows each source's drift line.
+**Test checkpoint:** a fixture SDK tag and a fixture art release are each imported in a throwaway worktree, a green run lands it (with its ABI diff, or its asset list), a red run files a section and leaves the pin, and the watcher digest shows each source's drift line.
 
 ## 45. Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise
 

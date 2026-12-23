@@ -1362,3 +1362,11 @@ Costs: a section can finish its chain without Astra. Each receipt and the stamp 
 `tools/ixfs-mount` could create, write, rename and delete on version 2 volumes. Three review rounds running found another way for it to lose files: a change cut short, a bitmap it did not check, a truncate that only said it had worked.
 
 A: (run decision, 2026-12-23) No. The writer is removed and the tool only reads, opening the image for reading. Nothing makes version 2 volumes any more and the kernel itself mounts them read-only, so the writer served no volume in use. A writer for version 3 belongs in the volume's journal and is an open item in 14-host-tools/TODO-02 section 6. Reversal: revert the commit that removed it (about 900 lines).
+
+## Q187 (08-graphics-ui/TODO-01 sections 12, 14 and 23): which system sound files does the OS take, who reads them, and who names the default set?
+
+The operator decided on 2026-12-23 that icons, cursors, wallpapers and sounds each have a public repository of their own and that the OS imports them. Impossible Sounds holds each sound twice: masters of 48 kHz, 24 bit, stereo, and files of 22,050 Hz, 16 bit, mono made for the OS. Its manifest names Four notes as the default.
+
+A: (watcher decision, 2026-12-23) The OS takes the files made for it, as the correction 1798054571962587-8acfff asks. One decoder reads them, the SDK's WAV decoder of `10-platform-services/TODO-01` section 3, in place of the second parser that `09-desktop-shell/TODO-02` section 7 planned, and the mixer converts rate and channels. The default is the set Impossible Brand's `defaults.json` names, and until that file has a `sound_set` the one the sounds' own manifest names.
+
+Costs: system sounds wait for the SDK's decoder and the mixer, so their row moved behind both. Reversal: map `masters` in place of `os-format`; nothing else changes, because no section states a rate the code relies on.

@@ -23,7 +23,7 @@ File associations decide which program opens a file, shortcuts are small files t
 4. **Shortcuts.** A plain-text `.lnk` format (target, arguments, working folder, icon), readable in any editor. It is not the Windows binary Shell Link format, so Windows shortcut files will not work as shortcuts.
 5. **Desktop and Start menu.** Shortcut arrow overlays and Start menu entries built from shortcut folders.
 6. **Recycle Bin states.** The empty and full icons driven by the Recycle Bin's item count.
-7. **System sounds.** A WAV parser and named system sounds, logged to serial until an audio driver exists.
+7. **System sounds.** The chosen set of [Impossible Sounds](https://sounds.impossibleos.co/) on its events (startup, shutdown, notification, error, Recycle Bin, click), through the audio mixer.
 8. **Font manager.** A window to list, preview, install and remove TrueType fonts.
 9. **Icon extraction.** Icons read from EIF and PE program resources at any size.
 

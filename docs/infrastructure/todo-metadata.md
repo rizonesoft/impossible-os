@@ -286,7 +286,7 @@ A row is a box, an address in backticks, a title, the section's Needs and its co
 
 ### Work that lives in other repositories
 
-The interface library and the apps are developed in their own repositories, proven on Windows first, and imported here. [`todo/imports.json`](../../todo/imports.json) is the ledger and `python3 scripts/imports.py --list` prints it. Impossible Iodine is not a source: its symbols arrive with Impossible SDK and its font with Impossible Fonts.
+The interface library and the apps are developed in their own repositories, proven on Windows first, and imported here. [`todo/imports.json`](../../todo/imports.json) is the ledger and `python3 scripts/imports.py --list` prints it. Impossible Iodine is not a source: its symbols arrive with Impossible SDK and its font with Impossible Fonts. The art will arrive from five sources, one each for icons, cursors, wallpapers, sounds and Brand's identity; they are registered when [their import kind](../../todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md#12-art-import-kind-five-sources) is built.
 
 | Entry | Meaning |
 | --- | --- |

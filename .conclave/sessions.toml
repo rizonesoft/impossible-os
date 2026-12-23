@@ -688,3 +688,63 @@ kind = "manual"
 engine = "agy"
 repository = "../impossible-os-terminal-agy"
 session = "impossible-os-terminal-agy"
+
+[[session]]
+name = "icons"
+kind = "campaign"
+engine = "claude"
+repository = "../Icons"
+session = "impossible-icons-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "icons-codex"
+kind = "session"
+engine = "codex"
+repository = "../Icons"
+session = "impossible-icons-codex"
+
+[[session]]
+name = "cursors"
+kind = "campaign"
+engine = "claude"
+repository = "../Cursors"
+session = "impossible-cursors-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "cursors-codex"
+kind = "session"
+engine = "codex"
+repository = "../Cursors"
+session = "impossible-cursors-codex"
+
+[[session]]
+name = "wallpapers"
+kind = "campaign"
+engine = "claude"
+repository = "../Wallpapers"
+session = "impossible-wallpapers-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "wallpapers-codex"
+kind = "session"
+engine = "codex"
+repository = "../Wallpapers"
+session = "impossible-wallpapers-codex"
+
+[[session]]
+name = "sounds"
+kind = "campaign"
+engine = "claude"
+repository = "../Sounds"
+session = "impossible-sounds-run"
+server = "-L conclave-unattended"
+
+[[session]]
+name = "sounds-codex"
+kind = "session"
+engine = "codex"
+repository = "../Sounds"
+session = "impossible-sounds-codex"

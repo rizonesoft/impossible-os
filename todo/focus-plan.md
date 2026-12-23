@@ -188,7 +188,7 @@ Two sections the old `0x800000` ceiling held back. Build them fresh from their s
 
 ## 7. The Windows 11 desktop base
 
-The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come from Impossible Brand: the brand import kind, the switch-over to the pack, then the pack's defaults (the Silk wallpaper pair and the Windows 11 cursor theme, with the Mac set selectable), operator 2026-12-12, Q145. After them come the system fonts from Impossible Fonts (operator, 2026-12-15, Q159): the import, the catalog, installing and removing as Windows does it, the viewer and the Settings page. The Fonts folder is in phase 7, behind the File Explorer view it needs.
+The shell modelled on Windows 11 (Q122). Its art comes from five repositories, each pinned by its own commit: Impossible Icons, Impossible Cursors, Impossible Wallpapers, Impossible Sounds, and Impossible Brand for the logo and the identity (operator, 2026-12-23). One import kind brings all five, then come the switch-over to the pinned copies, the shipped defaults, which Brand's `defaults.json` names, with every other wallpaper, cursor and sound set selectable (Q145), and the sound sets in the image. Playing them waits for the audio drivers in the main plan. After them come the system fonts from Impossible Fonts (operator, 2026-12-15, Q159): the import, the catalog, installing and removing as Windows does it, the viewer and the Settings page. The Fonts folder is in phase 7, behind the File Explorer view it needs.
 
 | Done | Section       | Deliverable                                                                         | Needs      | Items |
 | :--: | ------------- | ----------------------------------------------------------------------------------- | ---------- | ----: |
@@ -206,10 +206,11 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 | [/]  | `D08 T01 §11` | Icon and Cursor Contract for Impossible Brand                                       | none       |     9 |
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                           | operator   |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                            | none       |     4 |
-| [ ]  | `D08 T01 §12` | Brand Import Kind -- Explicit Resource Mappings                                     | none       |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                                       | none       |     8 |
+| [ ]  | `D08 T01 §12` | Art Import Kind, Five Sources                                                       | none       |     5 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    12 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                   | none       |     9 |
-| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                                       | none       |    11 |
+| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Pinned Art                                       | none       |    12 |
+| [ ]  | `D08 T01 §23` | The Sound Sets in the Image                                                         | none       |     5 |
 | [ ]  | `D08 T01 §20` | Animated cursors                                                                    | none       |     7 |
 | [ ]  | `D08 T01 §21` | Fonts Import Kind                                                                   | none       |     6 |
 | [ ]  | `D08 T01 §22` | Image Sized by Its Content, With Every Font                                         | none       |     6 |
@@ -238,7 +239,7 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 
 ## 8. The programs come in
 
-Calculator, Minesweeper, Sudoku and Screensavers in full, source and tests (operator, 2026-12-22), kept in step by the imports that update themselves. Then what a PE program needs to run. Opening them on the desktop is `D11 T15 §25`, which waits for the window functions and the interface engines. Iodine needs no import of its own: its drawings come with the SDK and its font with Fonts. The first programs open on the desktop at the end of part 9, because they stand on the engines there.
+Calculator, Minesweeper, Sudoku and Screensavers in full, source and tests (operator, 2026-12-22), kept in step by the imports that update themselves. Then what a PE program needs to run. Opening them on the desktop is `D11 T15 §25`, which waits for the window functions and the interface engines. Each program takes its icon from the pinned Impossible Icons of part 7. Iodine needs no import of its own: its drawings come with the SDK and its font with Fonts. The first programs open on the desktop at the end of part 9, because they stand on the engines there.
 
 | Done | Section       | Deliverable                          | Needs | Items |
 | :--: | ------------- | ------------------------------------ | ----- | ----: |
@@ -314,7 +315,7 @@ The engines on the SDK. Sections moved to the SDK (Q123) show as such here. The 
 | [ ]  | `D10 T08 §10` | Window Management (`user32.dll`)              | none  |     4 |
 | [ ]  | `D10 T08 §11` | GDI Rendering (`gdi32.dll`)                   | none  |     3 |
 | [ ]  | `D10 T13 §2`  | Tier 1 Functions: Window                      | none  |     9 |
-| [ ]  | `D11 T15 §25` | The First Programs Open on the Desktop        | none  |     9 |
+| [ ]  | `D11 T15 §25` | The First Programs Open on the Desktop        | none  |    10 |
 
 ## 10. The desktop in the picture
 
@@ -528,4 +529,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=cc03ed61c896cb50e72ac42998c4a974f0c369faa6abef37e90c369186dece31 -->
+<!-- track: end sha256=271bbff3e9c54ae04065d5fe927e7f0c4d76cb11be80b9656537919008bb1cf8 -->

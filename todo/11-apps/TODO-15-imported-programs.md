@@ -56,7 +56,7 @@ title: "TODO-15 -- Imported Programs and Parts"
 | 💎 | 22 | §22 Impossible SDK's cxx part here | §1, `02-kernel-core/TODO-23` §5, §6, §9 | [ ] |
 | ⭐ | 23 | §23 Reproducible build check for imported programs | §1, §22 | [ ] |
 | ⭐ | 24 | §24 Copy lists take everything a source needs | -- | [ ] |
-| 💎 | 25 | §25 The first programs open on the desktop | §12, §19, `11-apps/TODO-09` §7, `10-platform-services/TODO-05` §7, `10-platform-services/TODO-07` §7 (PE programs run), `08-graphics-ui/TODO-19` §27, `10-platform-services/TODO-13` §2 | [ ] |
+| 💎 | 25 | §25 The first programs open on the desktop | §12, §19, `11-apps/TODO-09` §7, `10-platform-services/TODO-05` §7, `10-platform-services/TODO-07` §7 (PE programs run), `08-graphics-ui/TODO-19` §27, `08-graphics-ui/TODO-01` §13, `10-platform-services/TODO-13` §2 | [ ] |
 
 ---
 
@@ -418,8 +418,9 @@ Programs built with the SDK toolchain are reproducible (no timestamps), so an ex
 - [ ] `python3 scripts/imports.py --alone <source>` copies the pulled files into an empty folder, builds them and runs their tests with no network and no sibling repository in reach
   - A program's copy gets the imported SDK beside it, and nothing else
   - `--pull` runs it before it writes the pin, so a copy that is not whole is never pinned
-- [ ] The same rule holds for Brand (the whole pack: drawings, finished pictures, cursors, wallpapers) and Fonts (font files, manifest, substitutes, licences)
-  - The Brand and Fonts import kinds are `08-graphics-ui/TODO-01` §12 and §21; the font sources and drafting tools stay outside
+- [ ] The same rule holds for the five art sources (Icons, Cursors, Wallpapers, Sounds, Brand's identity) and Fonts (font files, manifest, substitutes, licences)
+  - They hold no program to build, so `--alone` checks their files instead: every file the source's manifest or list names is there with its digest, and every licence with it. It is built with their import kinds
+  - The art and Fonts import kinds are `08-graphics-ui/TODO-01` §12 and §21; the font sources and drafting tools stay outside
 - [x] Iodine is not a source: its symbols come with the SDK and its font with Fonts; `docs/infrastructure/todo-metadata.md` says so
 - [ ] Add tests to `scripts/tests/test_imports.py`: an unnamed top-level folder is refused by name; a copy that lacks a file its build reads fails `--alone`; a whole copy passes
 - [ ] Commit: `"imports: copy lists take everything a source needs"`
@@ -442,7 +443,9 @@ Calculator, Minesweeper, Sudoku and Screensavers are imported with their source 
 - [ ] Open Screensavers on the desktop, walk its settings, and start and leave each saver
 - [ ] Run each program's engine tests on the OS itself
 - [ ] A smoke leg starts each program from the image and fails when its window does not appear or it exits with an error
-- [ ] Every standard cursor (arrow, text, hand, busy, move, each resize, not allowed, help) comes from the Brand pack at 100, 150 and 200 percent, in our windows and in an imported program
+- [ ] Every standard cursor (arrow, text, hand, busy, move, each resize, not allowed, help) comes from the pinned Impossible Cursors at 100, 150 and 200 percent, in our windows and in an imported program
+- [ ] Each program shows its icon from the pinned Impossible Icons (`icons/apps`) in its window, the taskbar, Start and File Explorer
+  - A check compares the icon in each imported program with the pinned one and names a program that carries another; the program's repository corrects it
 - [ ] A table on `docs/services/program-needs.md` lists each imported asset (cursors, fonts, program icons, symbols, wallpapers, sounds), its source, where it is seen, and the test that shows it; an import with no row there is unfinished
 - [ ] Commit: `"apps: the first imported programs open on the desktop"`
 

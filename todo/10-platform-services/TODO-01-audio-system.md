@@ -92,7 +92,10 @@ title: "TODO-01 -- Audio System & Media Player"
 - [ ] Per-stream `loop` flag support; `STREAM_DONE` state set on completion
 - [ ] `g_mute` path: zero-fill DMA buffer; do NOT pause stream position advance
 - [ ] Spinlock guard on `g_streams[]` table; atomic `g_is_playing` set when any stream active
-- [ ] `audio_mixer_stream_add(pcm, samples, vol_0_255)` → handle (0–7); -1 on full
+- [ ] `audio_mixer_stream_add(clip, vol_0_255)` → handle (0 to 7); -1 on full
+- [ ] Each stream is converted from its clip's rate and channels to the device's as it is mixed: rate by the resampler, mono to both sides, stereo to mono by the mean
+  - Test: a 22.05 kHz mono clip on a 48 kHz stereo device and a 48 kHz stereo clip on a 22.05 kHz mono one keep their length within one sample and their pitch
+  - Asked for by the system sounds, whose files are 22.05 kHz mono (`09-desktop-shell/TODO-02-file-associations-resources.md` §7)
 - [ ] `audio_mixer_stream_stop(handle)` → mark `STREAM_FREE`
 - [ ] Commit: `"kernel: audio mixer -- 8-stream INT32 mix, DMA ring, mute, per-stream volume"`
 
@@ -195,8 +198,9 @@ Control Panel Sound applet: master volume slider + mute + output device selector
 - [ ] `src/apps/control/applets/mmsys.c` implementing `CPlApplet()` messages `CPL_INIT/INQUIRE/DBLCLK/STOP`
 - [ ] Settings rows: device combo box, volume slider, mute toggle switch (controls per `docs/design/controls.md`)
 - [ ] `audio_get_device_list(names, max)` stub in `audio.c` -- returns registered device name(s)
-- [ ] System sounds toggle switch → `HKLM\SYSTEM\Sound\SystemSoundsEnabled`
-- [ ] "Test sound" button → `audio_play_file("C:\\Impossible\\Media\\test.wav")`
+- [ ] System sounds toggle switch → `HKLM\SYSTEM\Sound\SystemSounds` (the one name of this setting; `09-desktop-shell/TODO-02-file-associations-resources.md` §7 reads it)
+- [ ] Sound set picker: every set of the installed `manifest.json` by its title, with a play button for each of its sounds → `HKLM\SYSTEM\Sound\SoundSet`; a choice made here survives a new default
+- [ ] "Test sound" button → `system_sound_play(SOUND_NOTIFY)`, so it is heard in the chosen set
 - [ ] Sample rate read-only row from `g_audio_dev.sample_rate`
 - [ ] Slider drag → immediate `audio_set_volume()`; the quick settings slider reflects it next time it opens
 - [ ] Changes apply immediately and persist to the Registry (no Apply/Cancel)
