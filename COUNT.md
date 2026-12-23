@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     733 |     191937 |
-| **JSON** (`.json`)          |      95 |      32334 |
+| **Markdown** (`.md`)        |     733 |     191939 |
+| **JSON** (`.json`)          |      95 |      32336 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
-| **HTML** (`.html`)          |      22 |       3552 |
+| **HTML** (`.html`)          |      22 |       3554 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **871** | **230907** |
+| **Subtotal**                | **871** | **230913** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1732** |  **996198** |
-| **Supporting text + metadata**                       |  **871** |  **230907** |
-| **Written here**                                     | **2603** | **1227105** |
+| **Supporting text + metadata**                       |  **871** |  **230913** |
+| **Written here**                                     | **2603** | **1227111** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3218** | **1717625** |
+| **All lines in tree**                                | **3218** | **1717631** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,717,625 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,717,631 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 22 day(s) |
 
@@ -88,4 +88,4 @@
 
 ---
 
-*Last updated: 2026-12-24 05:51 · commit `c2ed196e4`*
+*Last updated: 2026-12-24 05:51 · commit `493b96616`*
