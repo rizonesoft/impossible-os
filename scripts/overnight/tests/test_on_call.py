@@ -27,6 +27,7 @@ class Fake(on_call.World):
         self.clock, self.reqs, self.calls, self.told = T0, [], [], []
         self.gone, self.tags, self.forgot = [], [], []
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
+        self.apart, self.asked = False, 0
         self.ours = True
         self.woken, self.wakes = [], "busy"
         self.percent = {"agy": 41, "codex": 65, "claude": 13}
@@ -93,6 +94,10 @@ class Fake(on_call.World):
 
     def unfinished(self, repo):
         return self.left
+
+    def diverged(self, repo):
+        self.asked += 1
+        return self.apart
 
     def note(self, repo, ids):
         self.noted = ids
@@ -181,6 +186,49 @@ def test_unfinished_work_is_reported_and_never_resumed(desk):
     assert not world.told
     passes(130)
     assert "start" not in world.calls and len(world.told) == 1 and "a row in progress" in world.told[0]
+
+
+@pytest.mark.parametrize("left", ["unpushed commits", "uncommitted changes", "a row in progress"])
+def test_a_diverged_checkout_is_told_to_merge_not_to_start(desk, left):
+    """2026-12-23: Screensavers' main was 11 ahead and 7 behind, and the message said to start the runner, whose push GitHub
+    would have refused."""
+    world, _state, _projects, passes = desk
+    world.left, world.apart = left, True
+    world.ask("r1")
+    passes(135)
+    assert len(world.told) == 1 and left in world.told[0] and "merge them and push before a runner starts" in world.told[0]
+    assert world.asked == 1                            # GitHub is asked for the message, not at every pass after it
+    assert "Start the runner yourself" not in world.told[0] and "start" not in world.calls
+
+
+def test_unpushed_commits_alone_still_ask_for_a_start(desk):
+    world, _state, _projects, passes = desk
+    world.left = "unpushed commits"
+    world.ask("r1")
+    passes(135)
+    assert len(world.told) == 1 and "unpushed commits. Start the runner yourself" in world.told[0]
+
+
+def test_diverged_asks_github_and_reads_a_real_checkout(tmp_path):
+    def git(at, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(at), *args],
+                       check=True, capture_output=True, timeout=30)
+    hub, repo, other, world = tmp_path / "hub", tmp_path / "repo", tmp_path / "other", on_call.World()
+    hub.mkdir()
+    git(hub, "init", "-q", "--bare", "-b", "main")
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "remote", "add", "origin", str(hub))
+    git(repo, "commit", "-q", "--allow-empty", "-m", "one")
+    git(repo, "push", "-q", "origin", "main")
+    git(tmp_path, "clone", "-q", str(hub), str(other))
+    git(repo, "commit", "-q", "--allow-empty", "-m", "here")
+    assert not world.diverged(repo)
+    git(other, "commit", "-q", "--allow-empty", "-m", "there")
+    git(other, "push", "-q", "origin", "main")
+    assert world.diverged(repo)                        # the copy of origin/main in repo is older than this push
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "gone"))
+    assert world.diverged(repo)                        # GitHub out of reach: what was last fetched answers
 
 
 def test_one_start_a_request_when_the_start_fails_or_the_session_dies(desk):

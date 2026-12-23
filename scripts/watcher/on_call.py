@@ -268,6 +268,13 @@ class World:
         rc, out = run(["git", "-C", str(repo), "rev-list", "-1", "HEAD", "--not", "origin/main"])
         return "unpushed commits" if out and not rc else "a checkout git cannot read" if rc else ""
 
+    def diverged(self, repo):
+        """True when origin/main has commits this checkout lacks: a runner's push would be refused until they are merged.
+        GitHub is asked first, for the copy of origin/main here may be old; when it cannot be, that copy answers."""
+        run(["git", "-C", str(repo), "fetch", "-q", "origin", "main"], 60)
+        rc, out = run(["git", "-C", str(repo), "rev-list", "-1", "origin/main", "--not", "HEAD"])
+        return not rc and bool(out)
+
     def window(self, name, repo, engine, start=False):
         """Open a window that starts the runner or shows the one at work. "" or why it did not open."""
         distro = os.environ.get("WSL_DISTRO_NAME") or "Ubuntu"
@@ -549,9 +556,13 @@ def consider(world, p, state, reqs):
             left = world.unfinished(p["path"]) or world.interrupted(p["path"])
             usage = {} if left else world.usage()
             if left:
-                for r in (r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN):
+                late = [r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN and f"left {r['id']}" not in seen]
+                todo = f"the checkout has {left}. " + (
+                    "Its main lacks commits of origin/main: merge them and push before a runner starts."
+                    if late and world.diverged(p["path"]) else "Start the runner yourself.")
+                for r in late:
                     once(world, seen, f"left {r['id']}", f"{name} has a request waiting",
-                         f"{line([r])}. Not started: the checkout has {left}. Start the runner yourself.")
+                         f"{line([r])}. Not started: {todo}")
             elif choose(usage, world.now()) is None:
                 out_of_usage(world, p, state, fresh, usage)
             else:
