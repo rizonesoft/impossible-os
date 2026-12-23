@@ -62,6 +62,7 @@ MARKER_TAG = "docs-releases-root"   # pushed when the store is first created; ne
 STORE_REF = f"refs/remotes/origin/{BRANCH}"
 MANIFEST = "versions.json"          # at the store root
 PUBLISHED = "docs/versions.json"    # in the site, read by the docs template's picker
+RECORD = "site.json"                # at the site's root: the commit it is built from and every file's SHA-256
 SCHEMA = 1
 # One path segment, so no release can nest inside another; the `v` prefix is the
 # tag filter release.yml and docs-release.yml trigger on.
@@ -232,9 +233,20 @@ def picker_manifest(releases: list[dict]) -> bytes:
     return (json.dumps({"schema": SCHEMA, "versions": versions}, separators=(",", ":")) + "\n").encode()
 
 
+def site_record(site: Path, commit: str) -> bytes:
+    """site.json: which commit is public, and the SHA-256 of every published file
+    but itself. Impossible SDK's family check (tools/family_sync.py, a `live` row)
+    reads it. Written after the release trees are in, so it names those too."""
+    project = json.loads((REPO / "project.json").read_text(encoding="utf-8"))
+    files = {f: hashlib.sha256((site / f).read_bytes()).hexdigest()
+             for f in sorted(site_files(site)) if f != RECORD}
+    return (json.dumps({"repository": f"{project['owner']}/{project['repo']}", "commit": commit, "files": files},
+                       separators=(",", ":")) + "\n").encode()
+
+
 def assemble(site: Path, store: Path | None, budget: int = SITE_BUDGET) -> list[str]:
-    """Copy every retained tree into site/docs/<version>/ and write the picker
-    manifest. Everything is checked before anything is written, so a refusal
+    """Copy every retained tree into site/docs/<version>/, then write the picker
+    manifest and the site's record (site.json). Everything is checked before anything is written, so a refusal
     leaves the site as the main build produced it."""
     releases = load_manifest(store, required=store is not None)
     main_files = site_files(site)
@@ -267,10 +279,12 @@ def assemble(site: Path, store: Path | None, budget: int = SITE_BUDGET) -> list[
             errors.append(msg)
     if errors:
         return errors
+    commit = git("rev-parse", "HEAD").stdout.strip()
     for r in releases:
         copy_tree(store / r["version"], site / "docs" / r["version"], inventory[r["version"]])  # type: ignore[operator]
     (site / PUBLISHED).parent.mkdir(parents=True, exist_ok=True)
     (site / PUBLISHED).write_bytes(picker_manifest(releases))
+    (site / RECORD).write_bytes(site_record(site, commit))
     return []
 
 

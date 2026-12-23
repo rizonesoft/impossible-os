@@ -17,6 +17,17 @@ def test_the_wait_comes_before_the_comparison():
     assert wait < steps.index("Live site is byte-identical to main and the retained releases")
 
 
+def test_the_commit_whose_deploy_was_waited_for_is_checked_out():
+    """The first page names its commit, so an older or a newer one than the deployed reads as drift."""
+    steps = yaml.safe_load(WF.read_text())["jobs"]["verify"]["steps"]
+    checkout = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/checkout"))
+    wait = [s.get("name") for s in steps].index("Wait for any Pages deploy to finish")
+    assert checkout > wait
+    assert steps[checkout]["with"]["ref"] == "${{ steps.%s.outputs.sha }}" % steps[wait]["id"]
+    run = steps[wait]["run"]
+    assert run.index("commits/main") < run.index("gh run list"), "a push after the query is left for the next run"
+
+
 def test_refusal_no_shared_group_that_could_cancel_a_pending_deploy():
     wf = yaml.safe_load(WF.read_text())
     assert "concurrency" not in wf and "concurrency" not in wf["jobs"]["verify"]
@@ -54,7 +65,9 @@ def test_the_wait_ends_by_the_clock_before_its_step_times_out():
     assert budget, "the loop is bounded by elapsed time, not an iteration count"
     query = re.search(r"timeout (\d+) gh run list", step["run"])
     assert query, "each query has its own deadline"
-    worst = int(budget.group(1)) * 60 + int(query.group(1)) + 30  # one last query and sleep
+    main = re.search(r"timeout (\d+) gh api", step["run"])
+    assert main, "reading main has its own deadline"
+    worst = int(budget.group(1)) * 60 + int(main.group(1)) + int(query.group(1)) + 30  # one last round and sleep
     assert worst < step["timeout-minutes"] * 60, (worst, step["timeout-minutes"])
 
 

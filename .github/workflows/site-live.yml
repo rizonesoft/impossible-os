@@ -26,19 +26,13 @@ jobs:
   verify:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install PyYAML
-        run: python3 -m pip install --quiet PyYAML
-
       # A deploy still running means the live site is the previous build, and comparing
       # it to main reads that as drift. Two of the last three failures were exactly this
       # (2026-11-07 06:33 and 22:16 UTC, each while pages.yml deployed the commit being
       # checked). Not a shared concurrency group: GitHub keeps one pending run per group,
       # so a queued check would cancel a pending deploy. Bounded at 30 minutes.
       - name: Wait for any Pages deploy to finish
+        id: settled
         env:
           GH_TOKEN: ${{ github.token }}
         timeout-minutes: 31
@@ -52,6 +46,9 @@ jobs:
         run: |
           deadline=$(( $(date +%s) + 25 * 60 ))
           while [ "$(date +%s)" -lt "$deadline" ]; do
+            # Read before the query, so a push that lands after it is not compared yet.
+            sha="$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || sha=main
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
             busy="$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" --workflow pages.yml --limit 20 \
                       --json status,conclusion,createdAt --jq '
                         ([.[] | select(.conclusion == "success") | .createdAt] | max) as $ok
@@ -63,6 +60,16 @@ jobs:
             sleep 30
           done
           echo "Pages still deploying after 25 minutes; verifying anyway"
+
+      # The first page and site.json name their commit, so only the commit whose deploy the wait
+      # has seen finish can be compared: neither the one this run was started for, nor a newer one.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.settled.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet PyYAML
 
       - name: Live site is byte-identical to main and the retained releases
         id: verify

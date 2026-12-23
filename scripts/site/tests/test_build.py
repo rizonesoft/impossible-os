@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -2270,6 +2271,22 @@ class RetainedReleases(unittest.TestCase):
         self.deploy(live)                                           # the site-live repair: redeploy main
         self.assertEqual(self.verify(base), [])
 
+    def test_the_site_names_its_commit_and_every_published_file(self):
+        self.fixture()
+        self.write("gh-pages/index.html", '<a href="{{repo_url}}/commit/{{commit}}">{{commit_short}}</a>')
+        head = self.commit("the first page names its commit")
+        self.R.publish(self.store, self.build_main(), render=self.render, new_store=True)
+        live = self.tmpdir("live-")
+        self.deploy(live)
+        record = json.loads((live / "site.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["commit"], head)
+        self.assertIn(f'/commit/{head}">{head[:7]}</a>', (live / "index.html").read_text(encoding="utf-8"))
+        want = {p.relative_to(live).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in live.rglob("*") if p.is_file() and p.name != "site.json"}
+        self.assertEqual(record["files"], want)
+        self.assertIn("docs/v1/index.html", want)                   # a retained release is published too
+        self.assertIn("docs/versions.json", want)
+
     def test_publish_skips_presite_and_unversioned_tags_and_refuses_a_moved_tag(self):
         self.fixture(presite=True)
         self.git("tag", "vx/rc")                                    # not one path segment: never listed
@@ -2395,6 +2412,7 @@ class RetainedReleases(unittest.TestCase):
     def test_new_store_gets_a_manifest_and_a_deleted_store_is_refused(self):
         self.git("init", "-q", "-b", "main")
         self.write("README.md", "x\n")
+        self.write("project.json", self.project("o", []))
         self.commit("no site yet")
         self.R.REPO = self.root
         self.main_mode()
