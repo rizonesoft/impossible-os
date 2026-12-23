@@ -57,6 +57,64 @@ class Unpushed(unittest.TestCase):
             "ALERT unpushed Old: 2 commit(s) only on this machine, the oldest 19 h old"])
 
 
+class ScratchAlerts(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name, kb in (("111", 3000), ("222", 40)):
+            (self.root / name).mkdir()
+            (self.root / name / "f").write_bytes(b"x" * kb * 1024)
+
+    def test_a_large_folder_is_named_with_its_owner_and_a_small_one_is_silent(self):
+        with mock.patch.object(record, "SCRATCH_GB", 1 / 1024):          # 1 MB
+            alerts = list(record.scratch_alerts(self.root, user=lambda ident: f"/home/x/{ident}"))
+        self.assertEqual(len(alerts), 1)
+        self.assertIn(f"{self.root}/111 holds", alerts[0])
+        self.assertIn("used from /home/x/111:", alerts[0])
+
+    def test_a_folder_too_slow_to_measure_is_said_and_the_next_is_still_measured(self):
+        real = subprocess.run
+
+        def run(cmd, **kw):
+            if cmd[-1].endswith("111"):
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return real(cmd, **kw)
+        with mock.patch.object(record.subprocess, "run", run), mock.patch.object(record, "SCRATCH_GB", 0):
+            alerts = list(record.scratch_alerts(self.root))
+        self.assertEqual(len(alerts), 2)
+        self.assertIn("111 could not be measured", alerts[0])
+        self.assertIn("222 holds", alerts[1])
+
+    def test_a_pass_that_was_cut_off_is_made_again_and_a_whole_one_waits_an_hour(self):
+        found = mock.Mock(side_effect=[KeyboardInterrupt, iter(["ALERT x"]), iter(["ALERT y"])])
+        with mock.patch.object(record, "D", self.root), mock.patch.object(record, "scratch_alerts", found), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            with self.assertRaises(KeyboardInterrupt):
+                record.disk()
+            record.disk()
+            record.disk()
+        self.assertEqual(said.getvalue().count("ALERT x"), 1)
+        self.assertNotIn("ALERT y", said.getvalue())
+
+    def test_its_user_is_where_the_live_processes_that_name_it_work(self):
+        ident = f"{os.getpid():012d}"                                    # another run of this test may be at work
+        child = subprocess.Popen(["sleep", "30", f"7.{ident}"], cwd=self.root / "111")
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        for _ in range(100):                                             # until the child is sleep, no longer a copy of this test
+            if ident.encode() in Path(f"/proc/{child.pid}/cmdline").read_bytes():
+                break
+            time.sleep(0.02)
+        self.assertEqual(record.scratch_user(ident), str((self.root / "111").resolve()))
+        self.assertEqual(record.scratch_user("no-such-folder-name"), "")
+        self.assertEqual(record.scratch_user(self.root.name), str((self.root / "111").resolve()))      # a plain `make` in it
+
+    def test_drive_c_speaks_only_when_it_is_low(self):
+        self.assertEqual(record.drive_alerts(49 * 1024 ** 3), ["ALERT drive C has 49 GB free"])
+        self.assertEqual(record.drive_alerts(50 * 1024 ** 3), [])
+
+
 class LoopAlerts(unittest.TestCase):
     def test_ordinal_chain_on_main_alerts(self):
         subjects = [f"overnight: integrator shadow cycle {o} redesign pass fixes"

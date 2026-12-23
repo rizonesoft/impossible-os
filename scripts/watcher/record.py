@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import shutil
 import subprocess
 import sys
 import time
@@ -424,6 +425,61 @@ def unpushed_alerts(family: Path, now: int) -> list[str]:
     return alerts
 
 
+# Every session's scratch folder is on drive C, inside the WSL disk, which never gives space back by itself. 2026-12-23:
+# two live sessions held 51 GB of finished worktrees and builds there, and the operator saw drive C at 92% first.
+SCRATCH = Path("/tmp") / f"claude-{os.getuid()}" / "s"
+SCRATCH_GB = 10
+DRIVE_FREE_GB = 50
+SCRATCH_EVERY_S = 3600
+
+
+def scratch_user(ident: str, proc: Path = Path("/proc")) -> str:
+    """Where most live processes that name scratch folder IDENT work, or "" when none does. A hint, no proof of whose it is."""
+    seen: dict[str, int] = {}
+    for p in proc.glob("[0-9]*"):
+        try:
+            cwd = os.readlink(p / "cwd")
+            if ident in cwd or ident.encode() in (p / "cmdline").read_bytes():
+                seen[cwd] = seen.get(cwd, 0) + 1
+        except OSError:
+            continue  # fail-direction: it ended, or is another user's; an alert without an owner is still an alert
+    return max(seen, key=seen.__getitem__, default="")
+
+
+def scratch_alerts(root: Path, seconds: float = 120, user=scratch_user):
+    """An ALERT for each folder in ROOT above SCRATCH_GB, as it is found. Each folder has SECONDS of its own."""
+    for d in sorted(p for p in root.glob("*") if p.is_dir() and not p.is_symlink()):
+        try:                                        # du ends with 1 when a file went away under it, and its sum still stands
+            out = subprocess.run(["du", "-sk", str(d)], capture_output=True, text=True, timeout=seconds).stdout.split()
+        except subprocess.TimeoutExpired:
+            yield f"ALERT scratch folder {d} could not be measured in {seconds:.0f} s"
+            continue
+        gb = int(out[0]) / 1024 ** 2 if out and out[0].isdigit() else 0
+        if gb > SCRATCH_GB:
+            where = user(d.name)
+            yield (f"ALERT scratch folder {d} holds {gb:.0f} GB, " + (f"used from {where}" if where else "used by no live process")
+                   + ": its session removes what it no longer needs")
+
+
+def drive_alerts(free_bytes: int) -> list[str]:
+    gb = free_bytes // 1024 ** 3
+    return [f"ALERT drive C has {gb} GB free"] if gb < DRIVE_FREE_GB else []
+
+
+def disk() -> int:
+    """Its own step of loop.sh, at most once an hour: reading every folder takes minutes on a busy disk."""
+    stamp = D / "disk_epoch"
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < SCRATCH_EVERY_S:
+        return 0
+    if Path("/mnt/c").is_mount():
+        for a in drive_alerts(shutil.disk_usage("/mnt/c").free):
+            print(a, flush=True)
+    for a in scratch_alerts(SCRATCH):
+        print(a, flush=True)
+    stamp.touch()
+    return 0
+
+
 def infra_share_alerts(passes: dict) -> list[str]:
     """Product first (CLAUDE.md Operating Mandate): machinery waits while it takes over a third of the passes."""
     total = sum(passes.values())
@@ -504,4 +560,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(disk() if sys.argv[1:] == ["--disk"] else main())
