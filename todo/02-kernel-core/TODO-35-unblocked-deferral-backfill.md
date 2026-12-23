@@ -444,7 +444,7 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 > **Spawned-by:** section 9 (split)
 
-> **State (2026-12-23):** built and pushed; not stamped. A completion pass read it at `f4f945315` and its three findings are fixed below. Still to run: a pass over those fixes, then the stamp.
+> **State (2026-12-23):** built and pushed; not stamped. Completion passes read it at `f4f945315` and `6fb5c9edd`; their findings are fixed below. Still to run: a pass over those fixes, then the stamp.
 
 Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
 
@@ -506,7 +506,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A save destroys only files it proved its own: a journal that proves nothing is renamed aside before the first write, a backup stays where it is
 - [x] One file of the hive another system's, at any header, holds the whole hive: every save refuses, changed or not, and a start holds it (`hive_not_ours`)
 - [x] A read that goes wrong once costs no state: unless the hive and a journal are both proved to hold the last state, a save first makes the new one durable in a file of its own (`hive_write_new`, Q182)
-  - Redesign: replaces the per-case second reads; `test_hive_save_loses_nothing` cuts a save at every write, and makes each read of it wrong in turn, over thirteen layouts
+  - Redesign: replaces the per-case second reads; `test_hive_save_loses_nothing` cuts a save at every write with sound reads, and makes each read of it wrong in turn, cut in most layouts at every seventh write, over fourteen layouts
 - [x] The backup a legacy partial entry rests on stays where recovery looks until a save is done
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
@@ -517,6 +517,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 
+- [x] Completion at `6fb5c9edd`: a journal's mark, outside its sum, hides a state later than the hive's only when two reads agree (`HV_NEW_TORN`, `hive_set_done`)
+- [x] Completion at `6fb5c9edd`: a journal with a number no save writes neither says a save was finished nor stands before one that is (`hive_log_order`)
+- [x] Completion at `6fb5c9edd`: Q182 and this section say which cuts are made with sound reads and which with wrong ones; `registry.md` says when a save writes at once
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

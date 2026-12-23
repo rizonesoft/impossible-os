@@ -131,6 +131,7 @@ struct ixfs_volume {
 
     /* Volume state */
     uint8_t                  sb_damaged;       /* superblock checksum failed at mount */
+    uint8_t                  journal_refused;  /* the last transaction may be half in its places */
     uint8_t                  read_only;        /* 1 = no write is taken */
     uint8_t                  tables_incomplete; /* a declared refcount, snapshot or checksum
                                                  * table did not load whole, or a write
@@ -402,6 +403,9 @@ static inline uint32_t ixfs_extent_count_clamped(const struct ixfs_inode *inode)
     uint32_t ec = inode->i_extent_count;
     return ec > IXFS_INLINE_EXTENTS ? IXFS_INLINE_EXTENTS : ec;
 }
+
+/* A block number no volume has: the most blocks a superblock may name is one fewer than its count. */
+#define IXFS_NO_BLOCK 0xFFFFFFFFu
 
 uint32_t ixfs_get_block(struct ixfs_volume *vol,
                          const struct ixfs_inode *inode, uint32_t index);

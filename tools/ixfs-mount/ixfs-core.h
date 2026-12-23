@@ -59,7 +59,8 @@ int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf);
 int ixfs_read_inode(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode);
 
 /* Resolve a file block index to a disk block number via extent lookup */
-uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint32_t file_block);
+#define IXFS_NO_BLOCK 0xFFFFFFFFu   /* what an extent names is on no volume */
+uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint64_t file_block);
 
 /* --- Directory operations --- */
 

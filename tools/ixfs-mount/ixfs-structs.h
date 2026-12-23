@@ -19,6 +19,7 @@
 #define IXFS_BLOCK_SIZE      4096
 #define IXFS_CSUMS_PER_BLOCK 1023u   /* a table block ends with its own CRC */
 #define IXFS_MAX_BLOCKS      (256u * IXFS_BLOCK_SIZE * 8u)   /* 32 GiB, the most the kernel mounts */
+#define IXFS_CSUMS_PER_BLOCK_V2 1024u    /* version 2 fills the block with entries */
 #define IXFS_REFCOUNT_BLOCKS 2u
 #define IXFS_SNAPSHOT_BLOCKS 1u
 #define IXFS_SECTORS_PER_BLK (IXFS_BLOCK_SIZE / 512)

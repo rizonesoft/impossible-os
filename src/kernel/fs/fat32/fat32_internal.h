@@ -420,6 +420,10 @@ int      scache_has_room(const struct fat32_volume *vol, int slots);
 /* The writer of the directory sector knows its bytes may not land: no later flush of
  * another operation fails over them. */
 void     scache_told(struct fat32_volume *vol, uint32_t sector);
+/* 1 when the cache holds a change of `sector`. */
+int      scache_sector_dirty(struct fat32_volume *vol, uint32_t sector);
+/* scache_keep_in_memory for one sector: lookups go on seeing its bytes, and no flush counts it. */
+void     scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector);
 /* 1 when the 32-byte entry at `offset` of the directory sector is in the cache and not known
  * to be on the device: a change of it failed, and the device has something else there or
  * cannot be read. It asks the device only when that sector is owed. */
@@ -658,6 +662,7 @@ int      fat32_dir_rewrite_entry(struct fat32_volume *vol,
 #define FAT32_ENTRY_UNKNOWN     (-2)
 /* Write `buf`, the sector with one entry changed from `was`, and say whether the device has the
  * change. Unless it has, the entry is put back as it was, owed to the device. */
+int      fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
 int      fat32_dir_change_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
                                 const struct fat32_dir_entry *was, uint8_t *buf);
 int      fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,

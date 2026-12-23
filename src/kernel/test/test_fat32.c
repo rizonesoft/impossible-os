@@ -8420,6 +8420,160 @@ static void test_fat32_overwrite_of_an_owed_entry_seals_nothing(void)
     fx_close(&fx);
 }
 
+/* A file whose long-name slot ends one sector and whose short entry begins the next. 0 when so. */
+static int fx_split_name(struct fx_volume *fx, struct fat32_dirent_loc *at)
+{
+    fx_pad_short(fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 1u);
+    return fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, "Long name.txt") == 0 &&
+           scache_flush(fx->vol) == 0 &&
+           fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, "Long name.txt", at) == 1 &&
+           at->run_entries == 2u && at->run_offset / 512u + cluster_to_sector(fx->vol, at->run_cluster) !=
+           at->byte_offset / 512u + cluster_to_sector(fx->vol, at->cluster) ? 0 : -1;
+}
+
+/* The writes of the sector fail, the first after it landed and unread; then only the writes. */
+static void fx_one_landed(struct fx_volume *fx, uint32_t cluster, uint32_t offset)
+{
+    fx->fault_from = 0u;
+    fx->fault_to = ~0u;
+    fx->fault_landed = 1u;
+    fx->fault_reads = FX_READ_ONCE;
+    fx->fault_lba = cluster_to_sector(fx->vol, cluster) + offset / 512u;
+}
+
+/* A rename to the file's own 8.3 name leaves only the short entry. While the device is not known
+ * to have that entry, the rename is refused and the long name stays. */
+static void test_fat32_alias_rename_needs_the_entry(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc at;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a name in two sectors");
+    fx_one_landed(&fx, at.cluster, at.byte_offset);
+    TEST_ASSERT(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt") != 0, "a delete nobody can confirm");
+    fx.fail_read_lba = FX_NO_FAULT;                 /* the sector reads again; its writes go on failing */
+    fx.fault_reads = 0;
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", &at), 1, "the file is seen");
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u) != 0,
+                "the rename is refused");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u), 0,
+                   "it goes through once the device is well");
+    scache_invalidate(fx.vol);
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "LONGNA~1.TXT", &at), 1, "a new mount has the file");
+    TEST_ASSERT_EQ(at.run_entries, 1u, "by that name alone");
+    fx_close(&fx);
+}
+
+/* The file to be replaced has a long-name slot the device still owes: the rename is refused, so
+ * no success is reported for a name a power cut would lose. */
+static void test_fat32_replace_needs_the_whole_name(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc at;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a name in two sectors");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP"), 0, "source created");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    fx_one_landed(&fx, at.run_cluster, at.run_offset);
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u) != 0,
+                "a rename that cannot put the long name back");
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", "Long name.txt",
+                                 VFS_RENAME_REPLACE_EXISTING) != 0, "the replace is refused");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", &at), 1, "the source keeps its name");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", "Long name.txt",
+                                    VFS_RENAME_REPLACE_EXISTING), 0, "it goes through once the device is well");
+    scache_invalidate(fx.vol);
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", &at), 1, "a new mount has the name");
+    fx_close(&fx);
+}
+
+/* An empty file is grown, its first cluster lands and its size does not. The directory was
+ * listed before: a later open sees the cluster, and the growth goes through. */
+static void test_fat32_failed_growth_drops_the_listing(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *n;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "GROW.BIN"), 0, "an empty file");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    fx_root_dir(&fx, &root);
+    n = fat32_dir_ops.finddir(&root.node, "GROW.BIN");
+    TEST_ASSERT(n != NULL, "opened");
+    if (!n) { fx_close(&fx); return; }
+    /* A new file has its cluster already: cut to nothing, it has none. */
+    TEST_ASSERT(fat32_file_ops.truncate(n, 100u) == 0 && fat32_file_ops.truncate(n, 0u) == 0 &&
+                scache_flush(fx.vol) == 0, "grown, and cut to nothing");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "GROW.BIN"), 0u, "it has no cluster");
+    n = fat32_dir_ops.finddir(&root.node, "GROW.BIN");
+    TEST_ASSERT(n != NULL && fx.vol->dir_cache_valid, "opened from a listing");
+    if (!n) { fx_close(&fx); return; }
+    fx.fault_from = 1u;                     /* past the write that names the cluster */
+    fx.fault_to = ~0u;
+    fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    TEST_ASSERT(fat32_file_ops.truncate(n, 100u) != 0, "the growth fails with its size");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "GROW.BIN") != 0u, "the entry has its cluster");
+    n = fat32_dir_ops.finddir(&root.node, "GROW.BIN");
+    TEST_ASSERT(n != NULL, "opened again");
+    if (n) {
+        TEST_ASSERT_EQ(((struct fat32_file *)n->fs_data)->first_cluster,
+                       fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "GROW.BIN"), "with that cluster");
+        TEST_ASSERT_EQ(fat32_file_ops.truncate(n, 100u), 0, "and it grows");
+    }
+    fx_close(&fx);
+}
+
+/* An overwrite that cannot be confirmed stops the volume's writes. Nothing else was owed, so
+ * another file closes without an error, and lookups still see the old entry. */
+static void test_fat32_unverifiable_overwrite_owes_nothing(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root, f;
+    struct fat32_dirent_loc at;
+    struct vfs_node *other;
+    uint32_t old = 0;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT(fx_populated(&fx, &root, "FILE.TXT", 0u) != NULL, "a file with data");
+    other = fx_populated(&fx, &root, "OTHER.TXT", 0u);
+    TEST_ASSERT(other != NULL, "and another");
+    if (!other) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(other->ops->close(other), 0, "which closes");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "nothing is owed");
+    fx_file_from_entry(&fx, "FILE.TXT", &f);
+    fx.fault_from = 0u;
+    fx.fault_to = ~0u;
+    fx.fault_reads = 1;
+    fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    TEST_ASSERT_EQ(fat32_replace_entry(fx.vol, &f, 0u, 0, &old), -1, "an overwrite nobody can confirm");
+    fx.fault_reads = 0;
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "stops the volume until a repair");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "with nothing left to write");
+    TEST_ASSERT_EQ(other->ops->close(other), 0, "the other file still closes");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "FILE.TXT", &at), 1, "the file is seen");
+    TEST_ASSERT_EQ(at.de.file_size, 5u, "as it was");
+    fx_close(&fx);
+}
+
 /* Every slot holds a sector whose failure was reported, and the device recovers: the next write
  * of another sector gets a slot, with no flush asked for. */
 static void test_fat32_recovered_device_frees_slots(void)
@@ -11695,13 +11849,6 @@ static void test_fat32_replace_unverifiable_write(void)
         fc = ((struct fat32_file *)n->fs_data)->first_cluster;
         scache_flush(fx.vol);
         fx_cold(&fx);
-        {
-            static uint8_t junk[512];
-
-            junk[0] = 0x5A;   /* a dirty sector the cache holds from before */
-            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 7u), junk), 0,
-                           "a sector waits dirty in the cache");
-        }
         fx.landed_fail_lba = sector;
         fx.fail_read_lba = sector;
         fx.fail_read_skip = reads - 1u;
@@ -11711,9 +11858,15 @@ static void test_fat32_replace_unverifiable_write(void)
         fx.fail_read_lba = FX_NO_FAULT;
         TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "and stops writes until a repair");
         {
+            static uint8_t junk[512];
             uint32_t w = fx.writes;
 
-            TEST_ASSERT(scache_flush(fx.vol) != 0 && fx.writes == w, "the cache included");
+            TEST_ASSERT(scache_flush(fx.vol) == 0 && fx.writes == w, "with nothing owed: the repair settles the entry");
+            fx.vol->read_only = 0;      /* a sector the cache holds from before the volume stopped */
+            TEST_ASSERT_EQ(fat32_write_sector(fx.vol, cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 7u), junk), 0,
+                           "a sector waits dirty in the cache");
+            fx.vol->read_only = 1;
+            TEST_ASSERT(scache_flush(fx.vol) != 0 && fx.writes == w, "and stays there: the cache is stopped too");
         }
         TEST_ASSERT(fc >= 2 && fat32_read_fat_entry(fx.vol, fc, &next) == 0 && next != 0,
                     "with the old chain still allocated");
@@ -15110,6 +15263,14 @@ void test_register_fat32(void)
                             test_fat32_replace_of_an_owed_entry_keeps_both, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an overwrite of an owed entry seals nothing",
                             test_fat32_overwrite_of_an_owed_entry_seals_nothing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a rename to the 8.3 name needs its entry", test_fat32_alias_rename_needs_the_entry,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a replace needs the whole name", test_fat32_replace_needs_the_whole_name,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failed growth drops the listing", test_fat32_failed_growth_drops_the_listing,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an unverifiable overwrite owes nothing",
+                            test_fat32_unverifiable_overwrite_owes_nothing, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a freed cluster owes nothing", test_fat32_freed_cluster_owes_nothing,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a recovered device frees the cache's slots",

@@ -828,12 +828,12 @@ static uint64_t hive_log_done(const hive_image_t *img, int rc)
 {
     const hive_log_header_t *log = (const hive_log_header_t *)img->buf;
 
-    if (rc == HIVE_WHOLE)                   /* its header is proved already */
-        return log->installed ? log->sequence : 0;
-    if (log && img->have >= HIVE_PAGE_SIZE && log->magic == HIVE_LOG_MAGIC && hive_log_sum(log) == log->checksum &&
-        log->installed)
-        return log->sequence;
-    return 0;
+    if (!log || img->have < HIVE_PAGE_SIZE || !log->installed ||
+        log->sequence > HIVE_SEQUENCE_MAX)  /* no save writes that number, so none was finished as it */
+        return 0;
+    if (rc != HIVE_WHOLE && (log->magic != HIVE_LOG_MAGIC || hive_log_sum(log) != log->checksum))
+        return 0;                           /* a whole one's header is proved already */
+    return log->sequence;
 }
 
 /* Whether HDR is a hive header this system wrote: its magic, its sum, and fields it reads. */
@@ -886,6 +886,40 @@ static void hive_set_damaged(hive_set_t *set, uint32_t c)
     hive_image_free(&two);
 }
 
+/* The number the journal C goes by among the two: 0 for one no save writes, which never stands
+ * before a journal that is one. */
+static uint64_t hive_log_order(const hive_set_t *set, uint32_t c)
+{
+    const uint64_t sequence = hive_set_sequence(set, c);
+
+    return sequence <= HIVE_SEQUENCE_MAX ? sequence : 0;
+}
+
+/* The number of the save journal C of SET says was finished, 0 for none. The mark lies outside the
+ * journal's sum, and one on a journal newer than the hive, or beside a damaged one, says what the hive
+ * does not: an older hive was put back, or the mark was read wrong and hides a later state, in that journal or
+ * in `.new`. It is read twice: where the reads differ it says nothing, and SET is unsure. */
+static uint64_t hive_set_done(hive_set_t *set, uint32_t c)
+{
+    const uint64_t done = hive_log_done(&set->at[c], set->rc[c]);
+    char path[HIVE_PATH_MAX];
+    hive_image_t two;
+    int same;
+
+    if (done == 0 || (set->main_rc == HIVE_WHOLE && done <= hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence))
+        return done;
+    hive_copy_path(set->path, (enum hive_copy)c, path);
+    /* The mark is in the first page: that a later one does not read says nothing of it. */
+    (void)hive_read_bytes(path, &two, HIVE_READ_HEAD, 0);
+    same = two.have >= HIVE_PAGE_SIZE &&
+           __builtin_memcmp(two.buf, set->at[c].buf, HIVE_PAGE_SIZE) == 0;
+    hive_image_free(&two);
+    if (same)
+        return done;
+    set->unsure = 1;
+    return 0;
+}
+
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
 {
     char at[HIVE_PATH_MAX];
@@ -925,17 +959,17 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     for (c = HIVE_COPY_LOG1; c < HIVE_COPIES && !kept; c++)    /* a save writes over or beside it */
         if (set->rc[c] == HIVE_NONE && !(set->absent & (1u << c)))
             hive_set_damaged(set, c);
-    set->newer = hive_set_sequence(set, HIVE_COPY_LOG1) > hive_set_sequence(set, HIVE_COPY_LOG2) ? HIVE_COPY_LOG1
-                                                                                               : HIVE_COPY_LOG2;
+    set->newer = hive_log_order(set, HIVE_COPY_LOG1) > hive_log_order(set, HIVE_COPY_LOG2) ? HIVE_COPY_LOG1
+                                                                                         : HIVE_COPY_LOG2;
+    set->main_rc = set->rc[HIVE_COPY_MAIN];
+    if (set->main_rc == HIVE_WHOLE)
+        set->main_rc = hive_check(&set->at[HIVE_COPY_MAIN], path, name, 0);
     for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
-        const uint64_t done = hive_log_done(&set->at[c], set->rc[c]);
+        const uint64_t done = hive_set_done(set, c);
 
         if (done > set->done)
             set->done = done;
     }
-    set->main_rc = set->rc[HIVE_COPY_MAIN];
-    if (set->main_rc == HIVE_WHOLE)
-        set->main_rc = hive_check(&set->at[HIVE_COPY_MAIN], path, name, 0);
     for (c = 0; c < HIVE_COPIES; c++)       /* a backup not read may be newer than every other copy */
         if (set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY)
             set->unsure = 1;
@@ -1272,11 +1306,13 @@ static void hive_log_pages(hive_log_header_t *log, const hive_image_t *img)
 static uint64_t hive_last_sequence(const hive_set_t *set)
 {
     static const uint8_t hives[] = { HIVE_COPY_MAIN, HIVE_COPY_BAK };
-    uint64_t last = hive_set_sequence(set, set->newer);
+    static const uint8_t logs[] = { HIVE_COPY_LOG1, HIVE_COPY_LOG2, HIVE_COPY_NEW };
+    uint64_t last = 0;
     uint32_t i;
 
-    if (hive_set_sequence(set, HIVE_COPY_NEW) > last)
-        last = hive_set_sequence(set, HIVE_COPY_NEW);
+    for (i = 0; i < 3u; i++)                /* a number no save writes counts: nothing is above it */
+        if (hive_set_sequence(set, logs[i]) > last)
+            last = hive_set_sequence(set, logs[i]);
     for (i = 0; i < 2u; i++) {
         const hive_header_t *hdr = hive_image_header(&set->at[hives[i]]);
 

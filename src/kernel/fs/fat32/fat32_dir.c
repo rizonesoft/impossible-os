@@ -1067,6 +1067,23 @@ int fat32_dir_remove_entries(struct fat32_volume *vol,
     return rc;
 }
 
+/* 1 when a long-name slot of `loc` or its short entry is still owed after another try, or its run
+ * cannot be followed. A file goes by its whole run: a change that leaves some of it in place
+ * and reports success needs all of it on the device. */
+int fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+{
+    uint32_t cluster = loc->run_cluster;
+    uint32_t byte = loc->run_offset;
+    uint32_t n;
+
+    for (n = 1; n < loc->run_entries; n++)
+        if (scache_entry_still_owed(vol, cluster_to_sector(vol, cluster) + byte / 512u, byte % 512u) ||
+            dir_cursor_next(vol, &cluster, &byte) != 0)
+            return 1;
+    return scache_entry_still_owed(vol, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u,
+                                   loc->byte_offset % 512u);
+}
+
 int fat32_dir_drop_long_name(struct fat32_volume *vol,
                              const struct fat32_dirent_loc *loc)
 {
@@ -2434,6 +2451,8 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
         rc = rc == FAT32_ENTRY_LANDED ? 0 : rc == FAT32_ENTRY_NOT_LANDED ? -1 : FAT32_LINK_UNSURE;
         if (rc == FAT32_LINK_UNSURE)
             fat32_ask_repair(vol);   /* the caller keeps the cluster: fsck reclaims it */
+        if (rc == 0)
+            fat32_dir_listing_drop(vol);    /* it lists the file with no cluster */
     }
     kfree(buf);
     return rc;
@@ -2444,7 +2463,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
 {
     uint8_t *buf = (uint8_t *)kmalloc(512);
     struct fat32_dir_entry *de, was;
-    int landed;
+    int landed, owed_before;
     uint32_t sector, off, fc;
     uint8_t kept;
 
@@ -2495,9 +2514,14 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     /* An entry that is neither the old one nor the new (no answer, or a torn write) means the
      * disk may hold one nothing here describes: the volume stops taking writes and keeps no
      * clean marker, so the next mount repairs it; the chain stays allocated. */
+    owed_before = scache_sector_dirty(vol, sector);
     landed = fat32_dir_change_entry(vol, sector, off, &was, buf);
     if (landed != FAT32_ENTRY_LANDED) {
         if (landed == FAT32_ENTRY_UNKNOWN) {
+            /* The old entry stays for lookups only. The repair settles it, not a flush: left owed
+             * on a volume that takes no writes, it would fail the close of every other file. */
+            if (!owed_before)
+                scache_keep_sector_in_memory(vol, sector);
             fat32_ask_repair(vol);
             vol->read_only = 1;
             klog(LOG_ERROR, "fat32", "replace: entry write at sector %u unverifiable, volume read-only until repair",

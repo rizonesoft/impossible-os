@@ -1082,7 +1082,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - Replace keeps its order, source first, so a crash never leaves the target name missing. The source's long-name slots stay until the switch landed, so a switch that did not land puts the source back whole and both files, and any open one, are as before. An unknown switch stays owed in the cache under the target name, with the old chain kept and a repair asked for.
   - Rename to a free name: only when the device may hold both names does the volume take no more writes until repair, as today. That is the one exception to other files going on, because a write through either name could free the data of the other.
 - **Space.** A chain can be lost space at worst, never have two owners. Recovering lost chains is 02-kernel-core/TODO-12 section 45.
-- **Fault model.** A drive returns a sector as written, as it was, or as a read error. A write reported failed can leave the first part of the sector new and the rest old; the retry overwrites it. A tear inside one 32-byte entry that no retry repairs before a power cut is outside the model, but the repair still drops a second name only when both entries, of files or of directories, agree in everything after the name. The name-case byte and the archive bit are left out, because other systems change them in a rename.
+- **Fault model.** A drive returns a sector as written, as it was, or as a read error. A write reported failed can leave the first part of the sector new and the rest old; the retry overwrites it. A tear falls between 4-byte words, the smallest unit SATA and NVMe transfer, so a FAT link on the disk is the old one or the new one. A tear inside one 32-byte entry that no retry repairs before a power cut is outside the model, but the repair still drops a second name only when both entries, of files or of directories, agree in everything after the name. The name-case byte and the archive bit are left out, because other systems change them in a rename.
 
 - [x] The flush in `src/kernel/fs/fat32/fat32_core.c` settles every failed sector by one rule: equal to the device or differing only in dead entries, let go; anything else, or a read that fails, stays owed and is asked again
 - [x] The callers in `src/kernel/fs/fat32/fat32_dir.c` no longer settle; the per-call-site helper is removed
@@ -1119,6 +1119,10 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 8: a new file or directory whose cluster cannot be zeroed is not made, and its cluster is free again (`FAT32: a new entry needs its cluster zeroed`)
 - [x] Round 8: a rename over a name whose entry the device may not have is refused with both files as they were (`test_fat32_replace_of_an_owed_entry_keeps_both`)
 - [x] Round 8: an entry is changed only once its last change is on the device, whichever operation asks (`fat32_dir_change_entry`)
+- [x] Round 9: a rename to the file's own 8.3 name is refused while its entry is owed (`FAT32: a rename to the 8.3 name needs its entry`)
+- [x] Round 9: a rename over a name asks for that name's long-name slots too, not only its short entry (`FAT32: a replace needs the whole name`)
+- [x] Round 9: a first cluster that landed drops the directory's listing, so a later open sees it though the size failed (`FAT32: a failed growth drops the listing`)
+- [x] Round 9: an overwrite nobody can confirm leaves nothing owed of its own, so other files still close (`FAT32: an unverifiable overwrite owes nothing`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

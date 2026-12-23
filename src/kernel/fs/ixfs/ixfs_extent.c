@@ -5,11 +5,12 @@
 #include "ixfs_internal.h"
 
 /* Given a file block index, return the disk block number via extent search.
- * Extents with e_start == 0 represent holes (sparse regions). */
+ * Extents with e_start == 0 represent holes (sparse regions). One that names a block past
+ * any 32-bit number gives IXFS_NO_BLOCK, which is on no volume. */
 uint32_t ixfs_get_block(struct ixfs_volume *vol, const struct ixfs_inode *inode, uint32_t index)
 {
     uint32_t i;
-    uint32_t file_offset = 0;
+    uint64_t file_offset = 0;
     uint32_t ec;
 
 #ifdef KERNEL_TESTS
@@ -32,6 +33,9 @@ uint32_t ixfs_get_block(struct ixfs_volume *vol, const struct ixfs_inode *inode,
             /* Block is within this extent */
             if (inode->i_extents[i].e_start == 0)
                 return 0;  /* Hole extent: sparse region */
+            if (inode->i_extents[i].e_start >= IXFS_NO_BLOCK ||
+                index - file_offset >= IXFS_NO_BLOCK - inode->i_extents[i].e_start)
+                return IXFS_NO_BLOCK;
             return (uint32_t)(inode->i_extents[i].e_start +
                               (index - file_offset));
         }
@@ -110,8 +114,9 @@ void ixfs_free_all_extents(struct ixfs_volume *vol,
             uint64_t start = inode->i_extents[i].e_start;
             uint32_t count = inode->i_extents[i].e_count;
             /* A hole (start 0) owns no blocks; freeing from 0 would release
-             * other files' blocks. */
-            for (j = 0; start != 0 && j < count; j++) {
+             * other files' blocks, as would a number past the volume, cut to 32 bits. */
+            for (j = 0; start != 0 && start < vol->sb.s_total_blocks && j < count &&
+                        start + j < vol->sb.s_total_blocks; j++) {
                 ixfs_free_block(vol, (uint32_t)(start + j));
             }
             inode->i_extents[i].e_start = 0;

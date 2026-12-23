@@ -98,6 +98,7 @@ static void ixfs_volume_reset(struct ixfs_volume *vol, const struct blkdev *dev)
     vol->dev = dev;
     vol->read_only = 0;
     vol->sb_damaged = 0;
+    vol->journal_refused = 0;
     vol->tables_incomplete = 0;
     vol->writes_lost = 0;
     vol->nwithheld = 0;
@@ -358,11 +359,15 @@ void ixfs_mount_superblock(struct ixfs_volume *vol)
 }
 
 /* A checksum table that is missing, cannot be read whole or fails its own
- * check proves nothing about the blocks it covers, so the volume is only read. */
+ * check proves nothing about the blocks it covers, so the volume is only read. With the last
+ * transaction not looked at either, the table's whole blocks may be of two transactions, as the
+ * blocks they vouch for may, and nothing tells which: then none of the table is used. */
 void ixfs_mount_checksums(struct ixfs_volume *vol)
 {
     if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0 && ixfs_checksum_load(vol) == 0)
         return;
+    if (vol->sb.s_version >= 3u && (vol->journal_refused || vol->sb_damaged))
+        ixfs_checksum_free(vol);
     vol->tables_incomplete = 1;
     if (!vol->read_only) {
         klog(LOG_WARN, "ixfs", "IXFS: checksum table missing or unreadable, volume mounted read-only");
@@ -479,6 +484,7 @@ static int ixfs_mount_journal(struct ixfs_volume *vol)
     case IXFS_JR_REFUSED:
         klog(LOG_WARN, "ixfs", "IXFS: journal damaged or unreadable, volume mounted read-only");
         vol->read_only = 1;
+        vol->journal_refused = 1;
         return 0;
     default:
         klog(LOG_ERROR, "ixfs", "IXFS: %s holds changes that cannot be written to their places, not mounted",

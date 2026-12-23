@@ -64,7 +64,7 @@ class HostReader(unittest.TestCase):
     def read(self, image, rc=0):
         path = self.tmp / "image"
         path.write_bytes(image)
-        r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=8)
         self.assertEqual(path.read_bytes(), bytes(image), "the reader wrote the image")
         self.assertEqual(r.returncode, rc, r.stderr)
         return r.stdout, r.stderr
@@ -123,6 +123,7 @@ class HostReader(unittest.TestCase):
 
     def test_version_2_is_still_written(self):
         image = bytearray(self.fresh)
+        image[:BLOCK] = superblock(image, **{f"_{TABLE + 1}": 2})   # 1024 entries a table block, not 1023
         struct.pack_into("<I", image, 4, 2)
         out, _ = self.read(image)
         self.assertIn("read-only", out, "a version number changed by damage opened the volume to writes")
@@ -179,11 +180,26 @@ class HostReader(unittest.TestCase):
         self.assertIn("superblock is damaged", self.refused(image))
 
     def test_a_layout_the_kernel_refuses_opens_nothing(self):
-        for field, value in ((9, self.sb[8] + 1), (8, 2), (9, 0), (JOURNAL_BLOCKS, self.sb[JOURNAL_BLOCKS] + 2)):
+        for field, value in ((9, self.sb[8] + 1), (8, 2), (9, 0), (JOURNAL_BLOCKS, self.sb[JOURNAL_BLOCKS] + 2),
+                             (3, self.sb[3] + 1), (7, 0), (18, self.sb[18] + 1), (TABLE + 1, self.sb[TABLE + 1] + 1)):
             with self.subTest(field=field, value=value):
                 image = bytearray(self.fresh)
                 image[:BLOCK] = superblock(image, **{f"_{field}": value})
                 self.assertIn("superblock is damaged", self.refused(image))
+
+    def test_a_version_2_layout_the_kernel_refuses_opens_nothing(self):
+        for field, value in ((3, self.sb[3] + 1), (7, 0), (JOURNAL_START, 0), (JOURNAL_BLOCKS, 1),
+                             (18, self.sb[18] + 1), (TABLE + 1, 3)):
+            with self.subTest(field=field, value=value):
+                image = bytearray(self.fresh)
+                image[:BLOCK] = superblock(image, **{f"_{VERSION}": 2, f"_{TABLE + 1}": 2, f"_{field}": value})
+                struct.pack_into("<I", image, 128, crc32c(image[:112]))
+                self.assertIn("superblock is damaged", self.refused(image))
+
+    def test_version_0_opens_nothing(self):
+        image = bytearray(self.fresh)
+        image[:BLOCK] = superblock(image, **{f"_{VERSION}": 0})
+        self.assertIn("unsupported version 0", self.refused(image))
 
     def test_a_damaged_journal_over_an_older_table_opens_nothing(self):
         # blocks of two transactions may be in their places, and nothing tells which
@@ -220,6 +236,7 @@ class HostReader(unittest.TestCase):
             "an extent past the four an inode holds": (inodes, root, bytes(more)),
             "an extent in the journal": (inodes, root + 32, struct.pack("<Q", self.sb[JOURNAL_START] + 1)),
             "an extent whose number wraps": (inodes, root + 32, struct.pack("<Q", (1 << 32) + listing)),
+            "a folder longer than its extents": (inodes, root + 8, struct.pack("<Q", 1 << 40)),
             "a name with no end": (listing, name % BLOCK, b"A" * 252),
             "an inode past the last": (listing, name % BLOCK - 4, struct.pack("<I", (listing - inodes) * 32)),
         }
@@ -227,6 +244,13 @@ class HostReader(unittest.TestCase):
             with self.subTest(what=what):
                 _, err = self.read(self.sealed(block, at, data), rc=1)
                 self.assertIn("could not be read", err)
+        # an extent that starts just below 2^64 and would come round to the listing
+        node = bytearray(self.fresh[inodes * BLOCK + root:inodes * BLOCK + root + 44])
+        struct.pack_into("<Q", node, 8, (listing + 2) * BLOCK)
+        struct.pack_into("<QI", node, 32, (1 << 64) - 1, listing + 2)
+        out, err = self.read(self.sealed(inodes, root, bytes(node)), rc=1)
+        self.assertIn("could not be read", err)
+        self.assertNotIn("before.txt", out)
 
     def mkfs(self, *args, **kw):
         return subprocess.run([self.tmp / "mkfs", *args], capture_output=True, text=True, timeout=60, **kw)

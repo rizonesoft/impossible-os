@@ -556,6 +556,21 @@ void scache_told(struct fat32_volume *vol, uint32_t sector)
         e->told = 1;
 }
 
+int scache_sector_dirty(struct fat32_volume *vol, uint32_t sector)
+{
+    const scache_entry_t *e = scache_lookup(vol, sector);
+
+    return e && e->dirty;
+}
+
+void scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector)
+{
+    scache_entry_t *e = scache_lookup(vol, sector);
+
+    if (e && e->dirty)
+        e->dirty = SCACHE_MEMORY_ONLY;
+}
+
 int scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset)
 {
     const scache_entry_t *e = scache_lookup(vol, sector);

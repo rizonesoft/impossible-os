@@ -233,6 +233,17 @@ static void test_fsck_get_block_clamps_extent_count(void)
                    "clamped extent walk returns first mapped block");
     TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &inode, 50), 0,
                    "index beyond clamped extents returns 0 (no over-read)");
+    inode.i_extents[0].e_start = (1ull << 32) + 64u;
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &inode, 0), IXFS_NO_BLOCK,
+                   "a number past 32 bits is not cut to another block");
+    inode.i_extents[0].e_start = 0xFFFFFFF0u;
+    inode.i_extents[0].e_count = 0xFFFFFFFFu;
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &inode, 80), IXFS_NO_BLOCK,
+                   "nor is one an extent grows past it");
+    inode.i_extents[1].e_start = 7;
+    inode.i_extents[1].e_count = 9;
+    TEST_ASSERT_EQ(ixfs_get_block((struct ixfs_volume *)0, &inode, 3), 0xFFFFFFF3u,
+                   "and extents whose lengths add up past it are walked in order");
 }
 
 void test_register_ixfs_fsck(void)

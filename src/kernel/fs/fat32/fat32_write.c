@@ -357,9 +357,9 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
         goto out;
 
     /* With dst's own entry still owed, a switch that did not land could not be told from a torn
-     * one, and src would be gone for it. */
-    if (scache_entry_still_owed(vol, cluster_to_sector(vol, dst->cluster) + dst->byte_offset / 512u,
-                                dst->byte_offset % 512u))
+     * one, and src would be gone for it. With a slot of its long name owed, the file would go by
+     * dst's 8.3 name alone after a power cut. */
+    if (fat32_dir_run_still_owed(vol, dst))
         goto out;
 
     if (fat32_dir_remove_short(vol, src) != FAT32_ENTRY_LANDED) {
@@ -557,6 +557,9 @@ static int fat32_rename_entry(struct fat32_volume *vol, uint32_t dir_cluster,
          * entries could not take it anyway: the file already holds that short name. */
         fat32_short_name_to_str(src->de.name, alias);
         if (!fat32_needs_lfn(new_name) && fat32_strcasecmp(alias, new_name)) {
+            /* The short entry is all that is left of the name: the device must have it. */
+            if (fat32_dir_run_still_owed(vol, src))
+                return -1;
             rc = fat32_dir_drop_long_name(vol, src);
             if (rc == 0)
                 fat32_open_slot_renamed(vol, dir_cluster, src, src, alias);
