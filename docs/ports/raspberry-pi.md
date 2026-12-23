@@ -11,7 +11,7 @@ This is the plan to run Impossible OS on the Raspberry Pi 3, 4 and 5 from one ca
 
 **Planned.** The board's own firmware loads a small loader of ours, which reads the device tree and starts the same ARM64 kernel on every board. Work goes in the order Pi 4, Pi 5, Pi 3.
 
-| | Pi 3 | Pi 4 | Pi 5 |
+| Part | Pi 3 | Pi 4 | Pi 5 |
 | --- | --- | --- | --- |
 | Interrupts | Two Broadcom controllers | GIC-400 | GIC-400 |
 | Starting the cores | Spin table | Spin table | PSCI |
