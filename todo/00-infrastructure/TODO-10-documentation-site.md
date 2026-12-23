@@ -1526,11 +1526,15 @@ The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fo
   - Test: `python3 scripts/site/build.py --check` exits 0
 - [ ] The site and `README.md` link every family site and repository from one list: SDK, Fonts, Brand (`https://brand.impossibleos.co/`), Calculator, Sudoku, Minesweeper, Screensavers and Iodine (`rizonesoft/Iodine`)
   - Requested by the operator 2026-12-22. Impossible SDK publishes the list; a pull that fails keeps the last good copy, and an address or repository that does not answer in public is not linked
+  - **Requested-by:** impossible/apps 1798058997182622-99df80, for the README first: icons, cursors, wallpapers, sounds, brand, fonts, iodine and sdk at `https://<name>.impossibleos.co/`, and screensavers once it answers. Answer with the commit
 - [ ] What this repository takes from the family reports into the one map Impossible SDK will own: a row for each entry of `todo/imports.json`, and the results of the docs check (`build.py --freshness`) and `site-live.yml`
   - Requested by the operator 2026-12-22: "everything should be kept in sync, and there should be no drift". Each repository repairs only itself. The map and its tool are there since SDK `8a4589b77` (`site/family.json`, `python3 tools/family_sync.py status`)
   - Test: a planted stale import, stale page and changed live page each show as behind in the map's status
 - [ ] A daily workflow calls the SDK's `program-repair.yml` without a proof, so it keeps one issue for what is behind and commits nothing: a commit from a workflow would race the run
   - **Requested-by:** impossible/apps 1798015429099170-2ee500. The two rows behind today are the Brand icons (`08-graphics-ui/TODO-01` §12) and the SDK pin (`00-infrastructure/TODO-11` §44)
+- [ ] The site publishes `/site.json` with the commit and the SHA-256 of every published file but itself, and its first page links that commit on GitHub
+  - **Requested-by:** impossible/apps 1798057111874870-b9bfd3. The SDK then compares the live site with this repository; answer with the commit, and say that `build.py` is reproducible and `verify_live.py` compares it
+  - Test: `verify_live.py` fails on a `site.json` that names another commit or a wrong hash
 - [ ] The site and `README.md` are read against what ships today, and every stale claim is corrected
 - [ ] Commit: `"site: link Impossible Brand and Impossible Fonts"`
 
