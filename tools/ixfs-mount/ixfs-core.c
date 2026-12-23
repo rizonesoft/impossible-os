@@ -113,10 +113,11 @@ static int vol_write_block(ixfs_vol_t *vol, uint32_t block, const void *buf)
     return vol->failed ? -1 : 0;
 }
 
-/* Whether the volume takes no more changes: asked by each before it touches anything. */
+/* Whether the volume takes no changes: asked by each before it touches anything. Without the bitmap
+ * nothing could be taken or given back, so one that did not load refuses them all. */
 static int change_refused(const ixfs_vol_t *vol)
 {
-    return vol->read_only || vol->failed;
+    return vol->read_only || vol->failed || !vol->bitmap;
 }
 
 /* Version 2: s_checksum covers the first 112 bytes. */
@@ -544,7 +545,9 @@ int ixfs_write_inode(ixfs_vol_t *vol, uint32_t ino, const struct ixfs_inode *ino
     uint32_t offset = (ino % inodes_per_block) * sizeof(struct ixfs_inode);
     uint8_t block_buf[IXFS_BLOCK_SIZE];
 
-    if (ixfs_read_block(vol, block, block_buf) != 0) {
+    if (change_refused(vol))
+        return -1;
+    if (!inode_exists(vol, ino) || ixfs_read_block(vol, block, block_buf) != 0) {
         vol->failed = 1;            /* as a write that failed: the change lacks this block */
         return -1;
     }
@@ -662,17 +665,14 @@ int64_t ixfs_write_data(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode,
 
 /* --- Directory operations (write) --- */
 
-/* Allocate a free inode slot. Returns inode number or 0. */
-static uint32_t alloc_inode(ixfs_vol_t *vol)
+/* Find a free inode. Returns its number or 0; writing it is what takes it. */
+static uint32_t find_free_inode(ixfs_vol_t *vol)
 {
     for (uint32_t ino = 2; ino < vol->sb.s_total_inodes; ino++) {
         struct ixfs_inode tmp;
         if (ixfs_read_inode(vol, ino, &tmp) != 0) continue;
-        if (tmp.i_mode == 0 && tmp.i_links == 0) {
-            vol->sb.s_free_inodes--;
-            vol->dirty = 1;
+        if (tmp.i_mode == 0 && tmp.i_links == 0)
             return ino;
-        }
     }
     return 0;
 }
@@ -681,36 +681,68 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
                      struct ixfs_inode *parent_inode,
                      const char *name, uint16_t type)
 {
+    const struct ixfs_inode parent_was = *parent_inode;
+    struct ixfs_inode new_inode;
+    struct ixfs_dir_entry *de;
+    uint8_t slot_blk[IXFS_BLOCK_SIZE], dir_data[IXFS_BLOCK_SIZE];
+    uint32_t total_entries, slot, blk_idx, disk_block = 0, dir_blk = 0, new_ino;
+
     /* Check if name already exists */
-    if (change_refused(vol) || ixfs_lookup(vol, parent_inode, name) != 0)
+    if (change_refused(vol) || ixfs_lookup(vol, parent_inode, name) != 0 ||
+        dir_slots(vol, parent_inode, &total_entries) != 0)
         return 0;
 
-    /* Allocate a new inode */
-    uint32_t new_ino = alloc_inode(vol);
-    if (new_ino == 0) return 0;
+    /* All that can be refused comes first: the slot, the inode and the blocks. Nothing is on the
+     * disk until each is had. */
+    for (slot = 0; slot < total_entries; slot++) {      /* a deleted entry, else one more */
+        if (slot % IXFS_DIRENTS_PER_BLOCK == 0) {
+            disk_block = ixfs_extent_lookup(parent_inode, slot / IXFS_DIRENTS_PER_BLOCK);
+            if (disk_block == 0 || ixfs_read_block(vol, disk_block, slot_blk) != 0)
+                return 0;
+        }
+        de = (struct ixfs_dir_entry *)slot_blk + slot % IXFS_DIRENTS_PER_BLOCK;
+        if (de->d_inode == 0)
+            break;
+    }
+    blk_idx = slot / IXFS_DIRENTS_PER_BLOCK;
+    if (slot == total_entries) {
+        disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
+        if (disk_block != 0 && ixfs_read_block(vol, disk_block, slot_blk) != 0)
+            return 0;
+    }
+    new_ino = find_free_inode(vol);
+    if (new_ino == 0)
+        return 0;
+    if (type == IXFS_S_DIR && (dir_blk = ixfs_alloc_block(vol)) == 0)
+        return 0;
+    if (disk_block == 0) {                              /* the parent grows by a block */
+        const uint32_t grown = ixfs_extent_alloc(vol, parent_inode);
 
-    /* Initialize new inode */
-    struct ixfs_inode new_inode;
+        disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
+        if (grown == 0 || disk_block != grown) {
+            *parent_inode = parent_was;
+            ixfs_free_block(vol, grown);
+            ixfs_free_block(vol, dir_blk);
+            return 0;
+        }
+        memset(slot_blk, 0, sizeof(slot_blk));
+    }
+
+    /* From here a failure is one of the disk's: it is the last write (vol->failed). The name comes
+     * after what it names. */
     memset(&new_inode, 0, sizeof(new_inode));
     new_inode.i_mode = type | 0x01ED; /* rwxrwxr-x */
     new_inode.i_links = 1;
     new_inode.i_ctime = new_inode.i_mtime = new_inode.i_atime = (uint32_t)time(NULL);
-
     if (type == IXFS_S_DIR) {
-        /* Allocate a block for . and .. entries */
-        uint32_t dir_blk = ixfs_alloc_block(vol);
-        if (dir_blk == 0) return 0;
-
-        uint8_t blk[IXFS_BLOCK_SIZE];
-        memset(blk, 0, IXFS_BLOCK_SIZE);
-
-        struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)blk;
+        /* The . and .. entries */
+        memset(dir_data, 0, sizeof(dir_data));
+        de = (struct ixfs_dir_entry *)dir_data;
         de[0].d_inode = new_ino;
         strncpy(de[0].d_name, ".", IXFS_MAX_NAME - 1);
         de[1].d_inode = parent_ino;
         strncpy(de[1].d_name, "..", IXFS_MAX_NAME - 1);
-
-        vol_write_block(vol, dir_blk, blk);
+        vol_write_block(vol, dir_blk, dir_data);
 
         new_inode.i_extents[0].e_start = dir_blk;
         new_inode.i_extents[0].e_count = 1;
@@ -718,55 +750,14 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
         new_inode.i_blocks = 1;
         new_inode.i_size = 2 * sizeof(struct ixfs_dir_entry);
     }
+    ixfs_write_inode(vol, new_ino, &new_inode);
+    vol->sb.s_free_inodes--;
 
-    if (ixfs_write_inode(vol, new_ino, &new_inode) != 0)
-        return 0;
-
-    /* Add entry to parent directory */
-    uint32_t total_entries;
-    if (dir_slots(vol, parent_inode, &total_entries) != 0) return 0;
-    uint32_t slot = total_entries; /* append by default */
-
-    /* Look for a deleted slot to reuse */
-    for (uint32_t i = 0; i < total_entries; i++) {
-        uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
-        uint32_t blk_off = i % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
-        uint32_t disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
-        if (disk_block == 0) break;
-
-        uint8_t blk[IXFS_BLOCK_SIZE];
-        if (ixfs_read_block(vol, disk_block, blk) != 0) break;
-
-        struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)(blk + blk_off);
-        if (de->d_inode == 0) {
-            slot = i;
-            break;
-        }
-    }
-
-    /* Write the directory entry */
-    uint32_t blk_idx = slot / IXFS_DIRENTS_PER_BLOCK;
-    uint32_t blk_off = slot % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
-    uint32_t disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
-
-    if (disk_block == 0) {
-        /* Need to extend the parent directory */
-        disk_block = ixfs_extent_alloc(vol, parent_inode);
-        if (disk_block == 0) return 0;
-        uint8_t zblk[IXFS_BLOCK_SIZE];
-        memset(zblk, 0, IXFS_BLOCK_SIZE);
-        vol_write_block(vol, disk_block, zblk);
-    }
-
-    uint8_t blk[IXFS_BLOCK_SIZE];
-    if (ixfs_read_block(vol, disk_block, blk) != 0) return 0;
-
-    struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)(blk + blk_off);
+    de = (struct ixfs_dir_entry *)slot_blk + slot % IXFS_DIRENTS_PER_BLOCK;
     de->d_inode = new_ino;
     memset(de->d_name, 0, IXFS_MAX_NAME);
     strncpy(de->d_name, name, IXFS_MAX_NAME - 1);
-
-    vol_write_block(vol, disk_block, blk);
+    vol_write_block(vol, disk_block, slot_blk);
 
     /* Update parent inode size if we appended */
     if (slot >= total_entries)
@@ -836,15 +827,16 @@ int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
                     ixfs_free_block(vol, (uint32_t)(from + b));
             }
 
+            /* The name goes first. A failure then leaves an inode without a name, and never a name
+             * whose inode is free for the next file. */
+            de->d_inode = 0;
+            memset(de->d_name, 0, IXFS_MAX_NAME);
+            vol_write_block(vol, disk_block, blk);
+
             /* Zero the inode */
             memset(&victim, 0, sizeof(victim));
             ixfs_write_inode(vol, victim_ino, &victim);
             vol->sb.s_free_inodes++;
-
-            /* Clear directory entry */
-            de->d_inode = 0;
-            memset(de->d_name, 0, IXFS_MAX_NAME);
-            vol_write_block(vol, disk_block, blk);
 
             parent_inode->i_mtime = (uint32_t)time(NULL);
             ixfs_write_inode(vol, parent_ino, parent_inode);

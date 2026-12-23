@@ -510,7 +510,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] The backup a legacy partial entry rests on stays where recovery looks until a save is done
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
-- [x] Completion after the rebase: a save from `X.new` first reads each journal with a higher number again; one wrong read refuses the save (`test_fat32_hive_newer_journal_read_wrong`)
+- [x] Completion after the rebase: a save from `X.new` first reads each journal with a higher number again; one that keeps reading differently refuses the save (`test_fat32_hive_newer_journal_read_wrong`)
 - [x] Completion after the rebase: a start tries both newer pending journals before an older `X.new` (`HV_CUT_THRICE`)
 - [x] Reconciliation: a save from `X.new` also reads the hive and the backup again when a newer journal holds only some pages (`HV_ENTRY_OWN`, `HV_ENTRY_BAK_OWN`)
 - [x] Reconciliation: a journal whose number no save writes holds back no `X.new`, and a refused save has renamed nothing (`test_hive_own_file_beside_odd_journals`)
@@ -530,9 +530,14 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `186abe9f1`: Q182 and the registry page say that no other copy may have a higher number for a direct write
 - [x] Completion at `912083d52`: every hive file is read by one reader, which answers only with what two reads in a row gave alike (`hive_read_bytes`)
   - Redesign: replaces the separate second reads of a rejected journal, a backup, the hive and the file a save made, so no file or order can be left out
-  - Fault model: one wrong read of any sector, valid or not. Outside it: two reads wrong in the same way, and two or more wrong bytes inside a mark whose sector is else sound
+  - Fault model: one wrong read of any sector, valid or not. It holds for the folder's sectors and for sectors a write reads first, too. Outside it: two reads wrong in the same way, and two or more wrong bytes inside a mark whose sector is else sound
 - [x] Completion at `912083d52`: a start keeps the last save when the newest journal reads wrong once (`Hive: a journal read wrong at a start loads the last save`)
 - [x] Completion at `912083d52`: a newer system's hive under a journal that claims no page, or behind an older sector, holds the hive (`Hive: a newer system's hive read wrong is kept`)
+- [x] Completion at `889c168eb`: a mark is written with its whole page, so no sector of a journal is read back for it (`FAT32: the mark of a hive journal keeps its journal`)
+- [x] Completion at `889c168eb`: a name is absent only when two listings lack it, the second read from the device (`FAT32: a hive file hidden by one wrong read`)
+- [x] Completion at `889c168eb`: this section and the registry page say that a read that differs once is read again, and only a file that keeps differing holds the hive
+- [x] A folder that was not read for want of memory blames no hive file (`HIVE_NO_MEMORY`; `a start short of memory blames no file`)
+- [x] `no save loses the last state` fits the suite's time limit: every write cut with sound reads, and every read wrong with a rotating part of the cuts; the run names its slowest suites
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

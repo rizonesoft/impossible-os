@@ -1535,6 +1535,34 @@ static void test_watch_judge(const char *suite)
     }
 }
 
+/* The suites that took longest, longest first. A run that comes near its limit says here where
+ * the time went. */
+#define TEST_SLOW_KEPT 5u
+static struct { const char *name; uint32_t ms; } s_slow[TEST_SLOW_KEPT];
+
+static void test_note_slow(const char *name, uint32_t ms)
+{
+    uint32_t i = TEST_SLOW_KEPT;
+
+    while (i > 0 && s_slow[i - 1u].ms < ms) {
+        i--;
+        if (i + 1u < TEST_SLOW_KEPT)
+            s_slow[i + 1u] = s_slow[i];
+    }
+    if (i < TEST_SLOW_KEPT) {
+        s_slow[i].name = name;
+        s_slow[i].ms = ms;
+    }
+}
+
+static void test_report_slow(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < TEST_SLOW_KEPT && s_slow[i].ms >= 1000u; i++)
+        klog(LOG_INFO, "TEST", "slow suite: %u ms %s", (uint64_t)s_slow[i].ms, s_slow[i].name);
+}
+
 void test_runner_run(void)
 {
     uint64_t run_start = system_get_ticks();
@@ -1630,6 +1658,7 @@ void test_runner_run(void)
 
         uint32_t pre_pass = g_test_state.passed;
         uint32_t pre_fail = g_test_state.failed;
+        const uint64_t suite_start = system_get_ticks();
         uint32_t pre_skip = g_test_state.skipped;
         uint32_t pre_pend = g_test_state.pending;
 
@@ -1747,6 +1776,7 @@ void test_runner_run(void)
         copy_user_fail_task_filter_clear();
         copy_user_fail_max_injections_clear();
 
+        test_note_slow(s->name, (uint32_t)(system_get_ticks() - suite_start) * 10u);
         uint32_t suite_fails = g_test_state.failed - pre_fail;
 
         /* The [COUNT] record. This delta used to be computed and discarded on
@@ -1842,6 +1872,7 @@ void test_runner_run(void)
     }
 
     /* ---- Summary ---- */
+    test_report_slow();
     uint64_t run_ms   = (system_get_ticks() - run_start) * 10;
     uint64_t run_sec  = run_ms / 1000;
     uint64_t run_frac = (run_ms % 1000) / 100;

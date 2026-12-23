@@ -1059,7 +1059,7 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 ## 26. One rule at the FAT32 sector cache for a write that fails
 
-Still to run (2026-12-23): round 3 over the fixes of round 2 and of the later plan pass, performance, completion, then the stamp. Rounds 1 and 2 were answered and all 16 findings are fixed.
+Still to run (2026-12-23): the round over the fixes of round 12, performance, completion, then the stamp. Every finding of the rounds before is fixed.
 
 > **Spawned-by:** §24 (review)
 
@@ -1129,6 +1129,12 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 11: an overwrite, a write and a close need the whole name, long-name slots too (`FAT32: changes need the whole name`)
 - [x] Round 11: clusters not yet marked free fail the volume's flush, and no other file's close (`FAT32: an owed free fails no other close`)
 - [x] Round 11: the power-cut tests read a copy of the device's bytes, so the cache cannot write what is missing (`fx_after_power_cut`)
+- [x] Round 12 at `889c168eb`: a replace syncs the old name's removal before it switches the target's entry (`FAT32: a rename survives any write first`)
+- [x] Round 12: a long name is durable before its short entry goes live, and a rename's removal of the old name is synced (same test, three shapes)
+- [x] Round 12: what a sector owes is asked of the device, not of the cache's dirty mark (`scache_sector_owed`)
+- [x] Round 12: a name is owed by the file's own run of slots, not by any run with its checksum; truncate and set-attributes ask it too (`FAT32: changes need the whole name`)
+- [x] Round 12: a FAT sector's failed write is judged again by the bytes the device holds (`FAT32: an owed free fails no other close`)
+- [x] Round 12: a replace asks for a repair only over its own debts (`test_fat32_replace_asks_no_repair_for_others`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

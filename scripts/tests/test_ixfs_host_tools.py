@@ -54,6 +54,9 @@ class HostReader(unittest.TestCase):
         subprocess.run([*flags, "-o", cls.tmp / "mkfs", ROOT / "tools/mkfs-ixfs.c"], check=True, timeout=120)
         subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "read", mount / "test_ixfs_core.c",
                         mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
+        subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "writes",
+                        mount / "test_ixfs_writes.c", mount / "ixfs-core.c", mount / "ixfs-disk.c"],
+                       check=True, timeout=120)
         tree = cls.tmp / "tree"
         tree.mkdir()
         (tree / "before.txt").write_bytes(b"x" * 100)
@@ -178,6 +181,10 @@ class HostReader(unittest.TestCase):
         start = self.sb[7] * BLOCK
         self.assertEqual(path.read_bytes()[start:start + BLOCK], self.fresh[start:start + BLOCK],
                          "the blocks of a file its folder still names are free")
+        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
+        node = self.sb[9] * BLOCK + struct.unpack_from("<I", self.fresh, name - 4)[0] * 128
+        self.assertEqual(path.read_bytes()[node:node + 128], self.fresh[node:node + 128],
+                         "its folder still names it, and its inode is free")
 
     def write(self, length, change=(), limit=None):
         """Write `length` bytes over before.txt of a version 2 image: the exit code, what the writer
@@ -218,6 +225,23 @@ class HostReader(unittest.TestCase):
         self.assertIn("\ndelete -1\n", r.stdout, "a delete on a read-only volume says it is done")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(path.read_bytes(), self.fresh)
+
+        # and so does a write
+        r = subprocess.run([self.tmp / "read", path, "0", "before.txt", "100"], capture_output=True, text=True,
+                           timeout=8)
+        self.assertIn("\nwrote -1\n", r.stdout)
+        self.assertEqual((r.returncode, path.read_bytes()), (1, self.fresh))
+
+    def test_a_change_that_cannot_be_made_changes_nothing(self):
+        for case in ("no-bitmap", "no-such-inode", "full", "full-parent"):
+            with self.subTest(case=case):
+                path = self.tmp / "image"
+                before = self.version_2()
+                path.write_bytes(before)
+                r = subprocess.run([self.tmp / "writes", path, case], capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                if case != "full-parent":       # which made the files that fill the folder
+                    self.assertEqual(path.read_bytes(), bytes(before))
 
     def test_the_longest_folder_ends(self):
         """2^32 slots less one block, all in a hole: the reader says it cannot be read, and stops."""
@@ -293,7 +317,8 @@ class HostReader(unittest.TestCase):
         self.assertIn("superblock is damaged", self.refused(image))
 
     def test_a_layout_the_kernel_refuses_opens_nothing(self):
-        for field, value in ((9, self.sb[8] + 1), (8, 2), (9, 0), (JOURNAL_BLOCKS, self.sb[JOURNAL_BLOCKS] + 2),
+        for field, value in ((2, 8192), (9, self.sb[8] + 1), (8, 2), (9, 0),
+                             (JOURNAL_BLOCKS, self.sb[JOURNAL_BLOCKS] + 2),
                              (3, self.sb[3] + 1), (7, 0), (18, self.sb[18] + 1), (TABLE + 1, self.sb[TABLE + 1] + 1)):
             with self.subTest(field=field, value=value):
                 image = bytearray(self.fresh)

@@ -255,7 +255,8 @@ static int fat32_name_owed(struct fat32_volume *vol, const struct fat32_file *f)
 {
     if (f->dirent_cluster < 2 || f->dirent_cluster > fat32_last_cluster(vol))
         return 0;
-    return fat32_name_still_owed(vol, cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u,
+    return fat32_name_still_owed(vol, f->dir_cluster,
+                                 cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u,
                                  f->dirent_offset % 512u, f->sfn);
 }
 
@@ -1158,24 +1159,42 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
     return found;
 }
 
-/* VFS_NAME_* for `name` in `node`, by its long or its 8.3 spelling: every
- * window of the listing is read under one hold of the volume lock, so a name
- * deleted meanwhile cannot move another past the walk. */
-static int fat32_name_state(struct vfs_node *node, const char *name)
+/* Whether the listing of `dir_cluster` has `name`, by its long or its 8.3
+ * spelling: 0 when it does, 1 when it ends without it, -1 when it could not
+ * be read. Under the volume lock. */
+static int fat32_listing_has(struct fat32_volume *vol, uint32_t dir_cluster, const char *name)
 {
-    struct fat32_volume *vol = vol_from_node(node);
-    uint32_t dir_cluster = vol ? dir_cluster_from_node(node) : 0;
     struct fat32_file *slot = (struct fat32_file *)0;
     char shown[FAT32_SFN_STR];
     uint32_t i;
     int rc;
 
-    if (!dir_cluster || fat32_lock(vol) != 0)
-        return VFS_NAME_UNKNOWN;
     for (i = 0; (rc = fat32_dir_listing_at(vol, dir_cluster, i, &slot)) == 0; i++) {
         fat32_short_name_to_str(slot->sfn, shown);
         if (fat32_strcasecmp(slot->node.name, name) || fat32_strcasecmp(shown, name))
             break;
+    }
+    return rc;
+}
+
+/* VFS_NAME_* for `name` in `node`: every window of the listing is read under
+ * one hold of the volume lock, so a name deleted meanwhile cannot move another
+ * past the walk. A caller acts on a name being absent, and one sector read
+ * wrong can end a listing early and stay cached: so ABSENT is what two
+ * listings say, the second read from the device. */
+static int fat32_name_state(struct vfs_node *node, const char *name)
+{
+    struct fat32_volume *vol = vol_from_node(node);
+    uint32_t dir_cluster = vol ? dir_cluster_from_node(node) : 0;
+    int rc;
+
+    if (!dir_cluster || fat32_lock(vol) != 0)
+        return VFS_NAME_UNKNOWN;
+    rc = fat32_listing_has(vol, dir_cluster, name);
+    if (rc > 0) {
+        fat32_dir_names_changed(vol, dir_cluster);
+        scache_forget_clean(vol);
+        rc = fat32_listing_has(vol, dir_cluster, name);
     }
     fat32_unlock(vol);
     return rc == 0 ? VFS_NAME_PRESENT : rc > 0 ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
@@ -1470,7 +1489,8 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
             return -1;
         /* A larger size is zeros the file holds on disk, as on Windows and
          * Linux: an entry whose size outruns its chain is corrupt. */
-        rc = (new_size > f->file_size) ? fat32_grow_zero(vol, f, node, (uint32_t)new_size) : 0;
+        rc = fat32_name_owed(vol, f) ? -1       /* before any cluster is taken for it */
+           : (new_size > f->file_size) ? fat32_grow_zero(vol, f, node, (uint32_t)new_size) : 0;
         if (rc == 0)
             rc = fat32_truncate_file(vol, f, (uint32_t)new_size);
         if (rc == 0) {
@@ -1534,7 +1554,8 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
     if (fat32_lock(vol) != 0)
         return 0;   /* the chain stays allocated: lost space for repair, never reused */
     fat32_free_chain(vol, old_chain);
-    if (scache_flush_all(vol) != 0) {
+    (void)scache_flush(vol);
+    if (scache_fat_owed(vol)) {     /* a directory sector owed is another change's */
         fat32_ask_repair(vol);
         klog(LOG_WARN, "fat32", "replace: freeing the chain at cluster %u did not reach the device",
              (uint64_t)old_chain);

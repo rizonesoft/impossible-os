@@ -135,6 +135,10 @@ static void test_fsck_sb_zero_total_blocks(void)
     sb.s_checksum = ixfs_superblock_crc(&sb);
     TEST_ASSERT(ixfs_fsck_check_superblock(&sb) >= 1,
                 "total_blocks==0 rejected");
+    fsck_make_valid_sb(&sb);
+    sb.s_total_blocks = 1ull << 32;     /* a block number has 32 bits */
+    sb.s_checksum = ixfs_superblock_crc(&sb);
+    TEST_ASSERT(ixfs_fsck_check_superblock(&sb) >= 1, "more blocks than a block number reaches rejected");
 }
 
 static void test_fsck_sb_bad_root_inode(void)

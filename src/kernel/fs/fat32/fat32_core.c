@@ -494,6 +494,27 @@ struct scache_watch {
     int      is;
 };
 
+static int scache_is_fat(const struct fat32_volume *vol, const scache_entry_t *e)
+{
+    return e->sector - vol->bpb.first_fat_sector < vol->bpb.num_fats * vol->bpb.fat_size_sectors;
+}
+
+/* 1 when all that a FAT sector has over the device's copy of it is clusters marked free. The
+ * bytes say so, not the changes that led to them: an allocation taken back leaves nothing a
+ * file needs. */
+static int scache_only_frees(const struct fat32_volume *vol, const scache_entry_t *e, const uint8_t *disk)
+{
+    const uint32_t *mine = (const uint32_t *)e->data, *there = (const uint32_t *)disk;
+    uint32_t i;
+
+    if (!scache_is_fat(vol, e))
+        return 0;
+    for (i = 0; i < 128u; i++)
+        if (mine[i] != there[i] && (mine[i] & 0x0FFFFFFFu) != FAT32_FREE)
+            return 0;
+    return 1;
+}
+
 static int scache_write_back(struct fat32_volume *vol, int all, struct scache_watch *watch)
 {
     uint8_t disk[512];
@@ -515,6 +536,8 @@ static int scache_write_back(struct fat32_volume *vol, int all, struct scache_wa
         left = scache_after_failure(vol, e, 1, disk, &seen);
         if (left == SCACHE_LANDED)
             continue;
+        if (seen)
+            e->reclaim = (uint8_t)scache_only_frees(vol, e, disk);
         if (watch && e->sector == watch->sector) {
             watch->is = seen ? SCACHE_IS_READ : SCACHE_IS_UNKNOWN;
             if (seen)
@@ -559,11 +582,25 @@ void scache_told(struct fat32_volume *vol, uint32_t sector)
         e->told = 1;
 }
 
-int scache_sector_dirty(struct fat32_volume *vol, uint32_t sector)
+int scache_sector_owed(struct fat32_volume *vol, uint32_t sector)
 {
-    const scache_entry_t *e = scache_lookup(vol, sector);
+    scache_entry_t *e = scache_lookup(vol, sector);
+    uint8_t disk[512];
+    int seen;
 
-    return e && e->dirty;
+    if (!e || !e->dirty)
+        return 0;
+    return e->dirty == SCACHE_MEMORY_ONLY || scache_after_failure(vol, e, 0, disk, &seen) != SCACHE_LANDED;
+}
+
+int scache_fat_owed(const struct fat32_volume *vol)
+{
+    int i;
+
+    for (i = 0; i < SCACHE_SLOTS; i++)
+        if (vol->cache[i].valid && vol->cache[i].dirty && scache_is_fat(vol, &vol->cache[i]))
+            return 1;
+    return 0;
 }
 
 void scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector)
@@ -592,10 +629,7 @@ int scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t 
     return scache_entry_owed(vol, sector, offset);
 }
 
-/* 1 when a live long-name slot in the cache with the checksum `sum` is not on the device. The
- * checksum binds a slot to its short entry; another file's may equal it, and is then waited for
- * too, while the device refuses its sector. */
-static int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)
+int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)
 {
     uint8_t disk[512];
     uint32_t i, at;
@@ -621,18 +655,6 @@ static int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)
     return 0;
 }
 
-int fat32_name_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset, const uint8_t sfn[11])
-{
-    const uint8_t sum = fat32_lfn_checksum(sfn);
-
-    if (scache_entry_still_owed(vol, sector, offset))
-        return 1;
-    if (!scache_long_name_owed(vol, sum))
-        return 0;
-    (void)scache_flush(vol);
-    return scache_long_name_owed(vol, sum);
-}
-
 /* The sync itself takes no lock of this volume. It leaves dirty_since_sync alone: that belongs
  * to fat32_device_sync, whose sync_mutex is not taken here. */
 int fat32_device_order(struct fat32_volume *vol)
@@ -655,6 +677,16 @@ static void scache_forget_cluster(struct fat32_volume *vol, uint32_t cluster)
             e->dirty = 0;
         }
     }
+}
+
+/* Read again what is only cached: the next lookup of a sector with nothing owed asks the device. */
+void scache_forget_clean(struct fat32_volume *vol)
+{
+    int i;
+
+    for (i = 0; i < SCACHE_SLOTS; i++)
+        if (!vol->cache[i].dirty)
+            vol->cache[i].valid = 0;
 }
 
 void scache_invalidate(struct fat32_volume *vol)

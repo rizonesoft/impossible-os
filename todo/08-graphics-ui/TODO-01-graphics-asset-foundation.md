@@ -434,6 +434,8 @@ Impossible Brand publishes the art as a pack pinned by commit ([brand split desi
   - Check 42 refuses a destination outside `resources/`, two mappings that overlap, a destination that holds `resources/fonts` or `resources/boot`, and a copy whose tree differs from the pinned one at any mapped destination
   - `--pull impossible-brand` replaces only the mapped destinations; every other file under `resources/` keeps its bytes
 - [ ] Register `impossible-brand` (repository `ImpossibleBrand`, kind `brand`) with this section as its import section, carrying `**Import:** impossible-brand`
+  - Pin `brand-2026.12.23.2` (`26bd494b0af3de8ab28312e3359d1be5884177b0`) or later: its `folder_fonts` icon (16, 24 and 48 px) goes to the Fonts folder, and `app_fonts` stays the program's
+  - **Requested-by:** impossible/brand 1798039717349478-7d7925
 - [ ] Mark §8, §9 and §10 `**Moved:** impossible-brand` with their rows under `moved` in `todo/imports.json`
   - As the app sections were closed behind their import on 2026-11-23; their items are then kept in Impossible Brand's roadmap
   - The inventory item of §9 stays here with §11

@@ -48,7 +48,7 @@ static int fat32_dir_publish(struct fat32_volume *vol, uint32_t dir_cluster,
 
     if (fat32_dir_stage(vol, dir_cluster, name, de, loc) != 0)
         return FAT32_ENTRY_NOT_LANDED;
-    rc = fat32_dir_commit(vol, loc);
+    rc = fat32_dir_commit(vol, loc, 0);
     if (rc == FAT32_ENTRY_NOT_LANDED)
         (void)fat32_dir_discard_entries(vol, loc);
     else
@@ -304,8 +304,9 @@ static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir,
  *
  * scache_flush hands the phases to the device in turn. One with a volatile cache may
  * still make them durable in another order: the two entries both ways round leave what a
- * crash between them does, the switch waits for src's data and chain, and the free for the
- * switch (fat32_device_order).
+ * crash between them does, so the switch waits for src's data and chain and then for the end
+ * of src's entry, unless one sector holds both entries, and the free for the switch
+ * (fat32_device_order).
  *
  * A case-only difference between the requested name and dst's stored long name
  * keeps the stored spelling. */
@@ -322,7 +323,7 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
                          dst->de.first_cluster_lo;
     uint8_t sector_buf[512];
     char *kept = (char *)0;   /* dst's own name, for src's open node */
-    int j, landed, rc = -1;
+    int j, landed = FAT32_ENTRY_NOT_LANDED, rc = -1;
 
     if ((src->de.attr | dst->de.attr) & FAT32_ATTR_DIRECTORY) {
         klog(LOG_WARN, "fat32", "rename replace-existing: directory; refused");
@@ -370,15 +371,18 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     switched.de = src->de;
     for (j = 0; j < 11; j++)
         switched.de.name[j] = dst->de.name[j];
-    landed = fat32_dir_rewrite_entry(vol, &switched) != 0 ? FAT32_ENTRY_NOT_LANDED
-           : fat32_dir_flush_loc(vol, dst, &dst->de, &switched.de);
+    if (fat32_dir_same_sector(src, dst) || fat32_device_order(vol) == 0) {
+        landed = fat32_dir_rewrite_entry(vol, &switched) != 0 ? FAT32_ENTRY_NOT_LANDED
+               : fat32_dir_flush_loc(vol, dst, &dst->de, &switched.de);
+        if (landed == FAT32_ENTRY_NOT_LANDED)
+            fat32_dir_put_back(vol, dst);
+    }
     fat32_dir_names_changed(vol, src->dir);
     fat32_dir_names_changed(vol, dst->dir);
     if (landed == FAT32_ENTRY_NOT_LANDED) {
         struct fat32_dir_entry gone = src->de;
 
         gone.name[0] = 0xE5;
-        fat32_dir_put_back(vol, dst);
         if (fat32_dir_rewrite_entry(vol, src) == 0 &&
             fat32_dir_flush_loc(vol, src, &gone, &src->de) == FAT32_ENTRY_LANDED) {
             klog(LOG_WARN, "fat32", "rename: destination entry not switched; nothing changed");
@@ -492,7 +496,7 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     }
     if (recorded)
         recorded = fat32_rename_record_write(vol, src, &pub);
-    landed = fat32_dir_commit(vol, &pub);
+    landed = fat32_dir_commit(vol, &pub, 1);
     if (landed == FAT32_ENTRY_NOT_LANDED) {
         (void)fat32_dir_discard_entries(vol, &pub);
         klog(LOG_WARN, "fat32", "rename: entries for '%s' did not reach the device; nothing changed", new_name);
@@ -510,7 +514,10 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     if (!fat32_needs_lfn(new_name))
         fat32_short_name_to_str(pub.de.name, alias);
     fat32_open_slot_renamed(vol, dir_cluster, src, &pub, fat32_needs_lfn(new_name) ? new_name : alias);
-    if (fat32_dir_remove_entries(vol, src) != FAT32_ENTRY_LANDED) {
+    /* Nor may a change made through the new name become durable before the removal, unless one
+     * sector holds both: the two entries would then disagree, and no repair picks one. */
+    if (fat32_dir_remove_entries(vol, src) != FAT32_ENTRY_LANDED ||
+        (!fat32_dir_same_sector(src, &pub) && fat32_device_order(vol) != 0)) {
         /* The removal may have reached the device although it reported failure, and
          * the new entries already have. Taking them back could land before the old
          * entry's restoration and leave the file with no name, so they stay. */
@@ -609,10 +616,11 @@ int fat32_rename_open(struct fat32_volume *vol, const struct fat32_file *f, cons
     return fat32_rename_entry(vol, f->dir_cluster, &src, f->node.name, new_name, flags);
 }
 
-/* Set the size of the file whose short entry is at `off` of `buf`, as read from `sector`,
+/* Set the size of the file whose short entry is at `off` of `buf`, as read from `sector` of
+ * the directory `dir_cluster`,
  * and free what a shrink leaves over. 0, or -1 with nothing changed. */
-static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t off, uint8_t *buf,
-                          uint32_t new_size)
+static int truncate_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t off,
+                          uint8_t *buf, uint32_t new_size)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
@@ -682,7 +690,7 @@ static int truncate_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
         de->first_cluster_lo = 0;
     }
     de->file_size = new_size;
-    if (fat32_dir_change_entry(vol, sector, (uint32_t)((uint8_t *)de - buf), &was, buf) !=
+    if (fat32_dir_change_entry(vol, dir_cluster, sector, (uint32_t)((uint8_t *)de - buf), &was, buf) !=
         FAT32_ENTRY_LANDED) {
         fat32_run_list_free(&runs);
         return -1;
@@ -737,7 +745,7 @@ int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     sector = cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u;
     if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0)
-        rc = truncate_entry(vol, sector, loc.byte_offset % 512u, buf, new_size);
+        rc = truncate_entry(vol, dir_cluster, sector, loc.byte_offset % 512u, buf, new_size);
     kfree(buf);
     return rc;
 }
@@ -751,7 +759,7 @@ int fat32_truncate_file(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     if (!buf)
         return -1;
     if (fat32_own_entry(vol, f, buf, &sector, &off) == 0)
-        rc = truncate_entry(vol, sector, off, buf, new_size);
+        rc = truncate_entry(vol, f->dir_cluster, sector, off, buf, new_size);
     kfree(buf);
     return rc;
 }
@@ -882,7 +890,7 @@ int fat32_set_basic(struct fat32_volume *vol, const struct fat32_file *f, const 
         filetime_to_dos_datetime(filetime_from_unix_seconds(atime_p->seconds), tz_bias, &date, &time);
         de->access_date = date;
     }
-    rc = fat32_dir_change_entry(vol, sector, (uint32_t)((uint8_t *)de - buf), &was, buf) ==
+    rc = fat32_dir_change_entry(vol, f->dir_cluster, sector, (uint32_t)((uint8_t *)de - buf), &was, buf) ==
          FAT32_ENTRY_LANDED ? 0 : -1;
     /* Attributes and times only: the names and their windows stand. */
     if (attributes != 0 && vol->dir_cached_cluster == f->dir_cluster)

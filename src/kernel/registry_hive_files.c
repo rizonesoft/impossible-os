@@ -932,14 +932,25 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
         hive_copy_path(path, (enum hive_copy)c, at);
         /* A save reads the body of a journal or backup only when it comes to need it; a start
          * reads all, so that a file that does not read at two starts is set aside. */
-        set->rc[c] = hive_read_bytes(at, &set->at[c],
-                                     !kept && c != HIVE_COPY_MAIN ? HIVE_READ_HEAD : HIVE_READ_USED, 0);
+        const int mode = !kept && c != HIVE_COPY_MAIN ? HIVE_READ_HEAD : HIVE_READ_USED;
+
+        set->rc[c] = hive_read_bytes(at, &set->at[c], mode, 0);
+        if (set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY) {
+            const uint64_t refused = hive_refused();
+            const int state = vfs_name_state(at);
+
+            if (state == VFS_NAME_ABSENT) {
+                set->rc[c] = HIVE_NONE;
+                set->absent |= 1u << c;
+            } else if (state == VFS_NAME_PRESENT && !set->at[c].buf && set->at[c].size == 0) {
+                /* It did not open, and is there: the listing that hid it was read wrong. */
+                set->rc[c] = hive_read_bytes(at, &set->at[c], mode, 0);
+            } else if (state == VFS_NAME_UNKNOWN && hive_refused() != refused) {
+                set->rc[c] = HIVE_NO_MEMORY;    /* the folder was not read for want of memory */
+            }
+        }
         if (!kept && c != HIVE_COPY_MAIN && set->rc[c] == HIVE_WHOLE)
             set->part |= 1u << c;
-        if ((set->rc[c] == HIVE_UNREAD || set->rc[c] == HIVE_NO_MEMORY) && vfs_name_state(at) == VFS_NAME_ABSENT) {
-            set->rc[c] = HIVE_NONE;
-            set->absent |= 1u << c;
-        }
     }
     if (kept)
         *kept = hive_keep_unread(set);
@@ -980,10 +991,12 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
         set->unsure = 1;
 }
 
-/* Note in the journal COPY that the hive file has what it holds, or a later save. */
-static int hive_log_installed(const char *hive, uint32_t copy)
+/* Note in the journal COPY, and in its header LOG, that the hive file has what it holds, or a
+ * later save. The whole page is written, from LOG, which this save made or two reads gave alike:
+ * a write of the mark alone has the file system read the rest of its sector, and one read gone
+ * wrong would then be written back over the journal. */
+static int hive_log_installed(const char *hive, uint32_t copy, hive_log_header_t *log)
 {
-    const uint32_t yes = HIVE_LOG_INSTALLED;
     char path[HIVE_PATH_MAX];
     hive_file_t f;
     int rc;
@@ -991,10 +1004,13 @@ static int hive_log_installed(const char *hive, uint32_t copy)
     hive_copy_path(hive, (enum hive_copy)copy, path);
     if (hive_open(&f, path, VFS_O_WRITE) != 0)
         return -1;
-    rc = hive_write_at(f.node, (uint32_t)__builtin_offsetof(hive_log_header_t, installed), 4u, &yes);
+    log->installed = HIVE_LOG_INSTALLED;        /* outside its sum */
+    rc = hive_write_at(f.node, 0, HIVE_PAGE_SIZE, log);
     if (rc == 0)
         rc = vfs_flush(f.node);
     hive_close(&f);
+    if (rc != 0)
+        log->installed = 0;
     return rc == 0 ? 0 : -1;
 }
 
@@ -1024,11 +1040,8 @@ int hive_set_installed(hive_set_t *set)
     for (i = 0, copy = set->newer; i < 2u && rc == 0; i++, copy = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - copy) {
         hive_log_header_t *log = (hive_log_header_t *)hive_set_log(set, copy);
 
-        if (log && !hive_log_marked(log) && log->sequence <= done) {
-            rc = hive_log_installed(set->path, copy);
-            if (rc == 0)
-                log->installed = HIVE_LOG_INSTALLED;    /* as on the disk: outside its sum */
-        }
+        if (log && !hive_log_marked(log) && log->sequence <= done)
+            rc = hive_log_installed(set->path, copy, log);
     }
     return rc;
 }
@@ -1537,7 +1550,7 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from
     hive_header_t *hdr = hive_image_header(img);
     const uint32_t to = hive_save_target(set, from);
     const uint32_t other = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - to;
-    const hive_log_header_t *before = hive_set_log(set, other);
+    hive_log_header_t *before = (hive_log_header_t *)hive_set_log(set, other);
     const uint64_t last = hive_last_sequence(set);
     char path[HIVE_PATH_MAX];
 
@@ -1575,8 +1588,8 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from
         klog(LOG_ERROR, "hive", "Write failed for '%s'", set->path);
         return -1;
     }
-    if (hive_log_installed(set->path, to) != 0 ||
-        (before && !hive_log_marked(before) && hive_log_installed(set->path, other) != 0)) {
+    if (hive_log_installed(set->path, to, log) != 0 ||
+        (before && !hive_log_marked(before) && hive_log_installed(set->path, other, before) != 0)) {
         klog(LOG_ERROR, "hive", "'%s' is written, its journal not finished", set->path);
         return -1;
     }

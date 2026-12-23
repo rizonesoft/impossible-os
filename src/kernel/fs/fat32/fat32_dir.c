@@ -714,13 +714,14 @@ int fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
     return __builtin_memcmp(there, before, sizeof(*before)) == 0 ? FAT32_ENTRY_NOT_LANDED : FAT32_ENTRY_UNKNOWN;
 }
 
-int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
+int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t offset,
                            const struct fat32_dir_entry *was, uint8_t *buf)
 {
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[offset];
     int landed;
 
-    if (scache_entry_still_owed(vol, sector, offset) || fat32_write_dir_sector(vol, sector, buf) != 0)
+    if (fat32_name_still_owed(vol, dir_cluster, sector, offset, was->name) ||
+        fat32_write_dir_sector(vol, sector, buf) != 0)
         return FAT32_ENTRY_NOT_LANDED;
     landed = fat32_dir_flush_entry(vol, sector, offset, was, de);
     if (landed != FAT32_ENTRY_LANDED) {
@@ -738,9 +739,15 @@ int fat32_dir_flush_loc(struct fat32_volume *vol, const struct fat32_dirent_loc 
                                  loc->byte_offset % 512u, before, after);
 }
 
-int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
+int fat32_dir_same_sector(const struct fat32_dirent_loc *a, const struct fat32_dirent_loc *b)
+{
+    return a->cluster == b->cluster && a->byte_offset / 512u == b->byte_offset / 512u;
+}
+
+int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *loc, int ordered)
 {
     struct fat32_dir_entry dead = loc->de;
+    int split = loc->run_cluster != loc->cluster || loc->run_offset / 512u != loc->byte_offset / 512u;
 
     dead.name[0] = 0xE5;
     if (dir_mark_run_live(vol, loc) != 0)
@@ -748,6 +755,7 @@ int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *lo
     /* The short entry publishes the whole run, so it goes last and alone: landing
      * before a long-name slot, it would leave the file under a bare 8.3 alias. */
     if ((loc->run_entries > 1u && scache_flush(vol) != 0) ||
+        (ordered && split && fat32_device_order(vol) != 0) ||
         dir_set_first_byte(vol, loc->cluster, loc->byte_offset, loc->de.name[0]) != 0)
         return FAT32_ENTRY_NOT_LANDED;
     return fat32_dir_flush_loc(vol, loc, &dead, &loc->de);
@@ -936,6 +944,23 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
     if (dir_lookup(vol, f->dir_cluster, (const char *)0, &at, loc) != 1)
         return -1;
     return dirent_is_file((const uint8_t *)&loc->de, 0, f) ? 0 : -1;
+}
+
+int fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector,
+                          uint32_t offset, const uint8_t sfn[11])
+{
+    const uint32_t from_data = sector - cluster_to_sector(vol, 2u);
+    struct fat32_dirent_loc at = { 0 }, own;
+
+    if (scache_entry_still_owed(vol, sector, offset))
+        return 1;
+    if (!scache_long_name_owed(vol, fat32_lfn_checksum(sfn)))
+        return 0;
+    /* A slot like this file's is owed. Its own run, before its entry in its directory, tells
+     * whether it is this file's. */
+    at.cluster = from_data / vol->bpb.sectors_per_cluster + 2u;
+    at.byte_offset = from_data % vol->bpb.sectors_per_cluster * 512u + offset;
+    return dir_lookup(vol, dir_cluster, (const char *)0, &at, &own) != 1 || fat32_dir_run_still_owed(vol, &own);
 }
 
 int fat32_entry_misplaced(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t first)
@@ -2447,7 +2472,7 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
             de->file_size = new_size;
             fat32_stamp_modify(de);
         }
-        rc = fat32_dir_change_entry(vol, sector, off, &was, buf);
+        rc = fat32_dir_change_entry(vol, f->dir_cluster, sector, off, &was, buf);
         rc = rc == FAT32_ENTRY_LANDED ? 0 : rc == FAT32_ENTRY_NOT_LANDED ? -1 : FAT32_LINK_UNSURE;
         if (rc == FAT32_LINK_UNSURE)
             fat32_ask_repair(vol);   /* the caller keeps the cluster: fsck reclaims it */
@@ -2517,13 +2542,13 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     /* The file's name is settled first, once: with some of it still owed the overwrite would be
      * reported for a name a power cut loses, and is refused. What the sector owes after that is
      * another entry's. */
-    if (fat32_name_still_owed(vol, sector, off, was.name)) {
+    if (fat32_name_still_owed(vol, f->dir_cluster, sector, off, was.name)) {
         kfree(buf);
         fat32_dir_listing_drop(vol);
         return -1;
     }
-    owed_before = scache_sector_dirty(vol, sector);
-    landed = fat32_dir_change_entry(vol, sector, off, &was, buf);
+    owed_before = scache_sector_owed(vol, sector);
+    landed = fat32_dir_change_entry(vol, f->dir_cluster, sector, off, &was, buf);
     if (landed != FAT32_ENTRY_LANDED) {
         if (landed == FAT32_ENTRY_UNKNOWN) {
             /* The old entry stays for lookups only. The repair settles it, not a flush: left owed
@@ -2566,7 +2591,7 @@ int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32
         was = *de;
         de->file_size = new_size;
         fat32_stamp_modify(de);
-        rc = fat32_dir_change_entry(vol, sector, off, &was, buf) == FAT32_ENTRY_LANDED ? 0 : -1;
+        rc = fat32_dir_change_entry(vol, f->dir_cluster, sector, off, &was, buf) == FAT32_ENTRY_LANDED ? 0 : -1;
     }
     kfree(buf);
     return rc;

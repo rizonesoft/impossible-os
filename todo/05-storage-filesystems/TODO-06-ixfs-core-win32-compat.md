@@ -126,6 +126,10 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Round 7: the host tool frees no block for a hole or for bytes kept in an inode, and the longest folder ends (`test_ixfs_host_tools.py`)
 - [x] Round 7: the host tool makes no write after one that failed, and every change then returns failure (`a write that fails is reported and is the last`)
 - [x] Round 8 at `912083d52`: the host tool reports a write that fails part way, and a full volume keeps and reports the bytes that fit (`test_ixfs_host_tools.py`)
+- [x] Round 9 at `889c168eb`: the host tool's create takes its slot, inode and blocks before its first write, so a refusal changes nothing (`test_ixfs_writes.c`)
+- [x] Round 9: a volume whose bitmap did not load takes no change, and a write of an inode there is none of is reported (same test)
+- [x] Round 9: a delete takes the name away before it frees the inode, so a failed write leaves no name on a free inode (`test_ixfs_host_tools.py`)
+- [x] Round 9: tests refuse another block size and a volume with more blocks than a block number reaches
 - [x] Round 8: the host tool refuses each change of a read-only volume, or after an inode it could not read, before it starts
 - [x] Round 8: a block with no checksum entry is neither read nor written on a version 3 volume (`IXFS: a block without a checksum entry is refused`)
 - [x] Round 8: the shared rules refuse another block size, and the check a volume of more blocks than 32 bits count (`ixfs_layout_sound`)

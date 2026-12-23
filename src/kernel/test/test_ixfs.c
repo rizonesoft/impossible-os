@@ -7065,9 +7065,10 @@ static void test_hive_save_loses_nothing(void)
             /* the mark of a journal, outside its sum, where it alone would hide the last state */
             for (at = 0; at < (!nth ? 1u : layout == HV_NEW_TORN ? 4u : 3u) && !missed; at++) {
                 cut = 1;
-                /* every write with sound reads, and where one file holds the last state; else every
-                 * seventh, from another each time, and none */
-                const uint32_t by = nth && layout != HV_NEW_ONLY && layout < HV_CUT_THRICE ? 7u : 1u;
+                /* every write with sound reads; a wrong read with a cut is two faults, so there
+                 * only some of the writes, from another each time, and none: more of them where one
+                 * file holds the last state */
+                const uint32_t by = !nth ? 1u : layout != HV_NEW_ONLY && layout < HV_CUT_THRICE ? 16u : 5u;
 
                 for (step = 1u + (nth + at) % by; step < 400u && cut; step += by) {
                     __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);

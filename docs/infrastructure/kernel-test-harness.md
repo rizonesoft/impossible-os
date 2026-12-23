@@ -66,6 +66,8 @@ The run ends with the runner's summary line, printed by [`test_runner.c`](../../
 === N tests passed, 0 failed, S skipped, P pending, L leaked, Q quota-leaked (T s) ===
 ```
 
+The lines before it, `slow suite: N ms <name>`, name the suites that took a second or longer, at most five, longest first. Look there first when a run comes near its time limit.
+
 A minimal suite looks like this:
 
 ```c

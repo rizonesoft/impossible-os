@@ -422,8 +422,15 @@ int      scache_has_room(const struct fat32_volume *vol, int slots);
 /* The writer of the directory sector knows its bytes may not land: no later flush of
  * another operation fails over them. */
 void     scache_told(struct fat32_volume *vol, uint32_t sector);
-/* 1 when the cache holds a change of `sector`. */
-int      scache_sector_dirty(struct fat32_volume *vol, uint32_t sector);
+/* 1 when the cache holds a change of `sector` that the device is not known to have. Bytes put
+ * back to what the device holds are none. */
+int      scache_sector_owed(struct fat32_volume *vol, uint32_t sector);
+/* 1 when a FAT sector is not yet written. */
+int      scache_fat_owed(const struct fat32_volume *vol);
+/* 1 when a live long-name slot in the cache with the checksum `sum` is not on the device. The
+ * slot may be another file's with the same checksum: a filter, which costs no device I/O while
+ * nothing is owed. */
+int      scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum);
 /* scache_keep_in_memory for one sector: lookups go on seeing its bytes, and no flush counts it. */
 void     scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector);
 /* 1 when the 32-byte entry at `offset` of the directory sector is in the cache and not known
@@ -434,14 +441,17 @@ int      scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t o
  * not land would leave the device with neither the old entry nor the new, which reads as torn. */
 int      scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
 /* 1 when the device is not known to have the whole name of a file, after another try: its short
- * entry `sfn` at `sector` and `offset`, or a long-name slot bound to that entry. What reports a
- * file's change as done asks this first: without its name, a power cut loses the file. */
-int      fat32_name_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset, const uint8_t sfn[11]);
+ * entry `sfn` at `sector` and `offset` of the directory `dir_cluster`, or a slot of its long
+ * name. What reports a file's change as done asks this first: without its name, a power cut
+ * loses the file. */
+int      fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector,
+                               uint32_t offset, const uint8_t sfn[11]);
 /* What the device was handed before this call is durable before anything handed to it after.
  * Under the volume lock; 0 when so. */
 int      fat32_device_order(struct fat32_volume *vol);
 int      fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void *buf);
 void     scache_invalidate(struct fat32_volume *vol);
+void     scache_forget_clean(struct fat32_volume *vol);
 
 /* Sector I/O */
 int      fat32_read_sector(struct fat32_volume *vol, uint32_t sector,
@@ -669,11 +679,15 @@ int      fat32_dir_rewrite_entry(struct fat32_volume *vol,
 #define FAT32_ENTRY_LANDED      0
 #define FAT32_ENTRY_NOT_LANDED  (-1)
 #define FAT32_ENTRY_UNKNOWN     (-2)
-/* Write `buf`, the sector with one entry changed from `was`, and say whether the device has the
- * change. Unless it has, the entry is put back as it was, owed to the device. */
 int      fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
-int      fat32_dir_change_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
+/* Write `buf`, a sector of the directory `dir_cluster` with one entry changed from `was`, and say
+ * whether the device has the change. Unless it has, the entry is put back as it was, owed to the
+ * device. Every change of a live file's entry comes through here, and is refused, with nothing
+ * written, while some of the file's name is owed. */
+int      fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t offset,
                                 const struct fat32_dir_entry *was, uint8_t *buf);
+/* 1 when one sector holds the short entries of both: one write changes both. */
+int      fat32_dir_same_sector(const struct fat32_dirent_loc *a, const struct fat32_dirent_loc *b);
 int      fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
                                const struct fat32_dir_entry *before, const struct fat32_dir_entry *after);
 int      fat32_dir_flush_loc(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
@@ -720,9 +734,10 @@ int      fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
                          const char *name, const struct fat32_dir_entry *de,
                          struct fat32_dirent_loc *loc);
 /* Make a staged entry live on the device, its run first: FAT32_ENTRY_LANDED, _NOT_LANDED (no
- * reader of the device sees it; discard it), or _UNKNOWN. */
-int      fat32_dir_commit(struct fat32_volume *vol,
-                          const struct fat32_dirent_loc *loc);
+ * reader of the device sees it; discard it), or _UNKNOWN. With `ordered` a run in more than one
+ * sector is durable before its short entry is written: a power cut then leaves no bare 8.3 alias,
+ * which beside another name of the file would be the one a repair keeps. */
+int      fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *loc, int ordered);
 /* The rename record. write: `from` is renamed to `to`. Both writers do what they can
  * and report no failure: a volume may have no FSInfo sector, or one that takes no writes.
  * write: 1 when the device was asked to write it, so it may be there to clear.

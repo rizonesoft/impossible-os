@@ -362,7 +362,9 @@ int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dire
 
 /* Whether a file or folder is at `path`, for a caller about to act on one
  * being missing: a failed open does not say. ABSENT only when the folder was
- * listed to its end without the name, or the name has no file behind it;
+ * listed to its end without the name, or the name has no file behind it (a
+ * file system whose folders have no checksum lists it twice, the second time
+ * from the device);
  * UNKNOWN when some folder on the way could not be read. */
 #define VFS_NAME_PRESENT  1
 #define VFS_NAME_ABSENT   0
