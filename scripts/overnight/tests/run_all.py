@@ -143,6 +143,9 @@ def second_run_files(failed: list[pathlib.Path], results: dict) -> list[pathlib.
 def main() -> int:
     here, repo = pathlib.Path(__file__).resolve().parent, pathlib.Path(__file__).resolve().parents[3]
     env = {**_scrub_env(), "CLAUDE_PROJECT_DIR": str(repo)}
+    # The receipts are this run's alone: a test that starts a suite of its own over scratch files neither reads
+    # nor writes them.
+    receipts_file = env.pop("RUN_ALL_RECEIPTS", "")
     os.chdir(repo)
     why = _cache_unusable(repo)
     if why:
@@ -299,10 +302,10 @@ def main() -> int:
     # RUN_ALL_RECEIPTS names the file of receipts: a test file that passed on the same content of all it can reach
     # (reach.py) is not run again. Only the push sets it; a run by hand, or with no readable receipts, runs everything.
     stands: list[pathlib.Path] = []
-    if env.get("RUN_ALL_RECEIPTS"):
+    if receipts_file:
         sys.path.insert(0, str(here))
         import reach
-        receipts, reached = reach.Receipts(pathlib.Path(env["RUN_ALL_RECEIPTS"])), reach.Reach(repo)
+        receipts, reached = reach.Receipts(pathlib.Path(receipts_file)), reach.Reach(repo)
         keys = {p: reached.key(p.relative_to(repo).as_posix()) for p in files}
         stands = [p for p in files if receipts.stands(p.name, keys[p])]
         files = [p for p in files if p not in stands]

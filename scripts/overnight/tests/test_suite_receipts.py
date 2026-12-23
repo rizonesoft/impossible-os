@@ -106,3 +106,11 @@ def test_a_suite_runs_over_the_commit_and_not_the_working_tree(tmp_path):
     assert subprocess.run([*run, "0" * 40, "suite.sh", "0"], cwd=repo, env=env, capture_output=True, timeout=60).returncode == 1
     left = subprocess.run(["git", "status", "--short"], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout
     assert left == " M value\n" and not list((repo / ".git").glob("index.run*"))
+
+
+def test_a_suite_a_test_starts_does_not_see_the_receipts(tmp_path):
+    root, kept = _tree(tmp_path), tmp_path / "receipts.json"
+    (root / reach.HERE / "test_other.py").write_text(
+        "import os\n\n\ndef test_x():\n    assert 'RUN_ALL_RECEIPTS' not in os.environ\n")
+    rc, ran, out = _run(root, kept)
+    assert rc == 0 and "test_other.py" in ran, out
