@@ -18,7 +18,9 @@ The operator allowed this start on 2026-12-16, as the one exception to "a run st
 - Codex has no such floor until the end of 2026-12-26 (operator, 2026-12-19);
 - until the end of 2026-12-28 Claude goes first, then Gemini, then Codex (operator, 2026-12-22); the floors stay;
 - one start a request. A start that fails, or a session that ends with the request open, is reported, not repeated;
-- `.conclave/on-call.toml` switches each project's starts on or off.
+- `.conclave/on-call.toml` switches each project on or off, and a project counts from the moment it is on, with nothing
+  shipped yet. One that is off and has shipped nothing is left in peace. Its first run switches it on (operator,
+  2026-12-16): the pass that sees its own session open writes `enabled = true` and asks the SDK for its current version.
 
 An on-call runner works the open requests only, and is stopped here once they are closed and the checkout is clean and
 pushed. A request that waits 2 hours is reported once, whatever the reason.
@@ -52,6 +54,7 @@ LONG_MIN = 360
 KEEP_DAYS = 30
 WAITS = ("wait", "left")                               # the keys of a notification about a request nobody has taken
 STARTING_MIN = 240                                     # a campaign checks its project first, in its window: Brand for hours
+SDK = "impossible/apps"
 WATCHER = "impossible/watcher"                         # its requests wake an open runner and never start a stopped one
 LEAST = 20                                             # percent of its usage a runner must have left to be started
 # No floor until then, in the operator's own time (operator, 2026-12-19, Telegram: "for the next week, please ignore the 20% for
@@ -144,6 +147,7 @@ def windows_env(**extra):
 
 class World:
     """Everything outside this file, so the rules are tested without a runner, a message store or Windows."""
+    names = runs = None
 
     def now(self):
         return datetime.datetime.now(datetime.timezone.utc)
@@ -182,6 +186,36 @@ class World:
             if rc == 0:
                 return out
         return None
+
+    def own_session(self, repo):
+        """Whether one of REPO's own listed runs is open, by its tmux session's name; read once a pass for all projects."""
+        if self.names is None:
+            listed = [((ROOT / e["repository"]).resolve(), sessions.socket_of(e.get("server", "")), e["session"])
+                      for e in sessions.load(ROOT) if e["kind"] in ("session", "campaign") and e.get("session")]
+            self.names = {(server, n) for server in {s for _at, s, _n in listed}
+                          for n in run(["tmux", "-S", server, "ls", "-F", "#{session_name}"], 10)[1].splitlines()}
+            self.runs = listed
+        return any(at == repo and (server, name) in self.names for at, server, name in self.runs)
+
+    def ask_sdk(self, p):
+        rc, out = run(["helio", "ask", SDK, f"{p['name']} has begun: send it the current SDK version", "--as", WATCHER],
+                      text_in=f"The first run of {p['name']} is open, so its on-call is switched on. Send {p['lane']} an adopt "
+                              "request for the newest SDK commit with a green Build, and every later one it needs.\n")
+        if rc:
+            print(f"The SDK was not asked for {p['name']}: {out[-200:]}", file=sys.stderr)
+        return rc == 0
+
+    def switch_on(self, name, path=None, dry=False):
+        """Writes `enabled = true` in the block of NAME, and nothing else. DRY only proves that it can."""
+        path = path or CONFIG
+        text = path.read_text(encoding="utf-8")
+        new, n = re.subn(rf'(^name = "{re.escape(name)}"[^\n]*\n(?:(?!\[\[).*\n)*?enabled = )false\b', r"\1true", text, flags=re.M)
+        if n != 1 or not next(p for p in tomllib.loads(new)["project"] if p["name"] == name)["enabled"]:
+            raise ValueError(f"{path}: no single switched-off block for {name}")
+        if not dry:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(new, encoding="utf-8")
+            os.replace(tmp, path)
 
     def birth(self, session):
         """When SESSION was made. A run the operator resumes keeps its conversation, never its tmux session."""
@@ -363,6 +397,19 @@ def only_planned(world, p):
     """A project that is switched off and has shipped nothing: nobody works there, so a request to it waits for its first run
     and needs nobody now. On 2026-12-23 the operator got a notification that Notepad, only a plan, had a request waiting."""
     return not p["enabled"] and not world.begun(p["path"])
+
+
+def switch_on_begun(world, p):
+    """The first run of a planned project switches it on. One that has shipped and is off was switched off on purpose, and
+    stays off. The SDK is asked before the switch is written: a pass that cannot ask changes nothing, and the next one tries
+    again. That the switch can be written is proved before that, or each pass would ask the SDK anew."""
+    if not (only_planned(world, p) and world.own_session(p["path"])):
+        return
+    world.switch_on(p["name"], dry=True)
+    if world.ask_sdk(p):
+        world.switch_on(p["name"])
+        p["enabled"] = True
+        print(f"{p['name']}: its first run is open, so it is switched on in {CONFIG.name}")
 
 
 def report_waits(world, p, state, reqs):
@@ -595,6 +642,7 @@ def tick(world, projects, state):
     waiting, read = set(), True
     for p in projects:
         try:
+            switch_on_begun(world, p)
             reqs = [r for r in world.requests(p["lane"]) if r["from"] in lanes or r["from"] == WATCHER]
             if not only_planned(world, p):             # a notification it got before this rule is taken off the screen
                 waiting |= {r["id"] for r in reqs if r["state"] == "open"}

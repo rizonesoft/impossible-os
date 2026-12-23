@@ -29,6 +29,7 @@ class Fake(on_call.World):
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
         self.apart, self.asked = False, 0
         self.ours, self.started = True, True
+        self.opened, self.sdk, self.switched, self.stuck = False, True, [], False
         self.woken, self.wakes = [], "busy"
         self.percent = {"agy": 41, "codex": 65, "claude": 13}
         self.shows, self.sent, self.goes, self.engine, self.open_engine = True, [], True, "", "codex"
@@ -94,6 +95,19 @@ class Fake(on_call.World):
 
     def begun(self, repo):
         return self.started
+
+    def own_session(self, repo):
+        return self.opened
+
+    def ask_sdk(self, p):
+        self.calls.append("sdk")
+        return self.sdk
+
+    def switch_on(self, name, dry=False):
+        if self.stuck:
+            raise ValueError("no block")
+        if not dry:
+            self.switched.append(name)
 
     def unfinished(self, repo):
         return self.left
@@ -454,9 +468,9 @@ def test_a_damaged_state_file_starts_nothing(tmp_path):
 def test_the_committed_configuration_is_valid_and_never_starts_the_run_on_main():
     projects = {p["name"]: p for p in on_call.load_config()}
     on = {name for name, p in projects.items() if p["enabled"]}
-    # A program the operator has not started is listed and switched off: a request to it starts nothing.
-    assert on == {"Brand", "Fonts", "Iodine", "Heliograph", "SDK", "Calculator", "Minesweeper", "Screensavers",
-                  "Sudoku"} and {"OS", "Notepad"} <= set(projects)
+    # A program is listed and switched off until its first run, which switches it on (switch_on_begun).
+    assert on >= {"Brand", "Fonts", "Iodine", "Heliograph", "SDK", "Calculator", "Minesweeper", "Screensavers",
+                  "Sudoku"} and {"OS", "Notepad"} <= set(projects) and "OS" not in on
 
 
 def test_unfinished_reads_a_real_checkout(tmp_path):
@@ -891,3 +905,60 @@ def test_a_plan_says_nothing_beside_an_open_session_either(desk, wakes, usage):
     world.ask("a")
     passes(140)
     assert not world.told and not world.sent and not world.woken
+
+
+def test_the_first_run_of_a_planned_project_switches_it_on_once(desk):
+    """Operator, 2026-12-16: on call is off for a program until its runner is first started, then it is on."""
+    world, _state, projects, passes = desk
+    del projects[1:]
+    projects[0]["enabled"], world.started = False, False
+    passes(3)
+    assert not world.switched and "sdk" not in world.calls             # nobody works there yet
+    world.opened, world.stuck = True, True
+    passes(2)
+    assert "sdk" not in world.calls                                    # a switch that cannot be written asks nobody
+    world.stuck, world.sdk = False, False
+    passes(2)
+    assert not world.switched and not projects[0]["enabled"]           # the SDK could not be asked: tried again
+    world.sdk = True
+    passes(3)
+    assert world.switched == ["Brand"] and projects[0]["enabled"] and world.calls.count("sdk") == 3
+    world.opened = False                                               # its run ends; a request now starts it like any other
+    world.started = True                                               # said for OS, whose lane asks
+    projects.append(project("OS", "impossible/main", False))
+    world.ask("r1")
+    passes(1)
+    assert "start" in world.calls
+
+
+def test_a_project_switched_off_on_purpose_stays_off(desk):
+    world, _state, projects, passes = desk
+    projects[0]["enabled"], world.opened = False, True                 # it has shipped, and its session is open
+    passes(3)
+    assert not world.switched and "sdk" not in world.calls
+
+
+def test_switching_on_changes_one_line_of_the_real_list(tmp_path):
+    path = tmp_path / "on-call.toml"
+    path.write_text(on_call.CONFIG.read_text(encoding="utf-8").replace("enabled = false\n", "enabled = false  # planned\n"),
+                    encoding="utf-8")
+    before = path.read_text(encoding="utf-8").splitlines()
+    name = next(p["name"] for p in on_call.load_config(path) if not p["enabled"] and p["name"] != "OS")
+    on_call.World().switch_on(name, path)
+    after = path.read_text(encoding="utf-8").splitlines()
+    assert [(a, b) for a, b in zip(before, after, strict=True) if a != b] == [("enabled = false  # planned", "enabled = true  # planned")]
+    assert {p["name"]: p["enabled"] for p in on_call.load_config(path)}[name]
+    with pytest.raises(ValueError):
+        on_call.World().switch_on(name, path)                          # it is on already
+
+
+def test_an_own_session_is_a_listed_run_that_is_open(tmp_path, monkeypatch):
+    listed = [{"name": "n", "kind": "campaign", "repository": "../N", "session": "impossible-n-run", "server": "-L kit"},
+              {"name": "o", "kind": "campaign", "repository": "../O", "session": "impossible-n-run"},
+              {"name": "m", "kind": "manual", "repository": "../M", "session": "impossible-m-terminal"}]
+    monkeypatch.setattr(on_call.sessions, "load", lambda _root: listed)
+    monkeypatch.setattr(on_call, "run", lambda cmd, *_a, **_k: (0, "impossible-n-run\nimpossible-m-terminal") if cmd[2].endswith("/kit") else (1, ""))
+    world = on_call.World()
+    assert world.own_session((on_call.ROOT / "../N").resolve())
+    assert not world.own_session((on_call.ROOT / "../O").resolve())    # the same name on another tmux server is not its run
+    assert not world.own_session((on_call.ROOT / "../M").resolve())    # the operator's own terminal is not a run

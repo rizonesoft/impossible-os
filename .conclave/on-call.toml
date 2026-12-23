@@ -1,5 +1,7 @@
 # The stopped runners scripts/watcher/on_call.py may start for another project's open Heliograph request (operator,
-# 2026-12-16). enabled = false switches one off; the operator is then told of the request and nothing starts.
+# 2026-12-16). enabled = true counts from that moment, with nothing shipped yet. enabled = false starts nothing: a project
+# that has shipped is then only reported, one that has shipped nothing is left in peace. on_call.py switches such a project
+# on by itself when its first run opens, and asks the SDK to send it the current version.
 # The run on main is not here and never starts by itself.
 
 [[project]]
