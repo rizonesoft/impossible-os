@@ -580,6 +580,7 @@ static void test_ixfs_cache_keeps_unwritten(void)
 
     __builtin_memset(vol, 0, sizeof(*vol));
     vol->dev = &d;
+    vol->sb.s_total_blocks = 1024u;
     ixfs_cache_init(vol);
     for (k = 0; k < IXFS_BLOCK_SIZE; k++)
         b[k] = 0xA5;
@@ -7270,15 +7271,13 @@ static void test_hive_own_file_beside_odd_journals(void)
         uint32_t c, missed;
 
         (void)registry_test_hive_misread(nth, (uint32_t)__builtin_offsetof(hive_log_header_t, installed));
-        hive_set_read(&set, file, "X", (uint32_t *)0);
+        hive_set_read(&set, file, "SYSTEM", (uint32_t *)0);
         missed = registry_test_hive_misread(0, 0);
         for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
             log = (const hive_log_header_t *)set.at[c].buf;
-            if (set.rc[c] == HIVE_WHOLE && log->installed) {
-                marked++;
-                hidden += set.unsure ? 0u : 1u;
-            }
+            hidden += set.rc[c] == HIVE_WHOLE && log->installed ? 1u : 0u;
         }
+        marked += set.unsure ? 1u : 0u;
         hive_set_free(&set);
         if (missed)
             break;
@@ -7567,6 +7566,193 @@ static void test_hive_reads_twice_before_writing_over(void)
         TEST_ASSERT(ixfs_hv_whole_file(log, buf, FILE_MAX, 0) == len && __builtin_memcmp(buf, snap, len) == 0,
                     "and the newer journal is as it was");
         TEST_ASSERT(ixfs_hv_save(file, 'Q') == 0, "a save with sound reads goes on");
+    }
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A block that is on no volume is not read, least of all from an empty cache slot, whose name is
+ * the number an extent past any 32-bit one gives. */
+static void test_ixfs_no_block_is_not_read(void)
+{
+    enum { BLOCKS = 128 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf_mem, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    ixfs_cache_init(vol);           /* every slot empty */
+    TEST_ASSERT_EQ(ixfs_read_block(vol, IXFS_NO_BLOCK, buf_mem), -1, "the number of no block");
+    TEST_ASSERT_EQ(ixfs_read_block(vol, BLOCKS, buf_mem), -1, "the block after the last");
+    TEST_ASSERT_EQ(ixfs_write_block(vol, IXFS_NO_BLOCK, buf_mem), -1, "nor is one written");
+    TEST_ASSERT_EQ(ixfs_read_block(vol, vol->sb.s_inode_start, buf_mem), 0, "one of its own is read");
+    TEST_ASSERT_EQ(vol->read_only, 0u, "and the volume goes on");
+    ixfs_mc_release(vol);
+}
+
+/* One wrong read of the newer journal's mark, whichever way and whichever read: the state a boot
+ * takes is the one it takes with every read sound, and the files are held. Way 0: a save cut after
+ * its journal, whose state is the last. Way 1: the journal marked, over an older hive put back. */
+static void test_hive_a_mark_read_wrong_picks_the_same_state(void)
+{
+    enum { BLOCKS = 192 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\m0.HIV", log[24];
+    static hive_log_header_t hdr;
+    const uint32_t at = (uint32_t)__builtin_offsetof(hive_log_header_t, installed), mark = 0x5Au;
+    uint32_t writes = 0, way, nth, wrong, held, open;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    for (way = 0; way < 2u; way++) {
+        file[4] = (char)('0' + way);
+        wrong = held = open = 0;
+        TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save_pending(ixfs_hv_tree('P'), file) == 0 &&
+                        ixfs_hv_journal(file, &hdr, log) == 0 && !hdr.installed,
+                    "a save, and one cut after its journal");
+        if (way == 1u)      /* a wrong read turns these bits, so it finds no mark */
+            TEST_ASSERT_EQ(ixfs_hv_write_at(log, at, (const uint8_t *)&mark, 4u), 0, "whose journal is marked");
+        for (nth = 1; nth < 40u; nth++) {
+            hive_set_t set;
+            hive_image_t img = {0};
+            enum hive_copy from = HIVE_COPY_BAK;
+            int got;
+            uint32_t missed;
+
+            (void)registry_test_hive_misread(nth, at);
+            hive_set_read(&set, file, "SYSTEM", (uint32_t *)0);
+            missed = registry_test_hive_misread(0, 0);
+            got = hive_set_next(&set, &img, &from);
+            /* a wrong read of the hive itself leaves the journal's state, in either way */
+            wrong += got != 0 || (set.main_rc == HIVE_WHOLE && (from == HIVE_COPY_MAIN) != (way == 1u)) ? 1u : 0u;
+            held += set.unsure ? 1u : 0u;
+            hive_image_free(&img);
+            hive_set_free(&set);
+            if (missed) {
+                open = nth;
+                break;
+            }
+        }
+        TEST_ASSERT(open != 0, "each read of a start, wrong in turn");
+        TEST_ASSERT(held >= 2u, "either read of the mark holds the files");
+        TEST_ASSERT_EQ(wrong, 0u, "and the state is the one sound reads give");
+    }
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A hive of a newer system, alone, and any one read of it wrong: the save refuses, and the hive
+ * is as it was. */
+static void test_hive_newer_systems_read_wrong_is_kept(void)
+{
+    enum { BLOCKS = 192, FILE_MAX = 65536 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(snap_mem, FILE_MAX);
+    TEST_SCRATCH_KBUF(buf_mem, FILE_MAX);
+    uint8_t *snap = (uint8_t *)snap_mem, *buf = (uint8_t *)buf_mem;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\N.HIV";
+    hive_header_t *h = (hive_header_t *)snap;
+    uint32_t writes = 0, nth, len, saved = 0, changed = 0, missed = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "a save");
+    len = ixfs_hv_whole_file(file, snap, FILE_MAX, 0);
+    h->version = HIVE_VERSION + 1u;
+    h->checksum = hive_header_sum(h);
+    TEST_ASSERT(len > HIVE_PAGE_SIZE && ixfs_hv_whole_file(file, snap, len, 1) == len, "made a newer system's");
+    for (nth = 1; nth < 40u && !missed; nth++) {
+        (void)registry_test_hive_misread(nth, 8u);
+        saved += ixfs_hv_save(file, 'P') == 0 ? 1u : 0u;
+        missed = registry_test_hive_misread(0, 0);
+        changed += ixfs_hv_whole_file(file, buf, FILE_MAX, 0) != len || __builtin_memcmp(buf, snap, len) != 0 ? 1u : 0u;
+    }
+    TEST_ASSERT(missed != 0 && nth > 2u, "every read of a save, wrong in turn");
+    TEST_ASSERT_EQ(saved, 0u, "each save refuses");
+    TEST_ASSERT_EQ(changed, 0u, "and the hive is as it was");
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+/* A backup of two pages whose header sums and says it holds nothing: it does not change, so saves
+ * beside it go on, one after another, and it stays as it was. */
+static void test_hive_saves_beside_an_empty_backup(void)
+{
+    enum { BLOCKS = 192, LEN = 2 * HIVE_PAGE_SIZE };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(snap_mem, LEN);
+    TEST_SCRATCH_KBUF(buf_mem, 65536);
+    uint8_t *snap = (uint8_t *)snap_mem, *buf = (uint8_t *)buf_mem;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\E.HIV", bak[] = "Z:\\E.HIV.bak";
+    hive_header_t *h = (hive_header_t *)snap;
+    uint32_t writes = 0, i;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = bak[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    TEST_ASSERT_EQ(ixfs_hv_save(file, 'O'), 0, "a save");
+    TEST_ASSERT_EQ(ixfs_hv_whole_file(file, snap, LEN, 0), (uint32_t)LEN, "its first pages");
+    h->data_size = 0;
+    h->checksum = hive_header_sum(h);
+    TEST_ASSERT(vfs_create(bak, 1) == 0 && ixfs_hv_whole_file(bak, snap, LEN, 1) == LEN, "as a backup of nothing");
+    for (i = 0; i < 4u; i++) {
+        const uint8_t fill = (uint8_t)(i & 1u ? 'Q' : 'P');
+
+        TEST_ASSERT_EQ(ixfs_hv_save(file, fill), 0, "a changed save goes on");
+        TEST_ASSERT_EQ(ixfs_hv_loads(file, buf, 65536u), fill, "and loads");
+        TEST_ASSERT(ixfs_hv_size(bak) == LEN && ixfs_hv_whole_file(bak, buf, LEN, 0) == LEN &&
+                        __builtin_memcmp(buf, snap, LEN) == 0,
+                    "the backup as it was");
     }
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
@@ -10446,6 +10632,13 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry hive: one rule for every write", test_hive_writes_one_rule, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a read wrong once chooses nothing",
                             test_hive_reads_twice_before_writing_over, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a block on no volume is not read", test_ixfs_no_block_is_not_read, TEST_CAT_FS);
+    test_suite_register_cat("Hive: a mark read wrong picks the same state",
+                            test_hive_a_mark_read_wrong_picks_the_same_state, TEST_CAT_FS);
+    test_suite_register_cat("Hive: a newer system's hive read wrong is kept",
+                            test_hive_newer_systems_read_wrong_is_kept, TEST_CAT_FS);
+    test_suite_register_cat("Hive: saves beside an empty backup",
+                            test_hive_saves_beside_an_empty_backup, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a kept backup needs no memory", test_hive_kept_backup_needs_no_memory,
                             TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a journal has what grows", test_hive_journal_has_what_grows, TEST_CAT_FS);

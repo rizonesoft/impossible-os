@@ -505,7 +505,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A start holds the hive when a journal read whole holds another system's hive, whatever its own header says (`hive_not_ours`)
 - [x] A save destroys only files it proved its own: a journal that proves nothing is renamed aside before the first write, a backup stays where it is
 - [x] One file of the hive another system's, at any header, holds the whole hive: every save refuses, changed or not, and a start holds it (`hive_not_ours`)
-- [x] A read that goes wrong once costs no state: unless the hive and a journal are both proved to hold the last state, a save first makes the new one durable in a file of its own (`hive_write_new`, Q182)
+- [x] A read that goes wrong once costs no state: outside the three layouts Q182 names, a save first makes the new one durable in a file of its own (`hive_write_new`, Q182)
   - Redesign: replaces the per-case second reads; `test_hive_save_loses_nothing` cuts a save at every write with sound reads, and makes each read of it wrong in turn, cut in most layouts at every seventh write, over fourteen layouts
 - [x] The backup a legacy partial entry rests on stays where recovery looks until a save is done
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
@@ -520,6 +520,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `6fb5c9edd`: a journal's mark, outside its sum, hides a state later than the hive's only when two reads agree (`HV_NEW_TORN`, `hive_set_done`)
 - [x] Completion at `6fb5c9edd`: a journal with a number no save writes neither says a save was finished nor stands before one that is (`hive_log_order`)
 - [x] Completion at `6fb5c9edd`: Q182 and this section say which cuts are made with sound reads and which with wrong ones; `registry.md` says when a save writes at once
+- [x] Completion at `90769d9f3`: a hive whose header proves nothing is written over only when it reads so twice (`Hive: a newer system's hive read wrong is kept`)
+- [x] Completion at `90769d9f3`: one wrong read of a journal's mark changes no choice of state (`Hive: a mark read wrong picks the same state`)
+- [x] Completion at `90769d9f3`: a backup whose header says it holds nothing stops no save (`Hive: saves beside an empty backup`)
+- [x] Completion at `90769d9f3`: Q182 names the third direct write, the first save of a hive none of whose files is there
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

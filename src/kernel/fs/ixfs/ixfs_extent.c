@@ -9,41 +9,12 @@
  * any 32-bit number gives IXFS_NO_BLOCK, which is on no volume. */
 uint32_t ixfs_get_block(struct ixfs_volume *vol, const struct ixfs_inode *inode, uint32_t index)
 {
-    uint32_t i;
-    uint64_t file_offset = 0;
-    uint32_t ec;
-
 #ifdef KERNEL_TESTS
     if (vol)
         vol->test_block_lookups++;
 #endif
-    (void)vol;  /* not needed for inline extents */
-
-    /* Inline files have no disk blocks -- data lives in i_extents[] */
-    if (inode->i_extent_flags & IXFS_INLINE)
-        return 0;
-
-    ec = ixfs_extent_count_clamped(inode);  /* corrupt count must not over-read */
-
-    for (i = 0; i < ec; i++) {
-        uint32_t count = inode->i_extents[i].e_count;
-        if (count == 0) continue;
-
-        if (index < file_offset + count) {
-            /* Block is within this extent */
-            if (inode->i_extents[i].e_start == 0)
-                return 0;  /* Hole extent: sparse region */
-            if (inode->i_extents[i].e_start >= IXFS_NO_BLOCK ||
-                index - file_offset >= IXFS_NO_BLOCK - inode->i_extents[i].e_start)
-                return IXFS_NO_BLOCK;
-            return (uint32_t)(inode->i_extents[i].e_start +
-                              (index - file_offset));
-        }
-        file_offset += count;
-    }
-
-    /* TODO: check overflow extent block if IXFS_EXTENT_OVERFLOW set */
-    return 0;  /* block not mapped */
+    (void)vol;
+    return ixfs_extent_block(inode, index);
 }
 
 /* Allocate a new disk block and add it to the inode's extent list.

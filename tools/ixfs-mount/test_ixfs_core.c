@@ -25,7 +25,7 @@ static int print_entry(const struct ixfs_dir_entry *de,
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s <disk-image> <partition-index>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <disk-image> <partition-index> [<file to delete>]\n", argv[0]);
         return 1;
     }
 
@@ -86,6 +86,10 @@ int main(int argc, char **argv)
 
     printf("\nROOT directory (inode %u):\n", vol->sb.s_root_inode);
     int bad = ixfs_readdir(vol, &root, print_entry, NULL) != 0;
+
+    /* With a name: delete that file */
+    if (argc > 3)
+        bad |= ixfs_delete(vol, vol->sb.s_root_inode, &root, argv[3]) != 0 || ixfs_flush(vol) != 0;
 
     /* Lookup test */
     printf("\nLookup test: ");

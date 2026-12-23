@@ -218,7 +218,7 @@ int ixfs_op_end(struct ixfs_volume *vol, int ok)
 
 static uint32_t ixfs_area_start(const struct ixfs_volume *vol, uint32_t seq)
 {
-    return vol->sb.s_journal_start + (seq & 1u) * (vol->sb.s_journal_blocks / 2u);
+    return ixfs_journal_area(&vol->sb, seq);
 }
 
 /* `n` blocks from `block` on, in turns a driver takes. */
@@ -447,66 +447,11 @@ void ixfs_settle(struct ixfs_volume *vol)
 
 /* --- Recovery --- */
 
-#define IXFS_REC_BAD  (-1)
-#define IXFS_REC_NONE 0
-#define IXFS_REC_OK   1
-
-/* An area's commit record: never written (zero), sound, or neither. A sector
- * is written whole or not at all, so one that is neither is damage, not a cut. */
-static int ixfs_read_record(struct ixfs_volume *vol, uint32_t area, uint8_t *buf, struct ixfs_journal_record *out)
-{
-    uint32_t i;
-
-    if (ixfs_disk_read(vol, ixfs_area_start(vol, area), buf) != 0)
-        return IXFS_REC_BAD;
-    __builtin_memcpy(out, buf, sizeof(*out));
-    for (i = 0; i < sizeof(*out) && buf[i] == 0; i++)
-        ;
-    if (i == sizeof(*out))
-        return IXFS_REC_NONE;
-    return out->jr_magic == IXFS_JOURNAL_REC_MAGIC && out->jr_crc == ixfs_record_crc(out) &&
-           out->jr_serial == vol->sb.s_serial && out->jr_seq != 0 && (out->jr_seq & 1u) == area &&
-           out->jr_count != 0 && out->jr_count <= ixfs_journal_cap(vol->sb.s_total_blocks)
-               ? IXFS_REC_OK : IXFS_REC_BAD;
-}
-
-/* The superblock a transaction holds is this volume's: only what a commit
- * changes may differ. */
-static int ixfs_sb_follows(const struct ixfs_superblock *was, const uint8_t *image, uint32_t seq)
-{
-    struct ixfs_superblock sb;
-
-    __builtin_memcpy(&sb, image, sizeof(sb));
-    if (sb.s_journal_seq != seq || sb.s_checksum != ixfs_superblock_crc(&sb))
-        return 0;
-    sb.s_free_blocks = was->s_free_blocks;
-    sb.s_free_inodes = was->s_free_inodes;
-    sb.s_journal_seq = was->s_journal_seq;
-    sb.s_checksum = was->s_checksum;
-    sb.s_table_crc = was->s_table_crc;
-    return __builtin_memcmp(&sb, was, sizeof(sb)) == 0;
-}
-
-/* Read the transaction `r` records and hold every block of it to its CRC. The
- * superblock is its last block, and no block goes into the journal. */
+/* Read the transaction `r` records and hold every block of it to its CRC. */
 static int ixfs_load_transaction(struct ixfs_volume *vol, const struct ixfs_journal_record *r, uint8_t *mem)
 {
-    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
-    const uint64_t j0 = vol->sb.s_journal_start, j1 = j0 + vol->sb.s_journal_blocks;
-    uint32_t i;
-
-    if (ixfs_run_io(vol, ixfs_area_start(vol, r->jr_seq) + 1u, r->jr_count + 1u, mem, 0) != 0 ||
-        ixfs_crc32c(mem, IXFS_BLOCK_SIZE) != r->jr_desc_crc || d->jd_magic != IXFS_JOURNAL_DESC_MAGIC ||
-        d->jd_serial != r->jr_serial || d->jd_seq != r->jr_seq || d->jd_count != r->jr_count)
-        return -1;
-    for (i = 0; i < r->jr_count; i++) {
-        const uint64_t t = d->jd_target[i].jt_block;
-
-        if ((t == 0) != (i + 1u == r->jr_count) || t >= vol->sb.s_total_blocks || (t >= j0 && t < j1) ||
-            ixfs_crc32c(mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE) != d->jd_target[i].jt_crc)
-            return -1;
-    }
-    return ixfs_sb_follows(&vol->sb, mem + (uint64_t)r->jr_count * IXFS_BLOCK_SIZE, r->jr_seq) ? 0 : -1;
+    return ixfs_run_io(vol, ixfs_journal_area(&vol->sb, r->jr_seq) + 1u, r->jr_count + 1u, mem, 0) == 0 &&
+           ixfs_transaction_sound(&vol->sb, r, mem, ixfs_crc32c) ? 0 : -1;
 }
 
 /* Write each block of the loaded transaction that is not in its place. */
@@ -544,29 +489,22 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
     uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *mem;
-    int s0, s1, rc = IXFS_JR_REFUSED;
+    uint32_t area;
+    int rc = IXFS_JR_REFUSED;
 
     if (!buf)
         return rc;
-    s0 = ixfs_read_record(vol, 0, buf, &rec[0]);
-    s1 = ixfs_read_record(vol, 1u, buf, &rec[1]);
-    if (s0 == IXFS_REC_BAD || s1 == IXFS_REC_BAD)
-        goto out;
-    if (s0 == IXFS_REC_NONE && s1 == IXFS_REC_NONE) {
-        rc = vol->sb.s_journal_seq == 0 ? IXFS_JR_CLEAN : IXFS_JR_REFUSED;
-        goto out;
-    }
-    if (s1 == IXFS_REC_NONE || (s0 == IXFS_REC_NONE && rec[1].jr_seq != 1u))
-        goto out;                           /* the first commit is number 1, in area 1 */
-    last = &rec[1];
-    if (s0 == IXFS_REC_OK) {
-        if (rec[0].jr_seq != rec[1].jr_seq + 1u && rec[1].jr_seq != rec[0].jr_seq + 1u)
+    for (area = 0; area < 2u; area++) {
+        if (ixfs_disk_read(vol, ixfs_journal_area(&vol->sb, area), buf) != 0)
             goto out;
-        if (rec[0].jr_seq > rec[1].jr_seq)
-            last = &rec[0];
+        __builtin_memcpy(&rec[area], buf, sizeof(rec[area]));
     }
-    if (vol->sb.s_journal_seq != last->jr_seq && vol->sb.s_journal_seq != last->jr_seq - 1u)
+    if (ixfs_journal_last(&vol->sb, rec, ixfs_crc32c, &last) != 0)
         goto out;
+    if (!last) {
+        rc = IXFS_JR_CLEAN;
+        goto out;
+    }
     mem = (uint8_t *)pmm_alloc_run(last->jr_count + 1u);
     if (!mem)
         goto out;

@@ -301,7 +301,7 @@ static uint64_t hive_refused(void)
     return heap_get_failures() + pmm_run_failures();
 }
 
-#define HIVE_READ_USED 0        /* as far as its proved header says it is in use */
+#define HIVE_READ_USED 0        /* as far as its proved header says it is in use, and to UPTO */
 #define HIVE_READ_HEAD 1        /* its first two pages: a journal's header and its hive's */
 #define HIVE_READ_ALL  2        /* to UPTO, or its end, and a page that does not read is a read that fails */
 
@@ -362,6 +362,8 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
             claim = (HIVE_HEADER_SIZE + hdr->data_size + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
         if (mode == HIVE_READ_USED && claim != 0 && claim < cap) {
             claim = hive_used(img->buf);
+            if (claim != 0 && claim < upto)
+                claim = upto;
             claim = (claim + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
             if (claim != 0 && claim < cap)
                 cap = claim;
@@ -821,15 +823,14 @@ static int hive_bak_kept(const hive_set_t *set)
            hive_not_ours(&set->at[HIVE_COPY_BAK]);
 }
 
-/* The number of the save the journal read into IMG says was finished, its header proving itself:
- * its first page is kept when a page behind it does not read, which takes nothing from what the
- * header says. 0 for none. */
-static uint64_t hive_log_done(const hive_image_t *img, int rc)
+/* The number of the save the journal read into IMG is of, its header proving itself: its first
+ * page is kept when a page behind it does not read, which takes nothing from what the header
+ * says. 0 for none, or for a number no save writes. */
+static uint64_t hive_log_number(const hive_image_t *img, int rc)
 {
     const hive_log_header_t *log = (const hive_log_header_t *)img->buf;
 
-    if (!log || img->have < HIVE_PAGE_SIZE || !log->installed ||
-        log->sequence > HIVE_SEQUENCE_MAX)  /* no save writes that number, so none was finished as it */
+    if (!log || img->have < HIVE_PAGE_SIZE || log->sequence > HIVE_SEQUENCE_MAX)
         return 0;
     if (rc != HIVE_WHOLE && (log->magic != HIVE_LOG_MAGIC || hive_log_sum(log) != log->checksum))
         return 0;                           /* a whole one's header is proved already */
@@ -896,28 +897,32 @@ static uint64_t hive_log_order(const hive_set_t *set, uint32_t c)
 }
 
 /* The number of the save journal C of SET says was finished, 0 for none. The mark lies outside the
- * journal's sum, and one on a journal newer than the hive, or beside a damaged one, says what the hive
- * does not: an older hive was put back, or the mark was read wrong and hides a later state, in that journal or
- * in `.new`. It is read twice: where the reads differ it says nothing, and SET is unsure. */
+ * journal's sum, and that of a journal newer than the hive, or beside a damaged one, decides which
+ * state loads: set, it hides the journal's, and one in `.new`; not set, it puts the journal's over an
+ * older hive put back. So there it is read twice. Where the reads differ SET is unsure, and the journal
+ * is taken as not marked wherever it is asked, so that what loads is the last state there is. */
 static uint64_t hive_set_done(hive_set_t *set, uint32_t c)
 {
-    const uint64_t done = hive_log_done(&set->at[c], set->rc[c]);
+    const uint64_t number = hive_log_number(&set->at[c], set->rc[c]);
+    hive_log_header_t *log = (hive_log_header_t *)set->at[c].buf;
     char path[HIVE_PATH_MAX];
     hive_image_t two;
     int same;
 
-    if (done == 0 || (set->main_rc == HIVE_WHOLE && done <= hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence))
-        return done;
-    hive_copy_path(set->path, (enum hive_copy)c, path);
-    /* The mark is in the first page: that a later one does not read says nothing of it. */
-    (void)hive_read_bytes(path, &two, HIVE_READ_HEAD, 0);
-    same = two.have >= HIVE_PAGE_SIZE &&
-           __builtin_memcmp(two.buf, set->at[c].buf, HIVE_PAGE_SIZE) == 0;
-    hive_image_free(&two);
-    if (same)
-        return done;
-    set->unsure = 1;
-    return 0;
+    if (number == 0)
+        return 0;
+    if (set->main_rc != HIVE_WHOLE || number > hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence) {
+        hive_copy_path(set->path, (enum hive_copy)c, path);
+        /* The mark is in the first page: that a later one does not read says nothing of it. */
+        (void)hive_read_bytes(path, &two, HIVE_READ_HEAD, 0);
+        same = two.have >= HIVE_PAGE_SIZE && __builtin_memcmp(two.buf, log, HIVE_PAGE_SIZE) == 0;
+        hive_image_free(&two);
+        if (!same) {
+            log->installed = 0;
+            set->unsure = 1;
+        }
+    }
+    return log->installed ? number : 0;
 }
 
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
@@ -1059,7 +1064,8 @@ static int hive_set_body(hive_set_t *set, uint32_t c)
     if (s_before_body)
         s_before_body(at);          /* another changes the file between the two reads */
 #endif
-    rc = hive_read_bytes(at, &img, HIVE_READ_USED, 0);
+    /* as far as it was read before, also where its header claims less */
+    rc = hive_read_bytes(at, &img, HIVE_READ_USED, set->at[c].have);
     if (rc == HIVE_NONE || (rc == HIVE_WHOLE && (img.size != set->at[c].size || img.have < set->at[c].have ||
                                                  __builtin_memcmp(img.buf, set->at[c].buf, set->at[c].have) != 0)))
         rc = HIVE_UNREAD;           /* every page first read, the two a set's reader takes, alike */
@@ -1351,8 +1357,9 @@ static int hive_log_is_main(const hive_set_t *set, uint32_t c)
     return __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
 }
 
-/* Read file C of SET, read already, once more: 0 when it reads the same as far
- * as it was read, else HIVE_UNREAD or HIVE_NO_MEMORY, which leave SET unsure. */
+/* Read file C of SET, read already, once more: 0 when it reads the same as far as it was read, or
+ * is too short to hold a page both times, else HIVE_UNREAD or HIVE_NO_MEMORY, which leave SET
+ * unsure. */
 static int hive_set_same_again(hive_set_t *set, uint32_t c)
 {
     const hive_image_t *was = &set->at[c];
@@ -1373,7 +1380,7 @@ static int hive_set_same_again(hive_set_t *set, uint32_t c)
                              __builtin_memcmp(img.buf, was->buf, was->have) != 0))
         rc = HIVE_UNREAD;
     else if (rc == HIVE_NONE)
-        rc = HIVE_UNREAD;
+        rc = !was->buf && img.size == was->size ? HIVE_WHOLE : HIVE_UNREAD;
     hive_image_free(&img);
     if (rc != HIVE_WHOLE) {
         set->unsure = 1;
@@ -1432,11 +1439,12 @@ static int hive_set_kept_twice(const hive_set_t *set)
 }
 
 /* The one rule for what a save or a start may write over, mark or delete (Q180): file C of SET
- * may be changed when there is no such file, or when this save holds all of it, read to its
- * proved length and alike in both of its reads (hive_set_body), and its reader judged it either
- * this system's or no one's (damage that proves nothing). A file that did not read, or that
- * changed between the reads, or whose header proves it is another system's, or that holds a
- * hive which is, is refused: -1. Every write of the hive's files is asked of this first. */
+ * may be changed when there is no such file, or when this save holds all of it and its reader
+ * judged it either this system's or no one's (damage that proves nothing). One read alone never
+ * says so, but for a hive every byte of which its sums prove: two reads must be alike.
+ * A file that did not read, or that changed between the reads, or whose header proves it is
+ * another system's, or that holds a hive which is, is refused: -1. Every write of the hive's
+ * files is asked of this first. */
 static int hive_set_writable(hive_set_t *set, uint32_t c)
 {
     const uint32_t at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;  /* a journal's hive is its entry's first page */
@@ -1445,10 +1453,14 @@ static int hive_set_writable(hive_set_t *set, uint32_t c)
     if (set->absent & (1u << c))
         return 0;
     /* The hive itself is read whole and judged by hive_check, another system's being UNREAD. One
-     * whose header proves nothing is this system's write cut short: a save writes it only after a
-     * journal holding every page of the same state is on the device, which recovery reads. */
-    if (c == HIVE_COPY_MAIN)
-        return set->main_rc == HIVE_WHOLE || set->main_rc == HIVE_NONE ? 0 : -1;
+     * that proves nothing is this system's write cut short: a save writes it only after a journal
+     * holding every page of the same state is on the device, which recovery reads. One wrong read
+     * makes another system's hive look like that, so it must read so twice. */
+    if (c == HIVE_COPY_MAIN) {
+        if (set->main_rc == HIVE_NONE)
+            return hive_set_same_again(set, c) == 0 ? 0 : -1;
+        return set->main_rc == HIVE_WHOLE ? 0 : -1;
+    }
     if (set->rc[c] == HIVE_NONE)    /* the reader's verdict on a file whose header proves nothing */
         return set->proved & (1u << c) ? 0 : HIVE_ASIDE;
     if (set->rc[c] != HIVE_WHOLE || hive_set_body(set, c) != HIVE_WHOLE)

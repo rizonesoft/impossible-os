@@ -404,9 +404,6 @@ static inline uint32_t ixfs_extent_count_clamped(const struct ixfs_inode *inode)
     return ec > IXFS_INLINE_EXTENTS ? IXFS_INLINE_EXTENTS : ec;
 }
 
-/* A block number no volume has: the most blocks a superblock may name is one fewer than its count. */
-#define IXFS_NO_BLOCK 0xFFFFFFFFu
-
 uint32_t ixfs_get_block(struct ixfs_volume *vol,
                          const struct ixfs_inode *inode, uint32_t index);
 uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,

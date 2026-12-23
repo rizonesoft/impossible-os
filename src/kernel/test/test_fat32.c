@@ -8574,6 +8574,40 @@ static void test_fat32_unverifiable_overwrite_owes_nothing(void)
     fx_close(&fx);
 }
 
+/* The same where the entry was owed, and the overwrite's first write lands it: once it has, the
+ * unconfirmed overwrite leaves nothing owed either. */
+static void test_fat32_unverifiable_overwrite_after_an_owed_one(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root, f;
+    struct vfs_node *other;
+    uint32_t old = 0;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT(fx_populated(&fx, &root, "FILE.TXT", 0u) != NULL, "a file with data");
+    other = fx_populated(&fx, &root, "OTHER.TXT", 0u);
+    TEST_ASSERT(other != NULL, "and another");
+    if (!other) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "nothing is owed");
+    fx_file_from_entry(&fx, "FILE.TXT", &f);
+    fx_owe_entry(&fx, &f);
+    fx.fault_reads = 1;         /* the device takes one write, and then answers nothing */
+    fx.fault_seen = 0u;
+    fx.fault_from = 1u;
+    TEST_ASSERT_EQ(fat32_replace_entry(fx.vol, &f, 0u, 0, &old), -1, "an overwrite nobody can confirm");
+    TEST_ASSERT(fx.fault_seen >= 2u, "after the write that landed what was owed");
+    fx.fault_reads = 0;
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "stops the volume until a repair");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "with nothing left to write");
+    TEST_ASSERT_EQ(other->ops->close(other), 0, "the other file still closes");
+    fx_close(&fx);
+}
+
 /* Every slot holds a sector whose failure was reported, and the device recovers: the next write
  * of another sector gets a slot, with no flush asked for. */
 static void test_fat32_recovered_device_frees_slots(void)
@@ -15271,6 +15305,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: an unverifiable overwrite owes nothing",
                             test_fat32_unverifiable_overwrite_owes_nothing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an unverifiable overwrite after an owed one",
+                            test_fat32_unverifiable_overwrite_after_an_owed_one, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a freed cluster owes nothing", test_fat32_freed_cluster_owes_nothing,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a recovered device frees the cache's slots",

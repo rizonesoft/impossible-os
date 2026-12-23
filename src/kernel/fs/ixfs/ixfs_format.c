@@ -267,79 +267,12 @@ fail:
     return -1;
 }
 
-/* Bitmap geometry is checked before anything is sized from it. The volume
- * fits the device and the 32-bit block addresses (so the bitmap, at most
- * 512 MiB, is sized exactly in bitmap_bytes); the bitmap declares exactly
- * the blocks its block count needs; and it lies in the metadata area after
- * the superblock, before the first data block and clear of every other
- * metadata extent (inodes, journal, refcounts, snapshots, checksums), and
- * no two metadata extents share a block, so no metadata write touches the
- * superblock, another structure or file data. */
+/* The volume's layout holds on this device (ixfs_layout_sound). */
 int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkdev *dev)
 {
-    uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(dev);
-    uint64_t dev_blocks = spb ? dev->sector_count / spb : 0;
-    uint64_t total = sb->s_total_blocks;
-    uint64_t need = (total + IXFS_BLOCK_SIZE * 8u - 1u) / (IXFS_BLOCK_SIZE * 8u);
-    uint64_t bm_end = (uint64_t)sb->s_bitmap_start + sb->s_bitmap_blocks;
+    const uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(dev);
 
-    if (total == 0 || total > dev_blocks || total > 0xFFFFFFFFull)
-        return 0;
-    /* A version 3 journal holds whole transactions of the size this volume
-     * can need, and its descriptor names no more. */
-    if (sb->s_version >= 3u && (total > (uint64_t)IXFS_MAX_BLOCK_GROUPS * IXFS_BLOCKS_PER_GROUP ||
-                                sb->s_journal_blocks != ixfs_journal_size(total)))
-        return 0;
-    /* It leaves room for one checksum block over the bitmap, the table's
-     * first (ixfs_count_owed), so every bitmap block has its entry there. */
-    if (sb->s_version >= 3u && bm_end > IXFS_CSUMS_PER_BLOCK)
-        return 0;
-    if (sb->s_bitmap_blocks != need || sb->s_bitmap_start < 1u)
-        return 0;
-    if (bm_end > sb->s_data_start || sb->s_data_start > total)
-        return 0;
-    /* The journal is mandatory, and lies in the metadata area. */
-    if (sb->s_journal_start < 1u || sb->s_journal_blocks < 2u ||
-        (uint64_t)sb->s_journal_start + sb->s_journal_blocks > sb->s_data_start)
-        return 0;
-    /* The refcount table is read and written as IXFS_REFCOUNT_BLOCKS blocks
-     * whatever the superblock says, so that is the length checked. */
-    if (sb->s_refcount_start != 0 && sb->s_refcount_blocks != IXFS_REFCOUNT_BLOCKS)
-        return 0;
-    /* A checksum table covers every block: a shorter one would leave the
-     * blocks past its end with no checksum, read as never checked. */
-    if (sb->s_checksum_start != 0 && sb->s_checksum_blocks != ixfs_csum_blocks(sb))
-        return 0;
-    {
-        /* The superblock, the bitmap and every other metadata extent, at the
-         * length its users access (a zero start is absent): each lies in the
-         * metadata area and no two share a block, so no metadata write lands
-         * on another structure. */
-        const uint64_t ext[7][2] = {
-            { 0u,                   1u },
-            { sb->s_bitmap_start,   sb->s_bitmap_blocks },
-            { sb->s_inode_start,    sb->s_inode_blocks },
-            { sb->s_journal_start,  sb->s_journal_blocks },
-            { sb->s_refcount_start, sb->s_refcount_start ? IXFS_REFCOUNT_BLOCKS : 0u },
-            { sb->s_snapshot_start, sb->s_snapshot_start ? IXFS_SNAPSHOT_BLOCKS : 0u },
-            { sb->s_checksum_start, sb->s_checksum_start ? sb->s_checksum_blocks : 0u },
-        };
-        uint32_t k, m;
-
-        for (k = 0; k < 7u; k++) {
-            if (ext[k][1] == 0)
-                continue;
-            if (ext[k][0] + ext[k][1] > sb->s_data_start)
-                return 0;
-            for (m = k + 1u; m < 7u; m++) {
-                if (ext[m][1] == 0)
-                    continue;
-                if (ext[k][0] < ext[m][0] + ext[m][1] && ext[m][0] < ext[k][0] + ext[k][1])
-                    return 0;
-            }
-        }
-    }
-    return 1;
+    return ixfs_layout_sound(sb, spb ? dev->sector_count / spb : 0);
 }
 
 /* A superblock whose stored checksum is wrong is not trusted: the volume is

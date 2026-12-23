@@ -51,7 +51,7 @@ class HostReader(unittest.TestCase):
         mount = ROOT / "tools/ixfs-mount"
         flags = ["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-D_FILE_OFFSET_BITS=64"]
         subprocess.run([*flags, "-o", cls.tmp / "mkfs", ROOT / "tools/mkfs-ixfs.c"], check=True, timeout=120)
-        subprocess.run([*flags, "-std=c11", "-o", cls.tmp / "read", mount / "test_ixfs_core.c",
+        subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "read", mount / "test_ixfs_core.c",
                         mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
         tree = cls.tmp / "tree"
         tree.mkdir()
@@ -130,6 +130,62 @@ class HostReader(unittest.TestCase):
         struct.pack_into("<I", image, 128, crc32c(image[:112]))
         out, _ = self.read(image)
         self.assertIn("read-write", out)
+
+    def version_2(self, change=()):
+        """The fresh image as a volume of version 2, with (offset, bytes) changed."""
+        image = bytearray(self.fresh)
+        image[:BLOCK] = superblock(image, **{f"_{VERSION}": 2, f"_{TABLE + 1}": 2})
+        struct.pack_into("<I", image, 128, crc32c(image[:112]))
+        for at, data in change:
+            image[at:at + len(data)] = data
+        return image
+
+    def test_deleting_a_file_frees_only_its_own_blocks(self):
+        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
+        listing = name // BLOCK
+        node = self.sb[9] * BLOCK + struct.unpack_from("<I", self.fresh, name - 4)[0] * 128
+        own = struct.unpack_from("<Q", self.fresh, node + 32)[0]
+        cases = {
+            "its data": ((), own),
+            "a hole longer than the metadata": (((node + 32, struct.pack("<QI", 0, self.sb[3])),), None),
+            "bytes in the inode that read as an extent":
+                (((node + 32, struct.pack("<QI", listing, 1)), (node + 80, bytes([1, 2]))), None),
+        }
+        for what, (change, freed) in cases.items():
+            with self.subTest(what=what):
+                path = self.tmp / "image"
+                path.write_bytes(self.version_2(change))
+                r = subprocess.run([self.tmp / "read", path, "0", "before.txt"], capture_output=True, text=True, timeout=8)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                image, start = path.read_bytes(), self.sb[7] * BLOCK
+                used = {b for b in range(self.sb[3])
+                        if (self.fresh[start + b // 8] & ~image[start + b // 8]) >> b % 8 & 1}
+                self.assertEqual(used, {freed} if freed else set())
+
+    def test_the_longest_folder_ends(self):
+        """2^32 slots less one block, all in a hole: the reader says it cannot be read, and stops."""
+        blocks, root = 1 << 28, self.sb[9] * BLOCK + 128
+        bitmap, table = blocks // (BLOCK * 8), blocks // 1024
+        shift = bitmap + table
+        head = superblock(self.fresh, **{f"_{VERSION}": 2, "_3": blocks, "_7": self.sb[DATA_START], "_8": bitmap,
+                                         f"_{TABLE}": self.sb[DATA_START] + bitmap, f"_{TABLE + 1}": table,
+                                         f"_{DATA_START}": self.sb[DATA_START] + shift})
+        path = self.tmp / "long"
+        self.addCleanup(path.unlink, missing_ok=True)
+        with open(path, "wb") as f:
+            f.write(self.fresh)
+            f.seek(0)
+            f.write(head)
+            f.seek(128)
+            f.write(struct.pack("<I", crc32c(head[:112])))
+            f.seek(root + 8)
+            f.write(struct.pack("<Q", 1 << 40))
+            f.seek(root + 32)
+            f.write(struct.pack("<QI", 0, blocks))
+            f.truncate(blocks * BLOCK)
+        r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("could not be read", r.stderr)
 
     def test_a_damaged_block_is_not_read(self):
         image = bytearray(self.fresh)

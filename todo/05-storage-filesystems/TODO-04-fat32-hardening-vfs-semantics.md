@@ -1123,6 +1123,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 9: a rename over a name asks for that name's long-name slots too, not only its short entry (`FAT32: a replace needs the whole name`)
 - [x] Round 9: a first cluster that landed drops the directory's listing, so a later open sees it though the size failed (`FAT32: a failed growth drops the listing`)
 - [x] Round 9: an overwrite nobody can confirm leaves nothing owed of its own, so other files still close (`FAT32: an unverifiable overwrite owes nothing`)
+- [x] Round 10: so does one whose first write lands what its entry still owed (`FAT32: an unverifiable overwrite after an owed one`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 
