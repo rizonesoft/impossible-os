@@ -896,33 +896,12 @@ static uint64_t hive_log_order(const hive_set_t *set, uint32_t c)
     return sequence <= HIVE_SEQUENCE_MAX ? sequence : 0;
 }
 
-/* The number of the save journal C of SET says was finished, 0 for none. The mark lies outside the
- * journal's sum, and that of a journal newer than the hive, or beside a damaged one, decides which
- * state loads: set, it hides the journal's, and one in `.new`; not set, it puts the journal's over an
- * older hive put back. So there it is read twice. Where the reads differ SET is unsure, and the journal
- * is taken as not marked wherever it is asked, so that what loads is the last state there is. */
-static uint64_t hive_set_done(hive_set_t *set, uint32_t c)
+/* The number of the save journal C of SET says was finished, 0 for none. */
+static uint64_t hive_set_done(const hive_set_t *set, uint32_t c)
 {
     const uint64_t number = hive_log_number(&set->at[c], set->rc[c]);
-    hive_log_header_t *log = (hive_log_header_t *)set->at[c].buf;
-    char path[HIVE_PATH_MAX];
-    hive_image_t two;
-    int same;
 
-    if (number == 0)
-        return 0;
-    if (set->main_rc != HIVE_WHOLE || number > hive_image_header(&set->at[HIVE_COPY_MAIN])->sequence) {
-        hive_copy_path(set->path, (enum hive_copy)c, path);
-        /* The mark is in the first page: that a later one does not read says nothing of it. */
-        (void)hive_read_bytes(path, &two, HIVE_READ_HEAD, 0);
-        same = two.have >= HIVE_PAGE_SIZE && __builtin_memcmp(two.buf, log, HIVE_PAGE_SIZE) == 0;
-        hive_image_free(&two);
-        if (!same) {
-            log->installed = 0;
-            set->unsure = 1;
-        }
-    }
-    return log->installed ? number : 0;
+    return number != 0 && hive_log_marked((const hive_log_header_t *)set->at[c].buf) ? number : 0;
 }
 
 void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t *kept)
@@ -948,7 +927,7 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
     }
     if (kept)
         *kept = hive_keep_unread(set);
-    for (c = HIVE_COPY_LOG1; c < HIVE_COPIES; c++)     /* one rule, at a save and at a start */
+    for (c = 0; c < HIVE_COPIES; c++)       /* one rule, at a save and at a start, whatever name it has */
         if (set->rc[c] == HIVE_WHOLE && hive_not_ours(&set->at[c]))
             set->rc[c] = HIVE_UNREAD;   /* another system's, at any header: the hive is held */
     for (c = HIVE_COPY_LOG1; c < HIVE_COPIES; c++) {
@@ -1020,7 +999,7 @@ int hive_set_installed(hive_set_t *set)
     for (i = 0, copy = set->newer; i < 2u; i++, copy = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - copy) {
         const hive_log_header_t *log = hive_set_log(set, copy);
 
-        if (log && !log->installed && log->sequence <= done && hive_set_writable(set, copy) != 0) {
+        if (log && !hive_log_marked(log) && log->sequence <= done && hive_set_writable(set, copy) != 0) {
             set->unsure = 1;
             return -2;
         }
@@ -1029,7 +1008,7 @@ int hive_set_installed(hive_set_t *set)
     for (i = 0, copy = set->newer; i < 2u && rc == 0; i++, copy = (uint32_t)(HIVE_COPY_LOG1 + HIVE_COPY_LOG2) - copy) {
         hive_log_header_t *log = (hive_log_header_t *)hive_set_log(set, copy);
 
-        if (log && !log->installed && log->sequence <= done) {
+        if (log && !hive_log_marked(log) && log->sequence <= done) {
             rc = hive_log_installed(set->path, copy);
             if (rc == 0)
                 log->installed = HIVE_LOG_INSTALLED;    /* as on the disk: outside its sum */
@@ -1175,7 +1154,7 @@ static int hive_log_pending(const hive_set_t *set, uint32_t nth)
     const hive_log_header_t *log = hive_set_log(set, hive_nth_log(set, nth));
 
     /* No save writes a higher number, and hive_state_rank never picks such a journal. */
-    return log && !log->installed && log->sequence <= HIVE_SEQUENCE_MAX &&
+    return log && !hive_log_marked(log) && log->sequence <= HIVE_SEQUENCE_MAX &&
            log->base_checksum == hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum;
 }
 
@@ -1417,7 +1396,7 @@ static int hive_set_twin(hive_set_t *set)
 
 /* Whether a save from FROM may write over files of SET at once. Only what was proved counts, and
  * never that a file seemed to hold nothing, which one wrong read can say of the only copy of the
- * last state (Q182): the hive and a journal both hold it, and no journal has a higher number; or
+ * last state (Q182): the hive and a journal both hold it, and no other copy has a higher number; or
  * the file a save made of its own does, once each journal with a higher number read twice alike as
  * no state (hive_set_save_writable); or there is no file at all. Else the save makes such a file
  * first (hive_write_new). */
@@ -1507,7 +1486,7 @@ static int hive_set_save_writable(hive_set_t *set, enum hive_copy from)
 
     if (hive_set_writable(set, HIVE_COPY_MAIN) != 0 || hive_set_writable(set, to) < 0)
         return -1;
-    if (before && !before->installed && hive_set_writable(set, other) != 0)
+    if (before && !hive_log_marked(before) && hive_set_writable(set, other) != 0)
         return -1;
     /* A save writes nothing in the backup and at most deletes it, once all else is done. One it
      * cannot prove its own stays where it is: an entry of some pages may rest on it still. */
@@ -1629,7 +1608,7 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from
         return -1;
     }
     if (hive_log_installed(set->path, to) != 0 ||
-        (before && !before->installed && hive_log_installed(set->path, other) != 0)) {
+        (before && !hive_log_marked(before) && hive_log_installed(set->path, other) != 0)) {
         klog(LOG_ERROR, "hive", "'%s' is written, its journal not finished", set->path);
         return -1;
     }

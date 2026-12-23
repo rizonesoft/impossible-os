@@ -43,8 +43,8 @@ int ixfs_disk_write_block(ixfs_disk_ctx_t *disk, uint32_t block, const void *buf
     if (fseeko(disk->fp, (off_t)byte_offset, SEEK_SET) != 0)
         return -1;
 
-    if (fwrite(buf, IXFS_BLOCK_SIZE, 1, disk->fp) != 1)
-        return -1;
+    if (fwrite(buf, IXFS_BLOCK_SIZE, 1, disk->fp) != 1 || fflush(disk->fp) != 0)
+        return -1;                          /* a failure is this write's, not a later one's */
 
     return 0;
 }
@@ -101,10 +101,15 @@ int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
     return vol->sb.s_version < 3u || block_sound(vol, block, buf) ? 0 : -1;
 }
 
-/* Every write goes through here, so a read-only volume takes none. */
+/* Every write goes through here, so a read-only volume takes none, and one that failed is the last:
+ * what follows it in a change rests on it. Each change says so when it returns (vol->failed). */
 static int vol_write_block(ixfs_vol_t *vol, uint32_t block, const void *buf)
 {
-    return vol->read_only || block >= vol->sb.s_total_blocks ? -1 : ixfs_disk_write_block(vol->disk, block, buf);
+    if (vol->read_only || vol->failed || block >= vol->sb.s_total_blocks)
+        return -1;
+    if (ixfs_disk_write_block(vol->disk, block, buf) != 0)
+        vol->failed = 1;
+    return vol->failed ? -1 : 0;
 }
 
 /* Version 2: s_checksum covers the first 112 bytes. */
@@ -642,7 +647,7 @@ int64_t ixfs_write_data(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode,
     inode->i_mtime = (uint32_t)time(NULL);
     ixfs_write_inode(vol, ino, inode);
     vol->dirty = 1;
-    return (int64_t)total_written;
+    return vol->failed ? -1 : (int64_t)total_written;
 }
 
 /* --- Directory operations (write) --- */
@@ -760,7 +765,7 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
     ixfs_write_inode(vol, parent_ino, parent_inode);
 
     vol->dirty = 1;
-    return new_ino;
+    return vol->failed ? 0 : new_ino;
 }
 
 int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
@@ -832,7 +837,7 @@ int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
             parent_inode->i_mtime = (uint32_t)time(NULL);
             ixfs_write_inode(vol, parent_ino, parent_inode);
             vol->dirty = 1;
-            return 0;
+            return vol->failed ? -1 : 0;
         }
     }
     return -1; /* not found */
@@ -866,7 +871,7 @@ int ixfs_rename(ixfs_vol_t *vol, uint32_t parent_ino,
             parent_inode->i_mtime = (uint32_t)time(NULL);
             ixfs_write_inode(vol, parent_ino, parent_inode);
             vol->dirty = 1;
-            return 0;
+            return vol->failed ? -1 : 0;
         }
     }
     return -1;
@@ -876,6 +881,7 @@ int ixfs_rename(ixfs_vol_t *vol, uint32_t parent_ino,
 
 int ixfs_flush(ixfs_vol_t *vol)
 {
+    if (vol->failed) return -1;
     if (!vol->dirty) return 0;
 
     /* Flush bitmap */
@@ -903,8 +909,10 @@ int ixfs_flush(ixfs_vol_t *vol)
     }
 
     /* Flush file handle */
-    if (fflush(vol->disk->fp) != 0)
+    if (fflush(vol->disk->fp) != 0) {
+        vol->failed = 1;
         return -1;
+    }
     vol->dirty = 0;
     return 0;
 }

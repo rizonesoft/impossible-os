@@ -327,7 +327,7 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 - [x] Exhausting kept names silently destroys a protected backup
   - Fixed: the save fails and leaves the backup; `docs/kernel/registry.md` says what to do
 - [x] A damaged installation marker can undo a manual hive restore
-  - Fixed: the mark has all 32 bits set and any value but 0 counts, so no single bad bit makes a journal pending again
+  - Fixed: the mark has all 32 bits set and at least three of its four bytes decide, so no single bad byte makes a journal pending again, or finished
 - [x] A failed recovery-note read releases an unfinished transaction; a newly unreadable companion can be omitted from a completed kept set
   - Gone with the set: there is nothing to finish, and a lost note only means one start more before a file is renamed
 - [x] A torn installed mark can hide the previous whole journal
@@ -521,9 +521,13 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `6fb5c9edd`: a journal with a number no save writes neither says a save was finished nor stands before one that is (`hive_log_order`)
 - [x] Completion at `6fb5c9edd`: Q182 and this section say which cuts are made with sound reads and which with wrong ones; `registry.md` says when a save writes at once
 - [x] Completion at `90769d9f3`: a hive whose header proves nothing is written over only when it reads so twice (`Hive: a newer system's hive read wrong is kept`)
-- [x] Completion at `90769d9f3`: one wrong read of a journal's mark changes no choice of state (`Hive: a mark read wrong picks the same state`)
+- [x] Completion at `90769d9f3`: one wrong byte of a journal's mark changes no choice of state (`Hive: a mark read wrong picks the same state`)
 - [x] Completion at `90769d9f3`: a backup whose header says it holds nothing stops no save (`Hive: saves beside an empty backup`)
 - [x] Completion at `90769d9f3`: Q182 names the third direct write, the first save of a hive none of whose files is there
+- [x] Completion at `186abe9f1`: a journal of another system under the hive's own name holds the hive (`Hive: a newer system's hive read wrong is kept`)
+- [x] Completion at `186abe9f1`: a journal's mark is decided by its own bytes, at a start and at a save, and no longer by a second read (`hive_log_marked`)
+  - Redesign: replaces the second read and its two gaps (a start replayed a finished journal; a changed length was not seen). Three bytes of four decide, so one wrong byte, on the disk or in a read, changes nothing
+- [x] Completion at `186abe9f1`: Q182 and the registry page say that no other copy may have a higher number for a direct write
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

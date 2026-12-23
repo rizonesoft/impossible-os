@@ -162,6 +162,22 @@ class HostReader(unittest.TestCase):
                         if (self.fresh[start + b // 8] & ~image[start + b // 8]) >> b % 8 & 1}
                 self.assertEqual(used, {freed} if freed else set())
 
+    def test_a_write_that_fails_is_reported_and_is_the_last(self):
+        listing = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK) // BLOCK * BLOCK
+        path = self.tmp / "image"
+        path.write_bytes(self.version_2())
+
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (listing, listing))
+
+        r = subprocess.run([self.tmp / "read", path, "0", "before.txt"], capture_output=True, text=True, timeout=8,
+                           preexec_fn=limit)
+        self.assertEqual(r.returncode, 1, "a delete whose folder was not written says it is done")
+        start = self.sb[7] * BLOCK
+        self.assertEqual(path.read_bytes()[start:start + BLOCK], self.fresh[start:start + BLOCK],
+                         "the blocks of a file its folder still names are free")
+
     def test_the_longest_folder_ends(self):
         """2^32 slots less one block, all in a hole: the reader says it cannot be read, and stops."""
         blocks, root = 1 << 28, self.sb[9] * BLOCK + 128

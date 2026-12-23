@@ -50,6 +50,19 @@ static inline uint32_t hive_pages_for(uint32_t len)
 
 void hive_image_free(hive_image_t *img);
 
+/* Whether LOG says the hive has its pages. The mark is four bytes of 0xFF and its absence four of
+ * 0, so one byte that is wrong, on the disk or in one read, changes neither: it takes two. A sector
+ * read wrong as a whole fails the journal's checksum. With two bytes of each, not marked: what loads
+ * is then the last state there is. */
+static inline int hive_log_marked(const hive_log_header_t *log)
+{
+    uint32_t i, set = 0;
+
+    for (i = 0; i < 32u; i += 8u)
+        set += ((log->installed >> i) & 0xFFu) != 0 ? 1u : 0u;
+    return set >= 3u;
+}
+
 /* The checksum of a hive's header, as it is stored in it. */
 uint32_t hive_header_sum(const hive_header_t *hdr);
 

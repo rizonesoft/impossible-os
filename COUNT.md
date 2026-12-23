@@ -15,18 +15,18 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     522001 |
-| **Headers** (`.h`)    |     395 |      96396 |
+| **C sources** (`.c`)  |     544 |     522008 |
+| **Headers** (`.h`)    |     395 |      96409 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **619992** |
+| **Subtotal**          | **951** | **620012** |
 
 ## Host Tools
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     7028 |
-| **Headers** (`.h`)   |      4 |      426 |
-| **Subtotal**         | **32** | **7454** |
+| **C sources** (`.c`) |     28 |     7036 |
+| **Headers** (`.h`)   |      4 |      427 |
+| **Subtotal**         | **32** | **7463** |
 
 ## Build System & Scripts
 
@@ -35,34 +35,34 @@
 | **Shell scripts** (`.sh`)         |     149 |     115187 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7494 |
-| **Python** (`.py`)                |     476 |     236134 |
+| **Python** (`.py`)                |     476 |     236150 |
 | **JavaScript** (`.js`)            |       5 |       2132 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **746** | **367933** |
+| **Subtotal**                      | **746** | **367949** |
 
 ## Documentation & Project Metadata
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     731 |     191511 |
+| **Markdown** (`.md`)        |     731 |     191516 |
 | **JSON** (`.json`)          |      95 |      32329 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3547 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **869** | **230471** |
+| **Subtotal**                | **869** | **230476** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1729** |  **995379** |
-| **Supporting text + metadata**                       |  **869** |  **230471** |
-| **Written here**                                     | **2598** | **1225850** |
+| **Core code + tooling**                              | **1729** |  **995424** |
+| **Supporting text + metadata**                       |  **869** |  **230476** |
+| **Written here**                                     | **2598** | **1225900** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3213** | **1716370** |
+| **All lines in tree**                                | **3213** | **1716420** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,716,370 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,716,420 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
-| **Time span**         |      33 years |    40 years | 9 month(s), 21 day(s) |
+| **Time span**         |      33 years |    40 years | 9 month(s), 22 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 995,379 lines
-> written here imply **124 developers** working for **9 month(s), 21 day(s)**.
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 995,424 lines
+> written here imply **124 developers** working for **9 month(s), 22 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-23 16:16 · commit `56b9e20d9`*
+*Last updated: 2026-12-23 17:57 · commit `a40edf230`*

@@ -25,6 +25,7 @@ typedef struct ixfs_vol {
     uint32_t bitmap_bytes;      /* size of bitmap in bytes */
     int dirty;                  /* 1 if any write occurred */
     int read_only;              /* 1 = no write reaches the disk (version 3) */
+    int failed;                 /* 1 = a write failed: no later one is made, and every change says so */
     uint8_t *txn;               /* the last transaction: its descriptor, then its blocks; NULL if none */
     uint32_t txn_count;         /* blocks it holds */
     uint32_t *sums;             /* version 3: every block's checksum; NULL if not loaded */
