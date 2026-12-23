@@ -108,6 +108,10 @@ $null=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notification
 $app="{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
 foreach ($tag in $env:T_TAG.Split(",")) { [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($tag,"requests",$app) }"""
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+# A Windows program started through a socket gets the environment of the session that owns it, and a window hands its Path
+# to the next one: on 2026-12-23 two on-call windows had only Windows Terminal's folder. The registry holds the full Path.
+FULL_PATH = ('$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + '
+             '[Environment]::GetEnvironmentVariable("Path", "User"); ')
 
 
 def run(cmd, timeout=60, text_in=None, **kw):
@@ -257,6 +261,14 @@ class World:
         """A campaign that ended without its stop: the next start would take up its conversation, so it is not ours."""
         return "a run that ended early" if (repo / "build/unattended-run.json").exists() else ""
 
+    def begun(self, repo):
+        """Whether the project has shipped a section: a ticked row in its own plan. No plan to read says yes, so a request to
+        a project that moved or broke is still told."""
+        try:
+            return bool(re.search(r"^\s*[|-] *\[x\]", (repo / "todo/implementation-plan.md").read_text(encoding="utf-8"), re.M))
+        except (OSError, ValueError):                  # ValueError: a file that is not UTF-8
+            return True
+
     def unfinished(self, repo):
         """What an earlier run left in the checkout, or "" when it is clean and pushed."""
         if (repo / ".git/codex-runner-row").is_file() and (repo / ".git/codex-runner-row").stat().st_size:
@@ -281,7 +293,7 @@ class World:
         what = f'"{HERE}/on_call_window.sh" {engine}' if start else "scripts/codex-runner.sh attach"
         shell = f"bash -l {what}" if start or engine == "codex" else "python3 scripts/unattended-run.py attach"
         rc, out = run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command",
-                       'Start-Process (Join-Path $env:LOCALAPPDATA "Microsoft\\WindowsApps\\wt.exe") -ArgumentList $env:W_ARGS '
+                       FULL_PATH + 'Start-Process (Join-Path $env:LOCALAPPDATA "Microsoft\\WindowsApps\\wt.exe") -ArgumentList $env:W_ARGS '
                        '-ErrorAction Stop'],
                       env=windows_env(WSLENV="W_ARGS", W_ARGS=f'--title "{name} on call ({LABEL[engine]})" wsl.exe -d {distro} '
                                       f'--cd "{repo}" -- {shell}'))
@@ -345,6 +357,12 @@ def clear_answered(world, state, waiting):
             if i not in waiting and i not in state["cleared"]]
     if over and world.clear(over):
         state["cleared"] = sorted({*state["cleared"], *over})
+
+
+def only_planned(world, p):
+    """A project that is switched off and has shipped nothing: nobody works there, so a request to it waits for its first run
+    and needs nobody now. On 2026-12-23 the operator got a notification that Notepad, only a plan, had a request waiting."""
+    return not p["enabled"] and not world.begun(p["path"])
 
 
 def report_waits(world, p, state, reqs):
@@ -544,6 +562,8 @@ def beside(world, p, state, fresh):
 
 
 def consider(world, p, state, reqs):
+    if only_planned(world, p):                         # nothing is started, woken or told
+        return
     name, seen = p["name"], state["told"]
     waiting = sorted((r for r in reqs if r["state"] == "open" and minutes(world, r["time"]) >= SETTLE_MIN),
                      key=lambda r: r["time"])
@@ -576,7 +596,8 @@ def tick(world, projects, state):
     for p in projects:
         try:
             reqs = [r for r in world.requests(p["lane"]) if r["from"] in lanes or r["from"] == WATCHER]
-            waiting |= {r["id"] for r in reqs if r["state"] == "open"}
+            if not only_planned(world, p):             # a notification it got before this rule is taken off the screen
+                waiting |= {r["id"] for r in reqs if r["state"] == "open"}
             (follow if p["name"] in state["active"] else consider)(world, p, state, reqs)
         except Exception as exc:  # one project's fault never hides another's request
             read = False                               # its requests may still wait: nothing is taken off this pass

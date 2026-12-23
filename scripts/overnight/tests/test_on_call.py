@@ -28,7 +28,7 @@ class Fake(on_call.World):
         self.gone, self.tags, self.forgot = [], [], []
         self.live, self.left, self.start_rc, self.shown = False, "", 0, True
         self.apart, self.asked = False, 0
-        self.ours = True
+        self.ours, self.started = True, True
         self.woken, self.wakes = [], "busy"
         self.percent = {"agy": 41, "codex": 65, "claude": 13}
         self.shows, self.sent, self.goes, self.engine, self.open_engine = True, [], True, "", "codex"
@@ -91,6 +91,9 @@ class Fake(on_call.World):
             return 0, ("session: alive (x)" + "\nstarted: on call" * self.ours) if self.live else "session: dead (x)"
         self.live = False
         return 0, ""
+
+    def begun(self, repo):
+        return self.started
 
     def unfinished(self, repo):
         return self.left
@@ -827,3 +830,64 @@ def test_what_needs_nobody_shows_no_notification(monkeypatch):
     monkeypatch.setattr(on_call, "run", lambda cmd, *a, **k: (shown.append(cmd), (0, ""))[1])
     assert on_call.World().tell("Brand goes on", "r1", stay=False) and not shown
     assert on_call.World().tell("Brand has a request waiting", "r1") and len(shown) == 2          # on the screen and to Oliver
+
+
+def test_a_window_gets_the_full_windows_path_whoever_owns_the_socket(monkeypatch):
+    """2026-12-23: the Iodine and Heliograph windows had one Windows folder on PATH, taken from the window before them."""
+    seen = []
+    monkeypatch.setattr(on_call, "run", lambda args, *_a, **_k: seen.append(args) or (0, ""))
+    assert on_call.World().window("Iodine", "/repo", "claude", start=True) == ""
+    script = seen[0][-1]
+    path, start = script.index("$env:Path = "), script.index("Start-Process")
+    assert path < start and '("Path", "Machine")' in script[path:start] and '("Path", "User")' in script[path:start]
+
+
+@pytest.mark.skipif(not os.path.exists(on_call.POWERSHELL), reason="needs Windows")
+def test_the_full_path_finds_windows_programs_from_a_short_one():
+    script = '$env:Path = "C:\\none"; ' + on_call.FULL_PATH + "(Get-Command cmd.exe, powershell.exe).Name"
+    rc, out = on_call.run([on_call.POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", script], env=on_call.windows_env())
+    assert rc == 0 and out.split() == ["cmd.exe", "powershell.exe"], out
+
+
+@pytest.mark.parametrize("enabled, started, told", [(False, False, 0), (False, True, 1), (True, False, 1)])
+def test_a_project_that_is_only_a_plan_gets_no_waiting_notification(desk, enabled, started, told):
+    """2026-12-23: "Notepad has a request waiting" stood on the operator's screen, and nobody works on Notepad yet."""
+    world, _state, projects, passes = desk
+    projects[0]["enabled"], world.started, world.left = enabled, started, "a row in progress"
+    world.ask("r1")
+    passes(140)
+    assert len(world.told) == told and "start" not in world.calls
+
+
+def test_a_notification_about_a_plan_is_taken_off_the_screen(desk):
+    world, _state, projects, passes = desk
+    projects[0]["enabled"] = False
+    world.ask("r1")
+    passes(140)
+    assert len(world.told) == 1 and not world.gone
+    world.started = False
+    passes(2)
+    assert world.gone == [["r1"]]
+
+
+def test_a_ticked_row_of_its_plan_says_a_project_has_begun(tmp_path):
+    world, plan = on_call.World(), tmp_path / "todo/implementation-plan.md"
+    assert world.begun(tmp_path)                                       # no plan to read: its requests are still told
+    plan.parent.mkdir()
+    plan.write_text("A shipped row reads [x].\n\n| [ ] | Window |\n")
+    assert not world.begun(tmp_path)
+    plan.write_text("| [x] | Window |\n")
+    assert world.begun(tmp_path)
+    plan.write_bytes(b"\xff\xfe")
+    assert world.begun(tmp_path)                                       # not readable is not "only a plan"
+
+
+@pytest.mark.parametrize("wakes, usage", [("no writer pane", 65), ("sent", 13), ("idle", 13)])
+def test_a_plan_says_nothing_beside_an_open_session_either(desk, wakes, usage):
+    world, _state, projects, passes = desk
+    projects[0]["enabled"], world.started = False, False
+    world.live, world.ours, world.wakes = True, False, wakes
+    world.open_engine, world.percent = "claude", dict.fromkeys(world.percent, usage)
+    world.ask("a")
+    passes(140)
+    assert not world.told and not world.sent and not world.woken
