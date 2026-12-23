@@ -2514,9 +2514,15 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
     /* An entry that is neither the old one nor the new (no answer, or a torn write) means the
      * disk may hold one nothing here describes: the volume stops taking writes and keeps no
      * clean marker, so the next mount repairs it; the chain stays allocated. */
-    /* What this entry owed is settled first, as the change itself would: what is owed after that
-     * is another entry's. */
-    owed_before = scache_entry_still_owed(vol, sector, off) || scache_sector_dirty(vol, sector);
+    /* The file's name is settled first, once: with some of it still owed the overwrite would be
+     * reported for a name a power cut loses, and is refused. What the sector owes after that is
+     * another entry's. */
+    if (fat32_name_still_owed(vol, sector, off, was.name)) {
+        kfree(buf);
+        fat32_dir_listing_drop(vol);
+        return -1;
+    }
+    owed_before = scache_sector_dirty(vol, sector);
     landed = fat32_dir_change_entry(vol, sector, off, &was, buf);
     if (landed != FAT32_ENTRY_LANDED) {
         if (landed == FAT32_ENTRY_UNKNOWN) {

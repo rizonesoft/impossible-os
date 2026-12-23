@@ -65,6 +65,7 @@ static inline int hive_log_marked(const hive_log_header_t *log)
 
 /* The checksum of a hive's header, as it is stored in it. */
 uint32_t hive_header_sum(const hive_header_t *hdr);
+uint32_t hive_log_sum(const hive_log_header_t *log);
 
 #define HIVE_PATH_MAX 160u      /* a hive's path with the longest ending below */
 int hive_path_fits(const char *path);
@@ -129,6 +130,9 @@ void registry_test_hive_new_no_memory(void);
 /* Of the reads of a hive file from now, the NTH gives a wrong byte at AT, or its last when it is
  * shorter; 0 for none. How many were left to go: 0 when the one set before happened. */
 uint32_t registry_test_hive_misread(uint32_t nth, uint32_t at);
+/* The read registry_test_hive_misread names gives, for its first 512 bytes, the SECTOR here and no
+ * wrong byte: what the disk held before. NULL to end that. */
+void registry_test_hive_misread_as(const uint8_t *sector);
 /* Call FN with the path of each file whose rest a save or load is about to read, after its first page. */
 void registry_test_hive_before_body(void (*fn)(const char *path));
 /* Each file a hive read opens, once it has its length and before it reads: FN, NULL for none. */

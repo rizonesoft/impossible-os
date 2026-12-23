@@ -87,9 +87,26 @@ int main(int argc, char **argv)
     printf("\nROOT directory (inode %u):\n", vol->sb.s_root_inode);
     int bad = ixfs_readdir(vol, &root, print_entry, NULL) != 0;
 
-    /* With a name: delete that file */
-    if (argc > 3)
-        bad |= ixfs_delete(vol, vol->sb.s_root_inode, &root, argv[3]) != 0 || ixfs_flush(vol) != 0;
+    /* With a name and a length: write that many bytes over the file, from its start. With a name
+     * alone: delete that file. */
+    if (argc > 4) {
+        const uint32_t file = ixfs_lookup(vol, &root, argv[3]);
+        const uint64_t len = strtoull(argv[4], NULL, 10);
+        struct ixfs_inode inode;
+        void *fill = calloc(1, len);
+        int64_t n = -1;
+
+        if (fill && file != 0 && file != IXFS_LOOKUP_ERROR && ixfs_read_inode(vol, file, &inode) == 0)
+            n = ixfs_write_data(vol, file, &inode, 0, memset(fill, 'w', len), len);
+        free(fill);
+        printf("\nwrote %lld\n", (long long)n);
+        bad |= n < 0 || ixfs_flush(vol) != 0;
+    } else if (argc > 3) {
+        const int rc = ixfs_delete(vol, vol->sb.s_root_inode, &root, argv[3]);
+
+        printf("\ndelete %d\n", rc);
+        bad |= rc != 0 || ixfs_flush(vol) != 0;
+    }
 
     /* Lookup test */
     printf("\nLookup test: ");

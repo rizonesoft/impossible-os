@@ -156,6 +156,11 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
      * empty cache slot. */
     if (block >= vol->sb.s_total_blocks)
         return -1;
+    /* Every block this reads has an entry in a version 3 volume's table. The superblock, the journal
+     * and the table itself are read by their own readers: an extent that names one is damage, and
+     * its bytes are no file's and no folder's. */
+    if (vol->sb.s_version >= 3u && !ixfs_checksum_covers(vol, block))
+        return -1;
     /* What the transaction holds is newer than the cache and the disk. */
     held = ixfs_journal_find(vol, block);
     if (held) {
@@ -226,7 +231,8 @@ int ixfs_write_block(struct ixfs_volume *vol, uint32_t block, const void *buf)
     /* A read-only volume (v1 format, or a device without a write path such
      * as a partition published from a stale GPT copy) takes no change into
      * the cache, where it would look written and be lost. Nor does a block that is not the volume's. */
-    if (vol->read_only || block >= vol->sb.s_total_blocks)
+    if (vol->read_only || block >= vol->sb.s_total_blocks ||
+        (vol->sb.s_version >= 3u && !ixfs_checksum_covers(vol, block)))     /* as ixfs_read_block */
         return -1;
 #ifdef KERNEL_TESTS
     if (vol->test_write_fail_in != 0 && --vol->test_write_fail_in == 0) {

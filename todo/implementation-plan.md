@@ -437,18 +437,18 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                         | none       |     8 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none       |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                          | none       |     6 |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | none       |    65 |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | none       |    68 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |    34 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |    38 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                                   | none       |     9 |
 | [ ]  | `D05 T06 §13` | Extents Past the Inode                                                                               | none       |     2 |
 | [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                                                                 | none       |     2 |
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                                                                 | none       |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    37 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    42 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none       |     5 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |     6 |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none       |     7 |

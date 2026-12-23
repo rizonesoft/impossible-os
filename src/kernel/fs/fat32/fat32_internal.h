@@ -127,6 +127,7 @@ typedef struct {
     uint8_t  dirty;        /* 1 = modified, needs write-back; or SCACHE_MEMORY_ONLY */
     uint8_t  dir;          /* 1 = written as directory entries (fat32_write_dir_sector) */
     uint8_t  told;         /* 1 = its writer already knows these bytes did not land */
+    uint8_t  reclaim;      /* 1 = a FAT sector whose only unwritten changes free clusters */
     uint8_t  stuck;        /* 1 = writing it to free the slot failed; its writer is yet to hear */
 } scache_entry_t;
 
@@ -400,10 +401,11 @@ void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);
 /* Sector cache. scache_flush writes every dirty sector and returns 0 when the device has all
  * of them but the directory sectors whose failure was already reported, or that
  * scache_told names: those stay dirty and are tried at each flush. -1 when any other write
- * failed, when a volume takes no writes, and for as long as a FAT sector is owed. So 0
- * orders what the caller wrote since its last flush, and says nothing of older directory
- * changes: a caller that needs the whole volume on the device (a flush the user asked for,
- * the clean marker of a shutdown, a repair, a rename to a free name) uses scache_flush_all.
+ * failed, when a volume takes no writes, and for as long as a FAT sector is owed that holds
+ * more than freed clusters (`reclaim`). So 0 orders what the caller wrote since its last
+ * flush, and says nothing of older directory changes or of clusters not yet free on disk:
+ * a caller that needs the whole volume on the device (a flush the user asked for, the clean
+ * marker of a shutdown, a repair, a rename to a free name) uses scache_flush_all.
  * vfs_unmount calls neither. Sectors kept in memory only (scache_keep_in_memory) count in
  * neither. */
 int      scache_flush(struct fat32_volume *vol);
@@ -431,6 +433,13 @@ int      scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t o
 /* The same after another try. While it is 1 no new change of the entry may start: one that did
  * not land would leave the device with neither the old entry nor the new, which reads as torn. */
 int      scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
+/* 1 when the device is not known to have the whole name of a file, after another try: its short
+ * entry `sfn` at `sector` and `offset`, or a long-name slot bound to that entry. What reports a
+ * file's change as done asks this first: without its name, a power cut loses the file. */
+int      fat32_name_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset, const uint8_t sfn[11]);
+/* What the device was handed before this call is durable before anything handed to it after.
+ * Under the volume lock; 0 when so. */
+int      fat32_device_order(struct fat32_volume *vol);
 int      fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void *buf);
 void     scache_invalidate(struct fat32_volume *vol);
 

@@ -142,8 +142,8 @@ int ixfs_fsck_check_superblock(const struct ixfs_superblock *sb)
         errs++;
     if (sb->s_block_size != IXFS_BLOCK_SIZE)
         errs++;
-    if (sb->s_total_blocks == 0)
-        errs++;
+    if (sb->s_total_blocks == 0 || sb->s_total_blocks > 0xFFFFFFFFull)
+        errs++;                     /* block addresses are 32 bits, and what is sized from it below */
     if (sb->s_root_inode != IXFS_ROOT_INODE)
         errs++;
 

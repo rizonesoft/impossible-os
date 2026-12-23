@@ -321,7 +321,8 @@ static inline int ixfs_layout_sound(const struct ixfs_superblock *sb, uint64_t d
     };
     uint32_t k, m;
 
-    if (total == 0 || total > dev_blocks || total > 0xFFFFFFFFull || sb->s_data_start > total)
+    if (sb->s_block_size != IXFS_BLOCK_SIZE || total == 0 || total > dev_blocks || total > 0xFFFFFFFFull ||
+        sb->s_data_start > total)
         return 0;
     /* A version 3 journal holds whole transactions of the size this volume can need, and its
      * descriptor names no more. The bitmap leaves room for one checksum block over it, the table's

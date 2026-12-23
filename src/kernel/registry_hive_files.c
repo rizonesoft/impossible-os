@@ -52,6 +52,12 @@ void registry_test_hive_new_no_memory(void)
 }
 
 static uint32_t s_misread_in, s_misread_at;
+static const uint8_t *s_misread_as;
+
+void registry_test_hive_misread_as(const uint8_t *sector)
+{
+    s_misread_as = sector;
+}
 
 uint32_t registry_test_hive_misread(uint32_t nth, uint32_t at)
 {
@@ -188,7 +194,7 @@ uint32_t hive_header_sum(const hive_header_t *hdr)
     return kcrc32_cont(sum, p + at + 4u, HIVE_HEADER_SIZE - at - 4u);
 }
 
-static uint32_t hive_log_sum(const hive_log_header_t *log)
+uint32_t hive_log_sum(const hive_log_header_t *log)
 {
     static const uint32_t magic = HIVE_LOG_MAGIC;
     static const uint64_t zero = 0;     /* the checksum and `installed` */
@@ -305,10 +311,8 @@ static uint64_t hive_refused(void)
 #define HIVE_READ_HEAD 1        /* its first two pages: a journal's header and its hive's */
 #define HIVE_READ_ALL  2        /* to UPTO, or its end, and a page that does not read is a read that fails */
 
-/* Read the file at PATH as MODE says, as much of it as the longest one can hold: WHOLE when its
- * bytes are in IMG, with nothing said about them. One that does not open is UNREAD, whatever
- * the reason, but for want of memory or while another has it open. */
-static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32_t upto)
+/* One read of the file at PATH, for hive_read_bytes alone: nothing is decided from it. */
+static int hive_read_once(const char *path, hive_image_t *img, int mode, uint32_t upto)
 {
     const uint64_t refused = hive_refused();
     uint32_t cap = 2u * HIVE_PAGE_SIZE + HIVE_MAX_DATA_SIZE, used = 0;
@@ -362,6 +366,10 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
             claim = (HIVE_HEADER_SIZE + hdr->data_size + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
         if (mode == HIVE_READ_USED && claim != 0 && claim < cap) {
             claim = hive_used(img->buf);
+            /* Whose a file is that is no hive by its first page, its second may tell (hive_not_ours),
+             * also when that first page claims no other. */
+            if (claim != 0 && claim < 2u * HIVE_PAGE_SIZE && hdr->magic != HIVE_MAGIC)
+                claim = 2u * HIVE_PAGE_SIZE;
             if (claim != 0 && claim < upto)
                 claim = upto;
             claim = (claim + HIVE_PAGE_SIZE - 1u) / HIVE_PAGE_SIZE * HIVE_PAGE_SIZE;
@@ -423,8 +431,12 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
 #endif
     __builtin_memset(img->buf + img->have, 0, (uint64_t)img->pages * HIVE_PAGE_SIZE - img->have);
 #ifdef KERNEL_TESTS
-    if (img->have != 0 && s_misread_in != 0 && --s_misread_in == 0)
-        img->buf[s_misread_at < img->have ? s_misread_at : img->have - 1u] ^= 0x5Au;
+    if (img->have != 0 && s_misread_in != 0 && --s_misread_in == 0) {
+        if (s_misread_as && img->have >= 512u)
+            __builtin_memcpy(img->buf, s_misread_as, 512u);
+        else
+            img->buf[s_misread_at < img->have ? s_misread_at : img->have - 1u] ^= 0x5Au;
+    }
 #endif
     if (n >= 0 && img->have >= HIVE_PAGE_SIZE)
         return HIVE_WHOLE;
@@ -436,6 +448,36 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
     /* What could not all be read keeps its first page: a header that proves itself still says
      * which save it is of. */
     return hive_refused() == refused ? HIVE_UNREAD : HIVE_NO_MEMORY;
+}
+
+#define HIVE_READS_MAX 4u       /* one that went wrong costs at most two more than the two always made */
+
+/* Read the file at PATH as MODE says, as much of it as the longest one can hold: WHOLE when its
+ * bytes are in IMG, with nothing said about them. One that does not open is UNREAD, whatever
+ * the reason, but for want of memory or while another has it open.
+ *
+ * This is the one reader of a hive's files, and everything a start or a save decides comes from
+ * it, so it answers only with what two reads in a row gave alike, in length and in every byte: a
+ * read that went wrong once, by a byte or by a whole sector that was right before, decides
+ * nothing. A file that keeps reading differently is UNREAD, which holds the hive. */
+static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32_t upto)
+{
+    hive_image_t again;
+    int rc = hive_read_once(path, img, mode, upto), next;
+    uint32_t reads;
+
+    for (reads = 1; reads < HIVE_READS_MAX && (rc == HIVE_WHOLE || rc == HIVE_NONE); reads++) {
+        next = hive_read_once(path, &again, mode, upto);
+        if (next == rc && !again.buf == !img->buf && again.size == img->size && again.have == img->have &&
+            (!img->buf || __builtin_memcmp(again.buf, img->buf, img->have) == 0)) {
+            hive_image_free(&again);
+            return rc;
+        }
+        hive_image_free(img);
+        *img = again;               /* the later one, to be confirmed in its turn */
+        rc = next;
+    }
+    return rc == HIVE_WHOLE || rc == HIVE_NONE ? HIVE_UNREAD : rc;
 }
 
 /* Whether the bytes of IMG are a whole hive, of the key NAME unless that is NULL. PATH is
@@ -846,45 +888,19 @@ static int hive_header_ours(const hive_header_t *hdr)
 
 /* The reader's verdict, at a save, on a file of the set whose own header proves nothing (rc NONE)
  * and that is not another system's (hive_not_ours, which holds the hive): a journal a crash tore,
- * or a file no one can say whose. The pages first read of it are read once more, bounded, and
- * must be what was first read:
+ * or a file no one can say whose. By the pages read of it, alike in two reads (hive_read_bytes):
  * - a hive this system made in the page its hive would be in (a torn journal of ours), or an
- *   empty file, then and now: PROVED, and a save may write over it;
- * - a file that changed between the reads, or a read that fails or runs out of memory: the set
- *   is unsure, and the save refuses;
+ *   empty file: PROVED, and a save may write over it;
  * - anything else proves nothing: a save gives a journal another name before its first write
  *   (hive_set_save_writable) and leaves a backup where it is, so nothing in it is lost. */
 static void hive_set_damaged(hive_set_t *set, uint32_t c)
 {
     const uint32_t at = c == HIVE_COPY_BAK ? 0 : HIVE_PAGE_SIZE;
     const hive_image_t *was = &set->at[c];
-    const hive_header_t *h;
-    char path[HIVE_PATH_MAX];
-    hive_image_t two;
-    int rc;
 
-    hive_copy_path(set->path, (enum hive_copy)c, path);
-#ifdef KERNEL_TESTS
-    if (s_before_body)
-        s_before_body(path);        /* another changes the file between the two reads */
-#endif
-    rc = hive_read_bytes(path, &two, HIVE_READ_ALL, at + HIVE_PAGE_SIZE);
-    if (rc == HIVE_NONE) {          /* shorter than a page: nothing was read */
-        if (two.size != was->size || was->buf)
-            set->unsure = 1;
-        else if (two.size == 0)
-            set->proved |= (uint8_t)(1u << c);
-        return;
-    }
-    if (rc != HIVE_WHOLE || !was->buf || two.size != was->size || two.have < was->have ||
-        __builtin_memcmp(two.buf, was->buf, was->have) != 0) {
-        set->unsure = 1;
-    } else if (two.have >= at + HIVE_PAGE_SIZE) {
-        h = (const hive_header_t *)(two.buf + at);
-        if (hive_header_ours(h))
-            set->proved |= (uint8_t)(1u << c);
-    }
-    hive_image_free(&two);
+    if (was->buf ? was->have >= at + HIVE_PAGE_SIZE && hive_header_ours((const hive_header_t *)(was->buf + at))
+                 : was->size == 0)
+        set->proved |= (uint8_t)(1u << c);
 }
 
 /* The number the journal C goes by among the two: 0 for one no save writes, which never stands
@@ -1336,38 +1352,6 @@ static int hive_log_is_main(const hive_set_t *set, uint32_t c)
     return __builtin_memcmp(set->at[c].buf + HIVE_PAGE_SIZE, set->at[HIVE_COPY_MAIN].buf, log->image_len) == 0;
 }
 
-/* Read file C of SET, read already, once more: 0 when it reads the same as far as it was read, or
- * is too short to hold a page both times, else HIVE_UNREAD or HIVE_NO_MEMORY, which leave SET
- * unsure. */
-static int hive_set_same_again(hive_set_t *set, uint32_t c)
-{
-    const hive_image_t *was = &set->at[c];
-    char at[HIVE_PATH_MAX];
-    hive_image_t img;
-    int rc;
-
-    hive_copy_path(set->path, (enum hive_copy)c, at);
-#ifdef KERNEL_TESTS
-    if (s_before_body)
-        s_before_body(at);          /* a read that went wrong once */
-#endif
-    /* The hive and the backup may have been read past their own length, for an entry over them
-     * (hive_set_reach). */
-    rc = hive_read_bytes(at, &img, c == HIVE_COPY_MAIN || c == HIVE_COPY_BAK ? HIVE_READ_ALL : HIVE_READ_USED,
-                         was->have);
-    if (rc == HIVE_WHOLE && (img.size != was->size || img.have != was->have ||
-                             __builtin_memcmp(img.buf, was->buf, was->have) != 0))
-        rc = HIVE_UNREAD;
-    else if (rc == HIVE_NONE)
-        rc = !was->buf && img.size == was->size ? HIVE_WHOLE : HIVE_UNREAD;
-    hive_image_free(&img);
-    if (rc != HIVE_WHOLE) {
-        set->unsure = 1;
-        return rc;
-    }
-    return 0;
-}
-
 /* Note in SET which journal holds, page for page, the hive: the newer, else the older. One whose
  * number is not the hive's is not read for it. 0, or HIVE_NO_MEMORY or HIVE_UNREAD. */
 static int hive_set_twin(hive_set_t *set)
@@ -1397,8 +1381,8 @@ static int hive_set_twin(hive_set_t *set)
 /* Whether a save from FROM may write over files of SET at once. Only what was proved counts, and
  * never that a file seemed to hold nothing, which one wrong read can say of the only copy of the
  * last state (Q182): the hive and a journal both hold it, and no other copy has a higher number; or
- * the file a save made of its own does, once each journal with a higher number read twice alike as
- * no state (hive_set_save_writable); or there is no file at all. Else the save makes such a file
+ * the file a save made of its own does, once each journal with a higher number is read to its end
+ * and makes no state (hive_set_save_writable); or there is no file at all. Else the save makes such a file
  * first (hive_write_new). */
 static int hive_set_safe(const hive_set_t *set, int found, enum hive_copy from)
 {
@@ -1420,8 +1404,8 @@ static int hive_set_kept_twice(const hive_set_t *set)
 /* The one rule for what a save or a start may write over, mark or delete (Q180): file C of SET
  * may be changed when there is no such file, or when this save holds all of it and its reader
  * judged it either this system's or no one's (damage that proves nothing). One read alone never
- * says so, but for a hive every byte of which its sums prove: two reads must be alike.
- * A file that did not read, or that changed between the reads, or whose header proves it is
+ * says so: hive_read_bytes answers only with what two gave alike.
+ * A file that did not read, or that changed between its first pages and the rest, or whose header proves it is
  * another system's, or that holds a hive which is, is refused: -1. Every write of the hive's
  * files is asked of this first. */
 static int hive_set_writable(hive_set_t *set, uint32_t c)
@@ -1433,13 +1417,9 @@ static int hive_set_writable(hive_set_t *set, uint32_t c)
         return 0;
     /* The hive itself is read whole and judged by hive_check, another system's being UNREAD. One
      * that proves nothing is this system's write cut short: a save writes it only after a journal
-     * holding every page of the same state is on the device, which recovery reads. One wrong read
-     * makes another system's hive look like that, so it must read so twice. */
-    if (c == HIVE_COPY_MAIN) {
-        if (set->main_rc == HIVE_NONE)
-            return hive_set_same_again(set, c) == 0 ? 0 : -1;
-        return set->main_rc == HIVE_WHOLE ? 0 : -1;
-    }
+     * holding every page of the same state is on the device, which recovery reads. */
+    if (c == HIVE_COPY_MAIN)
+        return set->main_rc == HIVE_NONE || set->main_rc == HIVE_WHOLE ? 0 : -1;
     if (set->rc[c] == HIVE_NONE)    /* the reader's verdict on a file whose header proves nothing */
         return set->proved & (1u << c) ? 0 : HIVE_ASIDE;
     if (set->rc[c] != HIVE_WHOLE || hive_set_body(set, c) != HIVE_WHOLE)
@@ -1454,10 +1434,10 @@ static int hive_set_writable(hive_set_t *set, uint32_t c)
     return 0;
 }
 
-/* Whether each journal with a higher number than SET's `.new` reads again as it did: 0, or -1. An
- * entry of some pages, from an earlier build, makes a state only with the hive or the backup under
- * it: one of those read wrong would make it look like none, so they are read again too. */
-static int hive_set_newer_again(hive_set_t *set)
+/* Whether each journal with a higher number than SET's `.new` was read to its end before it was
+ * taken for no state: 0, or -1. An entry of some pages, from an earlier build, makes a state only
+ * with the hive or the backup under it, so that backup is read to its end too. */
+static int hive_set_newer_read(hive_set_t *set)
 {
     int bases = 0;
     uint32_t c;
@@ -1465,16 +1445,11 @@ static int hive_set_newer_again(hive_set_t *set)
     for (c = HIVE_COPY_LOG1; c <= HIVE_COPY_LOG2; c++) {
         if (set->rc[c] != HIVE_WHOLE || hive_set_sequence(set, c) <= hive_set_sequence(set, HIVE_COPY_NEW))
             continue;
-        if (hive_set_body(set, c) != HIVE_WHOLE || hive_set_same_again(set, c) != 0)
+        if (hive_set_body(set, c) != HIVE_WHOLE)
             return -1;
         bases |= !hive_log_complete(hive_set_log(set, c));
     }
-    if (bases && set->at[HIVE_COPY_MAIN].buf && hive_set_same_again(set, HIVE_COPY_MAIN) != 0)
-        return -1;
-    if (bases && set->rc[HIVE_COPY_BAK] == HIVE_WHOLE &&
-        (hive_set_body(set, HIVE_COPY_BAK) != HIVE_WHOLE || hive_set_same_again(set, HIVE_COPY_BAK) != 0))
-        return -1;
-    return 0;
+    return bases && set->rc[HIVE_COPY_BAK] == HIVE_WHOLE && hive_set_body(set, HIVE_COPY_BAK) != HIVE_WHOLE ? -1 : 0;
 }
 
 /* Whether every file a save from FROM writes or marks passes hive_set_writable: 0, or -1. */
@@ -1493,16 +1468,9 @@ static int hive_set_save_writable(hive_set_t *set, enum hive_copy from)
     if (!hive_bak_kept(set) && hive_set_writable(set, HIVE_COPY_BAK) < 0)
         return -1;
     /* The file an earlier save made of its own is written over by nothing while the state rests on
-     * it. Else it is replaced, its name free for a moment, so only if it reads again as it did: it
-     * may be the only copy of the last state, read wrong. So may a journal with a higher number
-     * than that file, which this save would write over with nothing newer kept. */
-    if (from == HIVE_COPY_NEW) {
-        if (hive_set_newer_again(set) != 0)
-            return -1;
-    } else if (hive_set_writable(set, HIVE_COPY_NEW) < 0 ||
-               (set->rc[HIVE_COPY_NEW] == HIVE_WHOLE && hive_set_same_again(set, HIVE_COPY_NEW) != 0)) {
+     * it. Else it is replaced, its name free for a moment. */
+    if (from == HIVE_COPY_NEW ? hive_set_newer_read(set) != 0 : hive_set_writable(set, HIVE_COPY_NEW) < 0)
         return -1;
-    }
     return 0;
 }
 

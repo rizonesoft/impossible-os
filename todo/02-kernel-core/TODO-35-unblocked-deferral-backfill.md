@@ -528,6 +528,11 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `186abe9f1`: a journal's mark is decided by its own bytes, at a start and at a save, and no longer by a second read (`hive_log_marked`)
   - Redesign: replaces the second read and its two gaps (a start replayed a finished journal; a changed length was not seen). Three bytes of four decide, so one wrong byte, on the disk or in a read, changes nothing
 - [x] Completion at `186abe9f1`: Q182 and the registry page say that no other copy may have a higher number for a direct write
+- [x] Completion at `912083d52`: every hive file is read by one reader, which answers only with what two reads in a row gave alike (`hive_read_bytes`)
+  - Redesign: replaces the separate second reads of a rejected journal, a backup, the hive and the file a save made, so no file or order can be left out
+  - Fault model: one wrong read of any sector, valid or not. Outside it: two reads wrong in the same way, and two or more wrong bytes inside a mark whose sector is else sound
+- [x] Completion at `912083d52`: a start keeps the last save when the newest journal reads wrong once (`Hive: a journal read wrong at a start loads the last save`)
+- [x] Completion at `912083d52`: a newer system's hive under a journal that claims no page, or behind an older sector, holds the hive (`Hive: a newer system's hive read wrong is kept`)
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

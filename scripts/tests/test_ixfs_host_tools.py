@@ -7,6 +7,7 @@ left it, writes nothing, and takes nothing from a journal that is damaged.
 """
 import os
 import pathlib
+import re
 import resource
 import shutil
 import signal
@@ -177,6 +178,46 @@ class HostReader(unittest.TestCase):
         start = self.sb[7] * BLOCK
         self.assertEqual(path.read_bytes()[start:start + BLOCK], self.fresh[start:start + BLOCK],
                          "the blocks of a file its folder still names are free")
+
+    def write(self, length, change=(), limit=None):
+        """Write `length` bytes over before.txt of a version 2 image: the exit code, what the writer
+        said, the file's block, its size afterwards and the image."""
+        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
+        node = self.sb[9] * BLOCK + struct.unpack_from("<I", self.fresh, name - 4)[0] * 128
+        own = struct.unpack_from("<Q", self.fresh, node + 32)[0]
+        path = self.tmp / "image"
+        path.write_bytes(self.version_2(change))
+
+        def limited():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, ((own + 1) * BLOCK,) * 2)
+
+        r = subprocess.run([self.tmp / "read", path, "0", "before.txt", str(length)], capture_output=True, text=True,
+                           timeout=8, preexec_fn=limited if limit else None)
+        said = int(re.search(r"^wrote (-?\d+)$", r.stdout, re.M).group(1))
+        image = path.read_bytes()
+        size = [image[node + i:node + i + 8] for i in range(0, 32, 4)]
+        return r.returncode, said, own, [struct.unpack("<Q", s)[0] for s in size], image
+
+    def test_a_long_write_that_fails_part_way_is_a_failure(self):
+        code, said, own, _, image = self.write(3 * BLOCK, limit=True)
+        self.assertEqual(image[own * BLOCK:(own + 1) * BLOCK], b"w" * BLOCK, "the first block was written")
+        self.assertEqual((code, said), (1, -1), "a write that lost its second block says it is done")
+
+    def test_a_write_that_fills_the_volume_keeps_what_fits(self):
+        full = ((self.sb[7] * BLOCK, b"\xff" * BLOCK),)
+        code, said, _, sizes, _ = self.write(3 * BLOCK, full)
+        self.assertEqual((code, said), (0, BLOCK))
+        self.assertIn(BLOCK, sizes, "the file on the disk is as long as the write said")
+
+    def test_a_read_only_volume_refuses_a_change(self):
+        path = self.tmp / "image"
+        path.write_bytes(self.fresh)
+        r = subprocess.run([self.tmp / "read", path, "0", "before.txt"], capture_output=True, text=True, timeout=8)
+        self.assertIn("read-only", r.stdout)
+        self.assertIn("\ndelete -1\n", r.stdout, "a delete on a read-only volume says it is done")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(path.read_bytes(), self.fresh)
 
     def test_the_longest_folder_ends(self):
         """2^32 slots less one block, all in a hole: the reader says it cannot be read, and stops."""

@@ -250,13 +250,13 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
     return 0;
 }
 
-/* 1 when the device is not known to have the entry of `f`, after another try. */
+/* 1 when the device is not known to have the whole name of `f`, after another try. */
 static int fat32_name_owed(struct fat32_volume *vol, const struct fat32_file *f)
 {
     if (f->dirent_cluster < 2 || f->dirent_cluster > fat32_last_cluster(vol))
         return 0;
-    return scache_entry_still_owed(vol, cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u,
-                                   f->dirent_offset % 512u);
+    return fat32_name_still_owed(vol, cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u,
+                                 f->dirent_offset % 512u, f->sfn);
 }
 
 /* Close writes the free count and then the volume's cached sectors back.
@@ -264,7 +264,7 @@ static int fat32_name_owed(struct fat32_volume *vol, const struct fat32_file *f)
  * may still be only in the cache. The free count is the volume's, not the file's: one
  * that cannot be written stays owed, and a flush or the unmount tries it again and
  * reports it. The closes between do not, each waiting on the failing sector. The file's own
- * entry does fail it while the device is not known to have it: without it the data is lost. */
+ * name does fail it while the device is not known to have it: without it the data is lost. */
 static int fat32_file_close(struct vfs_node *node)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -1534,7 +1534,7 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
     if (fat32_lock(vol) != 0)
         return 0;   /* the chain stays allocated: lost space for repair, never reused */
     fat32_free_chain(vol, old_chain);
-    if (scache_flush(vol) != 0) {
+    if (scache_flush_all(vol) != 0) {
         fat32_ask_repair(vol);
         klog(LOG_WARN, "fat32", "replace: freeing the chain at cluster %u did not reach the device",
              (uint64_t)old_chain);

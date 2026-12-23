@@ -483,8 +483,10 @@ static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int
 /* Write every modified slot back. One that fails is judged once, here, for every caller
  * (scache_after_failure). The flush that first fails over a directory sector returns -1,
  * let go or owed, because its writer may be staging those bytes. A later one belongs to
- * another operation and fails over it only with `all`. A FAT or data sector fails every
- * flush while it is owed: a growth records its size on the strength of one. `watch` gets
+ * another operation and fails over it only with `all`. So does a FAT sector that only frees
+ * clusters: no file needs it, and a power cut before it lands leaves them allocated. Any other
+ * FAT or data sector fails every flush while it is owed: a growth records its size on the
+ * strength of one. `watch` gets
  * what became of one sector, whatever the others did. */
 struct scache_watch {
     uint32_t sector;
@@ -518,7 +520,8 @@ static int scache_write_back(struct fat32_volume *vol, int all, struct scache_wa
             if (seen)
                 __builtin_memcpy(watch->device, disk, sizeof(disk));
         }
-        if (!e->dir || !e->told || (all && left == SCACHE_OWED))
+        /* Clusters to be marked free are nobody's: only a flush of everything reports them. */
+        if ((!e->reclaim && !(e->dir && e->told)) || (all && left == SCACHE_OWED))
             rc = -1;
         e->told = 1;
     }
@@ -589,6 +592,54 @@ int scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t 
     return scache_entry_owed(vol, sector, offset);
 }
 
+/* 1 when a live long-name slot in the cache with the checksum `sum` is not on the device. The
+ * checksum binds a slot to its short entry; another file's may equal it, and is then waited for
+ * too, while the device refuses its sector. */
+static int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)
+{
+    uint8_t disk[512];
+    uint32_t i, at;
+
+    for (i = 0; i < SCACHE_SLOTS; i++) {
+        const scache_entry_t *e = &vol->cache[i];
+        int read = 0;
+
+        if (!e->valid || !e->dir || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY)
+            continue;
+        for (at = 0; at < 512u; at += 32u) {
+            const uint8_t *slot = &e->data[at];
+
+            if (slot[0] == 0x00 || slot[0] == 0xE5 || slot[11] != FAT32_ATTR_LFN || slot[13] != sum)
+                continue;
+            if (!read && blkdev_read(vol->dev, e->sector, 1, disk) != 0)
+                return 1;
+            read = 1;
+            if (__builtin_memcmp(slot, &disk[at], 32) != 0)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+int fat32_name_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset, const uint8_t sfn[11])
+{
+    const uint8_t sum = fat32_lfn_checksum(sfn);
+
+    if (scache_entry_still_owed(vol, sector, offset))
+        return 1;
+    if (!scache_long_name_owed(vol, sum))
+        return 0;
+    (void)scache_flush(vol);
+    return scache_long_name_owed(vol, sum);
+}
+
+/* The sync itself takes no lock of this volume. It leaves dirty_since_sync alone: that belongs
+ * to fat32_device_sync, whose sync_mutex is not taken here. */
+int fat32_device_order(struct fat32_volume *vol)
+{
+    return blkdev_sync(vol->dev);
+}
+
 /* Forget what the cache holds of a freed cluster: nothing reaches it, so a write of it that
  * failed is owed to nobody, and must not fail the flush of another file. */
 static void scache_forget_cluster(struct fat32_volume *vol, uint32_t cluster)
@@ -647,6 +698,7 @@ int fat32_read_sector(struct fat32_volume *vol, uint32_t sector, void *buf)
     e->dirty       = 0;
     e->dir         = 0;
     e->told        = 0;
+    e->reclaim     = 0;
     e->stuck       = 0;
     e->last_access = ++vol->cache_access;
 
@@ -701,6 +753,7 @@ int fat32_write_sector(struct fat32_volume *vol, uint32_t sector,
     e->dirty       = 1;
     e->dir         = 0;
     e->told        = 0;
+    e->reclaim     = 0;
     e->stuck       = 0;
     e->last_access = ++vol->cache_access;
 
@@ -812,9 +865,13 @@ static int fat32_set_fat_entry_gen(struct fat32_volume *vol, uint32_t cluster,
         uint32_t fat_sector = vol->bpb.first_fat_sector
                             + fi * vol->bpb.fat_size_sectors
                             + fat_relative_sector;
+        const scache_entry_t *e;
+        int needed;     /* an unwritten change of the sector is one a file needs */
 
         if (fat32_read_sector(vol, fat_sector, vol->sector_buf) != 0)
             return fi ? FAT32_SET_PARTIAL : -1;
+        e = scache_lookup(vol, fat_sector);
+        needed = value != FAT32_FREE || (e && e->dirty && !e->reclaim);
 
         existing = *(uint32_t *)&vol->sector_buf[entry_offset];
         /* Marking a free cluster allocated changes no chain; anything else
@@ -826,6 +883,7 @@ static int fat32_set_fat_entry_gen(struct fat32_volume *vol, uint32_t cluster,
 
         if (fat32_write_sector(vol, fat_sector, vol->sector_buf) != 0)
             return fi ? FAT32_SET_PARTIAL : -1;
+        scache_lookup(vol, fat_sector)->reclaim = (uint8_t)!needed;
     }
 
     return 0;

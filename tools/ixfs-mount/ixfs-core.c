@@ -101,15 +101,22 @@ int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
     return vol->sb.s_version < 3u || block_sound(vol, block, buf) ? 0 : -1;
 }
 
-/* Every write goes through here, so a read-only volume takes none, and one that failed is the last:
- * what follows it in a change rests on it. Each change says so when it returns (vol->failed). */
+/* Every write goes through here, so a read-only volume takes none, and a block that did not get to
+ * the disk, whatever the reason, is the last: what follows it in a change rests on it. Each change
+ * asks change_refused before it starts and says at its end whether all of it was written
+ * (vol->failed), so no caller of this has to. */
 static int vol_write_block(ixfs_vol_t *vol, uint32_t block, const void *buf)
 {
-    if (vol->read_only || vol->failed || block >= vol->sb.s_total_blocks)
-        return -1;
-    if (ixfs_disk_write_block(vol->disk, block, buf) != 0)
+    if (vol->read_only || vol->failed || block >= vol->sb.s_total_blocks ||
+        ixfs_disk_write_block(vol->disk, block, buf) != 0)
         vol->failed = 1;
     return vol->failed ? -1 : 0;
+}
+
+/* Whether the volume takes no more changes: asked by each before it touches anything. */
+static int change_refused(const ixfs_vol_t *vol)
+{
+    return vol->read_only || vol->failed;
 }
 
 /* Version 2: s_checksum covers the first 112 bytes. */
@@ -537,8 +544,10 @@ int ixfs_write_inode(ixfs_vol_t *vol, uint32_t ino, const struct ixfs_inode *ino
     uint32_t offset = (ino % inodes_per_block) * sizeof(struct ixfs_inode);
     uint8_t block_buf[IXFS_BLOCK_SIZE];
 
-    if (ixfs_read_block(vol, block, block_buf) != 0)
+    if (ixfs_read_block(vol, block, block_buf) != 0) {
+        vol->failed = 1;            /* as a write that failed: the change lacks this block */
         return -1;
+    }
 
     memcpy(block_buf + offset, inode, sizeof(struct ixfs_inode));
 
@@ -591,8 +600,10 @@ int64_t ixfs_write_data(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode,
     uint64_t total_written = 0;
 
     /* A file kept in its inode has its bytes where the extents would be. */
-    if (inode->i_extent_flags & IXFS_INLINE)
+    if (change_refused(vol) || (inode->i_extent_flags & IXFS_INLINE))
         return -1;
+    /* What ends the loop early leaves a shorter write: the inode is written all the same, for what
+     * did get there and for the blocks it has now. */
     while (len > 0) {
         uint64_t file_block = offset / IXFS_BLOCK_SIZE;
         uint32_t blk_off = (uint32_t)(offset % IXFS_BLOCK_SIZE);
@@ -612,27 +623,24 @@ int64_t ixfs_write_data(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode,
 
             while (existing_blocks <= file_block) {
                 uint32_t nb = ixfs_extent_alloc(vol, inode);
-                if (nb == 0) return (total_written > 0) ? (int64_t)total_written : -1;
+                if (nb == 0) break;
                 /* Zero the new block */
                 memset(block_buf, 0, IXFS_BLOCK_SIZE);
-                vol_write_block(vol, nb, block_buf);
+                if (vol_write_block(vol, nb, block_buf) != 0) break;
                 existing_blocks++;
             }
             disk_block = ixfs_extent_lookup(inode, file_block);
-            if (disk_block == 0)
-                return (total_written > 0) ? (int64_t)total_written : -1;
+            if (disk_block == 0 || vol->failed) break;
         }
 
         /* Read-modify-write for partial blocks */
         if (chunk < IXFS_BLOCK_SIZE) {
-            if (ixfs_read_block(vol, disk_block, block_buf) != 0)
-                return (total_written > 0) ? (int64_t)total_written : -1;
+            if (ixfs_read_block(vol, disk_block, block_buf) != 0) break;
         }
 
         memcpy(block_buf + blk_off, src, chunk);
 
-        if (vol_write_block(vol, disk_block, block_buf) != 0)
-            return (total_written > 0) ? (int64_t)total_written : -1;
+        if (vol_write_block(vol, disk_block, block_buf) != 0) break;
 
         src += chunk;
         offset += chunk;
@@ -640,14 +648,16 @@ int64_t ixfs_write_data(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode,
         total_written += chunk;
     }
 
+    if (vol->failed)
+        return -1;
     /* Update file size if we wrote past the end */
-    if (offset > inode->i_size)
+    if (total_written > 0 && offset > inode->i_size)
         inode->i_size = offset;
-
-    inode->i_mtime = (uint32_t)time(NULL);
+    if (total_written > 0)
+        inode->i_mtime = (uint32_t)time(NULL);
     ixfs_write_inode(vol, ino, inode);
     vol->dirty = 1;
-    return vol->failed ? -1 : (int64_t)total_written;
+    return vol->failed || (len > 0 && total_written == 0) ? -1 : (int64_t)total_written;
 }
 
 /* --- Directory operations (write) --- */
@@ -672,7 +682,7 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
                      const char *name, uint16_t type)
 {
     /* Check if name already exists */
-    if (ixfs_lookup(vol, parent_inode, name) != 0)
+    if (change_refused(vol) || ixfs_lookup(vol, parent_inode, name) != 0)
         return 0;
 
     /* Allocate a new inode */
@@ -773,6 +783,8 @@ int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
 {
     uint32_t total_entries;
 
+    if (change_refused(vol))
+        return -1;
     (void)dir_slots(vol, parent_inode, &total_entries);
     for (uint32_t i = 0; i < total_entries; i++) {
         uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
@@ -849,6 +861,8 @@ int ixfs_rename(ixfs_vol_t *vol, uint32_t parent_ino,
 {
     uint32_t total_entries;
 
+    if (change_refused(vol))
+        return -1;
     (void)dir_slots(vol, parent_inode, &total_entries);
     /* Check new name doesn't already exist */
     if (ixfs_lookup(vol, parent_inode, new_name) != 0)

@@ -15,18 +15,18 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     522008 |
-| **Headers** (`.h`)    |     395 |      96409 |
+| **C sources** (`.c`)  |     544 |     522340 |
+| **Headers** (`.h`)    |     395 |      96423 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **620012** |
+| **Subtotal**          | **951** | **620358** |
 
 ## Host Tools
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     7036 |
+| **C sources** (`.c`) |     28 |     7067 |
 | **Headers** (`.h`)   |      4 |      427 |
-| **Subtotal**         | **32** | **7463** |
+| **Subtotal**         | **32** | **7494** |
 
 ## Build System & Scripts
 
@@ -35,12 +35,12 @@
 | **Shell scripts** (`.sh`)         |     149 |     115187 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7494 |
-| **Python** (`.py`)                |     476 |     236150 |
+| **Python** (`.py`)                |     476 |     236191 |
 | **JavaScript** (`.js`)            |       5 |       2132 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **746** | **367949** |
+| **Subtotal**                      | **746** | **367990** |
 
 ## Documentation & Project Metadata
 
@@ -81,7 +81,7 @@
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 22 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 995,424 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 995,842 lines
 > written here imply **124 developers** working for **9 month(s), 22 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*

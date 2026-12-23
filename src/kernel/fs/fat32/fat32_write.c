@@ -302,10 +302,10 @@ static void fat32_open_slot_renamed(struct fat32_volume *vol, uint32_t dir,
  * slots until the switch has landed, so one that did not gives the source back whole by
  * one byte. The old chain is freed last.
  *
- * Each flush orders the phases as far as this layer can: scache_flush hands them to
- * the device in turn, but a device with a volatile cache may still reorder them,
- * because the device sync's sync_mutex is never taken under vol->lock (the
- * FAT32 metadata ordering work).
+ * scache_flush hands the phases to the device in turn. One with a volatile cache may
+ * still make them durable in another order: the two entries both ways round leave what a
+ * crash between them does, the switch waits for src's data and chain, and the free for the
+ * switch (fat32_device_order).
  *
  * A case-only difference between the requested name and dst's stored long name
  * keeps the stored spelling. */
@@ -345,7 +345,7 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     /* src's data and chain must be on the device before anything can publish it. Sectors the
      * device keeps refusing hold their slots: with too few left, src's or dst's could be
      * thrown out between the steps below, and a switch that fails could not be undone. */
-    if (scache_flush(vol) != 0 || !scache_has_room(vol, RENAME_REPLACE_SLOTS))
+    if (scache_flush(vol) != 0 || !scache_has_room(vol, RENAME_REPLACE_SLOTS) || fat32_device_order(vol) != 0)
         goto out;
 
     /* Whatever can fail without losing anything fails here. Reading dst's sector now,
@@ -402,8 +402,14 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
     }
 
     if (old_first >= 2 && old_first != src_first) {
-        fat32_free_chain(vol, old_first);
-        scache_flush(vol);
+        /* Freed only when the switch is durable: the other way round, a power cut leaves dst
+         * its old entry and clusters another file may have. */
+        if (fat32_device_order(vol) == 0) {
+            fat32_free_chain(vol, old_first);
+            scache_flush(vol);
+        } else {
+            fat32_ask_repair(vol);      /* which frees it */
+        }
     }
     rc = 0;
 
@@ -494,7 +500,9 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
             fat32_rename_record_clear(vol);
         return -1;
     }
-    if (landed == FAT32_ENTRY_UNKNOWN) {
+    /* The old name goes only when the new one is durable: a device may make the removal durable
+     * first, and a power cut would then leave the file no name. */
+    if (landed == FAT32_ENTRY_UNKNOWN || fat32_device_order(vol) != 0) {
         if (fat32_rename_unpublish(vol, &pub, new_name) == 0 && recorded)
             fat32_rename_record_clear(vol);
         return -1;
