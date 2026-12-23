@@ -210,10 +210,10 @@ function Put-Values($values) {
 }
 
 function Settings-Window {
-    $deadline = (Get-Date).AddSeconds($WindowWait)
+    $waited = [Diagnostics.Stopwatch]::StartNew()
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'ApplicationFrameWindow')
-    while ((Get-Date) -lt $deadline) {
+    while ($waited.Elapsed.TotalSeconds -lt $WindowWait) {
         foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)) {
             if ($w.Current.Name -eq 'Settings') { return $w }
         }
@@ -263,14 +263,14 @@ function Snapshot($win) {
 }
 
 function Wait-Page($win, $page) {
-    $deadline = (Get-Date).AddSeconds($WindowWait)
+    $waited = [Diagnostics.Stopwatch]::StartNew()
     $cond = New-Object System.Windows.Automation.AndCondition(
         (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Microsoft.UI.Xaml.Controls.BreadcrumbBarItem')),
         (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Title[$page])))
     # Searched in the breadcrumb bar (found again if navigation replaced it), not the whole window.
     $barCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'PermanentNavigationViewBreadcrumbBar')
     $bar = $null
-    while ((Get-Date) -lt $deadline) {
+    while ($waited.Elapsed.TotalSeconds -lt $WindowWait) {
         try {
             if (-not $bar) { $bar = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $barCond) }
             if ($bar -and $bar.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)) { return }
@@ -410,9 +410,9 @@ function Close-Settings {
     $open | Stop-Process -Force -ErrorAction SilentlyContinue
     # Polled by id: a killed process stays listed a moment after Wait-Process returns.
     $ids = @($open | ForEach-Object { $_.Id })
-    $deadline = (Get-Date).AddSeconds(10)
+    $waited = [Diagnostics.Stopwatch]::StartNew()
     while (@(Get-Process -Id $ids -ErrorAction SilentlyContinue).Count) {
-        if ((Get-Date) -gt $deadline) { throw "Settings did not close; close it to drop the capture theme" }
+        if ($waited.Elapsed.TotalSeconds -gt 10) { throw "Settings did not close; close it to drop the capture theme" }
         Start-Sleep -Milliseconds 250
     }
 }
@@ -501,10 +501,10 @@ try {
         if ($first) {
             # Posted, not sent, so a window that stops answering cannot hold the
             # run: each step is checked done before the next, under one deadline.
-            $deadline = (Get-Date).AddSeconds($WindowWait)
+            $waited = [Diagnostics.Stopwatch]::StartNew()
             function Until($what, $done) {
                 while (-not (& $done)) {
-                    if ((Get-Date) -gt $deadline) { throw "Settings did not $what within $WindowWait s" }
+                    if ($waited.Elapsed.TotalSeconds -gt $WindowWait) { throw "Settings did not $what within $WindowWait s" }
                     Start-Sleep -Milliseconds 100
                 }
             }
@@ -533,10 +533,10 @@ try {
         [W]::PointerTo($mon.X + $mon.Width - 2, $mon.Y + $mon.Height - 2)
         # Its lists fill in after it opens: read until the content stops changing.
         $c = Content $win
-        $deadline = (Get-Date).AddSeconds($WindowWait)
+        $waited = [Diagnostics.Stopwatch]::StartNew()
         $last = Snapshot $c.element; $alike = 0
         while ($alike -lt 2) {
-            if ((Get-Date) -gt $deadline) { throw "the $page page kept changing for $WindowWait s" }
+            if ($waited.Elapsed.TotalSeconds -gt $WindowWait) { throw "the $page page kept changing for $WindowWait s" }
             Start-Sleep -Milliseconds $SettleStep
             $now = Snapshot $c.element
             $alike = if (Same $last $now) { $alike + 1 } else { 0 }

@@ -31,9 +31,10 @@ Deferred stamp is done but implemented nothing.
   --index                                judge the staged todo/ and inventory, not the working tree
 
 The capture matrix is docs/design/inventory/expected.json (section 19), a JSON
-array of rows {surface, state, profile, needs, fixture?, source?, reason?}.
-`needs` lists the evidence a row requires: "records" (a canonical record of the
-surface), "shot" (a PNG in shots.json for that surface, state and profile) and
+array of rows {surface, state, profile, needs, record?, fixture?, source?, reason?}.
+`needs` lists the evidence a row requires: "records" (a canonical record of that
+state: in a file named for it, or with the state as a part of its id; where the
+id says it otherwise, `record` names the one the state starts at), "shot" (a PNG in shots.json for that surface, state and profile) and
 "recording" (a video entry there). A row whose `source` is "absent" is a
 documented absence: it needs a reason and a `sibling` (surface/state of a
 row the campaign captures, which it is designed from) and no evidence. A row whose `source` is
@@ -95,18 +96,32 @@ class ReportError(Exception):
 
 # --- what the inventory holds ------------------------------------------------
 
-def load_records(inv, checker):
+def load_records(inv, checker, files=None):
     """id -> record for every canonical record (observations are measurements
     of an existing record, not records of their own). A file the checker would
-    refuse is an error here too: a report over a broken tree is not a count."""
+    refuse is an error here too: a report over a broken tree is not a count.
+    `files`, when given, is filled with id -> the name of the record's file."""
     records = {}
     for path, n, kind, _profile, _mine, obj, error in checker.load(inv, None):
         if kind != "record":
             continue
         if error or not isinstance(obj, dict) or not isinstance(obj.get("id"), str):
             raise ReportError(f"{path.relative_to(inv)}:{n}: not a record ({error or 'no id'}); run check-inventory.py")
+        if files is not None and obj["id"] not in records:
+            files[obj["id"]] = path.stem
         records.setdefault(obj["id"], obj)
     return records
+
+
+def captured_states(records, files):
+    """(surface, state) for every state some record was read in. A record is of a state when its file is
+    named for it (dialogs/common.json) or the state is a part of its id (win11.settings.hardware.wifi.*):
+    a surface with other records says nothing about a state nobody captured."""
+    out = set()
+    for rid, rec in records.items():
+        out.add((rec["surface"], files[rid]))
+        out.update((rec["surface"], part) for part in rid.split(".")[2:])
+    return out
 
 
 def baselines(inv, checker):
@@ -306,7 +321,7 @@ def standin_problem(sid, stand_ins, variants):
     return None
 
 
-def campaign_problems(root, inv, records, summary):
+def campaign_problems(root, inv, records, files, summary):
     problems = []
     path = inv / EXPECTED
     if not path.is_file():
@@ -325,7 +340,7 @@ def campaign_problems(root, inv, records, summary):
     for sh in shots:
         key = (sh.get("surface"), sh.get("state"), sh.get("profile"))
         have.setdefault(key, set()).add("recording" if str(sh.get("file", "")).endswith(VIDEO) else "shot")
-    surfaces = {r["surface"] for r in records.values()}
+    states = captured_states(records, files)
     for i, row in enumerate(rows):
         key = (row.get("surface"), row.get("state"), row.get("profile"))
         name = "/".join(str(k) for k in key)
@@ -357,8 +372,11 @@ def campaign_problems(root, inv, records, summary):
             problem = standin_problem(row.get("standin"), stand_ins, standin_variants)
             if problem:
                 problems.append(f"unproven stand-in: {name} ({problem})")
-        if "records" in needs and row["surface"] not in surfaces:
-            problems.append(f"no records: {name}")
+        if "records" in needs:
+            # A row whose records have another name than its state says which record they start at.
+            start = row.get("record")
+            if (start not in records) if start is not None else (key[:2] not in states):
+                problems.append(f"no records: {name}")
         for kind in ("shot", "recording"):
             if kind in needs and kind not in have.get(key, set()):
                 problems.append(f"no {kind}: {name}")
@@ -399,7 +417,8 @@ def run(root, args):
     inv = root / INV_REL
     todo = root / "todo"
     checker = _inventory_checker()
-    records = load_records(inv, checker)
+    files = {}
+    records = load_records(inv, checker, files)
     ledger = load_ledger(inv)
     owners, problems = resolve_owners(records, ledger, owner_lines(todo, _triage()) if todo.is_dir() else [])
     if args.owners:
@@ -408,7 +427,7 @@ def run(root, args):
         return 1 if args.check and problems else 0
     summary = baselines(inv, checker)
     if args.campaign:
-        found = campaign_problems(root, inv, records, summary)
+        found = campaign_problems(root, inv, records, files, summary)
         for p in found:
             print(p)
         return 1 if args.check and found else 0

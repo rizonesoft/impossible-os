@@ -11,8 +11,8 @@ function Write-Ref([string]$Message) {
 }
 
 function Wait-Until([scriptblock]$Test, [int]$TimeoutSec, [string]$What, [int]$EverySec = 10) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
+    $waited = [Diagnostics.Stopwatch]::StartNew()
+    while ($waited.Elapsed.TotalSeconds -lt $TimeoutSec) {
         $r = & $Test
         if ($r) { return $r }
         Start-Sleep -Seconds $EverySec
@@ -105,9 +105,9 @@ function Set-HostKvp([string]$Name, [string]$Key, [string]$Value = '', [switch]$
     if ($r.ReturnValue -eq 0) { return }
     if ($r.ReturnValue -ne 4096) { throw "KVP $Key failed: $($r.ReturnValue)" }
     $job = [wmi]$r.Job
-    $deadline = (Get-Date).AddSeconds(120)
+    $waited = [Diagnostics.Stopwatch]::StartNew()
     while ($job.JobState -eq 3 -or $job.JobState -eq 4) {
-        if ((Get-Date) -gt $deadline) { throw "KVP $Key job still in state $($job.JobState) after 120 s" }
+        if ($waited.Elapsed.TotalSeconds -gt 120) { throw "KVP $Key job still in state $($job.JobState) after 120 s" }
         Start-Sleep -Milliseconds 300; $job = [wmi]$r.Job
     }
     if ($job.JobState -ne 7) { throw "KVP $Key job failed: $($job.ErrorDescription)" }

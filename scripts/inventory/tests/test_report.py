@@ -135,7 +135,7 @@ class Campaign(unittest.TestCase):
             files[inv + "expected.json"] = json.dumps(rows)
         if unnamed is not None:
             files["build/inventory/taskbar-unnamed.json"] = json.dumps(unnamed)
-        tree = Tree(records or [rec("win11.taskbar.a")], [section(1, "**Inventory:** win11.taskbar")], files=files)
+        tree = Tree(records or [rec("win11.taskbar.rest.a")], [section(1, "**Inventory:** win11.taskbar")], files=files)
         try:
             return tree.run("--campaign", "--check")
         finally:
@@ -161,6 +161,26 @@ class Campaign(unittest.TestCase):
         out = self.run_campaign(rows=rows, shots=shots)
         self.assertEqual((out.returncode, out.stdout), (0, ""), out.stderr)
 
+    def test_a_row_is_met_only_by_records_of_its_state(self):
+        # The four states of the host capture: shots taken, and records only of the page they open from.
+        states = [("settings", "graphics-advanced"), ("settings", "graphics-app-options"),
+                  ("flyouts", "quick-settings-wifi"), ("flyouts", "quick-settings-bluetooth")]
+        rows = [{"surface": a, "state": b, "profile": "fhd-100", "needs": ["records", "shot"]} for a, b in states]
+        shots = [{"surface": a, "state": b, "profile": "fhd-100", "file": f"{a}/{b}.fhd-100.png"} for a, b in states]
+        page = [rec("win11.settings.hardware.graphics", surface="settings"), rec("win11.flyouts.quick-settings.a", surface="flyouts")]
+        out = self.run_campaign(rows=rows, shots=shots, records=page)
+        self.assertEqual(out.stdout.splitlines(), [f"no records: {a}/{b}/fhd-100" for a, b in states], out.stderr)
+        read = page + [rec(f"win11.{a}.{'hardware.' if a == 'settings' else ''}{b}.x", surface=a) for a, b in states]
+        out = self.run_campaign(rows=rows, shots=shots, records=read)
+        self.assertEqual((out.returncode, out.stdout), (0, ""), out.stderr)
+
+    def test_a_row_can_name_the_record_its_state_starts_at(self):
+        row = {"surface": "taskbar", "state": "odd", "profile": "fhd-100", "needs": ["records"]}
+        for start, want in (("win11.taskbar.rest.a", []), ("win11.taskbar.gone", ["no records: taskbar/odd/fhd-100"]),
+                            (None, ["no records: taskbar/odd/fhd-100"])):
+            out = self.run_campaign(rows=[{**row, **({"record": start} if start else {})}])
+            self.assertEqual(out.stdout.splitlines(), want, out.stderr)
+
     def test_unknown_profile_is_named(self):
         out = self.run_campaign(rows=[{"surface": "taskbar", "state": "rest", "profile": "fhd-999", "needs": ["shot"]}])
         self.assertEqual(out.stdout.splitlines(), ["unknown profile: taskbar/rest/fhd-999 (not in docs/design/inventory/profiles.json)"])
@@ -180,7 +200,8 @@ class Campaign(unittest.TestCase):
         rows = [{"surface": "taskbar", "state": "rest", "profile": "fhd-100", "needs": ["records"], "fixture": f}
                 for f in ("lists:populated", "lists:huge", "services:update-failed")]
         rows = [dict(r, state=f"rest{i}") for i, r in enumerate(rows)]
-        out = self.run_campaign(rows=rows, fixtures={"lists": "# Variants: empty, populated\n"})
+        out = self.run_campaign(rows=rows, fixtures={"lists": "# Variants: empty, populated\n"},
+                                records=[rec(f"win11.taskbar.rest{i}.a") for i in range(3)])
         self.assertEqual(out.stdout.splitlines(), [
             "no fixture: taskbar/rest1/fhd-100 (fixture 'lists:huge': lists.ps1 has no variant 'huge' (it has: empty, populated))",
             "no fixture: taskbar/rest2/fhd-100 (fixture 'services:update-failed': no script services.ps1 in scripts/inventory/fixtures/)"])
@@ -224,11 +245,11 @@ class Campaign(unittest.TestCase):
 
     def test_unlabelled_capture_is_named(self):
         rows = [{"surface": "taskbar", "state": "rest", "profile": "fhd-100", "needs": ["records", "shot"]}]
-        unnamed = [{"id": "win11.taskbar.a", "uiaId": "", "className": "Btn", "controlType": "Button", "why": "no name"},
+        unnamed = [{"id": "win11.taskbar.rest.a", "uiaId": "", "className": "Btn", "controlType": "Button", "why": "no name"},
                    {"id": "win11.taskbar.b", "uiaId": "", "className": "Btn", "controlType": "Button", "why": "no name"}]
-        records = [rec("win11.taskbar.a", label="Btn"), rec("win11.taskbar.b", label="Widgets")]
+        records = [rec("win11.taskbar.rest.a", label="Btn"), rec("win11.taskbar.b", label="Widgets")]
         out = self.run_campaign(rows=rows, unnamed=unnamed, records=records)
-        self.assertEqual(out.stdout.splitlines(), ["no label: win11.taskbar.a"])
+        self.assertEqual(out.stdout.splitlines(), ["no label: win11.taskbar.rest.a"])
 
 
 class Index(unittest.TestCase):

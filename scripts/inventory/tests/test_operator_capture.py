@@ -424,6 +424,13 @@ class Main(unittest.TestCase):
                     self.assertEqual(oc.main(["--dry-run"]), 4)
         measured.assert_called_once()
 
+    def test_the_host_waits_on_a_stopwatch(self):
+        # A wall clock set back in the middle of a wait stretches it by as much.
+        for script in (oc.HOST_SCRIPT, oc.HOST_SCRIPT.with_name("ref-common.ps1")):
+            text = script.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"\(Get-Date\)\.Add(Milli)?[Ss]econds", script.name)
+            self.assertIn("[Diagnostics.Stopwatch]::StartNew()", text)
+
     def test_the_host_journal_root_is_the_capture_root(self):
         # operator-host.ps1 keeps the restore journal in a fixed root; it must be
         # the folder Python puts runs in and looks for the journal in.

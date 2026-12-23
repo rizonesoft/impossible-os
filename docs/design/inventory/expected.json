@@ -168,7 +168,7 @@
   {"surface": "flyouts", "state": "notifications-expanded", "profile": "fhd-100", "needs": ["records", "shot"], "fixture": "notifications:groups"},
   {"surface": "flyouts", "state": "notifications-overflowing", "profile": "fhd-100", "needs": ["records", "shot"], "fixture": "notifications:overflow"},
   {"surface": "flyouts", "state": "notifications-expanded", "profile": "fhd-100-text150", "needs": ["shot"], "fixture": "notifications:groups"},
-  {"surface": "session", "state": "setup-local-account", "profile": "fhd-100", "needs": ["records", "shot"]},
+  {"surface": "session", "state": "setup-local-account", "profile": "fhd-100", "needs": ["records", "shot"], "record": "win11.session.setup.page.local-account"},
   {"surface": "session", "state": "setup-network", "profile": "fhd-100", "needs": ["records", "shot"], "fixture": "services:network-on"},
   {"surface": "settings", "state": "battery-charging", "profile": "fhd-100", "needs": ["records", "shot"], "source": "stand-in", "standin": "battery-charging"},
   {"surface": "settings", "state": "battery-discharging", "profile": "fhd-100", "needs": ["records", "shot"], "source": "stand-in", "standin": "battery-discharging"},
