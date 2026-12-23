@@ -18,6 +18,15 @@ TEXT = f"# T\n\n## Implementation Order\n\n| Step | Section | Dep | Status |\n| 
 PLAN = f"| Done | Section |\n| :-: | --- |\n| [ ]  | `D{11} T{9:02} {imports.SIGN}3`  | Import | none | 1 |\n"
 
 
+def written(path):
+    """What a child wrote to path, or "" so far. The shell makes the file before it writes to it, so a file that
+    exists can still be empty (CI, 2026-12-23: the pid read from one was "")."""
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
 class Imports(unittest.TestCase):
     def setUp(self):
         # A hook exports variables that would point git at the repository running the hook.
@@ -999,7 +1008,7 @@ class Imports(unittest.TestCase):
             pre_push.chmod(0o755)
             with mock.patch.dict(os.environ, {"IMPORTS_NEEDS_PUSH_TIMEOUT": "1"}):
                 self.assertNotEqual(imports_needs_job.main(job_args), 0)
-            self.assertTrue(pid_file.exists(), "delayed pre-push hook did not execute")
+            self.assertTrue(written(pid_file), "delayed pre-push hook did not execute")
             self.assertEqual(self.git("rev-parse", "refs/heads/main", root=os_origin), os_after3)
             wt_list_after_push_fail = self.git("worktree", "list", "--porcelain", root=os_local)
             self.assertNotIn("imports-needs-", wt_list_after_push_fail)
@@ -1186,11 +1195,11 @@ class Imports(unittest.TestCase):
             hook_child_pid = None
             try:
                 deadline = time.monotonic() + 15.0
-                while time.monotonic() < deadline and not (kill_pid_file.exists() and worker_pid_file.exists()):
+                while time.monotonic() < deadline and not (written(kill_pid_file) and written(worker_pid_file)):
                     if wrapper_proc.poll() is not None:
                         break
                     time.sleep(0.05)
-                self.assertTrue(kill_pid_file.exists() and worker_pid_file.exists(), "locked worker did not reach pre-push hook")
+                self.assertTrue(written(kill_pid_file) and written(worker_pid_file), "locked worker did not reach pre-push hook")
                 hook_child_pid = int(kill_pid_file.read_text(encoding="utf-8").strip())
                 locked_worker_pid = int(worker_pid_file.read_text(encoding="utf-8").strip())
                 os.kill(locked_worker_pid, signal.SIGKILL)
@@ -1270,11 +1279,11 @@ class Imports(unittest.TestCase):
             filing_child_pid = None
             try:
                 deadline = time.monotonic() + 15.0
-                while time.monotonic() < deadline and not (filing_pid_file.exists() and filing_worker_pid_file.exists()):
+                while time.monotonic() < deadline and not (written(filing_pid_file) and written(filing_worker_pid_file)):
                     if filing_proc.poll() is not None:
                         break
                     time.sleep(0.05)
-                self.assertTrue(filing_pid_file.exists() and filing_worker_pid_file.exists(), "locked worker did not reach filing subprocess")
+                self.assertTrue(written(filing_pid_file) and written(filing_worker_pid_file), "locked worker did not reach filing subprocess")
                 filing_child_pid = int(filing_pid_file.read_text(encoding="utf-8").strip())
                 filing_worker_pid = int(filing_worker_pid_file.read_text(encoding="utf-8").strip())
                 os.kill(filing_worker_pid, signal.SIGKILL)
@@ -1341,11 +1350,11 @@ class Imports(unittest.TestCase):
             retry_proc = None
             try:
                 deadline = time.monotonic() + 15.0
-                while time.monotonic() < deadline and not outer_ready_file.exists():
+                while time.monotonic() < deadline and not written(outer_ready_file):
                     if outer_proc.poll() is not None:
                         break
                     time.sleep(0.05)
-                self.assertTrue(outer_ready_file.exists(), "outer run_once did not reach filing step")
+                self.assertTrue(written(outer_ready_file), "outer run_once did not reach filing step")
                 active_wt = Path(outer_ready_file.read_text(encoding="utf-8").strip())
                 self.assertTrue(active_wt.is_dir())
                 # Kill ONLY the outer run_once process (releases job.lock; inner locked worker keeps push.lock).
@@ -1410,11 +1419,11 @@ class Imports(unittest.TestCase):
             fetch_child_pid = None
             try:
                 deadline = time.monotonic() + 15.0
-                while time.monotonic() < deadline and not (fetch_pid_file.exists() and fetch_worker_pid_file.exists()):
+                while time.monotonic() < deadline and not (written(fetch_pid_file) and written(fetch_worker_pid_file)):
                     if fetch_proc.poll() is not None:
                         break
                     time.sleep(0.05)
-                self.assertTrue(fetch_pid_file.exists() and fetch_worker_pid_file.exists(), "fetch worker did not reach upload-pack")
+                self.assertTrue(written(fetch_pid_file) and written(fetch_worker_pid_file), "fetch worker did not reach upload-pack")
                 fetch_child_pid = int(fetch_pid_file.read_text(encoding="utf-8").strip())
                 fetch_worker_pid = int(fetch_worker_pid_file.read_text(encoding="utf-8").strip())
                 os.kill(fetch_worker_pid, signal.SIGKILL)

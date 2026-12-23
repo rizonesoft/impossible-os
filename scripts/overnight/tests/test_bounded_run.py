@@ -123,9 +123,9 @@ def test_a_signal_while_the_blob_reader_waits_ends_its_helper_too(tmp_path):
     proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not (ready.exists() and pidfile.exists()):
+        while time.monotonic() < deadline and not (ready.exists() and pidfile.exists() and pidfile.read_text()):
             time.sleep(0.05)
-        assert ready.exists() and pidfile.exists(), "the reader never started"
+        assert ready.exists() and pidfile.read_text(), "the reader never started"
         proc.send_signal(signal.SIGTERM)
         proc.wait(timeout=10)
         assert proc.returncode == -signal.SIGTERM, proc.returncode   # the caller's own (default) handler ran
@@ -402,9 +402,9 @@ def test_a_hangup_ends_the_command_group_and_reaches_the_caller(tmp_path):
     proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not pidfile.exists():
+        while time.monotonic() < deadline and not (pidfile.exists() and pidfile.read_text()):
             time.sleep(0.05)
-        assert pidfile.exists(), "the command never started"
+        assert pidfile.read_text(), "the command never started"
         proc.send_signal(signal.SIGHUP)
         proc.wait(timeout=10)
         assert proc.returncode == -signal.SIGHUP, proc.returncode
