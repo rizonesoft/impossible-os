@@ -506,12 +506,14 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A save destroys only files it proved its own: a journal that proves nothing is renamed aside before the first write, a backup stays where it is
 - [x] One file of the hive another system's, at any header, holds the whole hive: every save refuses, changed or not, and a start holds it (`hive_not_ours`)
 - [x] A read that goes wrong once costs no state: unless the hive and a journal are both proved to hold the last state, a save first makes the new one durable in a file of its own (`hive_write_new`, Q182)
-  - Redesign: replaces the per-case second reads; `test_hive_save_loses_nothing` cuts a save at every write, and makes each read of it wrong in turn, over ten layouts
+  - Redesign: replaces the per-case second reads; `test_hive_save_loses_nothing` cuts a save at every write, and makes each read of it wrong in turn, over thirteen layouts
 - [x] The backup a legacy partial entry rests on stays where recovery looks until a save is done
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
 - [x] Completion after the rebase: a save from `X.new` first reads each journal with a higher number again; one wrong read refuses the save (`test_fat32_hive_newer_journal_read_wrong`)
 - [x] Completion after the rebase: a start tries both newer pending journals before an older `X.new` (`HV_CUT_THRICE`)
+- [x] Reconciliation: a save from `X.new` also reads the hive and the backup again when a newer journal holds only some pages (`HV_ENTRY_OWN`, `HV_ENTRY_BAK_OWN`)
+- [x] Reconciliation: a journal whose number no save writes holds back no `X.new`, and a refused save has renamed nothing (`test_hive_own_file_beside_odd_journals`)
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 

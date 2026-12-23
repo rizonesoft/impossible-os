@@ -104,7 +104,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] The mount check counts a version 3 superblock with the wrong journal length as damage, and the host tool reads 128-byte inodes (its mirror was 92 bytes)
 - [x] A write that crosses 4 GiB is refused whole; it carried on at the front of the file
 - [x] A log chunk that landed only in part passes no line before its flush (`klog_chunks_durable()`)
-- [x] A replayed superblock passes the mount's own version and layout checks (`ixfs_mount_identity()`), and a wrong read of it is refused
+- [x] A mount goes on from the superblock its journal proves, never from a second read of the disk (`IXFS: a replay goes on from the journal`)
 - [x] A lost part of the checksum table fails the reads it covers; a volume whose root folder nothing vouches for is not mounted, and `ixfs_scrub()` checks the table itself
 - [x] A failed device flush ends writing (`ixfs_sync()`); a failed write while a damaged volume settles keeps what is owed and tries again
 - [x] VirtIO block requests are cut to the device's own limit (`virtio_blk_piece()`)
@@ -114,6 +114,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Plan pass after the rebase: a version 3 bitmap whose checksums need a second table block is refused at mount and counted by fsck; a transaction has room for one
 - [x] Plan pass after the rebase: a scrub after a commit whose blocks missed their places says it cannot tell, and names no sound block as damaged
 - [x] Plan pass after the rebase: the host reader names a checksum table with an older part, and a damaged journal length vouches for no data block
+- [x] Round 5: a table of sound blocks that is not the one the superblock names proves nothing: nothing says which block is older
+- [x] Round 5: the host reader opens nothing under a damaged superblock, a layout the kernel refuses, or a damaged journal over an older table
+- [x] Round 5: the host reader reads no file, folder or inode from the table, the journal or past the last inode, and bounds extent counts and names
 - [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
 **Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data (a rename that replaces is section 12), with the unsynced writes before the cut kept, lost, reordered and torn at a sector. The same cuts are made after a failed and retried write into a journal area, during a recovery and during a mount repair. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it: the one before for every cut before the commit record is written, the one after for every cut past that record's flush, and between the two whichever the disk kept, whichever area is in use. A second overwrite of a new block that fails, with its cache slot evicted first, leaves the first overwrite's bytes after a flush and a remount. A mount after a finished commit replays nothing. One wrong byte in each kind of block fails the read and the next read of it, and what was owed is on the disk. An older copy of a checksum block mounts read-only, and a read error or a damaged record in the journal replays nothing. A version 2 volume mounts read-only, a volume `mkfs-ixfs` made passes the kernel's check, and the host tool reads one the kernel wrote. Test on: QEMU TCG, QEMU KVM, bare metal.

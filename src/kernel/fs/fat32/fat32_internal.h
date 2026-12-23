@@ -424,6 +424,9 @@ void     scache_told(struct fat32_volume *vol, uint32_t sector);
  * to be on the device: a change of it failed, and the device has something else there or
  * cannot be read. It asks the device only when that sector is owed. */
 int      scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
+/* The same after another try. While it is 1 no new change of the entry may start: one that did
+ * not land would leave the device with neither the old entry nor the new, which reads as torn. */
+int      scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
 int      fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void *buf);
 void     scache_invalidate(struct fat32_volume *vol);
 

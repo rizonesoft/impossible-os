@@ -358,7 +358,7 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
     const int own = vol->sb.s_version >= 3u;
     uint32_t *entries;
     uint32_t bi;
-    int rc = 0;
+    int rc = 0, stale = 0;
 
     if (start == 0 || ixfs_checksum_alloc(vol) != 0)
         return -1;
@@ -391,11 +391,13 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
         __builtin_memcpy(vol->checksum_table + base, entries, n * sizeof(uint32_t));
     }
     kfree(entries);
-    if (rc == 0 && own && ixfs_checksum_table_crc(vol) != vol->sb.s_table_crc)
+    if (rc == 0 && own && ixfs_checksum_table_crc(vol) != vol->sb.s_table_crc) {
         rc = -1;
+        stale = 1;                          /* some block is an older one, and nothing says which */
+    }
     if (rc != 0) {
         klog(LOG_ERROR, "ixfs", "the checksum table cannot be read or is damaged");
-        if (!own)
+        if (!own || stale)
             ixfs_checksum_free(vol);
     }
     return rc;

@@ -8331,6 +8331,95 @@ static void test_fat32_freed_cluster_owes_nothing(void)
     fx_close(&fx);
 }
 
+/* Only the last sector of the new cluster cannot be written: a file or directory made all the
+ * same would show what the cluster held before. */
+static void test_fat32_create_needs_its_cluster_zeroed(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc at;
+    uint32_t next;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    next = fat32_alloc_cluster(fx.vol);
+    TEST_ASSERT(next >= 2u && fat32_release_cluster(fx.vol, next) == 0, "the cluster the next one gets");
+    fx.fail_write_lba = cluster_to_sector(fx.vol, next) + 7u;
+    TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "NEW") != 0, "no directory over old bytes");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, next), FAT32_FREE, "its cluster is free again");
+    TEST_ASSERT(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TXT") != 0, "and no file");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, next), FAT32_FREE, "whose cluster is free again too");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW", &at), 0, "neither name");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW.TXT", &at), 0, "is taken");
+    fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing to repair");
+    fx_close(&fx);
+}
+
+/* Leave the entry of `f` owed: an attribute change that landed and could not be read back, so
+ * the cache holds the entry before it. From here on writes of its sector fail and land nothing. */
+static void fx_owe_entry(struct fx_volume *fx, const struct fat32_file *f)
+{
+    fx->fault_from = 0u;
+    fx->fault_to = ~0u;
+    fx->fault_landed = ~0u;
+    fx->fault_reads = 1;
+    fx->fault_lba = cluster_to_sector(fx->vol, f->dirent_cluster) + f->dirent_offset / 512u;
+    TEST_ASSERT(fat32_set_basic(fx->vol, f, NULL, NULL, NULL, FAT32_ATTR_HIDDEN) != 0,
+                "a change nobody can confirm");
+    fx->fault_landed = 0u;
+    fx->fault_reads = 0;
+    fx->fail_read_lba = FX_NO_FAULT;
+}
+
+/* The file to be replaced has an entry the device still owes: the rename is refused before the
+ * source loses its name, and a start after a power cut finds both files. */
+static void test_fat32_replace_of_an_owed_entry_keeps_both(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc at;
+    struct fat32_file old;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT"), 0, "destination created");
+    fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES);   /* the source lands in another sector */
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP"), 0, "source created");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "both on the device");
+    fx_file_from_entry(&fx, "OLD.TXT", &old);
+    fx_owe_entry(&fx, &old);
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", "OLD.TXT",
+                                 VFS_RENAME_REPLACE_EXISTING) != 0, "the replace is refused");
+    fx.fault_lba = FX_NO_FAULT;
+    scache_invalidate(fx.vol);                            /* the power goes: only the device counts */
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "NEW.TMP", &at), 1, "the source has its name");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", &at), 1, "and so has the destination");
+    fx_close(&fx);
+}
+
+/* An overwrite of a file whose entry is owed is refused for that file alone. */
+static void test_fat32_overwrite_of_an_owed_entry_seals_nothing(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    uint32_t old = 0;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "FILE.TXT");
+    fx_file_from_entry(&fx, "FILE.TXT", &f);
+    fx_owe_entry(&fx, &f);
+    TEST_ASSERT_EQ(fat32_replace_entry(fx.vol, &f, 0u, 0, &old), -1, "the overwrite is refused");
+    TEST_ASSERT_EQ(old, 0u, "its data is not given up");
+    TEST_ASSERT_EQ(fx.vol->read_only, 0, "and the volume goes on");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_replace_entry(fx.vol, &f, 0u, 0, &old), 0, "it lands once the device is well");
+    fx_close(&fx);
+}
+
 /* Every slot holds a sector whose failure was reported, and the device recovers: the next write
  * of another sector gets a slot, with no flush asked for. */
 static void test_fat32_recovered_device_frees_slots(void)
@@ -15015,6 +15104,12 @@ void test_register_fat32(void)
                             test_fat32_owed_directory_takes_no_files, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a file with an owed entry takes no data", test_fat32_owed_entry_fails_its_file,
                             TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a new entry needs its cluster zeroed", test_fat32_create_needs_its_cluster_zeroed,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a replace of an owed entry keeps both files",
+                            test_fat32_replace_of_an_owed_entry_keeps_both, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an overwrite of an owed entry seals nothing",
+                            test_fat32_overwrite_of_an_owed_entry_seals_nothing, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a freed cluster owes nothing", test_fat32_freed_cluster_owes_nothing,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a recovered device frees the cache's slots",

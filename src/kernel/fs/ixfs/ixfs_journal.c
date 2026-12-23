@@ -539,7 +539,7 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
  * area the last commit is not in is the only one a later commit wrote over, so
  * the higher number is the last; what the numbers cannot be after any cut is
  * damage, and then nothing is replayed, an older transaction least of all. */
-int ixfs_journal_recover(struct ixfs_volume *vol, int replay)
+int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
 {
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
@@ -572,6 +572,8 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay)
         goto out;
     if (ixfs_load_transaction(vol, last, mem) == 0)
         rc = ixfs_replay(vol, last->jr_count, mem, buf, replay);
+    if (sb && (rc == IXFS_JR_CLEAN || rc == IXFS_JR_REPLAYED))
+        __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
     pmm_free_run(mem, last->jr_count + 1u);
 out:
     kfree(buf);

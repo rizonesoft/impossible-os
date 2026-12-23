@@ -1259,6 +1259,8 @@ Expose per-thread scheduler metrics as a readable VFS file -- class, priority, v
 - [ ] Implement `/sys/sched` VFS read callback: one row per thread -- `TID  NAME  CLASS  PRI  VRUNTIME  CPU_MS  VSWTCH  ISWTCH  CPU`
 - [ ] `sched` shell command: reads `/sys/sched`, prints formatted table with totals
 - [ ] Wire CPU-time column to Task Manager thread view
+- [ ] The cost of one voluntary switch is measured apart from the time other threads ran, and brought down where it is ours
+  - `sys_yield` reads about 72k cycles in a KVM test boot, against 25k on 2026-06-27 (`user/test/test_perf_syscall.c`); done when the split is recorded and a gate holds our part
 - [ ] Commit: `"sched: /sys/sched VFS file + sched shell command, per-thread stats"`
 
 ## 8. Scheduler Tick Calibration

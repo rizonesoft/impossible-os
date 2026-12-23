@@ -265,7 +265,8 @@ void     ixfs_mount_checksums(struct ixfs_volume *vol);
 #define IXFS_JR_REPLAYED  1    /* the last transaction's blocks were written to their places */
 #define IXFS_JR_REFUSED   (-1) /* damaged or unreadable: nothing was written, only read the volume */
 #define IXFS_JR_PENDING   (-2) /* blocks to replay that could not be written: not to be mounted */
-int  ixfs_journal_recover(struct ixfs_volume *vol, int replay);
+/* `sb`, or NULL, gets the last transaction's superblock when all of its blocks are in place. */
+int  ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb);
 int  ixfs_journal_attach(struct ixfs_volume *vol);
 void ixfs_journal_detach(struct ixfs_volume *vol);
 

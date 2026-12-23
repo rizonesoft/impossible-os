@@ -469,12 +469,13 @@ static int ixfs_mount_identity(struct ixfs_volume *vol)
  * mounted: it has blocks to replay and takes no write. */
 static int ixfs_mount_journal(struct ixfs_volume *vol)
 {
-    switch (ixfs_journal_recover(vol, blkdev_writable(vol->dev))) {
+    /* The superblock goes on from the transaction, which its checksums prove, never from another
+     * read of block 0: an older one, whole but one commit behind, would have the next commit
+     * write over the journal area the last one is in. */
+    switch (ixfs_journal_recover(vol, blkdev_writable(vol->dev), &vol->sb)) {
     case IXFS_JR_CLEAN:
-        return 0;
     case IXFS_JR_REPLAYED:
-        /* The replay wrote a whole superblock: anything else is a wrong read. */
-        return ixfs_mount_identity(vol) == 0 && !vol->sb_damaged ? 0 : -1;
+        return 0;
     case IXFS_JR_REFUSED:
         klog(LOG_WARN, "ixfs", "IXFS: journal damaged or unreadable, volume mounted read-only");
         vol->read_only = 1;

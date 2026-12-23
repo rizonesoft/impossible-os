@@ -2248,6 +2248,7 @@ struct ixfs_mc_disk {
     const char *hive, *other;    /* with `touch`: the hive being saved, and one that is not */
     uint32_t  unlocked;          /* writes while `touch` is set and that save's lock is not held */
     uint32_t  other_held;        /* writes while `touch` is set and the other hive's lock is */
+    const uint8_t *old_sb;       /* what every read of the superblock's block gives: an older one */
     uint32_t  syncs;             /* times the device was asked to write its cache out */
     uint32_t  bad_block;         /* reads of this block fail; 0 = none */
     const uint8_t *mark;         /* a hive's dirty mark, and the writes made while it read clean */
@@ -2275,6 +2276,8 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
     if (m->clear)
         m->clear[0] = '\0';
     __builtin_memcpy(buf, m->data + lba * 512u, (uint64_t)count * 512u);
+    if (m->old_sb && lba == 0)
+        __builtin_memcpy(buf, m->old_sb, (count < 8u ? count : 8u) * 512u);
     if (m->zero_len != 0 && lba <= m->zero_lba && m->zero_lba < lba + count && m->zero_skip != 0) {
         m->zero_skip--;
     } else if (m->zero_len != 0 && lba <= m->zero_lba && m->zero_lba < lba + count) {
@@ -3949,9 +3952,9 @@ static void test_ixfs_folder_size_flush_fails(void)
     ixfs_mc_release(vol);
 }
 
-/* A replay writes the superblock and the mount reads it back. A read that then
- * returns something else gives no volume whose tables have other sizes than
- * the ones set up for it. */
+/* A mount reads the superblock, and a replay compares the one on the disk with the journal's.
+ * Whichever of those reads returns something else, no volume has tables of other sizes than the
+ * ones set up for it: a wrong first read is refused, and after it the journal's own is taken. */
 static void test_ixfs_replay_reads_wrong_superblock(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -3985,7 +3988,7 @@ static void test_ixfs_replay_reads_wrong_superblock(void)
                     "read right it is replayed and mounts writable");
     }
     TEST_ASSERT_EQ(wrong, 0u, "no mount takes a size from a superblock it did not check");
-    TEST_ASSERT(refused >= 2u, "neither the first read nor the one after the replay");
+    TEST_ASSERT_EQ(refused, 1u, "only the first read can refuse: what goes on is the journal's");
     ixfs_mc_release(vol);
 }
 
@@ -4520,6 +4523,7 @@ static void test_ixfs_mount_refuses_damage(void)
         "a damaged descriptor", "a damaged block in the journal", "a journal area that cannot be read",
         "a superblock ahead of the journal", "a version 2 volume", "two names of a folder changed about",
         "a volume as its commit left it", "a superblock that names no checksum table",
+        "a table of sound blocks, one of them not the last",
     };
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
@@ -4574,6 +4578,11 @@ static void test_ixfs_mount_refuses_damage(void)
             TEST_ASSERT(de[2].d_inode != 0u && de[3].d_inode != 0u, "whose names change places");
             break;
         }
+        case 11:                                /* which one is older, nothing says */
+            ixfs_mc_seal(&m, vol);
+            sb->s_table_crc ^= 1u;
+            sb->s_checksum = ixfs_superblock_crc(sb);
+            break;
         case 10:
             sb->s_checksum_start = 0;
             sb->s_checksum_blocks = 0;
@@ -4581,7 +4590,7 @@ static void test_ixfs_mount_refuses_damage(void)
             break;
         default: break;
         }
-        if (kind == 1u || kind == 10u) {        /* nothing vouches for the root folder */
+        if (kind == 1u || kind >= 10u) {        /* nothing vouches for the root folder */
             TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) != 0 && writes == 0u, what[kind]);
             continue;
         }
@@ -4590,6 +4599,45 @@ static void test_ixfs_mount_refuses_damage(void)
         TEST_ASSERT(kind == 9u || ixfs_mc_new(vol, "n", VFS_FILE, 0) != 0, "takes no change");
         m.bad_block = 0;
     }
+    ixfs_mc_release(vol);
+}
+
+/* A device that gives the superblock of one commit ago on every read, after the last one's journal
+ * was written: the mount finishes that commit and goes on from it, not from what the device gives.
+ * A device that still gives the old one is written nothing more, and once it reads right the next
+ * commit takes the next number, which leaves the last one's journal area. */
+static void test_ixfs_replay_goes_on_from_the_journal(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(old, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0, seq;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0 &&
+                    ixfs_mc_new(vol, "f", VFS_FILE, 1) == 0 && ixfs_commit(vol) == 0, "a volume with a commit");
+    __builtin_memcpy(old, disk, IXFS_BLOCK_SIZE);
+    TEST_ASSERT(ixfs_mc_new(vol, "g", VFS_FILE, 1) == 0 && ixfs_commit(vol) == 0, "and another");
+    seq = ixfs_mc_sb(&m)->s_journal_seq;
+    __builtin_memcpy(disk, old, IXFS_BLOCK_SIZE);
+    m.old_sb = (const uint8_t *)old;
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "whose superblock did not reach its place mounts");
+    TEST_ASSERT_EQ(vol->sb.s_journal_seq, seq, "at the number of the last commit");
+    TEST_ASSERT(ixfs_dir_ops.finddir(ixfs_mc_root(vol), "g") != NULL, "with what it made");
+    TEST_ASSERT_EQ(vol->read_only, 1u, "and writes nothing to a device that gives another superblock");
+    m.old_sb = (const uint8_t *)0;
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "read right it mounts");
+    TEST_ASSERT_EQ(vol->read_only, 0u, "to be written");
+    TEST_ASSERT_EQ(ixfs_mc_new(vol, "h", VFS_FILE, 1), 0, "a file more");
+    TEST_ASSERT_EQ(ixfs_commit(vol), 0, "is committed");
+    TEST_ASSERT_EQ(vol->sb.s_journal_seq, seq + 1u, "and the next commit takes the next number");
     ixfs_mc_release(vol);
 }
 
@@ -6853,7 +6901,7 @@ static void test_hive_earlier_entry(void)
 
 /* The layouts of test_hive_save_loses_nothing. */
 enum { HV_HEALTHY, HV_MAIN_BAD, HV_ENTRY_PENDING, HV_ENTRY_MAIN_BAD, HV_ENTRY_BAK, HV_ENTRY_BAK_BAD, HV_NO_LOGS,
-       HV_ONE_LOG, HV_NEW_ONLY, HV_NEW_STALE, HV_CUT_THRICE, HV_LAYOUTS };
+       HV_ONE_LOG, HV_NEW_ONLY, HV_NEW_STALE, HV_CUT_THRICE, HV_ENTRY_OWN, HV_ENTRY_BAK_OWN, HV_LAYOUTS };
 
 /* Make FILE the hive of KEY saved twice, the second time with its value 10 all 'b', in LAYOUT:
  * 0 as the saves leave it; 1 the hive damaged; an entry an earlier build made of some pages, over
@@ -6861,7 +6909,9 @@ enum { HV_HEALTHY, HV_MAIN_BAD, HV_ENTRY_PENDING, HV_ENTRY_MAIN_BAD, HV_ENTRY_BA
  * nothing, 5 a backup whose header is damaged too; 6 no journal; 7 only the newer journal; 8 only
  * the file a save makes of its own; 9 that one, an older state, beside a damaged hive; 10 three
  * saves cut in a row once their journal was written, and a fourth in it, its header alone written:
- * the last state is in the other journal alone, the one before it in a save's own file. */
+ * the last state is in the other journal alone, the one before it in a save's own file; 11 that
+ * file, an older state, and a newer journal cut short, beside an entry over the hive before it,
+ * and 12 beside one over the backup, as 4: the entry and what is under it alone make the last. */
 static int ixfs_hv_lay_out(reg_key_t *key, const char *file, uint32_t layout, uint8_t *was, uint8_t *buf, uint8_t *ent,
                            uint32_t max)
 {
@@ -6902,19 +6952,30 @@ static int ixfs_hv_lay_out(reg_key_t *key, const char *file, uint32_t layout, ui
     __builtin_memcpy(old, log, sizeof(old));
     old[n + 4u] = log[n + 4u] == '1' ? '2' : '1';
     last = hdr.image_len - 1u;
-    if (layout >= HV_ENTRY_PENDING && layout <= HV_ENTRY_BAK_BAD)
+    if ((layout >= HV_ENTRY_PENDING && layout <= HV_ENTRY_BAK_BAD) || layout >= HV_ENTRY_OWN)
         rc |= ixfs_hv_entry_over(file, bak, log, was, len, buf, ent, max) < 2u;
-    if (layout == HV_ENTRY_PENDING || layout == HV_ENTRY_MAIN_BAD)
+    if (layout == HV_ENTRY_PENDING || layout == HV_ENTRY_MAIN_BAD || layout == HV_ENTRY_OWN)
         rc |= vfs_unlink(bak) != 0 || ixfs_hv_whole_file(file, was, len, 1) != len ||
               ixfs_hv_write_at(log, (uint32_t)__builtin_offsetof(hive_log_header_t, installed), none, 4u) != 0;
     if (layout == HV_MAIN_BAD || layout == HV_ENTRY_MAIN_BAD || layout == HV_ENTRY_BAK || layout == HV_ENTRY_BAK_BAD ||
-        layout == HV_NEW_STALE)
+        layout == HV_NEW_STALE || layout == HV_ENTRY_BAK_OWN)
         rc |= ixfs_hv_write_at(file, 8u, &wrong, 1u) != 0;
-    if (layout == HV_ENTRY_BAK || layout == HV_ENTRY_BAK_BAD)
+    if (layout == HV_ENTRY_BAK || layout == HV_ENTRY_BAK_BAD || layout == HV_ENTRY_BAK_OWN)
         rc |= ixfs_hv_write_at(file, last, &wrong, 1u) != 0;
     if (layout == HV_ENTRY_BAK_BAD)
         rc |= ixfs_hv_write_at(bak, 8u, &wrong, 1u) != 0;
-    if (layout == HV_NEW_STALE)
+    if (layout >= HV_ENTRY_OWN) {
+        hive_log_header_t *lg = (hive_log_header_t *)ent;
+
+        len = ixfs_hv_whole_file(old, ent, max, 0);
+        rc |= len <= HIVE_PAGE_SIZE || vfs_create(own, 1) != 0 || ixfs_hv_whole_file(own, ent, len, 1) != len;
+        lg->sequence = hdr.sequence + 1u;
+        lg->base_checksum = ((const hive_header_t *)was)->checksum;
+        lg->installed = 0;
+        lg->checksum = 0;
+        lg->checksum = kcrc32(ent, HIVE_PAGE_SIZE);
+        rc |= ixfs_hv_write_at(old, 0, ent, HIVE_PAGE_SIZE) != 0;
+    } else if (layout == HV_NEW_STALE)
         rc |= vfs_rename(old, own) != 0;
     else if (layout >= HV_NO_LOGS)
         rc |= vfs_unlink(old) != 0;
@@ -7037,6 +7098,93 @@ static void test_hive_save_loses_nothing(void)
         TEST_ASSERT_EQ(lost, 0u, "none loses the last state");
         TEST_ASSERT_EQ(short_of, 0u, "and one that is done is there with any one file lost");
     }
+    ixfs_mc_release(vol);
+}
+
+/* A save's own file holds a state the hive does not. A journal beside it whose number no save
+ * writes keeps no load from that file; and a save that a wrong read refuses has given no other
+ * journal, of 512 bytes, another name. */
+static void test_hive_own_file_beside_odd_journals(void)
+{
+    enum { BLOCKS = 192, FILE_MAX = 65536, SHORT = 512 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf_mem, FILE_MAX);
+    TEST_SCRATCH_KBUF(ent_mem, FILE_MAX);
+    uint8_t *buf = (uint8_t *)buf_mem, *ent = (uint8_t *)ent_mem;
+    hive_log_header_t *lg = (hive_log_header_t *)ent;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    static hive_log_header_t hdr;
+    char file[] = "Z:\\X.HIV", torn[24], other[24];
+    uint32_t writes = 0, nth, len, refused = 0, moved = 0, bad = 0;
+    struct vfs_node *n;
+    reg_key_t *key;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    s_hv_half = 'O';                /* many values */
+    key = ixfs_hv_tree('z');
+    s_hv_half = 0;
+    TEST_ASSERT(ixfs_hv_lay_out(key, file, HV_CUT_THRICE, buf, buf, ent, FILE_MAX) == 0 &&
+                ixfs_hv_journal(file, &hdr, torn) == 0, "saves cut in a row");
+    n = vfs_open(torn, VFS_O_WRITE);
+    TEST_ASSERT(n && vfs_truncate_node(n, SHORT) == 0, "a journal of 512 bytes");
+    if (n)
+        vfs_close(n);
+    TEST_ASSERT_EQ(ixfs_commit(vol), 0, "all of it on the disk");
+    (void)vfs_unmount(file[0]);
+    __builtin_memcpy(before, disk, BLOCKS * IXFS_BLOCK_SIZE);
+    __builtin_memset(key->values[30].data, 'c', IXFS_HV_BYTES);
+    for (nth = 1; nth < 40u; nth++) {
+        int cut, missed;
+
+        __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);
+        bad += ixfs_mc_mount(vol, &d, &m, &writes) != 0 ? 1u : 0u;
+        file[0] = torn[0] = ixfs_hv_letter(vol);
+        (void)registry_test_hive_misread(nth, 2u * HIVE_PAGE_SIZE + 64u);
+        cut = hive_save(key, file) != 0;
+        missed = registry_test_hive_misread(0, 0) != 0;
+        if (cut) {
+            refused++;
+            moved += ixfs_hv_size(torn) != SHORT ? 1u : 0u;
+        }
+        (void)vfs_unmount(file[0]);
+        if (missed && !cut)
+            break;
+    }
+    TEST_ASSERT(bad == 0u && nth < 40u && refused != 0u, "saves, each with a wrong read, and some refused");
+    TEST_ASSERT_EQ(moved, 0u, "a refused one left every file its name");
+
+    __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "as before those saves");
+    file[0] = torn[0] = ixfs_hv_letter(vol);
+    len = ixfs_hv_whole_file(file, buf, FILE_MAX, 0);
+    TEST_ASSERT(len != 0 && ixfs_hv_journal(file, &hdr, other) == 0 &&
+                (len = ixfs_hv_whole_file(other, ent, FILE_MAX, 0)) > HIVE_PAGE_SIZE, "the journal of the last state");
+    lg->sequence = ~0ull;
+    lg->base_checksum = ((const hive_header_t *)buf)->checksum;
+    lg->installed = 0;
+    lg->checksum = 0;
+    lg->checksum = kcrc32(ent, HIVE_PAGE_SIZE);
+    TEST_ASSERT(ixfs_hv_write_at(other, 0, ent, HIVE_PAGE_SIZE) == 0 && vfs_unlink(torn) == 0,
+                "gets a number no save writes");
+    len = registry_test_hive_bytes(file, buf, FILE_MAX);
+    TEST_ASSERT(len != 0 && ixfs_hv_find(buf, len, 'n') != 0, "and the state in the save's own file is loaded");
+    (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
 }
 
@@ -10160,6 +10308,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("Registry hive: saves of one page", test_hive_one_page_saves, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: what a save keeps beside it", test_hive_earlier_entry, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: no save loses the last state", test_hive_save_loses_nothing, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: a save's own file beside odd journals",
+                            test_hive_own_file_beside_odd_journals, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: one rule for every write", test_hive_writes_one_rule, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a read wrong once chooses nothing",
                             test_hive_reads_twice_before_writing_over, TEST_CAT_FS);
@@ -10213,6 +10363,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a bad block fails each read of it", test_ixfs_bad_block_fails_each_read,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a mount writes nothing over damage", test_ixfs_mount_refuses_damage, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a replay goes on from the journal", test_ixfs_replay_goes_on_from_the_journal,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: a shutdown loses no write, and the lock refuses its holder",
                             test_ixfs_seal_and_lock, TEST_CAT_FS);
     test_suite_register_cat("IXFS: names past a folder's end no create left",

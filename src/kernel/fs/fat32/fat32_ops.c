@@ -253,15 +253,10 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
 /* 1 when the device is not known to have the entry of `f`, after another try. */
 static int fat32_name_owed(struct fat32_volume *vol, const struct fat32_file *f)
 {
-    uint32_t sector, offset = f->dirent_offset % 512u;
-
     if (f->dirent_cluster < 2 || f->dirent_cluster > fat32_last_cluster(vol))
         return 0;
-    sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
-    if (!scache_entry_owed(vol, sector, offset))
-        return 0;
-    (void)scache_flush(vol);
-    return scache_entry_owed(vol, sector, offset);
+    return scache_entry_still_owed(vol, cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u,
+                                   f->dirent_offset % 512u);
 }
 
 /* Close writes the free count and then the volume's cached sectors back.

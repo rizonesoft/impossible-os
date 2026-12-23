@@ -649,6 +649,7 @@ Three sections are built and wait for a review that Astra's provider refuses by 
 - [x] The receipt names the reviewer, both refusals and the candidate; the stamp gate accepts it for this case only, and the stamp says the same
 - [x] When Gemini cannot either, the section is stamped without the finished review: the stamp and `todo/answers.md` name the missing passes, the commit and the reason, and the gate checks that they do
 - [x] `CLAUDE.md`, the pin, the STOP row of `.claude/skills/three-pass-review.md` and the text of `review_refusal.py` say so in the same commit
+- [x] `REVIEW_AFTER_REFUSALS` reaches a review the broker starts, so a section can ask the first reviewer again (`test_launch_evidence.py`)
 - [ ] Finish the three waiting sections with it and take out their `Needs: third-party` lines
 - [ ] Commit: `"review: Gemini reviews what the first reviewer's provider refuses"`
 

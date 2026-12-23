@@ -165,6 +165,69 @@ class HostReader(unittest.TestCase):
         r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=30)
         self.assertNotIn("efore.txt", r.stdout, "a damaged block was read with no check")
 
+    def refused(self, image):
+        path = self.tmp / "image"
+        path.write_bytes(image)
+        r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertNotIn("before.txt", r.stdout)
+        return r.stderr
+
+    def test_a_damaged_superblock_opens_nothing(self):
+        image = bytearray(self.fresh)
+        image[40] ^= 1
+        self.assertIn("superblock is damaged", self.refused(image))
+
+    def test_a_layout_the_kernel_refuses_opens_nothing(self):
+        for field, value in ((9, self.sb[8] + 1), (8, 2), (9, 0), (JOURNAL_BLOCKS, self.sb[JOURNAL_BLOCKS] + 2)):
+            with self.subTest(field=field, value=value):
+                image = bytearray(self.fresh)
+                image[:BLOCK] = superblock(image, **{f"_{field}": value})
+                self.assertIn("superblock is damaged", self.refused(image))
+
+    def test_a_damaged_journal_over_an_older_table_opens_nothing(self):
+        # blocks of two transactions may be in their places, and nothing tells which
+        image = self.committed(spoil=12)
+        image[:BLOCK] = superblock(image, _26=self.sb[26] ^ 1)
+        self.assertIn("the volume cannot be read", self.refused(image))
+
+    def sealed(self, block, at, data):
+        """The fresh image with bytes of one block changed, and every checksum over it made to match."""
+        image = bytearray(self.fresh)
+        image[block * BLOCK + at:block * BLOCK + at + len(data)] = data
+        part = (self.sb[TABLE] + block // PER_TABLE) * BLOCK
+        struct.pack_into("<I", image, part + block % PER_TABLE * 4, crc32c(image[block * BLOCK:(block + 1) * BLOCK]))
+        struct.pack_into("<I", image, part + PER_TABLE * 4, block // PER_TABLE)
+        struct.pack_into("<I", image, part + PER_TABLE * 4, crc32c(image[part:part + BLOCK]))
+        crcs = [struct.unpack_from("<I", image, (self.sb[TABLE] + i + 1) * BLOCK - 4)[0]
+                for i in range(self.sb[TABLE + 1])]
+        image[:BLOCK] = superblock(image, _26=crc32c(struct.pack(f"<{len(crcs)}I", *crcs)))
+        return image
+
+    def test_a_folder_is_read_within_its_bounds(self):
+        inodes, root = self.sb[9], 128
+        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
+        listing = name // BLOCK
+        self.assertLess(listing, 256)
+        out, err = self.read(self.sealed(listing, name % BLOCK, b"after.txt\0"))
+        self.assertIn("after.txt", out, "a sealed change reads: what follows is refused for what it says")
+        self.assertEqual(err, "")
+        # 255 extents, the fifth, past the inode's room, naming the listing again
+        more = bytearray(self.fresh[inodes * BLOCK + root:inodes * BLOCK + root + 92])
+        struct.pack_into("<Q", more, 8, 2 * BLOCK)
+        struct.pack_into("<BBHII", more, 80, listing, 0, 0, 0, 1)
+        cases = {
+            "an extent past the four an inode holds": (inodes, root, bytes(more)),
+            "an extent in the journal": (inodes, root + 32, struct.pack("<Q", self.sb[JOURNAL_START] + 1)),
+            "an extent whose number wraps": (inodes, root + 32, struct.pack("<Q", (1 << 32) + listing)),
+            "a name with no end": (listing, name % BLOCK, b"A" * 252),
+            "an inode past the last": (listing, name % BLOCK - 4, struct.pack("<I", (listing - inodes) * 32)),
+        }
+        for what, (block, at, data) in cases.items():
+            with self.subTest(what=what):
+                _, err = self.read(self.sealed(block, at, data), rc=1)
+                self.assertIn("could not be read", err)
+
     def mkfs(self, *args, **kw):
         return subprocess.run([self.tmp / "mkfs", *args], capture_output=True, text=True, timeout=60, **kw)
 

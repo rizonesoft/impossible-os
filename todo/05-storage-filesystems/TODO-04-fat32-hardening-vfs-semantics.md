@@ -1116,6 +1116,9 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 2: the header and the docs name the clean shutdown, not the unmount, as what flushes everything; section 18 owns the flush at every unmount
 - [x] Plan pass after the rebase: a file whose entry the device may not have takes no data, and its close fails (`FAT32: a file with an owed entry takes no data`)
 - [x] Plan pass after the rebase: a new cluster the device refuses fails its operation and leaves nothing owed (`FAT32: a freed cluster owes nothing`)
+- [x] Round 8: a new file or directory whose cluster cannot be zeroed is not made, and its cluster is free again (`FAT32: a new entry needs its cluster zeroed`)
+- [x] Round 8: a rename over a name whose entry the device may not have is refused with both files as they were (`test_fat32_replace_of_an_owed_entry_keeps_both`)
+- [x] Round 8: an entry is changed only once its last change is on the device, whichever operation asks (`fat32_dir_change_entry`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

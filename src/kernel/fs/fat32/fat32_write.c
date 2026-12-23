@@ -96,7 +96,10 @@ int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
     if (first_cluster == 0)
         return -1;
 
-    fat32_zero_cluster(vol, first_cluster);
+    if (fat32_zero_cluster(vol, first_cluster) != 0) {
+        fat32_free_chain(vol, first_cluster);
+        return -1;
+    }
 
     de.attr = FAT32_ATTR_ARCHIVE;
     de.first_cluster_hi = (uint16_t)(first_cluster >> 16);
@@ -147,7 +150,10 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
     if (new_cluster == 0)
         return -1;
 
-    fat32_zero_cluster(vol, new_cluster);
+    if (fat32_zero_cluster(vol, new_cluster) != 0) {
+        fat32_free_chain(vol, new_cluster);
+        return -1;
+    }
 
     /* The new directory's own "." and "..". A ".." that leads to the root holds 0, whatever
      * the root's cluster (Microsoft FAT specification, "Directory Creation"). */
@@ -348,6 +354,12 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
      * sectors than the cache holds, so the sector cannot be evicted in between. */
     if (fat32_read_sector(vol, cluster_to_sector(vol, dst->cluster) +
                                dst->byte_offset / 512u, sector_buf) != 0)
+        goto out;
+
+    /* With dst's own entry still owed, a switch that did not land could not be told from a torn
+     * one, and src would be gone for it. */
+    if (scache_entry_still_owed(vol, cluster_to_sector(vol, dst->cluster) + dst->byte_offset / 512u,
+                                dst->byte_offset % 512u))
         goto out;
 
     if (fat32_dir_remove_short(vol, src) != FAT32_ENTRY_LANDED) {

@@ -1235,6 +1235,31 @@ def test_a_prompt_larger_than_one_argument_once_quoted_is_dispatched(tmp_path):
     assert pathlib.Path(f"{log}.done").exists()
 
 
+def test_the_request_for_the_first_reviewer_reaches_the_detached_pass(tmp_path):
+    """The job gets a fresh environment. REVIEW_AFTER_REFUSALS was not named in it, so three passes that asked
+    for the pinned reviewer went to the fallback (2026-12-23)."""
+    import json
+    import sys
+    sys.path.insert(0, str(REPO / "scripts/overnight/tests"))
+    from test_review_pin import _tmp_repo
+    repo, _git = _tmp_repo(tmp_path)
+    got, fake = tmp_path / "got", tmp_path / "c.js"
+    fake.write_text("require('fs').writeFileSync(%r, String(process.env.REVIEW_AFTER_REFUSALS));\n"
+                    "process.stdout.write('# Codex Adversarial Review\\n\\nHIGHEST: none\\n');\n" % str(got))
+    env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_OUTAGE_OVERRIDE": "1", "REVIEW_BASE": "HEAD",
+           "REVIEW_AFTER_REFUSALS": "2026-12-23"}
+    r = subprocess.run(["bash", str(REPO / "scripts/overnight/review-broker-codex-dispatch.sh"),
+                        "[review-kind: round] todo/x.md section 9 look"],
+                       capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
+    assert r.returncode == 0, r.stderr[-2000:]
+    log = pathlib.Path(json.loads(r.stdout.strip().splitlines()[-1])["logFile"])
+    t = time.monotonic()
+    while not pathlib.Path(f"{log}.done").exists() and time.monotonic() - t < 60:
+        time.sleep(0.1)
+    assert got.exists(), log.read_text()[-2000:]
+    assert got.read_text() == "2026-12-23"
+
+
 def test_a_recovery_cut_short_after_its_note_completes_the_same_note(tmp_path):
     """A recovery that ended after recording where its note goes and writing part of it: the next one writes
     the same bytes at the same place, so the log holds one note and the status is 1."""

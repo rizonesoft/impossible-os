@@ -720,7 +720,7 @@ int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t sector, uint32_t o
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[offset];
     int landed;
 
-    if (fat32_write_dir_sector(vol, sector, buf) != 0)
+    if (scache_entry_still_owed(vol, sector, offset) || fat32_write_dir_sector(vol, sector, buf) != 0)
         return FAT32_ENTRY_NOT_LANDED;
     landed = fat32_dir_flush_entry(vol, sector, offset, was, de);
     if (landed != FAT32_ENTRY_LANDED) {

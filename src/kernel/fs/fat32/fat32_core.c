@@ -566,6 +566,14 @@ int scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset
     return blkdev_read(vol->dev, sector, 1, disk) != 0 || __builtin_memcmp(&disk[offset], &e->data[offset], 32) != 0;
 }
 
+int scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset)
+{
+    if (!scache_entry_owed(vol, sector, offset))
+        return 0;
+    (void)scache_flush(vol);
+    return scache_entry_owed(vol, sector, offset);
+}
+
 /* Forget what the cache holds of a freed cluster: nothing reaches it, so a write of it that
  * failed is owed to nobody, and must not fail the flush of another file. */
 static void scache_forget_cluster(struct fat32_volume *vol, uint32_t cluster)

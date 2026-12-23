@@ -56,25 +56,23 @@ static uint32_t crc32c(const void *data, size_t len)
 }
 
 /* Version 3: whether a block read from its place is the one last written there.
- * The superblock, the checksum table and the journal prove themselves. Every
- * other block in use has a checksum; 0 stands for none, or for one that lies
- * in a damaged part of the table. All three lie below the data, whatever a
- * damaged superblock says of their length. */
+ * Every block a file, a folder or an inode may be in has a checksum; 0 stands
+ * for none, or for one that lies in a damaged part of the table. The superblock,
+ * the table and the journal have none: they are read by the code that proves
+ * them, and nothing else is read from there. */
 static int block_sound(const ixfs_vol_t *vol, uint32_t block, const void *buf)
 {
     const struct ixfs_superblock *sb = &vol->sb;
     uint32_t crc;
 
-    if (block == 0 || (block < sb->s_data_start && (block - sb->s_checksum_start < sb->s_checksum_blocks ||
-                                                    block - sb->s_journal_start < sb->s_journal_blocks)))
-        return 1;
     if (!vol->sums || block >= sb->s_total_blocks || block / IXFS_CSUMS_PER_BLOCK >= sb->s_checksum_blocks)
         return 0;
     crc = crc32c(buf, IXFS_BLOCK_SIZE);
     return vol->sums[block] == (crc ? crc : 1u);
 }
 
-int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
+/* A block as the last transaction leaves it, whatever vouches for it. */
+static int read_current(const ixfs_vol_t *vol, uint32_t block, void *buf)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->txn;
 
@@ -83,7 +81,12 @@ int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
             memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
             return 0;
         }
-    if (ixfs_disk_read_block(vol->disk, block, buf) != 0)
+    return ixfs_disk_read_block(vol->disk, block, buf);
+}
+
+int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
+{
+    if (read_current(vol, block, buf) != 0)
         return -1;
     return vol->sb.s_version < 3u || block_sound(vol, block, buf) ? 0 : -1;
 }
@@ -104,6 +107,40 @@ static int sb_sound(const struct ixfs_superblock *sb)
 
     s.s_checksum = 0;
     return crc32c(&s, sizeof(s)) == sb->s_checksum;
+}
+
+/* The layout holds, by the kernel's rules (ixfs_bitmap_geometry_ok): the bitmap covers the volume,
+ * and each metadata area lies below the data and over no other. */
+static int layout_ok(const struct ixfs_superblock *sb)
+{
+    const uint64_t total = sb->s_total_blocks, bits = IXFS_BLOCK_SIZE * 8u;
+    const uint64_t cap = (total + bits - 1u) / bits + 1u + (total < 8192u ? 16u : 64u);
+    const uint64_t ext[7][2] = {
+        { 0, 1 },
+        { sb->s_bitmap_start, sb->s_bitmap_blocks },
+        { sb->s_inode_start, sb->s_inode_blocks },
+        { sb->s_journal_start, sb->s_journal_blocks },
+        { sb->s_refcount_start, sb->s_refcount_start ? IXFS_REFCOUNT_BLOCKS : 0 },
+        { sb->s_snapshot_start, sb->s_snapshot_start ? IXFS_SNAPSHOT_BLOCKS : 0 },
+        { sb->s_checksum_start, sb->s_checksum_start ? sb->s_checksum_blocks : 0 },
+    };
+
+    if (total == 0 || total > IXFS_MAX_BLOCKS || sb->s_data_start > total ||
+        sb->s_bitmap_blocks != (total + bits - 1u) / bits)
+        return 0;
+    if (sb->s_version >= 3u &&
+        (sb->s_journal_blocks != 2u * (cap + 2u) || sb->s_checksum_start == 0 ||
+         sb->s_checksum_blocks != (total + IXFS_CSUMS_PER_BLOCK - 1u) / IXFS_CSUMS_PER_BLOCK))
+        return 0;
+    for (int k = 0; k < 7; k++) {
+        if (ext[k][1] != 0 && ext[k][0] + ext[k][1] > sb->s_data_start)
+            return 0;
+        for (int m = k + 1; m < 7; m++)
+            if (ext[k][1] != 0 && ext[m][1] != 0 && ext[k][0] < ext[m][0] + ext[m][1] &&
+                ext[m][0] < ext[k][0] + ext[k][1])
+                return 0;
+    }
+    return 1;
 }
 
 /* 1 when area `area` holds a commit record, 0 when none was ever written, -1
@@ -211,8 +248,6 @@ static int load_checksums(ixfs_vol_t *vol)
     uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)], *own, bi;
     int rc = 0;
 
-    if (n == 0 || n > vol->sb.s_total_blocks / IXFS_CSUMS_PER_BLOCK + 1u)
-        return -1;
     own = calloc(n, sizeof(uint32_t));
     vol->sums = calloc((size_t)n * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
     if (!own || !vol->sums) {
@@ -222,7 +257,7 @@ static int load_checksums(ixfs_vol_t *vol)
     for (bi = 0; bi < n; bi++) {
         uint32_t stored;
 
-        if (ixfs_read_block(vol, vol->sb.s_checksum_start + bi, blk) != 0) {
+        if (read_current(vol, vol->sb.s_checksum_start + bi, blk) != 0) {
             rc = -1;
             continue;
         }
@@ -274,12 +309,22 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
     /* A damaged version number must not open a newer volume to this writer. */
     if (vol->sb.s_version != IXFS_VERSION_WRITE || crc32c(&vol->sb, SB_V2_COVERED) != vol->sb.s_checksum)
         vol->read_only = 1;
+    if ((vol->sb.s_version > IXFS_VERSION_WRITE && !sb_sound(&vol->sb)) || !layout_ok(&vol->sb)) {
+        fprintf(stderr, "ixfs: the superblock is damaged: nothing says where the files are\n");
+        free(vol);
+        return NULL;
+    }
     if (vol->sb.s_version > IXFS_VERSION_WRITE) {
-        if (!sb_sound(&vol->sb))
-            fprintf(stderr, "ixfs: the superblock fails its checksum: reading the disk as it is\n");
-        else if (load_last_transaction(vol) != 0)
+        const int journal = load_last_transaction(vol), sums = load_checksums(vol);
+
+        if (journal != 0)
             fprintf(stderr, "ixfs: the journal is damaged: reading the disk without its last transaction\n");
-        switch (load_checksums(vol)) {
+        if (journal != 0 && sums != 0) {    /* blocks of two transactions, and nothing tells them apart */
+            fprintf(stderr, "ixfs: and so is the checksum table: the volume cannot be read\n");
+            ixfs_close(vol);
+            return NULL;
+        }
+        switch (sums) {
         case 0:
             break;
         case 1:
@@ -306,6 +351,32 @@ void ixfs_close(ixfs_vol_t *vol)
 
 /* --- Inode operations --- */
 
+static int inode_exists(const ixfs_vol_t *vol, uint32_t ino)
+{
+    return ino >= IXFS_ROOT_INODE && ino < vol->sb.s_total_inodes &&
+           ino / IXFS_INODES_PER_BLOCK < vol->sb.s_inode_blocks;
+}
+
+/* The extents an inode has: the disk's count may say more than there is room for. */
+static uint32_t extents_of(const struct ixfs_inode *inode)
+{
+    return inode->i_extent_count < IXFS_INLINE_EXTENTS ? inode->i_extent_count : IXFS_INLINE_EXTENTS;
+}
+
+/* The entries a directory has room for, no more than a block number can reach. */
+static uint32_t dir_slots(const struct ixfs_inode *dir)
+{
+    const uint64_t n = dir->i_size / sizeof(struct ixfs_dir_entry);
+
+    return n < 0xFFFFFFFFu ? (uint32_t)n : 0xFFFFFFFFu;
+}
+
+/* An entry's name ends within its field. */
+static int name_ends(const struct ixfs_dir_entry *de)
+{
+    return memchr(de->d_name, 0, IXFS_MAX_NAME) != NULL;
+}
+
 int ixfs_read_inode(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode)
 {
     uint32_t inodes_per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode);
@@ -313,7 +384,7 @@ int ixfs_read_inode(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode)
     uint32_t offset = (ino % inodes_per_block) * sizeof(struct ixfs_inode);
     uint8_t block_buf[IXFS_BLOCK_SIZE];
 
-    if (ixfs_read_block(vol, block, block_buf) != 0)
+    if (!inode_exists(vol, ino) || ixfs_read_block(vol, block, block_buf) != 0)
         return -1;
 
     memcpy(inode, block_buf + offset, sizeof(struct ixfs_inode));
@@ -327,7 +398,7 @@ uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint32_t file_block)
     if (inode->i_extent_flags & IXFS_INLINE)
         return 0;
 
-    for (uint32_t i = 0; i < inode->i_extent_count; i++) {
+    for (uint32_t i = 0; i < extents_of(inode); i++) {
         uint32_t count = inode->i_extents[i].e_count;
         if (count == 0)
             continue;
@@ -335,8 +406,9 @@ uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint32_t file_block)
         if (file_block < file_offset + count) {
             if (inode->i_extents[i].e_start == 0)
                 return 0;  /* hole (sparse) */
-            return (uint32_t)(inode->i_extents[i].e_start +
-                              (file_block - file_offset));
+            const uint64_t block = inode->i_extents[i].e_start + (file_block - file_offset);
+
+            return block < IXFS_MAX_BLOCKS ? (uint32_t)block : IXFS_MAX_BLOCKS;    /* on no volume */
         }
         file_offset += count;
     }
@@ -349,14 +421,13 @@ uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint32_t file_block)
 int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
                  ixfs_readdir_cb callback, void *ctx)
 {
-    uint32_t total_entries = (uint32_t)(dir_inode->i_size / sizeof(struct ixfs_dir_entry));
+    uint32_t total_entries = dir_slots(dir_inode);
     uint8_t block_buf[IXFS_BLOCK_SIZE];
     int rc = 0;
 
     for (uint32_t i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
+        uint32_t blk_off = i % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
         uint32_t disk_block;
         const struct ixfs_dir_entry *de;
 
@@ -371,6 +442,10 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
         /* Skip free/deleted entries */
         if (de->d_inode == 0)
             continue;
+        if (!name_ends(de)) {
+            rc = -1;
+            continue;
+        }
 
         /* Skip . and .. */
         if (de->d_name[0] == '.' &&
@@ -395,13 +470,12 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
 uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
                      const char *name)
 {
-    uint32_t total_entries = (uint32_t)(dir_inode->i_size / sizeof(struct ixfs_dir_entry));
+    uint32_t total_entries = dir_slots(dir_inode);
     uint8_t block_buf[IXFS_BLOCK_SIZE];
 
     for (uint32_t i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
+        uint32_t blk_off = i % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
         uint32_t disk_block;
         const struct ixfs_dir_entry *de;
 
@@ -411,6 +485,8 @@ uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
 
         de = (const struct ixfs_dir_entry *)(block_buf + blk_off);
 
+        if (de->d_inode != 0 && !name_ends(de))
+            return IXFS_LOOKUP_ERROR;
         if (de->d_inode != 0 && strcmp(de->d_name, name) == 0)
             return de->d_inode;
     }
@@ -566,7 +642,7 @@ uint32_t ixfs_extent_alloc(ixfs_vol_t *vol, struct ixfs_inode *inode)
     uint32_t new_blk = ixfs_alloc_block(vol);
     if (new_blk == 0) return 0;
 
-    uint32_t ec = inode->i_extent_count;
+    uint32_t ec = extents_of(inode);
 
     /* Try to merge with last extent */
     if (ec > 0 && inode->i_extents[ec-1].e_count > 0) {
@@ -615,7 +691,7 @@ int64_t ixfs_write_data(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode,
         if (disk_block == 0) {
             /* Need to allocate blocks up to this file_block */
             uint32_t existing_blocks = 0;
-            for (uint32_t i = 0; i < inode->i_extent_count; i++)
+            for (uint32_t i = 0; i < extents_of(inode); i++)
                 existing_blocks += inode->i_extents[i].e_count;
 
             while (existing_blocks <= file_block) {
@@ -721,14 +797,13 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
         return 0;
 
     /* Add entry to parent directory */
-    uint32_t total_entries = (uint32_t)(parent_inode->i_size / sizeof(struct ixfs_dir_entry));
+    uint32_t total_entries = dir_slots(parent_inode);
     uint32_t slot = total_entries; /* append by default */
 
     /* Look for a deleted slot to reuse */
     for (uint32_t i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
+        uint32_t blk_off = i % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
         uint32_t disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
         if (disk_block == 0) break;
 
@@ -743,9 +818,8 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
     }
 
     /* Write the directory entry */
-    uint32_t byte_off = slot * sizeof(struct ixfs_dir_entry);
-    uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-    uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+    uint32_t blk_idx = slot / IXFS_DIRENTS_PER_BLOCK;
+    uint32_t blk_off = slot % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
     uint32_t disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
 
     if (disk_block == 0) {
@@ -780,12 +854,11 @@ uint32_t ixfs_create(ixfs_vol_t *vol, uint32_t parent_ino,
 int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
                 struct ixfs_inode *parent_inode, const char *name)
 {
-    uint32_t total_entries = (uint32_t)(parent_inode->i_size / sizeof(struct ixfs_dir_entry));
+    uint32_t total_entries = dir_slots(parent_inode);
 
     for (uint32_t i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
+        uint32_t blk_off = i % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
         uint32_t disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
         if (disk_block == 0) break;
 
@@ -793,7 +866,7 @@ int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
         if (ixfs_read_block(vol, disk_block, blk) != 0) break;
 
         struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)(blk + blk_off);
-        if (de->d_inode != 0 && strcmp(de->d_name, name) == 0) {
+        if (de->d_inode != 0 && name_ends(de) && strcmp(de->d_name, name) == 0) {
             uint32_t victim_ino = de->d_inode;
 
             /* Read victim inode */
@@ -803,12 +876,11 @@ int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
 
             /* Don't delete non-empty directories */
             if (victim.i_mode & IXFS_S_DIR) {
-                uint32_t dir_entries = (uint32_t)(victim.i_size / sizeof(struct ixfs_dir_entry));
+                uint32_t dir_entries = dir_slots(&victim);
                 uint32_t real_count = 0;
                 for (uint32_t j = 0; j < dir_entries; j++) {
-                    uint32_t joff = j * sizeof(struct ixfs_dir_entry);
-                    uint32_t jbi = joff / IXFS_BLOCK_SIZE;
-                    uint32_t jbo = joff % IXFS_BLOCK_SIZE;
+                    uint32_t jbi = j / IXFS_DIRENTS_PER_BLOCK;
+                    uint32_t jbo = j % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
                     uint32_t jdb = ixfs_extent_lookup(&victim, jbi);
                     if (jdb == 0) break;
                     uint8_t jblk[IXFS_BLOCK_SIZE];
@@ -823,7 +895,7 @@ int ixfs_delete(ixfs_vol_t *vol, uint32_t parent_ino,
             }
 
             /* Free all data blocks */
-            for (uint32_t e = 0; e < victim.i_extent_count; e++) {
+            for (uint32_t e = 0; e < extents_of(&victim); e++) {
                 for (uint32_t b = 0; b < victim.i_extents[e].e_count; b++)
                     ixfs_free_block(vol, (uint32_t)(victim.i_extents[e].e_start + b));
             }
@@ -851,16 +923,15 @@ int ixfs_rename(ixfs_vol_t *vol, uint32_t parent_ino,
                 struct ixfs_inode *parent_inode,
                 const char *old_name, const char *new_name)
 {
-    uint32_t total_entries = (uint32_t)(parent_inode->i_size / sizeof(struct ixfs_dir_entry));
+    uint32_t total_entries = dir_slots(parent_inode);
 
     /* Check new name doesn't already exist */
     if (ixfs_lookup(vol, parent_inode, new_name) != 0)
         return -1;
 
     for (uint32_t i = 0; i < total_entries; i++) {
-        uint32_t byte_off = i * sizeof(struct ixfs_dir_entry);
-        uint32_t blk_idx = byte_off / IXFS_BLOCK_SIZE;
-        uint32_t blk_off = byte_off % IXFS_BLOCK_SIZE;
+        uint32_t blk_idx = i / IXFS_DIRENTS_PER_BLOCK;
+        uint32_t blk_off = i % IXFS_DIRENTS_PER_BLOCK * (uint32_t)sizeof(struct ixfs_dir_entry);
         uint32_t disk_block = ixfs_extent_lookup(parent_inode, blk_idx);
         if (disk_block == 0) break;
 
@@ -868,7 +939,7 @@ int ixfs_rename(ixfs_vol_t *vol, uint32_t parent_ino,
         if (ixfs_read_block(vol, disk_block, blk) != 0) break;
 
         struct ixfs_dir_entry *de = (struct ixfs_dir_entry *)(blk + blk_off);
-        if (de->d_inode != 0 && strcmp(de->d_name, old_name) == 0) {
+        if (de->d_inode != 0 && name_ends(de) && strcmp(de->d_name, old_name) == 0) {
             memset(de->d_name, 0, IXFS_MAX_NAME);
             strncpy(de->d_name, new_name, IXFS_MAX_NAME - 1);
             vol_write_block(vol, disk_block, blk);
