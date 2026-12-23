@@ -465,9 +465,22 @@ Direct3D 11 for programs, drawn by the processor when there is no driver, and th
 | [ ]  | `D04 T05 §7`  | Plug and Play syscalls wired to SSDT                  | none  |     4 |
 | [ ]  | `D04 T17 §4`  | VirtIO-GPU Display Module                             | none  |    10 |
 
-## 14. Raspberry Pi 3, 4 and 5
+## 14. One system for every machine
 
-The ARM64 port, then the three boards, one image for all of them (operator, 2026-12-22, [issue 13](https://github.com/rizonesoft/impossible-os/issues/13)).
+The system measures the machine and spends accordingly: Light, Balanced or Full (operator, 2026-12-23). It serves an old PC and a virtual machine as much as a Raspberry Pi, and the Pi's own memory budgets stand on it.
+
+| Done | Section      | Deliverable                                       | Needs | Items |
+| :--: | ------------ | ------------------------------------------------- | ----- | ----: |
+| [ ]  | `D10 T14 §1` | Measure the Machine and Choose Its Level          | none  |     7 |
+| [ ]  | `D10 T14 §2` | One Source for the Level, and Word of Each Change | none  |     6 |
+| [ ]  | `D10 T14 §3` | The System's Own Costs Follow the Level           | none  |     6 |
+| [ ]  | `D10 T14 §6` | The Light Level Proved on a 1 GB PC               | none  |     5 |
+| [ ]  | `D10 T14 §4` | Step Down Under Load, and Back Without Flapping   | none  |     6 |
+| [ ]  | `D10 T14 §5` | The Level in Settings                             | none  |     7 |
+
+## 15. Raspberry Pi 3, 4 and 5
+
+The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully, the Pi 3 last and basic, holding up neither (operator, 2026-12-22 and 2026-12-23, [issue 13](https://github.com/rizonesoft/impossible-os/issues/13)).
 
 | Done | Section       | Deliverable                               | Needs      | Items |
 | :--: | ------------- | ----------------------------------------- | ---------- | ----: |
@@ -485,25 +498,25 @@ The ARM64 port, then the three boards, one image for all of them (operator, 2026
 | [ ]  | `D16 T02 §7`  | SVC Syscall Entry                         | none       |     5 |
 | [ ]  | `D16 T02 §8`  | NEON/SVE Context Switch                   | none       |     4 |
 | [ ]  | `D16 T02 §10` | QEMU AArch64 Test Suite                   | none       |     5 |
-| [ ]  | `D16 T04 §1`  | Boards and Support Levels                 | none       |     5 |
+| [ ]  | `D16 T04 §1`  | Boards and Support Levels                 | none       |     6 |
 | [ ]  | `D16 T04 §2`  | The Pi Loader                             | none       |     9 |
 | [ ]  | `D16 T04 §3`  | The Emulated Pi in the Test Matrix        | none       |     6 |
 | [ ]  | `D16 T04 §4`  | The Device Tree as a Source of Devices    | none       |     7 |
-| [ ]  | `D16 T04 §5`  | Interrupt Controllers of the Three Boards | none       |     6 |
+| [ ]  | `D16 T04 §5`  | Interrupt Controllers of the Three Boards | none       |     5 |
 | [ ]  | `D16 T04 §6`  | Starting the Cores                        | none       |     5 |
 | [ ]  | `D16 T04 §7`  | One Kernel for ARMv8.0 and Newer          | none       |     6 |
 | [ ]  | `D16 T04 §8`  | Device Memory That Is Not Coherent        | none       |     8 |
 | [ ]  | `D16 T04 §9`  | The Firmware Mailbox                      | none       |     5 |
 | [ ]  | `D16 T04 §10` | First Screen and Console                  | none       |     7 |
-| [ ]  | `D16 T04 §11` | The SD Card                               | none       |     8 |
+| [ ]  | `D16 T04 §11` | The SD Card                               | none       |     7 |
 | [ ]  | `D16 T04 §12` | PCI Express and NVMe                      | none       |     7 |
 | [ ]  | `D16 T04 §13` | RP1, the Pi 5's Input and Output Chip     | none       |     6 |
-| [ ]  | `D16 T04 §14` | USB on the Three Boards                   | none       |     7 |
-| [ ]  | `D16 T04 §15` | The Network Cable                         | none       |     7 |
+| [ ]  | `D16 T04 §14` | USB on the Three Boards                   | none       |     6 |
+| [ ]  | `D16 T04 §15` | The Network Cable                         | none       |     6 |
 | [ ]  | `D16 T04 §16` | Wi-Fi                                     | none       |     8 |
 | [ ]  | `D16 T04 §17` | Bluetooth                                 | none       |     5 |
 | [ ]  | `D16 T04 §18` | Our Own Display Output                    | none       |     8 |
-| [ ]  | `D16 T04 §19` | Graphics Acceleration                     | none       |     7 |
+| [ ]  | `D16 T04 §19` | Graphics Acceleration                     | none       |     6 |
 | [ ]  | `D16 T04 §20` | Sound                                     | none       |     6 |
 | [ ]  | `D16 T04 §21` | Clock, Heat and Power                     | none       |     7 |
 | [ ]  | `D16 T04 §22` | Memory and Speed on Small Boards          | none       |     6 |
@@ -513,5 +526,6 @@ The ARM64 port, then the three boards, one image for all of them (operator, 2026
 | [ ]  | `D16 T04 §26` | Windows Programs Built for PCs            | none       |     6 |
 | [ ]  | `D16 T04 §27` | Proof on Real Boards                      | bare-metal |     7 |
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
+| [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=ffeffa09721e8927254246887f4945f7ed44b38bb34fabace62e1068a70c902f -->
+<!-- track: end sha256=29098de73e674a7b07972c73a44e02d1026c37507e6793f9c19f2d7b6a1d29d0 -->

@@ -417,6 +417,7 @@ DPI awareness, system-wide parameters (SystemParametersInfo), color scheme, inpu
 - [ ] `NtUserGetSysColor` / `NtUserSetSysColors` / `NtUserGetSysColorBrush` (0x1257-0x1259): system color scheme
 - [ ] `NtUserMsgWaitForMultipleObjects` (0x1262): wait for kernel objects OR messages (Win32 modal loop pattern)
 - [ ] `NtUserGetMessagePos` / `NtUserGetMessageTime` (0x1266-0x1267): cursor position and timestamp of last message
+- [ ] Animations and transparency are answered with their effective value at the machine level, and stored as the person set them (-> XREF: `10-platform-services/TODO-14` §2)
 - [ ] Commit: `"kernel: win32k -- USER DPI, accessibility, and system parameters (0x1240–0x1267)"`
 
 **Test checkpoint:** `NtUserSystemParametersInfo(SPI_GETWORKAREA)` returns desktop rect minus taskbar. `NtUserGetDpiForWindow` returns 96 (100%) or scaled value. `NtUserGetSysColor(COLOR_WINDOW)` returns theme-appropriate color.
@@ -453,7 +454,7 @@ Shell hook windows, broadcast system messages, message timeouts, power/suspend n
   - Consumer waiting on this: `setx` and the `sysdm.cpl` environment dialog -> XREF: `02-kernel-core/TODO-22` §9
 - [ ] `NtUserSendMessageTimeout` (0x12AB): send with timeout to prevent hung-app hangs
 - [ ] `NtUserSetCoalescableTimer` (0x12AF): power-efficient timer with coalescing tolerance
-- [ ] `NtUserRegisterPowerSettingNotification` (0x12B0): receive power state change notifications
+- [ ] `NtUserRegisterPowerSettingNotification` (0x12B0): receive power state change notifications (-> XREF: `10-platform-services/TODO-14` §2 builds the settings behind it)
 - [ ] `NtUserChangeWindowMessageFilterEx` (0x12B5): UIPI message filter for UAC elevation scenarios
 - [ ] Commit: `"kernel: win32k -- USER shell integration (0x12A0–0x12B5)"`
 

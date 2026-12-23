@@ -1,15 +1,15 @@
-<!-- docs: covers=todo/16-architecture-ports/TODO-04-raspberry-pi.md sources=src/kernel/dtb.c,src/kernel/firmware_platform.c reviewed=2026-12-22 order=4 -->
+<!-- docs: covers=todo/16-architecture-ports/TODO-04-raspberry-pi.md sources=src/kernel/dtb.c,src/kernel/firmware_platform.c reviewed=2026-12-23 order=4 -->
 # Raspberry Pi 3, 4 and 5
 
 ## What is it?
 
-This is the plan to run Impossible OS on the Raspberry Pi 3, 4 and 5 from one card image. Nothing of it runs today. It stands on two earlier pieces that have not started either: the [architecture abstraction layer](arch-abstraction-layer.md) and the [AArch64 kernel port](aarch64-kernel-port.md). It was asked for in [issue 13](https://github.com/rizonesoft/impossible-os/issues/13).
+This is the plan to run Impossible OS on the Raspberry Pi 3, 4 and 5 from one card image. The Pi 4 and 5 are to be fully supported. The Pi 3 is to be basic, if it works: a start, a screen, storage, keyboard, mouse and the network cable. Nothing of it runs today. It stands on two earlier pieces that have not started either: the [architecture abstraction layer](arch-abstraction-layer.md) and the [AArch64 kernel port](aarch64-kernel-port.md). It was asked for in [issue 13](https://github.com/rizonesoft/impossible-os/issues/13).
 
 ## How does it work?
 
 **Today.** The kernel runs on x86-64 only. It can check the header of a device tree and count its nodes ([`src/kernel/dtb.c`](../../src/kernel/dtb.c)), and it can choose between ACPI and a device tree ([`src/kernel/firmware_platform.c`](../../src/kernel/firmware_platform.c)), but it does not read devices from the tree.
 
-**Planned.** The board's own firmware loads a small loader of ours, which reads the device tree and starts the same ARM64 kernel on every board. Work goes in the order Pi 4, Pi 5, Pi 3.
+**Planned.** The board's own firmware loads a small loader of ours, which reads the device tree and starts the same ARM64 kernel on every board. Work goes in the order Pi 4, Pi 5, Pi 3, and the first two never wait for the third.
 
 | Part | Pi 3 | Pi 4 | Pi 5 |
 | --- | --- | --- | --- |
@@ -73,5 +73,6 @@ Everything on this page is planned.
 - [Windows Programs Built for PCs](../../todo/16-architecture-ports/TODO-04-raspberry-pi.md#26-windows-programs-built-for-pcs)
 - [Proof on Real Boards](../../todo/16-architecture-ports/TODO-04-raspberry-pi.md#27-proof-on-real-boards)
 - [Pages for Pi Owners](../../todo/16-architecture-ports/TODO-04-raspberry-pi.md#28-pages-for-pi-owners)
+- [The Pi 3, Basic](../../todo/16-architecture-ports/TODO-04-raspberry-pi.md#29-the-pi-3-basic)
 
 The Pi 5 cannot be emulated, so its own parts stay unproved until they run on a board.

@@ -885,6 +885,7 @@ Implement the OSPM thermal policy engine per ACPI spec chapter 11. This is the k
 - [ ] Thermal throttling above `_PSV`: raise one caution toast (`docs/design/shell.md#toast-notifications`) and set the battery glyph tooltip of the system cluster; no separate tray icon
 - [ ] `powercfg /energy` includes thermal zone status in energy report
 - [ ] Boot log: `[THERMAL] Zone %s: _CRT=%u C, _HOT=%u C, _PSV=%u C, _AC0=%u C, polling=%u ms`
+- [ ] A zone above `_PSV` asks the machine level to step down, and takes it back when it cools (-> XREF: `10-platform-services/TODO-14` §4)
 - [ ] Commit: `"kernel/pm: ACPI thermal zones -- _TMP/_CRT/_HOT/_PSV/_ACx, passive/active cooling"`
 
 **Test checkpoint:** `thermal_zone_get_crt()` returns value > 0 (or skip if no zone). `_TMP` reads plausible temperature (20--100 C). Passive cooling triggers `cpufreq_set_max_pstate()`. Fan hysteresis prevents rapid on/off. Registry `Zone<N>\Temperature` updated. Test on: QEMU TCG (with ACPI thermal zone in DSDT).
@@ -1056,6 +1057,7 @@ Before changing system or device power state, query all affected drivers and all
 - [ ] Energy Saver state feeds quick settings and the system cluster; no separate tray icon
   - The Energy saver tile of quick settings (`08-graphics-ui/TODO-09 §8`) shows it on
   - The battery glyph tooltip of the system cluster (`08-graphics-ui/TODO-11 §4`) gives the reason ("Battery below 20%" or "Adaptive -- light workload")
+- [ ] Energy Saver on battery asks the machine level to step down, and takes it back when it ends (-> XREF: `10-platform-services/TODO-14` §4)
 - [ ] Commit: `"kernel/pm: powercfg shell command, power plan Registry schema, Energy Saver, Power Options UI"`
 
 **Test checkpoint:** `pm_apply_plan(GUID_BALANCED)` reads Registry values. `powercfg /list` shows 3 default plans. `powercfg /setactive` switches governor. Energy Saver auto-enables at low charge. `powercfg /availablesleepstates` lists supported S-states. Test on: QEMU TCG.
