@@ -174,6 +174,22 @@ TOOLING_PATHS_RE='^(scripts/lint/|scripts/todo-graph/|scripts/test-tooling\.sh|\
 # change can break them while the tooling trigger above stays silent; that cost
 # three red `Build` runs on 2026-11-07. About 5 s, so it needs no receipt.
 HOST_GATE_PATHS_RE='^(src/|include/|tools/)'
+# PROSE. Paths that neither the build nor the image reads. The kernel suite is not needed for a push that is one
+# update of a branch the remote already has and changes only these. Any other push, and any step that fails, runs it.
+# --no-renames: a source moved into the pages is named at both ends.
+PROSE_PATHS_RE='^(todo/.*\.md|docs/.*\.(md|png|svg)|(README|COUNT|CHANGELOG|CONTRIBUTING)\.md)$'
+only_prose_pushed() {
+  local loid rref roid names path
+  [ "$(grep -c . <<< "$PUSH_RECORDS")" = "1" ] || return 1
+  read -r _ loid rref roid <<< "$PUSH_RECORDS"
+  [[ "$rref" == refs/heads/* ]] || return 1
+  [[ "$loid" == *[!0]* && "${roid:-}" == *[!0]* ]] || return 1
+  names="$(git -C "$REPO_ROOT" diff --no-renames --name-only "$roid" "$loid" 2>/dev/null)" || return 1
+  [ -n "$names" ] || return 1
+  while IFS= read -r path; do
+    [[ "$path" =~ $PROSE_PATHS_RE ]] || return 1
+  done <<< "$names"
+}
 if [ "${SKIP_HOST_GATES:-0}" != "1" ] && pushed_files | sort -u | grep -qE "$HOST_GATE_PATHS_RE"; then
   echo ""
   echo "Pre-push: kernel, loader or tools change in this push -- running the host gates."
@@ -492,6 +508,10 @@ if root:
             "head_sha": head,
         }) + "\n")
 PYSKIP
+elif only_prose_pushed; then
+  # Nothing the image is built from. On 2026-12-23 a push of plans and pages waited 27 minutes for a queue slot
+  # with the push lock held, so no other session could push either. CI still runs the suite on the commit.
+  echo "[pre-push] CI-parity gate: not needed, only plans and pages change"
 elif [ "${OVERNIGHT_SEQUENCER_RUN:-}" != "1" ] && _run_owns_tree "$REPO_ROOT"; then
   # OPERATOR PUSHING WHILE AN UNATTENDED RUN HOLDS THE TREE (2026-07-28).
   #
