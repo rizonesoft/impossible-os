@@ -14,6 +14,20 @@ spec.loader.exec_module(cw)
 _REAL_FIRST_SEEN = cw._first_seen
 
 
+def test_every_workflow_a_push_to_main_starts_is_watched():
+    """One that is not listed can be red on a commit reported as green (GitHub Pages, 2026-12-23)."""
+    import yaml
+    found = set()
+    for wf in sorted((HERE.parents[2] / ".github" / "workflows").glob("*.yml")):
+        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        push = (doc.get("on") or doc.get(True) or {})       # YAML 1.1 reads the key `on` as true
+        push = push.get("push") if isinstance(push, dict) else None
+        if push and "main" in (push.get("branches") or []) and not push.get("paths"):
+            found.add(wf.name)
+    assert "build.yml" in found
+    assert found <= set(cw.WORKFLOWS), f"not watched: {sorted(found - set(cw.WORKFLOWS))}"
+
+
 def run(status, conclusion=None, created="2026-11-11T10:00:00Z", rid=1):
     return {"databaseId": rid, "status": status, "conclusion": conclusion, "createdAt": created}
 

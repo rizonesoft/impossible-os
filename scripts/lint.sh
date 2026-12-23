@@ -642,6 +642,29 @@ else
     #       mid-run so returned coordinates no longer describe it -- NEVER a
     #       coverage finding, NEVER silently downgraded to "unresolved")
     CACHE="$REPO_ROOT/build/todo-cache.json"
+    STUB_ROOT="$REPO_ROOT"
+    STUB_EXCLUDED="$GATE_EXCLUDED_TODO"
+    STUB_STAGED_TREE=""
+    # A TODO staged in part has text on disk that this commit does not hold, and
+    # it moved the population of the commit (2026-12-09). The index is then the
+    # tree to judge: exported whole, with a cache of its own, it holds nothing
+    # from outside the commit, so nothing is excluded. About 4 s, paid only then.
+    if [ -n "$GATE_STAGED_TODO" ] && [ -n "$(comm -12 <(printf '%s\n' "$GATE_STAGED_TODO") \
+            <(git -C "$REPO_ROOT" diff --name-only -- 'todo/*.md' 'todo/**/*.md' 2>/dev/null | sort -u))" ]; then
+        STUB_STAGED_TREE="$(mktemp -d -t lint-stub-tree.XXXXXX)" || STUB_STAGED_TREE=""
+        if [ -n "$STUB_STAGED_TREE" ] && mkdir -p "$STUB_STAGED_TREE/build" &&
+                git -C "$REPO_ROOT" checkout-index -a --prefix="$STUB_STAGED_TREE/" 2>/dev/null &&
+                python3 "$STUB_STAGED_TREE/scripts/todo-graph/build.py" --quiet \
+                    --root "$STUB_STAGED_TREE/todo" --repo-root "$STUB_STAGED_TREE" \
+                    --output "$STUB_STAGED_TREE/build/todo-cache.json" >/dev/null 2>&1; then
+            STUB_ROOT="$STUB_STAGED_TREE"
+            CACHE="$STUB_STAGED_TREE/build/todo-cache.json"
+            STUB_EXCLUDED=""
+        else
+            echo -e "${RED}error${NC}: Check 7 (stub-behind-stamp) could not read the staged tree -- a TODO is staged in part, and its text on disk is not what this commit holds"
+            ERRORS=$((ERRORS + 1))
+        fi
+    fi
     # A MISSING cache is built here, not skipped. `build-and-validate.sh`
     # without its keep flag deletes the cache on exit and build/ is untracked,
     # so "missing" was the common state, and rc 2 turned the whole stub walk
@@ -679,8 +702,8 @@ else
     # refuse the commit at rc 7 -- the wedge the set exists to prevent. The
     # helper now subtracts each named owner from the live population AND from
     # the baseline's per-owner contributions, and REFUSES if it cannot do both.
-    STUB_LINT_CACHE="$CACHE" STUB_LINT_REPO_ROOT="$REPO_ROOT" \
-        STUB_LINT_EXCLUDED="$GATE_EXCLUDED_TODO" \
+    STUB_LINT_CACHE="$CACHE" STUB_LINT_REPO_ROOT="$STUB_ROOT" \
+        STUB_LINT_EXCLUDED="$STUB_EXCLUDED" \
         python3 "$REPO_ROOT/scripts/lint/check_stub_behind_stamp.py" \
         >"$STUB_OUT_FILE" 2>"$STUB_ERR_FILE" || STUB_RC=$?
     # Drop findings owned by a todo file this commit does not touch -- see
@@ -813,6 +836,7 @@ else
             ;;
     esac
     rm -f "$STUB_ERR_FILE" "$STUB_OUT_FILE"
+    if [ -n "$STUB_STAGED_TREE" ]; then rm -rf -- "$STUB_STAGED_TREE"; fi
     fi
 fi
 

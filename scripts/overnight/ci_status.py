@@ -33,7 +33,9 @@ from __future__ import annotations
 import json
 import subprocess
 
-WORKFLOWS = ("build.yml", "todo-graph.yml")
+# Every workflow a push to main starts that can refuse it. The site is a product too: on
+# 2026-12-23 its accessibility job was red on a commit this list called green.
+WORKFLOWS = ("build.yml", "todo-graph.yml", "pages.yml", "visual-regression.yml")
 LIMIT = 10
 _FIELDS = "headSha,conclusion,status,workflowName,createdAt"
 

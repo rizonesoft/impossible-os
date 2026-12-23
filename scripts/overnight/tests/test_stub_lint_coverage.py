@@ -297,6 +297,55 @@ def test_lint_sh_surfaces_the_coverage_line_to_the_CALLER():
     assert "warn" in line[0], line[0]
 
 
+def test_a_partly_staged_todo_is_judged_by_its_staged_text():
+    """Text on disk that the commit does not hold moved the population of the
+    commit and refused it (2026-12-09). The other way round it must still refuse."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = pathlib.Path(tmp) / "r"
+        subprocess.run(["git", "clone", "-q", "--shared", str(REPO), str(repo)], check=True, timeout=300)
+        # The code under test and the corpus are this tree's, not the last commit's.
+        for part in ("scripts", "todo"):
+            subprocess.run(["rsync", "-a", "--delete", f"{REPO}/{part}/", f"{repo}/{part}/"], check=True, timeout=300)
+        subprocess.run([*git, "-C", str(repo), "add", "-A", "scripts", "todo"], check=True, timeout=120)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q", "--no-verify", "--allow-empty", "-m", "t"],
+                       check=True, timeout=120)
+        # Check 7 alone, with everything lint.sh sets up before its first check.
+        lint = (repo / "scripts/lint.sh").read_text(encoding="utf-8")
+        head, seven = lint.split("\n# Check 1: ", 1)[0], lint.split("\n# Check 7: ", 1)[1].split("\n# Check 9: ", 1)[0]
+        (repo / "scripts/check7.sh").write_text(f'{head}\n# {seven}\necho "errors=$ERRORS"\n', encoding="utf-8")
+        doc, text, item = _a_stamped_ref(repo)
+        extra = text.replace(item, item + "\n" + item, 1)
+
+        def check7(staged, on_disk):
+            doc.write_text(staged, encoding="utf-8")
+            subprocess.run([*git, "-C", str(repo), "add", str(doc)], check=True, timeout=60)
+            doc.write_text(on_disk, encoding="utf-8")
+            (repo / "build").mkdir(exist_ok=True)
+            subprocess.run([sys.executable, "scripts/todo-graph/build.py", "--quiet", "--output",
+                            "build/todo-cache.json"], cwd=repo, check=True, timeout=120)
+            r = subprocess.run(["bash", "scripts/check7.sh"], cwd=repo, capture_output=True, text=True,
+                               timeout=300, env={**os.environ, "LINT_GATE_SCOPE_STAGED": "1"})
+            return r.stdout
+
+        out = check7(text + "\n", extra + "\n")
+        assert "errors=0" in out, f"text on disk alone refused the commit: {out[-600:]}"
+        out = check7(extra + "\n", text + "\n")
+        assert "errors=1" in out and "POPULATION" in out, f"the same text staged was let through: {out[-600:]}"
+
+
+def _a_stamped_ref(repo):
+    """A done item with a symbol reference the check counts: its file, that file's text, its line."""
+    for node in json.loads(pathlib.Path(_fresh_cache()).read_text(encoding="utf-8")):
+        counted = [i["item_text"] for i in node.get("stamped_items") or [] if any(r["kind"] == "symbol" for r in i.get("refs") or [])]
+        doc = repo / node["file_path"]
+        text = doc.read_text(encoding="utf-8") if counted else ""
+        for line in text.splitlines():
+            if line.startswith("- [x] ") and text.count(line) == 1 and any(c.startswith(line[6:60]) for c in counted):
+                return doc, text, line
+    raise AssertionError("no stamped reference in the corpus")
+
+
 def test_the_classifier_is_cached_PER_FILE_not_per_symbol():
     """PERF GUARD, structural rather than wall-clock.
 
