@@ -34,6 +34,7 @@ class Fake(on_call.World):
         self.percent = {"agy": 41, "codex": 65, "claude": 13}
         self.shows, self.sent, self.goes, self.engine, self.open_engine = True, [], True, "", "codex"
         self.early, self.coming, self.said = "", True, ""
+        self.plan = set()
 
     def usage(self):
         return {e: (p, "") for e, p in self.percent.items()}
@@ -111,6 +112,9 @@ class Fake(on_call.World):
 
     def unfinished(self, repo):
         return self.left
+
+    def planned(self, repo, ident):
+        return ident in self.plan
 
     def diverged(self, repo):
         self.asked += 1
@@ -603,7 +607,83 @@ def test_a_notification_goes_once_its_request_is_taken(desk):
     passes()
     world.goes = True                                  # Windows did not take it: again at the next pass, then never again
     passes(3)
-    assert world.gone == [["a"], ["a"]] and state["cleared"] == ["a"]
+    assert world.gone == [["a"], ["a"]] and state["cleared"] == ["wait a"]
+
+
+@pytest.mark.parametrize("way", ["waits", "open session", "unfinished work"])
+def test_a_planned_request_is_shown_to_nobody(desk, way):
+    """2026-12-23: "OS has a request waiting" stood on the operator's screen for seven hours. The run had planned it."""
+    world, _state, _projects, passes = desk
+    world.live, world.ours = way != "unfinished work", False
+    world.wakes = "no writer pane" if way == "open session" else "busy"
+    world.left = "a row in progress" if way == "unfinished work" else ""
+    world.ask("a", age=400)
+    world.ask("b", age=400)
+    world.plan = {"a"}
+    passes(3)
+    assert world.tags == ["b"] and len(world.told) == 1 and "do b" in world.told[0]
+
+
+def test_a_notification_goes_once_its_request_is_planned(desk):
+    world, _state, _projects, passes = desk
+    world.live, world.ours = True, False
+    world.ask("a", age=400)
+    passes(2)
+    assert world.tags == ["a"] and not world.gone
+    world.plan = {"a"}
+    passes(3)
+    assert world.gone == [["a"]] and len(world.told) == 1 and world.reqs[0]["state"] == "open"
+
+
+def test_a_notice_shown_again_while_the_roadmap_could_not_be_read_goes_too(desk):
+    world, _state, _projects, passes = desk
+    world.live, world.ours = True, False
+    world.ask("a", age=400)
+    passes()
+    world.plan = {"a"}
+    passes()
+    world.plan, world.wakes = set(), "no writer pane"
+    passes()
+    world.plan = {"a"}
+    passes(3)
+    assert world.tags == ["a", "a"] and world.gone == [["a"], ["a"]]
+
+
+def test_a_planned_request_still_starts_and_wakes_a_runner(desk):
+    world, _state, _projects, passes = desk
+    world.plan = {"a", "b"}
+    world.ask("a")
+    passes()
+    assert "start" in world.calls
+    world.reqs[0]["state"], world.live, world.ours, world.wakes = "done", True, False, "sent"
+    world.ask("b")
+    passes(3)
+    assert any("b" in text for text in world.woken)
+
+
+def test_planned_reads_the_roadmap_on_main_and_nothing_else(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(tmp_path), *args],
+                       check=True, capture_output=True, timeout=30)
+    world = on_call.World()
+    assert not world.planned(tmp_path / "gone", "17-ab") and not world.planned(tmp_path, "17-ab")      # git cannot read it
+    git("init", "-q", "-b", "main")
+    assert not world.planned(tmp_path, "17-ab")        # no main yet
+    (tmp_path / "todo").mkdir()
+    (tmp_path / "todo/TODO-01.md").write_text("  - **Requested-by:** impossible/apps 17-ab\n", encoding="utf-8")
+    (tmp_path / "log.md").write_text("17-cd\n", encoding="utf-8")
+    git("add", ".")
+    assert not world.planned(tmp_path, "17-ab")        # written, and not committed
+    git("commit", "-q", "-m", "plan")
+    assert world.planned(tmp_path, "17-ab")
+    assert not world.planned(tmp_path, "17-a") and not world.planned(tmp_path, "17-cd")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-q", "--orphan", "bare")
+    git("tag", "main", "refs/remotes/origin/main")
+    git("branch", "-D", "main")
+    assert world.planned(tmp_path, "17-ab")            # only GitHub's main has it
+    git("update-ref", "-d", "refs/remotes/origin/main")
+    assert not world.planned(tmp_path, "17-ab")        # a tag named main is no main
 
 
 def test_a_later_request_gets_its_own_message(desk):

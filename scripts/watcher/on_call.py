@@ -23,7 +23,8 @@ The operator allowed this start on 2026-12-16, as the one exception to "a run st
   2026-12-16): the pass that sees its own session open writes `enabled = true` and asks the SDK for its current version.
 
 An on-call runner works the open requests only, and is stopped here once they are closed and the checkout is clean and
-pushed. A request that waits 2 hours is reported once, whatever the reason.
+pushed. A request that waits 6 hours is reported once, whatever the reason, unless its id stands in the roadmap of the
+project it was sent to: that one is planned, and needs nobody (2026-12-23).
 
   on_call.py tick | status | install | remove
 """
@@ -314,6 +315,14 @@ class World:
         rc, out = run(["git", "-C", str(repo), "rev-list", "-1", "HEAD", "--not", "origin/main"])
         return "unpushed commits" if out and not rc else "a checkout git cannot read" if rc else ""
 
+    def planned(self, repo, ident):
+        """True when the request stands in the project's roadmap on main, here or on GitHub: its `Requested-by:` line. A
+        roadmap git cannot read plans nothing, so the request is still reported."""
+        for ref in ("refs/heads/main", "refs/remotes/origin/main"):      # a tag named main is not the branch
+            if run(["git", "-C", str(repo), "grep", "-qwF", "-e", ident, ref, "--", "todo"])[0] == 0:
+                return True
+        return False
+
     def diverged(self, repo):
         """True when origin/main has commits this checkout lacks: a runner's push would be refused until they are merged.
         GitHub is asked first, for the copy of origin/main here may be old; when it cannot be, that copy answers."""
@@ -387,9 +396,9 @@ def once(world, seen, key, title, text):
 def clear_answered(world, state, waiting):
     """A "has a request waiting" that nobody has to read any more goes by itself: on 2026-12-19 three of them stood on the
     operator's screen for hours after the requests were done, and they asked whether they were."""
-    over = [i for i in dict.fromkeys(k.split()[-1] for k in state["told"] if k.split()[0] in WAITS)
-            if i not in waiting and i not in state["cleared"]]
-    if over and world.clear(over):
+    over = [k for k in state["told"] if k.split()[0] in WAITS and k.split()[-1] not in waiting
+            and k not in state["cleared"]]             # by notice, not by request: one can be shown a second time
+    if over and world.clear(list(dict.fromkeys(k.split()[-1] for k in over))):
         state["cleared"] = sorted({*state["cleared"], *over})
 
 
@@ -412,10 +421,17 @@ def switch_on_begun(world, p):
         print(f"{p['name']}: its first run is open, so it is switched on in {CONFIG.name}")
 
 
+def unplanned(world, p, reqs):
+    """The requests nobody has put in the roadmap. One that stands there is answered: on 2026-12-23 "OS has a request waiting"
+    stood on the operator's screen for seven hours after the run had planned it, and they asked twice whether it needed them."""
+    return [r for r in reqs if not world.planned(p["path"], r["id"])]
+
+
 def report_waits(world, p, state, reqs):
-    """Every request that has waited long is named once, whatever else was said about another one."""
+    """Every request that has waited long and is not planned is named once, whatever else was said about another one."""
     for r in sorted(reqs, key=lambda r: r["time"]):
-        if r["state"] == "open" and minutes(world, r["time"]) >= WAIT_MIN and f"left {r['id']}" not in state["told"]:
+        if r["state"] == "open" and minutes(world, r["time"]) >= WAIT_MIN and f"left {r['id']}" not in state["told"] \
+                and f"wait {r['id']}" not in state["told"] and unplanned(world, p, [r]):
             once(world, state["told"], f"wait {r['id']}", f"{p['name']} has a request waiting", line([r]))
 
 
@@ -603,7 +619,7 @@ def beside(world, p, state, fresh):
             return
         if got == "busy":
             return
-    for r in (r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN):      # no early alarm: it may be at work
+    for r in unplanned(world, p, [r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN]):     # no early alarm: it may be at work
         once(world, state["told"], f"left {r['id']}", f"{p['name']} has a request waiting",
              f"{line([r])}. Its open session could not be woken: {got}")
 
@@ -623,7 +639,8 @@ def consider(world, p, state, reqs):
             left = world.unfinished(p["path"]) or world.interrupted(p["path"])
             usage = {} if left else world.usage()
             if left:
-                late = [r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN and f"left {r['id']}" not in seen]
+                late = unplanned(world, p, [r for r in fresh if minutes(world, r["time"]) >= WAIT_MIN
+                                            and f"left {r['id']}" not in seen])
                 todo = f"the checkout has {left}. " + (
                     "Its main lacks commits of origin/main: merge them and push before a runner starts."
                     if late and world.diverged(p["path"]) else "Start the runner yourself.")
@@ -644,9 +661,10 @@ def tick(world, projects, state):
         try:
             switch_on_begun(world, p)
             reqs = [r for r in world.requests(p["lane"]) if r["from"] in lanes or r["from"] == WATCHER]
-            if not only_planned(world, p):             # a notification it got before this rule is taken off the screen
-                waiting |= {r["id"] for r in reqs if r["state"] == "open"}
             (follow if p["name"] in state["active"] else consider)(world, p, state, reqs)
+            if not only_planned(world, p):             # a notification it got before this rule is taken off the screen
+                shown = [r for r in reqs if r["state"] == "open" and any(f"{k} {r['id']}" in state["told"] for k in WAITS)]
+                waiting |= {r["id"] for r in unplanned(world, p, shown)}
         except Exception as exc:  # one project's fault never hides another's request
             read = False                               # its requests may still wait: nothing is taken off this pass
             print(f"{p['name']}: {type(exc).__name__}: {exc}", file=sys.stderr)
