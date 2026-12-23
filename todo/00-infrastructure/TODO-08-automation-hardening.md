@@ -2069,8 +2069,9 @@ The runner batches several sections' fixes into one commit per round, so every s
 - [x] Regression (`test_suite_receipts.py`): a change runs the files that reach it and no other, a change to the reach map runs all, and a failure, an old receipt and an unreadable one skip nothing
 - [x] The push suite judges the pushed commit, not the working tree: `scripts/hooks/run-at-commit.sh` runs it over an export of the pushed head
   - On 2026-12-08 and 12-09 three main pushes failed `test_stub_lint_coverage.py` on a symbol reference in uncommitted TODO text, and the lane lifecycle suites ran uncommitted `lanes.py`; each retry cost about 40 minutes
-- [ ] The commit-time lint Check 7 judges a partly staged TODO by its staged text
-  - It excludes files outside the commit but reads a staged file from the working tree, so uncommitted text in it moves the population (2026-12-09, TODO-11 section 37)
+- [x] The commit-time lint Check 7 judges a partly staged TODO by its staged text
+  - Text on disk that the commit did not hold moved the population (2026-12-09, TODO-11 section 37). The index is now exported and judged with its own cache; test `test_a_partly_staged_todo_is_judged_by_its_staged_text`
+- [x] The wait for CI watches every workflow a push to main starts: GitHub Pages was red on 2026-12-23 on a commit it called green
 - [x] The suites that do run go side by side, three at a time within one bosun slot, and one that passed on the same inputs is skipped by its receipt
   - On 2026-12-22 a push of 62 commits took 33 minutes to be refused, and the next was past 45 minutes in this suite with a load of 41 on 6 processors
   - Part of it is done: since 2026-12-23 the batches of one file run side by side and the suite prints each file as it ends

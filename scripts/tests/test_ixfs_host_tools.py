@@ -147,6 +147,24 @@ class HostReader(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("checksum table is damaged", r.stderr)
 
+    def test_an_older_part_of_the_table_is_named(self):
+        # every part whole, and the superblock's checksum over them another: a lost write
+        image = bytearray(self.fresh)
+        image[:BLOCK] = superblock(image, _26=self.sb[26] ^ 1)
+        out, err = self.read(image)
+        self.assertIn("before.txt", out)
+        self.assertIn("older copy", err)
+        self.assertNotIn("cannot be read", err)
+
+    def test_a_journal_said_to_cover_the_data_vouches_for_none(self):
+        image = bytearray(self.fresh)
+        image[image.index(b"before.txt", self.sb[DATA_START] * BLOCK)] ^= 1
+        image[:BLOCK] = superblock(image, **{f"_{JOURNAL_BLOCKS}": 0xFFFFFF})
+        path = self.tmp / "image"
+        path.write_bytes(image)
+        r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=30)
+        self.assertNotIn("efore.txt", r.stdout, "a damaged block was read with no check")
+
     def mkfs(self, *args, **kw):
         return subprocess.run([self.tmp / "mkfs", *args], capture_output=True, text=True, timeout=60, **kw)
 

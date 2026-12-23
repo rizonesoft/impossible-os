@@ -411,8 +411,10 @@ int ixfs_commit(struct ixfs_volume *vol)
 
     if (ixfs_write_places(vol, n) != 0) {
         /* Nothing is lost: the journal holds it, memory still reads it, and
-         * the next mount writes it. */
+         * the next mount writes it. Until then the tables in memory are newer
+         * than the disk's, and no scan can hold one to the other. */
         vol->read_only = 1;
+        vol->tables_incomplete = 1;
         klog(LOG_ERROR, "ixfs", "a committed block could not be written; the volume is now read-only");
         return 0;
     }

@@ -75,7 +75,7 @@ typedef struct {
     uint64_t     done;              /* the highest save a journal's own header says was finished */
     uint8_t      is_main[HIVE_COPIES]; /* a complete journal that is, page for page, the hive (the same) */
     uint8_t      absent;            /* bit per copy: no file of that name */
-    uint8_t      part;              /* bit per copy: only its first page is read (hive_set_body) */
+    uint8_t      part;              /* bit per copy: only its first two pages are read (hive_set_body) */
     uint8_t      proved;            /* bit per copy: a damaged file hive_set_writable found to be ours */
     uint8_t      unsure;            /* something that may be newer is not known */
 } hive_set_t;

@@ -613,6 +613,7 @@ In 48 hours of the run, about 21 were spent in review commands, 10 in builds and
 - [ ] While a review or a push runs, the run prepares the next section outside the tree: its text, its dependencies, the files it edits, and a draft of the plan prompt, kept in the session scratchpad
 - [ ] The preparation names the commit it was read at, and is checked against the tree before use, because the section in hand may still change the same files
 - [ ] No source is edited and no build or suite is started meanwhile; the rules on the tree during a push stand
+  - Sending that plan prompt while CI still runs is not part of this: [TODO-08 section 67](TODO-08-automation-hardening.md#67-the-push-wait-overlaps-the-next-plan-review) owns the phase that allows it
 - [ ] Decide with a replay on three finished sections whether the round and the performance pass can read one candidate at the same time, and change the dispatcher only if no finding is lost
 - [ ] Hours a section spends waiting are in `run-health.json`, before and after
 - [ ] Commit: `"run: the next section is ready when a review ends"`

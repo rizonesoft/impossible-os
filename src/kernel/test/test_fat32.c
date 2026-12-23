@@ -8265,6 +8265,72 @@ static void test_fat32_owed_directory_takes_no_files(void)
     }
 }
 
+/* A delete that failed may have left the device without the file's entry: until the device has it
+ * again, a write to the file and its close say so, and another file's do not. */
+static void test_fat32_owed_entry_fails_its_file(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *f, *dir, *other = NULL;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "OWED.TXT"), 0, "a file");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "DIR"), 0, "a directory");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "DIR"), "OTHER.TXT"), 0,
+                   "a file in another sector");
+    fx_root_dir(&fx, &root);
+    f = fat32_dir_ops.finddir(&root.node, "OWED.TXT");
+    dir = fat32_dir_ops.finddir(&root.node, "DIR");
+    if (dir)
+        other = fat32_dir_ops.finddir(dir, "OTHER.TXT");
+    TEST_ASSERT(f && other, "both open");
+    if (!f || !other) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_file_ops.write(f, 0, 4, (const uint8_t *)"old!"), 4, "written");
+    TEST_ASSERT_EQ(fat32_file_ops.write(other, 0, 4, (const uint8_t *)"old!"), 4, "both");
+    fx.fault_from = 0u;
+    fx.fault_to = ~0u;
+    fx.fault_landed = 1u;       /* the delete lands, the put-back does not */
+    fx.fault_reads = 1;
+    fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    TEST_ASSERT(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "OWED.TXT") != 0, "the delete is not reported done");
+    fx.fault_reads = 0;
+    fx.fault_landed = 0u;
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT(fat32_file_ops.write(f, 0, 4, (const uint8_t *)"new!") <= 0, "the file takes no data");
+    TEST_ASSERT(fat32_file_ops.close(f) != 0, "and its close says the name is not there");
+    TEST_ASSERT_EQ(fat32_file_ops.write(other, 0, 4, (const uint8_t *)"new!"), 4, "another file does");
+    TEST_ASSERT_EQ(fat32_file_ops.close(other), 0, "and closes");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_file_ops.write(f, 0, 4, (const uint8_t *)"new!"), 4, "with the name back, so does it");
+    TEST_ASSERT_EQ(fat32_file_ops.close(f), 0, "and closes");
+    fx_close(&fx);
+}
+
+/* A new cluster the device refuses is given back, and with it what the cache staged for it: no
+ * later flush fails over a cluster nothing reaches. */
+static void test_fat32_freed_cluster_owes_nothing(void)
+{
+    struct fx_volume fx;
+    uint32_t next;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    next = fat32_alloc_cluster(fx.vol);
+    TEST_ASSERT(next >= 2u && fat32_release_cluster(fx.vol, next) == 0, "the cluster a new directory gets");
+    fx.fail_write_lba = cluster_to_sector(fx.vol, next);
+    fx.fail_write_more = fx.vol->bpb.sectors_per_cluster - 1u;
+    TEST_ASSERT(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "NEW") != 0, "a directory it refuses is not made");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "and nothing of it is owed");
+    fx.fail_write_lba = FX_NO_FAULT;
+    fx.fail_write_more = 0u;
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "NEW"), 0, "the name is free once it works");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing to repair");
+    fx_close(&fx);
+}
+
 /* Every slot holds a sector whose failure was reported, and the device recovers: the next write
  * of another sector gets a slot, with no flush asked for. */
 static void test_fat32_recovered_device_frees_slots(void)
@@ -14023,6 +14089,46 @@ static void test_fat32_hive_newest_of_cut_saves(void)
     hx_close(&h);
 }
 
+/* A journal newer than a save's own file, read wrong once in the pages its header does not prove:
+ * the save goes back to that file, and would write over the journal, the only copy of the last
+ * state. It reads such a journal again first (Q182). Here each read of the save in turn is wrong,
+ * and the write of that journal's second page fails: the state is the last one or the new one. */
+static void test_fat32_hive_newer_journal_read_wrong(void)
+{
+    static struct hx_fixture h;
+    uint32_t nth, p, read = 1u, lost = 0, bad = 0;
+
+    TEST_KLOG_SUPPRESS("hive");
+    for (nth = 1u; read && nth < 40u; nth++) {
+        uint8_t held = 9, stale = 9;
+        char own[24], got;
+
+        if (hx_open(&h) != 0)
+            return;
+        hx_new_path(&h, own);
+        bad += hx_save(&h, 'O') != 0;
+        registry_test_hive_stop_after_journal();
+        bad += hx_save(&h, 'P') == 0;
+        p = hx_log_at(&h, 0) == 'P' ? 0 : 1u;
+        bad += vfs_rename(h.log[p], own) != 0;
+        registry_test_hive_stop_after_journal();
+        bad += hx_save(&h, 'Q') == 0;
+        p = hx_log_at(&h, 0) == 'Q' ? 0 : 1u;
+        bad += hx_at(h.hive) != 'O' || hx_log_at(&h, p) != 'Q' || hx_load(&h, &held, &stale) != 'Q';
+        h.fx.fail_write_lba = hx_sector_at(&h, h.log[p], HIVE_PAGE_SIZE);
+        (void)registry_test_hive_misread(nth, HIVE_PAGE_SIZE + HX_VALUE_AT);
+        (void)hx_save(&h, 'R');
+        read = registry_test_hive_misread(0, 0) == 0;
+        h.fx.fail_write_lba = FX_NO_FAULT;
+        got = hx_load(&h, &held, &stale);
+        lost += got != 'Q' && got != 'R';
+        hx_close(&h);
+    }
+    TEST_ASSERT_EQ(bad, 0u, "a hive, an own file and a newer journal, each a save apart");
+    TEST_ASSERT(nth > 4u && nth < 40u, "each read of a save was wrong once");
+    TEST_ASSERT_EQ(lost, 0u, "and none of them lost the last state");
+}
+
 /* The file a cut save made of its own is all there is of the hive, and a setting in it reads wrong
  * once, so it seems no hive. Replacing it frees its name for a moment, in a write of its own on
  * this file system: the save reads it again, finds that it differs, and refuses. */
@@ -14907,6 +15013,10 @@ void test_register_fat32(void)
                             test_fat32_fsck_shared_directory_keeps_both_names, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a directory with an owed name takes no files",
                             test_fat32_owed_directory_takes_no_files, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a file with an owed entry takes no data", test_fat32_owed_entry_fails_its_file,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a freed cluster owes nothing", test_fat32_freed_cluster_owes_nothing,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: a recovered device frees the cache's slots",
                             test_fat32_recovered_device_frees_slots, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an entry's result is its own", test_fat32_entry_result_is_its_own, TEST_CAT_FS);
@@ -15068,6 +15178,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: only the file a hive save made is left", test_fat32_hive_only_its_own_file,
                             TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a newer hive journal read wrong once",
+                            test_fat32_hive_newer_journal_read_wrong, TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive put back with the number of its journal",

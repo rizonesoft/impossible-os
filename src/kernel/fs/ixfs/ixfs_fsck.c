@@ -161,6 +161,9 @@ int ixfs_fsck_check_superblock(const struct ixfs_superblock *sb)
      * wrong length has to be found here. */
     if (sb->s_version >= 3u && sb->s_journal_blocks != ixfs_journal_size(sb->s_total_blocks))
         errs++;
+    /* A transaction has room for one checksum block over the bitmap. */
+    if (sb->s_version >= 3u && (uint64_t)sb->s_bitmap_start + sb->s_bitmap_blocks > IXFS_CSUMS_PER_BLOCK)
+        errs++;
 
     /* The checksum, over the bytes its version covers. Every formatter and
      * commit writes it, so a zero is one that was lost, as the mount holds too

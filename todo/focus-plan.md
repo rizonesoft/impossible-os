@@ -61,7 +61,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T35 §9`  | Review follow-up: Two Alternating Registry Journals                                            | none  |    15 |
 | [x]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                     | none  |   103 |
 | [x]  | `D02 T12 §47` | Review follow-up 4: Native signatures of the file services                                     | none  |    47 |
-| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                        | none  |     7 |
+| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                        | none  |     8 |
 | [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                   | none  |     7 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                            | none  |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                    | none  |     6 |
@@ -70,22 +70,22 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 
 The registry, IXFS and FAT32 sections that keep the last good state through a cut (operator, 2026-12-17, Q164), including those whose review waits for the second reviewer.
 
-| Done | Section       | Deliverable                                                       | Needs       | Items |
-| :--: | ------------- | ----------------------------------------------------------------- | ----------- | ----: |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | third-party |    51 |
-| [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none        |     2 |
-| [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none        |     6 |
-| [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none        |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | third-party |    20 |
-| [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                | none        |     9 |
-| [ ]  | `D05 T06 §13` | Extents Past the Inode                                            | none        |     2 |
-| [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                              | none        |     2 |
-| [ ]  | `D05 T06 §15` | Space a Crash Leaked                                              | none        |     2 |
-| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes | none        |    15 |
-| [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none        |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | third-party |    27 |
-| [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none        |     5 |
-| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none        |     6 |
+| Done | Section       | Deliverable                                                       | Needs | Items |
+| :--: | ------------- | ----------------------------------------------------------------- | ----- | ----: |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    53 |
+| [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none  |     2 |
+| [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     6 |
+| [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |    23 |
+| [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                | none  |     9 |
+| [ ]  | `D05 T06 §13` | Extents Past the Inode                                            | none  |     2 |
+| [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                              | none  |     2 |
+| [ ]  | `D05 T06 §15` | Space a Crash Leaked                                              | none  |     2 |
+| [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes | none  |    15 |
+| [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    29 |
+| [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     5 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     6 |
 
 ## 3. The SDK comes in
 
@@ -242,7 +242,7 @@ Calculator, Minesweeper, Sudoku and Screensavers in full, source and tests (oper
 
 | Done | Section       | Deliverable                          | Needs | Items |
 | :--: | ------------- | ------------------------------------ | ----- | ----: |
-| [ ]  | `D00 T11 §44` | Every imported source updates itself | none  |    12 |
+| [ ]  | `D00 T11 §44` | Every imported source updates itself | none  |    13 |
 | [ ]  | `D11 T09 §7`  | Import Calculator                    | none  |     4 |
 | [ ]  | `D11 T15 §12` | Import Minesweeper                   | none  |     4 |
 | [ ]  | `D11 T15 §19` | Import Sudoku                        | none  |     4 |
@@ -514,4 +514,4 @@ The ARM64 port, then the three boards, one image for all of them (operator, 2026
 | [ ]  | `D16 T04 §27` | Proof on Real Boards                      | bare-metal |     7 |
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 
-<!-- track: end sha256=50ad22b478f5fc36b04ea6b579aa77c56ab101b7859a046b6b652eb98b3e8a61 -->
+<!-- track: end sha256=c157512577b440382eadb459378b8f2aa56bdd3a0449972898cdd735af2928be -->

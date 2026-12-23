@@ -62,7 +62,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   7   | Two alternating registry journals                                                               | §1               |  [x]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk                                               | §1               |  [ ]   |
 | 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery                                 | §7               |  [x]   |
-| 💎  |  10   | The cost of saving and loading a hive                                                           | §9               |  [x]   |
+| 💎  |  10   | The cost of saving and loading a hive                                                           | §9               |  [/]   |
 | 💎  |  11   | Review follow-up 2: Two Alternating Registry Journals -- 3 left when its review chain stopped   | §9               |  [ ]   |
 | 💎  |  12   | Review follow-up: The Cost of Saving and Loading a Hive -- 1 left when its review chain stopped | §10              |  [ ]   |
 
@@ -442,23 +442,21 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 ## 10. The Cost of Saving and Loading a Hive
 
-**Needs:** third-party
-
 > **Spawned-by:** section 9 (split)
 
-> **State (2026-12-22):** built, tested and committed locally; not stamped, because its last review pass has no verdict. The last returned verdict read `2fd8ac295`. The reviewer's provider then refused seven reconciliation passes in a row (content filter), the last on `56999d86e` after our own lens text was corrected, so the review needs reviewer access from the provider. No further pass is sent until that is there. Nothing from `935791eaa` on is pushed before the verdict; the next step is one reconciliation pass over `2fd8ac295..HEAD` of the hive files, then the stamp.
+> **State (2026-12-23):** built and pushed; not stamped. A completion pass read it at `f4f945315` and its three findings are fixed below. Still to run: a pass over those fixes, then the stamp.
 
 Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
 
 - [x] Healthy loads and unchanged saves eagerly read the entire backup
-  - P2, performance pass at `12e26d08d`; `hive_set_read` reads the backup's first page only (`part`), and `hive_set_body` reads the rest when recovery lays it or a save is about to delete it
+  - P2, performance pass at `12e26d08d`; `hive_set_read` reads the backup's first two pages only (`part`), and `hive_set_body` reads the rest when recovery lays it or a save is about to delete it
   - Saves only: a start still reads every copy whole, because `hive_load_best` keeps unreadable copies for the two-start policy (`hive_keep_unread`)
 - [x] Each unchanged page is compared against the same main image three times
   - P3, same pass; `hive_compare` compares each page once into a map, and `hive_write_over` writes from that map
 - [x] Every save reserves a full-image journal buffer before detecting a no-op
   - P3, same pass; `hive_save_once` allocates the journal only once the compare finds a change
 - [x] Healthy operations read both installed journal payloads before deciding whether replay is needed
-  - P3, performance pass at `43c62db7f`; a journal's pages are read when it is laid (`hive_set_next`, `hive_set_twin`), and a body whose first page changed since is a read that fails
+  - P3, performance pass at `43c62db7f`; a journal's pages are read when it is laid (`hive_set_next`, `hive_set_twin`), and a body whose first two pages changed since is a read that fails
 - [x] The journal probe still reads each first disk block twice
   - P3, performance pass at `80687e3db`; `hive_read_bytes` keeps the probe's bytes and reads on from them
 - [x] Shrinking a hive leaves its historical maximum read cost in place
@@ -512,6 +510,8 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] The backup a legacy partial entry rests on stays where recovery looks until a save is done
 - [x] A start or unchanged save checks every journal it would mark before marking any, and a held hive marks none; a start reports a foreign journal as held
 - [x] FileBasicInformation checks ChangeTime with the other times before it changes anything
+- [x] Completion after the rebase: a save from `X.new` first reads each journal with a higher number again; one wrong read refuses the save (`test_fat32_hive_newer_journal_read_wrong`)
+- [x] Completion after the rebase: a start tries both newer pending journals before an older `X.new` (`HV_CUT_THRICE`)
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 

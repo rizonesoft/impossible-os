@@ -2768,6 +2768,8 @@ Every source in `todo/imports.json` is covered, not only the SDK (Q145): Impossi
 - [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending; for Brand, the new icons, wallpapers and cursor sets waiting
 - [ ] Every `--propose` pull request is tracked until merged, with an alert after a few days open
 - [ ] Heliograph handshake: the SDK announces a release, the OS answers with the pin it took
+- [ ] Fixture tests in `scripts/tests/test_imports.py`: a source 8 days ahead is over the limit, and one with red CI offers its last green commit
+  - A failing test keeps the old pin and sends one request, not two; a hand-edited copy is refused
 - [ ] Commit: `"imports: every imported source updates itself, end to end"`
 
 **Test checkpoint:** a fixture SDK tag and a fixture Brand release are each imported in a throwaway worktree, a green run lands it (with its ABI diff, or its asset list), a red run files a section and leaves the pin, and the watcher digest shows each source's drift line.

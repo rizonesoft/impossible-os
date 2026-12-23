@@ -250,11 +250,26 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
     return 0;
 }
 
+/* 1 when the device is not known to have the entry of `f`, after another try. */
+static int fat32_name_owed(struct fat32_volume *vol, const struct fat32_file *f)
+{
+    uint32_t sector, offset = f->dirent_offset % 512u;
+
+    if (f->dirent_cluster < 2 || f->dirent_cluster > fat32_last_cluster(vol))
+        return 0;
+    sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
+    if (!scache_entry_owed(vol, sector, offset))
+        return 0;
+    (void)scache_flush(vol);
+    return scache_entry_owed(vol, sector, offset);
+}
+
 /* Close writes the free count and then the volume's cached sectors back.
  * A close refused the lock, or whose write-back failed, reports it: the data
  * may still be only in the cache. The free count is the volume's, not the file's: one
  * that cannot be written stays owed, and a flush or the unmount tries it again and
- * reports it. The closes between do not, each waiting on the failing sector. */
+ * reports it. The closes between do not, each waiting on the failing sector. The file's own
+ * entry does fail it while the device is not known to have it: without it the data is lost. */
 static int fat32_file_close(struct vfs_node *node)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -267,6 +282,8 @@ static int fat32_file_close(struct vfs_node *node)
     if (!vol->fsinfo_failed)
         (void)fat32_fsinfo_flush(vol);
     rc = scache_flush(vol);
+    if (fat32_name_owed(vol, (const struct fat32_file *)node->fs_data))
+        rc = -1;
     fat32_unlock(vol);
     return rc;
 }
@@ -716,6 +733,15 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
 
     if (fat32_lock_mutate(vol) != 0) {
         kfree(cluster_buf);
+        return -1;
+    }
+
+    /* As a directory whose name is owed takes no new entry, a file takes no
+     * data: it would be acknowledged under a name the device may not have. */
+    if (fat32_name_owed(vol, f)) {
+        fat32_unlock(vol);
+        kfree(cluster_buf);
+        klog(LOG_WARN, "fat32", "the entry of %s is not on the disk; write refused", (uint64_t)(uintptr_t)node->name);
         return -1;
     }
 

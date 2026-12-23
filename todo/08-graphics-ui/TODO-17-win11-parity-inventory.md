@@ -94,10 +94,11 @@ title: "TODO-17 -- Windows 11 Parity Inventory"
 | 💎  |  26   | §26 Service-State Fixtures: Network Switch and Page States                                  | §2, §20, §23                |  [ ]   |
 | 💎  |  27   | §27 Host Captures                                                                           | §2, §24                     |  [x]   |
 | 💎  |  28   | §28 Recovery Branches: Reset This PC and Automatic Repair                                   | §9                          |  [ ]   |
-| 💎  |  29   | §29 Host Captures: GPU Preferences and the Radio Flyouts                                    | §8, §27                     |  [ ]   |
+| 💎  |  29   | §29 Host Captures: GPU Preferences and the Radio Flyouts                                    | §8, §27, §33                |  [ ]   |
 | ⭐  |  30   | §30 Take turns with the SDK's test machine                                                  | §2, §24                     |  [ ]   |
 | 💎  |  31   | §31 Build Guards of the Reference Machine                                                   | §2, §30                     |  [ ]   |
 | 💎  |  32   | §32 Section 10's open findings -- 3 captures and 3 capture-speed items left                 | §10                         |  [ ]   |
+| 💎  |  33   | §33 The Reference Moves to the Host's New Build                                             | §2, §24                     |  [ ]   |
 
 > 💎 = parity work: it measures what Windows 11 already does.
 > ⭐ = exclusive work: the consistency ledger, the 1:1 ownership proof and the built-OS check have no Windows or Linux counterpart.
@@ -1416,6 +1417,10 @@ What the VM cannot show and the operator's Windows host has, captured on the hos
 
 §27 captured the four Settings pages on the operator's host. This section captures, with the same host tooling, what those pages and the shell show behind one more click; it re-covers none of §27's records.
 
+> **State (2026-12-23):** all four states are captured raw on the host, none is published. They were read at build 26300.10253 and the reference is 26300.9974, and records of two builds never mix, so publishing waits for [the reference to move](#33-the-reference-moves-to-the-hosts-new-build). The raw run is the private folder `operator-20261223-041016-raw` beside the other captures: a UI Automation tree and a shot for each state, and a copy with every network, device, app and account name blanked.
+> - Graphics: Advanced graphics settings holds one switch, hardware-accelerated GPU scheduling. An app's card holds a GPU preference list (let Windows decide, power saving, high performance), a windowed-games switch and a reset button.
+> - The host was left in its own dark theme, so the Graphics states match `fhd-100-dark`, not `fhd-100`. The flyouts were read on the main monitor, dark at 150%, which no profile describes yet.
+
 - [ ] Graphics GPU preferences captured: Advanced graphics settings expanded (`graphics-advanced`) and the first app's options open (`graphics-app-options`), each with its choices recorded; or the host's lack of a GPU choice recorded as observed
 - [ ] GPU states published to their own record file, `settings/host-gpu.json`: a §27 retake replaces `settings/host.json` whole and would drop them (filed from section 27 plan pass, 2026-11-20)
   - Done when a four-page §27 retake leaves both GPU states with their records and shots
@@ -1528,6 +1533,27 @@ Section 10 (Settings Inventory: Frame, System, Devices, Network and Personalizat
 - [ ] Subpage callbacks stop after navigation and leave the one destination sweep to `page_scene`
   - P2, closing performance pass at `0687277c3`, `scripts/inventory/surfaces/shared/settings_page.py:994-1000`
   - The Advanced sharing and Text input callbacks verify the destination marker instead of sweeping it themselves.
+---
+
+## 33. The Reference Moves to the Host's New Build
+
+> **Spawned-by:** root
+
+**Design:** n/a -- prepares captures, it draws nothing
+
+> **User impact:** none today. Without it nothing new can be captured on the host, so the GPU choices and the Wi-Fi and Bluetooth lists stay a guess.
+
+The host updated itself from 26300.9974 to 26300.10253 (seen 2026-12-23). The host captures and the reference VM must share one build, so the reference follows it, as §24 did for the build before. The check that refuses a mixed build stays as it is.
+
+- [ ] The install image holds the host's build at that time: `update-iso.ps1` with that build's cumulative update, about two and a half hours
+- [ ] The reference VM is rebuilt from that image and `ref-vm.ps1 -Verify -Profile all` passes; `reference.json` and `REFERENCE.md` name the build
+- [ ] The baselines and `ms-hashes.txt` are read again, and every record of the older build is captured again or reported as stale, never relabelled
+- [ ] A profile for the host's main monitor, dark at 150%, so its flyout captures have one to be checked against
+- [ ] The raw host run of 2026-12-23 is published by section 29 if the host is still on 26300.10253 then; if not, its four states are captured again
+- [ ] Commit: `"inventory: reference machine on the host's new build"`
+
+**Test checkpoint:** `ref-vm.ps1 -Verify -Profile all` exits 0 at the build `reference.json` names, that build is the host's, and `check-inventory.py` counts no record of another build as current.
+
 ---
 
 ## OS Comparison

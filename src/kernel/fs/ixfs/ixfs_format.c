@@ -289,6 +289,10 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
     if (sb->s_version >= 3u && (total > (uint64_t)IXFS_MAX_BLOCK_GROUPS * IXFS_BLOCKS_PER_GROUP ||
                                 sb->s_journal_blocks != ixfs_journal_size(total)))
         return 0;
+    /* It leaves room for one checksum block over the bitmap, the table's
+     * first (ixfs_count_owed), so every bitmap block has its entry there. */
+    if (sb->s_version >= 3u && bm_end > IXFS_CSUMS_PER_BLOCK)
+        return 0;
     if (sb->s_bitmap_blocks != need || sb->s_bitmap_start < 1u)
         return 0;
     if (bm_end > sb->s_data_start || sb->s_data_start > total)
@@ -643,7 +647,9 @@ int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
 
     if (ixfs_vol_lock(vol) != 0)
         return -1;
-    if (!vol->read_only && ixfs_commit(vol) != 0)
+    /* What a read-only volume still owes is newer than the disk: the two
+     * differ with no damage. */
+    if (vol->read_only ? vol->j.nused != 0 : ixfs_commit(vol) != 0)
         rc = -1;
     else
         rc = ixfs_scrub_volume(vol, unproven);

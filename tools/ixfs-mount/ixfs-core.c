@@ -58,14 +58,15 @@ static uint32_t crc32c(const void *data, size_t len)
 /* Version 3: whether a block read from its place is the one last written there.
  * The superblock, the checksum table and the journal prove themselves. Every
  * other block in use has a checksum; 0 stands for none, or for one that lies
- * in a damaged part of the table. */
+ * in a damaged part of the table. All three lie below the data, whatever a
+ * damaged superblock says of their length. */
 static int block_sound(const ixfs_vol_t *vol, uint32_t block, const void *buf)
 {
     const struct ixfs_superblock *sb = &vol->sb;
     uint32_t crc;
 
-    if (block == 0 || block - sb->s_checksum_start < sb->s_checksum_blocks ||
-        block - sb->s_journal_start < sb->s_journal_blocks)
+    if (block == 0 || (block < sb->s_data_start && (block - sb->s_checksum_start < sb->s_checksum_blocks ||
+                                                    block - sb->s_journal_start < sb->s_journal_blocks)))
         return 1;
     if (!vol->sums || block >= sb->s_total_blocks || block / IXFS_CSUMS_PER_BLOCK >= sb->s_checksum_blocks)
         return 0;
@@ -201,7 +202,9 @@ damaged:
 }
 
 /* Load the checksum table, the last transaction's copy where it has one. -1
- * when part of it is damaged: the blocks that part covers then do not read. */
+ * when part of it is damaged: the blocks that part covers then do not read. 1
+ * when every part is whole but one is older than the superblock: which one
+ * cannot be told, so what reads may be older than what was last saved. */
 static int load_checksums(ixfs_vol_t *vol)
 {
     const uint32_t n = vol->sb.s_checksum_blocks;
@@ -231,8 +234,8 @@ static int load_checksums(ixfs_vol_t *vol)
         else
             rc = -1;
     }
-    if (crc32c(own, (size_t)n * sizeof(uint32_t)) != vol->sb.s_table_crc)
-        rc = -1;
+    if (rc == 0 && crc32c(own, (size_t)n * sizeof(uint32_t)) != vol->sb.s_table_crc)
+        rc = 1;
     free(own);
     return rc;
 }
@@ -276,8 +279,16 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
             fprintf(stderr, "ixfs: the superblock fails its checksum: reading the disk as it is\n");
         else if (load_last_transaction(vol) != 0)
             fprintf(stderr, "ixfs: the journal is damaged: reading the disk without its last transaction\n");
-        if (load_checksums(vol) != 0)
+        switch (load_checksums(vol)) {
+        case 0:
+            break;
+        case 1:
+            fprintf(stderr, "ixfs: part of the checksum table is an older copy: files may read as they were before "
+                            "the last save\n");
+            break;
+        default:
             fprintf(stderr, "ixfs: the checksum table is damaged: what it covers cannot be read\n");
+        }
     }
     return vol;
 }

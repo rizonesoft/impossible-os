@@ -420,6 +420,10 @@ int      scache_has_room(const struct fat32_volume *vol, int slots);
 /* The writer of the directory sector knows its bytes may not land: no later flush of
  * another operation fails over them. */
 void     scache_told(struct fat32_volume *vol, uint32_t sector);
+/* 1 when the 32-byte entry at `offset` of the directory sector is in the cache and not known
+ * to be on the device: a change of it failed, and the device has something else there or
+ * cannot be read. It asks the device only when that sector is owed. */
+int      scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
 int      fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void *buf);
 void     scache_invalidate(struct fat32_volume *vol);
 

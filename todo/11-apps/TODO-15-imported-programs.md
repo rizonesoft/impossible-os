@@ -420,7 +420,7 @@ Programs built with the SDK toolchain are reproducible (no timestamps), so an ex
   - `--pull` runs it before it writes the pin, so a copy that is not whole is never pinned
 - [ ] The same rule holds for Brand (the whole pack: drawings, finished pictures, cursors, wallpapers) and Fonts (font files, manifest, substitutes, licences)
   - The Brand and Fonts import kinds are `08-graphics-ui/TODO-01` §12 and §21; the font sources and drafting tools stay outside
-- [ ] Iodine is not a source: its symbols come with the SDK and its font with Fonts; `docs/infrastructure/todo-metadata.md` says so
+- [x] Iodine is not a source: its symbols come with the SDK and its font with Fonts; `docs/infrastructure/todo-metadata.md` says so
 - [ ] Add tests to `scripts/tests/test_imports.py`: an unnamed top-level folder is refused by name; a copy that lacks a file its build reads fails `--alone`; a whole copy passes
 - [ ] Commit: `"imports: copy lists take everything a source needs"`
 

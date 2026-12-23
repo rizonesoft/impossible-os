@@ -63,11 +63,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 ## 1. Crash Safety: the Redo Journal and Metadata Checksums
 
-**Needs:** third-party
-
 > **Spawned-by:** root
 
-> **Waiting for (2026-12-22):** reviewer access. The provider's content filter refused two passes in a row over the fixes of round 1 (`ab5a3111c`). The code is built and its suites pass; a round on that fix range, performance and completion are still owed, and the section has no stamp until they return.
+> **State (2026-12-23):** built and pushed; its suites pass. Still to run: a round over the fixes of round 1 and of the later plan pass, performance, completion, then the stamp.
 
 > **Order (2026-12-18, `todo/answers.md` Q164):** IXFS stays the system file system and crash safety comes first: this section is built before any new IXFS feature (sections 2 to 10 depend on it).
 
@@ -113,6 +111,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] A disk log flush holds the file from its first size to its rollback, and copies each ring entry whole (`klog_copy_entry()`)
 - [x] The host reader checks every version 3 block and the table; a version number changed by damage opens nothing to writes
 - [x] `mkfs-ixfs` writes the superblock last and synced, refuses more than 32 GiB, and fails when a file cannot be copied
+- [x] Plan pass after the rebase: a version 3 bitmap whose checksums need a second table block is refused at mount and counted by fsck; a transaction has room for one
+- [x] Plan pass after the rebase: a scrub after a commit whose blocks missed their places says it cannot tell, and names no sound block as damaged
+- [x] Plan pass after the rebase: the host reader names a checksum table with an older part, and a damaged journal length vouches for no data block
 - [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
 **Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data (a rename that replaces is section 12), with the unsynced writes before the cut kept, lost, reordered and torn at a sector. The same cuts are made after a failed and retried write into a journal area, during a recovery and during a mount repair. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it: the one before for every cut before the commit record is written, the one after for every cut past that record's flush, and between the two whichever the disk kept, whichever area is in use. A second overwrite of a new block that fails, with its cache slot evicted first, leaves the first overwrite's bytes after a flush and a remount. A mount after a finished commit replays nothing. One wrong byte in each kind of block fails the read and the next read of it, and what was owed is on the disk. An older copy of a checksum block mounts read-only, and a read error or a damaged record in the journal replays nothing. A version 2 volume mounts read-only, a volume `mkfs-ixfs` made passes the kernel's check, and the host tool reads one the kernel wrote. Test on: QEMU TCG, QEMU KVM, bare metal.

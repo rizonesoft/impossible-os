@@ -344,6 +344,21 @@ static void test_ixfs_bitmap_geometry(void)
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 1, "a checksum table covering every block accepted");
     sb.s_checksum_blocks = 15u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a checksum table one block short refused");
+    __builtin_memset(&sb, 0, sizeof(sb));
+    sb.s_version = 3u;                          /* 65,537 blocks: a bitmap of 3 blocks */
+    sb.s_total_blocks = 65537u;
+    sb.s_bitmap_blocks = 3u;
+    sb.s_checksum_start = 1u;
+    sb.s_checksum_blocks = ixfs_csum_blocks(&sb);
+    sb.s_inode_start = 1100u;
+    sb.s_inode_blocks = 8u;
+    sb.s_journal_start = 1200u;
+    sb.s_journal_blocks = (uint32_t)ixfs_journal_size(65537u);
+    sb.s_data_start = 2000u;
+    sb.s_bitmap_start = 1020u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &big), 1, "a bitmap whose checksums share one table block accepted");
+    sb.s_bitmap_start = 1021u;
+    TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &big), 0, "one whose checksums need two refused");
     ixfs_t_sb(&sb);
     sb.s_journal_start = 0u;
     TEST_ASSERT_EQ(ixfs_bitmap_geometry_ok(&sb, &d), 0, "a zero journal start refused");
@@ -6838,13 +6853,15 @@ static void test_hive_earlier_entry(void)
 
 /* The layouts of test_hive_save_loses_nothing. */
 enum { HV_HEALTHY, HV_MAIN_BAD, HV_ENTRY_PENDING, HV_ENTRY_MAIN_BAD, HV_ENTRY_BAK, HV_ENTRY_BAK_BAD, HV_NO_LOGS,
-       HV_ONE_LOG, HV_NEW_ONLY, HV_NEW_STALE, HV_LAYOUTS };
+       HV_ONE_LOG, HV_NEW_ONLY, HV_NEW_STALE, HV_CUT_THRICE, HV_LAYOUTS };
 
 /* Make FILE the hive of KEY saved twice, the second time with its value 10 all 'b', in LAYOUT:
  * 0 as the saves leave it; 1 the hive damaged; an entry an earlier build made of some pages, over
  * 2 the hive before it, 3 that hive damaged, 4 the backup, the hive damaged where the entry has
  * nothing, 5 a backup whose header is damaged too; 6 no journal; 7 only the newer journal; 8 only
- * the file a save makes of its own; 9 that one, an older state, beside a damaged hive. */
+ * the file a save makes of its own; 9 that one, an older state, beside a damaged hive; 10 three
+ * saves cut in a row once their journal was written, and a fourth in it, its header alone written:
+ * the last state is in the other journal alone, the one before it in a save's own file. */
 static int ixfs_hv_lay_out(reg_key_t *key, const char *file, uint32_t layout, uint8_t *was, uint8_t *buf, uint8_t *ent,
                            uint32_t max)
 {
@@ -6861,6 +6878,24 @@ static int ixfs_hv_lay_out(reg_key_t *key, const char *file, uint32_t layout, ui
     __builtin_memcpy(own + n, ".new", 5);
     __builtin_memset(key->values[10].data, 'a', IXFS_HV_BYTES);
     rc |= hive_save(key, file) != 0;
+    if (layout == HV_CUT_THRICE) {
+        hive_log_header_t *lg = (hive_log_header_t *)ent;
+
+        for (len = 0; len < 3u; len++) {
+            __builtin_memset(key->values[10].data, len == 2u ? 'b' : 'm' + (int)len, IXFS_HV_BYTES);
+            registry_test_hive_stop_after_journal();
+            rc |= hive_save(key, file) == 0;
+        }
+        rc |= ixfs_hv_journal(file, &hdr, log) != 0;
+        last = hdr.sequence + 1u;
+        log[n + 4u] = log[n + 4u] == '1' ? '2' : '1';
+        rc |= ixfs_hv_whole_file(log, ent, max, 0) <= HIVE_PAGE_SIZE || lg->installed != 0;
+        lg->sequence = last;
+        lg->checksum = 0;
+        lg->checksum = kcrc32(ent, HIVE_PAGE_SIZE);
+        rc |= ixfs_hv_write_at(log, 0, ent, HIVE_PAGE_SIZE) != 0;
+        return rc ? -1 : 0;
+    }
     len = ixfs_hv_whole_file(file, was, max, 0);
     __builtin_memset(key->values[10].data, 'b', IXFS_HV_BYTES);
     rc |= hive_save(key, file) != 0 || ixfs_hv_journal(file, &hdr, log) != 0;
@@ -6949,9 +6984,9 @@ static void test_hive_save_loses_nothing(void)
 
             for (at = 0; at < (nth ? 3u : 1u) && !missed; at++) {
                 cut = 1;
-                /* every write with sound reads, and where one file is all there is; else every
+                /* every write with sound reads, and where one file holds the last state; else every
                  * seventh, from another each time, and none */
-                const uint32_t by = nth && layout != HV_NEW_ONLY ? 7u : 1u;
+                const uint32_t by = nth && layout != HV_NEW_ONLY && layout < HV_CUT_THRICE ? 7u : 1u;
 
                 for (step = 1u + (nth + at) % by; step < 400u && cut; step += by) {
                     __builtin_memcpy(disk, before, BLOCKS * IXFS_BLOCK_SIZE);
@@ -9547,6 +9582,42 @@ static void test_ixfs_scrub_live_flushes_first(void)
     ixfs_mc_release(vol);
 }
 
+/* A commit whose blocks did not all reach their places leaves the disk older than memory: a scrub
+ * then cannot tell, and says so instead of naming sound blocks as damaged. */
+static void test_ixfs_scrub_after_places_fail(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_MC_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint32_t nth, writes = 0, unreadable = 0, seen = 0;
+
+    TEST_KLOG_SUPPRESS("ixfs");
+    for (nth = 1; nth <= 16u; nth++) {
+        struct ixfs_mc_disk m = {0};
+        struct blkdev d;
+        struct vfs_node *f;
+        int err = 0;
+
+        __builtin_memset(vol, 0, sizeof(*vol));
+        m.data = (uint8_t *)disk;
+        m.blocks = IXFS_MC_BLOCKS;
+        d = ixfs_mc_dev(&m);
+        TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 0), 0, "a fresh volume");
+        TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "mounts");
+        f = ixfs_dir_ops.create_node(ixfs_mc_root(vol), "file", VFS_FILE, &err);
+        TEST_ASSERT(f != (struct vfs_node *)0, "a change to commit");
+        if (f)
+            f->ref_count--;
+        m.fail_one_in = nth;
+        if (ixfs_commit(vol) == 0 && vol->read_only) {      /* the record landed, one place did not */
+            seen++;
+            TEST_ASSERT_EQ(ixfs_scrub_live(vol, &unreadable), -1, "the scrub cannot run");
+        }
+        ixfs_mc_release(vol);
+    }
+    TEST_ASSERT(seen >= 2u, "writes of blocks in their places were failed");
+}
+
 /* The repair tool takes nothing away: files left without a name (one with a
  * block far past the volume's size in the file, one empty, one holding bytes
  * inline) keep their inodes and blocks and are reported, and a refcount too
@@ -10059,6 +10130,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: damage keeps owed writes", test_ixfs_damage_keeps_owed_writes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a scrub of a volume in use flushes first", test_ixfs_scrub_live_flushes_first,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a scrub after a block missed its place cannot tell",
+                            test_ixfs_scrub_after_places_fail, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a block with no stored checksum is still read",
                             test_ixfs_fsck_reads_blocks_with_no_checksum, TEST_CAT_FS);
     test_suite_register_cat("IXFS: an unreadable file block is marked in use",

@@ -1059,9 +1059,7 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 ## 26. One rule at the FAT32 sector cache for a write that fails
 
-**Needs:** third-party
-
-Reviewer access: the reviewer's provider refused both tries at round 3 on 2026-12-22 (its content filter), so nothing has read `b9caa3c71..70b08a7ff`, the fixes of round 2. Rounds 1 and 2 were answered and all 16 findings are fixed. Still to run when it answers: round 3 over that range, performance, completion, then the stamp.
+Still to run (2026-12-23): round 3 over the fixes of round 2 and of the later plan pass, performance, completion, then the stamp. Rounds 1 and 2 were answered and all 16 findings are fixed.
 
 > **Spawned-by:** §24 (review)
 
@@ -1076,7 +1074,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - The same bytes: the write landed. The slot is clean, a device sync is owed, and the flush does not fail over it.
   - A directory sector that differs only where both sides are dead (or a long-name slot with no file): let go. The slot takes the device's bytes. The flush fails over it only when no flush has yet failed for these bytes: the writer that staged them must know that they are not there, and nobody after it needs to.
   - Anything else, or a failed read: owed, and asked again at each flush. A volume that is read-only or cannot write its in-use mark stops the flush as today, with no read.
-- **Who hears of it.** A directory sector still owed fails the flush of the operation that wrote it. Later operations on other files are not failed for it, except a rename to a free name: it copies the old entry and may have to stop all writes, so it is refused until nothing is owed. An explicit volume flush and the unmount are, as long as anything is owed. A FAT or data sector still owed fails every flush: a growth relies on it.
+- **Who hears of it.** A directory sector still owed fails the flush of the operation that wrote it. Later operations on other files are not failed for it, except a rename to a free name: it copies the old entry and may have to stop all writes, so it is refused until nothing is owed. A file whose own entry is owed takes no data and its close fails (`scache_entry_owed`). An explicit volume flush and the clean shutdown fail as long as anything is owed. A FAT or data sector still owed fails every flush: a growth relies on it.
 - **Eviction** frees a slot only when the bytes landed; it never lets a staged entry go behind its writer.
 - **Outcome.** One function flushes an entry change and answers landed, not landed or unknown for the entry's 32 bytes, against the bytes before and after. Landed counts as done. Otherwise the change fails, the cache holds the old bytes and owes them, and each caller keeps what the device may still name:
   - Create, of a file or a directory: not landed frees the new chain. Unknown fails too, but the new entry stays live in the cache and owed, with its chain: the name is taken, a delete works, and no second file can get the name or the clusters.
@@ -1116,6 +1114,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 2: a flush tells what became of the watched sector alone; another sector's failure changes nothing, and the device is asked once (`FAT32: an entry's result is its own`)
 - [x] Round 2: a native overwrite is judged by its own 32 bytes through `fat32_dir_change_entry` (`FAT32: an overwrite ignores other owed entries`)
 - [x] Round 2: the header and the docs name the clean shutdown, not the unmount, as what flushes everything; section 18 owns the flush at every unmount
+- [x] Plan pass after the rebase: a file whose entry the device may not have takes no data, and its close fails (`FAT32: a file with an owed entry takes no data`)
+- [x] Plan pass after the rebase: a new cluster the device refuses fails its operation and leaves nothing owed (`FAT32: a freed cluster owes nothing`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 
@@ -1123,7 +1123,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
 
 > **Notes:**
 > - What shipped: `scache_after_failure()` and `scache_flush_all()` (`fat32_core.c`), one answer per entry change from `fat32_dir_flush_entry()` (`fat32_dir.c`), and create, delete, rename, replace and repair acting on it alone.
-> - How it integrates: a directory sector still owed fails its own operation once, then only an explicit flush, an unmount, a repair and a rename to a free name.
+> - How it integrates: a directory sector still owed fails its own operation once, then only an explicit flush, the clean shutdown, a repair, a rename to a free name, and writes to and the close of the file whose entry it is.
 > - Downstream effects: a write that landed whole though reported failed now counts as done, so section 24's tests of it also fail the read-back.
 > - Canonical doc: [`docs/storage/fat32-vfs.md`](../../docs/storage/fat32-vfs.md), Failed writes.
 > - Scope boundary: the in-use mark is section 28; lost chains are recovered by 02-kernel-core/TODO-12 section 45; a torn 32-byte entry that nothing repairs before a power cut is outside the model.

@@ -556,6 +556,33 @@ void scache_told(struct fat32_volume *vol, uint32_t sector)
         e->told = 1;
 }
 
+int scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset)
+{
+    const scache_entry_t *e = scache_lookup(vol, sector);
+    uint8_t disk[512];
+
+    if (!e || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY || !e->dir || offset > 512u - 32u)
+        return 0;
+    return blkdev_read(vol->dev, sector, 1, disk) != 0 || __builtin_memcmp(&disk[offset], &e->data[offset], 32) != 0;
+}
+
+/* Forget what the cache holds of a freed cluster: nothing reaches it, so a write of it that
+ * failed is owed to nobody, and must not fail the flush of another file. */
+static void scache_forget_cluster(struct fat32_volume *vol, uint32_t cluster)
+{
+    uint32_t first = cluster_to_sector(vol, cluster);
+    int i;
+
+    for (i = 0; i < SCACHE_SLOTS; i++) {
+        scache_entry_t *e = &vol->cache[i];
+
+        if (e->valid && e->dirty != SCACHE_MEMORY_ONLY && e->sector - first < vol->bpb.sectors_per_cluster) {
+            e->valid = 0;
+            e->dirty = 0;
+        }
+    }
+}
+
 void scache_invalidate(struct fat32_volume *vol)
 {
     int i;
@@ -1081,6 +1108,7 @@ int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
             fat32_free_count_lost(vol);
         return -1;
     }
+    scache_forget_cluster(vol, cluster);
     if (vol->fsinfo_free_count != FSINFO_UNKNOWN)
         vol->fsinfo_free_count++;
     if (cluster < vol->fsinfo_next_free)
@@ -1368,14 +1396,21 @@ int fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_
 int fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster)
 {
     uint32_t sector = cluster_to_sector(vol, cluster);
+    uint32_t bpc = vol->bpb.sectors_per_cluster * 512u;
+    uint8_t *buf = (uint8_t *)kmalloc(bpc);
     uint8_t zero[512];
     uint32_t si;
     uint32_t k;
 
-    /* One transfer for the cluster; a sector at a time only when no
-     * cluster-sized buffer can be had. */
-    if (fat32_fill_fresh_cluster(vol, cluster, 0, (const uint8_t *)0, 0, (uint8_t *)0, 0) == 0)
-        return 0;
+    /* One transfer for the cluster; a sector at a time through the cache only
+     * when no cluster-sized buffer can be had. A device that refuses the
+     * transfer fails the call: staged, the zeros would be owed to it. */
+    if (buf) {
+        int rc = fat32_fill_fresh_cluster(vol, cluster, 0, (const uint8_t *)0, 0, buf, bpc);
+
+        kfree(buf);
+        return rc;
+    }
 
     for (k = 0; k < 512; k++)
         zero[k] = 0;
