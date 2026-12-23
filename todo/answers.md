@@ -1346,3 +1346,11 @@ Costs: two areas of 68 blocks or more (272 KiB each) on a volume of 32 MiB and u
 ## Q184 (12-user-platform-sdk/TODO-06 section 9): under what licence may a closed-source app link the SDK's runtime?
 
 A: (operator, 2026-12-22) GPL-3.0 with a linking exception modelled on the GCC Runtime Library Exception. The kernel stays GPL-3.0-only. The exception's text is checked against every vendored library the runtime links before it is applied. Reversal: hard once apps ship, since a permission given with a released runtime cannot be taken back for that release; before the first SDK release it is a change of text.
+
+## Q185 (00-infrastructure/TODO-12 section 16): what counts as the same candidate, and how long does a section stay with the fallback reviewer?
+
+The operator decided on 2026-12-22 that Gemini 4 Neon at high effort reviews a section Astra's provider refuses twice in a row, and that main signs the section off on record when Gemini cannot either. Two points were left open.
+
+A: (run decision, 2026-12-23) The two refusals have to be on one candidate, the same commit and working tree. From then on every pass of the section goes to Gemini, its fix commits included, until Astra returns a verdict: asking Astra twice again after each fix would send it the text its provider has just refused. Refusals on two different candidates do not open it. An end without a review is `no usage` or `no verdict`; a Gemini refusal and a time-out of its pass both read as `no verdict`.
+
+Costs: a section can finish its chain without Astra. Each receipt and the stamp say so. Reversal: take `[fallback]` out of `.conclave/reviewers.toml`, and the dispatcher refuses such a section again.

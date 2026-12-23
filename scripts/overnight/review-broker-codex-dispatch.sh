@@ -158,6 +158,13 @@ if [[ "${CODEX_OUTAGE_OVERRIDE:-}" != "1" ]]; then
     _OUTAGE_RC=0
     tell "step the outage check"
     _OUTAGE_WHY="$(python3 "$(dirname "$0")/codex-outage-check.py" --manifest "${BROKER_MANIFEST:-.claude/overnight/reviews/manifest.jsonl}")" || _OUTAGE_RC=$?
+    # A section whose passes go to the fallback reviewer does not wait for Codex.
+    if [[ $_OUTAGE_RC -eq 75 ]]; then
+        _T="$(review_prompt_todo_path "$FIRST_LINE")"; _N="$(review_prompt_section_of "$FIRST_LINE" "$_T")"; _GATE_RC=0
+        [[ -z "$_T" || -z "$_N" ]] || python3 "$(dirname "$0")/review_refusal.py" --gate --todo "$_T" --section "$_N" \
+            --manifest "${BROKER_MANIFEST:-.claude/overnight/reviews/manifest.jsonl}" > /dev/null || _GATE_RC=$?
+        [[ $_GATE_RC -ne 4 ]] || _OUTAGE_RC=0
+    fi
     if [[ $_OUTAGE_RC -eq 75 ]]; then
         {
             echo "[$SELF_NAME] BLOCK -- REFUSED, the Codex backend looks DOWN: $_OUTAGE_WHY"

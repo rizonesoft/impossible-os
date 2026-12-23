@@ -2325,6 +2325,19 @@ def _pass_covers(root: Path, kind: str, receipt: dict | None, current_head: str,
     if not _receipt_complete(receipt):
         return (False, f"{kind} has no checked, complete receipt (still running, incomplete, or not "
                        f"dispatched with scripts/codex-dispatch.sh)")
+    ok, why = _read_the_candidate(root, kind, receipt, current_head)
+    if not ok:
+        return (False, why)
+    level = receipt.get("highest")
+    if level not in ("P1", "P2", "P3", "none"):
+        return (False, f"{kind} receipt at {receipt['head'][:10]} records no HIGHEST level")
+    if level in blocking:
+        return (False, f"{kind} ended at {level}: fix its findings, commit, and dispatch it again")
+    return (True, "")
+
+
+def _read_the_candidate(root: Path, kind: str, receipt: dict, current_head: str) -> tuple[bool, str]:
+    """Whether a pass was given the candidate being stamped, whatever it answered."""
     # The pass must have read a commit, with nothing staged or changed beside it: one that read uncommitted
     # changes reviewed bytes the stamp may not carry (they can be discarded before the stamp is staged).
     if not _worktree_is_clean(receipt):
@@ -2344,12 +2357,55 @@ def _pass_covers(root: Path, kind: str, receipt: dict | None, current_head: str,
             more = f" (+{len(unread) - 3} more)" if len(unread) > 3 else ""
             return (False, f"{kind} is not the last word on this candidate: changed since it ran: "
                            f"{unread[:3]}{more}")
-    level = receipt.get("highest")
-    if level not in ("P1", "P2", "P3", "none"):
-        return (False, f"{kind} receipt at {head[:10]} records no HIGHEST level")
-    if level in blocking:
-        return (False, f"{kind} ended at {level}: fix its findings, commit, and dispatch it again")
     return (True, "")
+
+
+# How the fallback reviewer can end without a review (scripts/codex-dispatch.sh writes it on the receipt).
+_FALLBACK_ENDS = ("no usage", "no verdict")
+
+
+def _signed_off(root: Path, todo: str, section: str, kind: str, receipt: dict | None,
+                current_head: str) -> tuple[bool, str]:
+    """Whether a pass nobody could review may be missing from this stamp (operator, 2026-12-22).
+
+    The reviewer's provider refused the section twice in a row on one candidate and the fallback, given this
+    candidate, ended without a review. The stamp and todo/answers.md must then both name the pass, the commit and
+    how the fallback ended. (False, "") when this is not that case, (False, what to write) when it is.
+    """
+    if (receipt is None or not receipt.get("reviewer") or receipt.get("fallback_end") not in _FALLBACK_ENDS
+            or not isinstance(receipt.get("refusals"), list) or len(receipt["refusals"]) != 2
+            or receipt.get("rc") in (0, None) or not isinstance(receipt.get("head"), str)):
+        return (False, "")
+    if kind == "plan":                               # it precedes the code, so it is only held to this history
+        if not current_head or not _git_is_ancestor(root, receipt["head"], current_head):
+            return (False, "")
+    elif not _read_the_candidate(root, kind, receipt, current_head)[0]:
+        return (False, "")
+    head, end = receipt["head"][:9], receipt["fallback_end"]
+    own = _own_section_lines(root, todo, section) or []
+    stamped = any(all(w in line for w in ("**Review not finished:**", kind, head, end)) for line in own)
+    try:
+        answers = _staged_texts(root, ["todo/answers.md"]).get("todo/answers.md") or ""
+    except Exception:  # noqa: BLE001  fail-direction: an unread record is a missing one
+        answers = ""
+    place = f"({'/'.join(todo.split('/')[1:-1])}/{'-'.join(todo.split('/')[-1].split('-')[:2])} section {int(section)})"
+    recorded = any(place in q.partition("\n")[0] and all(w in q for w in (kind, head, end))
+                   for q in answers.split("\n## ")[1:])
+    if stamped and recorded:
+        return (True, "")
+    return (False, f"{kind} could be reviewed by nobody ({end}): name `{kind}`, `{head}` and `{end}` on a "
+                   f"`> **Review not finished:**` line of the section and under a `## Qn {place}` heading in "
+                   f"todo/answers.md, staged with the stamp")
+
+
+def _fallback_named(root: Path, todo: str, section: str, passes: dict) -> list[str]:
+    """What the stamp must say of the passes the fallback reviewer read: its model, each pass and the commit."""
+    own = _own_section_lines(root, todo, section) or []
+    return [f"{kind} was read by the fallback reviewer: name `{r['reviewer']}`, `{kind}` and `{r['head'][:9]}` on a "
+            f"`> **Fallback review:**` line of the section"
+            for kind, r in passes.items() if r and r.get("reviewer") and _receipt_complete(r)
+            and not any(all(w in line for w in ("**Fallback review:**", r["reviewer"], kind, r["head"][:9]))
+                        for line in own)]
 
 
 def _sections_for_flipped_todo(
@@ -2735,6 +2791,7 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
     plan_complete = plan is not None and _receipt_complete(plan)      # judged once: one marker state
     plan_owed = False
     plan_off = None
+    plan_signed, plan_why = _signed_off(root, todo, section, "plan", plan, current_head) if todo else (False, "")
     if exhausted and plan_complete and current_head:
         plan_off = _git_ancestry(root, plan["head"], current_head) is False
     if exhausted and (plan is None or not plan_complete or plan_off):
@@ -2748,6 +2805,8 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
                           "plan has no checked, complete receipt")
                          + "; no further pass can run past the ceiling, so name it in the follow-up section: a "
                          "`- [ ]` item saying the plan pass is owed")
+    elif plan_signed or plan_why:
+        parts.extend([plan_why] if plan_why else [])
     elif plan is None:
         parts.append("missing: plan")
     elif not plan_complete:
@@ -2801,7 +2860,9 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
                              f"section: a `- [ ]` item saying the {kind} pass is owed")
             continue
         if not ok:
-            parts.append(why)
+            signed, what = _signed_off(root, todo, section, kind, receipt, current_head) if todo else (False, "")
+            if not signed:
+                parts.append(what or why)
         elif owed_base and receipt.get("base") != owed_base:
             parts.append(f"{kind} was shown this section from {str(receipt.get('base'))[:10]}, but it was built "
                          f"while the reviewer was down and starts at {owed_base[:10]}: dispatch it again "
@@ -2810,6 +2871,11 @@ def _three_pass_issues(root: Path, section: str, receipts: dict, readable: bool,
             parts.append(f"{kind} was shown this section from {(str(receipt.get('base'))[:10] if receipt.get('base') else 'no recorded base')}, "
                          f"which is not at or before where it starts ({start[:10]}), so part of it went "
                          f"unreviewed: dispatch it again with REVIEW_BASE unset (the dispatcher takes the start)")
+
+    if todo:
+        parts.extend(_fallback_named(root, todo, section, {
+            "plan": plan, "round": receipts.get("round", (None, 0))[0],
+            "performance": receipts.get("performance", (None, 0))[0], final_kind: final}))
 
     staged = _git_lines(root, "diff", "--cached", "--no-renames", "--name-only")
     if staged is None:

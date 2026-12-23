@@ -282,7 +282,9 @@ run_companion() {
         deadline=(--no-deadline)
     fi
     unlocked env PASS_COMPANION="$COMPANION" PASS_EFFORT="$EFFORT" PASS_DIR="$PASS_DATA" \
-        python3 "$LIMITER" "${deadline[@]}" 'p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
+        PASS_FALLBACK="${REFUSALS:+$(dirname "$LIMITER")/review_fallback.py}" \
+        python3 "$LIMITER" "${deadline[@]}" '[ -z "$PASS_FALLBACK" ] || exec python3 "$PASS_FALLBACK" "$PASS_DIR/prompt"
+            p="$(cat -- "$PASS_DIR/prompt" && printf x)" || exit 2
             exec env -u CODEX_COMPANION_APP_SERVER_ENDPOINT -u CODEX_COMPANION_APP_SERVER_PID_FILE \
                 -u CODEX_COMPANION_APP_SERVER_LOG_FILE CLAUDE_PLUGIN_DATA="$PASS_DIR" TMPDIR="$PASS_DIR" \
                 node "$PASS_COMPANION" adversarial-review ${PASS_EFFORT:+--effort "$PASS_EFFORT"} -- "${p%x}"' \
@@ -336,14 +338,17 @@ candidate_id() {
     fi
 }
 case "$KIND" in plan|round|performance|completion|reconciliation) PIN_KIND=1 ;; esac
-# After two provider refusals in a row no pass of the section starts, of any kind (2026-12-22: seven in a row, each
-# answered with "reword"). REVIEW_AFTER_REFUSALS=<today> starts it again.
+# After two provider refusals in a row on one candidate the section's pinned passes go to the pin's fallback reviewer
+# (operator, 2026-12-22), and no older kind starts. REVIEW_AFTER_REFUSALS=<today> asks the first reviewer again.
+REFUSALS=""; FALLBACK_MODEL=""; FALLBACK_END=""
 if [ -n "$TODO_PATH" ] && [ -n "$SECTION" ]; then
     GATE_RC=0
     REFUSAL_STOP="$(timeout -k 5 60 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" --gate \
         --manifest "$REVIEWS_DIR/manifest.jsonl" --todo "$TODO_PATH" --section "$SECTION")" || GATE_RC=$?
-    if [ "$GATE_RC" != "0" ]; then
-        echo "[$SELF_NAME] BLOCK -- ${REFUSAL_STOP:-whether the provider refused this section could not be read}" >&2; exit 2
+    if [ "$GATE_RC" = "4" ] && [ "$PIN_KIND" = "1" ] && [ -n "$REFUSAL_STOP" ]; then
+        REFUSALS="$REFUSAL_STOP"
+    elif [ "$GATE_RC" != "0" ]; then
+        echo "[$SELF_NAME] BLOCK -- ${REFUSAL_STOP:+the provider refused this section twice in a row, and only a pinned pass goes to the fallback: }${REFUSAL_STOP:-whether the provider refused this section could not be read}" >&2; exit 2
     fi
 fi
 # An older kind (re-adversarial, adversarial, ...) is never counted against the cap, so a section already reviewed
@@ -365,6 +370,10 @@ if [ "$PIN_KIND" = "1" ]; then
     PIN_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_pin.py"
     python3 "$PIN_TOOL" --check >&2 || {
         echo "[$SELF_NAME] BLOCK -- the reviewer pin refuses a '$KIND' dispatch (reason above)" >&2; exit 2; }
+    if [ -n "$REFUSALS" ]; then
+        FALLBACK_MODEL="$(python3 "$PIN_TOOL" --fallback-model)" && [ -n "$FALLBACK_MODEL" ] || {
+            echo "[$SELF_NAME] BLOCK -- the provider refused this section twice in a row and the pin names no fallback reviewer" >&2; exit 2; }
+    fi
     # The commit gate finds a pass by its TODO and section, read from this line.
     if [ -z "$TODO_PATH" ] || [ -z "$SECTION" ]; then
         echo "[$SELF_NAME] BLOCK -- a '$KIND' pass names its TODO and section on the first line: [review-kind: $KIND] todo/<path>.md section <N>" >&2
@@ -611,6 +620,10 @@ if [ "$PIN_KIND" = "1" ]; then
         EFFORT=""; TIER=""
     elif [ -n "$EFFORT" ] && [ "$COMPANION_TAKES_EFFORT" != "1" ]; then
         EFFORT_NOTE="[$SELF_NAME] effort not applied: the companion $COMPANION is not the vendored one and does not declare --effort; the Codex config value applies"
+        EFFORT=""; TIER=""
+    fi
+    if [ -n "$REFUSALS" ]; then
+        EFFORT_NOTE="[$SELF_NAME] the provider refused this section twice in a row on one candidate: $FALLBACK_MODEL reads this pass"
         EFFORT=""; TIER=""
     fi
     if [ -n "$OWED_BASE" ]; then
@@ -939,8 +952,8 @@ print("true" if d.get("generated_only_dirty") else "false")
     # stop. Its receipt keeps the failed rc and says provider_refused.
     PROVIDER_REFUSED=false
     REFUSAL_OF=()
-    [ -z "$TODO_PATH" ] || [ -z "$SECTION" ] || REFUSAL_OF=(--manifest "$REVIEWS_DIR/manifest.jsonl" --todo "$TODO_PATH" --section "$SECTION")
-    if [ "$rc" != "0" ] && REFUSAL="$(timeout -k 5 60 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" "$LOG_RW" "${REFUSAL_OF[@]}")"; then
+    [ -z "$TODO_PATH" ] || [ -z "$SECTION" ] || REFUSAL_OF=(--manifest "$REVIEWS_DIR/manifest.jsonl" --todo "$TODO_PATH" --section "$SECTION" --candidate "$TREE_HEAD:$TREE_WORK")
+    if [ "$rc" != "0" ] && [ -z "$REFUSALS" ] && REFUSAL="$(timeout -k 5 60 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" "$LOG_RW" "${REFUSAL_OF[@]}")"; then
         PROVIDER_REFUSED=true
         say "[$SELF_NAME] $REFUSAL"
     fi
@@ -991,6 +1004,13 @@ print("true" if d.get("generated_only_dirty") else "false")
             say "[$SELF_NAME] INCOMPLETE -- the review gave no SCOPED-HIGHEST line for its fix range. Dispatch it again."
         fi
     fi
+    # How the fallback ended without a review: what a stamp that goes without this pass has to name. A candidate that
+    # moved is no such end: that pass is dispatched again.
+    if [ -n "$REFUSALS" ] && [ "$rc" != "0" ] && [ "$(candidate_id 2>/dev/null)" = "$LAUNCH_ID" ]; then
+        FALLBACK_END="no verdict"
+        ! grep -qx "FALLBACK-END: no usage" "$LOG_RW" || FALLBACK_END="no usage"
+        say "[$SELF_NAME] FALLBACK-END -- $FALLBACK_MODEL could not review this pass either ($FALLBACK_END): .claude/skills/three-pass-review.md says how the section is stamped without it"
+    fi
     echo "Turn completed (rc=$rc)" >&"$LOGFD"
     PROMPT_SHA="$CALLER_PROMPT_SHA"
     # Bind historical reconciliation receipts to the reviewed historical endpoint (HIST_RECON_END),
@@ -1031,6 +1051,7 @@ print("true" if d.get("generated_only_dirty") else "false")
         "logFile=$LOG_FILE" "prompt_sha256=$PROMPT_SHA" "head=$REC_HEAD" "index_tree=$REC_INDEX" \
         "worktree_sha256=$REC_WORK" "route=codex-dispatch.sh" "int:rc=$rc" "bool:pass_checked=$PASS_CHECKED" \
         "bool:provider_refused=$PROVIDER_REFUSED" \
+        "opt:reviewer=$FALLBACK_MODEL" "opt:json:refusals=$REFUSALS" "opt:fallback_end=$FALLBACK_END" \
         "highest=$PASS_HIGHEST" "opt:declared_highest=$DECLARED_HIGHEST" "opt:fix_from=$([ "$SCOPED" = "1" ] && printf '%s' "$FIX_FROM")" \
         "opt:bool:deep=$([ "$KIND" != "plan" ] && { [ "$SECTION_DEEP" = "1" ] && echo true || echo false; })" \
         "opt:base=${BASE_OID:-}" "opt:diff_id=$DIFF_ID" "bool:done_file=true" \

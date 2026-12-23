@@ -134,6 +134,12 @@ def load_pin(path=PIN, data=None):
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise Refused(f"the reviewer pin {path} is not valid TOML: {exc}") from exc
 
+    # The one reviewer beside the routed one: it reads a pass only after the routed reviewer's provider refused the
+    # section twice in a row on one candidate (operator, 2026-12-22; overnight/review_refusal.py).
+    fallback = pin.pop("fallback", None) if isinstance(pin, dict) else None
+    _need(fallback is None or (isinstance(fallback, dict) and set(fallback) == {"cli", "model", "effort"}
+          and fallback["cli"] == "agy" and all(isinstance(v, str) and v for v in fallback.values())),
+          "[fallback] needs exactly cli = \"agy\", model and effort")
     _need(isinstance(pin, dict) and set(pin) == {"schema_version", "reviewers", "routes", "schedule"}
           and type(pin["schema_version"]) is int and pin["schema_version"] == 1,
           "the reviewer pin needs exactly schema_version = 1, [reviewers.*], [routes] and [schedule]")
@@ -231,7 +237,7 @@ def load_pin(path=PIN, data=None):
     _need(no_progress is None or no_progress <= pass_cap, "[schedule] no_progress_cap cannot exceed pass_cap")
     # deep_paths only chooses which stall rule a section is on; with no stall cap it would decide nothing.
     _need(deep is None or no_progress is not None, "[schedule] deep_paths shapes the no_progress_cap rule; it needs one")
-    return {"reviewer": name, "cli": reviewer["cli"], "model": reviewer["model"],
+    return {"reviewer": name, "cli": reviewer["cli"], "model": reviewer["model"], "fallback": fallback,
             "pass_cap": pass_cap, "deep_pass_cap": deep_cap, "no_progress_cap": no_progress, "blocking": tuple(blocking),
             # Closing passes allowed after pass_cap; 0 when the pin names none (no hard ceiling past the cap).
             "closing_cap": closing,
@@ -711,6 +717,9 @@ def receipt_complete(receipt) -> bool:
     and every range read here use this one predicate, so a pass the gate refuses never sets a base."""
     if not (receipt.get("route") == "codex-dispatch.sh" and receipt.get("pass_checked") is True
             and receipt.get("rc") == 0 and isinstance(receipt.get("head"), str) and len(receipt["head"]) >= 7):
+        return False
+    # A pass another reviewer read counts only with the two refusals that opened it.
+    if receipt.get("reviewer") and not (isinstance(receipt.get("refusals"), list) and len(receipt["refusals"]) == 2):
         return False
     root = receipt.get("_manifest_root")
     log = receipt_log(receipt)
@@ -1448,6 +1457,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true")
+    group.add_argument("--fallback-model", action="store_true")
     group.add_argument("--kinds", action="store_true")
     group.add_argument("--lenses", metavar="KIND", choices=SECTION_KINDS)
     group.add_argument("--caps", action="store_true")
@@ -1612,6 +1622,8 @@ def main(argv=None):
         if args.check:
             check_codex_model(pin, args.codex_config)
             print(f"ok: {pin['reviewer']} ({pin['model']}), {POLICY}, pass_cap {pin['pass_cap']}")
+        elif args.fallback_model:
+            print(pin["fallback"]["model"] if pin["fallback"] else "")
         elif args.kinds:
             print("\n".join(kinds(pin)))
         elif args.lenses:

@@ -74,13 +74,13 @@ class Chain:
         return subprocess.run([sys.executable, str(TOOL), *args, "--manifest", str(self.manifest)],
                               capture_output=True, text=True, timeout=30, env={**os.environ, **env})
 
-    def ended(self, refused, section=10, rc=None, text=None):
+    def ended(self, refused, section=10, rc=None, text=None, head="a" * 40, **more):
         self.n += 1
         log = self.dir / f"{self.n}.out"
         log.write_text(text or (REFUSED if refused else "- HIGHEST: P1\n"))
-        said = self._run(str(log), "--todo", HIVES, "--section", str(section)).stdout.split(" ")[0]
+        said = self._run(str(log), "--todo", HIVES, "--section", str(section), "--candidate", f"{head}:w").stdout.split(" ")[0]
         row = {"kind": "reconciliation", "todo": HIVES, "section": section, "logFile": str(log),
-               "rc": int(refused) if rc is None else rc}
+               "rc": int(refused) if rc is None else rc, "head": head, "worktree_sha256": "w", **more}
         if not self.old:
             row["provider_refused"] = refused
         with self.manifest.open("a") as f:
@@ -89,10 +89,11 @@ class Chain:
         return said
 
     def may_start(self, section=10, **env):
+        """Whether the pass goes to the pinned reviewer."""
         return self._run("--gate", "--todo", HIVES, "--section", str(section), **env).returncode == 0
 
 
-def test_the_second_refusal_in_a_row_stops_the_section(tmp_path):
+def test_the_second_refusal_in_a_row_sends_the_section_to_the_fallback(tmp_path):
     """Section 10 was told to reword seven times in a row; its receipts have no provider_refused field."""
     chain = Chain(tmp_path, old_receipts=True)
     said = []
@@ -100,7 +101,7 @@ def test_the_second_refusal_in_a_row_stops_the_section(tmp_path):
         if not chain.may_start():
             break
         said.append(chain.ended(c == "T"))
-    assert [s for s in said if s] == ["REFUSED", "REFUSED", "REFUSED", "STOP"]
+    assert [s for s in said if s] == ["REFUSED", "REFUSED", "REFUSED", "FALLBACK"]
     assert len(said) == len(SECTION_10) - 5                 # five of the seven are never sent
 
 
@@ -115,17 +116,46 @@ def test_another_failure_neither_counts_nor_resets(tmp_path):
     chain.ended(True)
     assert chain.ended(False, rc=1, text="[codex] Codex error: stream disconnected\n") == ""
     assert chain.may_start()
-    assert chain.ended(True) == "STOP" and not chain.may_start()
+    assert chain.ended(True) == "FALLBACK" and not chain.may_start()
+
+
+def test_no_other_end_of_a_pass_opens_the_fallback(tmp_path):
+    ends = {"outage": (1, "[codex] Codex error: stream disconnected\n"), "limit": (1, "You have hit your usage limit.\n"),
+            "time-out": (124, "INCOMPLETE -- the pass ran past its limit\n"), "no verdict": (3, "looks fine\n"),
+            "finding": (0, "- [critical] P1 a bug\n- HIGHEST: P1\n")}
+    for name, (rc, text) in ends.items():
+        (tmp_path / name).mkdir()
+        chain = Chain(tmp_path / name)
+        assert [chain.ended(False, rc=rc, text=text) for _ in range(3)] == [""] * 3, name
+        assert chain.may_start(), name
+
+
+def test_two_refusals_open_it_only_on_one_candidate(tmp_path):
+    chain = Chain(tmp_path)
+    assert [chain.ended(True, head="a" * 40), chain.ended(True, head="b" * 40)] == ["REFUSED", "REFUSED"]
+    assert chain.may_start()
+    assert chain.ended(True, head="b" * 40) == "FALLBACK" and not chain.may_start()
+
+
+def test_a_pass_the_fallback_read_leaves_the_section_with_it(tmp_path):
+    chain = Chain(tmp_path)
+    chain.ended(True)
+    chain.ended(True)
+    chain.ended(False, reviewer="gemini", head="c" * 40)
+    chain.ended(False, rc=1, reviewer="gemini", head="c" * 40)
+    assert not chain.may_start()
+    chain.ended(False, head="c" * 40)                       # the first reviewer returned a verdict again
+    assert chain.may_start()
 
 
 def test_two_sections_do_not_share_a_count(tmp_path):
     chain = Chain(tmp_path)
     assert [chain.ended(True, section=10), chain.ended(True, section=1)] == ["REFUSED", "REFUSED"]
-    assert chain.ended(True, section=10) == "STOP"
+    assert chain.ended(True, section=10) == "FALLBACK"
     assert not chain.may_start(10) and chain.may_start(1)
 
 
-def test_only_todays_date_starts_a_stopped_section_again(tmp_path):
+def test_only_todays_date_asks_the_first_reviewer_again(tmp_path):
     chain = Chain(tmp_path)
     chain.ended(True)
     chain.ended(True)

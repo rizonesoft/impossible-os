@@ -41,9 +41,17 @@ REVIEW_BASE=<sha the section started from> bash scripts/codex-dispatch.sh '[revi
 | 3 | a lens gave no verdict line | the pass is incomplete and earns no credit; dispatch it again |
 | 2 | refused before dispatch (the pin, the marker, the base, the reviews directory) | fix what the message names |
 | 1, `REFUSED` | the reviewer's provider refused the turn; it counts as no pass | reword as the message says and dispatch once more |
-| 1, `STOP` | the second refusal in a row | no further pass, no stamp; a `**Needs:** third-party` line naming reviewer access, then the next row that does not depend on the section. The wrapper refuses the section's passes until `REVIEW_AFTER_REFUSALS=<today, YYYY-MM-DD>` is on the dispatch |
+| 1, `FALLBACK` | the second refusal in a row on one candidate | dispatch the same pass again: it goes to the fallback reviewer ([below](#when-the-provider-refuses)) |
+| 1 or 3, `FALLBACK-END` | the fallback could not review the pass either | stamp the section without it, on record ([below](#when-the-provider-refuses)) |
 
 Findings are tagged `P1`, `P2` or `P3` and the review ends with `HIGHEST:`. Only the levels in the pin's `blocking` list hold the stamp; since 2026-11-29 (operator) that is P1 and P2. A P3 is still fixed, in the same fix commit as the blocking findings, but it never holds the stamp and spends no pass of its own. The levels are graded by consequence in normal use, and every pass's prompt carries their meanings (`SEVERITY_TEXTS` and `SEVERITY_RULE` in `scripts/review_pin.py`, since 2026-11-21): a P1 or P2 names its reachable trigger and consequence (legal CPU and interrupt orderings, recovery paths and malformed, damaged or untrusted input at a trust boundary count however rare), and a finding with no reachable trigger is P3. Grading stays the reviewer's: never lower a level in triage. When a finding is out of scope by fact (the guest is restored for every run, two runs at once are not supported), state that fact in the next prompt so the reviewer grades with it.
+
+## When the provider refuses
+
+Operator, 2026-12-22. Two refusals in a row by the provider's content rules, on one candidate and with no verdict since, send the section's passes to `[fallback]` in the pin (Gemini 4 Neon at high effort, read-only). Dispatch them as always: the wrapper chooses the reviewer, asks the same lenses, checks the same verdict lines and writes the reviewer and both refusals on the receipt. The section stays with the fallback, its fixes included, until Astra returns a verdict (`REVIEW_AFTER_REFUSALS=<today, YYYY-MM-DD>` asks Astra again). An outage, a time-out, a usage limit, a missing verdict or a finding never opens it. A finding is received and fixed like any other.
+
+- **The stamp names what the fallback read:** `> **Fallback review:** gemini-4-neon-high read the round, performance and completion on `<commit>`: Astra's provider refused the section twice.`
+- **When the fallback ends without a review** (`no usage` or `no verdict`), stamp the section without that pass: `> **Review not finished:** <pass> on `<commit>`: no verdict (Qn).`, and a question in `todo/answers.md` headed `## Qn (<domain>/TODO-NN section N): ...` that names the pass, the commit and the same reason. The stamp gate refuses the stamp until both are staged, and accepts them for no other missing pass.
 
 ## Plan advice from the other engine
 

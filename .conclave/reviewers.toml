@@ -1,7 +1,10 @@
 # Reviewer pin and review schedule for Impossible OS. Same format as RasterFold's pin (schema_version 1).
 #
 # Operator decision 2026-11-10: whether Claude Code (`claude`) or Antigravity CLI (`agy`) is the writer, the reviewer is always GPT-6.3 Astra (moved from GPT-6 on 2026-11-17 and from GPT-6.2 on 2026-12-11) through the Codex CLI.
-# One route, one reviewer, no fallback. An outage is never an approval.
+# One route, one reviewer. An outage is never an approval.
+# Operator decision 2026-12-22: when Astra's provider refuses a section twice in a row on one candidate (its content
+# rules, never an outage, a time-out, a usage limit, a missing verdict or a finding), that section's passes go to
+# [fallback]. When it cannot review either, the section is stamped with the missing passes on record.
 # Operator decision 2026-11-14: an outage is a delay, and it does not stop the run. A section built while the
 # reviewer is down is recorded as owed (scripts/overnight/review_owed.py), nothing is pushed while a debt is
 # open, and the owed sections are reviewed in full, first, when the reviewer answers.
@@ -43,6 +46,11 @@ schema_version = 1
 [reviewers.astra]
 cli = "codex"
 model = "gpt-6.3-astra"
+
+[fallback]
+cli = "agy"
+model = "gemini-4-neon-high"
+effort = "high"
 
 [routes]
 claude = ["astra"]

@@ -245,6 +245,18 @@ No `hooks/hooks.json` shipped. Plugin contributes the agent-creator / plugin-val
 
 No `hooks/hooks.json` shipped. Plugin contributes Cloudflare skills, rules and MCP server wiring only (installed 2026-09-27).
 
+### `conclave@conclave-marketplace` 0.1.1
+
+`hooks/hooks.json` names one interface module (`register.tsx`) and no command hook. It draws the Conclave pane from the JSON `scripts/conclave-pane.py` prints, refreshed every 60 seconds.
+
+### `bosun@bosun` 0.1.0
+
+`hooks/hooks.json` names one interface module (`register.tsx`) and no command hook. It shows the build queue (`bosun status --json`) as a status line and a pane, and notices, never blocks, a full build or suite started without `bosun run`. It does nothing in an unattended session.
+
+### `heliograph@heliograph` 0.1.0
+
+`hooks/hooks.json` names one interface module (`register.tsx`) and no command hook. It prompts an open window when new Heliograph work arrives for it (`helio wait`, then `helio given`) and shows the lane's jobs and messages in a pane. The messages themselves still come through `heliograph_inbox.py`.
+
 > Plugin selection lives at `~/.claude/plugins/installed_plugins.json`. The retired `firecrawl@claude-plugins-official` plugin was uninstalled 2026-04-27. When installing or removing a plugin, add or remove the matching `### <name>@<marketplace>` subsection here in the same commit; `audit-hooks.sh` cross-checks the plugin index against the subsection headings.
 
 ## Wrap.sh eligibility quick reference

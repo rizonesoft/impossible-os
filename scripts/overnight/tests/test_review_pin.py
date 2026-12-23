@@ -286,21 +286,65 @@ def test_the_dispatcher_appends_the_lenses_and_passes_a_review_with_every_verdic
     assert log.rstrip().endswith("Turn completed (rc=0)")
 
 
-def test_refusal_the_third_pass_after_two_provider_refusals_is_not_dispatched(tmp_path, monkeypatch):
-    import datetime
+REFUSING = ("console.log('[codex] Codex error: This content was flagged for possible cybersecurity risk.'); "
+            "process.exit(1);")
+FAKE_AGY = """#!/usr/bin/env bash
+[ "$1" != usage ] || { printf 'Gemini Models\\tWeekly\\t%s%%\\n' "$FAKE_LEFT"; exit 0; }
+printf '%s\\n' "$@" > "$FAKE_AGY_ARGS"
+cat "$FAKE_REVIEW"
+"""
+
+
+def _refused_twice(tmp_path, monkeypatch, left="50"):
+    """A completion pass refused twice on one candidate, with a fake agy on PATH; the rows of its manifest."""
     import json
-    monkeypatch.setitem(globals(), "FAKE_COMPANION", "console.log('[codex] Codex error: This content was flagged for "
-                        "possible cybersecurity risk.'); process.exit(1);")
+    import os
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "agy").write_text(FAKE_AGY)
+    (bin_dir / "agy").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_LEFT", left)
+    monkeypatch.setenv("FAKE_AGY_ARGS", str(tmp_path / "agy.txt"))
+    monkeypatch.setitem(globals(), "FAKE_COMPANION", REFUSING)
     first, _ = _dispatch(tmp_path, "completion", "")
     second, _ = _dispatch(tmp_path, "completion", "")
-    assert "REFUSED" in first.stdout + first.stderr and "STOP" not in first.stdout + first.stderr
-    assert "STOP" in second.stdout + second.stderr
-    rows = [json.loads(line) for line in (tmp_path / "reviews/manifest.jsonl").read_text().splitlines()]
-    assert [(r["rc"], r["provider_refused"]) for r in rows if "rc" in r] == [(1, True), (1, True)]
-    third, _ = _dispatch(tmp_path, "completion", "")
-    assert third.returncode == 2 and "BLOCK -- STOP" in third.stderr and "third-party" in third.stderr
+    assert "REFUSED" in first.stdout + first.stderr and "FALLBACK --" in second.stdout + second.stderr
+    return lambda: [r for r in map(json.loads, (tmp_path / "reviews/manifest.jsonl").read_text().splitlines()) if "rc" in r]
+
+
+def test_the_third_pass_after_two_refusals_on_one_candidate_goes_to_the_fallback(tmp_path, monkeypatch):
+    import datetime
+    rows = _refused_twice(tmp_path, monkeypatch)
+    assert [(r["rc"], r["provider_refused"], r.get("reviewer")) for r in rows()] == [(1, True, None)] * 2
+    pin = _pin()
+    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["completion"]) + "\nHIGHEST: none\n"
+    third, _ = _dispatch(tmp_path, "completion", full)
+    assert third.returncode == 0, third.stderr
+    row = rows()[-1]
+    assert (row["reviewer"], row["highest"], len(row["refusals"])) == (pin["fallback"]["model"], "none", 2)
+    assert {r["head"] for r in row["refusals"]} == {row["head"]} and "fallback_end" not in row
+    asked = (tmp_path / "agy.txt").read_text()
+    assert "--sandbox" in asked and "--effort=high" in asked and "- plan-delivery: " in asked and "Review it." in asked
     monkeypatch.setenv("REVIEW_AFTER_REFUSALS", datetime.date.today().isoformat())
-    assert _dispatch(tmp_path, "completion", "")[0].returncode == 1         # sent, and refused again
+    assert _dispatch(tmp_path, "completion", full)[0].returncode == 1       # sent to the first reviewer, refused again
+
+
+def test_a_fallback_that_cannot_review_says_how_it_ended(tmp_path, monkeypatch):
+    rows = _refused_twice(tmp_path, monkeypatch)
+    assert _dispatch(tmp_path, "completion", "I cannot help with this.\n")[0].returncode == 3
+    monkeypatch.setenv("FAKE_LEFT", "0")
+    assert _dispatch(tmp_path, "completion", "never asked\n")[0].returncode == 1
+    assert [(r["fallback_end"], r["provider_refused"]) for r in rows()[2:]] == [("no verdict", False), ("no usage", False)]
+
+
+def test_two_passes_that_failed_otherwise_never_reach_the_fallback(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setitem(globals(), "FAKE_COMPANION", "console.log('[codex] You have hit your usage limit.'); process.exit(1);")
+    for _ in range(3):
+        assert _dispatch(tmp_path, "completion", "")[0].returncode == 1
+    rows = map(json.loads, (tmp_path / "reviews/manifest.jsonl").read_text().splitlines())
+    assert not [r for r in rows if r.get("reviewer")]
 
 
 def test_refusal_a_review_that_skips_a_lens_is_incomplete_not_clean(tmp_path):
