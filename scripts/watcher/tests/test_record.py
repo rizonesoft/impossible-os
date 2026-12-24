@@ -388,6 +388,23 @@ class ReviewPasses(unittest.TestCase):
             finally:
                 record.ROOT, record.SESSIONS = orig_root, orig_list
 
+    def test_a_section_built_and_reviewed_but_not_closed_is_named_after_six_hours(self):
+        """2026-12-24: three sections with every item ticked had no stamp, and nothing shipped for 37 h."""
+        now, late, fresh = 100 * 3600, 90 * 3600, 95 * 3600
+        bodies = {1: ("- [x] a\n- [ ] Commit: `c`\n", late), 2: ("- [x] a\n- [ ] b\n", late),
+                  3: ("- [x] a\n\n> **Verified:** 2026-12-24\n", late), 4: ("- [x] a\n", fresh), 5: ("- [x] a\n", None), 6: ("- [x] a\n- [/] waits\n", late)}
+        rows = [{"kind": "round", "todo": "todo/t.md"}, []]                 # from before receipts named a section; damaged
+        rows += [{"todo": "todo/t.md", "section": n, "kind": "round", "ts": ts, "rc": 0} for n, (_, at) in bodies.items() if at
+                 for ts in (at, now - 60)]                                  # a pass a minute ago starts no new clock
+        rows += [{"todo": "todo/t.md", "section": 5, "kind": "plan", "ts": 1}, {"todo": "todo/gone.md", "section": 1, "kind": "round", "ts": 1}]
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "todo").mkdir()
+            (Path(d) / ".claude/overnight/reviews").mkdir(parents=True)
+            (Path(d) / "todo/t.md").write_text("# T\n\n" + "".join(f"## {n}. Name {n}\n\n{body}\n" for n, (body, _) in bodies.items()))
+            (Path(d) / ".claude/overnight/reviews/manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            said = record.unclosed_alerts(Path(d), now)
+        self.assertEqual(said, ["ALERT not closed todo/t.md#1 (Name 1): all items ticked, no stamp, first reviewed 10 h ago"])
+
     def test_a_chain_of_plan_passes_is_named_long_before_the_general_limit(self):
         """2026-12-24: 11 plan passes of one section in 4 h, and no alert."""
         import tempfile

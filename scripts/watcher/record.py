@@ -200,6 +200,36 @@ def plan_alerts(day: dict, recent: dict) -> list[str]:
             if n >= PLAN_PASSES_N and sec in recent]
 
 
+UNCLOSED_S = 6 * 3600
+
+
+def unclosed_alerts(root: Path, now: float) -> list[str]:
+    """ALERT for each section that is built and reviewed but not closed: every item ticked (its own `Commit:` line aside), no
+    stamp, and its first review of the code UNCLOSED_S old. 2026-12-24: the run shipped nothing for 37 h with three such
+    sections, and no alert said so, because it was busy and it did commit. A section with a parked item waits for what that names."""
+    first: dict = {}
+    for line in _manifest_lines(root / ".claude/overnight/reviews/manifest.jsonl"):
+        try:
+            r = json.loads(line)
+            if r.get("kind") in ("round", "adversarial") and r.get("rc", 0) == 0:
+                key = (str(r["todo"]), str(r["section"]))
+                first[key] = min(first.get(key, r["ts"]), r["ts"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue                                     # a damaged row, or one from before receipts named their section
+    out = []
+    for todo in sorted({t for t, _ in first}):
+        try:
+            text = (root / todo).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue                                     # fail-direction: a roadmap file that moved has no section to close
+        for number, title, body in re.findall(r"^## (\d+)\. ([^\n]*)\n(.*?)(?=^## |\Z)", text, re.M | re.S):
+            hours = (now - first.get((todo, number), now)) / 3600
+            items = [i for i in re.findall(r"^\s*- \[([ x/])\] (.*)", body, re.M) if not i[1].startswith("Commit:")]
+            stamped = re.search(r"^(> )?\*\*(Verified|Quality reviewed|Deferred|Moved):\*\*", body, re.M)
+            if hours * 3600 >= UNCLOSED_S and not stamped and items and all(b == "x" for b, _ in items):
+                out.append(f"ALERT not closed {todo}#{number} ({title[:60]}): all items ticked, no stamp, first reviewed {hours:.0f} h ago")
+    return out
+
 
 def _read_regular_json(path: Path, max_bytes: int = 65536) -> dict | None:
     """Bounded, non-blocking regular-file JSON read (refuses FIFOs, symlinks, and oversized files)."""
@@ -633,6 +663,8 @@ def main() -> int:
         print(a)
     for a in plan_alerts(review_passes(now - 86400, manual=False, kind="plan"),
                          review_passes(now - SPIRAL_ACTIVE_S, manual=False, kind="plan")):
+        print(a)
+    for a in unclosed_alerts(ROOT, now):
         print(a)
     for a in infra_share_alerts(ours):
         print(a)
