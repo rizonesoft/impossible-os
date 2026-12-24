@@ -26,6 +26,10 @@ HERE = Path(__file__).resolve().parent
 A11Y = HERE.parent / "a11y"                     # the browser audit (npm ci --prefix scripts/site/a11y)
 sys.path.insert(0, str(HERE.parent))
 
+sys.path.insert(0, str(HERE.parents[1]))
+import clean_tmp  # noqa: E402
+clean_tmp.own()   # every folder a test makes, and every browser it starts, goes when this process ends
+
 import build as B  # noqa: E402
 B.REPO_REAL = B.REPO   # the real checkout, for fixtures that borrow a canonical input
 import gen_theme_header as G  # noqa: E402

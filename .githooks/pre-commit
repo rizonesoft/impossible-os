@@ -141,20 +141,16 @@ if [ -n "$HOOK_HITS" ]; then
     printf '%s\n' "$HOOK_HITS" | sed 's/^/  touched: /'
     # shellcheck source=.githooks/lib/staged-tree.sh
     [ "$(type -t run_on_staged_tree || true)" = "function" ] || . "$REPO_ROOT/.githooks/lib/staged-tree.sh"
-    HOOK_AUDIT_FILE="$(mktemp "${TMPDIR:-/tmp}/hook-audit.XXXXXX")"
-    if ! run_on_staged_tree scripts/audit-hooks.sh >"$HOOK_AUDIT_FILE" 2>&1; then
+    if ! HOOK_AUDIT="$(run_on_staged_tree scripts/audit-hooks.sh 2>&1)"; then   # held in no file: a stopped commit left it
         echo ""
         echo -e "\033[31mHook manifest or bridge parity drift -- commit blocked\033[0m"
-        grep -E 'DRIFT|FAIL' "$HOOK_AUDIT_FILE" | sed 's/^/  /' \
-            || tail -n 5 "$HOOK_AUDIT_FILE" | sed 's/^/  /'   # no DRIFT line: say what failed instead
-        rm -f "$HOOK_AUDIT_FILE"
+        grep -E 'DRIFT|FAIL' <<<"$HOOK_AUDIT" | sed 's/^/  /' \
+            || tail -n 5 <<<"$HOOK_AUDIT" | sed 's/^/  /'   # no DRIFT line: say what failed instead
         echo "  Every hook needs a MANIFEST.md row (file, event, kind, opt-out,"
         echo "  purpose) and synced scripts/agy-hook-bridge.py parity; every installed plugin needs its events enumerated."
         echo "  Opt-out (last resort): SKIP_HOOK_AUDIT=1 git commit ..."
         [ "${SKIP_HOOK_AUDIT:-}" = "1" ] || exit 1
         echo -e "\033[33m  SKIP_HOOK_AUDIT=1 set -- manifest drift overridden\033[0m"
-    else
-        rm -f "$HOOK_AUDIT_FILE"
     fi
 fi
 

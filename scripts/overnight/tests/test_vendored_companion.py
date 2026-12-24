@@ -32,13 +32,14 @@ def _run(argv, **kw):
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
-def test_the_companion_effort_tests_pass():
+def test_the_companion_effort_tests_pass(tmp_path):
     # Under the descendant-reaping supervisor: a stalled test's detached broker and app-server are outside its
     # process group, and a timeout here must end them too (round review, 2026-11-23).
     import shlex
     limiter = REPO / "scripts/overnight/review_runtime_limit.py"
     command = "exec node --test " + shlex.quote(str(VENDOR / "tests/effort.test.mjs"))
-    done = _run([sys.executable, str(limiter), "200", command], cwd=str(REPO))
+    # Its helpers make folders and leave them: they go with this test's own.
+    done = _run([sys.executable, str(limiter), "200", command], cwd=str(REPO), env={**os.environ, "TMPDIR": str(tmp_path)})
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
 
 

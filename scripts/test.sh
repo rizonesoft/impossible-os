@@ -107,7 +107,7 @@ Usage:
   bash scripts/test.sh QUIET=0      Force verbose (overrides the overnight default)
   bash scripts/test.sh SUITE=fs QUIET=1   Combine filters
   (QUIET defaults ON when OVERNIGHT_SEQUENCER_RUN=1; FAIL lines always show)
-  TIMEOUT=120 bash scripts/test.sh  Extend QEMU timeout (default: 60s)
+  TIMEOUT=120 bash scripts/test.sh  Extend QEMU timeout (default: 60s; a guest that still writes gets up to three times it)
   bash scripts/test.sh XML=1        Emit JUnit XML to build/test-results.xml
   bash scripts/test.sh JSON=1       Emit the launcher's JSON record stream
   bash scripts/test.sh TAP=1        Emit the launcher's TAP producer stream
@@ -4787,12 +4787,35 @@ mono_now() {
         date +%s
     fi
 }
+# A SLOW GUEST IS NOT A HUNG ONE. A fixed limit stopped two pushes (2026-12-23 and
+# 24) whose suite was still passing tests at the limit, because other projects'
+# builds shared the processor. TIMEOUT is the budget; past it the run goes on only
+# while the guest keeps writing (its last output at most POLL_SILENCE seconds ago),
+# and never past three times the budget.
+POLL_SILENCE=60
+poll_deadline() {   # <end of the budget> <hard end> <time of the guest's last output>
+    local end=$(( $3 + POLL_SILENCE ))
+    [ "$end" -ge "$1" ] || end="$1"
+    [ "$end" -le "$2" ] || end="$2"
+    echo "$end"
+}
 rm -f "$UTEST_POLL_STATE"
-POLL_DEADLINE=$(( $(mono_now) + TIMEOUT ))
+POLL_START=$(mono_now)
+POLL_BUDGET_END=$(( POLL_START + TIMEOUT ))
+POLL_HARD_END=$(( POLL_START + 3 * TIMEOUT ))
+POLL_DEADLINE="$POLL_BUDGET_END"
+POLL_GREW="$POLL_START"
+POLL_SIZE=0
 FOUND=0
 SCOPE_ANNOUNCED=0
 while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
     sleep 1
+    POLL_SIZE_NOW=$(stat -c %s "$TEST_LOG" 2>/dev/null || echo 0)
+    if [ "$POLL_SIZE_NOW" != "$POLL_SIZE" ]; then
+        POLL_SIZE="$POLL_SIZE_NOW"
+        POLL_GREW=$(mono_now)
+    fi
+    POLL_DEADLINE=$(poll_deadline "$POLL_BUDGET_END" "$POLL_HARD_END" "$POLL_GREW")
     # Recheck the deadline immediately after the sleep, BEFORE the grep and
     # frame-parse below run: checking only at the top of the loop bounded
     # when an iteration was allowed to START, not how long its own work could
@@ -4959,7 +4982,7 @@ if [ ! -f "$TEST_LOG" ]; then
 fi
 
 if [ "$FOUND" -eq 0 ]; then
-    echo -e "${RED}${BOLD}[FAIL]${RESET} Test summary not found within ${TIMEOUT}s"
+    echo -e "${RED}${BOLD}[FAIL]${RESET} Test summary not found within $(( $(mono_now) - POLL_START ))s (budget ${TIMEOUT}s, the guest last wrote $(( $(mono_now) - POLL_GREW ))s ago)"
     echo ""
     echo -e "${YELLOW}Last 10 lines of serial output:${RESET}"
     tail -10 "$TEST_LOG" 2>/dev/null || true

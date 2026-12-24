@@ -25,6 +25,7 @@ def _suite(files, path=None, env_extra=None, load=0.0):
         (pathlib.Path(d) / "build").mkdir()
         (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")  # skip the cache precondition
         shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
+        shutil.copy(HERE.parents[1] / "clean_tmp.py", tests.parents[1] / "clean_tmp.py")
         source = (HERE / "run_all.py").read_text()
         assert source.count("os.getloadavg()[0]") == 1
         (tests / "run_all.py").write_text(source.replace("os.getloadavg()[0]", str(float(load))))
@@ -178,6 +179,16 @@ def test_a_file_that_timed_out_is_not_run_again():
     assert done.returncode != 0 and "RERUN" not in done.stdout and "timed out after" in done.stdout, done.stdout
 
 
+def test_refusal_a_file_that_leaves_a_folder_fails_and_nothing_stays():
+    """/tmp held 122 GB in 140,000 entries on 2026-12-24, most of it left by tests."""
+    leaves = 'import tempfile\n\n\ndef test_x():\n    tempfile.mkdtemp(prefix="left-")\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        done = _suite({"test_a.py": leaves, "test_b.py": PLAIN}, env_extra={"TMPDIR": tmp})
+        assert done.returncode != 0 and "FAIL test_a.py" in done.stdout, done.stdout
+        assert "left 1 in its temporary folder: left-" in done.stdout and "ok   test_b.py" in done.stdout, done.stdout
+        assert list(pathlib.Path(tmp).iterdir()) == []
+
+
 def test_empty_inventory_fails():
     done = _suite({})
     assert done.returncode != 0, done.stdout + done.stderr
@@ -234,6 +245,7 @@ def test_cancel_sigterm_escalates_past_term_ignoring_test_promptly():
         (pathlib.Path(d) / "build").mkdir()
         (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")
         shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
+        shutil.copy(HERE.parents[1] / "clean_tmp.py", tests.parents[1] / "clean_tmp.py")
         shutil.copy(HERE / "run_all.py", tests / "run_all.py")
         ready = pathlib.Path(d) / "ready"
         (tests / "test_ignore_term.py").write_text(
@@ -294,6 +306,7 @@ def test_cancel_kills_a_fixture_that_left_the_test_process_group():
         (pathlib.Path(d) / "build").mkdir()
         (pathlib.Path(d) / "build/todo-cache.json").write_text("{}")
         shutil.copy(HERE / "run-all.sh", tests / "run-all.sh")
+        shutil.copy(HERE.parents[1] / "clean_tmp.py", tests.parents[1] / "clean_tmp.py")
         shutil.copy(HERE / "run_all.py", tests / "run_all.py")
         ready = pathlib.Path(d) / "fixture.pid"
         (tests / "test_detached.py").write_text(
@@ -344,6 +357,7 @@ def test_an_outer_timeout_stops_an_inner_runners_detached_fixture():
         (pathlib.Path(d) / "inner/build").mkdir()
         (pathlib.Path(d) / "inner/build/todo-cache.json").write_text("{}")
         shutil.copy(HERE / "run-all.sh", inner / "run-all.sh")
+        shutil.copy(HERE.parents[1] / "clean_tmp.py", inner.parents[1] / "clean_tmp.py")
         shutil.copy(HERE / "run_all.py", inner / "run_all.py")
         ready = pathlib.Path(d) / "fixture.pid"
         (inner / "test_detached.py").write_text(

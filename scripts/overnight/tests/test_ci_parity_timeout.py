@@ -9,6 +9,7 @@ time) only because the boot plus the suite outran 60 s of wall time.
 """
 import pathlib
 import re
+import subprocess
 
 import yaml
 
@@ -39,3 +40,22 @@ def gate_timeout():
 
 def test_the_gate_gives_the_suite_the_budget_ci_does():
     assert gate_timeout() == ci_timeout()
+
+
+def _poll(budget, hard, grew):
+    """What scripts/test.sh's own poll_deadline() answers."""
+    text = (REPO / "scripts/test.sh").read_text()
+    body = re.search(r"^POLL_SILENCE=\d+\npoll_deadline\(\) \{.*?^\}\n", text, re.M | re.S)
+    assert body, "scripts/test.sh has no poll_deadline()"
+    out = subprocess.run(["bash", "-c", f"{body.group(0)}poll_deadline {budget} {hard} {grew}"],
+                         capture_output=True, text=True, timeout=20, check=True)
+    return int(out.stdout)
+
+
+def test_a_guest_that_still_writes_outlives_the_budget():
+    assert _poll(300, 900, 258) == 318      # its last line came at 258 s: a pushed suite was stopped here
+    assert _poll(300, 900, 890) == 900      # never past three times the budget
+
+
+def test_refusal_a_silent_guest_gets_the_budget_and_no_more():
+    assert _poll(300, 900, 10) == 300

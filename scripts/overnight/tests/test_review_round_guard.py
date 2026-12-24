@@ -4,8 +4,10 @@
 # Critical/High, plus a high ceiling as an infinite-loop guard -- NEVER a fixed
 # round cap, so a productive deep review runs as long as it keeps finding bugs).
 # This puts it under the deterministic suite so the wiring can't silently rot.
+import atexit
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,7 @@ SCRIPT = HERE.parents[2] / ".claude" / "hooks" / "review_round_guard.py"
 # The repository pin names no stall cap since 2026-11-20 (owner); these tests cover the stall rules a pin that
 # names one gets, so they read a fixture pin with the 2026-11-19 cap and deep_paths.
 _FIXTURE_DIR = tempfile.mkdtemp(prefix="round-guard-pin-")
+atexit.register(shutil.rmtree, _FIXTURE_DIR, True)
 PIN = pathlib.Path(_FIXTURE_DIR) / "reviewers.toml"
 PIN.write_text((HERE.parents[2] / ".conclave" / "reviewers.toml").read_text().replace(
     "pass_cap = 55\n", 'pass_cap = 55\nno_progress_cap = 3\n'

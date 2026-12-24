@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import clean_tmp  # noqa: E402
+clean_tmp.own()   # the fixtures written here go when this process ends
 VALIDATOR = REPO_ROOT / "tools" / "boot-entry-validate" / "validate.py"
 SAMPLE = REPO_ROOT / "resources" / "boot" / "bootentries-example.json"
 

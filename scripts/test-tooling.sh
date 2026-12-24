@@ -1392,7 +1392,8 @@ _tt_nested_start() {
     # can stop the whole tree (clangd, python children) and not only the shell
     # that started it. A child never outlives its test.
     _TT_N_OUT="$_TT_NESTED_TMP/$name.out" _TT_N_RC="$_TT_NESTED_TMP/$name.rc" \
-        setsid bash -c '"$@" > "$_TT_N_OUT" 2>&1; echo "$?" > "$_TT_N_RC.tmp"; mv "$_TT_N_RC.tmp" "$_TT_N_RC"' _ "$@" &
+        setsid bash -c '"$@" > "$_TT_N_OUT" 2>&1; echo "$?" > "$_TT_N_RC.tmp"; mv "$_TT_N_RC.tmp" "$_TT_N_RC"' _ \
+        python3 "$REPO_ROOT/scripts/clean_tmp.py" "$@" &   # a folder of its own: what it leaves there fails it
     echo "$!" > "$_TT_NESTED_TMP/$name.pid"
 }
 _tt_nested_kill() {
@@ -1411,7 +1412,7 @@ trap '_tt_nested_kill; exit 130' INT TERM
 _tt_nested_collect() {
     local name="$1" pid; shift
     if [ -z "$_TT_NESTED_TMP" ] || [ ! -f "$_TT_NESTED_TMP/$name.pid" ]; then
-        "$@" 2>&1
+        python3 "$REPO_ROOT/scripts/clean_tmp.py" "$@" 2>&1
         return $?
     fi
     pid="$(cat "$_TT_NESTED_TMP/$name.pid")"
@@ -1460,6 +1461,7 @@ _tt_nested_py "$REPO_ROOT/scripts/tests/test_release_image_binding.py" image_bin
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_demo_gate.py" demo_gate
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_ixfs_host_tools.py" ixfs_host_tools
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_todo_fence.py" todo_fence
+_tt_nested_py "$REPO_ROOT/scripts/tests/test_clean_tmp.py" clean_tmp
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_todo_graph_auto_rewrite.py" todo_auto_rewrite
 _tt_nested_py "$REPO_ROOT/scripts/tests/test_todo_format_check.py" todo_format_check
 _tt_nested_py "$REPO_ROOT/scripts/site/tests/test_build.py" site_build
@@ -1660,6 +1662,17 @@ if [ "$?" = "0" ]; then
 else
     t_fail "scripts/tests/test_ixfs_host_tools.py FAIL ($(printf '%s\n' "$IXFS_HOST_OUT" | tail -2 | tr '\n' ' '))"
     _tt_nested_fail_detail "test_ixfs_host_tools" "$IXFS_HOST_OUT"
+fi
+
+# The folder of its own every nested suite runs in (scripts/clean_tmp.py): removed always, a suite that leaves
+# something there fails.
+CLEAN_TMP_TEST="$REPO_ROOT/scripts/tests/test_clean_tmp.py"
+CLEAN_TMP_OUT=$(_tt_nested_collect clean_tmp python3 "$CLEAN_TMP_TEST")
+if [ "$?" = "0" ]; then
+    t_pass "scripts/tests/test_clean_tmp.py PASS"
+else
+    t_fail "scripts/tests/test_clean_tmp.py FAIL ($(printf '%s\n' "$CLEAN_TMP_OUT" | tail -2 | tr '\n' ' '))"
+    _tt_nested_fail_detail "test_clean_tmp" "$CLEAN_TMP_OUT"
 fi
 
 # Fence-awareness of the four TODO GATE parsers (scripts/tests/test_todo_fence.py).

@@ -253,6 +253,10 @@ No `hooks/hooks.json` shipped. Plugin contributes Cloudflare skills, rules and M
 
 `hooks/hooks.json` names one interface module (`register.tsx`) and no command hook. It shows the build queue (`bosun status --json`) as a status line and a pane, and notices, never blocks, a full build or suite started without `bosun run`. It does nothing in an unattended session.
 
+### `footer@bosun` 0.1.1
+
+`hooks/hooks.json` names one interface module (`register.tsx`) and no command hook. In a terminal it draws every plugin's notice above the status line, with a space after the sign; it runs no command and blocks nothing (installed 2026-12-23).
+
 ### `heliograph@heliograph` 0.1.0
 
 `hooks/hooks.json` names one interface module (`register.tsx`) and no command hook. It prompts an open window when new Heliograph work arrives for it (`helio wait`, then `helio given`) and shows the lane's jobs and messages in a pane. The messages themselves still come through `heliograph_inbox.py`.

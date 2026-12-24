@@ -35,6 +35,7 @@ def _tree(tmp_path: Path) -> Path:
         (root / rel).write_text(text)
     for name in ("run-all.sh", "run_all.py", "reach.py"):
         shutil.copy(HERE / name, root / reach.HERE / name)
+    shutil.copy(HERE.parents[1] / "clean_tmp.py", root / "scripts/clean_tmp.py")
     (root / "build").mkdir()
     (root / "build/todo-cache.json").write_text("{}")
     return root

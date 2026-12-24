@@ -246,6 +246,8 @@ trap cleanup EXIT
 
 TMP_DIR="$(mktemp -d -t todograph-build-test.XXXXXX)" \
     || { echo "[test_build] FAIL: mktemp failed"; exit 2; }
+# What the fixtures below make with tempfile goes with this folder.
+export TMPDIR="$TMP_DIR"
 
 # s23_tree <dir> -- a minimal, valid one-file corpus. Several fixtures below
 # need "a tree build.py can actually build", and inlining it five times is

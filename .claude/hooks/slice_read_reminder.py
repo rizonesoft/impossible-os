@@ -114,7 +114,8 @@ def _selftest() -> int:
         if not cond:
             fails.append(name)
 
-    tmp = Path(tempfile.mkdtemp())
+    held = tempfile.TemporaryDirectory()   # removed when this ends
+    tmp = Path(held.name)
     (tmp / ".claude/state").mkdir(parents=True)
     big = tmp / "big.md"
     big.write_text("x" * (BIG_BYTES + 1))

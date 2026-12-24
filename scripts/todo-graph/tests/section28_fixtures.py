@@ -20,6 +20,9 @@ import os, sys, tempfile
 
 REPO = os.environ.get("REPO_ROOT", os.getcwd())
 sys.path.insert(0, os.path.join(REPO, "scripts", "todo-graph"))
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+import clean_tmp
+clean_tmp.own()   # every folder a case makes goes when this process ends
 import query as q
 
 

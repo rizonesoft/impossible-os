@@ -22,7 +22,8 @@ HELPER = REPO / ".githooks/lib/isolate-git-env.sh"
 # What the site fixture does: a fresh repo in a temp dir, environment inherited.
 FIXTURE = r'''
 import os, subprocess, tempfile
-root = tempfile.mkdtemp(prefix="fixture-")
+held = tempfile.TemporaryDirectory(prefix="fixture-")
+root = held.name
 env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
 subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)

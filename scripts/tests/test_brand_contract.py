@@ -16,12 +16,16 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import clean_tmp  # noqa: E402
+clean_tmp.own()   # a compiler stopped at its deadline leaves its files: they go when this process ends
 _spec = importlib.util.spec_from_file_location("brand_contract", ROOT / "scripts" / "brand_contract.py")
 bc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bc)

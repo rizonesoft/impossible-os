@@ -11,9 +11,13 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tokenize
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+import clean_tmp  # noqa: E402  (scripts/clean_tmp.py)
 
 _GIT_ENV_KEYS = frozenset("GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_AUTHOR_DATE GIT_COMMITTER_DATE GIT_EDITOR".split())
 _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE$)")
@@ -49,7 +53,6 @@ def private_state_home() -> str:
     records and push lock under ~/.local/state."""
     import atexit
     import shutil
-    import tempfile
     path = tempfile.mkdtemp(prefix="overnight-tests-state-")
     atexit.register(shutil.rmtree, path, True)
     return path
@@ -178,8 +181,9 @@ def main() -> int:
             if cancel_sig[0]:
                 return 128 + cancel_sig[0], ""
             tag = f"{os.getpid()}-{next(seq)}"
+            own_tmp = pathlib.Path(tempfile.mkdtemp(prefix="suite-"))   # what the file leaves in it fails the file
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-                                    env={**env, "RUN_ALL_CHILD": ":".join(filter(None, (env.get("RUN_ALL_CHILD"), tag)))})
+                                    env={**env, "TMPDIR": str(own_tmp), "RUN_ALL_CHILD": ":".join(filter(None, (env.get("RUN_ALL_CHILD"), tag)))})
             active_pgids.add(proc.pid)
         assert proc.stdout is not None
         fd, buf, truncated, pipe_open = proc.stdout.fileno(), bytearray(), [False], True
@@ -214,10 +218,14 @@ def main() -> int:
             _kill_pg(proc.pid, signal.SIGKILL)
             _kill_tagged(tag.encode())
             proc.stdout.close()
+            left = clean_tmp.leftovers(own_tmp)
+            clean_tmp.remove(own_tmp)
             with lock:
                 active_pgids.discard(proc.pid)
         out = ("[run-all: output truncated]\n" if truncated[0] else "") + buf.decode("utf-8", errors="replace")
-        return (124, f"{out}\nrun-all: timed out after {timeout}s\n") if timed_out else (rc or 0, out)
+        if timed_out:
+            return 124, f"{out}\nrun-all: timed out after {timeout}s\n"
+        return (1, f"{out}\nrun-all: {left}\n") if left and not rc else (rc or 0, out)
 
     results: dict[pathlib.Path, tuple[str, bool, str, str]] = {}
 
