@@ -3461,6 +3461,33 @@ elif [ -f "$REPO_ROOT/scripts/deferral_owners.py" ]; then
 fi
 
 # ============================================================================
+# Check 48: the FAT32 driver reaches the device only through its proved, cached paths
+# ============================================================================
+# FAT has no checksum and the driver's cache may be ahead of the disk, so a repair step that
+# reads or writes the device by itself corrupts a volume quietly. The script names the functions
+# that may. Under the commit gate it reads the index (--staged). Skip via SKIP_LINT_FAT32_DEVICE=1.
+if [ "${SKIP_LINT_FAT32_DEVICE:-0}" = "1" ]; then
+    echo -e "${YELLOW}warn${NC}: Check 48 (FAT32 device access) skipped via SKIP_LINT_FAT32_DEVICE=1"
+    WARNINGS=$((WARNINGS + 1))
+elif ! python3 "$REPO_ROOT/scripts/lint/check_fat32_device_access.py" --selftest; then
+    echo -e "${RED}error${NC}: Check 48 (FAT32 device access) -- the selftest failed; the detector cannot be trusted"
+    ERRORS=$((ERRORS + 1))
+else
+    FDA_RC=0; FDA_SCOPE=()
+    [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && FDA_SCOPE=(--staged)
+    FDA_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_fat32_device_access.py" "${FDA_SCOPE[@]}" "$REPO_ROOT" 2>&1) || FDA_RC=$?
+    if [ "$FDA_RC" -eq 1 ] && [ -n "$FDA_OUT" ]; then
+        printf '%s\n' "$FDA_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 48 (FAT32 device access) -- use fat32_read_sector / fat32_read_dir_sectors and fat32_write_sectors_multi"
+        ERRORS=$((ERRORS + 1))
+    elif [ "$FDA_RC" -ne 0 ]; then
+        printf '%s\n' "$FDA_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 48 (FAT32 device access) -- the scan failed (rc=$FDA_RC); no verdict"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

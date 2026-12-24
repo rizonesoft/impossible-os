@@ -311,6 +311,9 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 
     if (vol->bpb.num_fats < 2)
         return 0;
+    /* The copies are compared as the disk has them, so the disk first gets what is owed. */
+    if (fix && scache_flush_all(vol) != 0)
+        return -1;
     if (fix)
         vol->fat_gen++;     /* a repair may rewrite the first FAT */
     run = fat_size > 1u ? (uint8_t *)pmm_alloc_run(pages) : (uint8_t *)0;

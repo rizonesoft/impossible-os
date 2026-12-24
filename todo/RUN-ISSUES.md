@@ -28,6 +28,8 @@ Scheduled work is not kept here. On 2026-11-11 nine items moved to `00-infrastru
 - [ ] Context growth is still the dominant token use.
 - [ ] The first section reviewed as passes of the reviewer pin, and the first pushed once and watched to green, have not been watched end to end. Fix what they trip on in the skill or the gate.
 - [ ] `test-tooling.sh` install-hooks lifecycle failed once in a pre-push run (2026-11-08, `pre-push status not ENABLED` with the sentinel present). If it recurs, capture `install-hooks.sh --status` and the sentinel path inside the test.
+- [ ] Attended: add `"env": {"BOSUN_LANE": "OS"}` to `.claude/settings.json`, a frozen launch file, so scratch-folder jobs use the OS lane.
+  - Asked by `cadence/oliver-grant` (message `1798147622380788-adcbc7`). Until then the run writes `BOSUN_LANE=OS` before such a job.
 
 ## Closed
 

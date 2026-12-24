@@ -2380,8 +2380,10 @@ int fat32_run_fsck(struct fat32_volume *vol, int fix)
         return -1;
     /* A replace that has detached its old chain and waits on the device sync
      * frees that chain itself; a repair now would free it first, and the
-     * replace's free would then release clusters a new file may hold. */
-    if (fix && (vol->reclaims_pending || vol->sealed)) {
+     * replace's free would then release clusters a new file may hold. A volume that a fault
+     * made read-only hides in its cache what the disk still has (a name that could not be
+     * taken away): the next mount repairs it, from the disk. */
+    if (fix && (vol->reclaims_pending || vol->sealed || vol->read_only)) {
         fat32_unlock(vol);
         return -1;
     }

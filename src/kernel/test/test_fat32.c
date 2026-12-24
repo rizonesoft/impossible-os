@@ -9248,6 +9248,48 @@ static void test_fat32_mirror_repair_reaches_the_cache(void)
     fx_close(&fx);
 }
 
+/* A rename could not take the old name away, and hides it in the cache. An online repair would not
+ * see it and call the volume sound, so it is refused; the next mount finds both names on the disk
+ * and settles them. */
+static void test_fat32_online_repair_sees_no_hidden_name(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct fat32_dirent_loc at;
+    uint32_t data;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 1u);
+    TEST_ASSERT(fx_populated(&fx, &root, "OLD.TXT", 0u) != NULL, "a file in the last entry of its sector");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "ROOM"), 0, "the directory has room after it,");
+    TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "ROOM"), 0, "in another sector");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", &at), 1, "found");
+    data = fx_first_cluster(&at);
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "handed over");
+
+    fx.fault_lba = cluster_to_sector(fx.vol, at.cluster) + at.byte_offset / 512u;
+    fx.fault_from = 0;
+    fx.fault_to = FX_NO_CRASH;
+    fx.fault_seen = 0;
+    TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", "NEW.TXT", 0u), 0, "the new name stands");
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->read_only, 1, "so the volume takes no more changes");
+    TEST_ASSERT(fat32_run_fsck(fx.vol, 1) != 0, "and no repair says it is sound");
+
+    fx_cold(&fx);
+    fx.vol->read_only = 0;                  /* the next mount */
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT"), data, "the disk has the old name");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "NEW.TXT"), data, "and the new one");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "its repair settles them");
+    TEST_ASSERT((fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT") == data) !=
+                    (fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "NEW.TXT") == data), "and the file has one name");
+    fx_close(&fx);
+}
+
 /* An overwrite beside a directory sector the device refuses: its own chain is freed, and once
  * the device is well the volume shuts down clean. */
 static void test_fat32_replace_asks_no_repair_for_others(void)
@@ -16474,6 +16516,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a mirror repair reaches the cache",
                             test_fat32_mirror_repair_reaches_the_cache, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an online repair sees no hidden name",
+                            test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",

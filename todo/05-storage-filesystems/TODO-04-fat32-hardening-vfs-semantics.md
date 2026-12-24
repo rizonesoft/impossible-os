@@ -1196,6 +1196,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Plan pass at `0fc2626c5`: a repair has the device store what it was handed before it drops a second name, so a power cut leaves the file one (`FAT32: a repair drops no only name`)
 - [x] Plan pass at `0fc2626c5`: the two copies of the FAT are equal only when two reads of each agree, read in runs of 64 KiB (`FAT32: a wrong read hides no mismatch`)
 - [x] Plan pass at `db37f8f7f`: a repair of the second copy of the FAT reaches the cache too, so no later change undoes it (`FAT32: a mirror repair reaches the cache`)
+- [x] Plan pass at `34badcb4c`: an online repair is refused on a volume a fault made read-only, whose cache hides what the disk has (`FAT32: an online repair sees no hidden name`)
+- [x] A repair cannot go around the sector cache: lint Check 48 names the functions that may call the device and fails on any other (`scripts/lint/check_fat32_device_access.py`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 
