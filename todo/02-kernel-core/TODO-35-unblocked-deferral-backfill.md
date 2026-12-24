@@ -529,6 +529,9 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Reconciliation: a save from `X.new` also reads the hive and the backup again when a newer journal holds only some pages (`HV_ENTRY_OWN`, `HV_ENTRY_BAK_OWN`)
 - [x] Reconciliation: a journal whose number no save writes holds back no `X.new`, and a refused save has renamed nothing (`test_hive_own_file_beside_odd_journals`)
 
+- [x] Performance pass at `09ce25071`: a FAT sector in the cache is not read again for each cluster a file takes (`FAT32: confirmed reads ask twice`)
+- [x] Performance pass at `09ce25071`: a folder's whole cluster is read twice in two requests, not in 4 KiB pieces (same test)
+
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 
 - [x] Completion at `6fb5c9edd`: a journal's mark, outside its sum, hides a state later than the hive's only when two reads agree (`HV_NEW_TORN`, `hive_set_done`)

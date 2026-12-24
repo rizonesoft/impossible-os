@@ -953,9 +953,13 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
             pmm_free_frame(base + pg * 4096);
     }
 
-    /* What the repair staged is a repair once the device has it: until then a live
-     * file's cluster may still read free there. */
-    if (fix && !traversal_failed && scache_flush_all(vol) != 0) {
+    /* What the repair staged is a repair once the device has stored it: until then a live
+     * file's cluster may still read free there, and a change of the name that was kept may
+     * become durable before the removal of the other, which would come back and differ. The
+     * in-use marker, too, has to outlast a power loss, also one that was read and not written:
+     * a mount whose sync failed may have left it in the device's cache. */
+    if (fix && !traversal_failed &&
+        (scache_flush_all(vol) != 0 || (!vol->read_only && fat32_device_order(vol) != 0))) {
         klog(LOG_ERROR, "fsck", "the repair did not reach the device");
         repair_failed = 1;
     }

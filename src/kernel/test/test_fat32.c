@@ -8942,7 +8942,12 @@ static void test_fat32_rename_survives_any_write_first(void)
                 total = fx.writes;
                 fx.early = (uint8_t *)0;
 
+                after.synced = fx.synced;       /* what the device of the second view has stored */
+                memcpy(after.synced, after.disk, (size_t)after.sectors * 512u);
                 TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "the repair settles the volume");
+                TEST_ASSERT_EQ(memcmp(after.synced, after.disk, (size_t)after.sectors * 512u), 0,
+                               "and is stored before the volume takes another change");
+                after.synced = (uint8_t *)0;
                 now = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, to[which]);
                 was = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, from);
                 if (which >= 4)
@@ -10939,6 +10944,7 @@ static int fx_fsck_reported(const char *text)
 static void test_fat32_kept_chain_marks_unread_marker(void)
 {
     TEST_KLOG_EXPECT("fat32", "auto-fsck: errors remain (-1); refusing to mount");
+    TEST_KLOG_EXPECT("fsck", "the repair did not reach the device");
     struct fx_volume fx;
     struct fat32_volume *mounted;
     uint32_t *disk_fat;
@@ -10966,8 +10972,7 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     if (!mounted)
         mounted = fat32_init(&fx.dev);
     TEST_ASSERT(mounted == (struct fat32_volume *)0, "and so does one the device cannot sync");
-    TEST_ASSERT(fx_fsck_reported("Lost clusters kept"), "whose repair reports the cluster it kept");
-    TEST_ASSERT(!fx_fsck_reported("Usable"), "and leaves calling the volume usable to the mount");
+    TEST_ASSERT(fx_fsck_reported("Errors remain"), "whose repair the device did not store");
     fx.fail_sync = 0;
 
     /* The retry reads the marker back from the device's cache, so it has
@@ -15069,6 +15074,46 @@ static void test_fat32_metadata_reads_are_confirmed(void)
     fx_close(&fx);
 }
 
+/* What the second read costs: a folder's cluster of 32 sectors is asked for twice, not in pieces, and a
+ * file that grows asks the device for each sector of the FAT once, not once for each cluster it takes. */
+static void test_fat32_confirmed_reads_ask_twice(void)
+{
+    static uint8_t got[32u * 512u], other[512];
+    const uint32_t first = FX_RESERVED + 2u * FX_FAT_SECTORS + 8u;
+    struct fx_volume fx;
+    uint32_t i, next, last;
+
+    if (fx_open(&fx) != 0) {
+        TEST_ASSERT(0, "fixture volume allocated");
+        fx_close(&fx);
+        return;
+    }
+    for (i = 0; i < sizeof(got); i++)
+        fx.disk[first * 512u + i] = (uint8_t)(i * 7u + i / 512u);
+    fx.reads = fx.confirms = 0;
+    TEST_ASSERT_EQ(fat32_read_proved(fx.vol, first, 32u, got), 0, "a cluster of 32 sectors is read");
+    TEST_ASSERT_EQ(fx.reads + fx.confirms, 2u, "in two requests");
+    memset(other, 0x5A, sizeof(other));
+    fx.wrong_from = other;
+    fx.wrong_lba = first + 31u;
+    TEST_ASSERT_EQ(fat32_read_proved(fx.vol, first, 32u, got), 0, "and with its last sector read wrong once");
+    TEST_ASSERT_EQ(fx.wrong_lba, 0u, "which was read");
+    TEST_ASSERT_EQ(memcmp(got, fx.disk + first * 512u, sizeof(got)), 0, "it is what the device holds");
+    fx.wrong_from = (const uint8_t *)0;
+
+    fx_cold(&fx);
+    last = fat32_alloc_cluster(fx.vol);
+    TEST_ASSERT(last != 0u && last % 128u < 96u, "a cluster is taken, with 31 after it in its FAT sector");
+    fx.reads = fx.confirms = 0;
+    for (i = 1u; i < 32u; i++) {
+        next = fat32_alloc_cluster(fx.vol);
+        TEST_ASSERT_EQ(next, last + 1u, "and the next one");
+        last = next;
+    }
+    TEST_ASSERT_EQ(fx.reads + fx.confirms, 0u, "without asking the device again");
+    fx_close(&fx);
+}
+
 /* An older FAT sector, read once, changes neither the count of free clusters nor what a check finds. */
 static void test_fat32_older_fat_sector_changes_no_count(void)
 {
@@ -16328,6 +16373,7 @@ void test_register_fat32(void)
     test_suite_register_cat("FAT32: folders and the FAT are read twice", test_fat32_metadata_reads_are_confirmed,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive length read wrong once", test_fat32_hive_length_read_wrong, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: confirmed reads ask twice", test_fat32_confirmed_reads_ask_twice, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an older FAT sector changes no count",
                             test_fat32_older_fat_sector_changes_no_count, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a wrong read spares the neighbours", test_fat32_wrong_read_spares_neighbours,

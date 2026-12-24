@@ -82,7 +82,8 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
 
 #define PROVED_READS_MAX 4u      /* one that went wrong costs at most two more than the two always made */
 
-#define PROVED_PART      8u      /* sectors compared at a time */
+#define PROVED_RUN       128u    /* sectors compared at a time: the largest cluster, so a folder's is one request */
+#define PROVED_PART      8u      /* or a page's, when the memory for more is not there */
 
 /* Read `n` sectors into `buf` until it and `other`, as large, hold what two reads in a row gave. */
 static int read_proved_part(const struct fat32_volume *vol, uint32_t sector, uint32_t n, uint8_t *buf,
@@ -108,16 +109,26 @@ static int read_proved_part(const struct fat32_volume *vol, uint32_t sector, uin
 int fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
 {
     uint8_t one[512];
-    uint8_t *more = count > 1u ? (uint8_t *)kmalloc(PROVED_PART * 512u) : (uint8_t *)0;
-    uint32_t step = more ? PROVED_PART : 1u;    /* without the memory, a sector at a time */
+    uint32_t step = count < PROVED_RUN ? count : PROVED_RUN;
+    uint32_t pages = step > PROVED_PART ? (step + PROVED_PART - 1u) / PROVED_PART : 0u;
+    uint8_t *run = pages ? (uint8_t *)pmm_alloc_run(pages) : (uint8_t *)0;
+    uint8_t *more = run;
     uint32_t done, n;
     int rc = 0;
+
+    if (!run) {
+        more = count > 1u ? (uint8_t *)kmalloc(PROVED_PART * 512u) : (uint8_t *)0;
+        step = more ? PROVED_PART : 1u;         /* without that either, a sector at a time */
+    }
 
     for (done = 0; done < count && rc == 0; done += n) {
         n = count - done < step ? count - done : step;
         rc = read_proved_part(vol, sector + done, n, (uint8_t *)buf + done * 512u, more ? more : one);
     }
-    kfree(more);
+    if (run)
+        pmm_free_run(run, pages);
+    else
+        kfree(more);
     return rc;
 }
 
@@ -1095,8 +1106,14 @@ int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *sn
     uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u;
 
     if (!*have || fs != *snap_sector) {
+        const scache_entry_t *e = scache_lookup(vol, fs);
+
         *have = 0;
-        if (fat32_read_dir_sectors(vol, fs, 1u, snap) != 0)
+        /* What the cache holds is the answer whatever the device gives, so it is not asked: a file
+         * that grows takes its clusters one by one from the same sector of the FAT. */
+        if (e)
+            memcpy(snap, e->data, 512);
+        else if (fat32_read_proved(vol, fs, 1u, snap) != 0)
             return -1;
         *snap_sector = fs;
         *have = 1;

@@ -72,7 +72,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 
 | Done | Section       | Deliverable                                                       | Needs | Items |
 | :--: | ------------- | ----------------------------------------------------------------- | ----- | ----: |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    83 |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    85 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none  |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
@@ -83,7 +83,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                              | none  |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes | none  |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    55 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    57 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     5 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |    11 |
 
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=c69fb9b6edb9459f2998379ed79c6d739be850dcfa27e7b5909ca92fd60bffef -->
+<!-- track: end sha256=bd4b2df5590d4c2157266fdd2cc94c67897246b5a9b35c945b4cdf91b59f840c -->
