@@ -114,6 +114,15 @@ class Unpushed(unittest.TestCase):
             f"ALERT unpushed Many: {record.UNPUSHED_N} commit(s) only on this machine, the oldest 0 h old",
             "ALERT unpushed Old: 2 commit(s) only on this machine, the oldest 19 h old"])
 
+    def test_commits_on_another_branch_of_github_are_safe_and_named_only_after_half_a_day(self):
+        for name, ages in (("Safe", [5] * record.UNPUSHED_N), ("Waits", [13, 0]), ("Partly", [6, 6])):
+            self.checkout(name, ages)
+            on_branch = "main~1" if name == "Partly" else "main"
+            self.git(self.family / name, "update-ref", "refs/remotes/origin/waiting/s1", on_branch)
+        self.assertEqual(record.unpushed_alerts(self.family, self.now), [
+            "ALERT unpushed Partly: 1 commit(s) only on this machine, the oldest 6 h old",
+            "ALERT unpushed Waits: 2 commit(s) not on GitHub's main, the oldest 13 h old"])
+
 
 class ScratchAlerts(unittest.TestCase):
     def setUp(self):

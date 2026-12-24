@@ -409,22 +409,27 @@ def stash_alerts(listing: str, now: int, max_age: int = 3600) -> list[str]:
 # repos push promptly when it is safe or appropriate"; that night main held 64 commits, 19 h old).
 UNPUSHED_S = 4 * 3600
 UNPUSHED_N = 15
+OFF_MAIN_S = 12 * 3600      # safe on another branch of GitHub, but whoever waits for main still waits
 
 
 def unpushed_alerts(family: Path, now: int) -> list[str]:
-    """ALERT for each checkout in FAMILY whose main holds commits origin/main lacks: the oldest written UNPUSHED_S ago
-    or more, or UNPUSHED_N of them. The author date counts, because a rebase makes every committer date new."""
+    """ALERT for each checkout in FAMILY whose main holds commits no branch of GitHub has: the oldest written UNPUSHED_S
+    ago or more, or UNPUSHED_N of them. Commits that are on another branch there are safe (2026-12-24: Heliograph's 31
+    on waiting/s12 were called lost with this machine), so they are named only after OFF_MAIN_S. The author date counts,
+    because a rebase makes every committer date new."""
     alerts = []
     for repo in sorted(p.parent for p in family.glob("*/.git") if p.is_dir()):  # a worktree's .git is a file
-        dates = sh("git", "-C", str(repo), "log", "origin/main..main", "--format=%at").split()
-        if not dates:
-            continue
-        hours = (now - min(map(int, dates))) // 3600
-        if hours * 3600 < UNPUSHED_S and len(dates) < UNPUSHED_N:
-            continue
+        def ages(*unless):
+            dates = sh("git", "-C", str(repo), "log", "main", "--not", *unless, "--format=%at").split()
+            return len(dates), (now - min(map(int, dates))) // 3600 if dates else 0
+        (count, hours), said = ages("--remotes=origin"), "only on this machine"
+        if hours * 3600 < UNPUSHED_S and count < UNPUSHED_N:
+            (count, hours), said = ages("origin/main"), "not on GitHub's main"
+            if hours * 3600 < OFF_MAIN_S:
+                continue
         behind = sh("git", "-C", str(repo), "rev-list", "--count", "main..origin/main").strip()
         apart = f", and {behind} on GitHub it lacks" if behind not in ("", "0") else ""
-        alerts.append(f"ALERT unpushed {repo.name}: {len(dates)} commit(s) only on this machine, the oldest {hours} h old{apart}")
+        alerts.append(f"ALERT unpushed {repo.name}: {count} commit(s) {said}, the oldest {hours} h old{apart}")
     return alerts
 
 
