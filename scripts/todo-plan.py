@@ -297,7 +297,7 @@ def read_bodies(sections: dict, root: Path) -> None:
                 cur = by_n.get(head.n) if head.kind == "ok" else None
                 headed.add(head.n if cur else None)
                 above = above and not order
-                order = order or todo_fence.h2_title(line) == "Implementation Order"
+                order = order or todo_fence.is_order_heading(line)
             elif cur is None:
                 above = above and not (order and line.startswith("|"))
                 m = todo_fence.RELEASE_RE.match(line)

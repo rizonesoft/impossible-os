@@ -260,6 +260,8 @@ def test_rows_with_no_section_of_their_own_take_the_files_line():
         assert "Release:" not in run(root, "--check").stderr
         beta.write_text(text.replace("## Base Layer\n", "## Base Layer\n\n**Release:** later\n"))     # some prose, not the file
         assert "has no **Release:** line" in run(root, "--check").stderr
+        beta.write_text(beta.read_text().replace("## Implementation Order\n", "## Implementation Order (exports)\n"))
+        assert "has no **Release:** line" in run(root, "--check").stderr
 
 
 def test_a_roadmap_with_no_release_line_is_not_asked_for_one():

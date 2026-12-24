@@ -171,6 +171,11 @@ def section_blocks(text: str, unmasked: bool = False) -> list:
     return out
 
 
+def is_order_heading(line) -> bool:
+    """The `## Implementation Order` heading, with or without words after it, as the graph parser takes it."""
+    return (h2_title(line) or "").startswith("Implementation Order")
+
+
 RELEASE_RE = re.compile(r"^\*\*Release:\*\*[ \t]*(?P<value>.*?)\s*$")   # parser-allow: this repo's own line
 
 

@@ -625,6 +625,9 @@ Finished product sections made 1.42 follow-ups each from 9 to 16 December and 1.
   - What the reviewed section waits for comes from the plan's graph, with ranges and paths through other files
   - A shared follow-up stands after all its parents on a track, also when a join adds one further down
   - A repeated finding keeps every file and the highest level, in one batch, in a shared section and in a continuation
+  - Round 2: the rule also reads that the section's work has begun and that it holds a redesign; the command line passes its manifest on
+  - Round 2: a repeated finding records any higher level, compares whole file names, and is updated in a continuation at a stop too
+  - Not changed: a P1 whose title already waits in a shared section raises that item and is not filed twice
   - Not changed: one review with more than 8 findings files them in one section, because the limit is on joining
 - [x] Commit: `"mechanics: review follow-ups converge, and the first release is written down"`
 

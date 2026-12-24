@@ -324,7 +324,8 @@ def _dedupe(findings):
         best, other = out[at[key]], f
         if LEVEL_RANK.get(f[1], 9) < LEVEL_RANK.get(best[1], 9):
             best, other = f, best
-        more = [loc for loc in filter(None, (other[4] or "").split(", ")) if _place(loc) not in map(_place, (best[4] or "").split(", "))]
+        have = _places(best[4])
+        more = [loc for place, loc in _places(other[4]).items() if place not in have]
         out[at[key]] = (*best[:4], ", ".join(filter(None, [best[4], *more])), *best[5:])
     return out
 
@@ -505,19 +506,23 @@ def _plan():
 
 
 def _alone(findings, mode):
-    """True for findings that are work of their own and never wait behind another section's: a P1, a parity gap."""
-    return mode == "gaps" or any(f[1] == "P1" for f in findings)
+    """True for findings that are work of their own and never wait behind another section's: a P1, a parity gap, a
+    redesign."""
+    return mode == "gaps" or any(f[1] in ("P1", REDESIGN) for f in findings)
 
 
 def _takes(lines, bounds, k, n, findings, mode, reviewed):
     """THE RULE for section k taking `findings` of section n beside another section's: they need no section of their
-    own, neither does anything k holds (a P1, or the gap a plan, completion or reconciliation pass named), k is due for
-    the same release, and no pass has read it (its review would have to begin again)."""
+    own, neither does anything k holds (a P1, a redesign, or the gap a plan, completion or reconciliation pass named),
+    k is due for the same release, its work has not begun, and no pass has read it (its review would begin again)."""
     s, e = next((s, e) for j, s, e in bounds if j == k)
     own = next(((s, e) for j, s, e in bounds if j == n), None)
     mask = todo_fence.scan_text("\n".join(lines)).mask
-    held = [m for i in range(s, e) if not mask[i] for m in [re.match(r"^\s+- (P\d), (\w+) pass", lines[i])] if m]
-    return (not _alone(findings, mode) and not any(m.group(1) == "P1" or m.group(2) in GAP_KINDS for m in held)
+    table = _table(lines)
+    begun = table is None or any(r.get("n") == k and r.get("status") in ("x", "/") for r in table[2])
+    held = [m for i in range(s, e) if not mask[i] for m in [re.match(r"^\s+- (\w+), (\w+) pass", lines[i])] if m]
+    return (not begun and not _alone(findings, mode)
+            and not any(m.group(1) in ("P1", REDESIGN) or m.group(2) in GAP_KINDS for m in held)
             and (own is None or _release(lines, s, e) == _release(lines, *own)) and not reviewed(k))
 
 
@@ -615,7 +620,7 @@ def _table(lines):
     """(header index, body row indexes, parsed rows) of the Implementation Order table. The rows are the graph
     builder's own parse (every layout the corpus uses), paired with the lines in order; None when they disagree."""
     heads = _heads(lines)
-    k = next((k for k, (i, _h) in enumerate(heads) if todo_fence.h2_title(lines[i]) == "Implementation Order"), None)
+    k = next((k for k, (i, _h) in enumerate(heads) if todo_fence.is_order_heading(lines[i])), None)
     if k is None:
         return None
     start, stop = heads[k][0], heads[k + 1][0] if k + 1 < len(heads) else len(lines)
@@ -755,9 +760,19 @@ def _place(loc):
     return re.sub(r"(:[\d,\s-]+)+$", "", loc or "").strip()
 
 
+def _places(loc):
+    """{file: the place as written} for a finding's comma-joined places; a bare line number belongs to the one before."""
+    out = {}
+    for part in re.split(r",\s+(?=[^\s,]*[^\d\s,-])", loc or ""):
+        if _place(part):
+            out.setdefault(_place(part), part.strip())
+    return out
+
+
 def _note_again(lines, ranges, findings):
     """A finding whose title an open item already has is that item, for the stamp gate too. What the item does not
-    say yet goes under it: another file, or that the finding is a P1 now. True when a line was added."""
+    say yet goes under it: another file, or a higher level. An item with no level counts as blocking
+    (_blocking_items), so only a P1 is higher than it. True when a line was added."""
     mask = todo_fence.scan_text("\n".join(lines)).mask
     notes = []
     for f in findings:
@@ -769,9 +784,10 @@ def _note_again(lines, ranges, findings):
             j = i + 1
             while j < e and re.match(r"^\s+\S", lines[j]):
                 j += 1
-            text = "\n".join(lines[i:j])
-            if any(_place(loc) not in text for loc in filter(None, (f[4] or "").split(", "))) \
-                    or (f[1] == "P1" and "P1" not in _levels(lines, i, e)):
+            said = [m.group(1) for b in lines[i + 1:j] for m in [re.match(r"^\s+- \w+, .*`([^`]+)`\s*$", b)] if m]
+            known = {place for loc in said for place in _places(loc)}
+            rank = min((LEVEL_RANK.get(p, 0) for p in _levels(lines, i, e)), default=LEVEL_RANK["P2"])
+            if set(_places(f[4])) - known or LEVEL_RANK.get(f[1], 9) < rank:
                 notes.append((j, _item(f)[1]))
             break
     for j, note in sorted(set(notes), reverse=True):
@@ -1068,6 +1084,17 @@ def _next_number(domain):
         next((k for k in range(1, HARD_CAP + 1) if k not in taken), None)
 
 
+def _note_continued(path, todo, text, n, findings, dry_run):
+    """_note_again for section n's open items in the files `todo` continues in, each under its own lock."""
+    for cp, _t, _l, ok in _successors(path, todo, text) if findings else ():
+        if ok:
+            with _Locked(cp):
+                before = cp.read_text(encoding="utf-8")
+                lines = before.splitlines()
+                if _note_again(lines, [(s, e) for _k, s, e in _spawned_here(lines, n, todo)], findings) and not dry_run:
+                    _publish(cp, before, lines)
+
+
 def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode="cap", joined=False,
               manifest=None):
     """File section n's findings in the file `todo` continues in: the one holding an open follow-up of section n,
@@ -1253,7 +1280,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, manifest, d
         # A stop finding counts as filed the way the stamp counts it: an item in any state, in the section or in
         # any section it spawned, so a retry or a later stop never reopens a finding the writer already ticked.
         spawned = [(s, e) for _k, s, e in bounds if (n, None) in _parents(lines, s, e)]
-        have = _items(lines, spawned + [own]) | _continued_items(path, todo, before, n)
+        have = _items(lines, spawned + [own])
+        there = _continued_items(path, todo, before, n) - have
+        _note_continued(path, todo, before, n, [f for f in findings if _lead(f).lower() in there], dry_run)
+        have |= there
     else:
         have = _unchecked(lines, ranges)
     new = [f for f in findings if _lead(f).lower() not in have]
@@ -1403,7 +1433,7 @@ def main(argv=None):
             findings = gap_findings(a.transcript, a.gaps, a.head)
             deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings else False
         msg = file_findings(a.root, a.todo, a.section, findings,
-                            "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run, deep) \
+                            "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run, deep, a.manifest) \
             if findings else "no open finding to file"
         rc = 0
     except review_gates.Indeterminate as exc:

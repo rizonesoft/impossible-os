@@ -525,16 +525,6 @@ def test_a_follow_up_that_the_section_waits_for_does_not_take_its_findings(repo)
     assert "Allocation failure loops" in _section(after, 6) and "Allocation" not in _section(after, 5)
 
 
-def test_a_follow_up_whose_review_has_begun_takes_no_findings_of_another_section(repo):
-    root, receipt = repo
-    log = root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(json.dumps(json.loads(receipt("plan", ROUND)) | {"section": "5"}) + "\n")
-    assert rs._receipts(log, TODO, 5)                       # the fixture is a pass of section 5
-    after = _cap(root, receipt, _shared(), SMALL)
-    assert "Allocation failure loops" in _section(after, 6) and "Allocation" not in _section(after, 5)
-
-
 def test_a_shared_generation_does_not_end_the_lineages_it_holds():
     text = _todo().replace("## 3. Thing 3\n\n", "## 3. Thing 3\n\n> **Spawned-by:** section 2 (review)\n\n"
                            + "- [ ] a\n" * 10 + "\n")
@@ -653,6 +643,55 @@ def test_a_follow_up_in_the_continuation_has_the_same_rules(repo):
     lines = (root / SUCC).read_text().splitlines()
     counts = [rs._open_count(lines, s, e) for _k, s, e in rs._bounds(lines) if rs._parents(lines, s, e)]
     assert counts == [8, 3], counts
+
+
+def test_a_shared_follow_up_that_was_started_takes_no_more(repo):
+    root, _receipt = repo
+    after = _file(root, _shared(), [_find("small")])
+    row = next(b for b in after.splitlines() if b.startswith("|") and "\u00a75 " in b)
+    after = _file(root, after.replace(row, row.replace("[ ]", "[/]")), [_find("late")])
+    assert "small" in _section(after, 5) and "late" in _section(after, 6) and "late" not in _section(after, 5)
+
+
+def test_a_section_opened_for_a_redesign_is_never_shared(repo):
+    root, _receipt = repo
+    held = _shared().replace("P2, round pass", "redesign, lineage pass")
+    after = _file(root, held, [_find("small")])
+    assert "small" in _section(after, 6) and "small" not in _section(after, 5)
+    after = _file(root, _shared(), [_find("replace it", rs.REDESIGN)])
+    assert "replace it" in _section(after, 6) and "replace it" not in _section(after, 5)
+
+
+def test_the_command_reads_the_callers_manifest(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_shared())
+    rows = [json.loads(receipt("plan", ROUND)) | {"section": "5"}, json.loads(receipt("round", SMALL))]
+    (root / "manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert _run(root, "--cap") == 0
+    after = (root / TODO).read_text()
+    assert "Allocation failure loops" in _section(after, 6) and "Allocation" not in _section(after, 5)
+
+
+def test_a_repeated_stop_finding_updates_the_continuation(repo):
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    for _ in range(2):                                                   # the second filing adds nothing
+        _file(root, None, [_find("Allocation failure loops", "P1", loc="other.c:5")], mode="stop")
+        assert (root / SUCC).read_text().count("  - P1, round pass, `other.c:5`") == 1
+
+
+def test_a_level_only_rises_and_a_file_is_compared_whole():
+    def noted(item, found):
+        lines = ["- [ ] t", *item]
+        added = rs._note_again(lines, [(0, len(lines))], [found])
+        return added, rs._blocking_items(lines, 0, len(lines))
+    assert noted(["  - P3, round pass, `a.py:3`"], _find("t", "P2", loc="a.py:3")) == (True, 1)
+    assert noted(["  - P2, round pass, `a.py:3`"], _find("t", "P3", loc="a.py:9")) == (False, 1)
+    assert noted([], _find("t", "P3", loc="")) == (False, 1)              # no level counts as blocking, and stays so
+    assert noted(["  - P2, round pass, `src/a.py:1`"], _find("t", loc="a.py:1"))[0]
+    assert noted(["  - P2, round pass, `b.py:1`", "  - Recommendation: see a.py"], _find("t", loc="a.py:1"))[0]
+    assert rs._places("a.py:1, 5, b.py:2-3") == {"a.py": "a.py:1, 5", "b.py": "b.py:2-3"}
 
 
 def test_a_title_already_open_records_the_other_file_and_the_higher_level():
