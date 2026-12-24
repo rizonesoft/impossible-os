@@ -99,8 +99,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] **Commits nobody asked for**: `ixfs_start_committer()` about every 5 seconds; shutdown and restart commit and close every volume (`ixfs_seal_mounted()`) before the storage closes
 - [x] **The disk log's cursors pass only lines on the medium** (`klog_lines_durable()`), for `kernel.log` and `events.jsonl`
 - [x] **The volume lock refuses its own holder**: `ixfs_vol_lock()` fails for the thread that holds it, and the operation fails as on an I/O error
-- [x] **Host tools on version 3**: `tools/ixfs-mount` reads it with the last commit's blocks laid over their places, read-only; it writes version 2 as before
-    - Writing version 3 from a host -> XREF: `14-host-tools/TODO-02-ixfs-mount.md` §6 (item: "Refuse a read-write mount unless every metadata structure")
+- [x] **Host tools on version 3**: `tools/ixfs-mount` reads it with the last commit's blocks laid over their places; it writes nothing (`todo/answers.md` Q186)
+    - Writing version 3 from a host -> XREF: `14-host-tools/TODO-02-ixfs-mount.md` §6 (item: "A host writer for version 3 that goes through the volume's journal")
+- [x] `mkfs-ixfs` refuses a size or an offset it cannot read whole; `--offset 0x100000` was taken as 0 and replaced the disk image it was to write into (`test_mkfs_takes_no_offset_it_misreads`)
 - [x] The mount check counts a version 3 superblock with the wrong journal length as damage, and the host tool reads 128-byte inodes (its mirror was 92 bytes)
 - [x] A write that crosses 4 GiB is refused whole; it carried on at the front of the file
 - [x] A log chunk that landed only in part passes no line before its flush (`klog_chunks_durable()`)

@@ -54,9 +54,6 @@ class HostReader(unittest.TestCase):
         subprocess.run([*flags, "-o", cls.tmp / "mkfs", ROOT / "tools/mkfs-ixfs.c"], check=True, timeout=120)
         subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "read", mount / "test_ixfs_core.c",
                         mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
-        subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "writes",
-                        mount / "test_ixfs_writes.c", mount / "ixfs-core.c", mount / "ixfs-disk.c"],
-                       check=True, timeout=120)
         tree = cls.tmp / "tree"
         tree.mkdir()
         (tree / "before.txt").write_bytes(b"x" * 100)
@@ -99,11 +96,10 @@ class HostReader(unittest.TestCase):
         image[at:at + len(area)] = area
         return image
 
-    def test_a_fresh_volume_reads_and_takes_no_write(self):
+    def test_a_fresh_volume_reads(self):
         self.assertEqual(self.sb[VERSION], 3)
         out, err = self.read(self.fresh)
         self.assertIn("before.txt", out)
-        self.assertIn("read-only", out)
         self.assertEqual(err, "")
 
     def test_the_last_commit_is_read_from_the_journal(self):
@@ -125,15 +121,10 @@ class HostReader(unittest.TestCase):
         self.assertIn("before.txt", out)
         self.assertIn("journal is damaged", err)
 
-    def test_version_2_is_still_written(self):
-        image = bytearray(self.fresh)
-        image[:BLOCK] = superblock(image, **{f"_{TABLE + 1}": 2})   # 1024 entries a table block, not 1023
-        struct.pack_into("<I", image, 4, 2)
-        out, _ = self.read(image)
-        self.assertIn("read-only", out, "a version number changed by damage opened the volume to writes")
-        struct.pack_into("<I", image, 128, crc32c(image[:112]))
-        out, _ = self.read(image)
-        self.assertIn("read-write", out)
+    def test_version_2_is_read(self):
+        out, err = self.read(self.version_2())
+        self.assertIn("before.txt", out)
+        self.assertEqual(err, "")
 
     def version_2(self, change=()):
         """The fresh image as a volume of version 2, with (offset, bytes) changed."""
@@ -143,105 +134,6 @@ class HostReader(unittest.TestCase):
         for at, data in change:
             image[at:at + len(data)] = data
         return image
-
-    def test_deleting_a_file_frees_only_its_own_blocks(self):
-        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
-        listing = name // BLOCK
-        node = self.sb[9] * BLOCK + struct.unpack_from("<I", self.fresh, name - 4)[0] * 128
-        own = struct.unpack_from("<Q", self.fresh, node + 32)[0]
-        cases = {
-            "its data": ((), own),
-            "a hole longer than the metadata": (((node + 32, struct.pack("<QI", 0, self.sb[3])),), None),
-            "bytes in the inode that read as an extent":
-                (((node + 32, struct.pack("<QI", listing, 1)), (node + 80, bytes([1, 2]))), None),
-        }
-        for what, (change, freed) in cases.items():
-            with self.subTest(what=what):
-                path = self.tmp / "image"
-                path.write_bytes(self.version_2(change))
-                r = subprocess.run([self.tmp / "read", path, "0", "before.txt"], capture_output=True, text=True, timeout=8)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                image, start = path.read_bytes(), self.sb[7] * BLOCK
-                used = {b for b in range(self.sb[3])
-                        if (self.fresh[start + b // 8] & ~image[start + b // 8]) >> b % 8 & 1}
-                self.assertEqual(used, {freed} if freed else set())
-
-    def test_a_write_that_fails_is_reported_and_is_the_last(self):
-        listing = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK) // BLOCK * BLOCK
-        path = self.tmp / "image"
-        path.write_bytes(self.version_2())
-
-        def limit():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            resource.setrlimit(resource.RLIMIT_FSIZE, (listing, listing))
-
-        r = subprocess.run([self.tmp / "read", path, "0", "before.txt"], capture_output=True, text=True, timeout=8,
-                           preexec_fn=limit)
-        self.assertEqual(r.returncode, 1, "a delete whose folder was not written says it is done")
-        start = self.sb[7] * BLOCK
-        self.assertEqual(path.read_bytes()[start:start + BLOCK], self.fresh[start:start + BLOCK],
-                         "the blocks of a file its folder still names are free")
-        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
-        node = self.sb[9] * BLOCK + struct.unpack_from("<I", self.fresh, name - 4)[0] * 128
-        self.assertEqual(path.read_bytes()[node:node + 128], self.fresh[node:node + 128],
-                         "its folder still names it, and its inode is free")
-
-    def write(self, length, change=(), limit=None):
-        """Write `length` bytes over before.txt of a version 2 image: the exit code, what the writer
-        said, the file's block, its size afterwards and the image."""
-        name = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK)
-        node = self.sb[9] * BLOCK + struct.unpack_from("<I", self.fresh, name - 4)[0] * 128
-        own = struct.unpack_from("<Q", self.fresh, node + 32)[0]
-        path = self.tmp / "image"
-        path.write_bytes(self.version_2(change))
-
-        def limited():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            resource.setrlimit(resource.RLIMIT_FSIZE, ((own + 1) * BLOCK,) * 2)
-
-        r = subprocess.run([self.tmp / "read", path, "0", "before.txt", str(length)], capture_output=True, text=True,
-                           timeout=8, preexec_fn=limited if limit else None)
-        said = int(re.search(r"^wrote (-?\d+)$", r.stdout, re.M).group(1))
-        image = path.read_bytes()
-        size = [image[node + i:node + i + 8] for i in range(0, 32, 4)]
-        return r.returncode, said, own, [struct.unpack("<Q", s)[0] for s in size], image
-
-    def test_a_long_write_that_fails_part_way_is_a_failure(self):
-        code, said, own, _, image = self.write(3 * BLOCK, limit=True)
-        self.assertEqual(image[own * BLOCK:(own + 1) * BLOCK], b"w" * BLOCK, "the first block was written")
-        self.assertEqual((code, said), (1, -1), "a write that lost its second block says it is done")
-
-    def test_a_write_that_fills_the_volume_keeps_what_fits(self):
-        full = ((self.sb[7] * BLOCK, b"\xff" * BLOCK),)
-        code, said, _, sizes, _ = self.write(3 * BLOCK, full)
-        self.assertEqual((code, said), (0, BLOCK))
-        self.assertIn(BLOCK, sizes, "the file on the disk is as long as the write said")
-
-    def test_a_read_only_volume_refuses_a_change(self):
-        path = self.tmp / "image"
-        path.write_bytes(self.fresh)
-        r = subprocess.run([self.tmp / "read", path, "0", "before.txt"], capture_output=True, text=True, timeout=8)
-        self.assertIn("read-only", r.stdout)
-        self.assertIn("\ndelete -1\n", r.stdout, "a delete on a read-only volume says it is done")
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual(path.read_bytes(), self.fresh)
-
-        # and so does a write
-        r = subprocess.run([self.tmp / "read", path, "0", "before.txt", "100"], capture_output=True, text=True,
-                           timeout=8)
-        self.assertIn("\nwrote -1\n", r.stdout)
-        self.assertEqual((r.returncode, path.read_bytes()), (1, self.fresh))
-
-    def test_a_change_that_cannot_be_made_changes_nothing(self):
-        for case in ("no-bitmap", "no-such-inode", "full", "full-parent"):
-            with self.subTest(case=case):
-                path = self.tmp / "image"
-                before = self.version_2()
-                path.write_bytes(before)
-                r = subprocess.run([self.tmp / "writes", path, case], capture_output=True, text=True, timeout=30)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                if case != "full-parent":       # which made the files that fill the folder
-                    self.assertEqual(path.read_bytes(), bytes(before))
 
     def test_the_longest_folder_ends(self):
         """2^32 slots less one block, all in a hole: the reader says it cannot be read, and stops."""
@@ -407,6 +299,30 @@ class HostReader(unittest.TestCase):
         r = self.mkfs("-o", path, "-s", "8M", "--offset", str(BLOCK))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(path.stat().st_size, BLOCK + (8 << 20))
+
+    def test_mkfs_takes_no_offset_it_misreads(self):
+        path = self.tmp / "disk"
+        for offset in ("0x100000", "", "K", "1Q", "1MB", " 1M", "-1", "+1", "18446744073709551616", "17179869184G"):
+            with self.subTest(offset=offset):
+                path.write_bytes(b"d" * (9 << 20))
+                r = self.mkfs("-o", path, "-s", "8M", "--offset", offset)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("not a number of bytes", r.stderr)
+                self.assertEqual(path.read_bytes(), b"d" * (9 << 20), "the image was written over")
+        r = self.mkfs("-o", path, "-s", "0x800000")
+        self.assertEqual((r.returncode, path.stat().st_size), (1, 9 << 20))
+        # an offset of nothing is still a place in the image
+        r = self.mkfs("-o", path, "-s", "8M", "--offset", "0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(path.read_bytes()[8 << 20:], b"d" * (1 << 20))
+
+    @unittest.skipUnless(shutil.which("pkg-config") and
+                         subprocess.run(["pkg-config", "--exists", "fuse3"], timeout=20).returncode == 0,
+                         "needs libfuse3-dev")
+    def test_the_mount_builds(self):
+        subprocess.run(["make", "-s", "-C", ROOT / "tools/ixfs-mount", f"OUTDIR={self.tmp}/host",
+                        "CFLAGS=-O2 -Wall -Wextra -Werror -std=c11 -D_FILE_OFFSET_BITS=64"], check=True, timeout=120)
+        self.assertTrue((self.tmp / "host/ixfs-mount").exists())
 
     def test_mkfs_refuses_what_it_cannot_hold(self):
         r = self.mkfs("-o", self.tmp / "big", "-s", "33G")

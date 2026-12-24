@@ -70,10 +70,17 @@ struct fx_volume {
     uint32_t             fault_seen;        /* writes of that LBA so far */
     uint64_t             wrong_lba;         /* one read of it gives 0 in its byte wrong_at, without an error; */
     uint32_t             wrong_at;          /* 0 = none */
+    uint8_t              wrong_as;          /* the value given in place of 0 */
+    uint32_t             wrong_more;        /* and in how many bytes after it */
+    uint32_t             wrong_skip;        /* reads of it to let through right first */
     int                  wrong_waits;       /* and not before its next write */
     int                  fault_reads;       /* from its first failed write on, its reads fail too; */
 #define FX_READ_ONCE 2                      /* or only until the next write of that LBA */
     uint32_t             writes;            /* device writes that landed */
+    uint64_t             paired_lba;        /* the read before, when the same one again confirms it: */
+    uint32_t             paired_count;      /* the driver reads the FAT and folders until two agree. */
+    int                  paired_skip;       /* A pair is one read to every count and skip below, */
+    uint32_t             confirms;          /* and its second half is counted here */
     uint32_t             reads;             /* device reads served */
     uint32_t             data_reads;        /* of them, reads of the data area */
     uint64_t             watch_lo, watch_hi; /* sectors [lo, hi) whose reads are counted, */
@@ -121,27 +128,42 @@ static void fx_watch_io(struct fx_volume *fx)
 static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
 {
     struct fx_volume *fx = (struct fx_volume *)data;
+    const int confirms = fx->paired_count == count && fx->paired_lba == lba;
+    const int let_through = confirms && fx->paired_skip;
 
     fx_watch_io(fx);
+    fx->paired_count = 0;
+    fx->paired_skip = 0;
     if (lba + count > fx->sectors)
         return -1;
-    if (lba < fx->watch_hi && lba + count > fx->watch_lo) {
+    if (!confirms && lba < fx->watch_hi && lba + count > fx->watch_lo) {
         fx->watch_sectors += count;
         fx->watch_calls++;
     }
-    if (fx->fail_read_lba >= lba && fx->fail_read_lba < lba + count) {
+    if (!let_through && fx->fail_read_lba >= lba && fx->fail_read_lba < lba + count) {
         if (fx->fail_read_skip == 0) {
             if (fx->fail_read_once)
                 fx->fail_read_lba = FX_NO_FAULT;
             return -1;
         }
         fx->fail_read_skip--;
+        fx->paired_skip = 1;
     }
     memcpy(buf, fx->disk + lba * 512u, (size_t)count * 512u);
     if (fx->wrong_lba != 0 && !fx->wrong_waits && fx->wrong_lba >= lba && fx->wrong_lba < lba + count) {
-        ((uint8_t *)buf)[(fx->wrong_lba - lba) * 512u + fx->wrong_at] = 0;
-        fx->wrong_lba = 0;
+        if (fx->wrong_skip != 0) {
+            fx->wrong_skip--;
+        } else {
+            memset((uint8_t *)buf + (fx->wrong_lba - lba) * 512u + fx->wrong_at, fx->wrong_as, 1u + fx->wrong_more);
+            fx->wrong_lba = 0;
+        }
     }
+    if (confirms) {
+        fx->confirms++;
+        return 0;
+    }
+    fx->paired_lba = lba;
+    fx->paired_count = count;
     fx->reads++;
     if (lba >= FX_RESERVED + 2u * FX_FAT_SECTORS)
         fx->data_reads++;
@@ -153,6 +175,7 @@ static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
     struct fx_volume *fx = (struct fx_volume *)data;
 
     fx_watch_io(fx);
+    fx->paired_count = 0;
     if (lba < fx->watch_hi && lba + count > fx->watch_lo)
         fx->watch_writes += count;
 
@@ -6057,6 +6080,7 @@ static void fx_cold(struct fx_volume *fx)
     scache_invalidate(fx->vol);
     fat32_dir_cache_invalidate(fx->vol);
     fx->vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+    fx->paired_count = 0;
 }
 
 /* A FAT that cannot be read is an error, never the end of a chain. An
@@ -7791,7 +7815,7 @@ static void test_fat32_alloc_stops_on_unreadable_fat(void)
 
 /* With the sector cache full of dirty sectors whose write-back fails, a FAT
  * sector cannot be cached and is read around the cache; an allocation still
- * reads it once, not once per entry. */
+ * reads each once, not once per entry, and the one it takes from twice more. */
 static void test_fat32_alloc_reads_fat_sector_once_uncached(void)
 {
     struct fx_volume fx;
@@ -7818,7 +7842,7 @@ static void test_fat32_alloc_reads_fat_sector_once_uncached(void)
     TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 0u,
                    "the allocation cannot be recorded through the stuck cache, so none is made");
     fx.fail_write_lba = FX_NO_FAULT;
-    TEST_ASSERT(fx.watch_sectors <= 3u, "after reading each FAT sector once (and the found entry's to record it)");
+    TEST_ASSERT(fx.watch_sectors <= 4u, "each FAT sector is read once, the found one also to prove and to record it");
     fx_close(&fx);
 }
 
@@ -14795,6 +14819,158 @@ static void test_fat32_hive_hidden_once(void)
     TEST_ASSERT_EQ(bad, 0u, "each step before");
 }
 
+/* One change of a volume beside a neighbour whose entry, or whose link in the FAT, reads wrong
+ * once, at each read of its sector in turn. */
+static int fx_change_beside(struct fx_volume *fx, uint32_t op)
+{
+    struct fat32_file f;
+    static uint8_t data[600];
+
+    switch (op) {
+    case 0:
+        return fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, "NEW.TXT");
+    case 1:
+        return fat32_create_file_vol(fx->vol, FX_ROOT_CLUSTER, "a new long name.text");
+    case 2:
+        return fat32_delete_file_vol(fx->vol, FX_ROOT_CLUSTER, "TARGET.TXT");
+    case 3:
+        return fat32_rename_vol(fx->vol, FX_ROOT_CLUSTER, "TARGET.TXT", "OTHER.TXT", 0);
+    case 4:
+        return fat32_truncate(fx->vol, FX_ROOT_CLUSTER, "TARGET.TXT", 0);
+    case 5:
+        if (fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, "TARGET.TXT", &(struct fat32_dirent_loc){0}) != 1)
+            return -1;
+        return fx_set_attr(fx, "TARGET.TXT", FAT32_ATTR_HIDDEN);
+    default:
+        if (fat32_dir_lookup(fx->vol, FX_ROOT_CLUSTER, "TARGET.TXT", &(struct fat32_dirent_loc){0}) != 1)
+            return -1;
+        fx_file_from_entry(fx, "TARGET.TXT", &f);
+        return vfs_write(&f.node, 0, sizeof(data), data) == (int)sizeof(data) ? 0 : -1;
+    }
+}
+
+/* Finding a name in a folder nothing is cached of reads every sector of the FAT and of the folder
+ * twice in a row, and a file's data once. */
+static void test_fat32_metadata_reads_are_confirmed(void)
+{
+    struct fat32_dirent_loc loc;
+    static uint8_t data[512];
+    struct fat32_file f;
+    struct fx_volume fx;
+
+    if (fx_open(&fx) != 0) {
+        TEST_ASSERT(0, "fixture volume allocated");
+        fx_close(&fx);
+        return;
+    }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "FILE.TXT"), 0, "file created");
+    fx_file_from_entry(&fx, "FILE.TXT", &f);
+    TEST_ASSERT_EQ(vfs_write(&f.node, 0, sizeof(data), data), (int)sizeof(data), "and written");
+    fx_cold(&fx);
+    fx.reads = 0;
+    fx.confirms = 0;
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "FILE.TXT", &loc), 1, "the name is found");
+    TEST_ASSERT(fx.reads != 0, "from the device");
+    TEST_ASSERT_EQ(fx.confirms, fx.reads, "each read of it made twice");
+    fx.confirms = 0;
+    TEST_ASSERT_EQ(vfs_read(&f.node, 0, sizeof(data), data), (int)sizeof(data), "the data is read");
+    TEST_ASSERT_EQ(fx.confirms, 0u, "once");
+    fx_close(&fx);
+}
+
+static void test_fat32_wrong_read_spares_neighbours(void)
+{
+    static const uint8_t as[3] = { 0xE5, 0x00, 0x00 };
+    uint32_t op, how, nth, fired = 0, lost = 0, refused = 0, bad = 0;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    for (op = 0; op < 7u; op++) {
+        for (how = 0; how < 3u; how++) {
+            for (nth = 0; nth < 24u; nth++) {
+                struct fat32_dirent_loc loc;
+                struct fx_volume fx;
+                uint8_t entry[32], link[4];
+                uint64_t entry_at, link_at;
+                int hit;
+
+                if (fx_open(&fx) != 0) {
+                    TEST_ASSERT(0, "fixture volume allocated");
+                    fx_close(&fx);
+                    return;
+                }
+                bad += fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "TARGET.TXT") != 0;
+                bad += fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT") != 0;
+                bad += fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT", &loc) != 1;
+                fx_cold(&fx);
+                entry_at = (uint64_t)cluster_to_sector(fx.vol, loc.cluster) * 512u + loc.byte_offset;
+                link_at = (uint64_t)FX_RESERVED * 512u + fx_first_cluster(&loc) * 4u;
+                memcpy(entry, fx.disk + entry_at, sizeof(entry));
+                memcpy(link, fx.disk + link_at, sizeof(link));
+                fx.vol->fsinfo_next_free = 2u;
+                fx.wrong_at = (uint32_t)((how == 2u ? link_at : entry_at) % 512u);
+                fx.wrong_as = as[how];
+                fx.wrong_more = how == 2u ? 3u : 0u;    /* the whole link: free */
+                fx.wrong_skip = nth;
+                fx.wrong_lba = (how == 2u ? link_at : entry_at) / 512u;
+                refused += fx_change_beside(&fx, op) != 0;
+                hit = fx.wrong_lba == 0;
+                fx.wrong_lba = 0;
+                fx_cold(&fx);
+                lost += memcmp(entry, fx.disk + entry_at, sizeof(entry)) != 0 ||
+                        memcmp(link, fx.disk + link_at, sizeof(link)) != 0 ||
+                        fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT", &loc) != 1;
+                fx_close(&fx);
+                fired += hit != 0;
+                if (!hit)
+                    break;              /* the change reads that sector no more often */
+            }
+        }
+    }
+    TEST_ASSERT(fired >= 28u, "every change met a wrong read, and in the read that confirms it");
+    TEST_ASSERT_EQ(refused, 0u, "and went through all the same");
+    TEST_ASSERT_EQ(lost, 0u, "no neighbour lost its entry, its cluster or its name");
+    TEST_ASSERT_EQ(bad, 0u, "each step before");
+}
+
+/* The one file of a hive is a newer system's, and the length its folder gives for it reads short
+ * once: it seems too short to be a hive, so nothing would hold a save from writing over it. */
+static void test_fat32_hive_length_read_wrong(void)
+{
+    static struct hx_fixture h;
+    static uint8_t was[4096], now[4096];
+    struct fat32_dirent_loc loc;
+    uint8_t held = 9, stale = 9;
+    uint32_t nth, fired = 0, bad = 0;
+
+    TEST_KLOG_SUPPRESS("hive");
+    for (nth = 0; nth < 8u; nth++) {
+        if (hx_open(&h) != 0)
+            return;
+        bad += hx_save(&h, 'O') != 0;
+        (void)vfs_unlink(h.log[0]);
+        (void)vfs_unlink(h.log[1]);
+        hx_set_version(h.hive, 99u);
+        bad += hx_read(h.hive, 0, sizeof(was), was) != (int)sizeof(was);
+        bad += fat32_dir_lookup(h.fx.vol, FX_ROOT_CLUSTER, h.hive + 3, &loc) != 1;
+        fx_cold(&h.fx);
+        h.fx.wrong_lba = cluster_to_sector(h.fx.vol, loc.cluster) + loc.byte_offset / 512u;
+        h.fx.wrong_at = loc.byte_offset % 512u + 29u;       /* the length's second byte */
+        h.fx.wrong_skip = nth;
+        TEST_ASSERT(hx_save(&h, 'R') != 0, "a save over a newer system's hive is refused");
+        fired += h.fx.wrong_lba == 0;
+        h.fx.wrong_lba = 0;
+        h.fx.wrong_skip = 0;
+        fx_cold(&h.fx);
+        bad += hx_read(h.hive, 0, sizeof(now), now) != (int)sizeof(now);
+        TEST_ASSERT(__builtin_memcmp(was, now, sizeof(was)) == 0, "and the hive is as it was");
+        (void)hx_load(&h, &held, &stale);
+        TEST_ASSERT(held != 0, "and still held at the next start");
+        hx_close(&h);
+    }
+    TEST_ASSERT(fired >= 2u, "with a listing read wrong in turn");
+    TEST_ASSERT_EQ(bad, 0u, "each step before");
+}
+
 /* The file a cut save made of its own is all there is of the hive, and a setting in it reads wrong
  * once, so it seems no hive. Replacing it frees its name for a moment, in a write of its own on
  * this file system: the save reads it again, finds that it differs, and refuses. */
@@ -15875,6 +16051,11 @@ void test_register_fat32(void)
                             test_fat32_hive_newer_journal_read_wrong, TEST_CAT_FS);
     test_suite_register_cat("FAT32: the mark of a hive journal keeps its journal",
                             test_fat32_hive_mark_keeps_its_journal, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: folders and the FAT are read twice", test_fat32_metadata_reads_are_confirmed,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a hive length read wrong once", test_fat32_hive_length_read_wrong, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a wrong read spares the neighbours", test_fat32_wrong_read_spares_neighbours,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive file hidden by one wrong read", test_fat32_hive_hidden_once,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: hive saves that fail in a row", test_fat32_hive_failed_saves_in_a_row,

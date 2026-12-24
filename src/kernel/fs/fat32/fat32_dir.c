@@ -206,7 +206,7 @@ static int sfn_scan_claims(struct fat32_volume *vol, uint32_t dir_cluster,
         uint32_t i;
 
         if (fat32_chain_visit(vol, cur_cluster, &walk) != 0 ||
-            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cur_cluster),
+            fat32_read_dir_sectors(vol, cluster_to_sector(vol, cur_cluster),
                                      vol->bpb.sectors_per_cluster, cluster_buf) != 0)
             goto out;
 
@@ -432,7 +432,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         uint32_t i;
         int scrubbed = 0;
 
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
+        if (fat32_read_dir_sectors(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0) {
             kfree(cluster_buf);
             return -1;
@@ -807,7 +807,7 @@ static int dir_lookup(struct fat32_volume *vol, uint32_t dir_cluster, const char
     while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
         uint32_t i;
 
-        if (fat32_read_sectors_multi(vol, cluster_to_sector(vol, cur_cluster),
+        if (fat32_read_dir_sectors(vol, cluster_to_sector(vol, cur_cluster),
                                      vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0)
             goto out;
@@ -1467,7 +1467,7 @@ static int dir_fill(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t clu
             end_sector = (last + 511u) / 512u;
             sector = cluster_to_sector(vol, cluster) + first_sector;
             if (end_sector > first_sector &&
-                fat32_read_sectors_multi(vol, sector, end_sector - first_sector,
+                fat32_read_dir_sectors(vol, sector, end_sector - first_sector,
                                          cluster_buf + first_sector * 512u) != 0) {
                 rc = -1;
                 goto done;
@@ -2347,7 +2347,7 @@ static int fat32_find_own_entry(struct fat32_volume *vol, struct fat32_file *f, 
         for (si = 0; si < total; si += FAT32_OWN_WALK_SECTORS) {
             uint32_t n = (total - si < FAT32_OWN_WALK_SECTORS) ? total - si : FAT32_OWN_WALK_SECTORS, k;
 
-            if (fat32_read_sectors_multi(vol, sec + si, n, run) != 0)
+            if (fat32_read_dir_sectors(vol, sec + si, n, run) != 0)
                 goto out;
             for (k = 0; k < n; k++) {
                 const uint8_t *s512 = run + k * 512u;
@@ -2439,7 +2439,7 @@ int fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf
                     uint32_t *sector_out, uint32_t *off_out)
 {
     if (own_place(vol, f, sector_out, off_out)) {
-        if (fat32_read_sectors_multi(vol, *sector_out, 1, buf) != 0)
+        if (fat32_read_dir_sectors(vol, *sector_out, 1, buf) != 0)
             return -1;
         if (dirent_is_file(buf, *off_out, f))
             return 0;
@@ -2503,7 +2503,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
         f->dirent_offset < vol->bpb.sectors_per_cluster * 512u && (f->dirent_offset & 31u) == 0) {
         sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
         off = f->dirent_offset % 512u;
-        if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0 && dirent_is_file(buf, off, f)) {
+        if (fat32_read_dir_sectors(vol, sector, 1, buf) == 0 && dirent_is_file(buf, off, f)) {
             de = (struct fat32_dir_entry *)&buf[off];
             kept = (uint8_t)(de->attr & (FAT32_ATTR_HIDDEN | FAT32_ATTR_SYSTEM));
             kfree(buf);

@@ -1135,6 +1135,10 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 12: a name is owed by the file's own run of slots, not by any run with its checksum; truncate and set-attributes ask it too (`FAT32: changes need the whole name`)
 - [x] Round 12: a FAT sector's failed write is judged again by the bytes the device holds (`FAT32: an owed free fails no other close`)
 - [x] Round 12: a replace asks for a repair only over its own debts (`test_fat32_replace_asks_no_repair_for_others`)
+- [x] A sector of the FAT or a folder is used only when two reads of it agree (`fat32_read_dir_sectors`, `fat32_read_sector`; `FAT32: a wrong read spares the neighbours`)
+  - FAT has no checksum, and one changed entry rewrites the whole sector: a neighbour read wrong once was written back wrong.
+  - Every lookup, listing, change and repair reads through these two, so none decides on a single read; a scan of the FAT for a free cluster confirms the one it takes.
+  - Not covered: two reads wrong in the same way, and a file's own bytes read to fill a partly written sector.
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

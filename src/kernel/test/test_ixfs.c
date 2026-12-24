@@ -7008,9 +7008,9 @@ static int ixfs_hv_lay_out(reg_key_t *key, const char *file, uint32_t layout, ui
 /* No save loses the last state, whatever it finds beside the hive (Q182). From each layout above,
  * a save of one value more is cut at each of its device writes in turn; and again with one of its
  * reads, each in turn, giving one wrong byte: in the first page, in the hive's header within a
- * journal, or in the settings, cut in most layouts at every seventh write. However
- * it ends, a load after the power comes back has the state before,
- * or the new one; when the save said it was done, the new one, also with any one file lost. */
+ * journal, or in the settings, cut in nine layouts at every 16th write and in five at every
+ * fifth. However it ends, a load after the power comes back has the state before, or the new
+ * one; when the save said it was done, the new one, also with any one file lost. */
 static void test_hive_save_loses_nothing(void)
 {
     enum { BLOCKS = 192, FILE_MAX = 65536 };

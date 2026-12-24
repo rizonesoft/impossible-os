@@ -72,18 +72,18 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 
 | Done | Section       | Deliverable                                                       | Needs | Items |
 | :--: | ------------- | ----------------------------------------------------------------- | ----- | ----: |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    73 |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    76 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none  |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |    42 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |    43 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                | none  |     9 |
 | [ ]  | `D05 T06 §13` | Extents Past the Inode                                            | none  |     2 |
 | [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                              | none  |     2 |
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                              | none  |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes | none  |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    48 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    49 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     5 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     6 |
 
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=7f875e346c94be2a03c99b4208ea13b583b8975f0122a082b0ecc309b8a845ed -->
+<!-- track: end sha256=cc03ed61c896cb50e72ac42998c4a974f0c369faa6abef37e90c369186dece31 -->

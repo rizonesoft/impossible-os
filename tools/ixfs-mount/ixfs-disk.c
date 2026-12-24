@@ -1,7 +1,7 @@
 /* ============================================================================
- * ixfs-disk.c -- Platform-abstracted raw disk/image I/O with GPT parsing
+ * ixfs-disk.c -- Reads a raw disk or image, with GPT parsing
  *
- * Linux: open() + pread() / pwrite()
+ * The image is opened for reading: nothing here can change it.
  * ============================================================================ */
 
 #define _POSIX_C_SOURCE 200809L
@@ -113,8 +113,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
     uint64_t start_lba, sector_count;
     ixfs_disk_ctx_t *disk;
 
-    fp = fopen(path, "r+b");
-    if (!fp) fp = fopen(path, "rb");
+    fp = fopen(path, "rb");
     if (!fp)
         return NULL;
 
@@ -169,31 +168,11 @@ int disk_read_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
     return 0;
 }
 
-int disk_write_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
-                       const void *buf)
-{
-    uint64_t byte_offset = disk->part_offset + lba * SECTOR_SIZE;
-    uint64_t byte_count = (uint64_t)count * SECTOR_SIZE;
-
-    if (lba * SECTOR_SIZE + byte_count > disk->part_size)
-        return -1;
-
-    if (fseeko(disk->fp, (off_t)byte_offset, SEEK_SET) != 0)
-        return -1;
-
-    if (fwrite(buf, byte_count, 1, disk->fp) != 1)
-        return -1;
-
-    return 0;
-}
-
 void disk_close(ixfs_disk_ctx_t *disk)
 {
     if (!disk)
         return;
-    if (disk->fp) {
-        fflush(disk->fp);
+    if (disk->fp)
         fclose(disk->fp);
-    }
     free(disk);
 }

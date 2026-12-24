@@ -534,10 +534,13 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `912083d52`: a start keeps the last save when the newest journal reads wrong once (`Hive: a journal read wrong at a start loads the last save`)
 - [x] Completion at `912083d52`: a newer system's hive under a journal that claims no page, or behind an older sector, holds the hive (`Hive: a newer system's hive read wrong is kept`)
 - [x] Completion at `889c168eb`: a mark is written with its whole page, so no sector of a journal is read back for it (`FAT32: the mark of a hive journal keeps its journal`)
-- [x] Completion at `889c168eb`: a name is absent only when two listings lack it, the second read from the device (`FAT32: a hive file hidden by one wrong read`)
+- [x] Completion at `889c168eb`: a name is absent only when a folder read twice alike lacks it (`FAT32: a hive file hidden by one wrong read`)
 - [x] Completion at `889c168eb`: this section and the registry page say that a read that differs once is read again, and only a file that keeps differing holds the hive
 - [x] A folder that was not read for want of memory blames no hive file (`HIVE_NO_MEMORY`; `a start short of memory blames no file`)
 - [x] `no save loses the last state` fits the suite's time limit: every write cut with sound reads, and every read wrong with a rotating part of the cuts; the run names its slowest suites
+- [x] Completion at `584c17ced`: a hive's length read wrong once hides no newer hive; FAT32 confirms every folder read (`FAT32: a hive length read wrong once`)
+- [x] Completion at `584c17ced`: a folder sector read wrong once costs no neighbour its entry (`FAT32: a wrong read spares the neighbours`)
+- [x] Completion at `584c17ced`: Q182, the test's comment and the registry page say how the cuts rotate and when a differing read refuses a save
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

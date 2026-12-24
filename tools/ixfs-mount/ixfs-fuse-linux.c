@@ -3,7 +3,7 @@
  *
  * Usage:
  *   ixfs-mount <image>:<partition> <mountpoint>
- *   ixfs-mount build/system-disk.img:2 /mnt/ixfs
+ *   ixfs-mount build/system-disk.img:3 /mnt/ixfs
  *
  * Unmount:
  *   fusermount -u /mnt/ixfs
@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -98,14 +99,10 @@ static int ixfs_fuse_getattr(const char *path, struct stat *st,
     st->st_ctime = inode.i_ctime;
 
     if (inode.i_mode & IXFS_S_DIR) {
-        st->st_mode = S_IFDIR | 0755;
+        st->st_mode = S_IFDIR | 0555;
     } else {
-        st->st_mode = S_IFREG | 0644;
+        st->st_mode = S_IFREG | 0444;
     }
-
-    /* If bitmap loaded (R/W mode), allow writes */
-    if (g_vol->bitmap)
-        st->st_mode |= 0200; /* owner write */
 
     return 0;
 }
@@ -168,9 +165,7 @@ static int ixfs_fuse_open(const char *path, struct fuse_file_info *fi)
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
 
-    /* Allow R/W -- write ops check bitmap availability */
-    (void)fi;
-    return 0;
+    return (fi->flags & O_ACCMODE) == O_RDONLY ? 0 : -EROFS;
 }
 
 static int ixfs_fuse_read(const char *path, char *buf, size_t size,
@@ -196,188 +191,11 @@ static int ixfs_fuse_read(const char *path, char *buf, size_t size,
     return (int)n;
 }
 
-static int ixfs_fuse_write(const char *path, const char *buf, size_t size,
-                           off_t offset, struct fuse_file_info *fi)
-{
-    struct ixfs_inode inode;
-    uint32_t ino;
-    int64_t n;
-
-    (void)fi;
-
-    if (!g_vol->bitmap)
-        return -EROFS;
-
-    ino = resolve_path(path);
-    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
-        return ino == 0 ? -ENOENT : -EIO;
-
-    if (ixfs_read_inode(g_vol, ino, &inode) != 0)
-        return -EIO;
-
-    n = ixfs_write_data(g_vol, ino, &inode, (uint64_t)offset, buf, (uint64_t)size);
-    if (n < 0)
-        return -EIO;
-
-    return (int)n;
-}
-
-static int ixfs_fuse_create(const char *path, mode_t mode,
-                            struct fuse_file_info *fi)
-{
-    char parent_path[1024];
-    const char *name;
-
-    (void)mode;
-    (void)fi;
-
-    if (!g_vol->bitmap) return -EROFS;
-
-    /* Split path into parent + name */
-    strncpy(parent_path, path, sizeof(parent_path) - 1);
-    parent_path[sizeof(parent_path) - 1] = '\0';
-    char *slash = strrchr(parent_path, '/');
-    if (!slash) return -EINVAL;
-    name = slash + 1;
-    if (slash == parent_path)
-        parent_path[1] = '\0'; /* root */
-    else
-        *slash = '\0';
-
-    uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
-        return parent_ino == 0 ? -ENOENT : -EIO;
-
-    struct ixfs_inode parent_inode;
-    if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
-
-    uint32_t new_ino = ixfs_create(g_vol, parent_ino, &parent_inode, name, IXFS_S_FILE);
-    if (new_ino == 0) return -ENOSPC;
-
-    return 0;
-}
-
-static int ixfs_fuse_mkdir(const char *path, mode_t mode)
-{
-    char parent_path[1024];
-    const char *name;
-
-    (void)mode;
-
-    if (!g_vol->bitmap) return -EROFS;
-
-    strncpy(parent_path, path, sizeof(parent_path) - 1);
-    parent_path[sizeof(parent_path) - 1] = '\0';
-    char *slash = strrchr(parent_path, '/');
-    if (!slash) return -EINVAL;
-    name = slash + 1;
-    if (slash == parent_path)
-        parent_path[1] = '\0';
-    else
-        *slash = '\0';
-
-    uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
-        return parent_ino == 0 ? -ENOENT : -EIO;
-
-    struct ixfs_inode parent_inode;
-    if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
-
-    uint32_t new_ino = ixfs_create(g_vol, parent_ino, &parent_inode, name, IXFS_S_DIR);
-    if (new_ino == 0) return -ENOSPC;
-
-    return 0;
-}
-
-static int ixfs_fuse_unlink(const char *path)
-{
-    char parent_path[1024];
-    const char *name;
-
-    if (!g_vol->bitmap) return -EROFS;
-
-    strncpy(parent_path, path, sizeof(parent_path) - 1);
-    parent_path[sizeof(parent_path) - 1] = '\0';
-    char *slash = strrchr(parent_path, '/');
-    if (!slash) return -EINVAL;
-    name = slash + 1;
-    if (slash == parent_path)
-        parent_path[1] = '\0';
-    else
-        *slash = '\0';
-
-    uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
-        return parent_ino == 0 ? -ENOENT : -EIO;
-
-    struct ixfs_inode parent_inode;
-    if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
-
-    return ixfs_delete(g_vol, parent_ino, &parent_inode, name);
-}
-
-static int ixfs_fuse_rmdir(const char *path)
-{
-    return ixfs_fuse_unlink(path); /* ixfs_delete checks empty dirs */
-}
-
-static int ixfs_fuse_rename(const char *from, const char *to, unsigned int flags)
-{
-    char parent_path[1024];
-    const char *old_name, *new_name;
-
-    (void)flags;
-    if (!g_vol->bitmap) return -EROFS;
-
-    /* Only same-directory rename for now */
-    strncpy(parent_path, from, sizeof(parent_path) - 1);
-    parent_path[sizeof(parent_path) - 1] = '\0';
-    char *slash = strrchr(parent_path, '/');
-    if (!slash) return -EINVAL;
-    old_name = slash + 1;
-    if (slash == parent_path)
-        parent_path[1] = '\0';
-    else
-        *slash = '\0';
-
-    /* Extract new_name from 'to' */
-    new_name = strrchr(to, '/');
-    if (new_name) new_name++; else new_name = to;
-
-    uint32_t parent_ino = resolve_path(parent_path);
-    if (parent_ino == 0 || parent_ino == IXFS_LOOKUP_ERROR)
-        return parent_ino == 0 ? -ENOENT : -EIO;
-
-    struct ixfs_inode parent_inode;
-    if (ixfs_read_inode(g_vol, parent_ino, &parent_inode) != 0) return -EIO;
-
-    return ixfs_rename(g_vol, parent_ino, &parent_inode, old_name, new_name);
-}
-
-static int ixfs_fuse_truncate(const char *path, off_t size,
-                              struct fuse_file_info *fi)
-{
-    (void)fi;
-    (void)size;
-    (void)path;
-    if (!g_vol->bitmap) return -EROFS;
-    /* Truncation not implemented yet -- silently succeed for zero-length truncate */
-    if (size == 0) return 0;
-    return -ENOSYS;
-}
-
 static const struct fuse_operations ixfs_fuse_ops = {
     .getattr  = ixfs_fuse_getattr,
     .readdir  = ixfs_fuse_readdir,
     .open     = ixfs_fuse_open,
     .read     = ixfs_fuse_read,
-    .write    = ixfs_fuse_write,
-    .create   = ixfs_fuse_create,
-    .mkdir    = ixfs_fuse_mkdir,
-    .unlink   = ixfs_fuse_unlink,
-    .rmdir    = ixfs_fuse_rmdir,
-    .rename   = ixfs_fuse_rename,
-    .truncate = ixfs_fuse_truncate,
 };
 
 /* --- Main --- */
@@ -388,8 +206,8 @@ static void usage(const char *prog)
         "Usage: %s <image>:<partition> <mountpoint> [FUSE options]\n"
         "\n"
         "Examples:\n"
-        "  %s build/system-disk.img:2 /mnt/ixfs\n"
-        "  %s /dev/sdb:2 /mnt/ixfs\n"
+        "  %s build/system-disk.img:3 /mnt/ixfs\n"
+        "  %s /dev/sdb:3 /mnt/ixfs\n"
         "\n"
         "Unmount: fusermount -u /mnt/ixfs\n",
         prog, prog, prog);
@@ -445,20 +263,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    /* Load bitmap for R/W support; version 3 refuses, and is mounted read-only */
-    if (ixfs_load_bitmap(g_vol) == 0) {
-        fprintf(stderr, "IXFS: \"%s\" v%u, %llu blocks (R/W) -- mounting at %s\n",
-                g_vol->sb.s_volume_name,
-                g_vol->sb.s_version,
-                (unsigned long long)g_vol->sb.s_total_blocks,
-                argv[2]);
-    } else {
-        fprintf(stderr, "IXFS: \"%s\" v%u, %llu blocks (read-only) -- mounting at %s\n",
-                g_vol->sb.s_volume_name,
-                g_vol->sb.s_version,
-                (unsigned long long)g_vol->sb.s_total_blocks,
-                argv[2]);
-    }
+    fprintf(stderr, "IXFS: \"%s\" v%u, %llu blocks (read-only) -- mounting at %s\n",
+            g_vol->sb.s_volume_name, g_vol->sb.s_version,
+            (unsigned long long)g_vol->sb.s_total_blocks, argv[2]);
 
     /* Build FUSE args */
     args = (struct fuse_args)FUSE_ARGS_INIT(0, NULL);
@@ -466,7 +273,7 @@ int main(int argc, char *argv[])
     fuse_opt_add_arg(&args, argv[2]);
     fuse_opt_add_arg(&args, "-s");      /* the volume and its file position are one state: one call at a time */
     fuse_opt_add_arg(&args, "-o");
-    fuse_opt_add_arg(&args, g_vol->bitmap ? "default_permissions" : "default_permissions,ro");
+    fuse_opt_add_arg(&args, "default_permissions,ro");
     /* Forward any extra FUSE options from argv[3..] */
     for (int i = 3; i < argc; i++)
         fuse_opt_add_arg(&args, argv[i]);

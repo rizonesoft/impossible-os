@@ -80,6 +80,27 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
     }
 }
 
+#define PROVED_READS_MAX 4u      /* one that went wrong costs at most two more than the two always made */
+
+/* Read `count` sectors of the FAT or of a folder until two reads of the device in a row agree: 0,
+ * or -1 when none did or one failed. FAT has no checksum, one sector holds entries or links of
+ * many files, and changing one writes all of them back. So one read that went wrong would cost
+ * files the change is not of. Two reads wrong in the same way are not seen. */
+static int read_proved(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
+{
+    uint32_t reads, last = 0, sum;
+
+    for (reads = 0; reads < PROVED_READS_MAX; reads++) {
+        if (blkdev_read(vol->dev, sector, count, buf) != 0)
+            return -1;
+        sum = kcrc32c(buf, (uint64_t)count * 512u);
+        if (reads != 0 && sum == last)
+            return 0;
+        last = sum;
+    }
+    return -1;
+}
+
 /* Mark the volume in use on the device: FAT[1] bit 27 cleared in every FAT
  * copy, read from and written to the device directly. Going through the cache
  * would carry the cached FAT sector's pending changes out with it, ahead of the
@@ -99,7 +120,7 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
         uint32_t sector = sector0 + fi * vol->bpb.fat_size_sectors;
         uint32_t entry;
 
-        if (blkdev_read(vol->dev, sector, 1, buf) != 0)
+        if (read_proved(vol, sector, 1u, buf) != 0)
             return -1;
         memcpy(&entry, buf + 4, sizeof(entry));
         entry &= ~FAT32_CLEAN_SHUTDOWN_BIT;
@@ -280,6 +301,17 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
             }
         }
 
+        /* A repair writes the whole of one copy over the other. */
+        if (differ && fix) {
+            if (read_proved(vol, fat1_base + s, 1u, buf1) != 0 || read_proved(vol, fat2_base + s, 1u, buf2) != 0) {
+                klog(LOG_WARN, "fat32", "FAT compare: sector %u reads differently each time", (uint64_t)s);
+                unreadable = 1;
+                if (flags & FAT32_CMP_STOP)
+                    return -1;
+                continue;
+            }
+            differ = __builtin_memcmp(buf1, buf2, 512) != 0;
+        }
         if (differ) {
             mismatch_count++;
             if (!fix) {
@@ -475,7 +507,7 @@ static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int
         if (__builtin_memcmp(&e->data[i], &disk[i], 32) != 0 && !(dead && no_file))
             return SCACHE_OWED;
     }
-    memcpy(e->data, disk, 512);
+    e->valid = 0;               /* the next use reads it anew: `disk` is one read's bytes */
     e->dirty = 0;
     return SCACHE_LET_GO;
 }
@@ -679,16 +711,6 @@ static void scache_forget_cluster(struct fat32_volume *vol, uint32_t cluster)
     }
 }
 
-/* Read again what is only cached: the next lookup of a sector with nothing owed asks the device. */
-void scache_forget_clean(struct fat32_volume *vol)
-{
-    int i;
-
-    for (i = 0; i < SCACHE_SLOTS; i++)
-        if (!vol->cache[i].dirty)
-            vol->cache[i].valid = 0;
-}
-
 void scache_invalidate(struct fat32_volume *vol)
 {
     int i;
@@ -720,9 +742,9 @@ int fat32_read_sector(struct fat32_volume *vol, uint32_t sector, void *buf)
     e = scache_evict_clean(vol);
     if (!e) {
         /* Cache full of dirty sectors: read around it. */
-        return blkdev_read(vol->dev, sector, 1, dst) != 0 ? -1 : 0;
+        return read_proved(vol, sector, 1u, dst);
     }
-    if (blkdev_read(vol->dev, sector, 1, e->data) != 0)
+    if (read_proved(vol, sector, 1u, e->data) != 0)
         return -1;
 
     e->sector      = sector;
@@ -740,13 +762,28 @@ int fat32_read_sector(struct fat32_volume *vol, uint32_t sector, void *buf)
     return 0;
 }
 
+static void read_overlay(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf);
+
 int fat32_read_sectors_multi(struct fat32_volume *vol, uint32_t sector,
                               uint32_t count, void *buf)
 {
-    int i;
-
     if (blkdev_read(vol->dev, sector, count, buf) != 0)
         return -1;
+    read_overlay(vol, sector, count, buf);
+    return 0;
+}
+
+int fat32_read_dir_sectors(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
+{
+    if (read_proved(vol, sector, count, buf) != 0)
+        return -1;
+    read_overlay(vol, sector, count, buf);
+    return 0;
+}
+
+static void read_overlay(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
+{
+    int i;
 
     /* Cache coherence: the sector cache may hold NEWER (dirty) copies of
      * sectors in this range (fat32_write_sector path). Overlay them, or
@@ -759,7 +796,6 @@ int fat32_read_sectors_multi(struct fat32_volume *vol, uint32_t sector,
             memcpy(dst, (const void *)e->data, 512);
         }
     }
-    return 0;
 }
 
 int fat32_write_sector(struct fat32_volume *vol, uint32_t sector,
@@ -1037,7 +1073,7 @@ int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *sn
 
     if (!*have || fs != *snap_sector) {
         *have = 0;
-        if (fat32_read_sector(vol, fs, snap) != 0)
+        if (fat32_read_sectors_multi(vol, fs, 1u, snap) != 0)
             return -1;
         *snap_sector = fs;
         *have = 1;
@@ -1164,7 +1200,14 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
             if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have, &val) != 0)
                 return 0;
             if (val == FAT32_FREE) {
-                int rc = fat32_set_fat_entry(vol, cluster, 0x0FFFFFFF);
+                int rc;
+
+                /* The scan reads each sector once; the cluster taken is proved free. */
+                if (fat32_next_cluster_checked(vol, cluster, &val) != 0 && val == FAT32_FREE)
+                    return 0;
+                if (val != FAT32_FREE)
+                    continue;
+                rc = fat32_set_fat_entry(vol, cluster, 0x0FFFFFFF);
 
                 /* An update that changed one FAT copy and not the other
                  * leaves the free count not saying what the FAT does. */

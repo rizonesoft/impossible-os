@@ -1179,9 +1179,7 @@ static int fat32_listing_has(struct fat32_volume *vol, uint32_t dir_cluster, con
 
 /* VFS_NAME_* for `name` in `node`: every window of the listing is read under
  * one hold of the volume lock, so a name deleted meanwhile cannot move another
- * past the walk. A caller acts on a name being absent, and one sector read
- * wrong can end a listing early and stay cached: so ABSENT is what two
- * listings say, the second read from the device. */
+ * past the walk. */
 static int fat32_name_state(struct vfs_node *node, const char *name)
 {
     struct fat32_volume *vol = vol_from_node(node);
@@ -1191,11 +1189,6 @@ static int fat32_name_state(struct vfs_node *node, const char *name)
     if (!dir_cluster || fat32_lock(vol) != 0)
         return VFS_NAME_UNKNOWN;
     rc = fat32_listing_has(vol, dir_cluster, name);
-    if (rc > 0) {
-        fat32_dir_names_changed(vol, dir_cluster);
-        scache_forget_clean(vol);
-        rc = fat32_listing_has(vol, dir_cluster, name);
-    }
     fat32_unlock(vol);
     return rc == 0 ? VFS_NAME_PRESENT : rc > 0 ? VFS_NAME_ABSENT : VFS_NAME_UNKNOWN;
 }

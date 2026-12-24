@@ -520,16 +520,31 @@ static int write_image(FILE *fp, uint64_t offset)
 
 /* ---- Parse size string ---- */
 
-static uint64_t parse_size(const char *str)
+/* Bytes in "N", "NK", "NM" or "NG", decimal and nothing after it. Anything else ends the run: a
+ * misread offset would write over the wrong part of a disk image. */
+static uint64_t parse_size(const char *option, const char *str)
 {
-    char *end;
-    uint64_t val = strtoull(str, &end, 10);
+    const char *p = str;
+    uint64_t val = 0, unit = 1;
+    int sound = *p >= '0' && *p <= '9';
 
-    if (*end == 'K' || *end == 'k') val *= 1024;
-    else if (*end == 'M' || *end == 'm') val *= 1024 * 1024;
-    else if (*end == 'G' || *end == 'g') val *= 1024ULL * 1024 * 1024;
-
-    return val;
+    for (; *p >= '0' && *p <= '9'; p++) {
+        sound = sound && val <= (UINT64_MAX - (uint64_t)(*p - '0')) / 10u;
+        val = val * 10u + (uint64_t)(*p - '0');
+    }
+    if (*p == 'K' || *p == 'k')
+        unit = 1024;
+    else if (*p == 'M' || *p == 'm')
+        unit = 1024 * 1024;
+    else if (*p == 'G' || *p == 'g')
+        unit = 1024ULL * 1024 * 1024;
+    if (unit != 1)
+        p++;
+    if (!sound || *p != '\0' || val > INT64_MAX / unit) {
+        fprintf(stderr, "mkfs-ixfs: %s '%s' is not a number of bytes (12, 12K, 12M or 12G)\n", option, str);
+        exit(1);
+    }
+    return val * unit;
 }
 
 /* ---- Main ---- */
@@ -541,6 +556,7 @@ int main(int argc, char *argv[])
     const char *populate = NULL;
     uint64_t size = 32ULL * 1024 * 1024;
     uint64_t offset = 0;  /* byte offset into existing file */
+    int into_existing = 0;
     FILE *fp;
     uint32_t total_blocks, bitmap_blocks, inode_blocks, checksum_blocks, journal_blocks;
     uint32_t used_blocks, i;
@@ -550,15 +566,17 @@ int main(int argc, char *argv[])
         if (strcmp(argv[i], "-o") == 0 && i + 1 < (uint32_t)argc)
             output = argv[++i];
         else if (strcmp(argv[i], "-s") == 0 && i + 1 < (uint32_t)argc)
-            size = parse_size(argv[++i]);
+            size = parse_size("-s", argv[++i]);
         else if (strcmp(argv[i], "-l") == 0 && i + 1 < (uint32_t)argc)
             label = argv[++i];
         else if (strcmp(argv[i], "--populate") == 0 &&
                  i + 1 < (uint32_t)argc)
             populate = argv[++i];
         else if (strcmp(argv[i], "--offset") == 0 &&
-                 i + 1 < (uint32_t)argc)
-            offset = parse_size(argv[++i]);
+                 i + 1 < (uint32_t)argc) {
+            offset = parse_size("--offset", argv[++i]);
+            into_existing = 1;
+        }
         else if (strcmp(argv[i], "-h") == 0 ||
                  strcmp(argv[i], "--help") == 0) {
             printf("Usage: mkfs-ixfs -o FILE [-s SIZE] [-l LABEL] "
@@ -711,7 +729,7 @@ int main(int argc, char *argv[])
     memcpy(block_ptr(0), &g_sb, sizeof(g_sb));
 
     /* Write to file */
-    if (offset > 0) {
+    if (into_existing) {
         /* Write into existing file at offset (for GPT partition) */
         fp = fopen(output, "r+b");
         if (!fp) {

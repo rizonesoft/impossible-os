@@ -744,7 +744,7 @@ int fat32_truncate(struct fat32_volume *vol, uint32_t dir_cluster,
     if (!buf)
         return -1;
     sector = cluster_to_sector(vol, loc.cluster) + loc.byte_offset / 512u;
-    if (fat32_read_sectors_multi(vol, sector, 1, buf) == 0)
+    if (fat32_read_dir_sectors(vol, sector, 1, buf) == 0)
         rc = truncate_entry(vol, dir_cluster, sector, loc.byte_offset % 512u, buf, new_size);
     kfree(buf);
     return rc;
@@ -781,7 +781,7 @@ static int fat32_dir_is_empty(struct fat32_volume *vol, uint32_t cluster)
         uint32_t i;
 
         if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
-            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cluster),
+            fat32_read_dir_sectors(vol, cluster_to_sector(vol, cluster),
                                      vol->bpb.sectors_per_cluster, buf) != 0)
             goto out;
 

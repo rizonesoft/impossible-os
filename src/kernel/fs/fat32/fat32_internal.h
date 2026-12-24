@@ -451,11 +451,14 @@ int      fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, u
 int      fat32_device_order(struct fat32_volume *vol);
 int      fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void *buf);
 void     scache_invalidate(struct fat32_volume *vol);
-void     scache_forget_clean(struct fat32_volume *vol);
 
 /* Sector I/O */
 int      fat32_read_sector(struct fat32_volume *vol, uint32_t sector,
                             void *buf);
+/* The one reader of a folder's sectors, as fat32_read_sector is of a single sector of the FAT or
+ * a folder: both answer only with what two reads in a row gave alike. The other is for a file's
+ * data and for a count of the FAT, and reads once. */
+int      fat32_read_dir_sectors(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf);
 int      fat32_read_sectors_multi(struct fat32_volume *vol, uint32_t sector,
                                    uint32_t count, void *buf);
 int      fat32_write_sector(struct fat32_volume *vol, uint32_t sector,

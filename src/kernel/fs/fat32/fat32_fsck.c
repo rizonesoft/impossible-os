@@ -513,7 +513,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
         if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
             break;
 
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
+        if (fat32_read_dir_sectors(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0) {
             /* Read failure mid-walk: the visited bitmap is incomplete
              * for any subdirectories not yet reached. Mark the walk

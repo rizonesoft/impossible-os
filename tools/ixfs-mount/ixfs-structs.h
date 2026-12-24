@@ -13,6 +13,4 @@
 
 #include "kernel/fs/ixfs_disk.h"
 
-#define IXFS_VERSION_WRITE   2            /* the newest version these tools write */
-
 #endif /* IXFS_STRUCTS_H */
