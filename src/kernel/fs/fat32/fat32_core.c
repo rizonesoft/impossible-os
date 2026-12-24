@@ -82,11 +82,11 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
 
 #define PROVED_READS_MAX 4u      /* one that went wrong costs at most two more than the two always made */
 
-/* Read `count` sectors of the FAT or of a folder until two reads of the device in a row agree: 0,
+/* Read `count` sectors of the FAT or of a folder from the device until two reads of the device in a row agree: 0,
  * or -1 when none did or one failed. FAT has no checksum, one sector holds entries or links of
  * many files, and changing one writes all of them back. So one read that went wrong would cost
  * files the change is not of. Two reads wrong in the same way are not seen. */
-static int read_proved(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
+int fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
 {
     uint32_t reads, last = 0, sum;
 
@@ -120,7 +120,7 @@ int fat32_set_dirty_marker(struct fat32_volume *vol)
         uint32_t sector = sector0 + fi * vol->bpb.fat_size_sectors;
         uint32_t entry;
 
-        if (read_proved(vol, sector, 1u, buf) != 0)
+        if (fat32_read_proved(vol, sector, 1u, buf) != 0)
             return -1;
         memcpy(&entry, buf + 4, sizeof(entry));
         entry &= ~FAT32_CLEAN_SHUTDOWN_BIT;
@@ -303,7 +303,8 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 
         /* A repair writes the whole of one copy over the other. */
         if (differ && fix) {
-            if (read_proved(vol, fat1_base + s, 1u, buf1) != 0 || read_proved(vol, fat2_base + s, 1u, buf2) != 0) {
+            if (fat32_read_proved(vol, fat1_base + s, 1u, buf1) != 0 ||
+                fat32_read_proved(vol, fat2_base + s, 1u, buf2) != 0) {
                 klog(LOG_WARN, "fat32", "FAT compare: sector %u reads differently each time", (uint64_t)s);
                 unreadable = 1;
                 if (flags & FAT32_CMP_STOP)
@@ -486,12 +487,13 @@ void scache_keep_in_memory(struct fat32_volume *vol)
  * the write landed. A directory sector where every entry that differs is dead here, and
  * there a dead one or a long-name slot with no file: nothing depends on it, and with
  * `let_go` the device's bytes are taken. Anything else, or a failed read, is owed. `disk`
- * gets the device's bytes when `*seen`. */
+ * gets the device's bytes when `*seen`. What it answers frees clusters, or takes a new name back,
+ * so one read of the device does not decide it (fat32_read_proved). */
 static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int let_go, uint8_t *disk, int *seen)
 {
     uint32_t i;
 
-    *seen = blkdev_read(vol->dev, e->sector, 1, disk) == 0;
+    *seen = fat32_read_proved(vol, e->sector, 1u, disk) == 0;
     if (!*seen)
         return SCACHE_OWED;
     if (__builtin_memcmp(e->data, disk, 512) == 0) {
@@ -507,7 +509,7 @@ static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int
         if (__builtin_memcmp(&e->data[i], &disk[i], 32) != 0 && !(dead && no_file))
             return SCACHE_OWED;
     }
-    e->valid = 0;               /* the next use reads it anew: `disk` is one read's bytes */
+    e->valid = 0;               /* the next use reads it anew */
     e->dirty = 0;
     return SCACHE_LET_GO;
 }
@@ -597,7 +599,7 @@ int scache_flush_watch(struct fat32_volume *vol, uint32_t sector, uint8_t *devic
     e = scache_lookup(vol, sector);
     /* A flush that stopped before this sector, as on a read-only volume, has not asked. */
     if (watch.is == SCACHE_IS_WRITTEN && e && e->dirty)
-        watch.is = blkdev_read(vol->dev, sector, 1, device) == 0 ? SCACHE_IS_READ : SCACHE_IS_UNKNOWN;
+        watch.is = fat32_read_proved(vol, sector, 1u, device) == 0 ? SCACHE_IS_READ : SCACHE_IS_UNKNOWN;
     return watch.is;
 }
 
@@ -650,7 +652,8 @@ int scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset
 
     if (!e || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY || !e->dir || offset > 512u - 32u)
         return 0;
-    return blkdev_read(vol->dev, sector, 1, disk) != 0 || __builtin_memcmp(&disk[offset], &e->data[offset], 32) != 0;
+    return fat32_read_proved(vol, sector, 1u, disk) != 0 ||
+           __builtin_memcmp(&disk[offset], &e->data[offset], 32) != 0;
 }
 
 int scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset)
@@ -677,7 +680,7 @@ int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)
 
             if (slot[0] == 0x00 || slot[0] == 0xE5 || slot[11] != FAT32_ATTR_LFN || slot[13] != sum)
                 continue;
-            if (!read && blkdev_read(vol->dev, e->sector, 1, disk) != 0)
+            if (!read && fat32_read_proved(vol, e->sector, 1u, disk) != 0)
                 return 1;
             read = 1;
             if (__builtin_memcmp(slot, &disk[at], 32) != 0)
@@ -742,9 +745,9 @@ int fat32_read_sector(struct fat32_volume *vol, uint32_t sector, void *buf)
     e = scache_evict_clean(vol);
     if (!e) {
         /* Cache full of dirty sectors: read around it. */
-        return read_proved(vol, sector, 1u, dst);
+        return fat32_read_proved(vol, sector, 1u, dst);
     }
-    if (read_proved(vol, sector, 1u, e->data) != 0)
+    if (fat32_read_proved(vol, sector, 1u, e->data) != 0)
         return -1;
 
     e->sector      = sector;
@@ -775,7 +778,7 @@ int fat32_read_sectors_multi(struct fat32_volume *vol, uint32_t sector,
 
 int fat32_read_dir_sectors(struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
 {
-    if (read_proved(vol, sector, count, buf) != 0)
+    if (fat32_read_proved(vol, sector, count, buf) != 0)
         return -1;
     read_overlay(vol, sector, count, buf);
     return 0;

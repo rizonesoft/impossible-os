@@ -690,6 +690,7 @@ int      fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_d
 int      fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t offset,
                                 const struct fat32_dir_entry *was, uint8_t *buf);
 /* 1 when one sector holds the short entries of both: one write changes both. */
+int      fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf);
 int      fat32_dir_same_sector(const struct fat32_dirent_loc *a, const struct fat32_dirent_loc *b);
 int      fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
                                const struct fat32_dir_entry *before, const struct fat32_dir_entry *after);

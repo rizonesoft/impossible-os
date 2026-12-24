@@ -737,9 +737,8 @@ static uint32_t hive_note_sum(const hive_note_t *note)
     return kcrc32(note, (uint32_t)__builtin_offsetof(hive_note_t, checksum));
 }
 
-/* What the last start noted, in NOTE: 0, or -1 with nothing in it when a note is there that
- * does not say. */
-static int hive_note_read(const char *path, hive_note_t *note)
+/* What one read of the note says: hive_note_read. */
+static int hive_note_read_once(const char *path, hive_note_t *note)
 {
     hive_file_t f;
     int n = -1;
@@ -752,6 +751,26 @@ static int hive_note_read(const char *path, hive_note_t *note)
     if (n == (int)sizeof(*note) && note->magic == HIVE_NOTE_MAGIC &&
         note->checksum == hive_note_sum(note))
         return 0;
+    __builtin_memset(note, 0, sizeof(*note));
+    return -1;
+}
+
+/* What the last start noted, in NOTE: 0, or -1 with nothing in it when a note is there that
+ * does not say. A file gets another name on the strength of it, so it answers only with what two
+ * reads in a row gave alike, as hive_read_bytes does. */
+static int hive_note_read(const char *path, hive_note_t *note)
+{
+    hive_note_t before;
+    int rc = hive_note_read_once(path, note), was;
+    uint32_t reads;
+
+    for (reads = 1; reads < HIVE_READS_MAX; reads++) {
+        before = *note;
+        was = rc;
+        rc = hive_note_read_once(path, note);
+        if (rc == was && __builtin_memcmp(&before, note, sizeof(before)) == 0)
+            return rc;
+    }
     __builtin_memset(note, 0, sizeof(*note));
     return -1;
 }

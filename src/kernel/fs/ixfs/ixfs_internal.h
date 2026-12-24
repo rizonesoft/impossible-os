@@ -179,6 +179,8 @@ extern struct ixfs_volume *volumes;
 void ixfs_strcpy(char *dst, const char *src, uint32_t max);
 int  ixfs_strcmp(const char *a, const char *b);
 int  ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, void *buf);
+#define IXFS_READS_MAX 4u       /* times a block that fails its own proof is read before it is damage */
+int  ixfs_disk_read_sound(struct ixfs_volume *vol, uint32_t block, void *buf);
 int  ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf);
 void ixfs_cache_init(struct ixfs_volume *vol);
 void ixfs_enter_read_only(struct ixfs_volume *vol);
@@ -227,6 +229,7 @@ static inline uint64_t ixfs_csum_blocks(const struct ixfs_superblock *sb)
 uint32_t ixfs_superblock_crc(const struct ixfs_superblock *sb);
 int  ixfs_checksum_load(struct ixfs_volume *vol);
 uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi);
+int      ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc);
 int  ixfs_checksum_alloc(struct ixfs_volume *vol);
 void ixfs_checksum_free(struct ixfs_volume *vol);
 /* Table block `bi` as it goes on the disk, its own CRC taken and noted. */

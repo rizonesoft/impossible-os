@@ -592,7 +592,7 @@ static int dir_name_owed(struct fat32_volume *vol, uint32_t dir_cluster)
                 de->attr == FAT32_ATTR_LFN || !(de->attr & FAT32_ATTR_DIRECTORY) ||
                 (((uint32_t)de->first_cluster_hi << 16) | de->first_cluster_lo) != dir_cluster)
                 continue;
-            return blkdev_read(vol->dev, e->sector, 1, disk) != 0 ||
+            return fat32_read_proved(vol, e->sector, 1u, disk) != 0 ||
                    __builtin_memcmp(there->name, de->name, sizeof(de->name)) != 0 ||
                    there->first_cluster_hi != de->first_cluster_hi ||
                    there->first_cluster_lo != de->first_cluster_lo;

@@ -384,13 +384,14 @@ static int fat32_rename_replace(struct fat32_volume *vol, uint32_t dir_cluster,
 
         gone.name[0] = 0xE5;
         if (fat32_dir_rewrite_entry(vol, src) == 0 &&
-            fat32_dir_flush_loc(vol, src, &gone, &src->de) == FAT32_ENTRY_LANDED) {
+            fat32_dir_flush_loc(vol, src, &gone, &src->de) == FAT32_ENTRY_LANDED &&
+            fat32_device_order(vol) == 0) {
             klog(LOG_WARN, "fat32", "rename: destination entry not switched; nothing changed");
             goto out;
         }
         fat32_ask_repair(vol);
         klog(LOG_WARN, "fat32", "rename: destination entry not switched, and the source entry "
-             "is not yet back on the device");
+             "may not be back on the device");
         goto out;
     }
     /* dst names src's chain from here on, on the device or not yet known to: a listing
@@ -451,11 +452,14 @@ static void fat32_rename_seal(struct fat32_volume *vol, const struct fat32_diren
 
 /* Take back new entries that may have been published. The short entry goes first and alone,
  * then its slots; only a device known to hold no such entry leaves the old name the file's
- * only one. */
-static int fat32_rename_unpublish(struct fat32_volume *vol, const struct fat32_dirent_loc *pub,
-                                  const char *new_name)
+ * only one. Known is durable, unless one sector holds both names: a device may make a later
+ * change of the old entry durable before this removal, and a power cut would then leave two
+ * entries that disagree, which no repair picks one of. */
+static int fat32_rename_unpublish(struct fat32_volume *vol, const struct fat32_dirent_loc *src,
+                                  const struct fat32_dirent_loc *pub, const char *new_name)
 {
-    if (fat32_dir_remove_entries(vol, pub) == FAT32_ENTRY_LANDED) {
+    if (fat32_dir_remove_entries(vol, pub) == FAT32_ENTRY_LANDED &&
+        (fat32_dir_same_sector(src, pub) || fat32_device_order(vol) == 0)) {
         klog(LOG_WARN, "fat32", "rename: entries for '%s' did not reach the device; "
              "rolled back", new_name);
         return 0;
@@ -507,7 +511,7 @@ static int fat32_rename_to_free_name(struct fat32_volume *vol, uint32_t dir_clus
     /* The old name goes only when the new one is durable: a device may make the removal durable
      * first, and a power cut would then leave the file no name. */
     if (landed == FAT32_ENTRY_UNKNOWN || fat32_device_order(vol) != 0) {
-        if (fat32_rename_unpublish(vol, &pub, new_name) == 0 && recorded)
+        if (fat32_rename_unpublish(vol, src, &pub, new_name) == 0 && recorded)
             fat32_rename_record_clear(vol);
         return -1;
     }

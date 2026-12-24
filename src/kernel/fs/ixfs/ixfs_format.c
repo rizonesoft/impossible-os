@@ -356,9 +356,16 @@ int ixfs_init(const struct blkdev *dev)
 
 static int ixfs_read_superblock(struct ixfs_volume *vol)
 {
-    if (ixfs_disk_read(vol, 0, vol->blk_buf) != 0)
-        return -1;
-    __builtin_memcpy(&vol->sb, vol->blk_buf, sizeof(vol->sb));
+    uint32_t reads;
+
+    /* As ixfs_disk_read_sound: the superblock has its own sum. */
+    for (reads = 0; reads < IXFS_READS_MAX; reads++) {
+        if (ixfs_disk_read(vol, 0, vol->blk_buf) != 0)
+            return -1;
+        __builtin_memcpy(&vol->sb, vol->blk_buf, sizeof(vol->sb));
+        if (ixfs_superblock_crc(&vol->sb) == vol->sb.s_checksum)
+            break;
+    }
     return 0;
 }
 
@@ -601,18 +608,19 @@ int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
  * One the next commit rewrites is left out. */
 static void ixfs_scrub_table(struct ixfs_volume *vol, uint32_t *buf, struct ixfs_scrub_result *res)
 {
-    uint32_t bi, stored;
+    uint32_t bi, crc = 0;
+    int bad;
 
     for (bi = 0; vol->sb.s_version >= 3u && bi < vol->sb.s_checksum_blocks; bi++) {
         if (vol->checksum_dirty[bi / 8u] & (1u << (bi % 8u)))
             continue;
-        if (ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, buf) != 0) {
+        bad = ixfs_checksum_block_read(vol, bi, buf, &crc);
+        if (bad < 0) {
             res->unreadable++;
             continue;
         }
         res->checked++;
-        stored = buf[IXFS_CSUMS_PER_BLOCK];
-        if (ixfs_checksum_block_crc(buf, bi) == stored && stored == vol->checksum_crc[bi])
+        if (bad == 0 && crc == vol->checksum_crc[bi])
             continue;
         klog(LOG_WARN, "ixfs", "scrub: checksum table block %u corrupted", (uint64_t)vol->sb.s_checksum_start + bi);
         res->corrupted++;
@@ -656,7 +664,7 @@ int ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixf
             continue;
 
         /* Read directly from disk (bypass cache for integrity) */
-        if (ixfs_disk_read(vol, (uint32_t)i, buf) != 0) {
+        if (ixfs_disk_read_sound(vol, (uint32_t)i, buf) < 0) {
             res->unreadable++;
             continue;
         }

@@ -416,12 +416,26 @@ static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
     return ixfs_disk_read(s->vol, blk, buf);
 }
 
+/* The same for a block held to its checksum (ixfs_disk_read_sound): 0, 1 or -1. */
+static int fsck_read_sound(struct fsck_scan *s, uint32_t blk, void *buf)
+{
+    int bad;
+
+    if (fsck_decided(s) || !fsck_spend(s, 1u))
+        return -1;
+    s->r->reads++;
+    bad = ixfs_disk_read_sound(s->vol, blk, buf);
+    if (bad == 1)
+        (void)ixfs_checksum_verify(s->vol, blk, buf);       /* says so in the log */
+    return bad;
+}
+
 /* One block of the inode table, held to its checksum: an inode wrongly read as
  * free would leave its blocks unclaimed, whether or not a name leads to it, and
  * a folder's would hide the names in it. */
 static int fsck_read_table(struct fsck_scan *s, uint32_t blk, void *buf)
 {
-    return fsck_read(s, blk, buf) == 0 && ixfs_checksum_verify(s->vol, blk, buf) == 0 ? 0 : -1;
+    return fsck_read_sound(s, blk, buf) == 0 ? 0 : -1;
 }
 
 /* A block the check takes evidence from (a folder listing, a snapshot's
@@ -429,12 +443,15 @@ static int fsck_read_table(struct fsck_scan *s, uint32_t blk, void *buf)
  * blocks they cover, so a mismatch is damage: it is counted, and denies. */
 static int fsck_read_checked(struct fsck_scan *s, uint32_t blk, void *buf)
 {
-    if (fsck_read(s, blk, buf) != 0)
+    const int proves = s->vol->checksum_table && (uint64_t)blk < s->total_blocks && s->vol->checksum_table[blk] != 0;
+    const int bad = proves ? fsck_read_sound(s, blk, buf) : fsck_read(s, blk, buf);
+
+    if (bad < 0)
         return -1;
-    if (!s->vol->checksum_table || (uint64_t)blk >= s->total_blocks || s->vol->checksum_table[blk] == 0) {
+    if (!proves) {
         if (s->r->unverified_blocks != 0xFFFFFFFFu)
             s->r->unverified_blocks++;   /* no entry proves nothing either way */
-    } else if (ixfs_checksum_verify(s->vol, blk, buf) != 0) {
+    } else if (bad != 0) {
         if (s->r->listing_checksum_errors != 0xFFFFFFFFu)
             s->r->listing_checksum_errors++;
         return -1;                          /* and nothing is taken from it */

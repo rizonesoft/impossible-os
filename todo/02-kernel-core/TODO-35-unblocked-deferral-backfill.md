@@ -541,6 +541,10 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `584c17ced`: a hive's length read wrong once hides no newer hive; FAT32 confirms every folder read (`FAT32: a hive length read wrong once`)
 - [x] Completion at `584c17ced`: a folder sector read wrong once costs no neighbour its entry (`FAT32: a wrong read spares the neighbours`)
 - [x] Completion at `584c17ced`: Q182, the test's comment and the registry page say how the cuts rotate and when a differing read refuses a save
+- [x] Completion at `8f2ba1722`: a failed FAT32 write is judged by two reads that agree (`FAT32: one wrong read judges no failed write`)
+- [x] Completion at `8f2ba1722`: one wrong read of an IXFS block, superblock, table or journal ends no writing; it is read again (`IXFS: one wrong read is no damage`)
+- [x] Completion at `8f2ba1722`: the note of unread files answers only with what two reads gave alike (`FAT32: one wrong read of the note renames no hive`)
+- [x] Completion at `8f2ba1722`: the registry page says what proves a file missing
 - [x] Commit: "registry: a save and a load do only the work their change needs"
 
 ---

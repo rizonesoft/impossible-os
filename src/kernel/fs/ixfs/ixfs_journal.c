@@ -484,7 +484,7 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
  * area the last commit is not in is the only one a later commit wrote over, so
  * the higher number is the last; what the numbers cannot be after any cut is
  * damage, and then nothing is replayed, an older transaction least of all. */
-int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
+static int ixfs_recover_once(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
 {
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
@@ -515,6 +515,18 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     pmm_free_run(mem, last->jr_count + 1u);
 out:
     kfree(buf);
+    return rc;
+}
+
+/* A journal that does not prove itself is read again before it is called damaged: one read can go
+ * wrong with the disk sound (ixfs_disk_read_sound), and the volume would be read-only for it. */
+int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
+{
+    uint32_t reads;
+    int rc = IXFS_JR_REFUSED;
+
+    for (reads = 0; reads < IXFS_READS_MAX && rc == IXFS_JR_REFUSED; reads++)
+        rc = ixfs_recover_once(vol, replay, sb);
     return rc;
 }
 

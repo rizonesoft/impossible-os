@@ -1088,7 +1088,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] The callers in `src/kernel/fs/fat32/fat32_dir.c` no longer settle; the per-call-site helper is removed
 - [x] An entry change (publish, remove, put back) reports landed, not landed or unknown from one read-back, and the rename, delete and repair code acts on that answer alone
 - [x] One test covers the class: create, rename, replace, unlink, rmdir and repair, each with every directory write failing, torn or landing unconfirmed, and with the read-back working or failing
-  - After each case the file has one whole name and the next repair leaves nothing to fix but lost space. An unrelated file opens, writes and closes, except after a rename that may have left both names, which refuses writes.
+  - After each case the file has one whole name and the next repair leaves nothing to fix but lost space. One exception, by decision (Q161): a cut rename of an empty file, which has no chain to know it by, leaves both names as two empty files and the log names them. An unrelated file opens, writes and closes, except after a rename that may have left both names, which refuses writes.
 - [x] A replace whose switch does not land puts the source entry back, and a create whose entry is unknown keeps it live, with its chain (plan pass)
   - Test: the publication lands, its read-back and its removal fail, the same name is refused as taken, and the next file made gets other clusters, before and after a repair.
 - [x] Bytes a flush has already failed for are let go without failing the next flush (plan pass)
@@ -1139,6 +1139,10 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - FAT has no checksum, and one changed entry rewrites the whole sector: a neighbour read wrong once was written back wrong.
   - Every lookup, listing, change and repair reads through these two, so none decides on a single read; a scan of the FAT for a free cluster confirms the one it takes.
   - Not covered: two reads wrong in the same way, and a file's own bytes read to fill a partly written sector.
+- [x] Plan pass at `8f2ba1722`: a rename taken back is durable before the old name is used again, else the volume is sealed (`FAT32: a rename taken back unproved stops changes`)
+  - A replace that puts the source back syncs it too, or asks for a repair (`FAT32: a replace put back unproved asks for a repair`)
+- [x] Plan pass at `8f2ba1722`: what a failed write left on the device is judged by two reads that agree (`fat32_read_proved`; `FAT32: one wrong read judges no failed write`)
+- [x] Plan pass at `8f2ba1722`: the one-name rule above states its exception, the empty file (Q161)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

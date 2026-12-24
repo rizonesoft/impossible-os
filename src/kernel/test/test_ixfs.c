@@ -2262,6 +2262,7 @@ struct ixfs_mc_disk {
     uint64_t  zero_lba;          /* the next read of this sector comes back with zero_len bytes zeroed at */
     uint32_t  zero_at, zero_len; /* zero_at, once; zero_len 0 = none */
     uint32_t  zero_skip;         /* after this many whole reads of it */
+    uint32_t  zero_more;         /* and in as many reads of it after that one */
     char     *clear;             /* every read makes this string empty */
     void (*stall)(void);         /* the next write calls it, then fails */
     uint8_t   hand;              /* the test edits the disk by hand: a mount seals it first */
@@ -2288,7 +2289,10 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
         m->zero_skip--;
     } else if (m->zero_len != 0 && lba <= m->zero_lba && m->zero_lba < lba + count) {
         __builtin_memset((uint8_t *)buf + (m->zero_lba - lba) * 512u + m->zero_at, 0, m->zero_len);
-        m->zero_len = 0;
+        if (m->zero_more != 0)
+            m->zero_more--;
+        else
+            m->zero_len = 0;
     }
     return 0;
 }
@@ -2486,7 +2490,7 @@ static int ixfs_mc_fresh(struct ixfs_volume *vol, const struct blkdev *d, struct
     m->cut = 0;
     m->bad_block = 0;
     m->zero_len = 0;
-    m->zero_skip = 0;
+    m->zero_skip = m->zero_more = 0;
     ixfs_mc_release(vol);
     if (ixfs_format_volume(vol, d, "MC") != 0 || ixfs_commit(vol) != 0)
         return -1;
@@ -3960,7 +3964,8 @@ static void test_ixfs_folder_size_flush_fails(void)
 
 /* A mount reads the superblock, and a replay compares the one on the disk with the journal's.
  * Whichever of those reads returns something else, no volume has tables of other sizes than the
- * ones set up for it: a wrong first read is refused, and after it the journal's own is taken. */
+ * ones set up for it: a superblock that never proves itself is refused, and after it the
+ * journal's own is taken. */
 static void test_ixfs_replay_reads_wrong_superblock(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -3994,7 +3999,10 @@ static void test_ixfs_replay_reads_wrong_superblock(void)
                     "read right it is replayed and mounts writable");
     }
     TEST_ASSERT_EQ(wrong, 0u, "no mount takes a size from a superblock it did not check");
-    TEST_ASSERT_EQ(refused, 1u, "only the first read can refuse: what goes on is the journal's");
+    TEST_ASSERT_EQ(refused, 0u, "and one wrong read refuses none");
+    m.zero_len = 4u;
+    m.zero_more = IXFS_READS_MAX - 1u;
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) != 0 && m.zero_len == 0u, "one no read proves is refused");
     ixfs_mc_release(vol);
 }
 
@@ -4086,6 +4094,66 @@ static void test_ixfs_damage_keeps_owed_writes(void)
                 "the block put right, a scrub finds nothing");
     m.data[(uint64_t)vol->sb.s_checksum_start * IXFS_BLOCK_SIZE + IXFS_BLOCK_SIZE - 12u] ^= 1u;
     TEST_ASSERT_EQ(ixfs_scrub_volume(vol, &unreadable), 1, "a damaged block of the checksum table it does");
+    ixfs_mc_release(vol);
+}
+
+/* One read goes wrong with the disk sound: of a file's block, or at a mount of the superblock,
+ * the last commit's record, the checksum table, the bitmap or the root's inode. It is read again,
+ * and the volume stays writable. */
+static void test_ixfs_one_wrong_read_is_no_damage(void)
+{
+    static const char *const what[] = { "the superblock", "the last commit", "the checksum table", "the bitmap",
+                                        "the root's inode" };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_fsck_report r;
+    struct blkdev d;
+    struct vfs_node *f;
+    uint32_t writes = 0, i, blk = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0 &&
+                    ixfs_mc_new(vol, "f", VFS_FILE, 0) == 0,
+                "a volume with a file");
+    f = ixfs_dir_ops.finddir(ixfs_mc_root(vol), "f");
+    __builtin_memset(buf, 'D', IXFS_BLOCK_SIZE);
+    TEST_ASSERT(f && ixfs_file_ops.write(f, 0, IXFS_BLOCK_SIZE, (uint8_t *)buf) == IXFS_BLOCK_SIZE &&
+                    ixfs_commit(vol) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
+                "of one block, mounted again");
+    f = ixfs_dir_ops.finddir(ixfs_mc_root(vol), "f");
+    if (f)
+        blk = (uint32_t)((struct ixfs_vnode *)f->fs_data)->inode.i_extents[0].e_start;
+    m.zero_lba = (uint64_t)blk * 8u;
+    m.zero_at = 0;
+    m.zero_len = 16u;
+    TEST_ASSERT(blk != 0u && ixfs_file_ops.read(f, 0, 16u, (uint8_t *)buf) == 16 && ((char *)buf)[0] == 'D' &&
+                    m.zero_len == 0u, "its block is read again and is right");
+    TEST_ASSERT(ixfs_mc_new(vol, "n", VFS_FILE, 0) == 0 && ixfs_commit(vol) == 0 && vol->read_only == 0u,
+                "and the volume takes changes");
+    for (i = 0; i < 5u; i++) {
+        const struct ixfs_superblock sb = *ixfs_mc_sb(&m);
+        const uint32_t at[5] = { 0, ixfs_journal_area(&sb, vol->j.seq), sb.s_checksum_start, sb.s_bitmap_start,
+                                 sb.s_inode_start };
+
+        m.zero_lba = (uint64_t)at[i] * 8u;
+        m.zero_at = i == 4u ? (uint32_t)(IXFS_ROOT_INODE * sizeof(struct ixfs_inode)) : 0;
+        m.zero_len = 16u;
+        TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 0u, what[i]);
+        if (i == 4u)
+            TEST_ASSERT(ixfs_mount_check(vol, &r) == 0 && vol->read_only == 0u,
+                        "nor does the check take it for damage");
+        TEST_ASSERT_EQ(m.zero_len, 0u, "was read wrong once");
+        TEST_ASSERT(ixfs_mc_new(vol, "x", VFS_FILE, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
+                    "and the volume takes changes");
+    }
     ixfs_mc_release(vol);
 }
 
@@ -5103,6 +5171,7 @@ static void test_ixfs_one_bad_inode_read_costs_no_name(void)
                      ino * (uint32_t)sizeof(struct ixfs_inode) / 512u;
         m.zero_at = ino * (uint32_t)sizeof(struct ixfs_inode) % 512u;
         m.zero_len = (uint32_t)sizeof(struct ixfs_inode);
+        m.zero_more = IXFS_READS_MAX - 1u;
         before = m.writes;
         vol->in_use = 1;
         if (tool)
@@ -5146,6 +5215,7 @@ static void test_ixfs_one_bad_folder_inode_read(void)
         m.zero_lba = (uint64_t)ixfs_mc_sb(&m)->s_inode_start * 8u;
         m.zero_at = (uint32_t)(IXFS_ROOT_INODE * sizeof(struct ixfs_inode));
         m.zero_len = (uint32_t)sizeof(struct ixfs_inode);
+        m.zero_more = IXFS_READS_MAX - 1u;
         m.zero_skip = skip;
         TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && vol->read_only == 1u && m.zero_len == 0u,
                     "the root's inode read as zeros by the walk mounts read-only");
@@ -5187,6 +5257,7 @@ static void test_ixfs_one_bad_listing_read(void)
     m.zero_lba = (uint64_t)ixfs_mc_root_block(&m) * 8u + (uint32_t)slot * sizeof(struct ixfs_dir_entry) / 512u;
     m.zero_at = (uint32_t)slot * (uint32_t)sizeof(struct ixfs_dir_entry) % 512u;
     m.zero_len = (uint32_t)sizeof(struct ixfs_dir_entry);
+    m.zero_more = IXFS_READS_MAX - 1u;
     TEST_ASSERT(ixfs_mount_check(vol, &r) == 1 && vol->read_only == 1u && m.zero_len == 0u,
                 "its name missed in one read mounts read-only");
     TEST_ASSERT(r.listing_checksum_errors == 1u && r.name_errors == 0u, "for its checksum");
@@ -10713,6 +10784,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a replay reads a wrong superblock", test_ixfs_replay_reads_wrong_superblock,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a failed flush drops data", test_ixfs_failed_flush_drops_data, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: one wrong read is no damage", test_ixfs_one_wrong_read_is_no_damage, TEST_CAT_FS);
     test_suite_register_cat("IXFS: damage keeps owed writes", test_ixfs_damage_keeps_owed_writes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a scrub of a volume in use flushes first", test_ixfs_scrub_live_flushes_first,
                             TEST_CAT_FS);
