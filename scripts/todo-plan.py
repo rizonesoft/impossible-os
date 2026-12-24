@@ -1020,6 +1020,24 @@ def with_follow_ups(lines: list, sections: dict) -> list:
     return lines
 
 
+def with_dependencies(refs: list, sections: dict, plan: Plan) -> list:
+    """`refs` with every open product section they wait for, directly or through another, put before the first one that
+    needs it. 2026-12-24: a section filed as a new dependency of a pinned one stayed behind the pins, and each sync
+    after that was refused. Phase 0 leads the product phases as it is, and a cycle is reported by its own check."""
+    out, named, seen = [], set(refs), set()
+
+    def add(ref):
+        seen.add(ref)
+        for d in sections[ref].wait:
+            if d not in seen and d not in named and plan.phase_of.get(d, 0) >= 1:
+                add(d)
+        out.append(ref)
+
+    for r in refs:
+        add(r)
+    return out
+
+
 def pinned_text(text: str, refs: list) -> str:
     """The plan with `refs` (open sections, in build order) as its Pinned first line and at the top of the first
     product phase."""
@@ -1137,8 +1155,9 @@ def main(argv=None) -> int:
             leading = sorted((t[2].split("\n") for t in tracks if any(map(BUILDS_FIRST_RE.match, t[2].split("\n")))),
                              key=builds_first_order)
             if leading:
-                new = pinned_text(new, list(dict.fromkeys(r for ls in leading for r in track_refs(ls)
-                                                          if r in sections and sections[r].box != "x")))
+                refs = list(dict.fromkeys(r for ls in leading for r in track_refs(ls)
+                                          if r in sections and sections[r].box != "x"))
+                new = pinned_text(new, with_dependencies(refs, sections, Plan(new)))
             new = aligned(new)
             problems = needs_problems(sections) + label_problems(sections) + self_problems(sections) + dead_problems(sections) + cycle_problems(sections) + order_problems(Plan(new), sections) + pinned_problems(Plan(new), sections)
             if args.sync:

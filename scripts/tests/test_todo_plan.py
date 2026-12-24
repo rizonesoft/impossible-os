@@ -599,6 +599,29 @@ def test_a_track_that_builds_first_decides_the_run_order():
         assert run(root, "--sync").returncode == 0 and (root / PLAN).read_text() == before, "a second sync moved rows"
 
 
+def test_a_new_dependency_of_a_pinned_section_is_pinned_before_it():
+    """2026-12-24: the needs job filed a section that a pinned one waits for. It stayed behind the pins, so the order
+    check refused the plan, and the job failed every 3 minutes."""
+    names = {n: (f"Beta {n}", "") for n in range(1, 7)}
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d, beta_rows=[(n, f"b{n}", "--", " ") for n in (1, 2, 3)], beta_bodies={n: names[n] for n in (1, 2, 3)})
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}3", f"D01 T01 {S}2")
+        assert run(root, "--sync").returncode == 0
+        # Section 2 now waits for 5, which waits for 6; section 4 is nobody's dependency.
+        (root / "todo/01-beta/TODO-01-beta.md").write_text(todo(
+            "beta", "01-beta", "TODO-01 -- Beta",
+            [(1, "b1", "--", " "), (2, "b2", S + "5", " "), (3, "b3", "--", " "), (4, "b4", "--", " "), (5, "b5", S + "6", " "),
+             (6, "b6", "--", " ")], names))
+        r = run(root, "--sync")
+        assert r.returncode == 0, r.stderr
+        text = (root / PLAN).read_text()
+        assert "> **Pinned first:** " + ", ".join(f"`D01 T01 {S}{n}`" for n in (3, 6, 5, 2)) + "\n" in text, text
+        assert next_refs(root)[:2] == [f"D01 T01 {S}3", f"D01 T01 {S}6"], next_refs(root)
+        assert run(root, "--sync").returncode == 0 and (root / PLAN).read_text() == text, "a second sync moved rows"
+        assert run(root, "--check").returncode == 0
+
+
 def test_a_follow_up_of_a_track_section_joins_the_track_after_it():
     """A review that files a follow-up (2026-12-10: section 24 of the time file) must not leave it outside the order
     its parent was built in. A finished one is not added; one spawned by a finished follow-up still is."""
