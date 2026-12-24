@@ -233,18 +233,20 @@ static int hive_header_is_other(const hive_header_t *hdr)
  * format or of a larger hive; or a file whose first page is no hive and whose second page holds
  * such a hive, as a journal's entry does, whatever the header around it says. Only a header whose
  * sum proves it says so: one that does not is damage, not another system's file. A file whose
- * first page is a hive's header is judged by that alone: a hive's later pages are its data. */
+ * first page is a hive's header, and proves it, is judged by that alone: a hive's later pages are
+ * its data. One that only begins as a hive does may be a journal with a byte changed. */
 static int hive_not_ours(const hive_image_t *img)
 {
     const hive_log_header_t *log = (const hive_log_header_t *)img->buf;
 
     if (!img->buf || img->have < HIVE_PAGE_SIZE)
         return 0;
-    if (log->magic == HIVE_MAGIC)
-        return hive_header_is_other(hive_image_header(img));
-    return (log->magic == HIVE_LOG_MAGIC && hive_log_for_other(log) && hive_log_sum(log) == log->checksum) ||
-           (img->have >= 2u * HIVE_PAGE_SIZE &&
-            hive_header_is_other((const hive_header_t *)(img->buf + HIVE_PAGE_SIZE)));
+    if (hive_header_is_other(hive_image_header(img)) ||
+        (log->magic == HIVE_LOG_MAGIC && hive_log_for_other(log) && hive_log_sum(log) == log->checksum))
+        return 1;
+    return img->have >= 2u * HIVE_PAGE_SIZE &&
+           hive_header_is_other((const hive_header_t *)(img->buf + HIVE_PAGE_SIZE)) &&
+           !(log->magic == HIVE_MAGIC && hive_header_sum(hive_image_header(img)) == hive_image_header(img)->checksum);
 }
 
 /* How much of a file its first page says it uses; 0 when that page is not sound. The rest
@@ -399,11 +401,13 @@ static int hive_read_once(const char *path, hive_image_t *img, int mode, uint32_
     if (n < 0 && mode != HIVE_READ_ALL) {   /* a bad place that is not in use does no harm */
         if (img->have < HIVE_PAGE_SIZE)
             (void)hive_read_on(f.node, img, HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
-        if (img->have >= HIVE_PAGE_SIZE && ((const hive_header_t *)img->buf)->magic != HIVE_MAGIC &&
-            cap >= 2u * HIVE_PAGE_SIZE)     /* whose the file is may be told by its second page */
+        if (img->have >= HIVE_PAGE_SIZE && cap >= 2u * HIVE_PAGE_SIZE)  /* it may tell whose the file is */
             (void)hive_read_on(f.node, img, 2u * HIVE_PAGE_SIZE, HIVE_PAGE_SIZE);
         if (img->have >= HIVE_PAGE_SIZE)
             used = hive_used(img->buf);
+        /* A journal of no pages is not read until the page that tells whose it is has been. */
+        if (used != 0 && used < 2u * HIVE_PAGE_SIZE && ((const hive_header_t *)img->buf)->magic != HIVE_MAGIC)
+            used = 2u * HIVE_PAGE_SIZE;
         if (used > cap)
             used = cap;
         (void)hive_read_on(f.node, img, used, HIVE_PAGE_SIZE);

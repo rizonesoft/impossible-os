@@ -505,7 +505,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] A recovery read stops at the page its entry's image ends on, whatever lies past it (performance pass at `9bc5f3c0e`)
 - [x] A hive read takes memory for the pages it reads, not for the file's room to grow (`REG_WORK_READ_PAGES`)
 - [x] An unchanged save compares the newer journal with the hive once (`is_main`, `REG_WORK_LOG_COMPARE`); a save from a journal compares each page of the hive once
-- [x] A complete journal lays its hive without copying the base under it; an IXFS truncate to the size a file has is no change, and moves no time
+- [x] A complete journal of a whole number of four-page steps lays its hive without copying the base under it (the rest: an item of section 11); an IXFS truncate to the size a file has is no change, and moves no time
 - [x] A save refuses before any write when the journal it would write over holds a hive for another system, older or newer (`hive_set_writable`, completion pass at `e83515958`)
 - [x] An IXFS write whose inode was never submitted leaves the vnode as the disk has it and frees every block it gave the file; once submitted, nothing is undone (`ixfs_write_undo`, reconciliation pass)
 - [x] The journal a save writes over is read on as `hive_set_body` reads any copy: a read failure, or a file that changed or was cut since its first page, refuses the save (`hive_set_writable`, reconciliation pass)
@@ -531,6 +531,8 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 
 - [x] Performance pass at `09ce25071`: a FAT sector in the cache is not read again for each cluster a file takes (`FAT32: confirmed reads ask twice`)
 - [x] Performance pass at `09ce25071`: a folder's whole cluster is read twice in two requests, not in 4 KiB pieces (same test)
+- [x] Completion at `885732c3f`: a journal whose mark reads as a hive's, one byte changed, still holds the hive for the newer system it was written by
+- [x] Completion at `885732c3f`: a journal claiming no pages is unread, and holds the hive, while its second page does not read (`test_hive_writes_one_rule`)
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 
@@ -557,7 +559,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] `no save loses the last state` fits the suite's time limit: every write cut with sound reads, and every read wrong with a rotating part of the cuts; the run names its slowest suites
 - [x] Completion at `584c17ced`: a hive's length read wrong once hides no newer hive; FAT32 confirms every folder read (`FAT32: a hive length read wrong once`)
 - [x] Completion at `584c17ced`: a folder sector read wrong once costs no neighbour its entry (`FAT32: a wrong read spares the neighbours`)
-- [x] Completion at `584c17ced`: Q182, the test's comment and the registry page say how the cuts rotate and when a differing read refuses a save
+- [x] Completion at `584c17ced`: Q182 and the test's comment say how the cuts rotate, and with the registry page when a differing read refuses a save
 - [x] Completion at `8f2ba1722`: a failed FAT32 write is judged by two reads that agree (`FAT32: one wrong read judges no failed write`)
 - [x] Completion at `8f2ba1722`: one wrong read of an IXFS block, superblock, table or journal ends no writing; it is read again (`IXFS: one wrong read is no damage`)
 - [x] Completion at `8f2ba1722`: the note of unread files answers only with what two reads gave alike (`FAT32: one wrong read of the note renames no hive`)
@@ -617,6 +619,8 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
   - Since `hive_set_writable` (section 10), any journal a save writes over has its hive's header read first; this item owes the test of this layout
 - [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
   - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page. Section 11's materialize step is a save's and does not close it: a held start never saves
+- [ ] The first cluster taken from a FAT sector the cache does not hold reads that sector twice, not four times (`fat32_alloc_cluster`)
+  - P3, performance pass of section 10 at `885732c3f`
 
 ---
 

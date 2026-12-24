@@ -7597,11 +7597,13 @@ static void test_hive_own_file_beside_odd_journals(void)
  * tore) is written over. 7 a backup whose header is damaged and 8 a journal of 512 bytes prove
  * nothing either way, nor does 9 a backup whose header sums but holds fields this system does not
  * read: a changed save leaves such a backup where it is, gives such a journal another name, and
- * goes on. 10 an older journal whose first page is a newer system's hive refuses the save. A
- * refused case refuses an unchanged save too. */
+ * goes on. 10 an older journal whose first page is a newer system's hive refuses the save, and so
+ * do 11 one holding such a hive whose own mark, one byte changed, reads as a hive's, and 12 one
+ * whose sound header claims no pages, over a page that does not read. A refused case refuses an
+ * unchanged save too. */
 static void test_hive_writes_one_rule(void)
 {
-    enum { BLOCKS = 320, FILE_MAX = 65536, CASES = 11 };
+    enum { BLOCKS = 320, FILE_MAX = 65536, CASES = 13 };
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
     TEST_SCRATCH_KBUF(snap_mem, 4u * FILE_MAX);
@@ -7693,28 +7695,33 @@ static void test_hive_writes_one_rule(void)
                 hive_header_t *h = (hive_header_t *)(buf + HIVE_PAGE_SIZE);
 
                 n = ixfs_hv_whole_file(log, buf, FILE_MAX, 0);
-                if (c == 0 || c == 3u || c == 6u) {
+                if (c == 0 || c == 3u || c == 6u || c >= 11u) {
                     h->version = HIVE_VERSION + 1u;
                     h->checksum = hive_header_sum(h);
                 } else if (c == 1u || c == 4u) {
                     lg->image_len = HIVE_HEADER_SIZE + HIVE_MAX_DATA_SIZE + HIVE_PAGE_SIZE;
                 }
+                if (c == 12u)
+                    lg->page_count = 0;
                 lg->checksum = lg->installed = 0;   /* its mark off, as a save cut short leaves it */
-                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE) ^ (c >= 3u && c != 6u ? 1u : 0);  /* or damaged */
+                /* or damaged */
+                lg->checksum = kcrc32(buf, HIVE_PAGE_SIZE) ^ (c >= 3u && c != 6u && c != 12u ? 1u : 0);
                 if (c == 6u)
                     lg->installed = HIVE_LOG_INSTALLED;
+                if (c == 11u)
+                    lg->magic = HIVE_MAGIC;
                 TEST_ASSERT(n > 2u * HIVE_PAGE_SIZE && ixfs_hv_whole_file(log, buf, n, 1) == n,
                             "the older journal is another system's, or damaged");
             }
             for (f = 0; f < 4u; f++)
                 len[f] = ixfs_hv_whole_file(path[f], snap + f * FILE_MAX, FILE_MAX, 0);
-            if (c == 4u) {          /* nothing cached, and the older journal's second page does not read */
+            if (c == 4u || c == 12u) {  /* nothing cached, and the older journal's second page does not read */
                 TEST_ASSERT_EQ(ixfs_commit(vol), 0, "all of it on the disk");
                 (void)vfs_unmount(file[0]);
                 TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "the volume mounts again");
                 file[0] = log[0] = path[0][0] = path[1][0] = path[2][0] = path[3][0] = ixfs_hv_letter(vol);
                 m.bad_block = ixfs_hv_block_of(log, 1u);
-                TEST_ASSERT(m.bad_block != 0, "a page of the damaged journal does not read");
+                TEST_ASSERT(m.bad_block != 0, "a page of the journal does not read");
             }
             w = m.writes;
             if (op == 0)
@@ -7746,7 +7753,8 @@ static void test_hive_writes_one_rule(void)
                 (void)vfs_unlink(kept);
             } else {
                 /* 4 at a start: a file that does not read is noted, for the two-start rule */
-                TEST_ASSERT((op == 1u && !refused) || (c == 4u && op == 2u) || m.writes == w, "and nothing is written");
+                TEST_ASSERT((op == 1u && !refused) || ((c == 4u || c == 12u) && op == 2u) || m.writes == w,
+                            "and nothing is written");
                 for (f = 0; f < 4u; f++)
                     TEST_ASSERT(ixfs_hv_whole_file(path[f], buf, FILE_MAX, 0) == len[f] &&
                                     __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
