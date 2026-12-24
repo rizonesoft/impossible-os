@@ -589,11 +589,11 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 > - FAT32 uses a FAT or folder sector only when two reads agree; IXFS reads a table block again when a checksum fails.
 > - The registry page `docs/kernel/registry.md` says what each file of a hive is for and when a save is refused.
 > - Another program writing the files during a save is section 11's; the costs and old formats left are section 12's.
-> **Verified:** 2026-12-24 | commit `fbe71bec0` | 97/97 items | build OK | tests 118740 kernel PASS, CI parity 118711 PASS | boot matrix 52/53 legs PASS, `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run (03-memory-concurrency/TODO-03 section 3)
+> **Verified:** 2026-12-24 | commit `07179e668` | 97/97 items | build OK | tests 118740 kernel PASS, CI parity 118711 PASS | boot matrix 52/53 legs PASS, `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run (03-memory-concurrency/TODO-03 section 3)
 > **Accepted:** [M] A large image decode needs one run of frames and fails on a small machine -> XREF: 03-memory-concurrency/TODO-03 §3 (item: "Image decoding (`src/kernel/image.c`) and the accessibility tree's pool (`src/desktop/ui_access_tree.c`) take their large buffers from vmalloc" at line 441)
 > **Fallback review:** gemini-4-neon-high read the completion on `f4f945315`: the provider refused it by its content rules; every later completion is Astra's.
 > **Fallback review:** gemini-4-neon-high read the reconciliation on `8a0785ed1`: the provider refused it by its content rules; every later reconciliation is Astra's.
-> **Quality reviewed:** 2026-12-24 | Astra, 32 passes with a verdict (1 plan, 3 round, 4 performance, 12 completion, 12 reconciliation; two of them the fallback's) | round chain stopped by the spiral detector; the last reconciliation (`fbe71bec0`) and performance pass (`c85bc8c6c`) ended at P3 | 1 P3 not filed: a save that deletes an old backup sums its header twice | scope: kernel-code-quality
+> **Quality reviewed:** 2026-12-24 | Astra, 32 passes with a verdict (1 plan, 3 round, 4 performance, 12 completion, 12 reconciliation; two of them the fallback's) | round chain stopped by the spiral detector; the last reconciliation (`07179e668`) and performance pass (`862df07b8`) ended at P3 | 1 P3 not filed: a save that deletes an old backup sums its header twice | scope: kernel-code-quality
 
 ---
 
