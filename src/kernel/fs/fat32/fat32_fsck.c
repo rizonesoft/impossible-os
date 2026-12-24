@@ -821,6 +821,14 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     klog(LOG_INFO, "fsck", "FAT32 fsck starting (%s mode)",
          fix ? "repair" : "read-only");
 
+    /* A repair compares and changes what the device holds, so the device first gets what the
+     * cache still owes it. A change that had reached one copy of the FAT alone would be taken
+     * out of that copy as a mismatch, and then be written to the other. */
+    if (fix && scache_flush_all(vol) != 0) {
+        klog(LOG_ERROR, "fsck", "earlier changes cannot be written; nothing is repaired");
+        return -1;
+    }
+
     /* Step 1: Validate BPB. Re-read sector 0 first -- callers reach fsck
      * via fat32_init's dirty-mount path, which calls fat32_read_dirty_marker
      * BEFORE invoking fsck. That read clobbers vol->sector_buf with FAT[1]

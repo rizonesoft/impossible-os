@@ -9080,6 +9080,45 @@ static void test_fat32_cleared_directory_space_is_stored_first(void)
     }
 }
 
+/* The clusters of a deleted file are freed in one copy of the FAT, and the other refuses the write.
+ * Once the device is well a single repair, online, leaves both copies alike; while it is not, the
+ * repair changes nothing. */
+static void test_fat32_repair_first_writes_what_is_owed(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint8_t *fat1, *fat2;
+    uint32_t writes;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat1 = fx.disk + FX_RESERVED * 512u;
+    fat2 = fat1 + FX_FAT_SECTORS * 512u;
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT(fx_populated(&fx, &root, "GONE.TXT", 0u) != NULL, "a file");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "handed over");
+    TEST_ASSERT_EQ(memcmp(fat1, fat2, 512u), 0, "in both copies");
+
+    fx.fault_lba = FX_RESERVED;
+    fx.fault_from = 0;
+    fx.fault_to = FX_NO_CRASH;
+    fx.fault_seen = 0;
+    TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "GONE.TXT"), 0, "it is deleted");
+    (void)scache_flush_all(fx.vol);
+    TEST_ASSERT(memcmp(fat1, fat2, 512u) != 0, "and only the second copy has its cluster free");
+    writes = fx.writes;
+    TEST_ASSERT(fat32_run_fsck(fx.vol, 1) != 0, "a repair is refused while that cannot be written");
+    TEST_ASSERT(memcmp(fat1, fat2, 512u) != 0, "and does not undo the copy that has it");
+    TEST_ASSERT(fx.writes - writes <= 1u, "nor change anything else");
+
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_run_fsck(fx.vol, 1), 0, "one repair settles it once the device is well");
+    TEST_ASSERT_EQ(memcmp(fat1, fat2, FX_FAT_SECTORS * 512u), 0, "in both copies alike");
+    fx_close(&fx);
+}
+
 /* An overwrite beside a directory sector the device refuses: its own chain is freed, and once
  * the device is well the volume shuts down clean. */
 static void test_fat32_replace_asks_no_repair_for_others(void)
@@ -16297,6 +16336,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: cleared folder space is stored first",
                             test_fat32_cleared_directory_space_is_stored_first, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a repair first writes what is owed",
+                            test_fat32_repair_first_writes_what_is_owed, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",

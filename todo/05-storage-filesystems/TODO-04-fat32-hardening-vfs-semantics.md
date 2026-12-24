@@ -1191,6 +1191,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] The scans of the FAT and the comparison of its two copies use sectors that two reads agree on (`FAT32: an older FAT sector changes no count`)
 - [x] Plan pass at `0430fb880`: cleared space of a directory is stored before a name or a link makes it reachable (`FAT32: cleared folder space is stored first`)
   - Four places had it: a name over the directory's end, a cluster a directory takes, a new directory's cluster, and an orphaned long-name slot (`fat32_dir_clears_stored`).
+- [x] Plan pass at `6ac134580`: a repair first writes what the cache owes, and changes nothing when it cannot (`FAT32: a repair first writes what is owed`)
+  - A free that had reached one copy of the FAT was undone there as a mismatch, and then written to the other: the copies differed after a repair that reported success.
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 
