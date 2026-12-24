@@ -72,6 +72,8 @@ for _p in (str(HERE.parent), str(HERE)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import todo_fence  # noqa: E402  (the one rule for what a `## N.` section is)
+
 
 def listed() -> tuple[list[dict], str]:
     """The sessions of .conclave/sessions.toml, and why not when it cannot be read."""
@@ -222,12 +224,13 @@ def unclosed_alerts(root: Path, now: float) -> list[str]:
             text = (root / todo).read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue                                     # fail-direction: a roadmap file that moved has no section to close
-        for number, title, body in re.findall(r"^## (\d+)\. ([^\n]*)\n(.*?)(?=^## |\Z)", text, re.M | re.S):
-            hours = (now - first.get((todo, number), now)) / 3600
+        for number, title, lines in todo_fence.section_blocks(text, unmasked=True):
+            body = "\n".join(lines)
+            hours = (now - first.get((todo, str(number)), now)) / 3600
             items = [i for i in re.findall(r"^\s*- \[([ x/])\] (.*)", body, re.M) if not i[1].startswith("Commit:")]
             stamped = re.search(r"^(> )?\*\*(Verified|Quality reviewed|Deferred|Moved):\*\*", body, re.M)
             if hours * 3600 >= UNCLOSED_S and not stamped and items and all(b == "x" for b, _ in items):
-                out.append(f"ALERT not closed {todo}#{number} ({title[:60]}): all items ticked, no stamp, first reviewed {hours:.0f} h ago")
+                out.append(f"ALERT not closed {todo}#{number} ({(title or '')[:60]}): all items ticked, no stamp, first reviewed {hours:.0f} h ago")
     return out
 
 

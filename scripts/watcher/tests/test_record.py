@@ -392,7 +392,8 @@ class ReviewPasses(unittest.TestCase):
         """2026-12-24: three sections with every item ticked had no stamp, and nothing shipped for 37 h."""
         now, late, fresh = 100 * 3600, 90 * 3600, 95 * 3600
         bodies = {1: ("- [x] a\n- [ ] Commit: `c`\n", late), 2: ("- [x] a\n- [ ] b\n", late),
-                  3: ("- [x] a\n\n> **Verified:** 2026-12-24\n", late), 4: ("- [x] a\n", fresh), 5: ("- [x] a\n", None), 6: ("- [x] a\n- [/] waits\n", late)}
+                  3: ("- [x] a\n\n> **Verified:** 2026-12-24\n", late), 4: ("- [x] a\n", fresh), 5: ("- [x] a\n", None), 6: ("- [x] a\n- [/] waits\n", late),
+                  7: ("- [ ] open\n\n```\n## 8. An example\n- [x] a\n```\n", late), 8: ("- [ ] open\n", late)}
         rows = [{"kind": "round", "todo": "todo/t.md"}, []]                 # from before receipts named a section; damaged
         rows += [{"todo": "todo/t.md", "section": n, "kind": "round", "ts": ts, "rc": 0} for n, (_, at) in bodies.items() if at
                  for ts in (at, now - 60)]                                  # a pass a minute ago starts no new clock
