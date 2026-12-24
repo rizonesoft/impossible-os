@@ -1169,12 +1169,22 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Round 11: an overwrite, a write and a close need the whole name, long-name slots too (`FAT32: changes need the whole name`)
 - [x] Round 11: clusters not yet marked free fail the volume's flush, and no other file's close (`FAT32: an owed free fails no other close`)
 - [x] Round 11: the power-cut tests read a copy of the device's bytes, so the cache cannot write what is missing (`fx_after_power_cut`)
-- [x] Round 12 at `889c168eb`: a replace syncs the old name's removal before it switches the target's entry (`FAT32: a rename survives any write first`)
-- [x] Round 12: a long name is durable before its short entry goes live, and a rename's removal of the old name is synced (same test, three shapes)
-- [x] Round 12: what a sector owes is asked of the device, not of the cache's dirty mark (`scache_sector_owed`)
-- [x] Round 12: a name is owed by the file's own run of slots, not by any run with its checksum; truncate and set-attributes ask it too (`FAT32: changes need the whole name`)
-- [x] Round 12: a FAT sector's failed write is judged again by the bytes the device holds (`FAT32: an owed free fails no other close`)
-- [x] Round 12: a replace asks for a repair only over its own debts (`test_fat32_replace_asks_no_repair_for_others`)
+- [x] Reordered replacement can destroy the destination during repair
+  - Closed: round 12 at `889c168eb`; a replace syncs the old name's removal before it switches the target's entry (`FAT32: a rename survives any write first`)
+- [x] A free-name rename can recover under neither requested name
+  - Closed: round 12 at `889c168eb`; a long name is durable before its short entry goes live (same test)
+- [x] A later metadata change can make a completed rename unmountable
+  - Closed: round 12 at `889c168eb`; a rename syncs its removal of the old name (same test)
+- [x] A previous unsuccessful overwrite can still poison unrelated closes after recovery
+  - Closed: round 12 at `889c168eb`; what a sector owes is asked of the device, not of the cache's dirty mark (`scache_sector_owed`)
+- [x] An eight-bit checksum makes an unrelated file wait for another file's long name
+  - Closed: round 12 at `889c168eb`; a name is owed by the file's own run of slots (`FAT32: changes need the whole name`)
+- [x] Rolling back an allocation leaves a reclaim-only sector blocking ordinary flushes
+  - Closed: round 12 at `889c168eb`; a failed FAT write is judged again by the bytes the device holds (`FAT32: an owed free fails no other close`)
+- [x] Truncate and basic metadata updates bypass whole-name confirmation
+  - Closed: round 12 at `889c168eb`; both ask for the whole name (`FAT32: changes need the whole name`)
+- [x] Native replacement attributes unrelated directory debt to its own reclamation
+  - Closed: round 12 at `889c168eb`; a replace asks for a repair only over its own debts (`test_fat32_replace_asks_no_repair_for_others`)
 - [x] A sector of the FAT or a folder is used only when two reads of it agree (`fat32_read_dir_sectors`, `fat32_read_sector`; `FAT32: a wrong read spares the neighbours`)
   - FAT has no checksum, and one changed entry rewrites the whole sector: a neighbour read wrong once was written back wrong.
   - Every lookup, listing, change and repair reads through these two, so none decides on a single read; a scan of the FAT for a free cluster confirms the one it takes.
