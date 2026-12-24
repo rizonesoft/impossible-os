@@ -1691,6 +1691,12 @@
       "source": "impossible-sdk",
       "what": "3 more Windows function(s) of tier 3",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §23"
+    },
+    {
+      "id": "impossible-sdk-tier-1-updatewindow",
+      "source": "impossible-sdk",
+      "what": "1 more Windows function(s) of tier 1",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §25"
     }
   ],
   "removed": [
