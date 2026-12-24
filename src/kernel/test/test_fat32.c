@@ -9562,6 +9562,9 @@ static void test_fat32_cluster_before_a_name_is_remembered(void)
                                                  (const uint8_t *)"1Y      TXT"), 0, "the other name is not owed");
             TEST_ASSERT(i == 0 ? fx.watch_calls >= CLUSTERS - 2u : fx.watch_calls <= 2u, "the chain is walked once");
         }
+        for (i = 0; i < FAT32_DIR_BEFORE && fx.vol->dir_before[i].cluster != LAST - STEP; i++)
+            ;
+        TEST_ASSERT(i < FAT32_DIR_BEFORE, "for the two clusters before, also when it needs one");
         fx_close(&fx);
     }
 }

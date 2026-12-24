@@ -981,29 +981,51 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
     return dirent_is_file((const uint8_t *)&loc->de, 0, f) ? 0 : -1;
 }
 
+/* The remembered cluster before `cluster` in the directory, when its link still says so; or 0. */
+static uint32_t dir_before_known(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster)
+{
+    uint32_t i, next;
+
+    for (i = 0; i < FAT32_DIR_BEFORE; i++)
+        if (vol->dir_before[i].cluster == cluster && vol->dir_before[i].dir == dir_cluster)
+            return fat32_next_cluster_checked(vol, vol->dir_before[i].before, &next) == 0 &&
+                   next == cluster ? vol->dir_before[i].before : 0;
+    return 0;
+}
+
+static void dir_before_remember(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster, uint32_t before)
+{
+    uint32_t i;
+
+    for (i = 0; i < FAT32_DIR_BEFORE; i++)
+        if (vol->dir_before[i].cluster == cluster && vol->dir_before[i].dir == dir_cluster)
+            break;
+    if (i == FAT32_DIR_BEFORE)
+        i = vol->dir_before_next++ % FAT32_DIR_BEFORE;
+    vol->dir_before[i].dir = dir_cluster;
+    vol->dir_before[i].cluster = cluster;
+    vol->dir_before[i].before = before;
+}
+
 /* The cluster before `cluster` in the directory, from its FAT chain; 0 when it is the first, or
- * the chain does not tell. */
+ * the chain does not tell. One walk remembers the two before it, which a long name may need. */
 static uint32_t dir_cluster_before(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster)
 {
     uint32_t left = FAT32_DIR_INDEX_NAMES / (vol->bpb.sectors_per_cluster * 16u);
-    uint32_t at = dir_cluster, next, place;
+    uint32_t at = dir_before_known(vol, dir_cluster, cluster), before = 0, next;
 
-    for (place = 0; place < FAT32_DIR_BEFORE; place++)
-        if (vol->dir_before[place].cluster == cluster && vol->dir_before[place].dir == dir_cluster)
-            break;
-    if (place == FAT32_DIR_BEFORE)
-        place = vol->dir_before_next++ % FAT32_DIR_BEFORE;
-    else if (fat32_next_cluster_checked(vol, vol->dir_before[place].before, &next) == 0 && next == cluster)
-        return vol->dir_before[place].before;
-    for (; at != cluster && left != 0; left--) {
+    if (at != 0)
+        return at;
+    for (at = dir_cluster; at != cluster && left != 0; left--) {
         if (fat32_next_cluster_checked(vol, at, &next) != 0 || next < 2 || next >= FAT32_EOC)
             return 0;
         if (next == cluster) {
-            vol->dir_before[place].cluster = cluster;
-            vol->dir_before[place].dir = dir_cluster;
-            vol->dir_before[place].before = at;
+            if (before != 0)
+                dir_before_remember(vol, dir_cluster, at, before);
+            dir_before_remember(vol, dir_cluster, cluster, at);
             return at;
         }
+        before = at;
         at = next;
     }
     return 0;
