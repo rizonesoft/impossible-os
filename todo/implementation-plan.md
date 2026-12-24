@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1130 of 3102 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. **The first release:** 929 of its 929 sections left, 0 done and 52 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1130 of 3103 sections complete (36%).** 128 more are shipped or in progress and still owed work or review. **The first release:** 929 of its 929 sections left, 0 done and 52 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -450,7 +450,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    55 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none       |     5 |
-| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |    10 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |    11 |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none       |     7 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none       |     6 |
 | [ ]  | `D00 T12 §13` | Review Follow-ups Converge                                                                           | none       |     9 |
@@ -855,6 +855,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D00 T11 §60` | Review follow-up: Shadow report: bounded line alignment                                              | none       |     3 |
 | [x]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
 | [ ]  | `D00 T12 §12` | The judge's uses replayed on Opus 5.6                                                                | none       |     4 |
+| [ ]  | `D00 T12 §17` | A Completion Review Compares With the Strongest Competitor                                           | none       |     4 |
 | [x]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |    11 |
 | [x]  | `D00 T14 §9`  | The integrator reads each batch before it lands                                                      | none       |     5 |
 | [x]  | `D00 T14 §10` | The integration read goes live after its replay                                                      | none       |     5 |

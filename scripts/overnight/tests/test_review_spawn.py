@@ -684,7 +684,7 @@ def test_a_repeated_stop_finding_updates_the_continuation(repo):
 def test_a_level_only_rises_and_a_file_is_compared_whole():
     def noted(item, found):
         lines = ["- [ ] t", *item]
-        added = rs._note_again(lines, [(0, len(lines))], [found])
+        added = rs._settle(lines, [(0, len(lines))], [found])[1]
         return added, rs._blocking_items(lines, 0, len(lines))
     assert noted(["  - P3, round pass, `a.py:3`"], _find("t", "P2", loc="a.py:3")) == (True, 1)
     assert noted(["  - P2, round pass, `a.py:3`"], _find("t", "P3", loc="a.py:9")) == (False, 1)
@@ -733,17 +733,73 @@ def test_a_follow_up_put_off_takes_nothing_of_a_section_due_now(repo):
     assert rs._release(lines, *held) == "1"
 
 
+def _where(root, title):
+    """The release of every section that holds an open item `title`, in the file and its continuation."""
+    out = []
+    for path in (root / TODO, root / SUCC):
+        if path.exists():
+            lines = path.read_text().splitlines()
+            out += [rs._release(lines, s, e) for _k, s, e in rs._bounds(lines) if f"- [ ] {title}" in lines[s:e]]
+    return out
+
+
+@pytest.mark.parametrize("mode", ["cap", "gaps", "stop"])
+def test_an_item_put_off_does_not_hold_a_finding_that_is_due_now(repo, mode):
+    root, receipt = repo
+    text = _shared(release="**Release:** later\n\n").replace("section 2 (review)", "section 4 (review)")
+    stamped = text.replace("## 4. Thing 4\n\n", f"## 4. Thing 4\n\n{STAMPS}\n")
+    _file(root, stamped, [_find("Old finding 0", "P1", loc="b.py:2")], mode=mode)
+    assert "1" in _where(root, "Old finding 0")
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    (root / SUCC).write_text((root / SUCC).read_text().replace("**Release:** 1", "**Release:** later"))
+    _file(root, None, [_find("Allocation failure loops", "P1", loc="b.py:2")], mode="cap" if mode == "gaps" else mode)
+    assert "1" in _where(root, "Allocation failure loops")
+
+
+def test_a_full_continuation_never_gives_a_finding_to_a_follow_up_put_off(repo):
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    succ = (root / SUCC).read_text().replace("**Release:** 1", "**Release:** later")
+    k = next(k for k, s, e in rs._bounds(succ.splitlines()) if "Allocation failure loops" in "\n".join(succ.splitlines()[s:e]))
+    (root / SUCC).write_text(succ.replace(f"## {k}. ", "## 99. ").replace(f"| {k} | \u00a7{k} ", "| 99 | \u00a799 "))
+    with pytest.raises(rs.FileError):
+        _file(root, None, [_find("small")])
+
+
+@pytest.mark.parametrize("mode", ["cap", "gaps", "stop", "reopen"])
+def test_wherever_an_open_item_holds_a_finding_it_gets_what_is_new(repo, mode):
+    """The class of rounds 2 to 4: the place that counted a finding as filed was not the place that was updated."""
+    root, receipt = repo
+    raised, places = _find("held", "P1", loc="b.py:2"), 0
+    item = "- [ ] held\n  - P2, round pass, `a.py:1`\n"
+    follow = _shared().replace("section 2 (review)", "section 4 (review)").replace("- [ ] Old finding 0\n  - P2, round pass\n", item)
+    inside = _todo().replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n" + item)
+    for text in (follow, inside):
+        _file(root, text, [raised], mode=mode)
+        after = (root / TODO).read_text()
+        assert after.count("- [ ] held") == 1 or (mode == "cap" and text is inside)     # a parent holds nothing at the cap
+        assert "  - P1, round pass, `b.py:2`" in after
+        places += 1
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    _file(root, None, [_find("Allocation failure loops", "P1", loc="b.py:2")], mode=mode)
+    both = (root / TODO).read_text() + (root / SUCC).read_text()
+    assert "  - P1, round pass, `b.py:2`" in both and places == 2
+
+
 def test_a_title_already_open_records_the_other_file_and_the_higher_level():
     lines = ("## 5. F\n\n- [ ] same title\n  - P2, round pass, `a.py:3`\n- [ ] next\n").splitlines()
     span = [(0, len(lines))]
-    assert not rs._note_again(lines, span, [("same title", "P2", "round", "", "a.py:90-92", "")])   # only it moved
-    assert rs._note_again(lines, span, [("same title", "P2", "round", "", "b.py:7", "")])
+    assert not rs._settle(lines, span, [("same title", "P2", "round", "", "a.py:90-92", "")])[1]   # only it moved
+    assert rs._settle(lines, span, [("same title", "P2", "round", "", "b.py:7", "")])[1]
     span = [(0, len(lines))]
-    assert rs._note_again(lines, span, [("same title", "P1", "round", "", "a.py:3", "")])
+    assert rs._settle(lines, span, [("same title", "P1", "round", "", "a.py:3", "")])[1]
     assert lines[2:6] == ["- [ ] same title", "  - P2, round pass, `a.py:3`", "  - P2, round pass, `b.py:7`",
                           "  - P1, round pass, `a.py:3`"] and lines[6] == "- [ ] next"
     span = [(0, len(lines))]
-    assert not rs._note_again(lines, span, [("same title", "P1", "round", "", "b.py:9", "")])       # a retry
+    assert not rs._settle(lines, span, [("same title", "P1", "round", "", "b.py:9", "")])[1]       # a retry
 
 
 def test_sections_that_name_each_other_end_the_walk():
@@ -1001,7 +1057,7 @@ def test_a_fenced_example_is_not_a_filed_follow_up():
     line = "> **Spawned-by:** section 4 (review) of [TODO-01-fixture section 4](TODO-01-fixture.md#4-thing-4)"
     cont = f"## 1. Docs\n\n```\n{line}\n- [ ] fix design {'a' * 12}\n```\n"
     assert not review_gates.follow_up_names_design("", 4, "a" * 64, [("TODO-02-x.md", cont)], "TODO-01-fixture.md")
-    assert rs._spawned_here(cont.splitlines(), 4, "todo/09-test/TODO-01-fixture.md") == []
+    assert rs._spawned_here(cont.splitlines(), 4, "todo/09-test/TODO-01-fixture.md", "1") == []
 
 
 def test_a_finding_is_never_filed_inside_a_fenced_example(repo):
@@ -1567,7 +1623,7 @@ def test_a_filing_into_an_open_child_in_a_continuation_is_no_new_generation(repo
     root, receipt = repo
     _full(root, receipt)
     assert _run(root, "--cap") == 0
-    assert rs._continued_follow_up(root / TODO, TODO, (root / TODO).read_text(), 4)
+    assert rs._continued_follow_up(root / TODO, TODO, (root / TODO).read_text(), 4, "1")
     monkeypatch.setattr(rs, "lineage_verdict", lambda *a, **k: ([], rs.ENDED + " at its allowance"))
     (root / "manifest.jsonl").write_text(receipt("round", ROUND.replace("Allocation failure loops", "A new leak")) + "\n")
     assert _run(root, "--cap") == 0

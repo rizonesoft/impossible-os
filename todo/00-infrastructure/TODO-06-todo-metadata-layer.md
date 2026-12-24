@@ -3532,6 +3532,7 @@ A closed section is never opened again, so an unfinished item in it happens only
   - `scripts/imports.py --file-needs` writes the line: the value of the tier its section completes, else 1
   - A commit that removes the plan is refused; until now the staged check judged nothing without it
 - [x] Round 1: the plan, the filer and the import tool read the Release line with one reader (`todo_fence.release_of`), never from a fenced example
+- [x] Round 4: an item in a follow-up put off to a later release does not count as filed for a section the first release needs, nor does a full file make it take one
 - [x] Round 3: a follow-up put off to a later release takes no finding of a section the first release needs, in a continuation file too
 - [x] Round 1: a file's own Release line counts only above its table; one under a later heading was taken for every row, also (round 2) when the table's heading has words after it
 - [x] Commit: `"mechanics: review follow-ups converge, and the first release is written down"`

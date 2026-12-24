@@ -36,6 +36,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |  14   |   §14   | The time a review or a push takes is used                                                                    | --              |  [ ]   |
 | ⭐  |  15   |   §15   | A section too big to finish is split before it starts                                                        | --              |  [ ]   |
 | 💎  |  16   |   §16   | Gemini reviews what Astra's provider refuses                                                                 | --              |  [ ]   |
+| 💎  |  17   |   §17   | A completion review compares with the strongest competitor                                                   | --              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -628,6 +629,7 @@ Finished product sections made 1.42 follow-ups each from 9 to 16 December and 1.
   - Round 2: the rule also reads that the section's work has begun and that it holds a redesign; the command line passes its manifest on
   - Round 2: a repeated finding records any higher level, compares whole file names, and is updated in a continuation at a stop too
   - Round 3: a retry after an ended lineage, and a stop after a lifted one, keep the new place and level; a title that begins with Commit counts for the room
+  - Round 4 (the gate asked for a redesign): one function finds the item that holds a finding and updates it there; before, two readings disagreed
   - Not changed: a P1 whose title already waits in a shared section raises that item and is not filed twice
   - Not changed: one review with more than 8 findings files them in one section, because the limit is on joining
 - [x] Commit: `"mechanics: review follow-ups converge, and the first release is written down"`
@@ -692,5 +694,25 @@ Three sections are built and wait for a review that Astra's provider refuses by 
 - [ ] Commit: `"review: Gemini reviews what the first reviewer's provider refuses"`
 
 **Test checkpoint:** a planted double refusal reaches the fallback and stamps, and each other planted failure does not.
+
+---
+
+## 17. A Completion Review Compares With the Strongest Competitor
+
+**Release:** later
+
+> **Spawned-by:** root
+
+> **Requested-by:** cadence/oliver-grant 1798118739439586-3aa8f4
+
+`scripts/review_pin.py` tells the reviewer to use the pinned lenses only, and the completion pass has `plan-delivery` and `record`, so no pass asks whether the section beats what people use today.
+
+- [ ] The completion pass gets the lens `excellence`, with a COMPETITOR line that names the product compared and that the dispatcher checks, as in Conclave SDK `19a48176`
+  - A shortfall is a P3 unless the section's own promise fails, so the lens alone holds no stamp
+- [ ] The plan pass asks for the same comparison with Windows 11, macOS and Linux, before the code
+- [ ] Tests that failed first: a completion without the line is incomplete, and the older passes stay valid
+- [ ] Commit: `"mechanics: a completion review names the strongest competitor"`
+
+**Test checkpoint:** a completion pass on a product section names a competitor and what it does better or worse; one without the line is refused.
 
 ---
