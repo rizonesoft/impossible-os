@@ -106,7 +106,10 @@ def test_a_killed_wrapper_still_frees_the_lock_at_the_deadline(tmp_path):
              "time.sleep(60)\n")
     code = (f"import sys\nsys.path.insert(0, {str(SCRIPTS)!r})\nimport push_lock\npush_lock.PUSH_SECS = 2.0\n"
             f"sys.exit(push_lock.push_locked([sys.executable, '-c', {stall!r}]))\n")
-    wrapper = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    waits = tmp_path / "waits"
+    waits.mkdir()
+    wrapper = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env={**os.environ, "TMPDIR": str(waits)})
     try:
         stalled = [int(p) for p in _wait_for(pids).split()]
         wrapper.kill()
@@ -116,6 +119,7 @@ def test_a_killed_wrapper_still_frees_the_lock_at_the_deadline(tmp_path):
         with push_lock.push_lock(timeout=2.0 + push_lock.GROUP_GRACE + 8):
             assert time.monotonic() - start < 2.0 + push_lock.GROUP_GRACE + 8
         assert all(_gone(p) for p in stalled), stalled
+        assert not list(waits.iterdir()), "the queue folder outlived the push"
     finally:
         if wrapper.poll() is None:
             wrapper.kill()

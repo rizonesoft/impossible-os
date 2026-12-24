@@ -1627,20 +1627,14 @@ def test_a_prompt_reader_whose_start_is_held_is_given_up_on_by_the_deadline(monk
     assert fd is None and failed[0] == 124 and time.monotonic() - began < 0.4 + 0.5, failed
 
 
-def tmp_path_prompt():
-    import tempfile
-    return pathlib.Path(tempfile.mkdtemp()) / "prompt"
-
-
-def test_a_checked_prompt_reaches_the_attempt_through_its_reader():
+def test_a_checked_prompt_reaches_the_attempt_through_its_reader(tmp_path):
     """The reader child checks the prompt and hands it over whole: the attempt's descriptor reads it back."""
     import sys
     import types
     import hashlib
-    import tempfile
     sys.path.insert(0, str(REPO / "scripts/overnight"))
     import review_runtime_limit as rl
-    p = pathlib.Path(tempfile.mkdtemp()) / "prompt"
+    p = tmp_path / "prompt"
     text = b"[review-kind: design] todo/x.md section 9\nReview it.\n\n"
     p.write_bytes(text)
     fd, failed = rl._prompt_under_deadline(str(p), hashlib.sha256(text).hexdigest(), len(text), rl.now_cs() + 500,

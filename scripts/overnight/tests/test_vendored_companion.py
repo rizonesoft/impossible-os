@@ -112,5 +112,20 @@ def test_a_real_pass_applies_its_effort_and_leaves_nothing_behind(tmp_path):
     assert not _marked(str(reviews)), "a process of the pass's companion outlived it"
 
 
+def test_a_pass_folder_goes_even_when_its_first_removal_fails(tmp_path):
+    """A killed process that is still ending can make a file while the folder is removed, which fails that removal."""
+    text = (REPO / "scripts/codex-dispatch.sh").read_text()
+    start = text.index("end_companion_pass() {")
+    body = text[start:text.index("\n}\n", start) + 3]
+    data = tmp_path / "1.abc"
+    data.mkdir()
+    (data / "f").write_text("x")
+    done = _run(["bash", "-c", body + 'n=0; rm() { n=$((n + 1)); [ "$n" -gt 2 ] && command rm "$@"; }\n'
+                 'SELF_NAME=t; PASS_DATA="$1"; end_companion_pass; [ -z "$PASS_DATA" ]', "t", str(data)],
+                cwd=str(tmp_path), env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert not data.exists(), "the folder was left behind"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

@@ -39,7 +39,7 @@ class Refused(Exception):
 
 
 _LOCK_SUPERVISOR = (
-    "import os, signal, subprocess, sys, time\n"
+    "import os, shutil, signal, subprocess, sys, time\n"
     "secs = float(sys.argv[1])\n"
     "pgid, me = os.getpgrp(), os.getpid()\n"
     "if pgid != me:\n"
@@ -104,6 +104,7 @@ _LOCK_SUPERVISOR = (
     "try:\n"
     "    rc = _wait(p)\n"
     "except subprocess.TimeoutExpired:\n"
+    "    shutil.rmtree(wait_dir, ignore_errors=True)\n"   # here too: a wrapper that was killed removes nothing
     "    os.killpg(0, signal.SIGKILL)\n"
     "    rc = 124\n"
     "except SystemExit as _exc:\n"
@@ -111,6 +112,7 @@ _LOCK_SUPERVISOR = (
     "finally:\n"
     "    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})\n"
     "    _kill_peers()\n"
+    "    shutil.rmtree(wait_dir, ignore_errors=True)\n"
     "sys.exit(128 - rc if rc < 0 else rc)\n"
 )
 
@@ -121,7 +123,7 @@ def lock_bound(argv: list[str], secs: float, wait_dir: str = "") -> list[str]:
     the direct child, and every grandchild atomically; if the outer wrapper is killed, the supervisor enforces
     `secs` via `os.killpg(0, SIGKILL)` and kills any lock-holding peer processes in its group when the direct
     child exits early. Time in which `wait_dir` holds a non-empty file (a heavy job waiting for its slot in bosun's
-    queue) does not count toward `secs`, up to QUEUE_SECS in all."""
+    queue) does not count toward `secs`, up to QUEUE_SECS in all. `wait_dir` is removed when the command ends."""
     return [sys.executable, "-c", _LOCK_SUPERVISOR, f"{secs:g}", wait_dir, f"{QUEUE_SECS:g}", *argv]
 
 

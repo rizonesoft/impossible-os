@@ -191,7 +191,11 @@ end_companion_pass() {
     fi
     [ -z "${PASS_TAIL:-}" ] || kill -KILL "$PASS_TAIL" 2>/dev/null
     [ -n "$PASS_DATA" ] || return 0
-    rm -rf -- "$PASS_DATA"
+    # The supervisor's teardown has a time limit: on a crowded host a killed process of the pass is still ending
+    # when it returns, and a file it makes here fails the removal. So it is tried until the folder is gone (5 s).
+    waited=0
+    while ! rm -rf -- "$PASS_DATA" 2>/dev/null && [ "$waited" -lt 50 ]; do sleep 0.1; waited=$(( waited + 1 )); done
+    [ ! -e "$PASS_DATA" ] || echo "[$SELF_NAME] could not remove $PASS_DATA; a later pass sweeps it" >&2
     PASS_DATA=""
 }
 # Whether a child of this shell is still running: an exited one stays a zombie until it is waited for, and
