@@ -9519,7 +9519,8 @@ static void fx_plant_large_dir(struct fx_volume *fx, const char *name, uint32_t 
 }
 
 /* The cluster before a name's is looked for once in the FAT chain of its directory, not on every
- * write, while another name with the same checksum is owed. */
+ * write, while another name with the same checksum is owed. A long name over three clusters needs
+ * the clusters before two. */
 static void test_fat32_cluster_before_a_name_is_remembered(void)
 {
     enum { CLUSTERS = 31, STEP = 128, LAST = 200 + (CLUSTERS - 2) * STEP };     /* each link in its own sector */
@@ -9527,30 +9528,42 @@ static void test_fat32_cluster_before_a_name_is_remembered(void)
     struct fat32_dirent_loc at;
     uint8_t buf[512];
     uint32_t sub, i;
+    int slots;
 
     TEST_KLOG_SUPPRESS("fat32");
-    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
-    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a long name");
-    fx_plant_large_dir(&fx, "SUB", CLUSTERS, STEP, 0u);
-    memcpy(&fx.disk[cluster_to_sector(fx.vol, LAST) * 512u], "1Y      TXT", 11);
-    sub = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
-    fx_one_landed(&fx, at.run_cluster, at.run_offset);
-    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u) != 0,
-                "a rename that cannot put the long name back");
-    fx.watch_lo = FX_RESERVED;
-    fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
-    for (i = 0; i < 2u; i++) {
-        uint32_t k;
+    for (slots = 0; slots <= 18; slots += 18) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a long name");
+        fx_plant_large_dir(&fx, "SUB", CLUSTERS, STEP, 0u);
+        memcpy(&fx.disk[cluster_to_sector(fx.vol, LAST) * 512u], "1Y      TXT", 11);
+        for (i = 1; i <= (uint32_t)slots; i++) {    /* its slots, backward through the clusters before */
+            uint8_t *slot = &fx.disk[(cluster_to_sector(fx.vol, LAST - (i + 15u) / 16u * STEP) + 1u) * 512u -
+                                     ((i - 1u) % 16u + 1u) * 32u];
 
-        for (k = 0; k < SCACHE_SLOTS; k++)      /* the cache keeps no sector of the FAT */
-            TEST_ASSERT_EQ(fat32_read_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + k), buf), 0, "read");
-        fx.watch_calls = 0;
-        TEST_ASSERT_EQ(fat32_name_still_owed(fx.vol, sub, cluster_to_sector(fx.vol, LAST), 0u,
-                                             (const uint8_t *)"1Y      TXT"), 0, "the other name is not owed");
-        TEST_ASSERT(i == 0 ? fx.watch_calls >= CLUSTERS - 2u : fx.watch_calls <= 1u, "the chain is walked once");
+            memset(slot, 'a', 32);
+            slot[0] = (uint8_t)(i | (i == (uint32_t)slots ? LFN_LAST_ENTRY : 0u));
+            slot[11] = FAT32_ATTR_LFN;
+            slot[13] = fat32_lfn_checksum((const uint8_t *)"1Y      TXT");
+        }
+        sub = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+        fx_one_landed(&fx, at.run_cluster, at.run_offset);
+        TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u) != 0,
+                    "a rename that cannot put the long name back");
+        fx.watch_lo = FX_RESERVED;
+        fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
+        for (i = 0; i < 2u; i++) {
+            uint32_t k;
+
+            for (k = 0; k < SCACHE_SLOTS; k++)      /* the cache keeps no sector of the FAT */
+                TEST_ASSERT_EQ(fat32_read_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + k), buf), 0, "read");
+            fx.watch_calls = 0;
+            TEST_ASSERT_EQ(fat32_name_still_owed(fx.vol, sub, cluster_to_sector(fx.vol, LAST), 0u,
+                                                 (const uint8_t *)"1Y      TXT"), 0, "the other name is not owed");
+            TEST_ASSERT(i == 0 ? fx.watch_calls >= CLUSTERS - 2u : fx.watch_calls <= 2u, "the chain is walked once");
+        }
+        fx_close(&fx);
     }
-    fx_close(&fx);
 }
 
 /* Two names of one file far apart in a directory of more names than the first pages of the

@@ -986,11 +986,14 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
 static uint32_t dir_cluster_before(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster)
 {
     uint32_t left = FAT32_DIR_INDEX_NAMES / (vol->bpb.sectors_per_cluster * 16u);
-    const uint32_t place = cluster % FAT32_DIR_BEFORE;
-    uint32_t at = dir_cluster, next;
+    uint32_t at = dir_cluster, next, place;
 
-    if (vol->dir_before[place].cluster == cluster && vol->dir_before[place].dir == dir_cluster &&
-        fat32_next_cluster_checked(vol, vol->dir_before[place].before, &next) == 0 && next == cluster)
+    for (place = 0; place < FAT32_DIR_BEFORE; place++)
+        if (vol->dir_before[place].cluster == cluster && vol->dir_before[place].dir == dir_cluster)
+            break;
+    if (place == FAT32_DIR_BEFORE)
+        place = vol->dir_before_next++ % FAT32_DIR_BEFORE;
+    else if (fat32_next_cluster_checked(vol, vol->dir_before[place].before, &next) == 0 && next == cluster)
         return vol->dir_before[place].before;
     for (; at != cluster && left != 0; left--) {
         if (fat32_next_cluster_checked(vol, at, &next) != 0 || next < 2 || next >= FAT32_EOC)

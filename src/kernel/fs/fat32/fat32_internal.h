@@ -340,8 +340,9 @@ struct fat32_volume {
     uint32_t            cache_access;
     uint32_t            cache_retry;        /* the slot an ordinary flush starts at */
     /* The cluster before `cluster` in the directory `dir`, as a walk of its FAT chain last found
-     * it (a place is its cluster's number modulo the count). Used only while its link still says so. */
+     * it; the oldest goes first. Used only while its link still says so. A long name needs up to two. */
 #define FAT32_DIR_BEFORE 8u
+    uint32_t            dir_before_next;
     struct { uint32_t dir, cluster, before; } dir_before[FAT32_DIR_BEFORE];
     /* FSInfo state */
     uint32_t            fsinfo_free_count;
