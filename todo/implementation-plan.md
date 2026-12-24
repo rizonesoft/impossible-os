@@ -437,7 +437,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                         | none       |     8 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none       |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                          | none       |     6 |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | none       |    80 |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                                                                | none       |    83 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |

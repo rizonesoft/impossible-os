@@ -15069,6 +15069,44 @@ static void test_fat32_metadata_reads_are_confirmed(void)
     fx_close(&fx);
 }
 
+/* An older FAT sector, read once, changes neither the count of free clusters nor what a check finds. */
+static void test_fat32_older_fat_sector_changes_no_count(void)
+{
+    static uint8_t data[2048], old[512];
+    struct fat32_file f;
+    struct fx_volume fx;
+    uint32_t free_now, i;
+
+    if (fx_open(&fx) != 0) {
+        TEST_ASSERT(0, "fixture volume allocated");
+        fx_close(&fx);
+        return;
+    }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "FILE.TXT"), 0, "file created");
+    fx_file_from_entry(&fx, "FILE.TXT", &f);
+    TEST_ASSERT_EQ(vfs_write(&f.node, 0, sizeof(data), data), (int)sizeof(data), "and written");
+    fx_cold(&fx);
+    memcpy(old, fx.disk + FX_RESERVED * 512u, 512u);
+    TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "FILE.TXT"), 0, "and deleted");
+    fx_cold(&fx);
+    TEST_ASSERT(memcmp(old, fx.disk + FX_RESERVED * 512u, 512u) != 0, "which changed the FAT");
+    free_now = fat32_count_free_clusters(fx.vol);
+    fx.wrong_from = old;
+    fx.wrong_lba = FX_RESERVED;
+    TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), free_now, "the count is the same");
+    TEST_ASSERT_EQ(fx.wrong_lba, 0u, "with the older sector read once");
+    for (i = 0; i < 8u; i++) {
+        fx_cold(&fx);
+        fx.wrong_skip = i;
+        fx.wrong_lba = FX_RESERVED;
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "a check finds nothing lost, whichever read was wrong");
+        TEST_ASSERT(i > 2u || fx.wrong_lba == 0u, "and one was");
+        fx.wrong_lba = fx.wrong_skip = 0;
+    }
+    fx.wrong_from = (const uint8_t *)0;
+    fx_close(&fx);
+}
+
 static void test_fat32_wrong_read_spares_neighbours(void)
 {
     static const uint8_t as[3] = { 0xE5, 0x00, 0x00 };
@@ -16290,6 +16328,8 @@ void test_register_fat32(void)
     test_suite_register_cat("FAT32: folders and the FAT are read twice", test_fat32_metadata_reads_are_confirmed,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive length read wrong once", test_fat32_hive_length_read_wrong, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an older FAT sector changes no count",
+                            test_fat32_older_fat_sector_changes_no_count, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a wrong read spares the neighbours", test_fat32_wrong_read_spares_neighbours,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a hive file hidden by one wrong read", test_fat32_hive_hidden_once,

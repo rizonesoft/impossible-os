@@ -321,8 +321,8 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
             }
         }
 
-        /* A repair writes the whole of one copy over the other. */
-        if (differ && fix) {
+        /* One wrong read is no mismatch, and a repair writes the whole of one copy over the other. */
+        if (differ) {
             if (fat32_read_proved(vol, fat1_base + s, 1u, buf1) != 0 ||
                 fat32_read_proved(vol, fat2_base + s, 1u, buf2) != 0) {
                 klog(LOG_WARN, "fat32", "FAT compare: sector %u reads differently each time", (uint64_t)s);
@@ -1085,8 +1085,8 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
 /* ---- Full FAT scan for free cluster count ---- */
 
 /* The FAT1 entry of `cluster` from a snapshot of its FAT sector in `snap`,
- * read (checked) only when `*have` is clear or the cluster's sector is not the
- * one `*snap_sector` names. A scan therefore reads each FAT sector once, whatever the sector
+ * read until two reads agree, and only when `*have` is clear or the cluster's sector is not the
+ * one `*snap_sector` names. A scan therefore reads each FAT sector that once, whatever the sector
  * cache does: entry by entry, a sector that cannot be cached (a failed read,
  * a failed eviction) was paid for 128 times. 0, or -1 when it cannot be read. */
 int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
@@ -1096,7 +1096,7 @@ int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *sn
 
     if (!*have || fs != *snap_sector) {
         *have = 0;
-        if (fat32_read_sectors_multi(vol, fs, 1u, snap) != 0)
+        if (fat32_read_dir_sectors(vol, fs, 1u, snap) != 0)
             return -1;
         *snap_sector = fs;
         *have = 1;

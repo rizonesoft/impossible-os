@@ -2268,6 +2268,7 @@ struct ixfs_mc_disk {
     char     *clear;             /* every read makes this string empty */
     void (*stall)(void);         /* the next write calls it, then fails */
     uint8_t   was_block;         /* `was` is a whole block */
+    uint32_t  was_skip;          /* after this many right reads of it */
     uint8_t   hand;              /* the test edits the disk by hand: a mount seals it first */
     uint32_t  landed;            /* with `cut`: writes that landed, and which of them was the last of one */
     uint32_t  record;            /* sector: a commit record */
@@ -2288,7 +2289,9 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
     __builtin_memcpy(buf, m->data + lba * 512u, (uint64_t)count * 512u);
     if (m->old_sb && lba == 0)
         __builtin_memcpy(buf, m->old_sb, (count < 8u ? count : 8u) * 512u);
-    if (m->was && lba <= m->was_lba && m->was_lba < lba + count) {
+    if (m->was && lba <= m->was_lba && m->was_lba < lba + count && m->was_skip != 0) {
+        m->was_skip--;
+    } else if (m->was && lba <= m->was_lba && m->was_lba < lba + count) {
         const uint64_t n = m->was_block && m->was_lba + 8u <= lba + count ? 8u : 1u;
 
         __builtin_memcpy((uint8_t *)buf + (m->was_lba - lba) * 512u, m->was, n * 512u);
@@ -4334,6 +4337,18 @@ static void test_ixfs_one_wrong_read_is_no_damage(void)
     m.was_lba = (uint64_t)vol->sb.s_checksum_start * 8u;
     m.was_block = 1;
     TEST_ASSERT(ixfs_scrub_volume(vol, &blk) == 0 && !m.was, "an older table read once is no damage to a scrub");
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0, "all of it in place");
+    for (i = 0; i < 6u; i++) {
+        m.was = (const uint8_t *)buf;
+        m.was_skip = i;
+        TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 0u,
+                    "nor to a mount, whichever read of the table gives it");
+        TEST_ASSERT(i != 0u || !m.was, "it was read");
+    }
+    m.was = (const uint8_t *)0;
+    m.was_skip = 0;
+    TEST_ASSERT(ixfs_mc_new(vol, "w", VFS_FILE, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
+                "and the volume takes changes");
     ixfs_mc_release(vol);
 }
 
