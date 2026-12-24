@@ -625,9 +625,9 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
 - [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
   - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page. Section 11's materialize step is a save's and does not close it: a held start never saves
 - [ ] The first cluster taken from a FAT sector the cache does not hold reads that sector twice, not four times (`fat32_alloc_cluster`)
+  - P3, performance pass of section 10 at `885732c3f`
 - [ ] A version 1 or 2 IXFS volume, which has no checksum for its inode table, uses a table block only when two reads agree (`ixfs_checksum_meets`)
   - P2, reconciliation of section 10 at `df81762b4`; such a volume mounts read-only, and one stale inode sector makes its hive look empty for a boot
-  - P3, performance pass of section 10 at `885732c3f`
 
 ---
 
