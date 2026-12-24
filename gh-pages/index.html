@@ -846,7 +846,6 @@
 
         /* ── Responsive ───────────────────────────────────────────────── */
         @media (max-width: 768px) {
-            .nav-links { display: none; }
             .pillars { grid-template-columns: 1fr; }
             .countdown-unit { min-width: 80px; padding: 16px; }
             .countdown-number { font-size: 2rem; }
@@ -857,7 +856,25 @@
         /* ── Hamburger (mobile) ───────────────────────────────────────── */
         .nav-toggle { display: none; }
 
-        @media (max-width: 768px) {
+        @media (max-width: 1100px) {
+            .nav-links {
+                display: none;
+                position: absolute;
+                top: calc(100% + 16px);
+                left: 0;
+                right: 0;
+                max-height: calc(100vh - 80px);
+                overflow-y: auto;
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0;
+                padding: 8px 24px 16px;
+                background: var(--bg-primary);
+                border-bottom: 1px solid var(--border-subtle);
+            }
+            .nav-links.open { display: flex; }
+            .nav-links a { display: block; padding: 12px 0; }
+            .nav-links .nav-cta { margin-top: 8px; text-align: center; }
             .nav-toggle {
                 display: block;
                 background: none;
@@ -885,17 +902,19 @@
             <img src="logo.svg" alt="Impossible OS Logo" width="36" height="36">
             Impossible OS
         </a>
-        <ul class="nav-links">
+        <ul class="nav-links" id="nav-links">
             <li><a href="#features">Features</a></li>
             <li><a href="#compatibility">Compatibility</a></li>
             <li><a href="#specs">Specs</a></li>
             <li><a href="docs/">Docs</a></li>
             <li><a href="{{sdk_url}}/">SDK</a></li>
+            <li><a href="{{brand_url}}/">Brand</a></li>
+            <li><a href="{{fonts_url}}/">Fonts</a></li>
             <li><a href="design/">Design</a></li>
             <li data-github><a href="{{repo_url}}" target="_blank" rel="noopener">GitHub</a></li>
             <li><a href="{{donate_url}}" class="nav-cta" target="_blank" rel="noopener"><span class="heartbeat">❤</span> Donate</a></li>
         </ul>
-        <button class="nav-toggle" aria-label="Menu">☰</button>
+        <button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">☰</button>
     </div>
 </nav>
 
@@ -1134,6 +1153,22 @@
 
 <!-- Countdown Script -->
 <script>
+    // The menu button of a narrow window opens the links; choosing one, Escape or a press elsewhere closes them.
+    const navToggle = document.querySelector('.nav-toggle'), navLinks = document.getElementById('nav-links');
+    const navOpen = (open) => {
+        navLinks.classList.toggle('open', open);
+        navToggle.setAttribute('aria-expanded', String(open));
+    };
+    navToggle.addEventListener('click', () => navOpen(!navLinks.classList.contains('open')));
+    navLinks.addEventListener('click', (e) => { if (e.target.closest('a')) navOpen(false); });
+    document.addEventListener('click', (e) => { if (!e.target.closest('nav')) navOpen(false); });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && navLinks.classList.contains('open')) {
+            navOpen(false);
+            navToggle.focus();
+        }
+    });
+
     // Countdown to {{release_date_long}} 00:00:00 UTC
     const releaseDate = new Date('{{release_date_ts}}').getTime();
 

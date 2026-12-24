@@ -25,6 +25,10 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 A11Y = HERE.parent / "a11y"                     # the browser audit (npm ci --prefix scripts/site/a11y)
+BROWSER = (bool(shutil.which("node") and (A11Y / "node_modules" / "playwright-core").is_dir()
+                and (os.environ.get("CHROME") or list(Path.home().glob(".cache/ms-playwright/chromium-*")))),
+           "the browser tools are not installed (npm ci --prefix scripts/site/a11y, then "
+           "node scripts/site/a11y/node_modules/playwright-core/cli.js install chromium)")
 sys.path.insert(0, str(HERE.parent))
 
 sys.path.insert(0, str(HERE.parents[1]))
@@ -1826,10 +1830,47 @@ class ReleaseDocs(unittest.TestCase):
         self.assertIn('click b href &quot;https://@GH@/o/impossible-os/blob/main/src/x.c&quot;', page)
         self.assertIn('/blob/main/todo/01-x/TODO-01-a.md', self.fold(files["docs/coverage.html"].decode("utf-8")))
 
-    @unittest.skipUnless(shutil.which("node") and (A11Y / "node_modules" / "playwright-core").is_dir()
-                         and (os.environ.get("CHROME") or list(Path.home().glob(".cache/ms-playwright/chromium-*"))),
-                         "the browser tools are not installed (npm ci --prefix scripts/site/a11y, then "
-                         "node scripts/site/a11y/node_modules/playwright-core/cli.js install chromium)")
+    def test_the_sister_sites_stand_in_every_navigation(self):
+        for page, start, end in (("index.html", '<ul class="nav-links"', "</ul>"),
+                                 ("index.html", '<div class="footer-links">', "</div>"),
+                                 ("docs-template.html", '<div class="top-links">', "</div>")):
+            text = (B.REPO_REAL / "gh-pages" / page).read_text(encoding="utf-8")
+            part = text[text.index(start):]
+            part = part[:part.index(end)]
+            for name in ("sdk", "brand", "fonts"):
+                self.assertEqual(part.count('href="{{%s_url}}/"' % name), 1, f"{name} in {page}, {start}")
+
+    @unittest.skipUnless(*BROWSER)
+    def test_the_navigation_fits_and_opens_on_a_narrow_window(self):
+        facts = json.loads((B.REPO_REAL / "project.json").read_text(encoding="utf-8"))
+
+        def measure(page, links, *widths):
+            text = (B.REPO_REAL / "gh-pages" / page).read_text(encoding="utf-8")
+            for key, value in facts.items():
+                text = text.replace("{{%s}}" % key, str(value))
+            folder = tempfile.TemporaryDirectory(prefix="nav-")
+            self.addCleanup(folder.cleanup)
+            at = Path(folder.name) / page
+            at.write_text(text, encoding="utf-8")
+            r = subprocess.run(["node", str(A11Y / "nav.mjs"), str(at), links, *map(str, widths)],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+
+        sisters = {"SDK", "Brand", "Fonts"}
+        rows = measure("index.html", ".nav-links a", 320, 768, 1100, 1101, 1280)
+        for row in rows:
+            with self.subTest(width=row["width"]):
+                self.assertEqual((row["over"], row["bar"]), (0, rows[-1]["bar"]), "the bar is one line and fits")
+                self.assertLessEqual(sisters, set(row["opened"] if row["menu"] else row["links"]))
+                if row["menu"]:                 # a button that opens nothing hides every link
+                    self.assertEqual((row["links"], row["expanded"], row["outside"], row["closed"]), ([], "true", 0, []))
+        self.assertEqual([row["menu"] for row in rows], [True, True, True, False, False])
+        docs = measure("docs-template.html", ".top-links a", 320, 821, 1280)
+        self.assertEqual([(row["over"], row["bar"]) for row in docs], [(0, docs[-1]["bar"])] * 3)
+        self.assertLessEqual(sisters, set(docs[1]["links"]))
+
+    @unittest.skipUnless(*BROWSER)
     def test_in_a_browser_the_match_is_marked_and_the_audit_catches_planted_defects(self):
         self.fixture()
         self.write("gh-pages/index.html", '<!DOCTYPE html><html lang="en"><head><title>{{name}}</title></head><body>'
@@ -1842,7 +1883,9 @@ class ReleaseDocs(unittest.TestCase):
         self.write("gh-pages/docs-template.html",       # the shipped template, script and all
                    (B.REPO_REAL / "gh-pages" / "docs-template.html").read_text(encoding="utf-8")
                    .replace("{{license}}", "GPL-3.0-only")            # facts this fixture's project.json lacks
-                   .replace("{{sdk_url}}", "https://sdk.example.invalid"))
+                   .replace("{{sdk_url}}", "https://sdk.example.invalid")
+                   .replace("{{brand_url}}", "https://brand.example.invalid")
+                   .replace("{{fonts_url}}", "https://fonts.example.invalid"))
         self.write("src/x.c", "int x;\n")
         self.write("img.png", "png")
         self.write("docs/sub/code.md", "# Code\n\nwombat before any heading.\n\n## Intro\n\nwombat in the intro.\n\n"
@@ -2286,6 +2329,14 @@ class RetainedReleases(unittest.TestCase):
         self.assertEqual(record["files"], want)
         self.assertIn("docs/v1/index.html", want)                   # a retained release is published too
         self.assertIn("docs/versions.json", want)
+
+        base = self.serve(live)
+        self.assertEqual(self.verify(base), [])
+        page = record["files"]["docs/v1/index.html"]
+        for wrong in ({**record, "commit": self.sha1},                              # another commit
+                      {**record, "files": {**record["files"], "docs/v1/index.html": "0" * len(page)}}):
+            (live / "site.json").write_text(json.dumps(wrong, separators=(",", ":")) + "\n", encoding="utf-8")
+            self.assertEqual(self.verify(base), ["DIFFERS     site.json"])
 
     def test_publish_skips_presite_and_unversioned_tags_and_refuses_a_moved_tag(self):
         self.fixture(presite=True)
