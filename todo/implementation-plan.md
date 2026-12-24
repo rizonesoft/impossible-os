@@ -379,7 +379,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T10 §31` | Docs Search Quality and Automated Accessibility Audit                                                                 | none        |     7 |
 | [x]  | `D00 T10 §32` | Review-Class Nets: Fail Direction and Bounded Waits in Site Tooling                                                   | none        |     4 |
 | [x]  | `D00 T10 §33` | Docs Search Typo Tolerance and Wider Accessibility Audit                                                              | none        |     9 |
-| [ ]  | `D00 T10 §34` | Links to SDK, Brand and Fonts                                                                                         | none        |     9 |
+| [ ]  | `D00 T10 §34` | Links to SDK, Brand and Fonts                                                                                         | none        |    10 |
 | [x]  | `D00 T11 §1`  | Two engines, one gate set: the lane policy                                                                            | none        |     5 |
 | [x]  | `D00 T11 §2`  | The lane map and the commit check                                                                                     | none        |     5 |
 | [x]  | `D00 T11 §3`  | Section claims on origin                                                                                              | none        |     1 |
@@ -441,14 +441,14 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     2 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     6 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |    43 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |    48 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                                   | none       |     9 |
 | [ ]  | `D05 T06 §13` | Extents Past the Inode                                                                               | none       |     2 |
 | [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                                                                 | none       |     2 |
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                                                                 | none       |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    52 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    55 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none       |     5 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |     6 |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none       |     7 |

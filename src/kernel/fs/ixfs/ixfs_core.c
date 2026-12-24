@@ -60,6 +60,25 @@ int ixfs_disk_read_sound(struct ixfs_volume *vol, uint32_t block, void *buf)
     return 1;
 }
 
+/* Read a block no checksum of the volume's table covers, with AGAIN as a second buffer: 0 once two
+ * reads in a row gave the same bytes, 1 when none of IXFS_READS_MAX did, -1 when it cannot be read.
+ * What such a block says of itself proves it whole, never that it is the newest: an older one passes. */
+int ixfs_disk_read_twice(struct ixfs_volume *vol, uint32_t block, void *buf, void *again)
+{
+    uint32_t reads;
+
+    if (ixfs_disk_read(vol, block, buf) != 0)
+        return -1;
+    for (reads = 1; reads < IXFS_READS_MAX; reads++) {
+        if (ixfs_disk_read(vol, block, again) != 0)
+            return -1;
+        if (__builtin_memcmp(buf, again, IXFS_BLOCK_SIZE) == 0)
+            return 0;
+        __builtin_memcpy(buf, again, IXFS_BLOCK_SIZE);
+    }
+    return 1;
+}
+
 /* Write a single IXFS block directly to disk, in the device's own sectors. */
 int ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf)
 {

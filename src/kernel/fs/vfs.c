@@ -243,6 +243,14 @@ static int names_equal(const char *a, const char *b)
     return ca == cb;
 }
 
+/* "." and "..", which no path may hold here: vfs_resolve_path() takes them out of what a
+ * program asks for, and a folder lists them for itself. Taken as names, a delete of
+ * "sub\\." would free the folder "sub" and leave the entry that names it. */
+static int part_is_dots(const char *part, uint32_t len)
+{
+    return part[0] == '.' && (len == 1u || (len == 2u && part[1] == '.'));
+}
+
 /* Splits path by backslash, up to its end or to `end`, and walks each component via
  * finddir. With `listed`, a part has to be the name its directory lists the entry by, not
  * its 8.3 alias. A part longer than any name is in no directory: cut to fit, it would be
@@ -262,6 +270,8 @@ static struct vfs_node *walk_parts(struct vfs_node *root, const char *path, cons
         if (p == end || *p == '\\' || *p == '/' || *p == '\0') {
             if (ci > 0) {
                 component[ci] = '\0';
+                if (part_is_dots(component, ci))
+                    return (struct vfs_node *)0;
 
                 /* Look up this component in the current directory */
                 if (!current->ops || !current->ops->finddir)
@@ -292,14 +302,23 @@ static struct vfs_node *walk_path(struct vfs_node *root, const char *path)
     return walk_parts(root, path, (const char *)0, 0);
 }
 
-/* No part of `path` is longer than a name can be. */
+/* Every part of `path` can be a name: not too long for one, and not "." or "..". */
 static int parts_fit(const char *path)
 {
     uint32_t len = 0;
 
-    for (; *path && len < VFS_MAX_NAME; path++)
-        len = (*path == '\\' || *path == '/') ? 0 : len + 1u;
-    return len < VFS_MAX_NAME;
+    for (;; path++) {
+        if (*path && *path != '\\' && *path != '/') {
+            if (++len >= VFS_MAX_NAME)
+                return 0;
+            continue;
+        }
+        if (len != 0 && part_is_dots(path - len, len))
+            return 0;
+        if (!*path)
+            return 1;
+        len = 0;
+    }
 }
 
 /* The last part of `path`, which is all of it when it has no separator. */
@@ -349,7 +368,7 @@ int vfs_path_true(const char *path, char *out, uint32_t max)
             break;                       /* longer than any name: no such path */
         rest += len;
         typed[len] = '\0';
-        node = (node && node->ops && node->ops->finddir) ? node->ops->finddir(node, typed)
+        node = (node && node->ops && node->ops->finddir && !part_is_dots(typed, len)) ? node->ops->finddir(node, typed)
                                                          : (struct vfs_node *)0;
         for (name = (node && node->name[0]) ? node->name : typed; *name && n + 1u < max; )
             out[n++] = *name++;
@@ -1166,7 +1185,7 @@ struct vfs_node *vfs_finddir(struct vfs_node *dir_node, const char *name)
     if (!dir_node || !(dir_node->type & VFS_DIRECTORY))
         return (struct vfs_node *)0;
 
-    if (!dir_node->ops || !dir_node->ops->finddir)
+    if (!dir_node->ops || !dir_node->ops->finddir || !name || !parts_fit(name))
         return (struct vfs_node *)0;
 
     return dir_node->ops->finddir(dir_node, name);

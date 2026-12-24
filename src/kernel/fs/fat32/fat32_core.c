@@ -82,23 +82,43 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
 
 #define PROVED_READS_MAX 4u      /* one that went wrong costs at most two more than the two always made */
 
-/* Read `count` sectors of the FAT or of a folder from the device until two reads of the device in a row agree: 0,
- * or -1 when none did or one failed. FAT has no checksum, one sector holds entries or links of
- * many files, and changing one writes all of them back. So one read that went wrong would cost
- * files the change is not of. Two reads wrong in the same way are not seen. */
-int fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
-{
-    uint32_t reads, last = 0, sum;
+#define PROVED_PART      8u      /* sectors compared at a time */
 
-    for (reads = 0; reads < PROVED_READS_MAX; reads++) {
-        if (blkdev_read(vol->dev, sector, count, buf) != 0)
+/* Read `n` sectors into `buf` until it and `other`, as large, hold what two reads in a row gave. */
+static int read_proved_part(const struct fat32_volume *vol, uint32_t sector, uint32_t n, uint8_t *buf,
+                            uint8_t *other)
+{
+    uint32_t reads;
+
+    if (blkdev_read(vol->dev, sector, n, buf) != 0)
+        return -1;
+    for (reads = 1; reads < PROVED_READS_MAX; reads++) {
+        if (blkdev_read(vol->dev, sector, n, (reads & 1u) ? other : buf) != 0)
             return -1;
-        sum = kcrc32c(buf, (uint64_t)count * 512u);
-        if (reads != 0 && sum == last)
+        if (__builtin_memcmp(buf, other, n * 512u) == 0)
             return 0;
-        last = sum;
     }
     return -1;
+}
+
+/* Read `count` sectors of the FAT or of a folder from the device until two reads of the device in a
+ * row gave the same bytes: 0, or -1 when none did or one failed. FAT has no checksum, one sector holds
+ * entries or links of many files, and changing one writes all of them back. So one read that went
+ * wrong would cost files the change is not of. Two reads wrong in the same way are not seen. */
+int fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf)
+{
+    uint8_t one[512];
+    uint8_t *more = count > 1u ? (uint8_t *)kmalloc(PROVED_PART * 512u) : (uint8_t *)0;
+    uint32_t step = more ? PROVED_PART : 1u;    /* without the memory, a sector at a time */
+    uint32_t done, n;
+    int rc = 0;
+
+    for (done = 0; done < count && rc == 0; done += n) {
+        n = count - done < step ? count - done : step;
+        rc = read_proved_part(vol, sector + done, n, (uint8_t *)buf + done * 512u, more ? more : one);
+    }
+    kfree(more);
+    return rc;
 }
 
 /* Mark the volume in use on the device: FAT[1] bit 27 cleared in every FAT

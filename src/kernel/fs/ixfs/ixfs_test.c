@@ -16,7 +16,7 @@ void ixfs_test_performance(void)
     uint32_t vi;
     struct ixfs_volume *vol = (struct ixfs_volume *)0;
     for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++) {
-        if (volumes[vi].in_use) {
+        if (ixfs_in_use(&volumes[vi])) {
             vol = &volumes[vi];
             break;
         }

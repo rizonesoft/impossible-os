@@ -54,7 +54,7 @@ static struct ixfs_volume *ixfs_free_slot(void)
     if (ixfs_volumes_ensure() != 0)
         return (struct ixfs_volume *)0;
     for (vi = 0; vi < IXFS_MAX_VOLUMES; vi++)
-        if (!volumes[vi].in_use)
+        if (!ixfs_in_use(&volumes[vi]))
             return &volumes[vi];
     klog(LOG_ERROR, "ixfs", "IXFS: no free volume slot");
     return (struct ixfs_volume *)0;
@@ -63,8 +63,7 @@ static struct ixfs_volume *ixfs_free_slot(void)
 /* Publish a formatted or mounted volume: from here the VFS may use it. */
 static void ixfs_publish(struct ixfs_volume *vol)
 {
-    vol->in_use = 1;
-    __atomic_store_n(&vol->lock_word, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&vol->in_use, 1, __ATOMIC_RELEASE);
 }
 
 int ixfs_format(const struct blkdev *dev, const char *volume_name)
@@ -356,17 +355,23 @@ int ixfs_init(const struct blkdev *dev)
 
 static int ixfs_read_superblock(struct ixfs_volume *vol)
 {
-    uint32_t reads;
+    uint8_t *again = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
+    uint32_t tries;
+    int rc = -1;
 
-    /* As ixfs_disk_read_sound: the superblock has its own sum. */
-    for (reads = 0; reads < IXFS_READS_MAX; reads++) {
-        if (ixfs_disk_read(vol, 0, vol->blk_buf) != 0)
-            return -1;
+    if (!again)
+        return -1;
+    /* One no read proves is taken as it was last read, and the checks of it say what is wrong. */
+    for (tries = 0; tries < 2u; tries++) {
+        rc = ixfs_disk_read_twice(vol, 0, vol->blk_buf, again);
+        if (rc < 0)
+            break;
         __builtin_memcpy(&vol->sb, vol->blk_buf, sizeof(vol->sb));
-        if (ixfs_superblock_crc(&vol->sb) == vol->sb.s_checksum)
+        if (rc == 0 && ixfs_superblock_crc(&vol->sb) == vol->sb.s_checksum)
             break;
     }
-    return 0;
+    kfree(again);
+    return rc < 0 ? -1 : 0;
 }
 
 /* The version decides what may be done with the volume. -1: nothing. */
@@ -530,7 +535,7 @@ struct vfs_node *ixfs_get_root(void)
     uint32_t vi;
     struct ixfs_volume *vol = (struct ixfs_volume *)0;
     for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++) {
-        if (volumes[vi].in_use) {
+        if (ixfs_in_use(&volumes[vi])) {
             vol = &volumes[vi];
             break;
         }
@@ -604,17 +609,20 @@ int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
     return rc;
 }
 
-/* The checksum table's own blocks: each must be whole and the one in memory.
- * One the next commit rewrites is left out. */
+/* The checksum table's own blocks: each must be whole and the one in memory,
+ * in one of a few reads: an older whole one can come back once. One the next commit rewrites is left out. */
 static void ixfs_scrub_table(struct ixfs_volume *vol, uint32_t *buf, struct ixfs_scrub_result *res)
 {
-    uint32_t bi, crc = 0;
+    uint32_t bi, reads, crc = 0;
     int bad;
 
     for (bi = 0; vol->sb.s_version >= 3u && bi < vol->sb.s_checksum_blocks; bi++) {
         if (vol->checksum_dirty[bi / 8u] & (1u << (bi % 8u)))
             continue;
-        bad = ixfs_checksum_block_read(vol, bi, buf, &crc);
+        reads = 0;
+        do
+            bad = ixfs_checksum_block_read(vol, bi, buf, &crc);
+        while (bad == 0 && crc != vol->checksum_crc[bi] && ++reads < IXFS_READS_MAX);
         if (bad < 0) {
             res->unreadable++;
             continue;

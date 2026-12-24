@@ -689,8 +689,8 @@ int      fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_d
  * written, while some of the file's name is owed. */
 int      fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t offset,
                                 const struct fat32_dir_entry *was, uint8_t *buf);
-/* 1 when one sector holds the short entries of both: one write changes both. */
 int      fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t count, void *buf);
+/* 1 when one sector holds the short entries of both: one write changes both. */
 int      fat32_dir_same_sector(const struct fat32_dirent_loc *a, const struct fat32_dirent_loc *b);
 int      fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
                                const struct fat32_dir_entry *before, const struct fat32_dir_entry *after);
@@ -703,7 +703,8 @@ void     fat32_dir_put_back(struct fat32_volume *vol, const struct fat32_dirent_
  * is put back and nothing else changed. loc->de must hold the entry. */
 int      fat32_dir_remove_entries(struct fat32_volume *vol,
                                   const struct fat32_dirent_loc *loc);
-/* The two halves of it, for a caller that has a step between them. */
+/* The two halves of it, for a caller that has a step between them. A run in more than one sector goes
+ * once the device has made what came before durable, the short entry's removal with it. */
 int      fat32_dir_remove_short(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
 void     fat32_dir_remove_run(struct fat32_volume *vol, const struct fat32_dirent_loc *loc);
 /* Delete only the LFN run, on the device, leaving the file under its 8.3 name.
@@ -738,9 +739,10 @@ int      fat32_dir_stage(struct fat32_volume *vol, uint32_t dir_cluster,
                          const char *name, const struct fat32_dir_entry *de,
                          struct fat32_dirent_loc *loc);
 /* Make a staged entry live on the device, its run first: FAT32_ENTRY_LANDED, _NOT_LANDED (no
- * reader of the device sees it; discard it), or _UNKNOWN. With `ordered` a run in more than one
- * sector is durable before its short entry is written: a power cut then leaves no bare 8.3 alias,
- * which beside another name of the file would be the one a repair keeps. */
+ * reader of the device sees it; discard it), or _UNKNOWN. With `ordered` all written before is durable
+ * before the short entry is: the run, or a power cut could leave a bare 8.3 alias, which beside
+ * another name of the file would be the one a repair keeps; and the entry a rename copied, or the
+ * two could disagree, and no repair picks one. */
 int      fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *loc, int ordered);
 /* The rename record. write: `from` is renamed to `to`. Both writers do what they can
  * and report no failure: a volume may have no FSInfo sector, or one that takes no writes.

@@ -454,7 +454,20 @@ static int ixfs_load_transaction(struct ixfs_volume *vol, const struct ixfs_jour
            ixfs_transaction_sound(&vol->sb, r, mem, ixfs_crc32c) ? 0 : -1;
 }
 
-/* Write each block of the loaded transaction that is not in its place. */
+/* Block `t` on the disk is `b`. Asked again when it does not look so and `sure` is wanted: one read
+ * can go wrong with the disk sound, and a finished transaction would then pass for an owed one. */
+static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, const uint8_t *b, uint8_t *buf, int sure)
+{
+    uint32_t reads;
+
+    for (reads = 0; reads < (sure ? IXFS_READS_MAX : 1u); reads++)
+        if (ixfs_disk_read(vol, t, buf) == 0 && __builtin_memcmp(buf, b, IXFS_BLOCK_SIZE) == 0)
+            return 1;
+    return 0;
+}
+
+/* Write each block of the loaded transaction that is not in its place. One written again for a wrong
+ * read costs a write; only the answer without `replay` has to be sure. */
 static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_t *buf, int replay)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
@@ -464,7 +477,7 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
         const uint8_t *b = mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE;
         const uint32_t t = d->jd_target[i].jt_block;
 
-        if (ixfs_disk_read(vol, t, buf) == 0 && __builtin_memcmp(buf, b, IXFS_BLOCK_SIZE) == 0)
+        if (ixfs_in_place(vol, t, b, buf, !replay))
             continue;
         if (!replay || ixfs_disk_write(vol, t, b) != 0)
             return IXFS_JR_PENDING;
@@ -488,14 +501,15 @@ static int ixfs_recover_once(struct ixfs_volume *vol, int replay, struct ixfs_su
 {
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
-    uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *mem;
+    uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *again = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *mem;
     uint32_t area;
     int rc = IXFS_JR_REFUSED;
 
-    if (!buf)
-        return rc;
+    if (!buf || !again)
+        goto out;
     for (area = 0; area < 2u; area++) {
-        if (ixfs_disk_read(vol, ixfs_journal_area(&vol->sb, area), buf) != 0)
+        /* A record read once as it was two commits ago would hide the last commit. */
+        if (ixfs_disk_read_twice(vol, ixfs_journal_area(&vol->sb, area), buf, again) != 0)
             goto out;
         __builtin_memcpy(&rec[area], buf, sizeof(rec[area]));
     }
@@ -514,7 +528,10 @@ static int ixfs_recover_once(struct ixfs_volume *vol, int replay, struct ixfs_su
         __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
     pmm_free_run(mem, last->jr_count + 1u);
 out:
-    kfree(buf);
+    if (again)
+        kfree(again);
+    if (buf)
+        kfree(buf);
     return rc;
 }
 
@@ -584,7 +601,7 @@ static void ixfs_committer(void *arg)
         for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++) {
             struct ixfs_volume *vol = &volumes[vi];
 
-            if (!vol->in_use || ixfs_vol_lock(vol) != 0)
+            if (!ixfs_in_use(vol) || ixfs_vol_lock(vol) != 0)
                 continue;
             if (!vol->read_only)
                 (void)ixfs_commit(vol);
@@ -625,7 +642,7 @@ int ixfs_seal_mounted(void)
     int failed = 0;
 
     for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++)
-        failed += volumes[vi].in_use && ixfs_seal_volume(&volumes[vi]) != 0;
+        failed += ixfs_in_use(&volumes[vi]) && ixfs_seal_volume(&volumes[vi]) != 0;
     event_set(&s_sealed);
     return failed;
 }

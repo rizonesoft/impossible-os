@@ -475,6 +475,23 @@ static int fsck_read_inode(struct fsck_scan *s, uint32_t ino, struct ixfs_inode 
     return 0;
 }
 
+/* What is wrong with block 0 as `buf` holds it. The copy on the disk must be
+ * sound in itself and equal the mounted one in every byte, whichever fields
+ * the checksum covers. Only the counts a mounted volume keeps in memory until
+ * its next commit may differ. */
+static int fsck_superblock_errors(const struct ixfs_volume *vol, const uint8_t *buf)
+{
+    struct ixfs_superblock disk_sb;
+    int errs;
+
+    fsck_copy(&disk_sb, buf, (uint32_t)sizeof(disk_sb));
+    errs = ixfs_fsck_check_superblock(&disk_sb);
+    disk_sb.s_free_blocks = vol->sb.s_free_blocks;
+    disk_sb.s_free_inodes = vol->sb.s_free_inodes;
+    disk_sb.s_journal_seq = vol->sb.s_journal_seq;
+    return errs + (__builtin_memcmp(&disk_sb, &vol->sb, sizeof(disk_sb)) != 0);
+}
+
 /* The superblock and the layout it declares. Every count the scan sizes a
  * buffer from or indexes with is bounded here, before anything is allocated.
  * Returns -1 (structural corruption: nothing may be scanned or repaired). */
@@ -482,25 +499,16 @@ static int fsck_geometry(struct fsck_scan *s)
 {
     struct ixfs_volume *vol = s->vol;
     struct ixfs_fsck_report *r = s->r;
-    int sb_errs = ixfs_fsck_check_superblock(&vol->sb);
+    int sb_errs = ixfs_fsck_check_superblock(&vol->sb), disk_errs = 1;
+    uint32_t reads;
 
-    if (fsck_read(s, 0, s->buf) == 0) {
-        struct ixfs_superblock disk_sb;
-
-        /* The copy on the disk must be sound in itself and equal the mounted
-         * one in every byte, whichever fields the checksum covers. Only the
-         * counts a mounted volume keeps in memory until its next commit may
-         * differ. */
-        fsck_copy(&disk_sb, s->buf, (uint32_t)sizeof(disk_sb));
-        sb_errs += ixfs_fsck_check_superblock(&disk_sb);
-        disk_sb.s_free_blocks = vol->sb.s_free_blocks;
-        disk_sb.s_free_inodes = vol->sb.s_free_inodes;
-        disk_sb.s_journal_seq = vol->sb.s_journal_seq;
-        if (__builtin_memcmp(&disk_sb, &vol->sb, sizeof(disk_sb)) != 0)
-            sb_errs++;
-    } else {
-        sb_errs++;
+    /* Damage is what every read shows: one can go wrong with the disk sound. */
+    for (reads = 0; reads < IXFS_READS_MAX && disk_errs != 0; reads++) {
+        if (fsck_read(s, 0, s->buf) != 0)
+            break;
+        disk_errs = fsck_superblock_errors(vol, s->buf);
     }
+    sb_errs += disk_errs;
     r->superblock_errors = (uint32_t)sb_errs;
 
     /* A broken layout makes every later pass meaningless and repair unsafe. */
@@ -1353,7 +1361,8 @@ int ixfs_mount_check(struct ixfs_volume *vol, struct ixfs_fsck_report *report)
         rc = 1;
         goto out;
     }
-    if (fsck_mark_and_recount(&s) != 0) {
+    /* A commit whose blocks did not all reach their places succeeds and leaves the volume read-only. */
+    if (fsck_mark_and_recount(&s) != 0 || vol->read_only) {
         klog(LOG_ERROR, "ixfs", "IXFS: mount repair could not be written: mounted read-only");
         rc = 1;
         goto out;
@@ -1443,7 +1452,7 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
         report = &local;
     fsck_zero(report, (uint32_t)sizeof(*report));
 
-    if (!vol || !vol->in_use)
+    if (!vol || !ixfs_in_use(vol))
         return -1;
     fsck_scan_init(&s, vol, report);
 

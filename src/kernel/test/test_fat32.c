@@ -8682,8 +8682,15 @@ static void test_fat32_rename_orders_the_two_names(void)
     fx.fail_sync = FX_SYNC_ONCE;
     fx.syncs = 0;
     TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", "NEW.TXT", 0u) != 0,
+                "an old entry that cannot be made durable is not copied");
+    TEST_ASSERT_EQ(fx.syncs, 1u, "and nothing has to be taken back");
+    TEST_ASSERT_EQ(fx_cut_has(&fx, "NEW.TXT", first), 0, "since no new name was written");
+    fx.fail_sync = FX_SYNC_ONCE;
+    fx.fail_sync_skip = 1u;
+    fx.syncs = 0;
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", "NEW.TXT", 0u) != 0,
                 "a new name that cannot be made durable refuses the rename");
-    TEST_ASSERT_EQ(fx.syncs, 2u, "whose removal is made durable");
+    TEST_ASSERT_EQ(fx.syncs, 3u, "whose removal is made durable");
     TEST_ASSERT_EQ(fx.vol->read_only, 0, "so the volume goes on");
     TEST_ASSERT_EQ(fx_cut_has(&fx, "OLD.TXT", first), 1, "the old name stays");
     TEST_ASSERT_EQ(fx_cut_has(&fx, "NEW.TXT", first), 0, "alone");
@@ -8719,6 +8726,7 @@ static void test_fat32_rename_taken_back_unproved(void)
     if (!n) { fx_close(&fx); return; }
     first = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "handed over");
+    fx.fail_sync_skip = 1u;                 /* the one before the new name works */
     fx.fail_sync = 1;
     TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT", "NEW.TXT", 0u) != 0, "the rename is refused");
     fx.fail_sync = 0;
@@ -8817,6 +8825,42 @@ static void test_fat32_failed_write_one_wrong_read(void)
     }
 }
 
+/* Two reads agree when their bytes are the same, not when their checksums are: these five bytes hold
+ * the polynomial of CRC-32C, so changing a sector by them leaves its checksum what it was. In a read of
+ * many sectors each is held to it. */
+static void test_fat32_reads_agree_by_their_bytes(void)
+{
+    static const uint8_t poly[5] = { 0xF1, 0x76, 0xEC, 0x05, 0x01 };
+    static uint8_t other[512], got[20u * 512u];
+    const uint32_t first = FX_RESERVED + 2u * FX_FAT_SECTORS + 8u;
+    struct fx_volume fx;
+    uint32_t i, n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    for (i = 0; i < 20u * 512u; i++)
+        fx.disk[first * 512u + i] = (uint8_t)(i * 7u + i / 512u);
+    for (n = 1u; n <= 20u; n += 19u) {
+        const uint32_t lba = first + (n > 1u ? 17u : 0u);
+
+        memcpy(other, fx.disk + lba * 512u, 512u);
+        for (i = 0; i < 5u; i++)
+            other[100u + i] ^= poly[i];
+        TEST_ASSERT(kcrc32c(other, 512u) == kcrc32c(fx.disk + lba * 512u, 512u) &&
+                        memcmp(other, fx.disk + lba * 512u, 512u) != 0, "other bytes, the same checksum");
+        fx.wrong_from = other;
+        fx.wrong_skip = 1u;
+        fx.wrong_lba = lba;
+        TEST_ASSERT_EQ(fat32_read_proved(fx.vol, first, n, got), 0, "the sectors are read");
+        TEST_ASSERT_EQ(fx.wrong_lba, 0u, "with the second read wrong");
+        TEST_ASSERT_EQ(memcmp(got, fx.disk + first * 512u, n * 512u), 0, "and are what the device holds");
+    }
+    fx_close(&fx);
+}
+
+#define FX_SPLIT_NAME  "A long old name.txt"    /* two long-name slots and its short entry */
+#define FX_SPLIT_ALIAS "ALONGO~1.TXT"
+
 /* The operation of one round of the sweep below. 0 when it did what it says. */
 static int fx_reorder_step(struct fx_volume *fx, int which)
 {
@@ -8826,6 +8870,12 @@ static int fx_reorder_step(struct fx_volume *fx, int which)
         return fat32_rename_vol(fx->vol, FX_ROOT_CLUSTER, "SRC.TXT", "DST.TXT", VFS_RENAME_REPLACE_EXISTING);
     if (which == 1)     /* the new run crosses into the next sector, before the source */
         return fat32_rename_vol(fx->vol, FX_ROOT_CLUSTER, "SRC.TXT", "A long new name.txt", 0u);
+    if (which == 3)     /* the source changed since the last sync, and the new entry copies the change */
+        return fx_set_attr(fx, "SRC.TXT", FAT32_ATTR_HIDDEN) != 0 ? -1
+             : fat32_rename_vol(fx->vol, FX_ROOT_CLUSTER, "SRC.TXT", "NEW.TXT", 0u);
+    if (which >= 4)     /* the old run is in two sectors, before the new name or the replaced one */
+        return fat32_rename_vol(fx->vol, FX_ROOT_CLUSTER, FX_SPLIT_NAME, which == 4 ? "NEW.TXT" : "DST.TXT",
+                                which == 4 ? 0u : VFS_RENAME_REPLACE_EXISTING);
     /* a change made through the new name, which is in another sector than the old one */
     if (fat32_rename_vol(fx->vol, FX_ROOT_CLUSTER, "SRC.TXT", "NEW.TXT", 0u) != 0)
         return -1;
@@ -8838,11 +8888,14 @@ static int fx_reorder_step(struct fx_volume *fx, int which)
  * the file under one of its two names; a replaced name holds the old file or the new one. */
 static void test_fat32_rename_survives_any_write_first(void)
 {
-    static const char *const to[3] = { "DST.TXT", "A long new name.txt", "NEW.TXT" };
+    static const char *const to[6] = { "DST.TXT", "A long new name.txt", "NEW.TXT", "NEW.TXT", "NEW.TXT",
+                                       "DST.TXT" };
     int which;
 
     TEST_KLOG_SUPPRESS("fat32");
-    for (which = 0; which < 3; which++) {
+    for (which = 0; which < 6; which++) {
+        const char *from = which >= 4 ? FX_SPLIT_NAME : "SRC.TXT";
+        const int replaces = which == 0 || which == 5;
         uint32_t at, total = 1;
 
         for (at = 0; at < total; at++) {
@@ -8862,18 +8915,20 @@ static void test_fat32_rename_survives_any_write_first(void)
             if (which == 1) {   /* a hole of three entries, two of them in the first sector */
                 fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 2u);
                 TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "A long old hole.txt"), 0, "a hole");
-            } else {
-                fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 1u);
+            } else {            /* the last entry of the first sector, or the last two */
+                fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - (which >= 4 ? 2u : 1u));
             }
-            src = fx_populated(&fx, &root, "SRC.TXT", 0u);
+            src = fx_populated(&fx, &root, from, 0u);
             TEST_ASSERT(src != NULL, "the file");
             if (which == 1)
                 TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "A long old hole.txt"), 0, "made");
-            if (which == 0) {
+            if (replaces) {
                 TEST_ASSERT(fx_populated(&fx, &root, "DST.TXT", 0u) != NULL, "and the one it replaces");
                 old = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "DST.TXT");
             }
-            data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT");
+            data = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, from);
+            if (which >= 4)
+                TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, FX_SPLIT_ALIAS), data, "and its alias");
             TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "handed over");
             fx.synced = (uint8_t *)pmm_alloc_run(fx.disk_pages);
             TEST_ASSERT(fx.synced != NULL, "room for the durable copy");
@@ -8889,8 +8944,11 @@ static void test_fat32_rename_survives_any_write_first(void)
 
                 TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "the repair settles the volume");
                 now = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, to[which]);
-                was = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "SRC.TXT");
-                if (which == 0)
+                was = fx_cluster_of(after.vol, FX_ROOT_CLUSTER, from);
+                if (which >= 4)
+                    TEST_ASSERT(was == data || fx_cluster_of(after.vol, FX_ROOT_CLUSTER, FX_SPLIT_ALIAS) != data,
+                                "it never goes by the alias of its old name alone");
+                if (replaces)
                     TEST_ASSERT(now == old || now == data, "the replaced name has the old file or the new one");
                 else
                     TEST_ASSERT((now == data) != (was == data), "one of the two names has the file");
@@ -16047,6 +16105,7 @@ void test_register_fat32(void)
                             test_fat32_rename_taken_back_unproved, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace put back unproved asks for a repair",
                             test_fat32_replace_put_back_unproved, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: reads agree by their bytes", test_fat32_reads_agree_by_their_bytes, TEST_CAT_FS);
     test_suite_register_cat("FAT32: one wrong read judges no failed write",
                             test_fat32_failed_write_one_wrong_read, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename orders its two names", test_fat32_rename_orders_the_two_names,

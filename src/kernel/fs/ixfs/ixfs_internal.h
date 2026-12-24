@@ -158,7 +158,6 @@ struct ixfs_volume {
     /* Serialises every VFS operation on this volume: the allocator, the
      * bitmap, the shared transaction and each inode's promotion are one
      * critical section. 0 is unlocked. Taken with ixfs_vol_lock(). */
-    uint32_t                 lock_word;
     mutex_t                  vol_mutex;
 
     /* Per-block checksum state */
@@ -181,10 +180,17 @@ int  ixfs_strcmp(const char *a, const char *b);
 int  ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, void *buf);
 #define IXFS_READS_MAX 4u       /* times a block that fails its own proof is read before it is damage */
 int  ixfs_disk_read_sound(struct ixfs_volume *vol, uint32_t block, void *buf);
+int  ixfs_disk_read_twice(struct ixfs_volume *vol, uint32_t block, void *buf, void *again);
 int  ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf);
 void ixfs_cache_init(struct ixfs_volume *vol);
 void ixfs_enter_read_only(struct ixfs_volume *vol);
 /* What a scrub found, by block. */
+/* A volume the table holds: all it was set up with is seen once this says so. */
+static inline int ixfs_in_use(const struct ixfs_volume *vol)
+{
+    return __atomic_load_n(&vol->in_use, __ATOMIC_ACQUIRE) != 0;
+}
+
 struct ixfs_scrub_result {
     uint32_t checked;      /* read, with a stored checksum */
     uint32_t corrupted;    /* of those, unlike it */

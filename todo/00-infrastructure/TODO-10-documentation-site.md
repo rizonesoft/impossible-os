@@ -1517,11 +1517,12 @@ Promotion of two review classes into automation under the reviewer-to-automation
 
 The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fonts are its siblings and get the same links. The request is Heliograph 1797363053056270-adde98; the Fonts site is `https://fonts.impossibleos.co/`.
 
-- [ ] `brand_url` and `fonts_url` in `project.json`, each checked to answer before it is written
+- [x] `brand_url` and `fonts_url` in `project.json`, each checked to answer before it is written
   - Test: `python3 scripts/site/linkcheck.py` reports both as reachable, and no page holds either address by hand
-- [ ] Brand and Fonts stand beside SDK in the navigation and the footer of `gh-pages/index.html` and in `gh-pages/docs-template.html`
+- [x] Brand and Fonts stand beside SDK in the navigation and the footer of `gh-pages/index.html` and in `gh-pages/docs-template.html`
   - Test: the site test finds the three links in both places, and the navigation fits at 320 px
-- [ ] `README.md` lists both repositories in "Programs and SDK", with the Fonts website linked beside its repository
+- [x] The menu button of a narrow window opens the links: until 2026-12-24 it did nothing, so a phone had no navigation (`test_the_navigation_fits_and_opens_on_a_narrow_window`)
+- [x] `README.md` lists both repositories in "Programs and SDK", with the Fonts website linked beside its repository
   - Test: in ImpossibleFonts, `python3 tools/links.py` finds `https://fonts.impossibleos.co/` in `README.md` and `gh-pages/index.html` on `main`
   - Test: `python3 scripts/site/build.py --check` exits 0
 - [ ] The site and `README.md` link the whole family from one list: SDK, Fonts, Brand (`https://brand.impossibleos.co/`), Icons, Cursors, Wallpapers, Sounds, Calculator, Sudoku, Minesweeper, Screensavers and Iodine (`rizonesoft/Iodine`)
@@ -1533,9 +1534,9 @@ The site and `README.md` link Impossible SDK. Impossible Brand and Impossible Fo
   - Test: a planted stale import, stale page and changed live page each show as behind in the map's status
 - [ ] A daily workflow calls the SDK's `program-repair.yml` without a proof, so it keeps one issue for what is behind and commits nothing: a commit from a workflow would race the run
   - **Requested-by:** impossible/apps 1798015429099170-2ee500. The two rows behind today are the icons (`08-graphics-ui/TODO-01` §12) and the SDK pin (`00-infrastructure/TODO-11` §44)
-- [ ] The site publishes `/site.json` with the commit and the SHA-256 of every published file but itself, and its first page links that commit on GitHub
+- [x] The site publishes `/site.json` with the commit and the SHA-256 of every published file but itself, and its first page links that commit on GitHub
   - **Requested-by:** impossible/apps 1798057111874870-b9bfd3. The SDK then compares the live site with this repository; answer with the commit, and say that `build.py` is reproducible and `verify_live.py` compares it
-  - Test: `verify_live.py` fails on a `site.json` that names another commit or a wrong hash
+  - Test: `verify_live.py` fails on a `site.json` that names another commit or a wrong hash (`test_the_site_names_its_commit_and_every_published_file`)
 - [ ] The site and `README.md` are read against what ships today, and every stale claim is corrected
 - [ ] Commit: `"site: link Impossible Brand and Impossible Fonts"`
 

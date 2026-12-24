@@ -187,7 +187,7 @@ struct ixfs_volume *ixfs_get_active_volume(void)
 {
     uint32_t vi;
     for (vi = 0; volumes && vi < IXFS_MAX_VOLUMES; vi++) {
-        if (volumes[vi].in_use)
+        if (ixfs_in_use(&volumes[vi]))
             return &volumes[vi];
     }
     return (struct ixfs_volume *)0;

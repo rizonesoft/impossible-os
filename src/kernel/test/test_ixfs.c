@@ -2263,8 +2263,11 @@ struct ixfs_mc_disk {
     uint32_t  zero_at, zero_len; /* zero_at, once; zero_len 0 = none */
     uint32_t  zero_skip;         /* after this many whole reads of it */
     uint32_t  zero_more;         /* and in as many reads of it after that one */
+    const uint8_t *was;          /* the next read of sector was_lba gives this one, once: an older one */
+    uint64_t  was_lba;
     char     *clear;             /* every read makes this string empty */
     void (*stall)(void);         /* the next write calls it, then fails */
+    uint8_t   was_block;         /* `was` is a whole block */
     uint8_t   hand;              /* the test edits the disk by hand: a mount seals it first */
     uint32_t  landed;            /* with `cut`: writes that landed, and which of them was the last of one */
     uint32_t  record;            /* sector: a commit record */
@@ -2285,6 +2288,12 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
     __builtin_memcpy(buf, m->data + lba * 512u, (uint64_t)count * 512u);
     if (m->old_sb && lba == 0)
         __builtin_memcpy(buf, m->old_sb, (count < 8u ? count : 8u) * 512u);
+    if (m->was && lba <= m->was_lba && m->was_lba < lba + count) {
+        const uint64_t n = m->was_block && m->was_lba + 8u <= lba + count ? 8u : 1u;
+
+        __builtin_memcpy((uint8_t *)buf + (m->was_lba - lba) * 512u, m->was, n * 512u);
+        m->was = (const uint8_t *)0;
+    }
     if (m->zero_len != 0 && lba <= m->zero_lba && m->zero_lba < lba + count && m->zero_skip != 0) {
         m->zero_skip--;
     } else if (m->zero_len != 0 && lba <= m->zero_lba && m->zero_lba < lba + count) {
@@ -4006,6 +4015,57 @@ static void test_ixfs_replay_reads_wrong_superblock(void)
     ixfs_mc_release(vol);
 }
 
+/* Power went once the last commit was in its journal area and before any block was in its place.
+ * One read that gives a record, or the superblock, as it was some commits ago hides nothing. */
+static void test_ixfs_older_record_hides_no_commit(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(first, IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(cut, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    static const char *const names[] = { "a", "b", "c" };
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0, i, seq, at, len, lost = 0, refused = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    for (i = 0; i < 3u; i++) {
+        __builtin_memcpy(before, disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+        if (i == 1u)
+            __builtin_memcpy(first, disk, IXFS_BLOCK_SIZE);
+        TEST_ASSERT(ixfs_mc_new(vol, names[i], VFS_FILE, 0) == 0 && ixfs_commit(vol) == 0, "a commit");
+    }
+    seq = ixfs_mc_sb(&m)->s_journal_seq;
+    at = ixfs_journal_area(&vol->sb, seq);
+    len = 2u + (uint32_t)ixfs_journal_cap(vol->sb.s_total_blocks);
+    __builtin_memcpy(cut, before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    __builtin_memcpy((uint8_t *)cut + (uint64_t)at * IXFS_BLOCK_SIZE,
+                     (uint8_t *)disk + (uint64_t)at * IXFS_BLOCK_SIZE, (uint64_t)len * IXFS_BLOCK_SIZE);
+    for (i = 0; i < 3u; i++) {
+        __builtin_memcpy(disk, cut, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+        if (i != 0) {
+            m.was_lba = i == 1u ? (uint64_t)at * 8u : 0;
+            m.was = i == 1u ? (const uint8_t *)before + (uint64_t)at * IXFS_BLOCK_SIZE : (const uint8_t *)first;
+        }
+        if (ixfs_mc_mount(vol, &d, &m, &writes) != 0 || vol->read_only)
+            refused++;
+        else if (ixfs_mc_slot(&m, "c") < 0)
+            lost++;
+        TEST_ASSERT(!m.was, "the older sector was read");
+        m.was = (const uint8_t *)0;
+    }
+    TEST_ASSERT_EQ(lost, 0u, "the commit is finished, whatever one read of its record says");
+    TEST_ASSERT_EQ(refused, 0u, "and an older superblock costs no writable mount");
+    ixfs_mc_release(vol);
+}
+
 /* A device that fails a flush may have dropped what it took before it. No
  * later commit says that data is on the disk. */
 static void test_ixfs_failed_flush_drops_data(void)
@@ -4100,6 +4160,100 @@ static void test_ixfs_damage_keeps_owed_writes(void)
 /* One read goes wrong with the disk sound: of a file's block, or at a mount of the superblock,
  * the last commit's record, the checksum table, the bitmap or the root's inode. It is read again,
  * and the volume stays writable. */
+/* "." and ".." are a folder's own entries: nothing deletes or renames through them, and a lookup of
+ * one leaves the folder it finds its name. */
+static void test_ixfs_dots_name_no_file(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    static char dot[] = "Z:\\sub\\.", dots[] = "Z:\\sub\\..", top[] = "Z:\\.", foo[] = "Z:\\sub\\foo";
+    static char round[] = "Z:\\sub\\..\\sub", sub_path[] = "Z:\\sub";
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    struct vfs_stat st;
+    struct vfs_node *root, *sub;
+    uint32_t writes = 0, wrong = 0;
+    char c;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0 &&
+                    ixfs_mc_new(vol, "sub", VFS_DIRECTORY, 0) == 0 && ixfs_commit(vol) == 0,
+                "a volume with a folder");
+    root = ixfs_mc_root(vol);
+    sub = ixfs_dir_ops.finddir(root, "sub");
+    if (!sub) {
+        ixfs_mc_release(vol);
+        TEST_ASSERT(0, "the folder is found");
+        return;
+    }
+    if (ixfs_dir_ops.finddir(sub, ".") != sub || sub->name[0] != 's' || sub->parent != root ||
+        ixfs_dir_ops.finddir(sub, "..") != root || root->parent == sub)
+        wrong |= 1u;
+    if (ixfs_dir_ops.unlink(sub, ".") == 0 || ixfs_dir_ops.unlink(sub, "..") == 0)
+        wrong |= 2u;
+    if (ixfs_dir_ops.rename(sub, ".", "foo", 0) == 0 || ixfs_dir_ops.rename(sub, "..", "bar", 0) == 0)
+        wrong |= 4u;
+    c = ixfs_hv_letter(vol);
+    if (c) {
+        dot[0] = dots[0] = top[0] = foo[0] = round[0] = sub_path[0] = c;
+        if (vfs_unlink(dot) == 0 || vfs_unlink(dots) == 0 || vfs_unlink(top) == 0 ||
+            vfs_unlink_in(sub, ".") == 0 || vfs_rename(dot, foo) == 0 || vfs_rename(dots, foo) == 0)
+            wrong |= 8u;
+        if (vfs_stat(round, &st) == 0 || vfs_finddir(sub, "..") || vfs_stat(sub_path, &st) != 0)
+            wrong |= 16u;
+        (void)vfs_unmount(c);
+    }
+    if (ixfs_mc_mount(vol, &d, &m, &writes) != 0 || vol->read_only || ixfs_mc_slot(&m, "sub") < 0)
+        wrong |= 32u;
+    ixfs_mc_release(vol);
+    TEST_ASSERT_EQ(wrong, 0u, "no delete, rename or path goes through a folder's own entries");
+}
+
+/* A mount check says that a volume is writable just when it is, wherever a write of its repair fails. */
+static void test_ixfs_mount_check_says_read_only(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_fsck_report r;
+    struct blkdev d;
+    uint32_t writes = 0, k, bad = 0, wrong = 0, reached = 1;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_KLOG_SUPPRESS("fsck");
+    for (k = 1; k < 32u && reached && !bad; k++) {
+        int rc;
+
+        if (ixfs_mc_fresh(vol, &d, &m, 0) != 0 || ixfs_mc_mount(vol, &d, &m, &writes) != 0 || vol->read_only) {
+            bad = 1;
+            break;
+        }
+        bitmap_clear(vol->block_bitmap, ixfs_mc_root_block(&m));
+        m.fail_one_in = k;
+        rc = ixfs_mount_check(vol, &r);
+        reached = m.fail_one_in == 0u;
+        m.fail_one_in = 0;
+        if (r.blocks_repaired == 0u && rc == 0)
+            bad = 1;
+        if ((rc != 0) != (vol->read_only != 0))
+            wrong++;
+    }
+    ixfs_mc_release(vol);
+    TEST_ASSERT(!bad && !reached && k > 3u, "a repair, with each of its writes failing in turn");
+    TEST_ASSERT_EQ(wrong, 0u, "the answer is what the volume is");
+}
+
 static void test_ixfs_one_wrong_read_is_no_damage(void)
 {
     static const char *const what[] = { "the superblock", "the last commit", "the checksum table", "the bitmap",
@@ -4154,6 +4308,32 @@ static void test_ixfs_one_wrong_read_is_no_damage(void)
         TEST_ASSERT(ixfs_mc_new(vol, "x", VFS_FILE, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0,
                     "and the volume takes changes");
     }
+    for (i = 0; i < 6u; i++) {
+        m.zero_lba = 0;
+        m.zero_at = 0;
+        m.zero_len = 16u;
+        m.zero_skip = i;
+        TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) == 0 && vol->read_only == 0u,
+                    "whichever read of the superblock goes wrong, the volume is writable");
+        TEST_ASSERT(i > 2u || m.zero_len == 0u, "it was read wrong once");
+        m.zero_len = m.zero_skip = 0;
+    }
+    m.zero_len = 16u;
+    TEST_ASSERT(ixfs_mount_check(vol, &r) == 0 && m.zero_len == 0u && r.superblock_errors == 0u,
+                "the check reads the superblock again");
+    TEST_ASSERT(ixfs_mc_new(vol, "y", VFS_FILE, 0) == 0 && ixfs_commit(vol) == 0, "a last commit");
+    m.zero_len = 16u;
+    TEST_ASSERT(ixfs_journal_recover(vol, 0, (struct ixfs_superblock *)0) == IXFS_JR_CLEAN && m.zero_len == 0u,
+                "one wrong read of a block it put in place does not make it unfinished");
+    __builtin_memcpy(buf, m.data + (uint64_t)vol->sb.s_checksum_start * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+    TEST_ASSERT(ixfs_mc_new(vol, "z", VFS_FILE, 0) == 0 && ixfs_commit(vol) == 0 &&
+                    __builtin_memcmp(buf, m.data + (uint64_t)vol->sb.s_checksum_start * IXFS_BLOCK_SIZE,
+                                     IXFS_BLOCK_SIZE) != 0,
+                "a commit that changes the checksum table");
+    m.was = (const uint8_t *)buf;
+    m.was_lba = (uint64_t)vol->sb.s_checksum_start * 8u;
+    m.was_block = 1;
+    TEST_ASSERT(ixfs_scrub_volume(vol, &blk) == 0 && !m.was, "an older table read once is no damage to a scrub");
     ixfs_mc_release(vol);
 }
 
@@ -10739,13 +10919,17 @@ static void test_ixfs_mount_check_budget(void)
     vol->sb.s_bitmap_blocks = (uint32_t)(max_blocks / (8u * IXFS_BLOCK_SIZE));
     vol->sb.s_inode_start = vol->sb.s_bitmap_start + vol->sb.s_bitmap_blocks;
     vol->sb.s_inode_blocks = vol->sb.s_total_inodes / (uint32_t)IXFS_INODES_PER_BLOCK;
-    vol->sb.s_data_start = vol->sb.s_inode_start + vol->sb.s_inode_blocks;
+    vol->sb.s_journal_start = vol->sb.s_inode_start + vol->sb.s_inode_blocks;
+    vol->sb.s_journal_blocks = ixfs_journal_size(max_blocks);
+    vol->sb.s_data_start = vol->sb.s_journal_start + vol->sb.s_journal_blocks;
+    vol->sb.s_checksum = ixfs_superblock_crc(&vol->sb);
     __builtin_memcpy(sbuf, &vol->sb, sizeof(vol->sb));
     TEST_KLOG_SUPPRESS("ixfs");
     TEST_KLOG_SUPPRESS("fsck");
     TEST_ASSERT_EQ(ixfs_mount_check(vol, &r), 1, "a volume the check cannot afford is not taken as checked");
     TEST_ASSERT(vol->read_only == 1u && r.incomplete == 1 && r.reads == 1u &&
-                r.scratch_kib > IXFS_MOUNT_CHECK_BUDGET / 1024u, "it mounts read-only, past its superblock alone");
+                r.superblock_errors == 0u && r.scratch_kib > IXFS_MOUNT_CHECK_BUDGET / 1024u,
+                "it mounts read-only, past its superblock alone");
     vol->read_only = 0;
 
     /* The same count over a table that holds fewer is damage, not size. */
@@ -10784,6 +10968,11 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a replay reads a wrong superblock", test_ixfs_replay_reads_wrong_superblock,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a failed flush drops data", test_ixfs_failed_flush_drops_data, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: an older record hides no commit", test_ixfs_older_record_hides_no_commit,
+                            TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a dot names no file", test_ixfs_dots_name_no_file, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: the mount check says read-only", test_ixfs_mount_check_says_read_only,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: one wrong read is no damage", test_ixfs_one_wrong_read_is_no_damage, TEST_CAT_FS);
     test_suite_register_cat("IXFS: damage keeps owed writes", test_ixfs_damage_keeps_owed_writes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a scrub of a volume in use flushes first", test_ixfs_scrub_live_flushes_first,

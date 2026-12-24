@@ -1143,6 +1143,10 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - A replace that puts the source back syncs it too, or asks for a repair (`FAT32: a replace put back unproved asks for a repair`)
 - [x] Plan pass at `8f2ba1722`: what a failed write left on the device is judged by two reads that agree (`fat32_read_proved`; `FAT32: one wrong read judges no failed write`)
 - [x] Plan pass at `8f2ba1722`: the one-name rule above states its exception, the empty file (Q161)
+- [x] Plan pass at `c812eb4f1`: what the old entry holds is durable before a rename copies it (`FAT32: a rename survives any write first`, six shapes)
+  - A hidden mark set just before the rename could reach the disk after the new entry: two entries that disagree, which the repair refuses.
+- [x] Plan pass at `c812eb4f1`: a long name in two sectors is taken away once its short entry's removal is durable, in every caller (same test)
+- [x] Plan pass at `c812eb4f1`: two reads agree by their bytes, not by their checksums (`FAT32: reads agree by their bytes`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

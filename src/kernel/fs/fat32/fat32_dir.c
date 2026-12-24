@@ -744,10 +744,15 @@ int fat32_dir_same_sector(const struct fat32_dirent_loc *a, const struct fat32_d
     return a->cluster == b->cluster && a->byte_offset / 512u == b->byte_offset / 512u;
 }
 
+/* The run starts in another sector than its short entry, so the device can have one and not the other. */
+static int dir_run_split(const struct fat32_dirent_loc *loc)
+{
+    return loc->run_cluster != loc->cluster || loc->run_offset / 512u != loc->byte_offset / 512u;
+}
+
 int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *loc, int ordered)
 {
     struct fat32_dir_entry dead = loc->de;
-    int split = loc->run_cluster != loc->cluster || loc->run_offset / 512u != loc->byte_offset / 512u;
 
     dead.name[0] = 0xE5;
     if (dir_mark_run_live(vol, loc) != 0)
@@ -755,7 +760,7 @@ int fat32_dir_commit(struct fat32_volume *vol, const struct fat32_dirent_loc *lo
     /* The short entry publishes the whole run, so it goes last and alone: landing
      * before a long-name slot, it would leave the file under a bare 8.3 alias. */
     if ((loc->run_entries > 1u && scache_flush(vol) != 0) ||
-        (ordered && split && fat32_device_order(vol) != 0) ||
+        (ordered && fat32_device_order(vol) != 0) ||
         dir_set_first_byte(vol, loc->cluster, loc->byte_offset, loc->de.name[0]) != 0)
         return FAT32_ENTRY_NOT_LANDED;
     return fat32_dir_flush_loc(vol, loc, &dead, &loc->de);
@@ -1075,7 +1080,9 @@ int fat32_dir_remove_short(struct fat32_volume *vol, const struct fat32_dirent_l
 
 void fat32_dir_remove_run(struct fat32_volume *vol, const struct fat32_dirent_loc *loc)
 {
-    if (loc->run_entries > 1u) {
+    /* Slots gone before their short entry would leave the file a bare 8.3 alias, which beside its
+     * other name in a cut rename is the one a repair may keep. Not durable: they stay, for no file. */
+    if (loc->run_entries > 1u && (!dir_run_split(loc) || fat32_device_order(vol) == 0)) {
         (void)dir_mark_run_deleted(vol, loc);
         (void)scache_flush(vol);        /* slots with no file: nothing waits for them */
     }

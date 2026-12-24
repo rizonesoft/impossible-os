@@ -534,6 +534,12 @@ struct vfs_ops ixfs_file_ops = {
 _Static_assert(IXFS_BLOCK_SIZE % sizeof(struct ixfs_dir_entry) == 0,
                "a directory entry never spans two listing blocks");
 
+/* The two entries a folder has for itself and for the one above it. */
+static int ixfs_dot_name(const char *name)
+{
+    return name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
+}
+
 /* A name IXFS stores as one directory entry, by the rules Windows gives every
  * file name: not empty, not "." or "..", shorter than IXFS_MAX_NAME, and no
  * control character or any of " * / : < > ? \\ |. A separator in an entry
@@ -544,9 +550,7 @@ static int ixfs_name_storable(const char *name)
     uint32_t n;
     int k;
 
-    if (!name || !name[0])
-        return 0;
-    if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+    if (!name || !name[0] || ixfs_dot_name(name))
         return 0;
     for (n = 0; name[n]; n++) {
         if (n + 1u >= IXFS_MAX_NAME || (uint8_t)name[n] < 0x20u)
@@ -729,6 +733,8 @@ static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
      * memory for only one the file would read as missing. */
     kfree(buf);
     found = d_ino != 0 ? ixfs_get_vnode(v->vol, d_ino) : (struct ixfs_vnode *)0;
+    if (found && ixfs_dot_name(stored))
+        return &found->node;            /* known by its own name, in its own folder */
     return found ? ixfs_named_node(node, found, stored) : (struct vfs_node *)0;
 }
 
@@ -961,7 +967,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
     uint32_t i, dir_block = 0;
     uint8_t *data_buf, *ibuf;
 
-    if (!pv) return -1;
+    if (!pv || !name || ixfs_dot_name(name)) return -1;
     if (vol->read_only) return -1;
 
     total_entries = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
@@ -1097,7 +1103,7 @@ static int ixfs_rename(struct vfs_node *parent, const char *old_name,
     int same = 0;
     uint8_t *data_buf;
 
-    if (!pv || !old_name || !new_name || !ixfs_name_storable(new_name))
+    if (!pv || !old_name || ixfs_dot_name(old_name) || !new_name || !ixfs_name_storable(new_name))
         return -1;
     if (vol->read_only)
         return -1;
