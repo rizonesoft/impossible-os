@@ -479,7 +479,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 
 - [x] A late read of a journal's or the backup's pages that fails refuses the save, and nothing is written
   - plan pass at `429db686e`; `test_fat32_hive_late_read_refuses`
-- [x] An IXFS read writes the access time only as Linux's relatime does (`todo/answers.md` Q179), so an unchanged save writes nothing
+- [x] An IXFS read writes the access time only as Linux's relatime does (`todo/answers.md` Q179), so an unchanged save writes nothing but, once a day, that time (the open item of section 11 ends it)
 - [x] IXFS files take SetFileTime and SetFileAttributes: `ixfs_file_ops` had no `set_times` or `set_attr`, so both failed on every file
 - [x] IXFS stamps are Unix seconds (`ixfs_now`), as the VFS and NT read them; NT queries convert them with no 2026 epoch (`nt_file_vfs_time`), 0 for none
   - round 1 at `82a4c76ff`; relatime compared Unix times set by SetFileTime with uptime, and every query added a fixed epoch
@@ -590,6 +590,8 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
 - [ ] The registry reads its hive files without noting their access time (a VFS open flag, as Linux's O_NOATIME), so an unchanged save writes nothing on any day
   - P2, section 10 round 2 at `d120a8479`; a read of a file whose access time is a day old writes its inode, and `hive_settle` flushes it
+- [ ] A complete journal is laid over nothing: today one whose page count is not a multiple of four has the main hive copied under it first, and every page of it is then written over
+  - P3, section 10 completion at `258c3c8d9`, `src/kernel/registry_hive_files.c:1147`; `hive_pages_for` rounds up, so `page_count < img->pages` also holds for a journal that is whole
 - [x] Rewriting damaged main first destroys the base of a legacy partial journal: no save writes main first; `hive_write_new`, layout `HV_ENTRY_MAIN_BAD`
   - P1, round pass at `b08024412`, `src/kernel/registry_hive_files.c:955-964`
   - Recommendation: Before replacing a main file used by a legacy partial entry, materialize the recovered state as an independent durable image while its existing recovery sources remain intact. Add an upgrade regression with a sparse journal, a damaged main, a missing backup and a cut before main's header.
