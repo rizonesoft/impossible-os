@@ -789,6 +789,8 @@ From the stamped section 1:
 
 ## 22. Handoff Base in the Deploy-Time ABI Fingerprint
 
+**Release:** later
+
 > **Spawned-by:** §21 (review)
 > **User impact:** an operator who refreshes only `BOOTX64.EFI` or only `kernel.exe` on the ESP after the handoff base moves gets a boot that passes every ABI check and then silently protects the wrong physical region -- the PMM can reclaim the live handoff while the loader guards an address nothing uses.
 
@@ -1032,6 +1034,8 @@ The gap is narrow and the shape of the fix already exists in this file: §19 bui
 ---
 
 ## 26. Enum-VALUE Drift Detection for the Bootloader Mirror
+
+**Release:** later
 
 > **Spawned-by:** root
 > **User impact:** a bootloader and a kernel that disagree about a payload-type NUMBER compile, link, boot and print nothing wrong. The kernel simply never finds the payload the loader published, or finds the wrong one -- so a feature carried over that enum (today: an initrd, a TPM event log, a random seed, a headless enrollment authorization) silently does not exist on that machine.

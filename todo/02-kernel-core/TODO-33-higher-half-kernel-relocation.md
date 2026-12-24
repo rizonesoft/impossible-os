@@ -1066,6 +1066,8 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard
 
+**Release:** 1
+
 With user space owning the lower half, drop the hardcoded ceiling and all the bookkeeping that defended it.
 
 - [ ] Widen `KERNEL_UBSAN_CHECKS` with `bounds`, `alignment` and `null` once the guard is gone (root `Makefile`; `null` costs 36 KiB, `bounds` about 122 KiB) ← XREF: `00-infrastructure/TODO-01-developer-tooling-stack.md` §14
@@ -1204,6 +1206,8 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
 
 ## 8. 5-Level Paging (LA57) Support -- Exceeds Win11
 
+**Release:** later
+
 Optional competitive edge: support 57-bit virtual addresses on capable hardware. Linux made LA57 unconditional in 6.10; Windows does not support 5-level paging at all.
 
 > [!TIP]
@@ -1330,6 +1334,8 @@ Measured BSS consumers (`build/kernel.map`, 2026-07-17; BSS end `0x7fe000` vs `U
 ---
 
 ## 11. Unpark the Ceiling-Stalled Kernel Queue
+
+**Release:** 1
 
 §10 turned 8 KiB of headroom into 1280 KiB, retiring the blocker that four TODO files are parked behind. This section is the sweep that collects on it. **No kernel code ships here** -- it is a stamp/status sweep plus the re-apply of one already-reviewed stash; each unparked section then returns to its own TODO's normal pipeline.
 
@@ -1798,6 +1804,8 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
 
 ## 19. Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile
 
+**Release:** 1
+
 > **Spawned-by:** section 7 (review)
 > **User impact:** none visible; a physical address used as a pointer becomes a compile error instead of a fault that only appears once the identity map is gone (§5).
 
@@ -1813,6 +1821,8 @@ A text lint cannot tell an entry from a pointer without types: nine review round
 **Test checkpoint:** `bash scripts/build.sh` `=== BUILD OK ===`; `SUITE=mm` and the full suite green; the compile-fail test refuses all three casts; the smoke matrix passes.
 
 ## 20. Review follow-up: Linker VMA/LMA Split + Higher-Half Jump
+
+**Release:** 1
 
 > **Spawned-by:** section 3 (review)
 
@@ -2465,6 +2475,8 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
 ---
 
 ## 26. A Section Grows While It Is Mapped
+
+**Release:** 1
 
 > **Spawned-by:** root
 

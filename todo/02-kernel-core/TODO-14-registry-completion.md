@@ -219,6 +219,8 @@ title: "TODO-14 -- Registry System Completion"
 
 ## 4. Nt/Zw Registry Syscalls
 
+**Release:** 1
+
 > [!NOTE]
 > Minimal prerequisites from other TODOs -- full implementation there, stubs here:
 > - **SSDT dispatch** (TODO-12 §5): the `ssdt_register(index, handler)` infrastructure must exist before §5 can wire syscalls. If not yet implemented, §5 must add a minimal SSDT stub table and `syscall` dispatch handler -- enough to route `NtXxx` calls from user-mode to kernel handlers. Minimal prerequisite -- full implementation in TODO-12 §4.
@@ -347,6 +349,8 @@ title: "TODO-14 -- Registry System Completion"
 
 ## 5. advapi32.dll Win32 Compatibility
 
+**Release:** 1
+
 - [/] All `RegXxx` functions that take string arguments have an `A` variant (UTF-8 / ANSI) and a `W` variant (UTF-16LE `WCHAR*`)
   - No advapi32 exists in the tree. Owner: `12-user-platform-sdk/TODO-07` s10 (item: "advapi32 `RegXxx` A/W exports"). Also waits on s4.
 - [/] `A` variants: call the internal UTF-8 kernel API directly (already exists)
@@ -387,6 +391,8 @@ title: "TODO-14 -- Registry System Completion"
 ---
 
 ## 6. Registry Virtualization & .reg Import/Export
+
+**Release:** 1
 
 - [ ] Low-IL and non-elevated processes that write to `HKLM\SOFTWARE\<path>` are silently redirected to `HKCU\Software\VirtualStore\MACHINE\SOFTWARE\<path>`
 - [ ] Condition for redirect: `current_task()->Token->IntegrityLevelSid == SeILMedium` AND write is to `HKLM\SOFTWARE` subtree AND the key does not have `REG_FLAG_READONLY` AND the calling process is NOT running elevated (→ XREF `TODO-15-security-reference-monitor.md §6`)
@@ -545,6 +551,8 @@ title: "TODO-14 -- Registry System Completion"
 
 ## 9. Transactions, Search API & Snapshot/Diff
 
+**Release:** 1
+
 > **Reopened 2026-12-19:** parked until the registry had a lock; [section 14](#14-registry-smp-synchronization) built it.
 
 - [ ] `RegBeginTransaction(hKey)` → `HREG_TXN`: `reg_txn_t` copy-on-write journal -- each mutation writes to the journal, not the live tree.
@@ -575,6 +583,8 @@ title: "TODO-14 -- Registry System Completion"
 
 ## 10. Performance Optimisations
 
+**Release:** 1
+
 > **Reopened 2026-12-19:** parked until the registry had a lock; [section 14](#14-registry-smp-synchronization) built it.
 
 - [ ] Replace the linked-list `reg_key_t.children` with a fixed-size FNV-1a hash map; `REG_CHILD_BUCKETS = 16` (already defined in `registry.h`); each bucket is a pointer to a chain of children with the same hash bucket
@@ -604,6 +614,8 @@ title: "TODO-14 -- Registry System Completion"
 ---
 
 ## 11. KTM Transaction Syscalls Wired to SSDT
+
+**Release:** 1
 
 > **Reopened 2026-12-19:** owns the transaction syscalls again; it is built after [the transactions themselves](#9-transactions-search-api--snapshotdiff), which do not list them.
 
@@ -836,6 +848,8 @@ Raise registry value-name and value-data limits to Windows 11 parity (16 383-cha
 
 ## 16. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
 
+**Release:** 1
+
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 
 From the stamped section 2:
@@ -955,6 +969,8 @@ Split out of 02-kernel-core/TODO-12 §51 on 2026-12-18, where its reviews found 
 
 ## 18. Review follow-up: Hive Recovery Proves Each Copy Before It Writes
 
+**Release:** 1
+
 > **Spawned-by:** section 17 (review)
 
 > **User impact:** deleting a file from a folder whose listing was damaged on the disk after the volume was mounted can delete another file; the log warns of the damage, and the delete goes ahead.
@@ -998,6 +1014,8 @@ Section 17 (Hive Recovery Proves Each Copy Before It Writes) stopped its review 
 ---
 
 ## 19. Registry Values of Any Windows Size
+
+**Release:** 1
 
 > **Spawned-by:** §15 (split)
 

@@ -57,6 +57,8 @@ title: "TODO-04 -- IPv6 Dual-Stack"
 
 ## 1. IPv6 Header + Ethertype Routing
 
+**Release:** 1
+
 Define `struct ipv6_header`. Add IPv6 constants. Route `ethertype 0x86DD` frames to `ipv6_receive()` in `net_rx()`.
 
 **Files:** `include/kernel/net/net.h` (extend), `src/kernel/net/ethernet.c` (extend)
@@ -74,6 +76,8 @@ Define `struct ipv6_header`. Add IPv6 constants. Route `ethertype 0x86DD` frames
 
 ## 2. IPv6 Send / Receive
 
+**Release:** 1
+
 `ipv6_send(dst[16], next_header, payload, len)` builds the 40-byte IPv6 header and calls `eth_send()`. `ipv6_receive(packet, len)` dispatches to TCP/UDP/ICMPv6 by `next_header`.
 
 **Files:** `src/kernel/net/ip6.c` (new), `include/kernel/net/net.h` (extend)
@@ -90,6 +94,8 @@ Define `struct ipv6_header`. Add IPv6 constants. Route `ethertype 0x86DD` frames
 - [ ] Commit: `"net/ipv6: ipv6_send + ipv6_receive, multicast MAC derive, tcp/udp/icmp6 dispatch"`
 
 ## 3. ICMPv6 -- Neighbor Discovery (NS / NA / RS / RA)
+
+**Release:** 1
 
 Implement ICMPv6 type 135 (Neighbor Solicitation) and type 136 (Neighbor Advertisement) to replace ARP for IPv6. Implement RS (type 133) and RA (type 134) for gateway discovery. `ndp_resolve(ipv6)` sends NS and waits for NA.
 
@@ -111,6 +117,8 @@ Implement ICMPv6 type 135 (Neighbor Solicitation) and type 136 (Neighbor Adverti
 
 ## 4. Link-Local EUI-64 Autoconfiguration
 
+**Release:** 1
+
 Derive a `fe80::/10` link-local address from the interface MAC using EUI-64. Register with `netif` at boot time. Use as the source address for NDP and DHCPv6.
 
 **Files:** `src/kernel/net/ip6.c` (extend)
@@ -127,6 +135,8 @@ Derive a `fe80::/10` link-local address from the interface MAC using EUI-64. Reg
 - [ ] Commit: `"net/ipv6: EUI-64 link-local from MAC, DAD via NS with src=::, netif_assign_linklocal()"`
 
 ## 5. NDP Neighbor Cache
+
+**Release:** 1
 
 128-entry neighbor cache table keyed on IPv6 address → MAC. Entries follow the REACHABLE → STALE → PROBE → FAILED state machine per RFC 4861. Expire after 30 s of inactivity. Re-resolve before expiry via unicast NS.
 
@@ -147,6 +157,8 @@ Derive a `fe80::/10` link-local address from the interface MAC using EUI-64. Reg
 
 ## 6. SLAAC -- Stateless Address Autoconfiguration
 
+**Release:** 1
+
 On receiving an RA with M=0, combine the 64-bit RA prefix with the EUI-64 interface identifier to form a global IPv6 address. Set default gateway from RA source. Set DNS from RA RDNSS option.
 
 **Files:** `src/kernel/net/ip6.c` (extend)
@@ -163,6 +175,8 @@ On receiving an RA with M=0, combine the 64-bit RA prefix with the EUI-64 interf
 - [ ] Commit: `"net/ipv6: SLAAC -- RA prefix + EUI-64, global address, default gateway, RDNSS DNS option"`
 
 ## 7. DHCPv6 Client
+
+**Release:** 1
 
 Solicit → Advertise → Request → Reply exchange on UDP ports 546 (client) / 547 (server). Obtain IA_NA address and DNS server. Use as fallback when SLAAC is unavailable (no RA, M=1 in RA).
 
@@ -184,6 +198,8 @@ Solicit → Advertise → Request → Reply exchange on UDP ports 546 (client) /
 
 ## 8. DNS AAAA Activation
 
+**Release:** 1
+
 Activate the `dns_resolve6()` stub from TODO-02 §4. Wire `dns_resolve_dual()` to prefer AAAA when `netif->ip6_global` is non-zero. Update `getaddrinfo()` to return both A and AAAA results with AAAA first.
 
 **Files:** `src/kernel/net/dns.c` (extend), `user/lib/socket.c` (extend)
@@ -200,6 +216,8 @@ Activate the `dns_resolve6()` stub from TODO-02 §4. Wire `dns_resolve_dual()` t
 - [ ] Commit: `"net/dns: AAAA activation -- remove ENOTSUP, resolve_dual prefers AAAA when IPv6 active, getaddrinfo dual"`
 
 ## 9. Dual-Stack Socket API
+
+**Release:** 1
 
 Extend the socket layer (TODO-02 §5) with `AF_INET6`, `struct sockaddr_in6`, `IPV6_V6ONLY` socket option, `connect(fd, ::1, port)` IPv6 loopback, and `bind(fd, ::, port)` dual-stack listen.
 
@@ -220,6 +238,8 @@ Extend the socket layer (TODO-02 §5) with `AF_INET6`, `struct sockaddr_in6`, `I
 - [ ] Commit: `"net/socket: AF_INET6 dual-stack -- sockaddr_in6, IPV6_V6ONLY, connect6/bind6/accept6, ::1 loopback"`
 
 ## 10. `ifconfig` IPv6 Display
+
+**Release:** 1
 
 Show link-local and global IPv6 addresses in `ifconfig` output. `ndp -an` shell command prints the NDP neighbor cache. Route table entry for `::/0` (default IPv6 gateway).
 

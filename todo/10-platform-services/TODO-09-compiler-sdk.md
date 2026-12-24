@@ -79,6 +79,8 @@ title: "TODO-09 -- C/C++ Compiler & SDK"
 
 ## 1. SDK C Headers
 
+**Release:** 1
+
 Create the canonical on-OS C header set at `ImpossibleSDK/include/` (installed to `C:\Impossible\Include\` on disk). Compatible with TCC and MinGW cross-compiler. No stdlib -- freestanding only.
 
 - [ ] Create `ImpossibleSDK/include/impossible.h` -- master umbrella include: pulls in all subsystem headers below; guarded with `#pragma once`; defines `IOS_SDK_VERSION_MAJOR/MINOR/PATCH`
@@ -108,6 +110,8 @@ Create the canonical on-OS C header set at `ImpossibleSDK/include/` (installed t
 
 ## 2. SDK GUI Headers
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 GUI-facing headers for Win32 window/GDI programs and IxUI native apps. These complement the C headers and are pulled in when `<windows.h>` is included.
@@ -134,6 +138,8 @@ GUI-facing headers for Win32 window/GDI programs and IxUI native apps. These com
 
 ## 3. SDK Import Libraries
 
+**Release:** 1
+
 Build COFF `.lib` import stub libraries for the PE linker. These let MinGW-compiled and TCC-compiled programs link against Impossible OS DLL stubs.
 
 - [ ] Create `tools/mkimportlib.c` -- host tool that generates a COFF `.lib` from a symbol list file (`dll_name: symbol1 symbol2 ...`); emits `__imp__*` indirection stubs compatible with `ld.lld` and TCC's linker
@@ -149,6 +155,8 @@ Build COFF `.lib` import stub libraries for the PE linker. These let MinGW-compi
 ---
 
 ## 4. Cross-Compile TCC for Impossible OS
+
+**Release:** 1
 
 TCC already supports PE/x86-64 output (`-m64`). Patch and configure for Impossible OS paths. This section requires careful integration of TCC's allocator and I/O routines against the SDK.
 
@@ -173,6 +181,8 @@ TCC already supports PE/x86-64 output (`-m64`). Patch and configure for Impossib
 
 ## 5. Install TCC on OS Disk Image
 
+**Release:** 1
+
 - [ ] Copy `tcc.exe` → `C:\Impossible\Bin\tcc.exe` on the IXFS partition
 - [ ] Copy `libtcc1.a` → `C:\Impossible\Lib\libtcc1.a`
 - [ ] Copy TCC's own include files → `C:\Impossible\Include\tcc\` (tcc's `include/` subdirectory)
@@ -187,6 +197,8 @@ TCC already supports PE/x86-64 output (`-m64`). Patch and configure for Impossib
 ---
 
 ## 6. TCC Self-Hosting Tests
+
+**Release:** 1
 
 Run all TCC tests natively inside QEMU after §5. Each test validates a different compiler capability.
 
@@ -204,6 +216,8 @@ Run all TCC tests natively inside QEMU after §5. Each test validates a differen
 
 ## 7. TCC IxUI Integration
 
+**Release:** 1
+
 Enables on-OS GUI app development with TCC and the IxUI toolkit.
 
 - [ ] Verify `ixui.h` installed at `C:\Impossible\Include\` and `libixui.a` at `C:\Impossible\Lib\` (§5)
@@ -217,6 +231,8 @@ Enables on-OS GUI app development with TCC and the IxUI toolkit.
 ---
 
 ## 8. Shell Compiler Integration
+
+**Release:** 1
 
 Integrates TCC into `cmd.exe` for a first-class developer experience on Impossible OS.
 
@@ -237,6 +253,8 @@ Integrates TCC into `cmd.exe` for a first-class developer experience on Impossib
 
 ## 9. SDK Installer + On-OS Pre-Install
 
+**Release:** 1
+
 Packages the SDK for host cross-compilation and pre-installs it on the OS disk image.
 
 - [ ] Create `ImpossibleSDK/package.sh` -- assembles `impossible-os-sdk-vX.Y.Z.tar.gz` containing: `include/`, `lib/`, `examples/`, `docs/`, `cmake/ImpossibleOS.cmake` toolchain file
@@ -251,6 +269,8 @@ Packages the SDK for host cross-compilation and pre-installs it on the OS disk i
 
 ## 10. SDK Documentation
 
+**Release:** 1
+
 - [ ] Create `ImpossibleSDK/docs/api-reference.md` -- full API reference for all headers (§1–2): function signatures, parameter descriptions, return values, error codes
 - [ ] Create `ImpossibleSDK/docs/getting-started.md` -- "Hello World" tutorial: install SDK, cross-compile, copy to QEMU, run; covers both console and GUI app paths
 - [ ] Create `ImpossibleSDK/docs/porting-guide.md` -- how to port an existing Win32 program to Impossible OS: include path changes, unsupported APIs, `WINAPI` ABI note
@@ -261,6 +281,8 @@ Packages the SDK for host cross-compilation and pre-installs it on the OS disk i
 ---
 
 ## 11. GCC/Clang (Long-Term C++ Support)
+
+**Release:** 1
 
 > Long-term goal. Requires a mature userland environment. TCC milestones (§4–8) are the prerequisite -- do not start §11 until TCC is self-hosting.
 

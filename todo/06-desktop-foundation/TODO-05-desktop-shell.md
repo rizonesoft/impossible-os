@@ -34,6 +34,8 @@ title: "TODO-05 -- Desktop Shell Completion"
 
 ## 1. Desktop Icon Click Actions
 
+**Release:** 1
+
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 Desktop icon selection and double-click launch are owned by `08-graphics-ui/TODO-08` §4; the five special icons and their targets by `06-desktop-foundation/TODO-06` §2.
 
@@ -84,6 +86,8 @@ Start is the Windows 11 layout owned by `08-graphics-ui/TODO-11` §1-§3: search
 **Test checkpoint:** Click Start → click the Terminal tile → terminal opens and Start closes (08 TODO-11 §2).
 
 ## 5. Power and Settings Buttons
+
+**Release:** 1
 
 **Design:** [`shell.md#start-menu`](../../docs/design/shell.md#start-menu)
 The Start footer (user button left, power button right) and its menus are owned by `08-graphics-ui/TODO-11` §2; Settings is reached from its Pinned tile and the user menu.

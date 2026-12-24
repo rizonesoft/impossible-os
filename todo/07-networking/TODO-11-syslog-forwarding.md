@@ -47,6 +47,8 @@ title: "TODO-11 -- Remote Syslog Forwarding (RFC 5424)"
 
 ## 1. RFC 5424 Packet Formatter and UDP Sender
 
+**Release:** later
+
 - [ ] Map klog levels to RFC 5424 severity: `DEBUG→7`, `INFO→6`, `WARN→4`, `ERROR→3`, `FATAL→2`
 - [ ] Facility: `LOG_KERN (0)` -- PRI = facility × 8 + severity
 - [ ] Format each packet: `<PRI>1 TIMESTAMP HOSTNAME APPNAME - - - MSG`
@@ -58,6 +60,8 @@ title: "TODO-11 -- Remote Syslog Forwarding (RFC 5424)"
 
 ## 2. Registry-Gated Syslog Init
 
+**Release:** later
+
 - [ ] Read `HKLM\SYSTEM\Logs\SyslogServer` at `klog_disk_enable()` time; skip if not set
 - [ ] Parse value as IPv4 address (e.g., `"192.168.1.100"`)
 - [ ] Optional port override: `HKLM\SYSTEM\Logs\SyslogPort` (default 514)
@@ -65,6 +69,8 @@ title: "TODO-11 -- Remote Syslog Forwarding (RFC 5424)"
 - [ ] Commit: `"net: syslog forwarding gated on Registry SyslogServer key"`
 
 ## 3. Network-Down Resilience
+
+**Release:** later
 
 - [ ] Queue entries in the ring buffer if network is not yet up; drain queue once network is ready
 - [ ] Graceful no-op if network goes down mid-session -- never block the flush path waiting for network

@@ -261,6 +261,8 @@ Observed: `MOUSE 2213ms 1149ms P1` -- 1.1s for PS/2 mouse init even though FADT 
 
 ## 7. Async Font and Icon Loader (Post-Desktop-Ready)
 
+**Release:** later
+
 **Design:** [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
 Observed: ~1.3s of font + icon loading happens INSIDE the desktop boot phase before `DESKTOP_READY` fires. The desktop is unusable for that 1.3s window. Async load: open with a minimal face + icon placeholders, swap in the full set as each completes.
@@ -291,6 +293,8 @@ Observed: ~1.3s of font + icon loading happens INSIDE the desktop boot phase bef
 
 ## 8. Boot Heartbeat Telemetry During Long Phases
 
+**Release:** later
+
 A 1.3s SMBIOS init looks identical on serial to a hung boot until either (a) the next `boot_progress` line emits or (b) the watchdog fires (TODO-23). A 250ms heartbeat fills the gap with "still working" telemetry.
 
 - [/] `boot_heartbeat_arm(phase_ms_target)` and `boot_heartbeat_pet()` in [`include/kernel/boot_init.h`](../../include/kernel/boot_init.h). ISR-SAFE ONLY.
@@ -311,6 +315,8 @@ A 1.3s SMBIOS init looks identical on serial to a hung boot until either (a) the
 ---
 
 ## 9. EXEC Step Latency Profile
+
+**Release:** later
 
 Smoke (KVM, 2026-05-03 latest) records `EXEC took 13834ms (target 100ms)` -- a HARD-budget breach 138x over target, ~11x worse than the 1210ms originally observed when this section was filed. The EXEC step covers SSDT registration (477 main slots per `SSDT_MAIN_COUNT`, `include/kernel/nt/service_numbers.h:672`, plus ~1300 shadow stubs), syscall handler wire-up, NT subsystem registration, ETW init, and exec format dispatch (ELF + EIF + PE32+). Without per-substep timing the slow path is invisible. The 11x growth is itself a regression signal -- find when EXEC went from ~1.2s to ~13.8s and bisect the responsible commit before optimizing.
 
@@ -333,6 +339,8 @@ Smoke (KVM, 2026-05-03 latest) records `EXEC took 13834ms (target 100ms)` -- a H
 
 ## 10. UEFI RT SetVariable Latency
 
+**Release:** later
+
 Smoke (KVM, 2026-05-03) records `UEFI: RT SetVariable took 109 ms (threshold 50 ms)`. NVRAM writes during boot perf save are the suspect path. 109ms is a soft breach but consistently above threshold suggests OVMF flash-emulation latency or a serialization bug in our caller.
 
 **Files:** `src/kernel/uefi_runtime.c`, `src/kernel/boot_perf_budget.c`, `src/kernel/main/boot_progress.c`
@@ -353,6 +361,8 @@ Smoke (KVM, 2026-05-03) records `UEFI: RT SetVariable took 109 ms (threshold 50 
 
 ## 11. Phase-3 X:\Diag JSON Writer Batching
 
+**Release:** later
+
 Boot writes 5 small JSON files to `X:\Diag` serially during late Phase 3: `firmware-tables.json` (4528 B), `firmware-advisor.json` (187 B), `boot-reserved.json`, `postcode.log`, `hwdump.txt`. Each one performs an independent FAT32 directory walk + cluster allocation + sector-cache write + close. ~10ms per write on KVM (~50ms cumulative); scales linearly as new diagnostic JSONs land.
 
 **Files:** new `src/kernel/fs/fat32/fat32_batch.c`, plus the 5 Phase-3 writer call sites
@@ -369,6 +379,8 @@ Boot writes 5 small JSON files to `X:\Diag` serially during late Phase 3: `firmw
 ---
 
 ## 12. AVX-512 Throttle Policy When APERF/MPERF Unavailable
+
+**Release:** later
 
 Smoke records `simd: MPERF/APERF unavailable; enabling AVX-512 without throttle check`. APERF/MPERF gate throttle-detection on real hardware; Hyper-V hides them. Today we proceed regardless -- a correctness gap on bare-metal Intel where the MSRs exist but a hypervisor hides them, and AVX-512-heavy code can hit thermal/power throttling unobserved.
 
@@ -387,6 +399,8 @@ Smoke records `simd: MPERF/APERF unavailable; enabling AVX-512 without throttle 
 ---
 
 ## 13. Boot History Ring Depth + Format
+
+**Release:** later
 
 Today `boot_error_history` rings 8 entries. After 8 boots the oldest rolls off; an operator debugging an intermittent failure across 12-15 boots loses early evidence. Bumping to 32 costs ~512 bytes NVRAM (16 B × 32) and matches Win11 + Linux defaults.
 
@@ -425,6 +439,8 @@ Smoke (KVM, 2026-05-03) shows VFS step durations swinging by 4x depending on whe
 
 ## 15. User-Mode Binary Spawn Latency (~1s task_create → ELF entry)
 
+**Release:** later
+
 Smoke (KVM, 2026-05-03) shows a consistent ~1s gap between `sched: Task N ("cmd.exe") created` and the matching `exec: Loading ELF binary`. The kernel logs both events but nothing between them, so the time is hidden inside the scheduler / exec / page-table-setup path. Same pattern visible for every user-mode binary spawn (cmd.exe, every test_*.exe). Real users experience this as "slow login shell" on every boot.
 
 **Files:** `src/kernel/sched/syscall.c` (SYS_EXEC), `src/kernel/exec.c`, `src/kernel/sched/task.c`, `src/kernel/main/boot_desktop.c` (cmd.exe shell_loader_func)
@@ -440,6 +456,8 @@ Smoke (KVM, 2026-05-03) shows a consistent ~1s gap between `sched: Task N ("cmd.
 ---
 
 ## 16. TSC Frequency Variability Under Hypervisor
+
+**Release:** later
 
 > Calibration is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration). Build only what it does not cover; never a second calibration.
 
@@ -468,6 +486,8 @@ Smoke logs across boots show TSC frequency reported as 7056 MHz, 4939 MHz, 5000 
 
 ## 17. PAT WC -> WT Hypervisor Trap Quirk
 
+**Release:** later
+
 Smoke (KVM, 2026-05-03) records `[WARN] mm: PAT: entry 1 = 0x04 (expected WC=0x01); hypervisor may trap PAT writes. Framebuffer mapped WT instead of WC (functional, slower)`. The kernel writes IA32_PAT to set entry 1 = WC for framebuffer mapping; under KVM (and possibly other hypervisors) the write is silently dropped or coerced and entry 1 stays WT. Functional but ~2-4x slower for framebuffer bulk-blit because Write-Through forces every write through the FSB instead of coalescing in the WC buffer. Currently a one-shot WARN with no programmatic surface, so consumers (sysinfo, boot-health.json, CI gate) cannot tell whether a slow boot ran on a PAT-honest or PAT-trapping hypervisor.
 
 **Files:** `src/kernel/cpu_security.c` (PAT programming), `src/kernel/firmware_quirks_table.inc`, `include/kernel/firmware_quirks.h`, `src/kernel/firmware_quirks.c`, `src/kernel/main/boot_health.c` (auto-picked up via `firmware_quirks_iter_next`)
@@ -491,6 +511,8 @@ Smoke (KVM, 2026-05-03) records `[WARN] mm: PAT: entry 1 = 0x04 (expected WC=0x0
 
 ## 18. Boot Critical-Path / Dependency / Resource-Wait Attribution
 
+**Release:** later
+
 §1-§3 expose per-phase durations + budgets + trend deltas, but a boot delay caused by ORDERING (step B waited on step A), a hardware WAIT (device poll), or scheduler STARVATION reads as "phase slow" with no actionable cause. Linux `systemd-analyze critical-chain` / `blame` / `dot` expose exactly this; this section adds the dependency + resource-wait attribution layer on top of the §1 timeline.
 
 - [ ] Tag each `boot_progress` step delta with a cause class (`COMPUTE`, `HW_WAIT`, `IO_WAIT`, `SCHED_WAIT`) so a slow step records WHY, not just how long.
@@ -509,6 +531,8 @@ Smoke (KVM, 2026-05-03) records `[WARN] mm: PAT: entry 1 = 0x04 (expected WC=0x0
 ---
 
 ## 19. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -546,6 +570,8 @@ Filed 2026-08-18 by the `01-boot-platform/TODO-13 §23` section-boundary WHPX le
 ---
 
 ## 20. Boot Trend JSON Writer Hardening
+
+**Release:** later
 
 > **Spawned-by:** §19 (split)
 
@@ -594,6 +620,8 @@ From the stamped section 3:
 
 ## 21. Per-Driver Degraded-State Registry for Storage
 
+**Release:** later
+
 > **Spawned-by:** §19 (split)
 
 From the stamped section 2 (filed 2026-08-14 by the `01-boot-platform/TODO-10 §27` review):
@@ -616,6 +644,8 @@ From the stamped section 2 (filed 2026-08-14 by the `01-boot-platform/TODO-10 §
 ---
 
 ## 22. Speed and Resource Limits in the Test Gate
+
+**Release:** later
 
 > **Spawned-by:** root
 

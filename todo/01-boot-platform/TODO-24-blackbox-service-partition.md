@@ -177,6 +177,8 @@ Ensure the BlackBox directory structure exists on first boot and after format.
 
 ## 5. Klog Migration -- Move All Log Output to X:\Logs\
 
+**Release:** 1
+
 Redirect all kernel log output from `C:\Impossible\System\Logs\` to `X:\Logs\`.
 
 - [x] Runtime `klog_dir` global replaces compile-time `KLOG_DIR`; resolved by `klog_resolve_dir()` at `klog_disk_init()` time
@@ -317,6 +319,8 @@ Update host-side tools to locate and read the BlackBox partition from raw disk i
 
 ## 10. Disk Space Management -- Log Aging, Quota, Cleanup
 
+**Release:** 1
+
 128 MiB is generous but finite. Without space management, logs eventually fill the partition and writes fail silently. Windows limits CBS.log to ~20 MB with rotation; Linux logrotate enforces per-file and total quotas. BlackBox needs the same discipline.
 
 - [x] `fat32_get_free_bytes(vol)` / `fat32_volume_from_root(root)` added to `fat32.h` / `fat32_ops.c`
@@ -411,6 +415,8 @@ FAT32 has a "dirty" bit (byte 0x41 in BPB, bit 0 of the word). If the OS crashed
 
 ## 13. WER Staging Area -- Error Reports in X:\Crash\WER\
 
+**Release:** later
+
 Windows Error Reporting (WER) stages error reports in `C:\ProgramData\Microsoft\Windows\WER\` before upload. Impossible OS can stage structured error reports for crashed processes in `X:\Crash\WER\` -- enabling post-mortem analysis without a network connection.
 
 > [!TIP]
@@ -465,6 +471,8 @@ TODO-21 (A/B dual-slot boot) defines: EFI + Slot A IXFS + Slot B IXFS. With Blac
 
 ## 15. Boot Platform TODO Updates -- XREFs and Domain Sync
 
+**Release:** later
+
 Update cross-references across affected TODOs.
 
 - [x] `TODO-04-system-logging.md`: XREF to TODO-24 already present (line 32, after the removed legacy-logger row)
@@ -518,6 +526,8 @@ Update cross-references across affected TODOs.
 ---
 
 ## 17. The Crash Screen Writes Its Report to X: Itself
+
+**Release:** 1
 
 > **Spawned-by:** root
 

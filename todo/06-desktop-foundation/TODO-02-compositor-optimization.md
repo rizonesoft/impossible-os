@@ -51,6 +51,8 @@ Add a dirty rect list that accumulates regions needing redraw each frame.
 
 ## 2. Partial Wallpaper Restore
 
+**Release:** 1
+
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop)
 Redraw only the wallpaper pixels under dirty rects, not the entire screen.
 
@@ -62,6 +64,9 @@ Redraw only the wallpaper pixels under dirty rects, not the entire screen.
 **Test checkpoint:** Move a window -- wallpaper behind old position is restored without full-screen redraw.
 
 ## 3. Per-Window Damage and Compositor Loop
+
+**Release:** 1
+
 Replace full-screen `wm_composite()` with dirty-rect-driven compositing.
 
 **Files:** `src/desktop/wm.c`
@@ -73,6 +78,9 @@ Replace full-screen `wm_composite()` with dirty-rect-driven compositing.
 **Test checkpoint:** Idle desktop with clock: compositor redraws only the clock region (~60x20px). Open terminal, type -- only terminal rect redrawn.
 
 ## 4. Frame Timing and VSync
+
+**Release:** 1
+
 Measure frame times and optionally sync to display refresh.
 
 **Files:** `src/desktop/wm.c`
@@ -83,6 +91,9 @@ Measure frame times and optionally sync to display refresh.
 **Test checkpoint:** Serial log shows frame timing. Idle: <1ms. Drag: <5ms. No visual tearing.
 
 ## 5. Terminal Render Clipping (Boot Bleed Fix)
+
+**Release:** 1
+
 Prevent terminal text from rendering outside its window bounds during compositor startup.
 
 > [!NOTE]

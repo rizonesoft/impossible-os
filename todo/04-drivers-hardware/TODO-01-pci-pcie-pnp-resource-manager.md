@@ -46,12 +46,16 @@ title: "TODO-01 -- PCI/PCIe, PnP & Resource Manager"
 
 ## 1. Canonical Device Node and Bus Path Schema
 
+**Release:** 1
+
 - [ ] Define `device_node_t` with stable id, bus type, parent, ACPI path, PCI BDF, class, resources, state, health, and bound driver name.
 - [ ] Add `device_tree_init()` before non-boot driver probing.
 - [ ] Store boot-critical devices discovered earlier as pre-existing nodes instead of duplicate ad hoc records.
 - [ ] Commit: `"drivers: define canonical device node and PCI bus path"`
 
 ## 2. Full PCI/PCIe Enumeration with Bridges
+
+**Release:** 1
 
 - [ ] Enumerate all buses, devices, functions, and secondary/subordinate buses.
 - [ ] Detect PCI-to-PCI bridges, PCIe root ports, downstream ports, and multifunction devices.
@@ -60,12 +64,16 @@ title: "TODO-01 -- PCI/PCIe, PnP & Resource Manager"
 
 ## 3. BAR Sizing and Resource Window Allocator
 
+**Release:** 1
+
 - [ ] Implement 32-bit/64-bit BAR sizing with disabled-memory decode guard.
 - [ ] Decode bridge memory/prefetchable/IO windows.
 - [ ] Assign resources only when firmware left a device unassigned or hot-plug requires it.
 - [ ] Commit: `"drivers: central PCI resource allocator"`
 
 ## 4. ACPI Correlation
+
+**Release:** 1
 
 - [ ] Map PCI BDF to ACPI namespace via `_ADR`.
 - [ ] Import `_PRT` routing and `_CRS` resource windows.
@@ -74,6 +82,8 @@ title: "TODO-01 -- PCI/PCIe, PnP & Resource Manager"
 
 ## 5. IRQ Routing and MSI/MSI-X Handoff
 
+**Release:** 1
+
 - [ ] Route legacy INTx through `_PRT`/IOAPIC when MSI is unavailable -- replaces the PCI_INTERRUPT_LINE-as-GSI assumption in the `irq_request_gsi_ex` consumers (`ahci_core.c`, `vbox_mouse.c`, `rtl8139.c`, `virtio/input.c`; filed from `01-boot-platform/TODO-11` §5 review).
 - [ ] Call APIC vector allocator for MSI/MSI-X.
 - [ ] Store active interrupt mode on device nodes.
@@ -81,12 +91,16 @@ title: "TODO-01 -- PCI/PCIe, PnP & Resource Manager"
 
 ## 6. Driver Bind/Unbind State Machine
 
+**Release:** 1
+
 - [ ] Add `driver_probe_device()`, `driver_bind()`, `driver_unbind()`, and remove callback ordering.
 - [ ] Support built-in drivers and `.kmod` drivers through the same API.
 - [ ] Prevent duplicate binding when a boot-critical built-in driver already owns a device.
 - [ ] Commit: `"drivers: PnP bind and unbind state machine"`
 
 ## 7. Hot-Plug and Surprise Removal
+
+**Release:** 1
 
 - [ ] Convert PCIe hot-plug signals into device-tree add/remove events.
 - [ ] Notify bound drivers before remove when possible.
@@ -98,17 +112,23 @@ title: "TODO-01 -- PCI/PCIe, PnP & Resource Manager"
 
 ## 8. Device Power States
 
+**Release:** 1
+
 - [ ] Track D0-D3cold support, PME wake, and runtime idle policy.
 - [ ] Coordinate suspend/resume callbacks with ACPI power management.
 - [ ] Commit: `"drivers: PCI power state coordination"`
 
 ## 9. Resource Conflict Diagnostics
 
+**Release:** 1
+
 - [ ] Emit conflict reports when BAR windows, IRQs, or ACPI resources overlap.
 - [ ] Add BlackBox and Device Manager views for failed probes.
 - [ ] Commit: `"drivers: PCI resource conflict diagnostics"`
 
 ## 10. Tests
+
+**Release:** 1
 
 - [ ] Unit-test BAR sizing helpers and bridge-window math.
 - [ ] QEMU matrix: PCI bridges, multifunction devices, hot-plug, MSI and INTx fallback.

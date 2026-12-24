@@ -532,6 +532,8 @@ Section 12 brought the kernel unit-test phase to zero `[FAIL]` lines, but the us
 
 ## 14. Run Every New Regression Test Red First
 
+**Release:** later
+
 > **Spawned-by:** root
 
 The native file services round 1 shipped an append test that opened the file at its end, where an overwrite and an append write the same bytes, so it passed with the bug present (02-kernel-core/TODO-12 section 35). The writer-side rule now covers every regression test (`implement-todo-section` step 8, `kernel-code-quality` Gate 8): revert the guarded hunk, rebuild, see the new assertion fail. This section makes that a script, so the control is run, not remembered.

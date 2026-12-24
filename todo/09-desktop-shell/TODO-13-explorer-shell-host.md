@@ -44,6 +44,8 @@ title: "TODO-13 -- Explorer Shell Host (`explorer.exe`)"
 
 ## 1. Binary layout and boot
 
+**Release:** 1
+
 **Design:** n/a -- process, loader and boot wiring for explorer.exe; the visible shell it hosts is specified under the taskbar, desktop and start-menu sections
 
 - [ ] Place built `explorer.exe` on the image at `C:\Windows\explorer.exe` (same leaf name as Windows; parent may be `Impossible` vs `Windows` only where the image policy already standardizes, document in commit if parent path differs).
@@ -54,12 +56,16 @@ title: "TODO-13 -- Explorer Shell Host (`explorer.exe`)"
 
 ## 2. Shell32 dependency gate
 
+**Release:** 1
+
 **Design:** n/a -- process, loader and boot wiring for explorer.exe; the visible shell it hosts is specified under the taskbar, desktop and start-menu sections
 
 - [ ] Enumerate required exports from [`../10-platform-services/TODO-C-shell32-export-master-table.md`](../10-platform-services/TODO-C-shell32-export-master-table.md) Tier 1 and Tier 1b; fail boot with klog if any row still `[ ]` when enabling strict gate (optional debug flag).
 - [ ] Commit: `"desktop: explorer shell32 export gate"`
 
 ## 3. Taskbar and desktop integration
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
@@ -68,6 +74,8 @@ title: "TODO-13 -- Explorer Shell Host (`explorer.exe`)"
 - [ ] Commit: `"desktop: explorer taskbar integration"`
 
 ## 4. ShellExecute open-verb wiring
+
+**Release:** 1
 
 **Design:** n/a -- process, loader and boot wiring for explorer.exe; the visible shell it hosts is specified under the taskbar, desktop and start-menu sections
 
@@ -81,6 +89,8 @@ Wires `ShellExecute` through the file-manager open verb and the association stor
 ---
 
 ## 5. Boot-time explorer default
+
+**Release:** 1
 
 **Design:** n/a -- process, loader and boot wiring for explorer.exe; the visible shell it hosts is specified under the taskbar, desktop and start-menu sections
 

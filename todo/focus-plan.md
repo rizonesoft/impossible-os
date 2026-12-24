@@ -85,7 +85,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    55 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     5 |
-| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     6 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     7 |
 
 ## 3. The SDK comes in
 
@@ -95,7 +95,7 @@ The Impossible SDK imported and wired. Its own engine and glyph work is tracked 
 | :--: | ------------- | ----------------------------------------- | ----- | ----: |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs | none  |     7 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                     | none  |     6 |
-| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                | none  |     6 |
+| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                | none  |     8 |
 
 ## 4. What the critics hit first
 
@@ -159,9 +159,8 @@ The rest of what the relocation work uncovered in the native services: signature
 | [ ]  | `D00 T11 §61` | The lane system is removed: main builds everything                   | none  |    13 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation   | none  |     3 |
 | [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures  | none  |     4 |
-| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored            | none  |     5 |
+| [ ]  | `D02 T12 §36` | Review follow-up: NT service options, ALPC waits and timers          | none  |     8 |
 | [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                    | none  |     5 |
-| [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                        | none  |     4 |
 | [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks           | none  |     7 |
 | [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                          | none  |     5 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                          | none  |     7 |
@@ -529,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=90eb5e471a66ae8ae725ba0bda2ebcb1fc1bb937997366ca75452f5548fa0c62 -->
+<!-- track: end sha256=4f84d0e910bdf4e0d9f432db6e4f1819325d2acb28467ff1426d6465c524b7cd -->

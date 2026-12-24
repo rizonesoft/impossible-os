@@ -99,6 +99,9 @@ OLD_HEAD_RE = re.compile(r"^\|\s*Done\s*\|\s*Section\s*\|\s*Deliverable\s*\|\s*$
 OLD_RULE_RE = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
 # What a section cannot finish without. A label, never a gate (see the module text).
 NEEDS = ("bare-metal", "whpx-host", "display-session", "attended", "owner-decision", "third-party", "operator")
+# Which release a section belongs to: 1 is what a person needs to use a PC every day, later is built afterwards.
+RELEASES = ("1", "later")
+RELEASE_RE = re.compile(r"^\*\*Release:\*\*[ \t]*(?P<value>.*?)\s*$")
 NEEDS_RE = re.compile(r"^\*\*Needs:\*\*[ \t]*(?P<value>.*?)\s*$")
 # The lines git leaves in a file it could not merge. The rows are derived, so a
 # conflicted plan is repaired by a sync: the markers go, a row both sides carry
@@ -130,7 +133,8 @@ def row_title(raw: str) -> str:
 
 class Section:
     __slots__ = ("ref", "path", "n", "title", "box", "deps", "wait", "unmet", "blocked", "domain", "sort", "label", "selfdep", "dead",
-                 "needs", "items", "needs_fault", "needs_seen", "spawned", "spawned_path")
+                 "needs", "items", "release", "release_fault", "needs_fault", "needs_seen", "spawned", "spawned_path",
+                 "spawned_too")
 
     def __init__(self, ref, path, n, title, box, domain, sort):
         self.ref, self.path, self.n, self.title, self.box = ref, path, n, title, box
@@ -144,9 +148,12 @@ class Section:
         self.dead = []      # dependency tokens no work can satisfy (no such section, not a TODO)
         self.needs = []     # the values of its **Needs:** line, in the order written
         self.items = 0      # its checklist items
+        self.release = None  # the value of its **Release:** line, or None
+        self.release_fault = None  # why that line cannot be read, if it cannot
         self.needs_seen = False
         self.spawned = None  # the section its **Spawned-by:** line names, if any
         self.spawned_path = None  # that section's file when it is another one (a follow-up filed past the cap)
+        self.spawned_too = []  # the other sections of this file whose findings it holds
         self.needs_fault = None  # why its **Needs:** line cannot be read, if it cannot
 
 
@@ -280,28 +287,44 @@ def read_bodies(sections: dict, root: Path) -> None:
         except OSError as exc:
             raise PlanError(f"{path} could not be read: {exc}") from None
         cur = None
+        headed, own = set(), Section.__new__(Section)     # own: the file's line, for rows with no section of their own
+        own.release = own.release_fault = None
         for line, masked in zip(scan.lines, scan.mask):
             if masked:
                 continue
             if todo_fence.is_h2(line):
                 head = todo_fence.classify_heading(line)
                 cur = by_n.get(head.n) if head.kind == "ok" else None
+                headed.add(head.n if cur else None)
             elif cur is None:
-                continue
+                m = RELEASE_RE.match(line)
+                if m:
+                    _read_release(own, m.group("value"))
             elif ITEM_RE.match(line):
                 cur.items += 1
             else:
                 m = NEEDS_RE.match(line)
                 if m:
                     _read_needs(cur, m.group("value"))
+                m = RELEASE_RE.match(line)
+                if m:
+                    _read_release(cur, m.group("value"))
                 m = SPAWNED_RE.match(line)
-                if m and not todo_fence.spawned_from_elsewhere(line):
+                if m and cur.spawned is not None:
+                    # A shared follow-up names every section it holds findings of; it stands behind the first of
+                    # them, and a track with any of them takes it.
+                    if not todo_fence.spawned_from_elsewhere(line):
+                        cur.spawned_too.append(int(m.group("n")))
+                elif m and not todo_fence.spawned_from_elsewhere(line):
                     cur.spawned = int(m.group("n"))
                 elif m:      # `... (review) of [..](TODO-NN-x.md#..)`: the parent is in the file this one continues
                     link = SPAWNED_FROM_RE.search(line)
                     if link:
                         cur.spawned = int(m.group("n"))
                         cur.spawned_path = os.path.normpath(os.path.join(os.path.dirname(path), link.group(1)))
+        for n, s in by_n.items():
+            if n not in headed:
+                s.release, s.release_fault = own.release, own.release_fault
 
 
 def _read_needs(s: Section, value: str) -> None:
@@ -319,6 +342,33 @@ def _read_needs(s: Section, value: str) -> None:
         s.needs_fault = "names a value twice"
     else:
         s.needs = names
+
+
+def _read_release(s: Section, value: str) -> None:
+    if s.release or s.release_fault:
+        s.release, s.release_fault = None, "has more than one **Release:** line"
+    elif value not in RELEASES:
+        s.release_fault = f"names {value or '(empty)'} in **Release:**"
+    else:
+        s.release = value
+
+
+def release_problems(sections: dict) -> list:
+    """A **Release:** line that cannot be read, a release 1 section that waits for a later one, and, once any
+    section carries the line, an open section without it."""
+    out = [f"{s.ref} ({s.path}) {s.release_fault}; write `**Release:** 1` or `**Release:** later`"
+           for s in sorted(sections.values(), key=lambda s: s.sort) if s.release_fault]
+    drafted = any(s.release for s in sections.values())
+    for s in sorted(sections.values(), key=lambda s: s.sort) if drafted else ():
+        if s.box == "x":
+            continue
+        if not s.release and not s.release_fault:
+            out.append(f"{s.ref} ({s.path}) has no **Release:** line; write `**Release:** 1` when the first release "
+                       "needs it, else `**Release:** later`")
+        elif s.release == "1":
+            out += [f"{s.ref} ({s.path}) is release 1 and waits for {d}, which is later: make {d} release 1 too"
+                    for d in s.wait if sections[d].release == "later"]
+    return out
 
 
 def needs_problems(sections: dict) -> list:
@@ -501,8 +551,12 @@ def progress_line(sections: dict) -> str:
     done = sum(1 for s in sections.values() if s.box == "x")
     part = sum(1 for s in sections.values() if s.box == "/")
     pct = (done * 100 // total) if total else 0
+    first = [s.box for s in sections.values() if s.release == "1"]
+    left = len(first) - first.count("x")
+    ahead = (f"**The first release:** {left} of its {len(first)} sections left, {first.count('x')} done and "
+             f"{first.count('/')} in progress. " if first else "")
     return (f"> **Progress:** **{done} of {total} sections complete ({pct}%).** {part} more are shipped or in "
-            f"progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.")
+            f"progress and still owed work or review. {ahead}Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.")
 
 
 def aligned(text: str) -> str:
@@ -998,12 +1052,14 @@ def with_follow_ups(lines: list, sections: dict) -> list:
     by_place = {(s.path, s.n): s for s in sections.values()}
 
     def ancestors(s):
-        out = []
-        while s is not None and s.spawned is not None:
-            s = by_place.get((s.spawned_path or s.path, s.spawned))
-            if s is None or s.ref in out:
-                break
-            out.append(s.ref)
+        out, ahead = [], [s]
+        while ahead:
+            s = ahead.pop(0)
+            places = [(s.spawned_path or s.path, s.spawned)] + [(s.path, n) for n in s.spawned_too]
+            for p in filter(None, map(by_place.get, places)):
+                if p.ref not in out:
+                    out.append(p.ref)
+                    ahead.append(p)
         return out
 
     lines = list(lines)
@@ -1074,6 +1130,7 @@ def main(argv=None) -> int:
     mode.add_argument("--next", nargs="?", type=int, const=10, metavar="N")
     mode.add_argument("--resolve", metavar="REF")
     mode.add_argument("--cycles", action="store_true")
+    mode.add_argument("--progress", action="store_true")
     mode.add_argument("--seed", action="store_true")
     ap.add_argument("--json", action="store_true", help="JSON output for --next and --resolve")
     ap.add_argument("--quiet", action="store_true")
@@ -1094,6 +1151,11 @@ def main(argv=None) -> int:
         if not args.check:
             ap.error("--staged goes with --check")
         try:
+            if (subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"HEAD:{PLAN_REL}"], capture_output=True,
+                               timeout=30).returncode == 0
+                    and not subprocess.run(["git", "-C", str(root), "ls-files", "--", PLAN_REL], capture_output=True,
+                                           timeout=30).stdout.strip()):
+                raise PlanError(f"the commit removes {PLAN_REL}, and with it every check of the roadmap; restore it")
             staged_dir = staged_tree(root)
         except PlanError as exc:
             print(f"todo-plan: {exc}", file=sys.stderr)
@@ -1124,6 +1186,9 @@ def main(argv=None) -> int:
         if args.cycles:
             for line in cycle_report(sections):
                 print(line)
+            return 0
+        if args.progress:
+            print(progress_line(sections).lstrip("> "))
             return 0
         if args.seed:
             if path.exists():
@@ -1159,7 +1224,7 @@ def main(argv=None) -> int:
                                           if r in sections and sections[r].box != "x"))
                 new = pinned_text(new, with_dependencies(refs, sections, Plan(new)))
             new = aligned(new)
-            problems = needs_problems(sections) + label_problems(sections) + self_problems(sections) + dead_problems(sections) + cycle_problems(sections) + order_problems(Plan(new), sections) + pinned_problems(Plan(new), sections)
+            problems = needs_problems(sections) + release_problems(sections) + label_problems(sections) + self_problems(sections) + dead_problems(sections) + cycle_problems(sections) + order_problems(Plan(new), sections) + pinned_problems(Plan(new), sections)
             if args.sync:
                 if new != text:
                     write_atomic(path, new, text)

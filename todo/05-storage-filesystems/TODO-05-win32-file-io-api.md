@@ -68,6 +68,8 @@ title: "TODO-05 -- Win32 File I/O API & IRP Layer"
 
 ## 1. IRP Engine
 
+**Release:** 1
+
 Define `struct IRP` and implement the core dispatch lifecycle: `IoAllocateIrp`, `IoCompleteRequest`, synchronous dispatch, and the seven `IRP_MJ_*` major function codes used by filesystem drivers.
 
 **Files:** `src/kernel/io/irp.c` (new), `include/kernel/io/irp.h` (new)
@@ -87,6 +89,8 @@ Define `struct IRP` and implement the core dispatch lifecycle: `IoAllocateIrp`, 
 
 ## 2. MDL -- Memory Descriptor List
 
+**Release:** 1
+
 Implement MDL to safely copy user buffers into kernel space for IRP READ/WRITE operations. Required before any user-mode read/write path can pass buffers through the IRP.
 
 **Files:** `src/kernel/io/mdl.c` (new), `include/kernel/io/mdl.h` (new)
@@ -103,6 +107,8 @@ Implement MDL to safely copy user buffers into kernel space for IRP READ/WRITE o
 - [ ] Commit: `"io: MDL -- MmCreateMdl/ProbeAndLock/GetSystemAddress/Unlock/Free"`
 
 ## 3. File Handle Table
+
+**Release:** 1
 
 Add a per-process `HANDLE`→`FILE_OBJECT*` table to the process struct. Implement `NtCreateFile` (path → `FILE_OBJECT`, allocate handle), `NtClose`, and `ObReferenceObjectByHandle`.
 
@@ -127,6 +133,8 @@ Add a per-process `HANDLE`→`FILE_OBJECT*` table to the process struct. Impleme
 
 ## 4. `CreateFile` / `CloseHandle`
 
+**Release:** 1
+
 Implement Win32 `CreateFile`/`CreateFileW` as wrappers over `NtCreateFile`. Handle all five creation dispositions, common flags, and access masks. Implement `CloseHandle` over `NtClose`.
 
 **Files:** `src/kernel/win32/createfile.c` (new), `include/kernel/win32/file.h` (new)
@@ -141,6 +149,8 @@ Implement Win32 `CreateFile`/`CreateFileW` as wrappers over `NtCreateFile`. Hand
 - [ ] Commit: `"win32: CreateFile/CloseHandle -- all dispositions, FILE_FLAG_*, share mode, NtCreateFile wrapper"`
 
 ## 5. `ReadFile` / `WriteFile` / `SetFilePointerEx`
+
+**Release:** 1
 
 Implement `NtReadFile`/`NtWriteFile` via synchronous IRP dispatch. Add `SetFilePointerEx` to update `FILE_OBJECT.CurrentByteOffset`. Wire overlapped I/O IOCP completion packet path.
 
@@ -162,6 +172,8 @@ Implement `NtReadFile`/`NtWriteFile` via synchronous IRP dispatch. Add `SetFileP
 - [ ] Commit: `"win32: ReadFile/WriteFile/SetFilePointerEx -- IRP dispatch, MDL, offset tracking, sync path"`
 
 ## 6. Directory APIs + Per-Process CWD
+
+**Release:** 1
 
 Implement `FindFirstFileW`/`FindNextFileW`/`FindClose`, `CreateDirectoryW`/`RemoveDirectoryW`, and per-process `GetCurrentDirectoryW`/`SetCurrentDirectoryW`.
 
@@ -188,6 +200,8 @@ Implement `FindFirstFileW`/`FindNextFileW`/`FindClose`, `CreateDirectoryW`/`Remo
 
 ## 7. File Management -- Delete, Move, Copy
 
+**Release:** 1
+
 Implement `DeleteFileW`, `MoveFileExW` (within-volume rename and cross-volume copy+delete), and `CopyFileW` (chunked read/write + timestamp preserve).
 
 **Files:** `src/kernel/win32/fileops.c` (new)
@@ -202,6 +216,8 @@ Implement `DeleteFileW`, `MoveFileExW` (within-volume rename and cross-volume co
 - [ ] Commit: `"win32: DeleteFileW, MoveFileExW (rename + cross-volume copy+delete), CopyFileW"`
 
 ## 8. File Metadata APIs
+
+**Release:** 1
 
 Implement `GetFileAttributesW`/`SetFileAttributesW`, `GetFileSizeEx`, `GetFileTime`/`SetFileTime`. Encode/decode `FILETIME` (100 ns ticks since 1601-01-01 UTC).
 
@@ -221,6 +237,8 @@ Implement `GetFileAttributesW`/`SetFileAttributesW`, `GetFileSizeEx`, `GetFileTi
 
 ## 9. Async I/O + APC
 
+**Release:** later
+
 Implement `OVERLAPPED` struct, `GetOverlappedResult`, and user-mode APC queued to the calling thread on IRP completion for overlapped file handles.
 
 **Files:** `src/kernel/win32/async_io.c` (new), `include/kernel/win32/overlapped.h` (new)
@@ -239,6 +257,8 @@ Implement `OVERLAPPED` struct, `GetOverlappedResult`, and user-mode APC queued t
 
 ## 10. Filter Manager Stub
 
+**Release:** later
+
 Register and unregister mini-filters via `FltRegisterFilter`/`FltUnregisterFilter`. Wire pre/post operation callbacks at IRP dispatch. Pass-through by default.
 
 **Files:** `src/kernel/io/fltmgr.c` (new), `include/kernel/io/fltmgr.h` (new)
@@ -256,6 +276,8 @@ Register and unregister mini-filters via `FltRegisterFilter`/`FltUnregisterFilte
 
 ## 11. Internal Migration -- `vfs_open` → `CreateFile`
 
+**Release:** 1
+
 Migrate all ~15 kernel and desktop source files that currently call `vfs_open`/`vfs_read`/`vfs_write`/`vfs_close` directly to use `CreateFile`/`ReadFile`/`WriteFile`/`CloseHandle`.
 
 **Files:** `src/kernel/gfx/gfx_text.c`, `src/kernel/panic.c`, `src/kernel/klog_disk.c`, `src/kernel/registry.c`, `src/kernel/image.c`, `src/kernel/mm/swap.c`, `src/kernel/mm/mmap.c`, `src/kernel/symtab.c`, `src/kernel/ico.c`, `src/kernel/icon_store.c`, `src/kernel/image_save.c`, `src/kernel/drivers/cursor.c`, `src/kernel/sched/syscall.c`, `src/desktop/desktop.c`, `src/desktop/terminal.c`
@@ -270,6 +292,8 @@ Migrate all ~15 kernel and desktop source files that currently call `vfs_open`/`
 - [ ] Commit: `"kernel: migrate vfs_open→CreateFile in gfx, panic, image, mm, desktop, syscalls"`
 
 ## 12. File Change Notifications
+
+**Release:** 1
 
 Implement `FindFirstChangeNotificationW`/`FindNextChangeNotification`/`FindCloseChangeNotification` and `ReadDirectoryChangesW`. Post change events from VFS inode mutation paths.
 
@@ -289,6 +313,8 @@ Implement `FindFirstChangeNotificationW`/`FindNextChangeNotification`/`FindClose
 
 ## 13. `GetDiskFreeSpaceEx` / `GetVolumeInformation`
 
+**Release:** 1
+
 Implement `GetDiskFreeSpaceExW`/`GetDiskFreeSpaceW` and the remaining `GetVolumeInformationW` fields not covered in TODO-03 §4 (free bytes, cluster geometry).
 
 **Files:** `src/kernel/win32/volume_info.c` (new or extend createfile.c)
@@ -306,6 +332,8 @@ Implement `GetDiskFreeSpaceExW`/`GetDiskFreeSpaceW` and the remaining `GetVolume
 ---
 
 ## 14. `DeviceIoControl` + FSCTL Dispatch + Oplock Ioctls
+
+**Release:** later
 
 Win32 `DeviceIoControl(hDev, dwIoControlCode, ...)` is the single entry point for FSCTL_* / IOCTL_* / METHOD_* operations. Without a routing layer, programs that issue `FSCTL_REQUEST_OPLOCK`, `FSCTL_LOCK_VOLUME`, `FSCTL_DISMOUNT_VOLUME`, `FSCTL_GET_VOLUME_INFORMATION`, etc. get `ERROR_INVALID_FUNCTION` even when the underlying capability exists. This section adds the dispatcher + the oplock ioctls (which §14 of the FAT32+VFS-semantics TODO depends on -- see [`05-storage-filesystems/TODO-04 §14`](TODO-04-fat32-hardening-vfs-semantics.md#14-vfs-opportunistic-locks-oplocks)).
 

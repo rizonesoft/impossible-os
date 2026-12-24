@@ -51,6 +51,9 @@ build/host-tools/       # Compiled output (gitignored)
 ---
 
 ## 1. Linux Build Script
+
+**Release:** later
+
 Build all host tools on Linux with progress output.
 
 **Files:** `tools/build-host.sh`
@@ -71,6 +74,9 @@ Build all host tools on Linux with progress output.
 - Output ends with `HOST TOOLS BUILD OK` and total time
 
 ## 2. Dependency Detection and Reporting
+
+**Release:** later
+
 Clear messages when required dependencies are missing.
 
 **Files:** `tools/build-host.sh`
@@ -84,6 +90,8 @@ Clear messages when required dependencies are missing.
 - `MISSING: libfuse3-dev -- install with: sudo apt install libfuse3-dev` shown when missing
 
 ## 3. Auto-Discovery of Host Tool Directories
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -104,6 +112,8 @@ Build discovers new tools automatically -- add a directory to `tools/`, it gets 
 ---
 
 ## 4. Host Tools in CI and Honest Skip Reporting
+
+**Release:** later
 
 > **Spawned-by:** root
 

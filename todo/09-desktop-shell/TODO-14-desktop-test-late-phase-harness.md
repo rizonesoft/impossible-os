@@ -50,6 +50,8 @@ title: "TODO-14 -- Desktop Test Late-Phase Harness and Artifact Bundle"
 
 ## 1. Post-Desktop-Init Test Harness
 
+**Release:** later
+
 Adds a late-phase test category (`TEST_CAT_DESKTOP_LATE` or a "late" tag on `TEST_CAT_DESKTOP`) that runs AFTER `boot_desktop.c` finishes `terminal_open()` + `wm_create_window()` but before the shell prompts the user. Unblocks the cmd.exe roundtrip test that `TODO-05 §5` had to leave as `TEST_PENDING` and every §15 item that needs a writable VFS or a live compositor.
 
 - [ ] Decide harness shape: (a) new `TEST_CAT_DESKTOP_LATE` category dispatched from `src/kernel/main/boot_desktop.c` after compositor init, (b) second pass of existing `TEST_CAT_DESKTOP` filtered by a "late" tag on each suite, (c) host-driver pattern where `scripts/test-desktop.sh` injects input via `qemu-input.sh sendstring` and reads back through a debug syscall. Pick one; document the trade-off in the commit message.
@@ -63,6 +65,8 @@ Adds a late-phase test category (`TEST_CAT_DESKTOP_LATE` or a "late" tag on `TES
 **Platforms:** QEMU WHPX, QEMU TCG, VBox, bare metal.
 
 ## 2. Failure Capture Hook and Artifact Bundle
+
+**Release:** later
 
 Consumers of `§1`: when a late-phase test asserts-fails, write a forensic bundle so CI artifact upload (TODO-05 §15, already wired) has something to pick up.
 
@@ -82,6 +86,8 @@ Consumers of `§1`: when a late-phase test asserts-fails, write a forensic bundl
 
 ## 3. Committed JSONL Input Traces
 
+**Release:** later
+
 TODO-05 §11 ships the in-memory record + replay surface. The sample traces that a developer would replay to reproduce a bug need a filesystem to live on, which only §1's late-phase harness provides.
 
 - [ ] Record and commit `tests/traces/dir_cmd.input.jsonl` (the "type `dir<Enter>` into the terminal" trace from §11's test checkpoint).
@@ -96,6 +102,8 @@ TODO-05 §11 ships the in-memory record + replay surface. The sample traces that
 
 ## 4. Snapshot-Time Read-Side Sync
 
+**Release:** later
+
 TODO-05 §1 (`fb_snapshot`) and §5 (`terminal_get_buffer`) document a single-threaded / quiesced-caller contract because §15's capture hook is the first caller that runs under an active compositor. Harden both so the capture hook gets non-torn snapshots.
 
 - [ ] `fb_snapshot()` read-side sync in `src/kernel/drivers/framebuffer.c`: add a read-side mutex (or a compositor flush barrier) that `fb_blit` / `fb_put_pixel` / `spinner_advance` honor. Prefer seqlock if readers vastly outnumber writers. Drop the "single-threaded or quiesced caller" caveat in `include/kernel/drivers/framebuffer.h` once the sync is in place.
@@ -107,6 +115,8 @@ TODO-05 §1 (`fb_snapshot`) and §5 (`terminal_get_buffer`) document a single-th
 **Platforms:** QEMU WHPX, QEMU TCG, VBox, bare metal.
 
 ## 5. Virtio-GPU Multi-Output Driver
+
+**Release:** later
 
 Unblocks TODO-05 §13's 5 pending matrix cells. ~1500 LOC of VirtIO 1.2 GPU implementation plus a compositor / framebuffer-manager retrofit.
 
@@ -151,6 +161,8 @@ TODO-05 §10 shipped the kernel-side counters + `wm_get_frame_stats()` reader. T
 
 ## 7. QEMU HMP Monitor UNIX-Socket Hardening
 
+**Release:** later
+
 `scripts/test-desktop.sh` and manual `-Monitor` consumers of `scripts/machines/run-qemu.ps1` bind the QEMU HMP monitor to `127.0.0.1:<port>` with `server,nowait`. On a shared Linux / WSL host, any local user can connect and issue `quit` or `screendump`. Migrate to UNIX sockets on Linux.
 
 - [x] `scripts/qemu-screenshot.sh`: `--socket <path>` flag + `QEMU_MONITOR_SOCKET` env var. When set, transport switches to `nc -U <path>` and the script verifies the socket exists before piping the `screendump` command. Path is positional-arg-order independent.
@@ -173,6 +185,8 @@ TODO-05 §10 shipped the kernel-side counters + `wm_get_frame_stats()` reader. T
 > **Verified:** 2026-04-23 | 5/5 items | build OK (script-only) | manual smoke validated
 
 ## 8. Visual Regression Shared-Session Refactor
+
+**Release:** later
 
 `scripts/test-visual-regression.sh` delegates every scenario to `scripts/test-desktop.sh`, which boots a fresh QEMU instance per scenario. Fine for the current single `idle` scenario; linear-in-count for the §11 record/replay cases and §13 multi-monitor cases once those land in CI.
 

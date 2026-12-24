@@ -58,6 +58,8 @@ title: "TODO-01 -- Audio System & Media Player"
 
 ## 1. Audio Abstraction Layer
 
+**Release:** 1
+
 `struct audio_device` (name, sample_rate, channels, bits_per_sample, play_fn/stop_fn/volume_fn). `audio_init()` detects and registers sound hardware. `audio_play/stop/set_volume/get_volume/is_playing()`. Volume persisted in Registry. `SYS_AUDIO_PLAY`, `SYS_AUDIO_VOLUME`.
 
 **Files:** `src/kernel/audio.c` (new), `include/audio.h` (new)
@@ -76,6 +78,8 @@ title: "TODO-01 -- Audio System & Media Player"
 - [ ] Commit: `"kernel: audio abstraction layer -- audio_device, play/stop/volume, SYS_AUDIO_PLAY"`
 
 ## 2. Audio Mixer
+
+**Release:** 1
 
 8 simultaneous streams. `struct audio_stream` (PMM PCM buffer, sample count, position, per-stream volume, loop flag). Mixer thread sums active streams into INT32 accumulator, normalizes, clamps to INT16, applies master volume, feeds DMA ring buffer. `audio_mixer_stream_add()/stream_stop()`. Mute outputs silence without stopping mixer.
 
@@ -101,6 +105,8 @@ title: "TODO-01 -- Audio System & Media Player"
 
 ## 3. WAV Decoder
 
+**Release:** 1
+
 **Moved:** impossible-sdk
 
 Built in Impossible SDK, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-15` §2 has brought it and it is shown to work.
@@ -109,6 +115,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings WAV Decoder"`
 
 ## 4. MP3 Decoder
+
+**Release:** 1
 
 **Moved:** impossible-sdk
 
@@ -119,6 +127,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 5. OGG Vorbis Decoder
 
+**Release:** 1
+
 **Moved:** impossible-sdk
 
 Built in Impossible SDK, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-15` §2 has brought it and it is shown to work.
@@ -128,6 +138,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 6. FLAC Decoder (Stretch)
 
+**Release:** 1
+
 **Moved:** impossible-sdk
 
 Built in Impossible SDK, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-15` §2 has brought it and it is shown to work.
@@ -136,6 +148,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings FLAC Decoder (Stretch)"`
 
 ## 7. Unified Audio Loader
+
+**Release:** 1
 
 `audio_load(path)` detects format by extension (`.wav`/`.mp3`/`.ogg`/`.flac`) → dispatches to decoder → returns `audio_clip *`. Single entry point for all callers: media player, system sounds, any app via `SYS_AUDIO_PLAY`.
 
@@ -154,6 +168,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 8. Media Player App
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** music
@@ -167,6 +183,8 @@ What is this OS's own work stays here:
 - [ ] Commit: `"imports: music brings Media Player App"`
 
 ## 9. Volume Control Popup
+
+**Release:** 1
 
 **Design:** [`shell.md#volume-and-brightness-overlay`](../../docs/design/shell.md#volume-and-brightness-overlay)
 
@@ -185,6 +203,8 @@ Volume has no popup of its own: the volume slider and mute live in the quick set
 - [ ] Commit: `"desktop: volume -- quick settings binding, volume key overlay, system cluster glyph"`
 
 ## 10. `mmsys.cpl` -- Sound Settings Applet
+
+**Release:** 1
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 

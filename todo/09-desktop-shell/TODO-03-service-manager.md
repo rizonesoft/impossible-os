@@ -59,6 +59,8 @@ title: "TODO-03 -- Service Manager & Core Daemons"
 
 ## 1. User Account Stub
 
+**Release:** 1
+
 Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create default "Default" user on first boot. Per-user `HKU\{username}\` Registry hive. Home directories: `C:\Users\{username}\{Desktop,Documents,Downloads,Pictures,AppData}`. `%USERPROFILE%` env var. Current user tracked in kernel state.
 
 **Files:** `src/kernel/user.c` (new), `include/kernel/user.h` (new)
@@ -77,6 +79,8 @@ Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create
 - [ ] Commit: `"user: account stub -- default user, home dirs, HKU\\Default Registry hive, USERPROFILE env"`
 
 ## 2. Service Manager Core
+
+**Release:** 1
 
 `struct service` (name[32], exe_path[256], state: STOPPED/STARTING/RUNNING/FAILED, pid, auto_start, critical, restart_count, last_exit_time). Static table of 32 services. `svc_start/stop/restart/status/list`. Service definitions in `HKLM\SYSTEM\Services\{name}`.
 
@@ -101,6 +105,8 @@ Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create
 
 ## 3. Auto-Restart & Crash Recovery
 
+**Release:** 1
+
 `svc_monitor_tick()` called from PIT once per second: check each RUNNING service's process state; on unexpected exit: schedule restart with exponential backoff (1→2→4→8→16→32→60 s). After 5 failures: FAILED state + toast. Reset counter after 60 s successful run.
 
 **Files:** `src/kernel/svc.c` (extend)
@@ -119,6 +125,8 @@ Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create
 
 ## 4. Graceful Degradation
 
+**Release:** 1
+
 `critical` flag: if critical service fails unrecoverably → `kernel_panic()` BSOD. Normal services: log + auto-restart + toast. Desktop remains usable. `sc list` shows ✅ RUNNING / ⚠ RESTARTING / ❌ FAILED display.
 
 **Files:** `src/kernel/svc.c` (extend), `src/desktop/svc_ui.c` (new)
@@ -133,6 +141,8 @@ Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create
 - [ ] Commit: `"svc: degradation -- critical BSOD gate, persistent FAILED toast, svc_state_emoji display"`
 
 ## 5. `sc` Shell Command
+
+**Release:** 1
 
 `sc list`, `sc start <name>`, `sc stop <name>`, `sc restart <name>`, `sc status <name>` (shows state + PID + restart count + backoff delay).
 
@@ -150,6 +160,8 @@ Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create
 - [ ] Commit: `"shell: sc command -- list/start/stop/restart/status with emoji state display"`
 
 ## 6. Built-In Services
+
+**Release:** 1
 
 `netd` (DHCP renewal + ARP cache + network polling -- auto-start), `ntpd` (NTP sync every 60 min -- auto-start after netd), `registryd` (Registry dirty flush every 2 s -- auto-start, critical=true), `indexd` (file search rebuild every 30 min -- auto-start). Dependency order enforced.
 
@@ -170,6 +182,8 @@ Minimal `struct user_account` (uid, username, home_dir, privilege_level). Create
 
 ## 7. Notification Service
 
+**Release:** 1
+
 Kernel-side `struct kernel_notification` queue (source[32], message[256], severity: INFO/WARN/ERROR, timestamp). `knotify_send(source, msg, severity)` enqueues. Compositor drains queue per frame → calls `notify_send()`. Used by: NTP sync, disk mount/unmount, network up/down.
 
 **Files:** `src/kernel/knotify.c` (new), `include/kernel/knotify.h` (new)
@@ -186,6 +200,8 @@ Kernel-side `struct kernel_notification` queue (source[32], message[256], severi
 - [ ] Commit: `"knotify: kernel notification queue -- knotify_send() ring buffer, knotify_drain() to notify_send()"`
 
 ## 8. Autostart Programs
+
+**Release:** 1
 
 Scan `C:\Users\Default\AppData\Startup\` for `.lnk` files after desktop fully initialized; execute via `shortcut_execute()`. `HKLM\SYSTEM\Boot\RunOnce` (run once, then delete). `HKLM\SYSTEM\Boot\Run` (run every boot).
 
@@ -204,6 +220,8 @@ Scan `C:\Users\Default\AppData\Startup\` for `.lnk` files after desktop fully in
 - [ ] Commit: `"autostart: Startup folder scan, Run/RunOnce Registry execution, error knotify"`
 
 ## 9. Win32 System Info Stubs
+
+**Release:** 1
 
 `GetSystemInfo()` (CPU count, page size, architecture). `GetVersionExA()` (Win11 compat: 11.0 build 22000, "Impossible OS 1.0"). `GetComputerNameA/GetUserNameA/GetTempPathA/GetSystemDirectoryA/GetWindowsDirectoryA`. All in `kernel32.dll` stub table.
 

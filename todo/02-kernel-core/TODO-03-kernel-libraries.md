@@ -87,6 +87,8 @@ title: "TODO-03 -- Kernel Embedded Libraries"
 
 ## 1. Freestanding String Library
 
+**Release:** 1
+
 - [x] Grep the entire kernel source for `memcpy`, `memset`, `strlen`, `strcmp`, `snprintf` etc.; document which are provided by compiler builtins (`__builtin_memcpy`) vs. missing vs. hand-rolled in callers
 - [x] Map against the functions `panic.c`, `printk.h`, VFS, and drivers call -- the gap list drives the implementation priority
 
@@ -137,6 +139,8 @@ title: "TODO-03 -- Kernel Embedded Libraries"
 ---
 
 ## 2. Complete Floating-Point Math Library
+
+**Release:** 1
 
 - [x] Reconciled with `include/kernel/kmath.h`: new lib declares ONLY non-overlapping names (no ODR clash); the 8 inlines `kmath_fabs/floor/ceil/fmod/sqrt/pow/cos/acos` (used by stb_truetype + cJSON) stay put -- TrueType raster precision unchanged.
 - [x] Header-only, all `KM_AI` (`static inline __attribute__((always_inline))`): `-mno-sse2` gives no legal `xmm` return for an extern `double`, so no `src/libc/math.c` -- everything inlines into callers.
@@ -279,6 +283,8 @@ title: "TODO-03 -- Kernel Embedded Libraries"
 
 ## 6. cJSON DOM Parser
 
+**Release:** later
+
 - [x] Vendor `cJSON.c` + `cJSON.h` (MIT v1.7.18, 3443 lines) into `src/libs/cjson/`
 - [x] Compile with `-ffreestanding -nostdlib` + SSE2 for float; freestanding shim replaces all stdlib headers
 - [x] Allocator redirected via compile-time macros (`malloc` -> `kmalloc`, `free` -> `kfree`, `realloc` -> `krealloc`):
@@ -317,6 +323,8 @@ title: "TODO-03 -- Kernel Embedded Libraries"
 ---
 
 ## 7. Mbed TLS Freestanding Port
+
+**Release:** 1
 
 > [!IMPORTANT]
 > **Scope overlap -- `07-networking/TODO-03-http-tls.md` §3** also claims "Mbed TLS Kernel Port". This §7 is the canonical freestanding port; `07-networking/TODO-03 §3` must depend on this section being complete and should not re-implement the library itself. When `07-networking/TODO-03` is next validated, update its §3 to reference this TODO-03 §7 as its prerequisite.
@@ -379,6 +387,8 @@ One kernel-owned checksum + codec layer so subsystems stop hand-rolling incompat
 ---
 
 ## 9. Zstandard (zstd) Compression
+
+**Release:** later
 
 Zstandard is now a first-class compression baseline on both platforms: Linux ships `lib/zstd` in-kernel (btrfs/squashfs/zram/kernel image since 4.14) and Windows 11 24H2 ReFS volume compression offers selectable LZ4 **and** ZSTD levels. zstd delivers a deflate-class (or better) ratio at LZ4-class decompression speed, the right codec where ratio matters more than the raw write throughput LZ4 targets. This section owns the freestanding zstd codec; consumers select per-use between LZ4 (§3, speed) and zstd (§9, ratio). Source is NOT yet vendored (the headless runner has no network); the first item follows the same operator-fetch path that unblocked §3/§4.
 

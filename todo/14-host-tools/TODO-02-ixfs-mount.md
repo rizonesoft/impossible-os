@@ -69,6 +69,9 @@ build/host-tools/           # Compiled output (gitignored)
 ---
 
 ## 1. Shared IXFS Core Parser
+
+**Release:** later
+
 Port the IXFS on-disk structure parsing from kernel code to a standalone library. No kernel dependencies -- uses `<stdint.h>`, `<string.h>`, `<stdio.h>`.
 
 **Files:** `tools/ixfs-mount/ixfs-core.c`, `ixfs-core.h`, `ixfs-structs.h`
@@ -86,6 +89,9 @@ Port the IXFS on-disk structure parsing from kernel code to a standalone library
 - `test_ixfs_core build/system-disk.img 2` parses superblock, lists root directory
 
 ## 2. Disk I/O Layer with GPT
+
+**Release:** later
+
 Abstracted raw sector read/write with GPT partition parsing.
 
 **Files:** `tools/ixfs-mount/ixfs-disk.c`, `ixfs-disk.h`
@@ -102,6 +108,9 @@ Abstracted raw sector read/write with GPT partition parsing.
 - `disk_open("build/system-disk.img", 2)` succeeds -- GPT parsed, partition 2 found
 
 ## 3. Linux FUSE Mount (Read-Only)
+
+**Release:** later
+
 Implement libfuse3 callbacks for read-only mounting.
 
 **Files:** `tools/ixfs-mount/ixfs-fuse-linux.c`, `Makefile`
@@ -121,6 +130,9 @@ Implement libfuse3 callbacks for read-only mounting.
 - `fusermount -u /mnt/ixfs` -- clean unmount
 
 ## 4. Write Support
+
+**Release:** later
+
 Add create, write, delete, rename operations.
 
 > [!NOTE]
@@ -143,6 +155,9 @@ Add create, write, delete, rename operations.
 - Delete file from host, unmount, re-mount, verify file gone
 
 ## 5. USB Auto-Mount Script
+
+**Release:** later
+
 Script to detect USB drives with IXFS partitions and mount them automatically.
 
 **Files:** `tools/ixfs-mount/mount-ixfs-usb.sh`
@@ -162,6 +177,8 @@ Script to detect USB drives with IXFS partitions and mount them automatically.
 ---
 
 ## 6. Resync the Host Parser with the IXFS v2 On-Disk Format
+
+**Release:** later
 
 > **Spawned-by:** root
 

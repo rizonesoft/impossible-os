@@ -40,25 +40,35 @@ title: "TODO-16 -- Win32k Shadow Native API (SSDT Table 1 Router)"
 
 ## 1. Dispatch split and guard rails
 
+**Release:** 1
+
 - [x] Bit layout documented: bits 13:12 select the table, 11:0 the index (`SSDT_TABLE_SHIFT` / `SSDT_INDEX_MASK` in `ssdt.h`; `docs/graphics/win32k-shadow-router.md`); it must stay stable for the stubs
 - [x] Out-of-range Table 1 indices return `STATUS_NOT_IMPLEMENTED` (`index >= table->max` in `ssdt_dispatch()`, `src/kernel/nt/ssdt.c`), never a silent wrap
 - [ ] Legacy `SYS_GETMESSAGE` style numbers migrate only through the explicit checklist in `08-graphics-ui/TODO-15` §12 (numbers allocated per `02-kernel-core/TODO-12` §33), not dual live paths
 
 ## 2. NTSTATUS and user-buffer rules
 
+**Release:** 1
+
 - [ ] Every Table 1 handler returns `NTSTATUS`; status code headers are shared with `02-kernel-core/TODO-12` §1
 - [ ] Any user pointer touched from `NtGdi*` / `NtUser*` follows probe rules from `02-kernel-core/TODO-23-exception-dispatch-seh.md` §13
 
 ## 3. Static asserts, headers, and audits
+
+**Release:** later
 
 - [ ] `WIN32K_SSDT_COUNT` (or max index + 1) matches the `TODO-A` footer total (1300 rows)
 - [ ] When `/audit-ssdt` grows Table 1 support, wire it so CI fails on orphan registrations or undocumented slots
 
 ## 4. User-mode index contract
 
+**Release:** later
+
 - [ ] `gdi32.dll` / `user32.dll` syscall indices are generated or asserted from the same values as `TODO-A` (no handwritten drift)
 
 ## 5. KeUserModeCallback integration review
+
+**Release:** 1
 
 Co-review note (owned by `02-kernel-core/TODO-12-native-api-ssdt.md §26`): Win32k shadow syscalls that return via `KeUserModeCallback` must reuse the existing upcall frame layout rather than inventing a new one. No code ships here; this section is a review gate before the TODO is closed.
 

@@ -51,6 +51,8 @@ title: "TODO-17 -- GPU & Display Drivers"
 
 ## 1. `display_device_t` Vtable + Compositor Hook
 
+**Release:** 1
+
 Define the `display_device_t` abstraction. All GPU modules register against it; the compositor calls through it. Eliminates raw framebuffer pointer access from `src/desktop/` and `src/kernel/gfx/`.
 
 **Files:** `include/kernel/drivers/display_device.h` (new), `src/kernel/drivers/display_device.c` (new), `src/kernel/gfx/gfx_core.c` (update)
@@ -79,6 +81,8 @@ Define the `display_device_t` abstraction. All GPU modules register against it; 
 
 ## 2. VBE/GOP Fallback Display Device
 
+**Release:** 1
+
 Wrap the existing VBE/GOP linear framebuffer in a `display_device_t` at lowest priority. Ensures bare-metal systems and hypervisors without a supported GPU module still reach the desktop unchanged.
 
 **Files:** `src/kernel/drivers/framebuffer.c` (update)
@@ -93,6 +97,8 @@ Wrap the existing VBE/GOP linear framebuffer in a `display_device_t` at lowest p
 - [ ] Commit: `"drivers: VBE/GOP display_device_t fallback -- lowest-priority registration, bare-metal safe"`
 
 ## 3. Bochs/BGA Display Module
+
+**Release:** later
 
 Write the VBE DISPI driver as a standalone loadable module. Add Y_OFFSET double-buffering page flip. Register as a `display_device_t` backend.
 
@@ -111,6 +117,8 @@ Write the VBE DISPI driver as a standalone loadable module. Add Y_OFFSET double-
 - [ ] Commit: `"modules: Bochs/BGA display -- VBE DISPI extract, Y_OFFSET page-flip, display_device_t"`
 
 ## 4. VirtIO-GPU Display Module
+
+**Release:** later
 
 Restore and re-land the VirtIO-GPU driver as a proper loadable `.kmod`. Control queue for resource lifecycle and scanout; cursor queue for hardware cursor updates. Replace the current `fb_swap()` call with a scanout resource flush.
 
@@ -131,6 +139,8 @@ Restore and re-land the VirtIO-GPU driver as a proper loadable `.kmod`. Control 
 - [ ] Commit: `"modules: VirtIO-GPU -- scanout resource pipeline, cursorq, display event resize, flush"`
 
 ## 5. VMSVGA 2D Display Module
+
+**Release:** later
 
 Port the VMware SVGA II driver (SerenityOS BSD-2 reference) as a loadable `.kmod`. Negotiate SVGA protocol version, set display mode, issue FIFO 2D acceleration commands (`RECT_FILL`, `RECT_COPY`, `UPDATE`), and enable hardware cursor via SVGA register writes.
 
@@ -155,6 +165,8 @@ Port the VMware SVGA II driver (SerenityOS BSD-2 reference) as a loadable `.kmod
 
 ## 6. Multi-Head Support
 
+**Release:** 1
+
 Extend `display_device_t` registration to a per-head array. Compositor spans or mirrors across multiple monitors. Add `NtQueryDisplayConfig`/`NtSetDisplayConfig` syscall stubs for Win32 compatibility.
 
 **Files:** `src/kernel/drivers/display_device.c`, `include/kernel/drivers/display_device.h`, `src/desktop/` (compositor span)
@@ -177,6 +189,8 @@ Extend `display_device_t` registration to a per-head array. Compositor spans or 
 
 ## 7. Intel HD/UHD iGPU Modesetting Stub (P3)
 
+**Release:** later
+
 Detect Intel Gen9–12 integrated GPUs by PCI device ID. Map MMIO. Read EDID via DDC. Set a display mode through the Display Engine (pipe, plane, transcoder, DPLL). Use Intel PRM open documentation exclusively -- no GPL driver code.
 
 **Files:** `src/modules/intel_display/intel_display.c` (new), `include/kernel/drivers/intel_display.h` (new)
@@ -193,6 +207,8 @@ Detect Intel Gen9–12 integrated GPUs by PCI device ID. Map MMIO. Read EDID via
 - [ ] Commit: `"modules: Intel iGPU display stub -- PRM-based modesetting, GMBUS EDID, Gen9-12 (P3)"`
 
 ## 8. AMD APU Vega/RDNA Display Stub (P4)
+
+**Release:** later
 
 Detect AMD APU (Vega iGPU on Ryzen 2000–5000, RDNA on Ryzen 6000+) by PCI display device ID. Map MMIO. Set display mode via DCE/DCN display engine using AMD open register guide (GPUOpen). No 3D.
 
@@ -211,6 +227,8 @@ Detect AMD APU (Vega iGPU on Ryzen 2000–5000, RDNA on Ryzen 6000+) by PCI disp
 - [ ] Commit: `"modules: AMD APU display stub -- DCN mode-set, EDID, Vega/RDNA GPUOpen (P4)"`
 
 ## 9. QXL Display Module
+
+**Release:** later
 
 > **Spawned-by:** root
 

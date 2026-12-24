@@ -75,6 +75,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 
 ## 1. Versioning Scheme
 
+**Release:** 1
+
 **Source:** `scripts/set-version.sh`; extends `include/version.h` + `include/build_info.h`
 
 - [ ] **`MAJOR.MINOR.BUILD` Windows-style surface**: `BUILD` = `VERSION_BUILD` from `build_info.h` (sequential CI build number, auto-incremented by `scripts/increment-build.sh`); short form `1.0` = `MAJOR.MINOR`; full form `1.0.22000` = `MAJOR.MINOR.BUILD`
@@ -94,6 +96,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 ---
 
 ## 2. GPT Disk Image Release
+
+**Release:** 1
 
 **Source:** `scripts/release-image.sh`
 
@@ -118,6 +122,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 
 ## 3. USB-Bootable Image
 
+**Release:** 1
+
 **Source:** `scripts/make-usb.sh`; `tools/usb-creator/usb_creator.c` (host-side, GCC)
 
 - [ ] **`scripts/make-usb.sh <device>`**:
@@ -138,6 +144,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 ---
 
 ## 4. Bootable ISO (Joliet + Rock Ridge)
+
+**Release:** 1
 
 > Extends `10-platform-services/TODO-11-installer-iso.md §1` -- adds Joliet+Rock Ridge
 > extensions, versioned output filename, and `README.txt` at ISO root.
@@ -174,6 +182,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 
 ## 5. Code Signing
 
+**Release:** 1
+
 > Security-critical: bootloader-side kernel signature verification is novel (no prior
 > Impossible OS bootloader verification path). Extends `09-desktop-shell/TODO-07 §7` code signing.
 
@@ -205,6 +215,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 ---
 
 ## 6. Artifact Manifest
+
+**Release:** 1
 
 **Source:** `scripts/make-manifest.sh`; output: `build/release-{version}.json`
 
@@ -240,6 +252,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 ---
 
 ## 7. VM Image Variants
+
+**Release:** later
 
 **Source:** `scripts/make-vm-images.sh`
 
@@ -280,6 +294,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 
 ## 8. Reproducible Builds
 
+**Release:** later
+
 **Source:** modifications to `scripts/build.sh` + `Makefile`; new `docs/infrastructure/reproducible-builds.md`
 
 - [ ] **`SOURCE_DATE_EPOCH`**: in `scripts/build.sh`, set before any compilation:
@@ -312,6 +328,8 @@ title: "TODO-01 -- Disk Image, USB & Release Artifacts"
 ---
 
 ## 9. Third-Party Attribution Shipped With Artifacts
+
+**Release:** 1
 
 > **XREF:** `08-graphics-ui/TODO-01` §22 puts the licences of the system fonts in `C:\Impossible\License` first; this section adds the rest beside them and keeps them.
 

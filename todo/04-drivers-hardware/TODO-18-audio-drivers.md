@@ -49,6 +49,8 @@ title: "TODO-18 -- Audio Drivers"
 
 ## 1. Audio HAL -- `audio_device_t` Vtable
 
+**Release:** 1
+
 Define the `audio_device_t` abstraction. All audio drivers register against it; the desktop audio subsystem calls only these functions. Priority-sorted registration mirrors `display_device_t` from `TODO-17`.
 
 **Files:** `include/kernel/drivers/audio_device.h` (new), `src/kernel/drivers/audio_device.c` (new)
@@ -77,6 +79,8 @@ Define the `audio_device_t` abstraction. All audio drivers register against it; 
 
 ## 2. AC97 Sound Driver
 
+**Release:** 1
+
 Implement the AC97 driver against the Intel ICH AC97 specification. Cold reset sequence, codec ready poll, NAM (mixer) register access for volume, and a 32-entry Buffer Descriptor List DMA ring on the NAB (bus master) PCM Out channel. IRQ completion handler refills the ring.
 
 **Files:** `src/kernel/drivers/ac97.c` (new), `include/kernel/drivers/ac97.h` (new)
@@ -100,6 +104,8 @@ Implement the AC97 driver against the Intel ICH AC97 specification. Cold reset s
 - [ ] Commit: `"drivers: AC97 -- cold reset, NAM codec, 32-entry BDL DMA ring, IRQ refill, volume"`
 
 ## 3. Intel HDA Driver
+
+**Release:** 1
 
 Implement the Intel High Definition Audio driver. CORB/RIRB for codec verb communication. Enumerate codecs on the HDA link; parse the audio function group widget tree to find the DAC → output pin path. Configure a DMA stream descriptor for PCM playback.
 
@@ -125,6 +131,8 @@ Implement the Intel High Definition Audio driver. CORB/RIRB for codec verb commu
 
 ## 4. VirtIO Sound Module
 
+**Release:** 1
+
 Implement VirtIO Sound (`PCI 1AF4:1059`) using the VirtIO transport from `virtio.c`. Three virtqueues: `controlq` for PCM set-params/start/stop commands, `txq` (PCM Out), `rxq` (PCM In / microphone). Implements both playback and capture via the `audio_device_t` vtable.
 
 **Files:** `src/kernel/drivers/virtio_sound.c` (new), `include/kernel/drivers/virtio_sound.h` (new)
@@ -146,6 +154,8 @@ Implement VirtIO Sound (`PCI 1AF4:1059`) using the VirtIO transport from `virtio
 
 ## 5. USB Audio Class 1.0 (UAC1) Playback
 
+**Release:** 1
+
 Detect USB Audio Class 1.0 devices (interface class `0x01`). Configure an isochronous OUT endpoint for PCM playback using the USB core isochronous API (→ XREF `04-drivers-hardware/TODO-10-usb-stack.md §3`). Issue `SET_CUR` for volume and mute on the feature unit.
 
 **Files:** `src/kernel/drivers/usb_audio.c` (new), `include/kernel/drivers/usb_audio.h` (new)
@@ -165,6 +175,8 @@ Detect USB Audio Class 1.0 devices (interface class `0x01`). Configure an isochr
 
 ## 6. Audio Device Hot-Plug
 
+**Release:** 1
+
 Notify the audio subsystem when a new audio device appears or disappears. Switch the active device to the highest-priority newly available device. Persist user preference to Registry.
 
 **Files:** `src/kernel/drivers/audio_device.c`, `src/kernel/drivers/usb_audio.c`, `src/kernel/drivers/virtio_sound.c`
@@ -182,6 +194,8 @@ Notify the audio subsystem when a new audio device appears or disappears. Switch
 ---
 
 ## 7. Convert All Audio Drivers to `.kmod`
+
+**Release:** later
 
 Move AC97, HDA, VirtIO Sound, and USB Audio out of the built-in kernel and into `src/modules/` as loadable `.kmod` files. Depends on the module loader from `04-drivers-hardware/TODO-05-kernel-module-system.md`.
 

@@ -34,6 +34,8 @@ title: "TODO-04 -- Control Library Completion"
 
 ## 1. Checkbox and Radio Button
 
+**Release:** 1
+
 **Design:** [`controls.md#check-box-and-radio-button`](../../docs/design/controls.md#check-box-and-radio-button)
 Check boxes and radio buttons are owned by `08-graphics-ui/TODO-05` §1 and §2, drawn to `controls.md` (20 px box with radius 4, 20 px radio with a 12 px dot, accent when checked, two-ring keyboard focus).
 
@@ -45,6 +47,8 @@ Check boxes and radio buttons are owned by `08-graphics-ui/TODO-05` §1 and §2,
 **Test checkpoint:** Gallery shows a 20 px check box and a radio group that match `controls.md`; click toggles, radio selection is exclusive.
 
 ## 2. Progress Bar
+
+**Release:** 1
 
 **Design:** [`controls.md#progress`](../../docs/design/controls.md#progress)
 The progress bar is owned by `08-graphics-ui/TODO-05` §4, drawn to `controls.md#progress` (1 px track, 3 px accent indicator, indeterminate sweep).
@@ -58,6 +62,8 @@ The progress bar is owned by `08-graphics-ui/TODO-05` §4, drawn to `controls.md
 
 ## 3. Listbox with Scrollbar
 
+**Release:** 1
+
 **Design:** [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 Scrollable single-selection lists are the `CTRL_LISTVIEW` details mode owned by `08-graphics-ui/TODO-06` §1, drawn to `controls.md#list-tree-and-grid-views` (32 px rows, 3 x 16 accent selection pill).
 
@@ -69,6 +75,8 @@ Scrollable single-selection lists are the `CTRL_LISTVIEW` details mode owned by 
 **Test checkpoint:** Add listbox with 20 items to gallery. Click items -- highlights. Scroll -- list scrolls.
 
 ## 4. Combobox (Dropdown)
+
+**Release:** 1
 
 **Design:** [`controls.md#combo-box-and-drop-down`](../../docs/design/controls.md#combo-box-and-drop-down)
 The combo box is owned by `08-graphics-ui/TODO-05` §5, drawn to `controls.md#combo-box-and-drop-down` (32 px, chevron, menu-acrylic list with the selected item over the box).
@@ -82,6 +90,8 @@ The combo box is owned by `08-graphics-ui/TODO-05` §5, drawn to `controls.md#co
 
 ## 5. Context Menu (Popup)
 
+**Release:** 1
+
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 The one context menu engine is `context_menu_show()` owned by `08-graphics-ui/TODO-09` §1, drawn to `shell.md#context-menus` (256 px wide, 4 px padding, 32 px items, menu acrylic, radius 8). There is no second `menu_*` API.
 
@@ -93,6 +103,8 @@ The one context menu engine is `context_menu_show()` owned by `08-graphics-ui/TO
 **Test checkpoint:** No `menu_create` / `menu_show` symbols exist; right-click on the desktop opens the 08 TODO-09 §2 menu (View, Sort by, Refresh | New | Display settings, Personalize | Open in Terminal, Show more options).
 
 ## 6. Textbox Proportional Layout, Clipping, and Hit-Testing
+
+**Release:** 1
 
 > **Spawned-by:** section 2 (review) -- from `06-desktop-foundation/TODO-03-input-system.md` §2
 > **User impact:** Wide glyphs (`'W'`), negative left bearings (`'j'`), odd-width clicks, and scrolled backspaces misrender or misplace edits in the gallery textbox until this lands.

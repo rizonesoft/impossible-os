@@ -41,11 +41,15 @@ title: "TODO-23 -- Printing, Scanning & Imaging Peripheral Device Path"
 
 ## 1. Device Class Model
 
+**Release:** later
+
 - [ ] Define printer/scanner class devices and multifunction parent-child relationships.
 - [ ] Register devices from USB, LPT, and future network discovery handoffs.
 - [ ] Commit: `"drivers/print: device class model"`
 
 ## 2. USB Printer Class Transport
+
+**Release:** later
 
 - [ ] Detect USB class 7 printer interfaces.
 - [ ] Implement bulk OUT/IN transport and IEEE 1284 id query.
@@ -53,31 +57,43 @@ title: "TODO-23 -- Printing, Scanning & Imaging Peripheral Device Path"
 
 ## 3. IPP-over-USB Boundary
 
+**Release:** later
+
 - [ ] Detect IPP-over-USB descriptors and expose an endpoint to user-mode service.
 - [ ] Keep HTTP/IPP protocol parsing out of kernel.
 - [ ] Commit: `"drivers/print: IPP over USB handoff"`
 
 ## 4. Parallel/LPT Transport
 
+**Release:** later
+
 - [ ] Consume LPT devices from TODO-20 and expose printer writes/status reads.
 - [ ] Commit: `"drivers/print: LPT printer transport"`
 
 ## 5. Multifunction Composition
+
+**Release:** later
 
 - [ ] Group print, scan, storage-card, and fax-like interfaces under one physical device.
 - [ ] Commit: `"drivers/print: multifunction composition"`
 
 ## 6. Scanner Transport Handoff
 
+**Release:** later
+
 - [ ] Route scanner endpoints to imaging class without inventing print-specific buffers.
 - [ ] Commit: `"drivers/imaging: scanner transport handoff"`
 
 ## 7. Status Reporting
 
+**Release:** later
+
 - [ ] Surface paper, cover, offline, jam, ink/toner, and transport errors where available.
 - [ ] Commit: `"drivers/print: status reporting"`
 
 ## 8. Permissions
+
+**Release:** later
 
 - [ ] Gate raw printer and scanner access by device ACLs.
 - [ ] Audit scanner use and raw printer access.
@@ -85,10 +101,14 @@ title: "TODO-23 -- Printing, Scanning & Imaging Peripheral Device Path"
 
 ## 9. Diagnostics
 
+**Release:** later
+
 - [ ] Add Device Manager details for printers/scanners and `print-devices` shell output.
 - [ ] Commit: `"drivers/print: diagnostics"`
 
 ## 10. Tests
+
+**Release:** later
 
 - [ ] USB descriptor fixtures and QEMU/USB pass-through smoke tests.
 - [ ] Bare-metal USB printer and multifunction scanner checklist.

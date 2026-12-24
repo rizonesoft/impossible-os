@@ -60,6 +60,8 @@ title: "TODO-06 -- Accessibility Features"
 
 ## 1. High Contrast Mode
 
+**Release:** 1
+
 High contrast uses the theme system's high-contrast preset (`THEME_FLUENT_HIGH_CONTRAST`, owned by `08-graphics-ui/TODO-03 §9`, which replaces every design token per `docs/design/shell.md#accessibility`); this TODO defines no palette of its own. `accessibility_set_high_contrast(enabled)` → `theme_reload(THEME_FLUENT_HIGH_CONTRAST)` + `WM_THEME_CHANGED` broadcast. Registry `HKLM\SYSTEM\Accessibility\HighContrast`. Toggle in `ease.cpl` and via the Accessibility tile of quick settings (`08-graphics-ui/TODO-09 §8`).
 
 **Files:** `src/kernel/accessibility.c` (new), `include/kernel/accessibility.h` (new)
@@ -77,6 +79,8 @@ High contrast uses the theme system's high-contrast preset (`THEME_FLUENT_HIGH_C
 
 ## 2. Large Text / DPI Override
 
+**Release:** 1
+
 `accessibility_set_dpi(pct)` forces scale factor (125/150/200/250/300%) via `HKCU\Software\Impossible\Display\ScaleFactor`; overrides display-detected DPI. Broadcasts `WM_DPI_CHANGED` to all open windows. `HKLM\SYSTEM\Accessibility\DPIScale`.
 
 **Files:** extend `src/kernel/accessibility.c`
@@ -91,6 +95,8 @@ High contrast uses the theme system's high-contrast preset (`THEME_FLUENT_HIGH_C
 - [ ] Commit: `"accessibility: large_text_dpi -- dpi_set_scale override, WM_DPI_CHANGED broadcast, boot restore"`
 
 ## 3. Sticky Keys
+
+**Release:** later
 
 5× Shift activates sticky keys (visual + audio cue). Modifier keys (Shift/Ctrl/Alt/Win) latch after press+release until next non-modifier key. Tray indicator: modifier names shown when latched. `HKLM\SYSTEM\Accessibility\StickyKeys` toggle.
 
@@ -110,6 +116,8 @@ High contrast uses the theme system's high-contrast preset (`THEME_FLUENT_HIGH_C
 
 ## 4. Large Cursor
 
+**Release:** later
+
 **Design:** n/a -- cursors are the existing Adwaita set; a Windows 11 cursor redesign is not part of the design system yet
 
 `cursor_set_size(px)`: sizes 32/48/64/96 px. Reload cursor images at requested size (scale from source Xcur or fallback scale). Color options: white+black border (default), solid black, inverted XOR. `HKLM\SYSTEM\Accessibility\CursorSize` + `CursorColor`.
@@ -128,6 +136,8 @@ High contrast uses the theme system's high-contrast preset (`THEME_FLUENT_HIGH_C
 
 ## 5. Screen Magnifier
 
+**Release:** later
+
 **Design:** [`shell.md#magnifier`](../../docs/design/shell.md#magnifier)
 
 **Moved:** magnifier
@@ -145,6 +155,8 @@ What is this OS's own work stays here:
 
 ## 6. Mouse Keys
 
+**Release:** later
+
 Numpad controls mouse cursor: 4/6=L/R, 2/8=D/U, 7/9/1/3=diagonals, 5=click, +=double-click, 0=mouse-down, .=mouse-up. Activated by Alt+Shift+Numlock. Movement speed configurable. `HKLM\SYSTEM\Accessibility\MouseKeys`.
 
 **Files:** extend `src/kernel/drivers/keyboard.c`, extend `src/kernel/accessibility.c`
@@ -161,6 +173,8 @@ Numpad controls mouse cursor: 4/6=L/R, 2/8=D/U, 7/9/1/3=diagonals, 5=click, +=do
 - [ ] Commit: `"accessibility: mouse_keys -- Numpad mouse control, Alt+Shift+Numlock toggle, synthetic events"`
 
 ## 7. Reduced Motion & Color Blind Mode
+
+**Release:** later
 
 `HKLM\SYSTEM\Accessibility\ReducedMotion=1` → `anim_set_enabled(0)` in animation engine; all transitions instant. Stretch: color blind simulation via `fb_set_color_matrix()` -- 3×3 LUT applied at compositor output stage for Deuteranopia/Protanopia/Tritanopia.
 
@@ -182,6 +196,8 @@ Numpad controls mouse cursor: 4/6=L/R, 2/8=D/U, 7/9/1/3=diagonals, 5=click, +=do
 - [ ] Commit: `"accessibility: reduced_motion + color_blind -- anim_set_enabled, fb color matrix, 3 CB presets"`
 
 ## 8. `ease.cpl` -- Accessibility Settings Applet
+
+**Release:** later
 
 **Design:** [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 
@@ -205,6 +221,8 @@ One-page Control Panel applet with all 8 toggles: High Contrast, Large Text, Sti
 - [ ] Commit: `"ease.cpl: accessibility settings page -- settings rows, toggle switches, instant apply"`
 
 ## 9. Import Magnifier
+
+**Release:** later
 
 > **Spawned-by:** root
 

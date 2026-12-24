@@ -65,6 +65,8 @@ title: "TODO-10 -- WordPad (Rich Text Editor)"
 
 ## 1. Rich Text Document Model
 
+**Release:** later
+
 **Moved:** wordpad
 
 Built in WordPad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -75,6 +77,8 @@ Built in WordPad, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 2. RTF File Format
+
+**Release:** later
 
 **Moved:** wordpad
 
@@ -87,6 +91,8 @@ Built in WordPad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 3. Rich Text Rendering + Layout Engine
 
+**Release:** later
+
 **Moved:** wordpad
 
 Built in WordPad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -97,6 +103,8 @@ Built in WordPad, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 4. Toolbar + Menus
+
+**Release:** later
 
 **Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#button`](../../docs/design/controls.md#button), [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus)
 
@@ -111,6 +119,8 @@ Built in WordPad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 5. Formatting Interactions
 
+**Release:** later
+
 **Moved:** wordpad
 
 Built in WordPad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -121,6 +131,8 @@ Built in WordPad, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 6. File Operations + File Associations
+
+**Release:** later
 
 **Moved:** wordpad
 
@@ -138,6 +150,8 @@ What is this OS's own work stays here:
 
 ## 7. Print (Stretch)
 
+**Release:** later
+
 **Moved:** wordpad
 
 Built in WordPad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -146,6 +160,8 @@ Built in WordPad, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: wordpad brings Print (Stretch)"`
 
 ## 8. Import WordPad
+
+**Release:** later
 
 > **Spawned-by:** root
 

@@ -55,6 +55,8 @@ title: "TODO-09 -- Hypervisor Abstraction Layer"
 
 ## 1. Hypervisor Detection
 
+**Release:** 1
+
 Use CPUID leaf `0x40000000` (the hypervisor brand-string leaf) to identify the platform. Fall back to PCI device `80EE:CAFE` for VBox when CPUID is inconclusive. Expose `hypervisor_type()` and write a boot log entry.
 
 **Files:** `src/kernel/hv/hv_detect.c` (new), `include/kernel/hv/hv.h` (new)
@@ -68,6 +70,8 @@ Use CPUID leaf `0x40000000` (the hypervisor brand-string leaf) to identify the p
 
 ## 2. Unified `hv.h` Interface + Backend Dispatch
 
+**Release:** later
+
 Define the `hv_ops_t` vtable with all cross-hypervisor operations. `hypervisor_init()` detects the platform (§1), selects the right backend, and fills `g_hv_ops`. Inline helpers in `hv.h` delegate to the vtable. Replace any three-tier `if/else` in `kernel/main.c`.
 
 **Files:** `include/kernel/hv/hv.h`, `src/kernel/hv/hv.c` (new)
@@ -79,6 +83,8 @@ Define the `hv_ops_t` vtable with all cross-hypervisor operations. `hypervisor_i
 - [ ] Commit: `"kernel: hv_ops_t dispatch table -- unified hypervisor backend interface"`
 
 ## 3. Bare-Metal Null Backend
+
+**Release:** later
 
 Implement the `hv_ops_t` null backend for `HV_NONE`. Every function returns the correct "not supported" result so that non-hypervisor code paths (PS/2, USB HID, VBE framebuffer) continue unchanged.
 
@@ -94,6 +100,8 @@ Implement the `hv_ops_t` null backend for `HV_NONE`. Every function returns the 
 
 ## 4. VBox Display Auto-Resize
 
+**Release:** later
+
 Handle the VBox display-change IRQ to read the new resolution and reconfigure the VBE framebuffer. Notify the window manager. Set `VBOX_GUEST_CAP_GRAPHICS` so VBox knows the guest handles resize events.
 
 **Files:** `src/kernel/drivers/vbox_display.c` (new), `include/kernel/drivers/vbox_display.h` (new)
@@ -108,6 +116,8 @@ Handle the VBox display-change IRQ to read the new resolution and reconfigure th
 
 ## 5. VBox HGCM Client
 
+**Release:** later
+
 Implement the Host-Guest Communication Manager (HGCM) channel layer. Provides `HGCM_CONNECT`, `HGCM_DISCONNECT`, and `HGCM_CALL` with parameter encoding for `uint32`, `uint64`, and pointer types. Used as the foundation for shared folders and clipboard.
 
 **Files:** `src/kernel/drivers/vbox_hgcm.c` (new), `include/kernel/drivers/vbox_hgcm.h` (new)
@@ -120,6 +130,8 @@ Implement the Host-Guest Communication Manager (HGCM) channel layer. Provides `H
 - [ ] Commit: `"drivers: VBox HGCM client -- CONNECT/DISCONNECT/CALL, param encoding, async completion"`
 
 ## 6. VBox Shared Folders
+
+**Release:** later
 
 Use HGCM to connect to `"VBoxSharedFolders"`, enumerate mappings, map the first share, and expose it as a VFS drive at `H:\`. Implement the file operations: `CreateFile`, `ReadFile`, `WriteFile`, `ListDir`.
 
@@ -137,6 +149,8 @@ Use HGCM to connect to `"VBoxSharedFolders"`, enumerate mappings, map the first 
 
 ## 7. VBox Shared Clipboard
 
+**Release:** later
+
 Connect to `"VBoxSharedClipboard"` via HGCM. Support bidirectional plain-text clipboard synchronization: guest reads host text and host can read guest text.
 
 **Files:** `src/kernel/drivers/vbox_clipboard.c` (new), `include/kernel/drivers/vbox_clipboard.h` (new)
@@ -148,6 +162,8 @@ Connect to `"VBoxSharedClipboard"` via HGCM. Support bidirectional plain-text cl
 - [ ] Commit: `"drivers: VBox shared clipboard -- HGCM bidirectional text, CF_UNICODETEXT"`
 
 ## 8. VirtIO GPU Display Resize + Page Flip
+
+**Release:** later
 
 Drive the VirtIO GPU device (`PCI 1AF4:1050`) through its control queue: `GET_DISPLAY_INFO` on startup, `RESOURCE_CREATE_2D` → `SET_SCANOUT` → `TRANSFER_TO_HOST_2D` → `RESOURCE_FLUSH` for page flip. Handle resolution-change events. Provide hardware cursor via cursor queue.
 
@@ -169,6 +185,8 @@ Drive the VirtIO GPU device (`PCI 1AF4:1050`) through its control queue: `GET_DI
 
 ## 9. VirtIO 9P Shared Folders
 
+**Release:** later
+
 Attach to the VirtIO 9P device (PCI transport, subsystem 9) and implement 9P2000.L: `version`/`attach`/`walk`/`open`/`read`/`write`/`stat`/`clunk`. Mount at `I:\` via VFS. Compatible with QEMU `-virtfs local,path=...`.
 
 **Files:** `src/kernel/drivers/virtio_9p.c` (new), `include/kernel/drivers/virtio_9p.h` (new)
@@ -183,6 +201,8 @@ Attach to the VirtIO 9P device (PCI transport, subsystem 9) and implement 9P2000
 - [ ] Commit: `"drivers: VirtIO 9P -- 9P2000.L version/attach/walk/read/write, VFS I:\\ mount"`
 
 ## 10. Hyper-V Synthetic HID
+
+**Release:** later
 
 Open two VMBus channels (Keyboard VSP and Mouse VSP GUIDs) and parse synthetic HID reports. Inject key and mouse events into the existing keyboard/mouse subsystem so all upper-layer input handling (layout, acceleration, raw grab) works transparently.
 
@@ -201,6 +221,8 @@ Open two VMBus channels (Keyboard VSP and Mouse VSP GUIDs) and parse synthetic H
 
 ## 11. Hyper-V Synthetic Video
 
+**Release:** later
+
 Open the VMBus Video VSP channel, negotiate a resolution, and map the synthetic framebuffer via shared memory. Send dirty-region notifications to trigger screen updates. Implement `hv_ops.display_resize` for the Hyper-V backend.
 
 **Files:** `src/kernel/drivers/hyperv_video.c` (new), `include/kernel/drivers/hyperv_video.h` (new)
@@ -217,6 +239,8 @@ Open the VMBus Video VSP channel, negotiate a resolution, and map the synthetic 
 - [ ] Commit: `"drivers: Hyper-V synthetic video -- Video VSP, VRAM mapping, dirty-region flush"`
 
 ## 12. VirtIO RNG Guest Entropy
+
+**Release:** later
 
 Discover the virtio-rng device (PCI device ID 0x1005), drain host-provided entropy through a single virtqueue, and feed it into the kernel CSPRNG's runtime reseed API. Filed from `01-boot-platform/TODO-12` gap audit: without this, QEMU/KVM guests lacking EFI RNG, TPM, and trusted RDRAND stay degraded even when the host exposes proper entropy.
 

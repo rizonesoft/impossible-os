@@ -61,6 +61,8 @@ title: "TODO-34 -- Serial Log Signal-to-Noise and Log-Cleanliness Gate"
 
 ## 1. Mark Expected Test-Path Log Output at Emission
 
+**Release:** later
+
 ~30 of the ~40 distinct WARN/FAIL messages are a test deliberately exercising a refusal or fault-injection path. The message is correct and its severity is correct FOR PRODUCTION -- `ex: lookaside use-after-free` must be `[FAIL]` when it happens for real. The defect is that nothing records that a test ASKED for it, so the only way to classify a line today is to read the emitting source, which is what the 2026-07-27 audit had to do for all forty.
 
 Do NOT lower these severities. A test-only severity would hide the production line that must still fire, which is the trap the audit explicitly warned against. Mark the WINDOW instead: a test declares the output it expects, and lines emitted inside that window are tagged as expected while everything else stays exactly as it is.
@@ -77,6 +79,8 @@ Do NOT lower these severities. A test-only severity would hide the production li
 
 ## 2. Log-Cleanliness Gate in the Kernel Test Runner
 
+**Release:** later
+
 Once §1 makes expectation explicit, "the log was clean" becomes checkable. Today it is not: `scripts/test.sh` parses the framework's own pass/fail counters and displays `[FAIL]` lines without ever failing on them, so a run reporting `PASS: 25509 kernel tests passed` can and does contain unexpected `[FAIL]` output.
 
 The gate belongs in the KERNEL runner, not in the shell script. The runner is the only place that knows which suite was active when a line was emitted, and it already owns the summary the shell parses. A shell-side regex over the whole log cannot attribute a line to a suite and would re-introduce the same "which of these forty is real" problem at a different layer.
@@ -91,6 +95,8 @@ The gate belongs in the KERNEL runner, not in the shell script. The runner is th
 ---
 
 ## 3. Smoke Test Fails on Any `[FAIL]` in Its Own Log
+
+**Release:** later
 
 > **PARTIALLY OVERTAKEN 2026-07-28 (`a6a2b828`) -- read before implementing.** The FATAL half of this section shipped: `test-smoke.sh` now fails on generic `[CRIT]` / `FATAL -- system halted` / `system halted` anywhere in the capture (not just the nine-string allowlist), re-checks the fail patterns AFTER the grace window (a crash 2.5s past the pass markers used to be invisible), asserts the log ENDS clean to catch shapes nobody enumerated, and boots `-smp 2` where it had silently run one CPU forever. What remains here is specifically the `[FAIL]`-line half -- BOOT-BUDGET and friends -- which is a different judgement call.
 >
@@ -113,6 +119,8 @@ The gate belongs in the KERNEL runner, not in the shell script. The runner is th
 
 ## 4. Surface the Platform Blind Spots in the Run Summary
 
+**Release:** later
+
 65% of the warnings in the 2026-07-27 capture (1776 DPC-watchdog lines) CANNOT appear on the development host. The watchdog
 needs a calibrated invariant TSC and prints `single-DPC threshold 100 us (no TSC -- timing off)` without one, timing nothing.
 
@@ -131,6 +139,8 @@ is worse than one that fails, because it reports success -- and here two of them
 ---
 
 ## 5. Rate-Limit the Repeat-Offender Warnings That Produce 86% of the Volume
+
+**Release:** later
 
 Two reporters produce the overwhelming majority of every capture's warning lines, and neither throttles. `dpc.c:215` emits `watchdog: DPC %p on CPU %u ran %u us` unconditionally on every single overrun -- there is no rate limiting of any kind at that call site. The quota sampler's own `pressure tick overran` report does carry partial suppression ("N further overrun(s) suppressed while that report waited"), which is why it produced 567 lines where the DPC watchdog produced 1776 for the same underlying events.
 

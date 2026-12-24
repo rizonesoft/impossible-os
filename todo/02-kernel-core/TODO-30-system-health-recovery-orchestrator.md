@@ -49,12 +49,16 @@ title: "TODO-30 -- System Health & Recovery Orchestrator"
 
 ## 1. Health State Model and Registry
 
+**Release:** later
+
 - [ ] Define `kernel_health_state_t`.
 - [ ] Track per-subsystem health: state, last heartbeat, last error, failure count, recovery count.
 - [ ] Register built-in subsystems: boot, memory, scheduler, object manager, registry, storage, network, graphics, power, security, ALPC, logging.
 - [ ] Health state must be queryable without allocation.
 
 ## 2. Subsystem Heartbeat API
+
+**Release:** later
 
 - [ ] Add `health_register_subsystem`, `health_heartbeat`, `health_report_error`, `health_report_recovered`.
 - [ ] Support passive health probes scheduled through Executive delayed work.
@@ -63,12 +67,16 @@ title: "TODO-30 -- System Health & Recovery Orchestrator"
 
 ## 3. Failure Bucket Taxonomy
 
+**Release:** later
+
 - [ ] Define buckets: boot failure, driver init failure, service init failure, hang, resource exhaustion, security violation, storage corruption, graphics failure, power transition failure, repeated crash.
 - [ ] Assign stable IDs for crash dumps and telemetry.
 - [ ] Map bugcheck codes and nonfatal failures into buckets.
 - [ ] Include bucket in LastKnownGood and Safe Mode escalation decisions.
 
 ## 4. Live Kernel Dump Trigger
+
+**Release:** later
 
 - [ ] Add `health_request_live_dump(reason, flags)`.
 - [ ] Capture minidump without stopping all CPUs when possible; escalate to freeze-all for critical corruption.
@@ -77,12 +85,16 @@ title: "TODO-30 -- System Health & Recovery Orchestrator"
 
 ## 5. Degraded-Mode Transition Engine
 
+**Release:** later
+
 - [ ] Transition from healthy to degraded when critical-but-nonfatal subsystem fails.
 - [ ] Degraded mode gates optional subsystems: network, desktop effects, third-party modules, background indexing, high-frequency logs.
 - [ ] Publish degraded reason through TODO-27.
 - [ ] Persist degraded reason for next boot analysis.
 
 ## 6. Recovery Action Dispatcher
+
+**Release:** later
 
 - [ ] Actions: restart subsystem, disable feature flag, unload/quarantine module, trim caches, trigger safe-mode prompt, collect dump, bugcheck.
 - [ ] Accept a resource-exhaustion pressure source from TODO-25 §9: subscribe to the `Kernel\QuotaPressure` and `Kernel\QuotaNomination` states, or expose a `health_report_pressure()` hook §9 can call. -> XREF: `02-kernel-core/TODO-25 §9`
@@ -93,6 +105,8 @@ title: "TODO-30 -- System Health & Recovery Orchestrator"
 
 ## 7. Repeated-Failure Escalation
 
+**Release:** later
+
 - [ ] Track crash/hang counts by bucket across boots.
 - [ ] Escalate to Safe Mode after configurable thresholds.
 - [ ] Consume `max_failed_boots`, `recoveryenabled`, and `bootstatuspolicy` semantics from TODO-02 instead of baking thresholds into health code.
@@ -101,12 +115,16 @@ title: "TODO-30 -- System Health & Recovery Orchestrator"
 
 ## 8. Native Health Query/Control APIs
 
+**Release:** later
+
 - [ ] Add `SystemHealthInformation` to `NtQuerySystemInformation`.
 - [ ] Add privileged `NtControlSystemHealth` for recovery action requests.
 - [ ] Expose read-only state to normal users; privileged details require admin/system token.
 - [ ] Include health state in KUSER_SHARED_DATA read-only summary if layout allows.
 
 ## 9. Health Notifications and Dashboards
+
+**Release:** later
 
 **Design:** [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications), [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame)
 
@@ -116,6 +134,8 @@ title: "TODO-30 -- System Health & Recovery Orchestrator"
 - [ ] Host tools and UI can build dashboards later from the query API.
 
 ## 10. Tests and Chaos Scenarios
+
+**Release:** later
 
 - [ ] Unit tests: state transitions, heartbeat timeout, failure bucket mapping, action retry limit.
 - [ ] Chaos boot flags: fail registry, fail storage mount, hang worker, force resource exhaustion, deny CI image.

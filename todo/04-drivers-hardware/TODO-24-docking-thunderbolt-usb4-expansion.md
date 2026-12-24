@@ -42,11 +42,15 @@ title: "TODO-24 -- Docking, Thunderbolt, USB4 & External Expansion"
 
 ## 1. External Expansion Topology Model
 
+**Release:** later
+
 - [ ] Define `expansion_node_t` for docks, ports, tunneled buses, and child devices.
 - [ ] Link USB, PCIe, display, audio, and network children under physical dock nodes.
 - [ ] Commit: `"drivers/dock: expansion topology model"`
 
 ## 2. USB-C Dock and Hub Classification
+
+**Release:** later
 
 - [ ] Detect USB hubs that are docks and classify downstream ports.
 - [ ] Store vendor/model/serial and power capabilities.
@@ -54,11 +58,15 @@ title: "TODO-24 -- Docking, Thunderbolt, USB4 & External Expansion"
 
 ## 3. Thunderbolt/USB4 Security Policy
 
+**Release:** later
+
 - [ ] Define supported security levels: disabled, user-authorized, secure-connect, internal-only.
 - [ ] Require IOMMU before authorizing external PCIe tunneling.
 - [ ] Commit: `"drivers/tbt: security policy"`
 
 ## 4. PCIe Tunneling Authorization
+
+**Release:** later
 
 - [ ] Block tunneled PCIe devices until authorized.
 - [ ] Revoke and surprise-remove safely on unplug.
@@ -66,16 +74,22 @@ title: "TODO-24 -- Docking, Thunderbolt, USB4 & External Expansion"
 
 ## 5. Display Alt-mode and eGPU Boundary
 
+**Release:** later
+
 - [ ] Notify display stack of external display topology changes.
 - [ ] Define eGPU support boundary and safe failure mode.
 - [ ] Commit: `"drivers/dock: display alt-mode handoff"`
 
 ## 6. Dock Power and Wake Events
 
+**Release:** later
+
 - [ ] Surface dock power button, lid-like events, and wake capabilities.
 - [ ] Commit: `"drivers/dock: power and wake events"`
 
 ## 7. Hot-Plug Storm Resilience
+
+**Release:** later
 
 - [ ] Coalesce large attach/detach event bursts.
 - [ ] Ensure child devices probe after fabric stabilization.
@@ -83,16 +97,22 @@ title: "TODO-24 -- Docking, Thunderbolt, USB4 & External Expansion"
 
 ## 8. Device Manager Topology
 
+**Release:** later
+
 - [ ] Show dock tree, ports, authorization, bandwidth, and child health.
 - [ ] Commit: `"drivers/dock: Device Manager topology"`
 
 ## 9. External DMA Risk Report
+
+**Release:** later
 
 - [ ] Report devices blocked due to missing IOMMU or policy.
 - [ ] Persist authorization denials to BlackBox.
 - [ ] Commit: `"drivers/dock: external DMA risk report"`
 
 ## 10. Certification Matrix
+
+**Release:** later
 
 - [ ] Test USB-C hub, laptop dock, Thunderbolt dock, external display, and eGPU-denied path.
 - [ ] Commit: `"test: docking and Thunderbolt matrix"`

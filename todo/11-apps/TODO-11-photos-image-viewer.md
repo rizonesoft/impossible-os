@@ -72,6 +72,8 @@ title: "TODO-11 -- Photos (Image Viewer)"
 
 ## 1. Image Loading + Display
 
+**Release:** later
+
 **Moved:** photos
 
 Built in Photos, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -86,6 +88,8 @@ What is this OS's own work stays here:
 
 ## 2. Zoom + Pan
 
+**Release:** later
+
 **Moved:** photos
 
 Built in Photos, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -97,6 +101,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 
 ## 3. Folder Navigation + Thumbnail Strip
 
+**Release:** later
+
 **Moved:** photos
 
 Built in Photos, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -107,6 +113,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 ---
 
 ## 4. Toolbar + Menus
+
+**Release:** later
 
 **Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#button`](../../docs/design/controls.md#button), [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus)
 
@@ -121,6 +129,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 
 ## 5. Slideshow
 
+**Release:** later
+
 **Moved:** photos
 
 Built in Photos, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -131,6 +141,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 ---
 
 ## 6. EXIF Metadata Panel
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -145,6 +157,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 
 ## 7. Basic Editing
 
+**Release:** later
+
 **Moved:** photos
 
 Built in Photos, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -155,6 +169,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 ---
 
 ## 8. File Associations + App Registration
+
+**Release:** later
 
 **Moved:** photos
 
@@ -175,6 +191,8 @@ What is this OS's own work stays here:
 
 ## 9. Image Viewer
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-12-utilities.md` §3** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -189,6 +207,8 @@ Built in Photos, where the items of this section are kept in `docs/os-roadmap`. 
 - [ ] Commit: `"imports: photos brings Image Viewer"`
 
 ## 10. Import Photos
+
+**Release:** 1
 
 > **Spawned-by:** root
 

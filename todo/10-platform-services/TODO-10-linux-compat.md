@@ -80,6 +80,8 @@ title: "TODO-10 -- Linux ELF Compatibility Layer"
 
 ## 1. `task_t` Linux Flags + FD Table
 
+**Release:** 1
+
 Extend `struct task` in `include/kernel/sched/task.h` with Linux compat fields. These fields are only populated when `is_linux_elf = 1`.
 
 - [ ] Add `uint8_t is_linux_elf` flag to `struct task`; initialize to 0 for all Win32 tasks
@@ -99,6 +101,8 @@ Extend `struct task` in `include/kernel/sched/task.h` with Linux compat fields. 
 ---
 
 ## 2. ELF Linux Loader (SYSV Stack + auxv)
+
+**Release:** 1
 
 Create `src/compat/linux/elf_linux.c` with `elf_linux_load()`. Unlike the kernel `elf_load()` (used for `kernel.exe`), this path sets up a full Linux user-mode process stack with the SYSV ABI initial stack layout required by `_start` in musl/glibc.
 
@@ -129,6 +133,8 @@ Create `src/compat/linux/elf_linux.c` with `elf_linux_load()`. Unlike the kernel
 
 ## 3. Syscall Entry Dispatch (`is_linux_elf` Branch)
 
+**Release:** 1
+
 Extend the `syscall_entry.asm` handler from `TODO-07 §1` to branch to the Linux translation layer when the current task has `is_linux_elf = 1`. This is a security-critical dispatch path -- the wrong branch would allow Linux binaries to call Win32 syscalls with SYSV register layout.
 
 - [ ] In `syscall_entry.asm`, after SWAPGS and saving registers:
@@ -146,6 +152,8 @@ Extend the `syscall_entry.asm` handler from `TODO-07 §1` to branch to the Linux
 ---
 
 ## 4. Linux Syscall Translation Table
+
+**Release:** later
 
 Populate `linux_syscall_table[]`. All translations go through the fd table (§1) and path translator (§5).
 
@@ -206,6 +214,8 @@ Populate `linux_syscall_table[]`. All translations go through the fd table (§1)
 
 ## 5. Path Translation
 
+**Release:** later
+
 Create `src/compat/linux/linux_path.c`. All file-related Linux syscalls call `linux_path_to_win32()` before touching the VFS.
 
 - [ ] `linux_path_to_win32(src, dst, dstlen)` → translate and write to `dst`:
@@ -231,6 +241,8 @@ Create `src/compat/linux/linux_path.c`. All file-related Linux syscalls call `li
 
 ## 6. Linux File Descriptor Table
 
+**Release:** later
+
 > The data structures are defined in §1. This section implements the full fd lifecycle wiring in `src/compat/linux/linux_fd.c`.
 
 - [ ] `linux_fd_init(task)` → zero `linux_fd_table[]`; set `fd_table[0]` = `GetStdHandle(STD_INPUT_HANDLE)`, `[1]` = `STD_OUTPUT_HANDLE`, `[2]` = `STD_ERROR_HANDLE`
@@ -243,6 +255,8 @@ Create `src/compat/linux/linux_path.c`. All file-related Linux syscalls call `li
 ---
 
 ## 7. POSIX Filesystem Stubs
+
+**Release:** later
 
 Add `opendir`/`readdir`/`closedir`/`getdents64` emulation using `FindFirstFile`/`FindNextFile` under the hood.
 
@@ -257,6 +271,8 @@ Add `opendir`/`readdir`/`closedir`/`getdents64` emulation using `FindFirstFile`/
 ---
 
 ## 8. Signal Stubs
+
+**Release:** later
 
 Basic signal delivery for foreground process control. Full POSIX signal semantics are not required -- only the subset needed by static Linux apps (busybox, musl programs).
 
@@ -279,6 +295,8 @@ Basic signal delivery for foreground process control. Full POSIX signal semantic
 
 ## 9. Shell ELF Integration + `[Linux]` Process Tag
 
+**Release:** later
+
 - [ ] `exec_load()` (TODO-07 §8): on `\x7FELF` magic, call `elf_linux_load()` (§2) and set `task->is_linux_elf = 1`; fall-through to ELF error only for `ENOEXEC` (e.g. dynamic binary)
 - [ ] Shell (`cmd.exe`) process list (`tasklist` built-in) → append `[Linux]` tag to processes where `is_linux_elf = 1`
 - [ ] Shell recognizes ELF by magic bytes or `.elf` extension; no `.exe` extension required to run ELF binaries
@@ -288,6 +306,8 @@ Basic signal delivery for foreground process control. Full POSIX signal semantic
 ---
 
 ## 10. Test: Static Hello + Busybox
+
+**Release:** later
 
 - [ ] Cross-compile static hello: `x86_64-linux-gnu-gcc -static -o hello_linux hello.c`; place at `C:\` on disk image
 - [ ] QEMU: `hello_linux` in shell → prints "Hello, World!" via `sys_write(1, ...)`
@@ -304,6 +324,8 @@ Basic signal delivery for foreground process control. Full POSIX signal semantic
 ---
 
 ## 11. Future: Dynamic ELF (Stretch)
+
+**Release:** later
 
 > Out of scope for initial implementation. Tracked here for planning. Do not start until §2–8 are complete and busybox runs.
 

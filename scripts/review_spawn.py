@@ -357,22 +357,37 @@ ENDED = "**Lineage ended:**"
 SORTED = "**Smart exit:**"
 CAP_SORT_SECS = 90  # the judge's sort budget: inside the dispatcher's 150 s, so the unsorted fallback still files
 REDESIGN = "redesign"
+# Follow-ups converge (operator, 2026-12-23; the smart mechanics roadmap, "Review Follow-ups Converge"): a file has
+# one open follow-up that takes the P2 and P3 findings of all its sections, up to FOLLOW_ROOM open items, so a review
+# adds work to a section that is due anyway and not a section each time. From generation REPLACE_AT on, the follow-up
+# replaces the mechanism.
+FOLLOW_ROOM = 8
+REPLACE_AT = 3
+RELEASE = "**Release:**"
 
 
 def _parent(lines, s, e, mask=None):
-    """(section number, file or None) a section's `Spawned-by: section M (review)` line names, the file being the
-    parent's sibling file when the follow-up was filed past the file's cap (`... (review) of [..](file.md#..)`);
-    None for a root section."""
+    """The first of a section's _parents: the one it was opened for; None for a root section."""
+    return next(iter(_parents(lines, s, e, mask)), None)
+
+
+def _parents(lines, s, e, mask=None):
+    """[(section number, file or None)] of a section's `Spawned-by: section M (review)` lines, the file being the
+    parent's sibling file when the follow-up was filed past the file's cap (`... (review) of [..](file.md#..)`).
+    A shared follow-up has a line for each section whose findings it holds; a root section has none."""
+    out = []
     mask = mask if mask is not None else todo_fence.scan_text("\n".join(lines)).mask
     for i in range(s, e):
         m = re.match(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section\s*)0*(\d+)\s*\(review\)", lines[i])
         if not m or mask[i]:
             continue
         if not todo_fence.spawned_from_elsewhere(lines[i]):
-            return int(m.group(1)), None
+            out.append((int(m.group(1)), None))
+            continue
         link = re.search(r"\) of \[[^\]]*\]\(([^)#]+\.md)", lines[i])
-        return (int(m.group(1)), link.group(1)) if link else None
-    return None
+        if link:
+            out.append((int(m.group(1)), link.group(1)))
+    return out
 
 
 def _blocking_items(lines, s, e, mask=None):
@@ -392,31 +407,106 @@ def generations(lines, n, load=None):
     """[(section, blocking count)] of the follow-up generations that lead to section n, oldest first (the root,
     which no review spawned, is not a generation: its findings are the first generation's items). `load(name)`
     gives a sibling file's lines, so a follow-up filed in the file its parent continues in keeps its ancestry;
-    without it, or when the file cannot be read, the walk stops there (the lineage then files more, never less)."""
-    chain, k, seen, cur = [], n, set(), None
-    scanned = None
-    while (cur, k) not in seen:
-        seen.add((cur, k))
-        if scanned is None:                    # once per file visited, not per ancestor
-            mask = todo_fence.fence_scan(lines).mask
-            scanned = ({j: (s, e) for j, s, e in _bounds(lines, mask)}, mask)
-        bounds, mask = scanned
-        if k not in bounds:
-            break
-        parent = _parent(lines, *bounds[k], mask=mask)
-        if parent is None:
-            break
-        chain.append((k, _blocking_items(lines, *bounds[k], mask=mask)))
-        k, name = parent
-        if name is not None:
+    without it, or when the file cannot be read, the walk stops there (the lineage then files more, never less).
+    A shared follow-up continues the lineage of every section it holds findings of: its longest line counts. Its own
+    count is None: findings of several sections together say nothing about how one lineage shrinks."""
+    files, done = {}, {}
+
+    def scan(name, text):                      # once per file visited, not per ancestor
+        mask = todo_fence.fence_scan(text).mask
+        files[name] = (text, {j: (s, e) for j, s, e in _bounds(text, mask)}, mask)
+
+    def line(name, k):
+        if (name, k) in done:
+            return done[(name, k)]
+        done[(name, k)] = []                   # a section that names itself, directly or not, ends the walk
+        if name not in files:
             try:
-                lines = load(name) if load else None
+                scan(name, load(name) if load else [])
             except (OSError, ValueError):
-                lines = None
-            if lines is None:
-                break
-            cur, scanned = name, None
-    return chain[::-1]
+                scan(name, [])
+        text, bounds, mask = files[name]
+        parents = _parents(text, *bounds[k], mask=mask) if k in bounds else []
+        if parents:
+            longest = max((line(name if f is None else f, m) for m, f in parents), key=len)
+            count = None if len(parents) > 1 else _blocking_items(text, *bounds[k], mask=mask)
+            done[(name, k)] = longest + [(k, count)]
+        return done[(name, k)]
+
+    scan(None, lines)
+    return line(None, n)
+
+
+def _replacement(lines, n, new, load):
+    """The item that tells a follow-up of section n to replace the mechanism, once the lineage is in its generation
+    REPLACE_AT; None before that, or when the findings already ask for a redesign."""
+    line = [k for k, _c in generations(lines, n, load)] + ["the next"]
+    if len(line) < REPLACE_AT or any(f[1] == REDESIGN for f in new):
+        return None
+    return (f"Redesign of: the mechanism the findings below share, in generation {len(line)} of its follow-ups",
+            REDESIGN, "lineage", "", "", "Replace what keeps producing them, and send the design to a plan pass that "
+            "opens with a `Redesign of:` line, before fixing any finding by itself")
+
+
+def _open_count(lines, s, e):
+    """The open work items of a section, its Commit item left out."""
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    return sum(1 for i in range(s, e) if not mask[i] and re.match(r"^- \[ \] (?!Commit\b)", lines[i]))
+
+
+def _release(lines, s, e):
+    """What a section's Release line says; one without the line counts as needed for the first release."""
+    got = next((b[len(RELEASE):].strip() for b in lines[s:e] if b.startswith(RELEASE)), "")
+    return got or "1"
+
+
+def _needed_by(lines, bounds, table, n):
+    """The sections of this file that section n waits for, directly or not: those its row's Depends On names and
+    those it is a follow-up of. A follow-up among them cannot take section n's findings, or each waits for the
+    other."""
+    header, body, parsed = table
+    cols = [i for i, name in enumerate(_cells(lines[header])) if "depend" in name.lower()]
+    needs = {k: {m for m, name in _parents(lines, s, e) if name is None} for k, s, e in bounds}
+    for i, r in enumerate(parsed):
+        cells = _cells(lines[body[i]])
+        text = " ".join(cells[c] for c in cols if c < len(cells))
+        needs.setdefault(r.get("n"), set()).update(int(x) for x in re.findall(r"\u00a7\s*(\d+)", text))
+    out, todo = set(), [n]
+    while todo:
+        for m in needs.get(todo.pop(), set()) - out:
+            out.add(m)
+            todo.append(m)
+    return out
+
+
+def _shared_follow_up(lines, bounds, n, count, reviewed=lambda k: False):
+    """(number, start, end) of the file's open follow-up that takes `count` more findings, from section n: not
+    started and with no pass read (its review would have to begin again), with room, due for the same release, and
+    nothing section n waits for. None without one."""
+    table = _table(lines)
+    if table is None:
+        return None
+    waiting = {r.get("n") for r in table[2] if r.get("status") not in ("x", "/")} - _needed_by(lines, bounds, table, n)
+    own = next((s, e) for k, s, e in bounds if k == n)
+    return next(((k, s, e) for k, s, e in reversed(bounds)
+                 if k != n and k in waiting and _parent(lines, s, e) and _open_count(lines, s, e) + count <= FOLLOW_ROOM
+                 and _release(lines, s, e) == _release(lines, *own) and not _stamped(lines, k, s, e)
+                 and not reviewed(k)), None)
+
+
+def _join(lines, n, k):
+    """Record in section k that it holds findings of section n too: a provenance line beside its own, which the
+    stamp gate and a retry read, and section n in its row's dependencies."""
+    s, e = next((s, e) for j, s, e in _bounds(lines) if j == k)
+    at = max(i for i in range(s, e) if re.match(r"^>\s*\*\*Spawned-by:\*\*", lines[i]))
+    lines.insert(at + 1, f"> **Spawned-by:** section {n} (review)")
+    header, body, parsed = _table(lines)
+    row = next(body[i] for i, r in enumerate(parsed) if r.get("n") == k)
+    cells = _cells(lines[row])
+    for c, name in enumerate(_cells(lines[header])):
+        if "depend" in name.lower() and c < len(cells) and not re.search(rf"\u00a7{n}\b", cells[c]):
+            cells[c] = f"\u00a7{n}, {cells[c]}" if cells[c].strip("- ") else f"\u00a7{n}"
+    lines[row] = "| " + " | ".join(cells) + " |"
 
 
 def sibling_loader(root, todo):
@@ -433,12 +523,14 @@ def lineage_verdict(lines, n, findings, deep=False, load=None):
     counts.append(sum(1 for f in findings if f[1] in ("P1", "P2", "")))       # a redesign item is no finding
     streak = 0
     for prev, cur in zip(counts, counts[1:]):
+        if prev is None or cur is None:
+            continue                       # a shared generation neither shrinks nor grows its parents' lineages
         streak = streak + 1 if cur > SHRINK * prev else 0
     allowance = DEEP_ALLOWANCE if deep else ALLOWANCE
     if streak <= allowance:
         return findings, None
     kept = [f for f in findings if f[1] == "P1"]
-    note = (f"{ENDED} generations {' > '.join(str(c) for c in counts)} blocking findings; {streak} in a row did not "
+    note = (f"{ENDED} generations {' > '.join('shared' if c is None else str(c) for c in counts)} blocking findings; {streak} in a row did not "
             f"shrink by {round((1 - SHRINK) * 100)}% (allowance {allowance}), so only P1 findings file "
             f"({len(kept)} of {len(findings)}).")
     return kept, note
@@ -602,6 +694,34 @@ def _unchecked(lines, ranges):
             for m in [OPEN_ITEM.match(lines[i])] if m}
 
 
+def _place(loc):
+    """The file a finding names, without its lines, which move from pass to pass."""
+    return re.sub(r"(:[\d,\s-]+)+$", "", loc or "").strip()
+
+
+def _note_again(lines, ranges, findings):
+    """A finding whose title an open item already has is that item, for the stamp gate too. What the item does not
+    say yet goes under it: another file, or that the finding is a P1 now. True when a line was added."""
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    notes = []
+    for f in findings:
+        for s, e in ranges:
+            i = next((i for i in range(s, e) if not mask[i] and (m := OPEN_ITEM.match(lines[i]))
+                      and _clip(m.group(1), LEAD_CAP).lower() == _lead(f).lower()), None)
+            if i is None:
+                continue
+            j = i + 1
+            while j < e and re.match(r"^\s+\S", lines[j]):
+                j += 1
+            text = "\n".join(lines[i:j])
+            if (_place(f[4]) and _place(f[4]) not in text) or (f[1] == "P1" and not re.search(r"^\s+- P1,", text, re.M)):
+                notes.append((j, _item(f)[1]))
+            break
+    for j, note in sorted(set(notes), reverse=True):
+        lines.insert(j, note)
+    return bool(notes)
+
+
 class _Rejoin(Exception):
     """The open continuation follow-up a filing joined was closed under the successor's lock (file_findings
     decides again)."""
@@ -664,10 +784,12 @@ def _sync(root):
         raise FileError(f"the TODO holds the findings but the plan sync failed (run todo-plan.py --sync): {tail}", 3)
 
 
-def _follow_up_body(number, n, provenance, parent_name, design, new, items, mode="cap", parent_title=""):
+def _follow_up_body(number, n, provenance, parent_name, design, new, items, mode="cap", parent_title="", release=""):
     body = [f"## {number}. {follow_up_title(parent_title or f'Section {n}')}", "", f"> **Spawned-by:** {provenance}", ""]
     if design:
         body += [design, ""]
+    if release:
+        body += [release, ""]
     body += [f"> **User impact:** {_clip(new[0][0], 300)}, and the other findings below, stay in the shipped "
              "code until this section lands.", "",
              f"{parent_name} {WHY.get(mode, WHY['cap'])[1]} with these findings open. Filed by "
@@ -954,9 +1076,12 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
                 raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up has no row")
             at, row = _template_row(lines, ptable, n, number, len(new), clines, todo, mode, parent_title)
             clines.insert(at, row)
+            swap = _replacement(lines, n, new, sibling_loader(root, todo))
+            items = (_item(swap) if swap else []) + items
             body = _follow_up_body(number, n, _provenance(n, todo, parent_title),
                                    f"Section {n} of [{os.path.basename(todo)[:-3]}]({os.path.basename(todo)}) "
-                                   f"({parent_title})", design, new, items, mode, parent_title)
+                                   f"({parent_title})", design, new, items, mode, parent_title,
+                                   _release_line(lines, n))
             bounds = _bounds(clines)
             end = bounds[-1][2] if bounds else len(clines)
             clines[end:end] = ([""] if end and clines[end - 1].strip() else []) + body
@@ -978,6 +1103,13 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
         else:
             _publish(target, cbefore, clines)
     return f"filed {len(new)} finding(s) in {where}"
+
+
+def _release_line(lines, n):
+    """The Release line of the follow-up that continues section n: n's own, or `1` when n has none (it shipped
+    before the line existed), the reading `_release` gives it."""
+    s, e = next((s, e) for k, s, e in _bounds(lines) if k == n)
+    return f"{RELEASE} {_release(lines, s, e)}"
 
 
 def section_parent(root, todo, section):
@@ -1056,9 +1188,15 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
     else:
         have = _unchecked(lines, ranges)
     new = [f for f in findings if _lead(f).lower() not in have]
+    noted = _note_again(lines, ranges, [f for f in findings if _lead(f).lower() in have])
     if not new:
+        if noted and not dry_run:
+            _publish(path, before, lines)
         return "nothing to file: every finding is already an open item"
-    noted = False
+    if noted:                                      # the notes moved every later line down
+        bounds = _bounds(lines)
+        own = next((s, e) for k, s, e in bounds if k == n)
+        follow = [(k, s, e) for k, s, e in bounds if k in {f[0] for f in follow}]
     recorded = any(b.startswith(ENDED) for b in lines[own[0]:own[1]])
     # One read of the continuation decides both whether this filing joins an open follow-up there (no new
     # generation) and where it goes; the successor's lock rechecks it (_overflow raises _Rejoin).
@@ -1089,18 +1227,34 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
     items = [x for f in new for x in _item(f)]
     parent_title = lines[own[0]][len(f"## {n}. "):].strip()
     design = next((b for b in lines[own[0]:own[1]] if b.startswith("**Design:**")), "")
+    # Section n's own follow-up takes them while it has room, else the file's: a P1 and a parity gap are work of
+    # their own and never wait behind another section's findings.
+    into = next((f for f in reversed(follow) if _open_count(lines, *f[1:]) + len(new) <= FOLLOW_ROOM), None)
+    shared = None
+    if not follow and not into_section and not continued and mode != "gaps" and all(f[1] != "P1" for f in new):
+        manifest = pathlib.Path(root) / ".claude/overnight/reviews/manifest.jsonl"
+        shared = _shared_follow_up(lines, bounds, n, len(new),
+                                   lambda k: manifest.exists() and bool(_receipts(manifest, todo, k)))
     if into_section:
         _insert_items(lines, own[0], own[1], items)
         where = f"section {n}"
-    elif not follow and (max([k for k, _, _ in bounds] + list(todo_fence.reserved_numbers(before))) + 1 > HARD_CAP
+    elif shared:
+        swap = _replacement(lines, n, new, sibling_loader(root, todo))
+        k, s, e = shared
+        if swap and _lead(swap).lower() not in _unchecked(lines, [(s, e)]):
+            items = _item(swap) + items
+        _insert_items(lines, s, e, items)
+        _join(lines, n, k)
+        where = f"section {k} (the file's open follow-up)"
+    elif not into and (max([k for k, _, _ in bounds] + list(todo_fence.reserved_numbers(before))) + 1 > HARD_CAP
                          or continued):
         # The file is full, or a follow-up of this section already waits in the file it continues in.
         msg = _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode, joined)
         if noted and not dry_run:
             _publish(path, before, lines)          # the lineage note stays with the section that ended it
         return msg
-    elif follow:
-        k, s, e = follow[-1]
+    elif into:
+        k, s, e = into
         _insert_items(lines, s, e, items)
         where = f"section {k} (section {n}'s open follow-up)"
     else:
@@ -1109,8 +1263,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         if table is None:
             raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up would have no row")
         row_at, row = _new_row(lines, table, n, number, len(new), mode, parent_title)
+        swap = _replacement(lines, n, new, sibling_loader(root, todo))
+        items = (_item(swap) if swap else []) + items
         body = _follow_up_body(number, n, f"section {n} (review)", f"Section {n} ({parent_title})", design, new, items,
-                               mode, parent_title)
+                               mode, parent_title, _release_line(lines, n))
         last_end = bounds[-1][2]
         lines[last_end:last_end] = body
         lines.insert(row_at, row)                 # the table is above every section body, so row_at is unmoved

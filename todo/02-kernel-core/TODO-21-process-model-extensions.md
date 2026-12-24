@@ -115,6 +115,8 @@ title: "TODO-21 -- Process Model Extensions"
 
 ## 2. Standard Handle Pre-Wiring at Process Creation
 
+**Release:** 1
+
 When a process is created, `STD_INPUT_HANDLE` (0), `STD_OUTPUT_HANDLE` (1), and `STD_ERROR_HANDLE` (2) must already be open in its handle table. This requires TODO-05 §2 to be done first.
 
 - [ ] Define `STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE`, `STD_ERROR_HANDLE` pseudo-handle constants in `include/kernel/nt/nt_types.h`
@@ -215,6 +217,8 @@ Add a per-task `sched_policy` field for tasks that need non-time-sliced executio
 
 ## 6. Process Capabilities and Privilege Bitmask
 
+**Release:** later
+
 Every process carries a `capabilities` bitmask. Privileged syscalls check it before executing. Capabilities flow from parent to child and can only be dropped.
 
 - [/] Define capability constants in `include/kernel/security/capabilities.h`: BLOCKED: `todo/answers.md` Q8.
@@ -238,6 +242,8 @@ Every process carries a `capabilities` bitmask. Privileged syscalls check it bef
 > **Notes:** Reopened 2026-11-11: Q8 is answered in `todo/answers.md`, so apply the answer and build this section. Was Deferred: 2026-07-11 | [M] awaiting-answer Q8: capability authority model (`todo/answers.md` Q8). Design review (needs-attention, `.claude/overnight/reviews/20260711-123231-design.out`) blocks §6 as specified: a process `capabilities` bitmask is a SECOND privilege authority parallel to the shipped NT token-privilege model (`SeSinglePrivilegeCheck` / `sep_effective_token`, `src/kernel/security/privileges.c:149-185`, impersonation-aware). Before §6 can gate anything the operator must define ONE authoritative CAP-to-LUID composition + enforcement-owner table (capabilities as a denial-only ceiling ANDed with the effective-token check, OR CAP names mapped onto token LUIDs) -- a security-model decision expensive to reverse. Verified enforcement blockers to resolve in that redesign: (1) CAP_ALL seeding contaminates ring-3 -- boot shell (`src/kernel/main/boot_desktop.c:722` `task_create`) and NtCreateProcess staging (`src/kernel/nt/nt_process.c:95` `task_create`) build user-destined tasks via `task_create`, not `task_create_user`, so an explicit child ceiling must be threaded before ring-3 publication; (2) non-atomic drop races on SMP -- plain `uint64_t` load/AND/store needs an atomic acquire-load + `fetch_and` acq-rel + a single fork snapshot (SMP-from-day-one); (3) CAP_SET_TIME gate is incomplete + non-reporting -- `NtSetSystemTime`'s non-NULL `PreviousTime` branch calls `KeSetSystemTimeEx` directly (`src/kernel/time/wall_clock.c:912-922`), bypassing `KeSetSystemTime`, and both setters are `void` so a denial cannot return `STATUS_PRIVILEGE_NOT_HELD` (the correct fix is a `void`->`NTSTATUS` change across all setters/callers -- an ABI change, CLAUDE.md stop-and-ask); (4) CAP_REALTIME has a live bypass -- `NtSetInformationProcess(ProcessPriorityClass)` accepts `THREAD_PRIO_REALTIME` with no authorization (`src/kernel/nt/nt_process.c:620-628`) and the scheduler picks the strict-highest runnable priority (`src/kernel/sched/task.c:163-197`), a ring-3 starvation DoS. -> XREF `03-memory-concurrency/TODO-06-scheduler-enhancement.md §4` (items: "RT run queue: a separate fixed-priority queue checked before all `SCHED_NORMAL` queues" at line 130, "Kernel watchdog thread: spawn at `SCHED_FIFO`, `rt_priority = 99`" at line 134, and "`thread_set_sched(tid, class, rt_prio)` -- requires `CAP_SCHED_RT`" at line 133 which also reconciles §6's `CAP_SCHED_FIFO` name to the scheduler domain's `CAP_SCHED_RT`) -- the CAP_REALTIME / priority enforcement + watchdog protection land there. Re-enters when the operator rules on the capability-authority model; the enforcement gates then attach to that single authority.
 
 ## 7. Capability Inheritance and Drop-Only Policy
+
+**Release:** later
 
 Capabilities can be inherited across `fork` / `exec` but can only be dropped, never gained. This makes privilege de-escalation auditable and prevents accidental escalation.
 
@@ -511,6 +517,8 @@ Central cleanup point for all per-process resources when a process terminates. W
 
 ## 15. Process Parenting, Reaping, and Wait Semantics
 
+**Release:** 1
+
 Exit cleanup (§14) frees resources but does not define WHEN exit status is observable, WHO reaps an orphan, or how competing waits serialize. `task_waitpid` today accepts one exact child PID, blocks unconditionally, and immediately reaps (`task.c`), so it cannot support `waitpid(-1)`, `WNOHANG`/`WUNTRACED`/`WCONTINUED`, `waitid`, `wait4` child usage, or subreaper adoption. This is the child-lifecycle contract §14 depends on.
 
 - [/] Process create and exit notifications: nothing under `src/` produces them
@@ -704,6 +712,8 @@ A fourth defect of the same class was filed here 2026-07-27 and split out to §2
 
 ## 20. Page-Table Lifetime Across Reap + fork/exec
 
+**Release:** 1
+
 A live task was observed executing against a REAPED task's PML4 whose frames had been recycled, panicking with `USER_ACCESS_VIOLATION`: free side `vmm_destroy_user_pml4` (`src/kernel/mm/vmm.c:1209`), reap side (`src/kernel/sched/task.c:3479`). Split out of §19 on 2026-07-28 -- same reap-versus-exec lifetime class, but a distinct decision and a distinct repro, so it is owned separately rather than bundled with §19's transactional work.
 
 **Status correction (2026-07-28, measured).** The filing claimed this was "the sole cause of the currently-red `Build Impossible OS` job". That is false. The red run (`051df5e0`) failed on **Run tooling regression pack** -- `build_offload_sections` + `build_offload_type_specific` -- which `eb2af727` fixed by repairing the `_repo_root()` doubled-path bug that had silently disabled the gate; `build.yml` is green at `103a2db8` and after. **The repro no longer reproduces**: three consecutive `CI_PARITY=1 bash scripts/test.sh SUITE=quota QUIET=1` runs on `/usr/bin/qemu-system-x86_64` 8.2.2 with forced TCG -- the exact environment named below -- pass 3342 kernel + 16 user-mode tests with zero `USER_ACCESS_VIOLATION`. Three green runs of a timing-sensitive race are NOT a fix, and no commit claims to have addressed the lifetime question, so the section stays open on the invariant, not the crash.
@@ -742,6 +752,8 @@ A live task was observed executing against a REAPED task's PML4 whose frames had
 ---
 
 ## 21. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 

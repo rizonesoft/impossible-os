@@ -54,6 +54,8 @@ title: "TODO-02 -- NTFS Read/Write Driver"
 
 ## 1. B+ Tree Mutation Audit + Journaling
 
+**Release:** later
+
 Audit `ntfs_index_insert()` and `ntfs_index_delete()` for split/merge completeness. Ensure all tree mutations are logged via the existing `$LogFile` journal engine and that `$BITMAP` is updated on every INDX buffer alloc/free.
 
 **Files:** `src/kernel/fs/ntfs/ntfs_index_insert.c` (extend), `src/kernel/fs/ntfs/ntfs_index_delete.c` (extend), `src/kernel/fs/ntfs/ntfs_index_helpers.c` (extend)
@@ -70,6 +72,8 @@ Audit `ntfs_index_insert()` and `ntfs_index_delete()` for split/merge completene
 - [ ] Commit: `"fs/ntfs: B+ tree mutation -- split cascade, merge, $BITMAP, full journal coverage"`
 
 ## 2. Write Data Path Wiring
+
+**Release:** later
 
 Wire `ntfs_write_data()` and `ntfs_truncate()` from `ntfs_data_write.c` into `ntfs_vfs.c`'s VFS operation table. Confirm all cluster allocation and `$DATA` attribute extension are journaled.
 
@@ -91,6 +95,8 @@ Wire `ntfs_write_data()` and `ntfs_truncate()` from `ntfs_data_write.c` into `nt
 - [ ] Commit: `"fs/ntfs: wire write/truncate into VFS, dirty-on-write flag, clean unmount"`
 
 ## 3. NTFS Volume Initialiser
+
+**Release:** later
 
 Implement `ntfs_format(blkdev, label, cluster_size)` to create a mountable NTFS volume with VBR, `$MFT`, `$MFTMirr`, all 16 system files, and `$Bitmap`.
 
@@ -117,6 +123,8 @@ Implement `ntfs_format(blkdev, label, cluster_size)` to create a mountable NTFS 
 
 ## 4. `$Secure` Security Stream
 
+**Release:** later
+
 Implement `$Secure` stream write support: initialise `$SDS`/`$SDH`/`$SII` B+ tree indexes during format, and stamp a default security descriptor (`Everyone:Full-Control`) on each newly created file.
 
 **Files:** `src/kernel/fs/ntfs/ntfs_secure.c` (new), `include/kernel/fs/ntfs_internal.h` (extend), `src/kernel/fs/ntfs/ntfs_metadata.c` (fill stub at line ~312)
@@ -133,6 +141,8 @@ Implement `$Secure` stream write support: initialise `$SDS`/`$SDH`/`$SII` B+ tre
 - [ ] Commit: `"fs/ntfs: $Secure -- $SDS/$SDH/$SII streams, default SD on file create, security_id lookup"`
 
 ## 5. Dirty Volume Recovery Wiring
+
+**Release:** later
 
 Wire `ntfs_recovery_replay()` (which already exists in `ntfs_recovery.c`) into the `ntfs_vfs.c` mount path so a dirty volume is automatically recovered before returning a VFS handle.
 
@@ -158,6 +168,8 @@ Wire `ntfs_recovery_replay()` (which already exists in `ntfs_recovery.c`) into t
 
 ## 6. NTFS Format + Crash + Replay Test
 
+**Release:** later
+
 Extend `ntfs_test.c` with an end-to-end scenario: format a 64 MiB in-memory image, write/read/rename/delete 100 files across all size classes, simulate a crash, verify journal replay, and confirm no corruption via an fsck-equivalent walk.
 
 **Files:** `src/kernel/fs/ntfs/ntfs_test.c` (extend)
@@ -178,6 +190,8 @@ Extend `ntfs_test.c` with an end-to-end scenario: format a 64 MiB in-memory imag
 
 ## 7. NTFS directory walks that lose blocks, and nodes a handle holds
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **User impact:** a large folder whose index blocks could not be read listed as empty, and the seventeenth file looked up reused the node of a file still open.
@@ -193,6 +207,8 @@ Filed from round 3 of the `02-kernel-core/TODO-12-native-api-ssdt.md` section 35
 ---
 
 ## 8. NTFS damage, growth and recovery
+
+**Release:** 1
 
 > **Spawned-by:** root
 

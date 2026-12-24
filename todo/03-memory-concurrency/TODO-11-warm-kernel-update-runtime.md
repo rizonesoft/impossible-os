@@ -45,6 +45,8 @@ Ship the runtime machinery that uses the warm-kernel-update handoff ABI from [01
 
 ## 1. Outgoing-Kernel Staging Area + Folio Preservation
 
+**Release:** later
+
 Carve a preserved-memory region from the PMM, mark its pages as non-reclaimable in the boot_info `boot_mmap[]` under `BOOT_MMAP_WARM_UPDATE` or `EfiUnacceptedMemoryType`, populate a `BOOT_PAYLOAD_WARM_UPDATE_STATE` descriptor pointing at the region, and tell PMM that the folios belonging to user processes are to be preserved (not freed) at shutdown.
 
 - [ ] Give a staged extent PROVENANCE the incoming kernel can read, rather than relying on the `BOOT_MMAP_WARM_UPDATE` map type alone.
@@ -60,6 +62,8 @@ Carve a preserved-memory region from the PMM, mark its pages as non-reclaimable 
 
 ## 2. Per-Subsystem Quiesce Callback Registry
 
+**Release:** later
+
 Register per-subsystem quiesce callbacks (VFS, net, block I/O, IPC, device drivers, scheduler) that the warm-update outgoing path invokes in a defined order so each subsystem can publish its continuation blob or veto the update with a failure reason. Depends on TODO-06's scheduler for safe callback dispatch.
 
 - [ ] Stub: to be filled when §2 lands.
@@ -70,6 +74,8 @@ Register per-subsystem quiesce callbacks (VFS, net, block I/O, IPC, device drive
 ---
 
 ## 3. VFS Writeback + FD Table Serialize
+
+**Release:** later
 
 Flush dirty VFS pages to stable storage and serialize the per-task file-descriptor table (fd -> `struct file *` + offset + flags) into a continuation blob so the incoming kernel can reattach open files without user-visible disruption. Standalone work; no blocking dep.
 
@@ -82,6 +88,8 @@ Flush dirty VFS pages to stable storage and serialize the per-task file-descript
 
 ## 4. Scheduler Drain + Thread Freeze
 
+**Release:** later
+
 Drain per-CPU runqueues to a quiescent state and freeze all non-kernel threads at safe points (syscall boundary or uninterruptible sleep boundary; never mid-kernel-lock) so the kexec jump sees a known-thread-state snapshot. Depends on §2 so the scheduler quiesce callback can fire in the right order.
 
 - [ ] Stub: to be filled when §4 lands.
@@ -92,6 +100,8 @@ Drain per-CPU runqueues to a quiescent state and freeze all non-kernel threads a
 ---
 
 ## 5. Kexec-Equivalent Jump Into New Kernel Image
+
+**Release:** later
 
 Jump into the new kernel image in-place (no firmware reset) with a handoff descriptor pointing at the preserved-memory region + continuation blobs. Depends on §1..§4: staging area must exist, subsystems must be quiesced, VFS flushed, scheduler drained.
 
@@ -104,6 +114,8 @@ Jump into the new kernel image in-place (no firmware reset) with a handoff descr
 
 ## 6. Incoming-Kernel Reattach Path (Splice Memory, Restore)
 
+**Release:** later
+
 Incoming kernel's Phase 0 reattach path: splice the preserved folios into the new PMM's reserved set (not freed), walk `BOOT_WARM_UPDATE_CONT_*` flags to drive per-subsystem restore callbacks, and fail-closed to cold init if any required continuation bit is unrecognized. Depends on TODO-01 §14 ABI contract (already shipped).
 
 - [ ] Stub: to be filled when §6 lands.
@@ -114,6 +126,8 @@ Incoming kernel's Phase 0 reattach path: splice the preserved folios into the ne
 ---
 
 ## 7. Live-Update Syscall + nt_live_update SSDT Entry
+
+**Release:** later
 
 Syscall interface (`nt_live_update`) with an SSDT entry that user-space privileged callers can invoke to trigger a warm kernel update from a signed `C:\System32\kernel.exe`. Depends on §5 (jump) and §6 (reattach).
 

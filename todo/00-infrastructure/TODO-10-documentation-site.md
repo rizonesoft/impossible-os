@@ -1512,6 +1512,8 @@ Promotion of two review classes into automation under the reviewer-to-automation
 
 ## 34. Links to SDK, Brand and Fonts
 
+**Release:** later
+
 > **Spawned-by:** root
 > **Requested-by:** impossible/fonts 1797369218033099-8182a9 (Fonts D01 T01 section 4 waits on both Fonts website links)
 

@@ -54,6 +54,8 @@ title: "TODO-17 -- Isotone"
 
 ## 1. Isotone Source Import and Provenance
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- source import and licence records, it draws nothing
@@ -76,6 +78,8 @@ Isotone is developed in its own repository and proved on Windows first. It is im
 
 ## 2. Isotone Boundary Check on Import
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- a check over source and a built file, it draws nothing
@@ -91,6 +95,8 @@ An Isotone program may call Windows only through Impossible SDK. The SDK checks 
 **Test checkpoint:** `bash scripts/test-isotone.sh --boundary` prints `isotone: boundary OK (tier N)` and exits 0; a planted source file that includes `<windows.h>` makes it exit 1 naming that file.
 
 ## 3. Isotone Build with the SDK Toolchain
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -109,6 +115,8 @@ Isotone is built from the imported tree with the pinned SDK toolchain (`toolchai
 **Test checkpoint:** `bash scripts/build.sh` ends with `=== BUILD OK ===`; the log prints `isotone: <exe> hash matches the release` for each executable; changing one byte of an imported source file makes the hash comparison fail.
 
 ## 4. Isotone App on Impossible OS
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -129,6 +137,8 @@ This section runs Isotone on its CPU path, which every GPU feature has; §5 adds
 
 ## 5. Isotone Canvas on the GPU Tier
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Needs:** third-party
@@ -143,6 +153,8 @@ This section runs Isotone on its CPU path, which every GPU feature has; §5 adds
 **Test checkpoint:** the serial log contains `isotone: canvas gpu` with the GPU path and `isotone: canvas cpu` when the device is refused; both paths produce the same canvas picture within Isotone's tolerance. Test on: QEMU TCG and KVM; the GPU leg on the software rasterizer first.
 
 ## 6. Isotone Conformance and Performance
+
+**Release:** later
 
 > **Spawned-by:** root
 

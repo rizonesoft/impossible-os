@@ -32,24 +32,27 @@ title: "TODO-14 -- Network Drivers"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                     | Depends On                          | Status |
-| --- | :---: | ----------------------------------------------- | ----------------------------------- | :----: |
-| 💎  |   1   | §1 License tracking -- `LICENSES/`, `NOTICE.md` | none (create before porting begins) |  [ ]   |
-| 💎  |   2   | §2 Intel e1000 module                           | TODO-05 module loader, §1           |  [ ]   |
-| 💎  |   3   | §3 VirtIO-net module                            | TODO-05 module loader, VirtIO core  |  [ ]   |
-| 💎  |   4   | §4 RTL8169/RTL8111 gigabit module               | TODO-05 module loader, §1           |  [ ]   |
-| 💎  |   5   | §5 Intel igc (I225/I226 2.5 GbE) module         | TODO-05 module loader, §1           |  [ ]   |
-| 💎  |   6   | §6 RTL8125 2.5 GbE module                       | TODO-05 module loader, §1           |  [ ]   |
-| 💎  |   7   | §7 Network driver test suite                    | §2–§6 all complete                  |  [ ]   |
-| 💎  |   8   | §8 WiFi 802.11 MAC layer stub                   | none (infrastructure only)          |  [ ]   |
-| 💎  |   9   | §9 Intel iwlwifi stub (P4 stretch)              | §8                                  |  [ ]   |
-| 💎  |  10   | §10 Realtek rtw89 stub (P4 stretch)             | §8                                  |  [ ]   |
+| ⭐  | Order | Deliverable                                      | Depends On                          | Status |
+| --- | :---: | ------------------------------------------------ | ----------------------------------- | :----: |
+| 💎  |   1   | §1 License tracking -- `LICENSES/`, `NOTICE.md`  | none (create before porting begins) |  [ ]   |
+| 💎  |   2   | §2 Intel e1000 module                            | TODO-05 module loader, §1           |  [ ]   |
+| 💎  |   3   | §3 VirtIO-net module                             | TODO-05 module loader, VirtIO core  |  [ ]   |
+| 💎  |   4   | §4 RTL8169/RTL8111 gigabit module                | TODO-05 module loader, §1           |  [ ]   |
+| 💎  |   5   | §5 Intel igc (I225/I226 2.5 GbE) module          | TODO-05 module loader, §1           |  [ ]   |
+| 💎  |   6   | §6 RTL8125 2.5 GbE module                        | TODO-05 module loader, §1           |  [ ]   |
+| 💎  |   7   | §7 Network driver test suite                     | §2–§6 all complete                  |  [ ]   |
+| 💎  |   8   | §8 WiFi 802.11 MAC layer stub                    | none (infrastructure only)          |  [ ]   |
+| 💎  |   9   | §9 Intel iwlwifi stub (P4 stretch)               | §8                                  |  [ ]   |
+| 💎  |  10   | §10 Realtek rtw89 stub (P4 stretch)              | §8                                  |  [ ]   |
+| 💎  |  11   | §11 Intel PCI Express gigabit (82574, I217-I219) | §2                                  |  [ ]   |
 
 > All rows are 💎 parity: Windows 11 ships inbox drivers for all listed NICs; Linux ships them in `drivers/net/ethernet/`. The differentiator is delivery as proper `.kmod` files loaded by the Impossible OS module system, proving end-to-end loadable-module infrastructure with real network hardware.
 
 ---
 
 ## 1. License Tracking
+
+**Release:** 1
 
 Create `LICENSES/` with the BSD-2-Clause and MIT license texts, and `NOTICE.md` with a table of every ported file, upstream source, and SPDX identifier. Must be in place before any porting work begins.
 
@@ -71,6 +74,8 @@ Create `LICENSES/` with the BSD-2-Clause and MIT license texts, and `NOTICE.md` 
 
 ## 2. Intel e1000 Module
 
+**Release:** 1
+
 Port the Intel e1000 driver (BSD-2 source; SerenityOS reference) as a loadable `.kmod`. PCI match on common VirtualBox/QEMU e1000 device IDs. 16-entry TX+RX descriptor rings. IRQ handler drains RX descriptors into `net_rx()`.
 
 **Files:** `src/modules/e1000/e1000.c` (new), `include/kernel/drivers/e1000.h` (new)
@@ -78,7 +83,7 @@ Port the Intel e1000 driver (BSD-2 source; SerenityOS reference) as a loadable `
 > [!NOTE]
 > VirtualBox default NIC is `Intel PRO/1000 MT Desktop (82540EM)` = PCI `{0x8086, 0x100E}`. QEMU default e1000 = `{0x8086, 0x100E}`. Server variant for real hardware = `{0x8086, 0x100F}`.
 
-- [ ] PCI match table: `{ 0x8086, 0x100E }`, `{ 0x8086, 0x100F }`, `{ 0x8086, 0x153A }`, `{ 0x8086, 0x10D3 }` (I217-LM)
+- [ ] PCI match table: `{ 0x8086, 0x100E }` (82540EM), `{ 0x8086, 0x100F }` (82545EM); the PCI Express parts (82574L, I217 to I219) are §11
 - [ ] BAR0 MMIO map via `vmm_map_mmio(bar0_addr, 128*1024, PAGE_NO_CACHE)`
 - [ ] MAC address: try `RAL`/`RAH` registers first; fall back to EEPROM read via EERD (`EECD` bit-bang)
 - [ ] Allocate 16-entry TX descriptor ring + 16 × 2 KiB TX buffers (physically contiguous); write `TDBAL`/`TDBAH`/`TDLEN`/`TDH`/`TDT`
@@ -92,6 +97,8 @@ Port the Intel e1000 driver (BSD-2 source; SerenityOS reference) as a loadable `
 - [ ] Commit: `"modules: Intel e1000 -- 16-entry TX/RX rings, IRQ drain, VirtualBox default NIC"`
 
 ## 3. VirtIO-net Module
+
+**Release:** later
 
 Port VirtIO-net as a loadable module reusing the existing VirtIO transport (`virtio.c`). RX queue 0 pre-populated with descriptors; TX queue 1 sends with kick. MAC from VirtIO config space.
 
@@ -112,6 +119,8 @@ Port VirtIO-net as a loadable module reusing the existing VirtIO transport (`vir
 
 ## 4. RTL8169 / RTL8111 Gigabit Module
 
+**Release:** 1
+
 Port the RTL8169 gigabit driver as a loadable module using FreeBSD `re(4)` (BSD-2) as reference. DMA descriptor rings. Covers RTL8169, RTL8110, RTL8168, RTL8111 (8111 is the most common onboard NIC in 2015–2020 motherboards).
 
 **Files:** `src/modules/rtl8169/rtl8169.c` (new), `include/kernel/drivers/rtl8169.h` (new)
@@ -130,6 +139,8 @@ Port the RTL8169 gigabit driver as a loadable module using FreeBSD `re(4)` (BSD-
 
 ## 5. Intel igc (I225 / I226 2.5 GbE) Module
 
+**Release:** 1
+
 Port the igc driver for Intel I225-V and I226-V (2.5 GbE) NICs, common on modern consumer and workstation motherboards. FreeBSD `igc(4)` BSD-2 as reference. P3 priority (newer hardware; skip in emulated environments).
 
 **Files:** `src/modules/igc/igc.c` (new), `include/kernel/drivers/igc.h` (new)
@@ -146,6 +157,8 @@ Port the igc driver for Intel I225-V and I226-V (2.5 GbE) NICs, common on modern
 
 ## 6. RTL8125 2.5 GbE Module
 
+**Release:** 1
+
 Port RTL8125 2.5 GbE as a loadable module. Common on AM5 and Intel 12th-gen+ motherboards. FreeBSD `re(4)` extended variant as reference.
 
 **Files:** `src/modules/rtl8125/rtl8125.c` (new), `include/kernel/drivers/rtl8125.h` (new)
@@ -161,6 +174,8 @@ Port RTL8125 2.5 GbE as a loadable module. Common on AM5 and Intel 12th-gen+ mot
 - [ ] Commit: `"modules: RTL8125 2.5GbE -- 32-byte descriptors, single TX queue, FreeBSD re(4) port"`
 
 ## 7. Network Driver Test Suite
+
+**Release:** later
 
 Verify all five NIC modules end-to-end: each NIC sends an ARP request and receives an ARP reply, then `ping 8.8.8.8` (or gateway) succeeds. Document the QEMU command lines.
 
@@ -180,6 +195,8 @@ Verify all five NIC modules end-to-end: each NIC sends an ARP request and receiv
 
 ## 8. WiFi 802.11 MAC Layer Stub
 
+**Release:** later
+
 Define the `wifi_mac_t` abstraction and station-mode state machine (DISCONNECTED → SCANNING → ASSOCIATING → ASSOCIATED). Provide WPA2-PSK handshake stubs. No firmware or supplicant implementation -- stub hooks only.
 
 **Files:** `include/kernel/net/wifi_mac.h` (new), `src/kernel/net/wifi_mac.c` (new)
@@ -197,6 +214,8 @@ Define the `wifi_mac_t` abstraction and station-mode state machine (DISCONNECTED
 
 ## 9. Intel iwlwifi Stub (P4 Stretch)
 
+**Release:** later
+
 Register an iwlwifi PCI device stub against the WiFi MAC layer. Clean-room implementation from Intel firmware interface public spec -- **not** derived from the Linux GPL driver.
 
 **Files:** `src/modules/iwlwifi/iwlwifi_stub.c` (new)
@@ -212,6 +231,8 @@ Register an iwlwifi PCI device stub against the WiFi MAC layer. Clean-room imple
 
 ## 10. Realtek rtw89 Stub (P4 Stretch)
 
+**Release:** later
+
 Register an rtw89 PCI device stub against the WiFi MAC layer. Clean-room. Covers RTL8852AE (Wi-Fi 6) and RTL8852BE.
 
 **Files:** `src/modules/rtw89/rtw89_stub.c` (new)
@@ -224,6 +245,27 @@ Register an rtw89 PCI device stub against the WiFi MAC layer. Clean-room. Covers
 - [ ] `wifi_register_device(&rtw89_stub_ops)`
 - [ ] Add to `NOTICE.md` (clean-room)
 - [ ] Commit: `"modules: rtw89 stub -- RTL8852AE/BE PCI detection, wifi_mac_t registration (P4)"`
+
+## 11. Intel PCI Express Gigabit (82574L, I217, I218, I219)
+
+**Release:** 1
+
+> **Spawned-by:** root
+
+The wired controller inside most Intel office PCs and laptops from 2013 on is an I217, I218 or I219, part of the chipset. It keeps the registers of §2 but not its bring-up: the PHY is shared with the management engine, it can be asleep in an ultra-low-power state, and the MAC address comes from the chipset's flash. A driver for the old cards alone finds the device and never gets a link. I225 and I226 are §5.
+
+**Files:** `src/modules/e1000/` (extend; the shared bring-up code of FreeBSD's `sys/dev/e1000` is BSD-3-Clause and is evaluated for vendoring first)
+
+- [ ] PCI match table for 82574L (`0x10D3`), I217 (`0x153A`, `0x153B`), I218 and I219, taken from the FreeBSD table with the generation of each
+- [ ] Per-generation bring-up: the software and firmware semaphore before any PHY access, leaving the ultra-low-power state, the K1 and link-stall settings each generation needs
+- [ ] MAC address and settings from the chipset's flash, with its checksum; a bad checksum is logged and the address in the registers is used
+- [ ] Link changes by interrupt: a cable pulled and put back, at 10, 100 and 1000 Mbit/s, and after sleep
+- [ ] Tests: the matching of every listed ID, the flash checksum over fixtures, and the whole path on QEMU's `-device e1000e` (82574L); I217 to I219 have no emulator, so their link is checked on real hardware
+- [ ] Commit: `"modules: Intel PCI Express gigabit, 82574L and I217 to I219"`
+
+**Test checkpoint:** with `-device e1000e` the guest gets an address by DHCP and reaches the gateway; on a PC with an I217 to I219 the link comes up within 5 s of the cable going in.
+
+---
 
 ## OS Comparison
 

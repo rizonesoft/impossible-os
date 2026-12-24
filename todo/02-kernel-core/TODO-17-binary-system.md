@@ -255,6 +255,8 @@ Every loaded executable and shared library must be registered in the per-process
 
 ## 7. PE32+ Header Parser
 
+**Release:** 1
+
 - [x] Create `src/kernel/pe.c` + `include/kernel/pe.h` -- PE32+ structures with static asserts at exact Windows offsets, unaligned-safe read helpers, registered as `PE32+` format in exec dispatcher (MZ 2-byte magic)
 - [x] Define PE structures: `pe_dos_header_t` (64 bytes), `pe_coff_header_t` (20 bytes), `pe_optional_header64_t` (240 bytes, 16 DataDirectory entries), `pe_section_header_t` (40 bytes) -- all with offset/size static asserts
 - [x] Implement `pe_validate(data, size)` returning `pe_validate_result_t` with zero-copy pointers into data buffer:
@@ -285,6 +287,8 @@ Every loaded executable and shared library must be registered in the per-process
 
 ## 8. PE32+ Section Loader + `.pdata` Registration
 
+**Release:** 1
+
 - [x] Parse section headers; for each section: allocate physical frames via `pmm_alloc_frame()`, map at `ImageBase + VirtualAddress` via `vmm_map_page()`, copy `SizeOfRawData` bytes via identity map, zero-fill remainder. Permissions from Characteristics: `MEM_WRITE` -> `VMM_FLAG_WRITABLE`, `!MEM_EXECUTE` -> `VMM_FLAG_NX`. ImageBase validated >= 0x1000000, overflow checked.
 - [x] Map PE headers (`SizeOfHeaders`) at ImageBase for runtime introspection -- allocated pages, copied via identity map, mapped read-only with User bit
 - [x] Parse DataDirectory entry 3 (`IMAGE_DIRECTORY_ENTRY_EXCEPTION`): extract `.pdata` RVA and size, compute VA as `ImageBase + pdata_rva`, register with module list (§6). `RtlLookupFunctionEntry` (→ XREF TODO-23 §6) can find unwind data via `exec_find_module_by_pc()`.
@@ -306,6 +310,8 @@ Every loaded executable and shared library must be registered in the per-process
 > **Note:** 2026-11-07, Deferred stamp retired, three items reopened. Core SHIPPED (section map with `Characteristics`-derived R/W/NX perms, header map, DataDirectory[3] `.pdata` register, module-list registration, format-agnostic `task_exec`; 3 unit tests). Two items deferred: `NtQuerySection(SectionImageInformation)` (blocked -- PE loader must expose optional-header fields to the section layer) and per-process PML4 mapping (blocked on the same per-process cr3/`vmm_map_pages` architectural prerequisite as §2, so PE sections stop mutating shared `kernel_pml4`). -> XREF: `TODO-12-native-api-ssdt.md` §18 Accepted (SectionImageInformation); per-process PML4 (item: "Map PE images into a per-process PML4 instead of the shared `kernel_pml4`" at line 249).
 
 ## 9. PE32+ Import Table Resolver (Win32 Dispatch)
+
+**Release:** 1
 
 This bridges PE executables to the Impossible OS Win32 API -- every `CreateFile`, `ReadFile`, and `WriteFile` call in a PE binary flows through here.
 
@@ -392,6 +398,8 @@ Modern PE binaries carry an `IMAGE_LOAD_CONFIG_DIRECTORY64` (DataDirectory entry
 **Test checkpoint:** Serial log shows `"pe: CFG bitmap: <N> valid targets"` for CFG-instrumented PE. Shows `"pe: security cookie initialized"`. Legacy PE without Load Config shows `"pe: no Load Config -- legacy binary"`. `POST16(0xD814)` on entry, `POST16(0xD815)` after CFG bitmap populated. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 13. `elf2eif` Host-Side Converter
+
+**Release:** 1
 
 Standard developer workflow: `clang-19 → ld.lld → elf2eif` -- no custom compiler required.
 

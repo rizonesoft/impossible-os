@@ -76,6 +76,8 @@ title: "TODO-01 -- Web Browser"
 
 ## 1. Text-Only Browser (Phase 1)
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -86,6 +88,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 2. HTML Tokenizer + DOM Tree
+
+**Release:** later
 
 **Moved:** browser
 
@@ -98,6 +102,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 3. Layout Engine (Block + Inline Flow)
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -108,6 +114,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 4. CSS Parser + Cascade (Stretch)
+
+**Release:** later
 
 **Moved:** browser
 
@@ -120,6 +128,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 5. JavaScript Engine (Long-Term Stretch)
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -131,6 +141,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 6. Alternative: NetSurf / Dillo Port Evaluation
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -141,6 +153,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 7. Browser Chrome
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -155,6 +169,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 8. Browser Settings + History + Cookie Jar
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -163,6 +179,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: browser brings Browser Settings + History + Cookie Jar"`
 
 ## 9. Import Browser
+
+**Release:** 1
 
 > **Spawned-by:** root
 

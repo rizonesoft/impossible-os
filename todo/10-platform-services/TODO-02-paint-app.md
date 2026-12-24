@@ -54,6 +54,8 @@ title: "TODO-02 -- Paint App & Image Tools"
 
 ## 1. Canvas & Viewport
 
+**Release:** later
+
 **Moved:** paint
 
 Built in Paint, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -62,6 +64,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 - [ ] Commit: `"imports: paint brings Canvas & Viewport"`
 
 ## 2. Drawing Tools
+
+**Release:** later
 
 **Moved:** paint
 
@@ -72,6 +76,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 
 ## 3. Color System
 
+**Release:** later
+
 **Moved:** paint
 
 Built in Paint, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -80,6 +86,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 - [ ] Commit: `"imports: paint brings Color System"`
 
 ## 4. Undo/Redo
+
+**Release:** later
 
 **Moved:** paint
 
@@ -90,6 +98,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 
 ## 5. File Operations
 
+**Release:** later
+
 **Moved:** paint
 
 Built in Paint, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -98,6 +108,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 - [ ] Commit: `"imports: paint brings File Operations"`
 
 ## 6. Selection Tool (Stretch)
+
+**Release:** later
 
 **Moved:** paint
 
@@ -108,6 +120,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 
 ## 7. Zoom & Resize (Stretch)
 
+**Release:** later
+
 **Moved:** paint
 
 Built in Paint, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -116,6 +130,8 @@ Built in Paint, where the items of this section are kept in `docs/os-roadmap`. T
 - [ ] Commit: `"imports: paint brings Zoom & Resize (Stretch)"`
 
 ## 8. Import Paint
+
+**Release:** later
 
 > **Spawned-by:** root
 

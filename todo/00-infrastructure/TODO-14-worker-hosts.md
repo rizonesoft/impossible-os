@@ -57,6 +57,8 @@ title: "TODO-14 -- Worker Hosts"
 
 ## 2. bosun-srv: provisioning, zram and the toolchain
 
+**Release:** later
+
 > **Spawned-by:** root
 > **User impact:** a worker host the session cannot rebuild from the repository drifts from the main host and fails gates the main host passes.
 
@@ -72,6 +74,8 @@ Done by the session over ssh, as a checked-in script (`scripts/hosts/provision.s
 
 ## 3. conclave-srv: zram, toolchain and a memory fence around Conclave
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Needs:** operator
@@ -85,6 +89,8 @@ The same provisioning as section 2, plus a limit that keeps suites off Conclave'
 - [ ] A check reads Conclave's health (its services running and the judge answering) before and after a suite runs, and the watcher digest reports it
 
 ## 4. Suites run on a worker host through a remote runner
+
+**Release:** later
 
 > **Spawned-by:** root
 > **User impact:** the runner and pre-push suites are the heaviest load on the main host; each control-plane push spent about 40 minutes in them on 2026-12-08.
@@ -113,6 +119,8 @@ Phase 3 of the plan.
 > **Deferred:** Removed with the lane system (operator 2026-12-16, Q160): main builds everything and the code these items name is gone; revivable from git history -> XREF: 00-infrastructure/TODO-11-lanes-and-integration.md §61 (item: "The lane code goes: `lanes.py`, `lane_bus.py`, `lane.sh`, `lane-desktop.sh`, `lane_registry.py`, `lane5/`, `mechanics/`, the lane map and registry, their hooks, tests, prompts and docs")
 
 ## 6. The Azure Windows 11 reference VM and the inventory capture's Linux home
+
+**Release:** later
 
 > **Spawned-by:** root
 

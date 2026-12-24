@@ -71,6 +71,8 @@ A `docs/architecture/gpu-compositor-plan.md` document that recommends VirtIO-GPU
 
 ## 1. GPU Access Strategy Options
 
+**Release:** later
+
 > Survey three access paths; recommend the one feasible within 12 months.
 
 - [ ] **Option A -- VirtIO-GPU (recommended first step)**:
@@ -104,6 +106,8 @@ A `docs/architecture/gpu-compositor-plan.md` document that recommends VirtIO-GPU
 
 ## 2. TinyGL → Mesa lavapipe Upgrade Research
 
+**Release:** later
+
 > Assesses upgrade path from TinyGL (OpenGL 1.1) to Mesa lavapipe (CPU Vulkan, no GPU
 > required). TinyGL baseline is specced in `TODO-12 §8`.
 
@@ -135,6 +139,8 @@ A `docs/architecture/gpu-compositor-plan.md` document that recommends VirtIO-GPU
 
 ## 3. Display Engine Research (AMD DCN + Intel Arc)
 
+**Release:** later
+
 > Documentation-only section. Surveys required firmware, register access patterns, and
 > open-source reference for eventual bare-metal GPU display programming.
 
@@ -163,6 +169,8 @@ A `docs/architecture/gpu-compositor-plan.md` document that recommends VirtIO-GPU
 ---
 
 ## 4. Vulkan Kernel Driver Architecture
+
+**Release:** later
 
 > Novel: first GPU memory management subsystem in Impossible OS. Defines the
 > kernel-userspace GPU API boundary, GPU-visible memory allocator separate from PMM,
@@ -199,6 +207,8 @@ A `docs/architecture/gpu-compositor-plan.md` document that recommends VirtIO-GPU
 ---
 
 ## 5. Compositor GPU Path Design
+
+**Release:** later
 
 > Novel architectural redesign: replace CPU `wm_composite()` + `gfx_blit()` with GPU
 > texture management + single-pass GPU composite. Requires careful dirty tracking to
@@ -240,6 +250,8 @@ A `docs/architecture/gpu-compositor-plan.md` document that recommends VirtIO-GPU
 ---
 
 ## 6. Research Deliverables
+
+**Release:** later
 
 **Source:** `docs/architecture/gpu-compositor-plan.md`
 

@@ -79,6 +79,8 @@ Every GUI process has a per-thread MSG ring buffer (1000 entries). `GetMessage` 
 
 ## 1. Win32 Subsystem Architecture + Message Queue
 
+**Release:** 1
+
 > Novel CSRSS-style architecture: per-thread ring-buffer MSG queue bridging user-mode
 > Win32 calls and the kernel WM event loop. No prior Impossible OS per-thread message
 > queue exists (only the WM's internal event list).
@@ -128,6 +130,8 @@ process in future iteration)
 ---
 
 ## 2. Window Class Registry + Built-in Classes
+
+**Release:** 1
 
 **Source:** `src/user/csrss/class_registry.c`; header `include/win32/class_registry.h`
 
@@ -182,6 +186,8 @@ process in future iteration)
 
 ## 3. WndProc Dispatch + DefWindowProc
 
+**Release:** 1
+
 **Source:** `src/user/csrss/dispatch.c`
 
 - [ ] **`DispatchMessage(const MSG *msg)`**:
@@ -212,6 +218,8 @@ process in future iteration)
 ---
 
 ## 4. Win32 Painting Model (HDC + Dirty Rect)
+
+**Release:** 1
 
 > Novel: maps Win32 HDC to compositor `gfx_surface_t`; integrates dirty-rect tracking
 > with the WM compositor update cycle. No prior Impossible OS HDC model exists.
@@ -252,6 +260,8 @@ process in future iteration)
 
 ## 5. Message Filters + Accelerator Tables
 
+**Release:** 1
+
 **Source:** `src/user/csrss/translate.c`
 
 - [ ] **`TranslateMessage(const MSG *msg)`** full implementation:
@@ -276,6 +286,8 @@ process in future iteration)
 
 ## 6. Window Subclassing + Property Store
 
+**Release:** 1
+
 **Source:** `src/user/csrss/subclass.c`
 
 - [ ] **`SetWindowLongPtrA(hwnd, index, value)`**:
@@ -299,6 +311,8 @@ process in future iteration)
 ---
 
 ## 7. Inter-Process Window Messaging
+
+**Release:** 1
 
 > Novel cross-process mechanism: kernel IPC pipe for `SendMessage` synchronous reply;
 > kernel-allocated shared buffer for `WM_COPYDATA`. Security-sensitive.
@@ -330,6 +344,8 @@ process in future iteration)
 
 ## 8. Common Dialog Boxes
 
+**Release:** 1
+
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
 **Source:** `src/user/csrss/comdlg.c`; header `include/win32/comdlg.h`
@@ -354,6 +370,8 @@ process in future iteration)
 ---
 
 ## 9. Win11 Visual Opt-In Surface: `dwmapi`, `uxtheme`, Personalization Broadcast
+
+**Release:** later
 
 > **Spawned-by:** root
 

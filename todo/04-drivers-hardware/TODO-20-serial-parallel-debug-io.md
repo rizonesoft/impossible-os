@@ -43,11 +43,15 @@ title: "TODO-20 -- Serial, Parallel, GPIO/SPI & Debug I/O Devices"
 
 ## 1. Runtime COM Device Model
 
+**Release:** later
+
 - [ ] Define `serial_port_t` with name, transport, IRQ, baud, line status, owner, and capabilities.
 - [ ] Expose `COM1`/`COM2` style aliases and stable device paths.
 - [ ] Commit: `"drivers/serial: runtime COM device model"`
 
 ## 2. UART 16550A Cleanup
+
+**Release:** later
 
 - [ ] Separate early boot polled serial from runtime interrupt-driven UART mode.
 - [ ] Add FIFOs, line settings, modem status, and error counters.
@@ -60,11 +64,15 @@ title: "TODO-20 -- Serial, Parallel, GPIO/SPI & Debug I/O Devices"
 
 ## 3. PCI Multiport Serial
 
+**Release:** later
+
 - [ ] Detect common PCI serial adapters and map BARs.
 - [ ] Register each port as an independent serial device.
 - [ ] Commit: `"drivers/serial: PCI multiport adapters"`
 
 ## 4. USB CDC-ACM Integration
+
+**Release:** later
 
 - [ ] Consume USB CDC-ACM devices from TODO-10 through the same serial API.
 - [ ] Handle disconnect and reconnect cleanly.
@@ -72,11 +80,15 @@ title: "TODO-20 -- Serial, Parallel, GPIO/SPI & Debug I/O Devices"
 
 ## 5. Ownership Arbitration
 
+**Release:** later
+
 - [ ] Reserve debugger-owned ports while KD is active.
 - [ ] Allow emergency console takeover only through explicit policy.
 - [ ] Commit: `"drivers/serial: debug console ownership"`
 
 ## 6. Parallel/LPT Driver
+
+**Release:** later
 
 - [ ] Support basic SPP/ECP/EPP detection where hardware exists.
 - [ ] Expose LPT devices for printer-class work.
@@ -84,11 +96,15 @@ title: "TODO-20 -- Serial, Parallel, GPIO/SPI & Debug I/O Devices"
 
 ## 7. GPIO Framework
 
+**Release:** later
+
 - [ ] Define GPIO controller ops, pin descriptors, direction, value, interrupt, and debounce APIs.
 - [ ] Support ACPI GPIO resource discovery.
 - [ ] Commit: `"drivers: GPIO controller framework"`
 
 ## 8. SPI Framework
+
+**Release:** later
 
 - [ ] Define SPI controller and device ops with mode, speed, chip select, and transfer lists.
 - [ ] Support ACPI-enumerated SPI peripherals.
@@ -96,11 +112,15 @@ title: "TODO-20 -- Serial, Parallel, GPIO/SPI & Debug I/O Devices"
 
 ## 9. Industrial I/O Diagnostics
 
+**Release:** later
+
 - [ ] Add `serial list`, `gpio list`, and `spi list` shell diagnostics.
 - [ ] Add Device Manager nodes and health counters.
 - [ ] Commit: `"drivers: industrial IO diagnostics"`
 
 ## 10. Tests
+
+**Release:** later
 
 - [ ] QEMU serial loopback and USB CDC fixture.
 - [ ] Bare-metal COM adapter smoke tests.

@@ -59,6 +59,8 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 
 ## 1. Extension-to-App Mapping
 
+**Release:** 1
+
 `file_assoc_get_app(ext)` reads `HKCR\.{ext}\(Default)` → prog ID → `HKCR\{progid}\shell\open\command`. `file_assoc_get_icon(ext)` reads `HKCR\.{ext}\DefaultIcon`. `file_assoc_set(ext, app_path)` writes Registry. `file_assoc_open(filepath)` extracts extension, looks up app, calls `task_exec`.
 
 **Files:** `src/desktop/file_assoc.c` (new), `include/desktop/file_assoc.h` (new)
@@ -76,6 +78,8 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 
 ## 2. Default Associations on First Boot
 
+**Release:** 1
+
 Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `notepad.exe`, `.png/.jpg/.bmp/.gif` → `imgview.exe`, `.zip` → `archiver.exe`, `.lnk` → `shortcut_execute()`, `.ttf/.otf/.ttc/.fon` → `fontview.exe`. Write to `HKCR` via `file_assoc_set()`. Guard with `HKLM\SYSTEM\FirstBoot\FileAssocsInit` flag.
 
 **Files:** `src/desktop/file_assoc.c` (extend)
@@ -92,6 +96,8 @@ Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `n
 - [ ] Commit: `"file_assoc: first-boot defaults -- txt/png/zip/lnk/font HKCR entries, FirstBoot guard flag"`
 
 ## 3. Open With Dialog
+
+**Release:** 1
 
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
@@ -112,6 +118,8 @@ Register built-in defaults at first boot: `.txt/.log/.ini/.c/.h/.asm/.md` → `n
 
 ## 4. Shortcut Files (.lnk)
 
+**Release:** 1
+
 INI-format text file: `[Shortcut]`, `Target=`, `Args=`, `Icon=`, `WorkDir=`, `Description=`. `shortcut_parse(path, out)` reads INI fields via VFS. `shortcut_execute(path)` calls `task_exec(target, args)`. `shortcut_create(target, icon, desc, dest_path)` writes INI file.
 
 **Files:** `src/desktop/shortcut.c` (new), `include/desktop/shortcut.h` (new)
@@ -127,6 +135,8 @@ INI-format text file: `[Shortcut]`, `Target=`, `Args=`, `Icon=`, `WorkDir=`, `De
 - [ ] Commit: `"shortcut: INI .lnk format -- shortcut_parse/execute/create, VFS read, task_exec launch"`
 
 ## 5. Desktop Shortcut Integration
+
+**Release:** 1
 
 Desktop renderer detects `.lnk` files; uses `Icon=` field + `Description=` as label. Shortcut arrow overlay (small ↗ glyph in lower-left of icon). Double-click → `shortcut_execute()`. Start Menu reads `.lnk` from `C:\Users\Default\AppData\StartMenu\`. First-boot default shortcuts: Terminal, Notepad, Settings, File Manager.
 
@@ -145,6 +155,8 @@ Desktop renderer detects `.lnk` files; uses `Icon=` field + `Description=` as la
 
 ## 6. Recycle Bin Desktop Icon States
 
+**Release:** 1
+
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
 `ICON_RECYCLE_BIN_EMPTY` (`recycle_bin_empty`) when `trash_count()==0`, `ICON_RECYCLE_BIN_FULL` (`recycle_bin_full`) otherwise. Refresh on every `trash_delete()` / `trash_empty()`. Right-click → context menu: "Open Recycle Bin", "Empty Recycle Bin" (confirm dialog). `HKLM\SYSTEM\Recycle\MaxSize` (default 1 GiB) auto-purges oldest items when over limit.
@@ -161,6 +173,8 @@ Desktop renderer detects `.lnk` files; uses `Icon=` field + `Description=` as la
 - [ ] Commit: `"desktop: Recycle Bin icon states and right-click menu over the TODO-04 trash core"`
 
 ## 7. System Sounds
+
+**Release:** later
 
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
@@ -197,6 +211,8 @@ The sounds are the sets of Impossible Sounds, pinned and installed by `08-graphi
 ---
 
 ## 9. Icon Extraction: EIF SVG and PE ICO Resources
+
+**Release:** 1
 
 > **Spawned-by:** root
 

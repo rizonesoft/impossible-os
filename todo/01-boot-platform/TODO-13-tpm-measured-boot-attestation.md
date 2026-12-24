@@ -314,6 +314,8 @@ title: "TODO-13 -- TPM Measured Boot, PCR Replay & Attestation"
 
 ## 10. Recovery and Mismatch UX
 
+**Release:** later
+
 - [x] Add VPD/boot diagnostics status for verified, no TPM, no baseline, mismatch, and event-log tamper -- `tpm_integrity_status_label()` maps the report to one status word (tamper before baseline; UNKNOWN->`unknown`), wired to a Phase-1 `klog` line.
 - [/] In recovery, explain whether firmware, bootloader, kernel, Secure Boot db, or baseline changed.
   - Parked: `boot_recovery.c` is a boot-failure menu (retry, halt, power off), not a recovery environment. That is `01-boot-platform/TODO-22` §7, an open row carrying the reciprocal item. -> XREF: `01-boot-platform/TODO-22` §7 (item: "Name which measured-boot layer changed when recovery follows a mismatch")
@@ -726,6 +728,8 @@ Split out of §16 on 2026-08-17. §16 could populate the digest the struct alrea
 
 ## 20. BOOTX64.EFI On-Disk Self-Measurement
 
+**Release:** later
+
 > **Spawned-by:** §16 (split)
 
 Split out of §16 on 2026-08-17. Both digests §16 originally consumed measure the KERNEL, so nothing in the corpus identifies the bootloader binary that ran. This section produces that digest. Restored during the deduplication pass that dropped §16's two duplicate kernel-hash tasks and took this one with them, which would have let the baseline complete while still unable to say which loader ran. Searched before restoring -- the `BOOTX64.EFI` digests elsewhere in `todo/` are build-time signing, USB-write verification and release manifests, none a runtime self-measurement.
@@ -851,6 +855,8 @@ Split out of §16 on 2026-08-17. Both digests §16 originally consumed measure t
 ---
 
 ## 22. Bootloader-Side NV Floor Read (EFI_TCG2 Adapter)
+
+**Release:** later
 
 > **Spawned-by:** §17 (split)
 
@@ -1415,6 +1421,8 @@ The gap being closed is a TOCTOU swap. Firmware measured the executed image duri
 
 ## 32. Authorized-Record Coverage Residue on Existing Fixtures
 
+**Release:** later
+
 > **Spawned-by:** §29 (split)
 
 Split out of §29 on 2026-08-19, when its manifest returned SPLIT-RECOMMENDED at 11 work items: §29 is the production-code hardening, this is the executable coverage §27's and §29's test-coverage rounds named. Split AGAIN on 2026-08-30 at 9 work items, along the FIXTURE seam rather than the subject matter: this section owns every item writable on the fixtures that exist today (`test_tpm_authz.c`'s own `azf_*` authority fake, and the shared one-index `tpm_fake_tis.c`), while the shared-fixture EXTENSION and the four items that cannot be written at all without it moved to §35.
@@ -1482,6 +1490,8 @@ Design record. The implementation landed 2026-12-01 (`c88115d88` through `a7fd92
 
 ## 34. Headless Authority Lifecycle: Revocation, Durable Verdict and Aggregate Budget
 
+**Release:** later
+
 > **Spawned-by:** §30 (split)
 
 Split out of §30 on 2026-08-19 on a SPLIT-RECOMMENDED complexity verdict (ten work items). §30 owns making the escape hatch REACHABLE and binding the authorization to the whole record it enrolls. This section owns what happens to that authority afterwards: withdrawing it when its private half is compromised, leaving evidence an absent operator can actually read, and admitting the whole attempt against the AGGREGATE boot budget instead of three unrelated per-operation ones. The halves fail differently, which is why they are separable: §30 fails as "the wrong measured state was enrolled, or the authorization never arrived", this one as "the right thing was enrolled and nobody can revoke it, prove it happened, or bound how long it took".
@@ -1524,6 +1534,8 @@ All three items were raised by §23's review rounds and filed into §30 when §2
 
 ## 35. Shared Fake-TIS Fixture Extension and the Coverage It Unlocks
 
+**Release:** later
+
 > **Spawned-by:** §32 (split)
 
 Split out of §32 on 2026-08-30, when its manifest returned SPLIT-RECOMMENDED at 9 work items. The seam is fixture CAPABILITY, not subject matter: `src/kernel/test/tpm_fake_tis.c` holds exactly one NV index, has no provisioned authority, no per-index failure rc and no `TPM2_CC_CREATE_PRIMARY`, so the four coverage items below could not be written at all until it grows those. This section owns the extension and the coverage it unlocks; §32 keeps everything writable on today's fixtures. It runs AFTER §32 because the fixture is shared and §32's suites must stay green across the change.
@@ -1556,6 +1568,8 @@ The fixture item is listed FIRST and deliberately carries no coverage claim of i
 
 ## 36. Kernel Event-Log Parse Capacity Beyond 256 Events
 
+**Release:** later
+
 > **Spawned-by:** §1 (review)
 
 > **User impact:** on a machine whose firmware logs more than 256 events, measured boot reports no usable log: no PCR replay, no baseline compare, no tamper verdict.
@@ -1577,6 +1591,8 @@ The loader now copies any log whose record chain it can prove, up to a 1 MiB rea
 
 
 ## 37. First Provisioning of the Anti-Rollback Anchors
+
+**Release:** later
 
 > **Spawned-by:** §15 (split)
 

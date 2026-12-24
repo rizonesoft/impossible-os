@@ -67,6 +67,8 @@ title: "TODO-09 -- File Manager"
 
 ## 1. Core Layout
 
+**Release:** 1
+
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
 The Windows 11 File Explorer frame of `docs/design/shell.md#file-explorer`: a 40 px tabbed title bar, a 48 px address row (Back/Forward/Up/Refresh, breadcrumb, search), a 48 px command bar, a 220 px navigation pane beside the file area, and a 24 px status bar. `vfs_readdir_entry()` to populate file area. `icon_for_extension()` + `icon_draw()` per entry. Double-click file → `file_assoc_open()`; folder → navigate. Navigation history stack (16 entries).
@@ -95,6 +97,8 @@ The Windows 11 File Explorer frame of `docs/design/shell.md#file-explorer`: a 40
 
 ## 2. Sidebar
 
+**Release:** 1
+
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
 The navigation pane of `docs/design/shell.md#file-explorer`: one flat list -- Desktop, Downloads, Documents, Pictures, Music, Videos, a separator, then This PC, each mounted drive, and Network. Items are 32 px with 16 px icons from the original set; the selected item gets `subtle_fill_hover` and a 3 px accent bar at its left edge. Free space per drive shows in the This PC content view ("Devices and drives" tiles with 6 px accent usage bars), not in the pane.
@@ -113,6 +117,8 @@ The navigation pane of `docs/design/shell.md#file-explorer`: one flat list -- De
 - [ ] Commit: `"filemgr: navigation pane -- design-order folders, This PC, drives, Network, accent selection bar"`
 
 ## 3. View Modes
+
+**Release:** 1
 
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
@@ -134,6 +140,8 @@ Icon view and details view per `docs/design/controls.md#list-tree-and-grid-views
 - [ ] Commit: `"filemgr: icon view, detail view, column sort, multi-select Ctrl+Shift+click, view mode persist"`
 
 ## 4. File Operations
+
+**Release:** 1
 
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
@@ -159,6 +167,8 @@ Ctrl+C → `clipboard_set(CLIP_FILES, path_list)`. Ctrl+X → cut mark. Ctrl+V �
 
 ## 5. Context Menus
 
+**Release:** 1
+
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
 Right-click file → Open/Open With/Cut/Copy/Delete/Rename/Properties. Right-click folder → same + Open in New Window. Right-click empty → New (Folder/Text File/Shortcut)/View/Sort By/Paste/Select All. Properties dialog: name/path/size/type/dates/permissions.
@@ -183,6 +193,8 @@ Right-click file → Open/Open With/Cut/Copy/Delete/Rename/Properties. Right-cli
 
 ## 6. File Search
 
+**Release:** 1
+
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
 The 260 px search box at the right of the address row ("Search <location>") → `search_query_scoped()` constrained to current directory. Filter as user types (150 ms debounce). Results shown in file area. Clear button → normal directory view.
@@ -203,6 +215,8 @@ The 260 px search box at the right of the address row ("Search <location>") → 
 
 ## 7. Drag and Drop
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
 Drag files from file area to desktop (create shortcut or copy). Drag between two File Manager windows. Drag to trash icon → `trash_delete()`. Drop files onto File Manager window (copy to that directory). Semi-transparent icon stack ghost with item-count badge.
@@ -222,6 +236,8 @@ Drag files from file area to desktop (create shortcut or copy). Drag between two
 - [ ] Commit: `"filemgr: drag and drop -- ghost with count badge, drop to desktop/trash/other window, sidebar drop target"`
 
 ## 8. Advanced Features
+
+**Release:** 1
 
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
@@ -244,6 +260,8 @@ Preview pane (toggle right panel: text via `ttf_draw_string`, images via `stb_im
 
 ## 9. Fonts Folder
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer), [`controls.md#dialog`](../../docs/design/controls.md#dialog)
@@ -265,6 +283,8 @@ Preview pane (toggle right panel: text via `ttf_draw_string`, images via `stb_im
 **Test checkpoint:** each command is walked by pointer and by keyboard, and an open folder follows a change made elsewhere. Test on: QEMU TCG + KVM.
 
 ## 10. Install Fonts by Right-Click and Drop
+
+**Release:** 1
 
 > **Spawned-by:** root
 

@@ -57,6 +57,8 @@ title: "TODO-07 -- CNG Crypto & Certificate Store"
 
 ## 1. Crypto Primitives
 
+**Release:** 1
+
 `cng_*` wrappers: AES-256-GCM and RSA-2048 over the vendored Mbed TLS 3.6.2 (`src/libs/mbedtls/`, freestanding port owned by 02-kernel-core/TODO-03 §7); SHA-256 and SHA-1 over the shipped `src/kernel/crypto/`; HMAC-SHA256 over the shipped SHA-256; BLAKE2b-256 and ECDH Curve25519 via monocypher.
 
 **Files:** `src/kernel/cng/cng_primitives.c` (new), `include/kernel/cng/cng_primitives.h` (new), `src/libs/mbedtls/` (vendored; build port per 02-kernel-core/TODO-03 §7)
@@ -87,6 +89,8 @@ title: "TODO-07 -- CNG Crypto & Certificate Store"
 
 ## 2. TLS Handshake Helper
 
+**Release:** 1
+
 `cng_tls_prf(secret, label, seed, out, len)` HMAC-SHA256-based PRF. `cng_rsa_pkcs1_sign(priv, data, dlen, sig_out)`, `cng_rsa_pkcs1_verify(pub, data, dlen, sig)`. Consumed by Mbed TLS integration in TODO-03.
 
 **Files:** `src/kernel/cng/cng_tls.c` (new), `include/kernel/cng/cng_tls.h` (new)
@@ -101,6 +105,8 @@ title: "TODO-07 -- CNG Crypto & Certificate Store"
 - [ ] Commit: `"cng: TLS helper -- cng_tls_prf (RFC 5246 P_hash), RSA PKCS#1 v1.5 sign/verify"`
 
 ## 3. X.509 Certificate Store
+
+**Release:** 1
 
 `struct x509_cert` (subject, issuer, public_key, validity, DER buffer). `cng_cert_parse_der()` over Mbed TLS `x509_crt` (vendored), shared with the 07-networking/TODO-03 §6 CA store rather than a second parser. `cng_cert_store_add/find/verify_chain()`. Mozilla CA bundle loaded at boot.
 
@@ -121,6 +127,8 @@ title: "TODO-07 -- CNG Crypto & Certificate Store"
 
 ## 4. Key Store
 
+**Release:** 1
+
 Per-user private key storage encrypted at rest with AES-256-GCM. `cng_key_store_import/get/delete`. Keys in `HKCU\SECURITY\Keys\{name}` encrypted with user password-derived KEK.
 
 **Files:** `src/kernel/cng/cng_keystore.c` (new), `include/kernel/cng/cng_keystore.h` (new)
@@ -136,6 +144,8 @@ Per-user private key storage encrypted at rest with AES-256-GCM. `cng_key_store_
 - [ ] Commit: `"cng: key store -- per-user AES-256-GCM encrypted keys in HKCU\\SECURITY\\Keys, KEK derivation"`
 
 ## 5. BCrypt API
+
+**Release:** later
 
 `BCryptOpenAlgorithmProvider`, `BCryptEncrypt/Decrypt`, `BCryptHash/FinishHash`, `BCryptGenRandom`, `BCryptGenerateKeyPair`, `BCryptImportKeyPair`, `BCryptExportKey`. Registered in `bcrypt.dll` stub table.
 
@@ -161,6 +171,8 @@ Per-user private key storage encrypted at rest with AES-256-GCM. `cng_key_store_
 
 ## 6. NCrypt API
 
+**Release:** later
+
 `NCryptOpenStorageProvider`, `NCryptOpenKey`, `NCryptEncrypt/Decrypt`, `NCryptImportKey`, `NCryptFreeObject`. Registered in `ncrypt.dll` stub table.
 
 **Files:** `src/kernel/cng/ncrypt_stubs.c` (new), `include/kernel/cng/ncrypt.h` (new)
@@ -182,6 +194,8 @@ Per-user private key storage encrypted at rest with AES-256-GCM. `cng_key_store_
 
 ## 7. Code Signing
 
+**Release:** 1
+
 `codesign_sign(exe_path, priv_key)` appends Ed25519 signature to PE32+. `codesign_verify(exe_path, cert_store)` validates. Optional enforcement: `HKLM\SECURITY\CodeSigning\Required` (default 0).
 
 **Files:** `src/kernel/cng/codesign.c` (new), `include/kernel/cng/codesign.h` (new)
@@ -199,6 +213,8 @@ Per-user private key storage encrypted at rest with AES-256-GCM. `cng_key_store_
 - [ ] Commit: `"cng: code signing -- Ed25519 PE32+ trailer, verify in task_create_user, optional enforcement"`
 
 ## 8. EFS Integration
+
+**Release:** later
 
 `efs_encrypt_file(path)` generates a 256-bit file key (FEK), encrypts the file with AES-256 in the sector-based mode Windows EFS uses (CBC or XTS with an IV derived from the file offset, as the `ntfs_efs.c` stubs document), and RSA-OAEP-wraps the FEK into the Windows-format `$EFS` stream. AES-256-GCM is not used here: it is not the Windows EFS format. `efs_decrypt_file(path)` reverses. The NTFS driver already parses `$EFS` (a `$LOGGED_UTILITY_STREAM`, type 0x100, named `$EFS`, with DDF entries) and routes encrypted reads and writes through `src/kernel/fs/ntfs/ntfs_efs.c`; this section fills that file's unwrap and cipher stubs and adds the write-side stream, so files stay compatible with Windows.
 

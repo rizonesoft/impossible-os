@@ -90,6 +90,8 @@ title: "TODO-18 -- UI Framework Engines"
 
 ## 1. Element Tree and Property System
 
+**Release:** 1
+
 **Design:** n/a -- an engine, it draws nothing by itself
 
 **Moved:** impossible-sdk
@@ -120,6 +122,8 @@ The base type every control and surface is made of, and the one way a value gets
 
 ## 2. Layout Engine: Measure and Arrange
 
+**Release:** 1
+
 **Design:** [`shell.md#display-scaling`](../../docs/design/shell.md#display-scaling)
 
 **Moved:** impossible-sdk
@@ -145,6 +149,8 @@ Two passes: each element says how big it wants to be given what is available, th
 **Test checkpoint:** `test_ui_layout` passes: a 100 by 20 child with margin 8 in a 300 wide stretch parent arranges at x 8, width 284; at 150 percent the device rectangle is x 12, width 426; a second layout with no change measures 0 elements. Test on: QEMU TCG and KVM.
 
 ## 3. Layout Panels
+
+**Release:** 1
 
 **Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout)
 
@@ -172,6 +178,8 @@ The containers every page is built from.
 
 ## 4. Scrolling and Virtualization Engine
 
+**Release:** 1
+
 **Design:** [`controls.md#scroll-bar`](../../docs/design/controls.md#scroll-bar), [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
 Long lists stay fast because only what is visible exists.
@@ -188,6 +196,8 @@ Long lists stay fast because only what is visible exists.
 **Test checkpoint:** `test_ui_virtualize` passes: a repeater over 100,000 items with a 600 unit viewport holds fewer than 80 live elements, and scrolling to item 50,000 creates no more than one screen plus buffer. Serial log shows `ui: repeater recycle pool N`. Test on: QEMU TCG and KVM.
 
 ## 5. Style, Template and Visual State Engine
+
+**Release:** 1
 
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -215,6 +225,8 @@ How a control looks is data: a style sets properties, a template builds the part
 
 ## 6. Theme Resource Resolution
 
+**Release:** 1
+
 **Design:** [`shell.md#materials`](../../docs/design/shell.md#materials), [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 
 **Moved:** impossible-sdk
@@ -240,6 +252,8 @@ Every colour, size and duration in a style is a name, resolved for the current t
 **Test checkpoint:** `test_ui_resources` passes: the same button resolves a different fill in light and dark, a theme switch re-renders it without recreating it, and a subtree forced dark keeps dark values while the app is light. Serial log shows `ui: theme switch, N elements restyled`. Test on: QEMU TCG and KVM.
 
 ## 7. Routed Input, Focus and Keyboard Navigation
+
+**Release:** 1
 
 **Design:** [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 
@@ -268,6 +282,8 @@ One input path for every element, and one focus model, so keyboard use is comple
 
 ## 8. Pointer, Touch and Gesture Recognition
 
+**Release:** 1
+
 **Design:** n/a -- an input engine, it draws nothing
 
 Raw pointer input becomes the gestures the inventory catalogues, with one set of thresholds.
@@ -284,6 +300,8 @@ Raw pointer input becomes the gestures the inventory catalogues, with one set of
 **Test checkpoint:** `test_ui_gesture` passes on injected pointer traces: two presses 300 ms apart inside the distance threshold give one double tap, a press held past the hold time gives hold then right tap on release, and a drag past the threshold starts a drag and suppresses the tap. Test on: QEMU TCG and KVM.
 
 ## 9. Command Engine
+
+**Release:** 1
 
 **Design:** [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus)
 
@@ -305,6 +323,8 @@ A command is defined once and appears wherever it is needed.
 
 ## 10. Data Binding and Observable Collections
 
+**Release:** 1
+
 **Design:** n/a -- a data engine, it draws nothing
 
 The link between data and elements, so a page never copies values by hand.
@@ -321,6 +341,8 @@ The link between data and elements, so a page never copies values by hand.
 **Test checkpoint:** `test_ui_binding` passes: changing a bound field updates the element's text, a two-way bound text box writes back, inserting at index 3 of an observable list creates exactly one new item element, and destroying the source leaves no binding. Test on: QEMU TCG and KVM.
 
 ## 11. UI Markup Compiler
+
+**Release:** 1
 
 **Design:** n/a -- a build tool and a file format, it draws nothing
 
@@ -352,6 +374,8 @@ Pages and templates are declared in a markup file and compiled to C tables at bu
 
 ## 12. Composition Visual Tree
 
+**Release:** 1
+
 **Design:** [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 **Moved:** impossible-sdk
@@ -379,6 +403,8 @@ Below elements sits a retained tree of visuals the compositor draws, so moving, 
 
 ## 13. Backdrop Materials Engine
 
+**Release:** 1
+
 **Design:** [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 The translucent and wallpaper-tinted backdrops, as a service a window asks for by name.
@@ -395,6 +421,8 @@ The translucent and wallpaper-tinted backdrops, as a service a window asks for b
 **Test checkpoint:** `test_ui_material` passes: a static popup over a static desktop blurs once and then reports cache hits only; turning transparency off switches every backdrop to its opaque fallback in one frame. Test on: QEMU TCG and KVM; bare metal for the frame budget.
 
 ## 14. Popup, Flyout and Light-Dismiss Layer
+
+**Release:** 1
 
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus), [`controls.md#tooltip`](../../docs/design/controls.md#tooltip)
 
@@ -414,6 +442,8 @@ One placement and dismissal engine for every menu, flyout, tooltip, combo list a
 
 ## 15. Navigation Framework
 
+**Release:** 1
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame)
 
 Pages, a back stack and deep links, for Settings, File Explorer and any app with more than one page.
@@ -430,6 +460,8 @@ Pages, a back stack and deep links, for Settings, File Explorer and any app with
 **Test checkpoint:** `test_ui_nav` passes: navigating A, B, C then back twice lands on A with A's scroll offset restored; a deep link to a nested page builds the breadcrumb of its parents; a page that cancels navigating-from stays current. Test on: QEMU TCG and KVM.
 
 ## 16. Settings Platform
+
+**Release:** 1
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -454,6 +486,8 @@ A setting is defined once: its page, its search entry, its deep link and its sto
 
 ## 17. Shell Namespace Engine
 
+**Release:** 1
+
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
 One model of "an item" for File Explorer, the desktop, the common dialogs and search: files, and also things that are not files.
@@ -471,6 +505,8 @@ One model of "an item" for File Explorer, the desktop, the common dialogs and se
 **Test checkpoint:** `test_shell_namespace` passes: enumerating the root lists This PC, Network and Recycle Bin; parsing the Documents known folder name yields the user's path; creating a file in a watched folder delivers one notification. Test on: QEMU TCG and KVM.
 
 ## 18. Property and Column System
+
+**Release:** 1
 
 **Design:** [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
@@ -491,6 +527,8 @@ Every fact shown about an item (name, size, date, dimensions, artist) is a prope
 
 ## 19. Shell Extension Points
 
+**Release:** later
+
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
 The places where an app adds to the shell, each a registration and an interface, each isolated from the shell process.
@@ -508,6 +546,8 @@ The places where an app adds to the shell, each a registration and an interface,
 **Test checkpoint:** `test_shell_ext` passes: a registered verb appears once in the menu for a matching file and not for another type; a thumbnail provider that hangs is killed at its time limit, the item shows its type icon, and the log shows `shell: extension <id> disabled (timeout)`. Test on: QEMU TCG and KVM.
 
 ## 20. App Model and Activation
+
+**Release:** 1
 
 **Design:** n/a -- an engine, it draws nothing
 
@@ -527,6 +567,8 @@ What "an app" is to the shell: its identity, how it is listed, and every way it 
 
 ## 21. Resource and Localization Engine
 
+**Release:** 1
+
 **Design:** n/a -- an engine, it draws nothing
 
 No user-visible string, image or layout constant lives in code.
@@ -543,6 +585,8 @@ No user-visible string, image or layout constant lives in code.
 **Test checkpoint:** `test_ui_resources_loc` passes: a string resolves in the fallback language when the preferred one lacks it, the plural form for 1 and 5 differs in English, and the pseudo-localized build renders every label of the test page longer. `python3 tools/resc/resc.py --check` exits 0.
 
 ## 22. Shell Process Model and Crash Recovery
+
+**Release:** 1
 
 **Design:** n/a -- a process arrangement, it draws nothing
 
@@ -564,6 +608,8 @@ Each shell surface runs where its failure is contained, and comes back by itself
 
 ## 23. Shell Data Stores
 
+**Release:** 1
+
 **Design:** n/a -- a data layer, it draws nothing
 
 The lists the shell shows, each with one owner and one format.
@@ -580,6 +626,8 @@ The lists the shell shows, each with one owner and one format.
 **Test checkpoint:** `test_shell_stores` passes: a pin added in one process is seen by a subscriber in another, a store file truncated mid-record loads its last good version, and clearing recent items empties every view. Test on: QEMU TCG and KVM.
 
 ## 24. Automation Peers and Inventory Ids
+
+**Release:** 1
 
 **Design:** [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 

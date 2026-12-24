@@ -51,6 +51,9 @@ $ ixfs-addr2line --crash RIP=0x800000 CR2=0x800000 ERR=0x15
 ---
 
 ## 1. Symbol Map Parser
+
+**Release:** later
+
 Parse `build/kernel.map` (nm format: `address T symbol_name`); section boundaries come from the ELF section headers of `build/kernel.exe` (`kernel.map` is nm output, not a linker map).
 
 **Files:** `tools/addr2line/addr2line.c`
@@ -63,6 +66,9 @@ Parse `build/kernel.map` (nm format: `address T symbol_name`); section boundarie
 - [ ] Commit: `"sdk: addr2line symbol resolver from kernel.sym"`
 
 ## 2. Source Context Display
+
+**Release:** later
+
 Find the source file and line number, show surrounding code with the crash line highlighted.
 
 **Files:** `tools/addr2line/addr2line.c`
@@ -74,6 +80,9 @@ Find the source file and line number, show surrounding code with the crash line 
 - [ ] Commit: `"sdk: addr2line source context display"`
 
 ## 3. Error Code Decoder
+
+**Release:** later
+
 Decode x86-64 exception error codes into human-readable descriptions.
 
 **Files:** `tools/addr2line/decode.c`
@@ -85,6 +94,9 @@ Decode x86-64 exception error codes into human-readable descriptions.
 - [ ] Commit: `"sdk: addr2line error code decoder -- PF, GP, DF, POST"`
 
 ## 4. Memory Region Mapper
+
+**Release:** later
+
 Map a CR2 or address to known memory regions (kernel text, heap, user ELF, framebuffer, MMIO).
 
 **Files:** `tools/addr2line/regions.c`
@@ -95,6 +107,9 @@ Map a CR2 or address to known memory regions (kernel text, heap, user ELF, frame
 - [ ] Commit: `"sdk: addr2line memory region mapper"`
 
 ## 5. Full Crash Decode Mode
+
+**Release:** later
+
 Single command that decodes an entire BSOD register dump.
 
 **Files:** `tools/addr2line/addr2line.c`

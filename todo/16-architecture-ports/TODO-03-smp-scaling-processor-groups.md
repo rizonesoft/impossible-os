@@ -42,6 +42,8 @@ title: "TODO-03 -- SMP Scaling & Processor Groups"
 
 ## 1. Raise MAX_CPUS and Dynamic Per-CPU Allocation
 
+**Release:** later
+
 - [ ] Increase `MAX_CPUS` from 16 to 256 in `acpi.h`
 - [ ] Widen the online mask first: `smp_online_mask()` returns `uint32_t` and `smp.c` asserts `MAX_CPUS <= SMP_ONLINE_MASK_BITS` (32), so any raise past 32 needs a multi-word mask
 - [ ] Log dropped CPUs: `acpi.c` MADT parsing stores LAPIC/x2APIC records only while `cpu_count < MAX_CPUS` and drops the rest with no log line (x2APIC ids > 255 already get a summary WARN)
@@ -55,11 +57,15 @@ title: "TODO-03 -- SMP Scaling & Processor Groups"
 
 ## 2. PROCESSOR_NUMBER Type
 
+**Release:** later
+
 - [ ] Define `PROCESSOR_NUMBER { uint16_t Group; uint8_t Number; uint8_t Reserved; }` in a new header
 - [ ] Define `GROUP_AFFINITY { uint64_t Mask; uint16_t Group; uint16_t Reserved[3]; }`
 - [ ] Commit: `"kernel: nt -- PROCESSOR_NUMBER and GROUP_AFFINITY types"`
 
 ## 3. KeSetTargetProcessorDpcEx
+
+**Release:** later
 
 - [ ] Implement `KeSetTargetProcessorDpcEx(KDPC *dpc, PROCESSOR_NUMBER *proc)` -- converts group+number to flat CPU index, calls `KeSetTargetProcessorDpc`
 - [ ] Cross-CPU IPI for immediate dispatch on MediumHigh/HighImportance DPCs targeting a remote CPU
@@ -67,10 +73,14 @@ title: "TODO-03 -- SMP Scaling & Processor Groups"
 
 ## 4. GROUP_AFFINITY for Affinity APIs
 
+**Release:** later
+
 - [ ] Wire into `NtSetInformationThread(ThreadGroupInformation)` and `NtSetInformationProcess(ProcessDefaultCpuSetsInformation)`
 - [ ] Commit: `"kernel: sched -- GROUP_AFFINITY thread/process affinity"`
 
 ## 5. MADT Parsing for >64 LAPICs
+
+**Release:** later
 
 - [ ] Extend MADT parser to handle more than 64 LAPIC entries
 - [ ] Commit: `"kernel: acpi -- MADT support for >64 logical processors"`

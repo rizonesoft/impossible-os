@@ -81,6 +81,8 @@ title: "TODO-05 -- PDF Viewer"
 
 ## 1. PDF Structure Parser
 
+**Release:** later
+
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
@@ -88,6 +90,8 @@ title: "TODO-05 -- PDF Viewer"
 ---
 
 ## 2. Page Tree Traversal
+
+**Release:** later
 
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
@@ -97,6 +101,8 @@ title: "TODO-05 -- PDF Viewer"
 
 ## 3. Stream Decompression
 
+**Release:** later
+
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
@@ -104,6 +110,8 @@ title: "TODO-05 -- PDF Viewer"
 ---
 
 ## 4. Content Stream Renderer
+
+**Release:** later
 
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
@@ -113,6 +121,8 @@ title: "TODO-05 -- PDF Viewer"
 
 ## 5. Image Rendering
 
+**Release:** later
+
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
@@ -120,6 +130,8 @@ title: "TODO-05 -- PDF Viewer"
 ---
 
 ## 6. PDF Viewer UI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -131,6 +143,8 @@ title: "TODO-05 -- PDF Viewer"
 
 ## 7. Text Search
 
+**Release:** later
+
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §15 (item: "Build the Recto app for Impossible OS from src/app with the engine" at line 260)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §15; do not build this here
@@ -139,6 +153,8 @@ title: "TODO-05 -- PDF Viewer"
 
 ## 8. Continuous Scroll View (Stretch)
 
+**Release:** later
+
 > **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §15 (item: "Build the Recto app for Impossible OS from src/app with the engine" at line 260)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §15; do not build this here
@@ -146,6 +162,8 @@ title: "TODO-05 -- PDF Viewer"
 ---
 
 ## 9. File Association
+
+**Release:** later
 
 > **Changed 2026-11-14:** the registered handler is `C:\Program Files\Recto\Recto.exe` (§15, §18), not `pdfview.exe`. Where an item below names `pdfview.exe`, register Recto.
 
@@ -162,6 +180,8 @@ title: "TODO-05 -- PDF Viewer"
 ---
 
 ## 10. Recto Source Import and Provenance
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -185,6 +205,8 @@ Recto (`D:\Recto` on the operator's host, the operator's own project, GPL-3.0-or
 
 ## 11. C++23 User-Mode Runtime
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > [!NOTE]
@@ -207,6 +229,8 @@ Recto is C++23. Impossible OS user mode has a C library only, so the C++ runtime
 
 ## 12. Recto Platform Seam
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > [!NOTE]
@@ -227,6 +251,8 @@ Recto's engine and toolkit call Windows directly today. The seam is one interfac
 **Test checkpoint:** `bash scripts/vendor-recto.sh --seam-check` prints `recto seam: 0 Windows includes outside platform/windows` and exits 0. The platform implementation's unit tests pass under the user-mode launcher.
 
 ## 13. Recto PDF Engine on Impossible OS
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -249,6 +275,8 @@ Recto's engine and toolkit call Windows directly today. The seam is one interfac
 **Test checkpoint:** the user-mode launcher prints `recto-pdf: N of N tests passed`; the fuzz targets run 10 s each with no finding; a 500-page test file opens and renders page 250 in under Recto's stated target. Test on: QEMU TCG and KVM.
 
 ## 14. Recto UI Backend on Impossible OS Engines
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -273,6 +301,8 @@ Recto's engine and toolkit call Windows directly today. The seam is one interfac
 
 ## 15. Recto App on Impossible OS
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > [!NOTE]
@@ -296,6 +326,8 @@ The application itself: Recto's window, its three layout presets and its reading
 
 ## 16. OCR Provider
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > [!NOTE]
@@ -316,6 +348,8 @@ Recto has two OCR paths: its built-in neural engine and `Windows.Media.Ocr`. Onl
 **Test checkpoint:** a scanned one-page test PDF becomes searchable: `Ctrl+F` finds a word that exists only in the image; cancelling mid-run returns within 1 second.
 
 ## 17. Convert and Organize Features
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -338,6 +372,8 @@ Recto's later milestones (convert, organize) arrive through re-import. This sect
 
 ## 18. System Integration
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > [!NOTE]
@@ -358,6 +394,8 @@ Recto is the system's PDF handler everywhere a PDF appears.
 
 ## 19. Packaging and Updates
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > [!NOTE]
@@ -374,6 +412,8 @@ Recto is the system's PDF handler everywhere a PDF appears.
 **Test checkpoint:** a fresh image boots with Recto in Start; `dir "C:\Program Files\Recto"` lists `Recto.exe` and `recto-cli.exe`; the build log prints `recto: image cost N MiB (budget M)`.
 
 ## 20. Recto Conformance on Impossible OS
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -393,6 +433,8 @@ One command proves the bundled Recto still works after an import or an OS change
 
 
 ## 21. Recto Transfer to the SDK Build
+
+**Release:** later
 
 > **Spawned-by:** root
 

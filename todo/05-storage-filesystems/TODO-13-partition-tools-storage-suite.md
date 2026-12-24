@@ -58,6 +58,8 @@ title: "TODO-13 -- Partition Management & Storage Tools"
 
 ## 1. GPT Partition Write
 
+**Release:** 1
+
 Add `gpt_partition_create`, `gpt_partition_delete`, and `gpt_partition_resize` to the GPT layer. On every mutation: recalculate the partition entry array CRC, update both the primary and backup GPT headers, and write all three areas atomically.
 
 **Files:** `src/kernel/fs/gpt.c` (extend), `include/kernel/fs/gpt.h` (extend)
@@ -77,6 +79,8 @@ Add `gpt_partition_create`, `gpt_partition_delete`, and `gpt_partition_resize` t
 
 ## 2. MBR Partition Write
 
+**Release:** 1
+
 Add `mbr_partition_create` and `mbr_partition_delete` to the MBR layer. Encode CHS geometry. Write the updated MBR sector. Manage the four primary slots and extended partition chains.
 
 **Files:** `src/kernel/fs/mbr.c` (extend), `include/kernel/fs/mbr.h` (extend)
@@ -92,6 +96,8 @@ Add `mbr_partition_create` and `mbr_partition_delete` to the MBR layer. Encode C
 - [ ] Commit: `"fs/mbr: partition write -- create/delete, CHS saturation, active flag, MBR sector write"`
 
 ## 3. `diskpart` CLI
+
+**Release:** 1
 
 Interactive disk management shell. Commands: `list disk`, `list part <disk>`, `create part primary size=<mb>`, `delete part`, `format`, `assign letter=<c>`, `active`, `info`. Mandatory confirmation for destructive ops.
 
@@ -115,6 +121,8 @@ Interactive disk management shell. Commands: `list disk`, `list part <disk>`, `c
 
 ## 4. `chkdsk` CLI + GUI
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Run per-filesystem validation and optional repair. Real-time progress output. GUI panel: drive selector, Scan/Fix options, progress bar, results panel, schedule-on-next-boot for system drive.
@@ -133,6 +141,8 @@ Run per-filesystem validation and optional repair. Real-time progress output. GU
 - [ ] Commit: `"shell: chkdsk CLI + GUI -- per-FS dispatch, progress callback, boot-schedule, results log"`
 
 ## 5. `defrag` CLI + GUI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -153,6 +163,8 @@ Fragmentation analysis per filesystem. Journal-safe block relocation engine runn
 
 ## 6. `sfc` CLI + GUI
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 System File Checker. Build-time: generate a manifest of system files (path, CRC32C, size, version). Runtime: compare live files against manifest; repair from recovery image. GUI: Scan Now, progress bar, results table, log export.
@@ -172,6 +184,8 @@ System File Checker. Build-time: generate a manifest of system files (path, CRC3
 
 ## 7. `recover` CLI + GUI
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Deleted file recovery: IXFS (scan inode table for `i_links == 0`), FAT32 (scan `0xE5` entries), data carving (JPEG/PNG/PDF/ZIP signatures). Recovery Wizard GUI: select drive → scan → results table → select → choose destination.
@@ -190,6 +204,8 @@ Deleted file recovery: IXFS (scan inode table for `i_links == 0`), FAT32 (scan `
 - [ ] Commit: `"shell: recover CLI + GUI -- IXFS inode scan, FAT32 0xE5, data carving JPEG/PNG/PDF/ZIP, wizard"`
 
 ## 8. Disk Management GUI
+
+**Release:** 1
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -212,6 +228,8 @@ Two-panel window: upper table (drives + partitions + health), lower graphical pa
 
 ## 9. `diskuse` CLI + GUI
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Recursive directory size walker. CLI tree output. GUI treemap (rectangles sized by space). "Largest Files" tab. Right-click Open / Delete / Properties on any item.
@@ -230,6 +248,8 @@ Recursive directory size walker. CLI tree output. GUI treemap (rectangles sized 
 - [ ] Commit: `"shell: diskuse CLI + GUI -- recursive walker, squarified treemap, largest files, right-click actions"`
 
 ## 10. Snapshot Manager CLI + GUI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 

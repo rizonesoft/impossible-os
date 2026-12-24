@@ -104,6 +104,8 @@ title: "TODO-10 -- PDF Viewer & Document Reader"
 
 ## 9. PDF from HTTP
 
+**Release:** later
+
 > **Changed 2026-11-14:** the viewer is Recto (`11-apps/TODO-05-pdf-viewer.md` §15, §18). Where an item below names `pdf_open_mem()` or `pdfview_open_url()`, the work is to hand the downloaded bytes to Recto through its open-from-memory entry and the app model activation.
 
 `https_get(url, buf, max)` pipes PDF bytes directly into `pdf_open_mem()` without saving to disk. Open `pdf:` and `https:` URLs from browser "Open PDF" action. Memory-mapped stream.

@@ -85,6 +85,8 @@ title: "TODO-27 -- Crash Dump Generation"
 
 ## 1. Bugcheck Codes & `KeBugCheckEx`
 
+**Release:** 1
+
 Define Windows-compatible STOP code taxonomy and the `KeBugCheckEx` entry point that every kernel panic flows through.
 
 - [x] Define `BUGCHECK_CODE` typedef and STOP code constants in `include/kernel/bugcheck.h` -- 11 Windows-compatible codes (0x0A, 0x1E, 0x50, 0x3B, 0x77, 0x7A, 0x139, 0xEF, 0xC5, 0xD1, 0xE2) plus 4 Impossible OS exclusive codes (0xE0000001--0xE0000004)
@@ -109,6 +111,8 @@ Define Windows-compatible STOP code taxonomy and the `KeBugCheckEx` entry point 
 
 ## 2. FPU/XMM/XSAVE State Capture
 
+**Release:** 1
+
 Capture the crashing thread's FPU/XMM/YMM state and build a Windows-compatible `CONTEXT` record for inclusion in the MDMP.
 
 - [x] Allocate static 4 KiB XSAVE scratch buffer in `panic.c`: `uint8_t g_panic_xsave_buf[4096] __attribute__((aligned(64)));` -- exported for test access
@@ -126,6 +130,8 @@ Capture the crashing thread's FPU/XMM/YMM state and build a Windows-compatible `
 
 ## 3. Module Registry for Crash Dumps
 
+**Release:** 1
+
 > [!NOTE]
 > **Already implemented:** `loaded_module_t` and `exec_register_module()` exist in `include/kernel/exec.h` / `src/kernel/exec.c` (TODO-17 §7). This section wires the existing module list into the crash dump writer -- it does NOT create a parallel module registry.
 
@@ -141,6 +147,8 @@ Wire the existing `exec_register_module()` / `exec_find_module_by_pc()` infrastr
 ---
 
 ## 4. MDMP Binary Format: Header, Directory & Stream Types
+
+**Release:** 1
 
 Define the WinDbg-compatible MDMP binary format structures for writing crash dump files.
 
@@ -164,6 +172,8 @@ Define the WinDbg-compatible MDMP binary format structures for writing crash dum
 ---
 
 ## 5. Minidump Writer
+
+**Release:** 1
 
 - [ ] Assert MDMP `ThreadContext` / `CONTEXT` layout matches WinDbg against the T23 §1 `except.h` types (CONTEXT now migrated there): static assert or `test_crashdump` table
 - [ ] Minidump memory layout (fixed region order, offsets computed at write time):
@@ -204,6 +214,8 @@ Define the WinDbg-compatible MDMP binary format structures for writing crash dum
 
 ## 6. Kernel Dump & Full Dump Variants
 
+**Release:** 1
+
 - [ ] `dump_classify_page(pa)` -> `PAGE_CLASS`:
   - `PAGE_CLASS_KERNEL`: physical page mapped in the kernel's address range (upper half, `va >= 0xFFFF800000000000`)
   - `PAGE_CLASS_USER`: mapped in user space (`va < 0x0000800000000000`)
@@ -232,6 +244,8 @@ Define the WinDbg-compatible MDMP binary format structures for writing crash dum
 ---
 
 ## 7. Raw-Partition Dump Sink (VFS Bypass)
+
+**Release:** 1
 
 This partition is for the kernel and full dumps of §6, which are too large for the 128 MiB BlackBox volume. The small text report of every crash goes straight to `X:` without it -> XREF: 01-boot-platform/TODO-24 §17 (item: "The crash path writes the report there first"), whose crash-time driver write this section uses (operator, 2026-12-18).
 
@@ -270,6 +284,8 @@ This partition is for the kernel and full dumps of §6, which are too large for 
 
 ## 8. Post-Boot Crash Recovery & CrashDumps Archive
 
+**Release:** 1
+
 - [ ] In kernel init Phase 2 (→ XREF `TODO-01-kernel-init-sequencing.md §4`), after VFS mounts but before the desktop starts: call `dump_recovery_check()`:
   1. `dump_sink_probe()` -- open dump partition
   2. Read sector 0; check `DUMP_PARTITION_HEADER.DumpPresent == 1`
@@ -293,6 +309,8 @@ This partition is for the kernel and full dumps of §6, which are too large for 
 ---
 
 ## 9. `dmpanalyze.exe` Crash Analyzer
+
+**Release:** 1
 
 - [ ] `src/apps/dmpanalyze/dmpanalyze.c` -- standalone command-line app:
   - Open `.dmp` file; validate `MINIDUMP_HEADER.Signature == MDMP_SIGNATURE`
@@ -343,6 +361,8 @@ This partition is for the kernel and full dumps of §6, which are too large for 
 ---
 
 ## 10. Dump Policy, WinDbg Interoperability & Confidentiality
+
+**Release:** 1
 
 Windows 11 exposes multiple crash-dump settings (small, kernel, complete, automatic, active). Linux uses `kdump` plus `makedumpfile` filter bits and optional compression. WinDbg 1.2402+ can open Linux KDUMPs but only certain compressions. This section locks parity documentation and registry stubs so §5 through §9 do not diverge silently from industry behavior.
 

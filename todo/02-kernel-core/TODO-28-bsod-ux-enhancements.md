@@ -83,6 +83,8 @@ title: "TODO-28: BSOD / Panic Screen & Crash Experience"
 
 ## 1. TTF Font Rendering in Panic Screen
 
+**Release:** 1
+
 **Design:** n/a -- the crash screen follows its own boot-error-screen design, owned by 02-kernel-core/TODO-28, outside the desktop design system
 
 Use `ttf_draw_string()` when the font manager is initialized, fall back to `printk()` + boot_font when it isn't. The TTF path renders at the current screen resolution with proper antialiasing; the boot_font path is the existing behavior.
@@ -106,6 +108,8 @@ Use `ttf_draw_string()` when the font manager is initialized, fall back to `prin
 
 ## 2. Improved Layout and Visual Hierarchy
 
+**Release:** 1
+
 **Design:** n/a -- the crash screen follows its own boot-error-screen design, owned by 02-kernel-core/TODO-28, outside the desktop design system
 
 Redesign the BSOD layout with proper margins, section dividers, and visual hierarchy. Pre-24H2 Windows 11 showed a sad face, short copy, and a troubleshooting QR; 24H2+ moves to a minimal black screen without that QR (OS Comparison row). Impossible OS still targets a richer structured layout than either snapshot.
@@ -127,6 +131,8 @@ Redesign the BSOD layout with proper margins, section dividers, and visual hiera
 
 ## 3. Crash Context: Last 10 klog Entries Inline
 
+**Release:** later
+
 Display the last 10 ring buffer entries on the BSOD, giving immediate crash context without needing serial access. This is the most useful information for first-pass triage.
 
 **Files:** `src/kernel/panic.c`, `include/kernel/klog.h`
@@ -143,6 +149,8 @@ Display the last 10 ring buffer entries on the BSOD, giving immediate crash cont
 ---
 
 ## 4. Smart QR Code with Compressed Crash Data
+
+**Release:** later
 
 Render a QR code containing **actual compressed crash data**: not a generic URL. Linux 6.12+ pioneered this with Zlib-compressed kmsg in QR codes (written in Rust). Impossible OS goes further: structured crash report with stop code, registers, faulting module, and last 10 klog entries, all Zlib-compressed into a data-bearing URL. Windows 11 **removed** its QR code entirely in 2025 (it only linked to a generic page).
 
@@ -167,6 +175,8 @@ Render a QR code containing **actual compressed crash data**: not a generic URL.
 
 ## 5. Auto-Restart Countdown Improvements
 
+**Release:** 1
+
 Improve the existing 30-second countdown with smoother animation, keyboard cancel support, and better visual feedback.
 
 **Files:** `src/kernel/panic.c`
@@ -183,6 +193,8 @@ Improve the existing 30-second countdown with smoother animation, keyboard cance
 ---
 
 ## 6. Crash Analysis Hints On-Screen
+
+**Release:** later
 
 Display helpful text based on the stop code, similar to Windows "search for STOP_CODE online". Go further with specific advice per exception type.
 
@@ -203,6 +215,8 @@ Display helpful text based on the stop code, similar to Windows "search for STOP
 ---
 
 ## 7. Crash Statistics & Loop Protection
+
+**Release:** 1
 
 Track crash history in UEFI NVRAM and Registry so the kernel knows how many times it has crashed, detects crash loops, and can disable auto-restart after repeated failures. Absorbed from `08-graphics-ui/TODO-13-boot-splash-recovery.md` (crash loop protection moved to this file §8 through §10).
 
@@ -228,6 +242,8 @@ Track crash history in UEFI NVRAM and Registry so the kernel knows how many time
 
 ## 8. Safe Mode Suggestion After Repeated Crashes
 
+**Release:** 1
+
 If the kernel detects 3+ consecutive crashes (from NVRAM stats), display a prominent "Safe mode recommended" message on the BSOD and offer to boot into safe mode on next restart.
 
 **Files:** `src/kernel/panic.c`, `src/kernel/main/boot_hw.c`
@@ -249,6 +265,8 @@ If the kernel detects 3+ consecutive crashes (from NVRAM stats), display a promi
 
 ## 9. "What Failed" Faulting Module Identification
 
+**Release:** later
+
 Windows shows "What failed: ntfs.sys" when it can identify the faulting driver. Impossible OS can do the same using the symbol table: resolve RIP to the nearest symbol and extract the module/source file name.
 
 **Files:** `src/kernel/panic.c`, `src/kernel/symtab.c`
@@ -263,6 +281,8 @@ Windows shows "What failed: ntfs.sys" when it can identify the faulting driver. 
 ---
 
 ## 10. Panic Screen Modes (User / Developer / QR)
+
+**Release:** later
 
 **Design:** n/a -- the crash screen follows its own boot-error-screen design, owned by 02-kernel-core/TODO-28, outside the desktop design system
 
@@ -286,6 +306,8 @@ Linux DRM panic (6.10+) offers three modes: `user` (simple message), `kmsg` (ful
 
 ## 11. Audio Crash Notification (PC Speaker Beep Codes)
 
+**Release:** later
+
 Neither Windows nor Linux provides audio feedback during a kernel panic. Blind users or headless servers get zero information. Use the PC speaker (port 0x61/0x42/0x43) to emit a beep pattern encoding the crash category: similar to POST beep codes but for crashes.
 
 **Files:** `src/kernel/panic.c`
@@ -307,6 +329,8 @@ Neither Windows nor Linux provides audio feedback during a kernel panic. Blind u
 ---
 
 ## 12. Keyboard-Driven Recovery Actions at Crash Screen
+
+**Release:** later
 
 **Design:** n/a -- the crash screen follows its own boot-error-screen design, owned by 02-kernel-core/TODO-28, outside the desktop design system
 
@@ -331,6 +355,8 @@ The current BSOD only offers auto-restart or halt. Neither Windows nor Linux off
 ---
 
 ## 13. Dump Collection Progress Percentage
+
+**Release:** later
 
 Windows shows "37% complete" during crash dump collection. When T27 implements binary crash dumps, the BSOD should show progress during the potentially slow dump write.
 

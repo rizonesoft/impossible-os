@@ -62,6 +62,8 @@ title: "TODO-06 -- Video Player"
 
 ## 1. pl_mpeg Integration
 
+**Release:** later
+
 **Moved:** media-player
 
 Built in MediaPlayer, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -73,6 +75,8 @@ Built in MediaPlayer, where the items of this section are kept in `docs/os-roadm
 
 ## 2. YCbCr → RGB Conversion
 
+**Release:** later
+
 **Moved:** media-player
 
 Built in MediaPlayer, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -83,6 +87,8 @@ Built in MediaPlayer, where the items of this section are kept in `docs/os-roadm
 ---
 
 ## 3. A/V Sync Engine
+
+**Release:** later
 
 **Moved:** media-player
 
@@ -108,6 +114,8 @@ What is this OS's own work stays here:
 
 ## 4. Player UI
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** media-player
@@ -120,6 +128,8 @@ Built in MediaPlayer, where the items of this section are kept in `docs/os-roadm
 ---
 
 ## 5. File Operations
+
+**Release:** later
 
 **Moved:** media-player
 
@@ -139,6 +149,8 @@ What is this OS's own work stays here:
 
 ## 6. Playlist
 
+**Release:** later
+
 **Moved:** media-player
 
 Built in MediaPlayer, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -149,6 +161,8 @@ Built in MediaPlayer, where the items of this section are kept in `docs/os-roadm
 ---
 
 ## 7. Subtitle Support (Stretch)
+
+**Release:** later
 
 **Moved:** media-player
 
@@ -161,6 +175,8 @@ Built in MediaPlayer, where the items of this section are kept in `docs/os-roadm
 
 ## 8. Format Support Roadmap
 
+**Release:** later
+
 **Moved:** media-player
 
 Built in MediaPlayer, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §9 has brought it and it is shown to work.
@@ -169,6 +185,8 @@ Built in MediaPlayer, where the items of this section are kept in `docs/os-roadm
 - [ ] Commit: `"imports: media-player brings Format Support Roadmap"`
 
 ## 9. Import Media Player
+
+**Release:** 1
 
 > **Spawned-by:** root
 

@@ -63,6 +63,8 @@ title: "TODO-07 -- SMP Phase 2"
 
 ## 1. SMP-Safe Atomics Audit + `smp_mb` Barriers
 
+**Release:** 1
+
 Audit every lock, atomic, and shared-variable access in the codebase for missing `LOCK` prefixes and implicit ordering assumptions that hold only on uniprocessor. Enable `smp_mb()`, `smp_rmb()`, and `smp_wmb()` as hardware `MFENCE`/`LFENCE`/`SFENCE` under `CONFIG_SMP` and as compiler barriers only on UP.
 
 **Files:** `include/kernel/sched/spinlock.h`, `include/kernel/sched/mutex.h`, `include/kernel/sched/rwlock.h`, `src/kernel/smp/smp.c`, all driver files
@@ -82,6 +84,8 @@ Audit every lock, atomic, and shared-variable access in the codebase for missing
 - [ ] Commit: `"smp: SMP-safe atomics audit -- LOCK-prefix, smp_mb/rmb/wmb barriers"`
 
 ## 2. TLB Shootdown IPI
+
+**Release:** 1
 
 After `vmm_unmap()` or `mprotect()` modifies a PTE in a shared address space, all CPUs that have the address space active must flush the affected TLB entries. Send an `IPI_TLB_FLUSH` to the CPU mask, have each receiver run `invlpg` for the range, then acknowledge via an atomic counter; the sender spins until the counter reaches zero.
 
@@ -108,6 +112,8 @@ After `vmm_unmap()` or `mprotect()` modifies a PTE in a shared address space, al
 - [ ] Commit: `"smp: TLB shootdown IPI -- invlpg range, atomic ack counter, vmm_unmap/mprotect hook"`
 
 ## 3. Per-CPU Run Queues
+
+**Release:** 1
 
 Replace the single global run queue with one `struct rq` per logical CPU. `schedule()` dequeues only from the local CPU's run queue. New tasks are assigned to the CPU with the fewest ready threads at creation time. All existing priority-queue and CFS structure from `TODO-05` is preserved; the change is in run-queue ownership, not queue internals.
 
@@ -147,6 +153,8 @@ Replace the single global run queue with one `struct rq` per logical CPU. `sched
 
 ## 4. Work-Stealing Load Balancer
 
+**Release:** 1
+
 An idle CPU checks all other run queues and steals roughly half of the ready threads from the busiest one. Stealing respects `affinity_mask` (a thread pinned to CPU 0 is never stolen by CPU 1). The balance loop runs every `SCHED_BALANCE_INTERVAL_MS` milliseconds (default 4 ms) from the idle thread.
 
 **Files:** `src/kernel/sched/sched.c`, `include/kernel/sched/sched.h`
@@ -162,6 +170,8 @@ An idle CPU checks all other run queues and steals roughly half of the ready thr
 - [ ] Commit: `"sched: work-stealing load balancer -- lock ordering, affinity-aware steal, 4 ms interval"`
 
 ## 5. Adaptive Mutex Spin-on-Owner
+
+**Release:** later
 
 Before a contended mutex blocks the calling thread, spin for up to `MUTEX_SPIN_CYCLES` (default 200) checking whether the lock owner is currently running on another CPU. If the owner is preempted, stop spinning and sleep immediately -- there is no point waiting for a thread that is not making progress.
 
@@ -179,6 +189,8 @@ Before a contended mutex blocks the calling thread, spin for up to `MUTEX_SPIN_C
 
 ## 6. Per-CPU RCU Upgrade
 
+**Release:** 1
+
 Replace the current `scheduler_disable()` RCU read-side primitive with a per-CPU preempt counter. `synchronize_rcu()` sends a quiescent-state IPI to each online CPU and waits for acknowledgement via a per-CPU flag. `call_rcu(cb)` defers callbacks to a per-CPU list drained after each quiescent state.
 
 **Files:** `src/kernel/sched/rcu.c` (new), `include/kernel/sched/rcu.h` (new), `src/kernel/smp/smp.c`
@@ -195,6 +207,8 @@ Replace the current `scheduler_disable()` RCU read-side primitive with a per-CPU
 - [ ] Commit: `"rcu: per-CPU RCU -- preempt counter, quiescent-state IPI, call_rcu deferred callbacks"`
 
 ## 7. CPU Hotplug Stub
+
+**Release:** later
 
 Provide `cpu_up(id)` and `cpu_down(id)` kernel functions that manage the online CPU set. `cpu_down` migrates all tasks off the target CPU's run queue and sends an INIT IPI to park the AP in its spin loop. `cpu_up` re-activates a parked AP and re-initialises its run queue.
 
@@ -214,6 +228,8 @@ Provide `cpu_up(id)` and `cpu_down(id)` kernel functions that manage the online 
 
 ## 8. `READ_ONCE` / `WRITE_ONCE` Macros
 
+**Release:** 1
+
 Define `READ_ONCE(x)` and `WRITE_ONCE(x, val)` as volatile-cast + compiler barrier macros. Annotate all intentionally racy per-CPU accesses (owner field in §5, `nr_running` sampling in §4, `rcu_preempt_cnt` in §6) to eliminate compiler-induced load/store elimination and reordering.
 
 **Files:** `include/kernel/barrier.h` (already defines `barrier()`, `mb()`, `rmb()`, `wmb()` and the `smp_mb()` family; add the new macros beside them)
@@ -227,6 +243,8 @@ Define `READ_ONCE(x)` and `WRITE_ONCE(x, val)` as volatile-cast + compiler barri
 - [ ] Commit: `"smp: READ_ONCE/WRITE_ONCE macros -- volatile-cast, barrier(), racy-access annotations"`
 
 ## 9. CPU Feature Intersection at AP Bringup
+
+**Release:** 1
 
 During SMP bringup each AP executes CPUID and reports its feature flags to the BSP. The BSP computes the intersection; the result becomes the system-wide `cpu_features` mask used for context-switch state save selection (`XSAVE` vs `FXSAVE`). Any AP that fails the mandatory feature check (SSE2, NX) is left offline.
 

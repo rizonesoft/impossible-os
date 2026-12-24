@@ -70,6 +70,9 @@ Track press/release state of Shift, Ctrl, Alt, Win keys.
 > **Quality reviewed:** 2026-12-14 | Codex 58x (plan, round 6x, performance 46x, completion 2x, reconciliation 3x; lane-12) | 2M+1L fixed after the last pass, 0 open | scope: kernel-code-quality
 
 ## 2. Key Event Struct + Dispatch Pipeline
+
+**Release:** 1
+
 Route keyboard events through a unified pipeline: global hotkeys → focused window → focused control.
 
 **Files:** `include/kernel/input.h`, `include/kernel/drivers/keyboard.h`, `include/desktop/wm.h`, `include/desktop/terminal.h`, `src/kernel/drivers/keyboard.c`, `src/desktop/wm.c`, `src/desktop/terminal.c`, `src/kernel/test/test_desktop.c`, `docs/desktop/input-system.md`
@@ -273,6 +276,9 @@ Route keyboard events through a unified pipeline: global hotkeys → focused win
   - Implemented: documented damaged-line rejection, terminator conversion to `0x03`, confirmed cancellation, and empty-buffer console boundary cancellation in `include/kernel/input.h` and reconciled the §2 note above.
 
 ## 3. Focus Model and Tab Navigation
+
+**Release:** 1
+
 Tab key cycles focus between controls within the focused window.
 
 **Files:** `src/desktop/controls.c`
@@ -287,6 +293,9 @@ Tab key cycles focus between controls within the focused window.
 **Test checkpoint:** Open gallery → Tab cycles between button, textbox, scrollbar. Enter on button triggers click.
 
 ## 4. Global Hotkey Dispatch Table
+
+**Release:** 1
+
 Register system-wide hotkeys that intercept before window routing.
 
 **Files:** `src/desktop/wm.c`, `include/desktop/wm.h`
@@ -303,6 +312,9 @@ Register system-wide hotkeys that intercept before window routing.
 **Test checkpoint:** Alt+F4 closes window. PrintScreen captures to file (placeholder log).
 
 ## 5. Bare-Metal Input Bugs (Focus + Mouse)
+
+**Release:** 1
+
 Fix two input issues observed on bare metal (i5-4210U laptop, 2026-03-31):
 
 **Files:** `src/desktop/wm.c`, `src/desktop/terminal.c`, `src/kernel/drivers/mouse.c`
@@ -336,6 +348,8 @@ When the terminal window is visually focused, typing either appears after a 1-2 
 ---
 
 ## 6. Review follow-up: Key Event Struct + Dispatch Pipeline
+
+**Release:** 1
 
 > **Spawned-by:** section 2 (review)
 

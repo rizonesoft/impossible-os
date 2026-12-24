@@ -71,6 +71,8 @@ title: "TODO-04 -- Email Client"
 
 ## 1. SMTP Client
 
+**Release:** later
+
 **Moved:** mail
 
 Built in Mail, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -81,6 +83,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 ---
 
 ## 2. POP3 Client + Message Storage
+
+**Release:** later
 
 **Moved:** mail
 
@@ -93,6 +97,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 
 ## 3. IMAP Client (Stretch)
 
+**Release:** later
+
 **Moved:** mail
 
 Built in Mail, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -103,6 +109,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 ---
 
 ## 4. Three-Panel Email GUI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -117,6 +125,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 
 ## 5. Compose Window
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** mail
@@ -130,6 +140,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 
 ## 6. Account Management + Credential Store
 
+**Release:** later
+
 **Moved:** mail
 
 Built in Mail, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -140,6 +152,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 ---
 
 ## 7. Auto-Check + Notifications + Tray
+
+**Release:** later
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar), [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
 
@@ -161,6 +175,8 @@ What is this OS's own work stays here:
 
 ## 8. Contacts Store
 
+**Release:** later
+
 **Moved:** mail
 
 Built in Mail, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -172,6 +188,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 
 ## 9. Spam & Junk Filter
 
+**Release:** later
+
 **Moved:** mail
 
 Built in Mail, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §10 has brought it and it is shown to work.
@@ -180,6 +198,8 @@ Built in Mail, where the items of this section are kept in `docs/os-roadmap`. Th
 - [ ] Commit: `"imports: mail brings Spam & Junk Filter"`
 
 ## 10. Import Mail
+
+**Release:** later
 
 > **Spawned-by:** root
 

@@ -16,6 +16,8 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 > [!IMPORTANT]
 > **Current state:** `syscall.c` dispatches via `INT 0x80` with Linux-style `SYS_WRITE=1`, `SYS_READ=2`, … `SYS_MUNMAP=38`. Return value is a plain `int64_t`. No `NTSTATUS`, no `NtXxx`/`ZwXxx` entry points, no `SYSCALL`/`SYSRET` MSR setup, no SSDT. The existing 22 syscalls are the migration starting point; none are deleted here.
 
+> **Moved numbers:** 38 (its items are in section 36)
+
 ## Inputs
 
 - [`include/kernel/sched/syscall.h`](../../include/kernel/sched/syscall.h)
@@ -98,9 +100,8 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps                                                                           | §4                                      |  [ ]   |
 | 💎  |  34   | Per-service SSDT argument counts                                                                                           | §4                                      |  [x]   |
 | 💎  |  35   | Review follow-up: Native signatures of the file services                                                                   | §34                                     |  [x]   |
-| 💎  |  36   | Review follow-up: NT service options accepted and ignored                                                                  | §34                                     |  [ ]   |
+| 💎  |  36   | Review follow-up: NT service options, ALPC waits and timers                                                                | §34                                     |  [ ]   |
 | 💎  |  37   | Review follow-up: Thread lifetime                                                                                          | §34                                     |  [ ]   |
-| 💎  |  38   | Review follow-up: ALPC waits and timer expiry                                                                              | §34                                     |  [ ]   |
 | 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks                                                                 | §34                                     |  [ ]   |
 | 💎  |  40   | Review follow-up: Costs of a registry query                                                                                | §34                                     |  [ ]   |
 | 💎  |  41   | Review follow-up: Native signatures of thread and process creation                                                         | §35                                     |  [ ]   |
@@ -257,6 +258,9 @@ Replace `INT 0x80` with the x86-64 `SYSCALL`/`SYSRET` instruction pair. On `SYSC
 ---
 
 ## 3. INT 0x2E Compatibility Path
+
+**Release:** later
+
 Windows NT's original software-interrupt syscall vector. Required for early ntdll and any code that does not use `SYSCALL`.
 
 - [x] IDT vector 0x2E set to DPL=3 (type_attr 0xEE) in `idt.c` -- user-mode `int 0x2E` works
@@ -366,6 +370,9 @@ Rename / wrap the existing 22 `SYS_*` implementations to their `NtXxx` equivalen
 ---
 
 ## 6. NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile
+
+**Release:** 1
+
 Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
 
 - [x] `NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions, EaBuffer, EaLength)`:
@@ -409,6 +416,9 @@ Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
 ---
 
 ## 7. NtCreateProcess / NtCreateThread / Process-Thread Lifecycle
+
+**Release:** 1
+
 Process and thread creation, suspension, termination, and thread context access through the Ob-managed process model (→ XREF TODO-05 §2).
 
 - [x] `NtCreateProcess(0x0030)`: wraps task_create + ob_handle_table_inherit; returns HANDLE
@@ -530,6 +540,9 @@ Synchronisation objects through Ob-managed named types (→ XREF TODO-05 §6). I
 ---
 
 ## 9. Virtual Memory (Alloc, Free, Protect, Lock, Cross-Process)
+
+**Release:** 1
+
 Virtual memory management entry points -- covers the full NT virtual memory API surface.
 
 The pages behind them became each process's own in -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §23`.
@@ -566,6 +579,9 @@ The pages behind them became each process's own in -> XREF: `02-kernel-core/TODO
 ---
 
 ## 10. NtQuerySystemInformation / NtQueryInformationProcess
+
+**Release:** 1
+
 Provides OS version, process list, performance counters, and detailed process info to ntdll and user-mode tools.
 
 - [/] `NtQuerySystemInformation(SystemInformationClass, SystemInformation, Length, ReturnLength)`:
@@ -757,6 +773,8 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 
 ## 15. Registry Syscalls (Advanced)
 
+**Release:** 1
+
 > [!NOTE]
 > Persistence, notification, and hive management operations. Depends on §14 (core CRUD) and TODO-14 hive infrastructure.
 
@@ -790,6 +808,8 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 
 ## 16. Token Open, Query, and Adjust Syscalls
 
+**Release:** 1
+
 > [!NOTE]
 > Token implementation exists in `src/kernel/security/token.c` (→ XREF TODO-15 §7). This section wires the "operate on an existing token" surface (open, query, set, adjust) plus `NtAllocateLocallyUniqueId` into the SSDT. Token creation/derivation and SRM access check are in §29.
 
@@ -822,6 +842,9 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 ---
 
 ## 17. Directory and Symbolic Link Object Syscalls
+
+**Release:** 1
+
 Namespace manipulation -- create, open, and query Ob directory objects and symbolic links from user mode.
 
 - [x] `NtCreateDirectoryObject(DirectoryHandle, DesiredAccess, ObjectAttributes)` → SSDT 0x0120 (nt_namespace.c -- ob_ns_create_directory + ObInsertObject + ObpAllocateHandle; rejects duplicate via ObLookupObjectByName)
@@ -855,6 +878,8 @@ Namespace manipulation -- create, open, and query Ob directory objects and symbo
 ---
 
 ## 18. Section and Memory-Mapped File Syscalls
+
+**Release:** 1
 
 > [!NOTE]
 > Section (shared memory) object type implemented in TODO-05 §7 (`ob_section.c`). SSDT wiring lives in `src/kernel/nt/nt_section.c` (registers 0x005C-0x0062 after `nt_memory_register_ssdt()`). `NtCreateSection` packs `SectionPageProtection` (low 32) and `AllocationAttributes` (high 32) in SSDT arg `a5`; optional `NT_MAPVIEW_ARGS` at `a5` extends `NtMapViewOfSection` beyond the first four register slots.
@@ -896,6 +921,8 @@ Namespace manipulation -- create, open, and query Ob directory objects and symbo
 ---
 
 ## 19. Timer Control Syscalls
+
+**Release:** 1
 
 > [!NOTE]
 > Timer object type implemented in TODO-05 (`ob_timer.c`). Time source APIs (NtQuerySystemTime, etc.) implemented in TODO-08 §9; timer resolution APIs in TODO-08 §8. This section provides the full timer control surface and SSDT wiring. SSDT handlers live in `src/kernel/nt/nt_timer.c`. The armed-timer queue is a singly-linked list of `TIMER_OBJECT` bodies; `nt_timer_tick()` walks it from both `lapic_timer_handler` (LAPIC path) and `pit_tick_increment` (PIT/TCG path) on every tick under an irqsave spinlock, calling `event_set()` on any timer whose `due_ns` has been reached. Periodic timers self-rearm. `wait_on_handle` in `src/kernel/nt/nt_sync.c` dispatches `ObpTimerType` through the same event so `NtWaitForSingleObject(timer)` works. `NtSetTimer` takes 7 params; `Period` (low 32) and `ResumeTimer` (high 32) are packed into `a5` via `NT_SETTIMER_PACK()` until TODO-12 §4 extends the entry to read stack args.
@@ -1103,6 +1130,8 @@ Catch-all for global atom table, locale management, environment variables, and d
 
 ## 24. Syscall Audit and Tracing Hook
 
+**Release:** later
+
 > [!IMPORTANT]
 > **Impossible OS exclusive feature.** Windows uses ETW (heavyweight, complex configuration). Linux uses seccomp-bpf (complex BPF programs) or strace (ptrace overhead). Impossible OS provides a first-class kernel API for syscall-level auditing with minimal overhead.
 
@@ -1278,6 +1307,8 @@ NtQueryDirectoryFile (§6) currently returns `FileNamesInformation` only (name +
 
 ## 29. Token Lifecycle and SRM Access Check Syscalls
 
+**Release:** 1
+
 > [!NOTE]
 > Split from §16 to keep each section under the 10-item limit. §16 covers "operate on existing token" (open/query/set/adjust). This section covers token creation/derivation and the Security Reference Monitor decision points (NtAccessCheck, NtPrivilegeCheck, security-descriptor I/O). Token infrastructure in `src/kernel/security/token.c`; SRM engine in `src/kernel/security/srm.c` (→ XREF TODO-15 §7, §8).
 
@@ -1398,6 +1429,8 @@ NtQueryDirectoryFile (§6) currently returns `FileNamesInformation` only (name +
 
 ## 32. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
 
+**Release:** later
+
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 
 From the stamped section 13:
@@ -1417,6 +1450,8 @@ From the stamped section 13:
 ---
 
 ## 33. Legacy `SYS_*` Number Allocation Across Roadmaps
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -1919,26 +1954,34 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 
 ---
 
-## 36. Review follow-up: NT service options accepted and ignored
+## 36. Review follow-up: NT service options, ALPC waits and timers
+
+**Release:** 1
 
 > **Spawned-by:** §34 (review)
 
-> **User impact:** a program that asks for one of these options is told it worked when nothing was done.
+> **User impact:** a program that asks for one of these options is told it worked when nothing was done; a program that waits for a message with a timeout can wait far past it, and a named timer that one program closes while another sets it may never fire.
 
-These handlers take an option and drop it. This section builds the Windows behaviour.
+The first four items: these handlers take an option and drop it, and this section builds the Windows behaviour. The wait and timer items: a first attempt at all of these was made and taken back in section 34 (`1fbf6c00b`, `f01d72113`); its two reviews say what it missed.
 
   - Fixed: nt_dir_name_capture proves the memory before the Event; only the query that sets the expression converts it. Non-ASCII and odd-length later names tested (red-first 5 FAIL).
 - [ ] `FileBasicInformation` sets and returns `ChangeTime`: IXFS stores it and moves it with every change to a file; FAT has no field for it on disk, so there it follows the write time
 - [ ] `NtSetTimer` with `ResumeTimer` arms a timer that wakes the machine (-> XREF: `02-kernel-core/TODO-26-power-management.md` section 13); until that section is built it arms it and returns `STATUS_TIMER_RESUME_IGNORED`
 - [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`
 - [ ] `NtLockFile` with `FailImmediately` FALSE waits for a conflicting range to be unlocked instead of returning `STATUS_LOCK_NOT_GRANTED` (-> XREF: section 35)
-- [ ] Commit: `"kernel: nt -- an option asked for is done"`
+- [ ] An ALPC receive or accept ends at its timeout however often it is woken with nothing to take, and takes no message that came later: one end for the whole wait, looked at before the event on every retry
+- [ ] Closing the last handle of a named timer cannot cancel it after another process has opened and set it
+  - `ObpFreeHandle` (`src/kernel/ob/handle_table.c`) decides on the last close and calls `on_close` with no lock held, and `timer_on_close` writes the timer after `nt_timer_detach` has let its lock go
+- [ ] Many timers due at once do not hold the timer lock while all their waiters are woken; a timer set again or cancelled meanwhile is still signalled before that or not at all
+- [ ] Commit: `"nt: an option asked for is done, a wait ends when it should and a timer fires"`
 
-**Test checkpoint:** each call is made with the option set; its status is asserted, and what it did is read back. While a timer cannot wake the machine, `NtSetTimer` returns exactly `STATUS_TIMER_RESUME_IGNORED` and the timer is armed.
+**Test checkpoint:** each call is made with the option set; its status is asserted, and what it did is read back. While a timer cannot wake the machine, `NtSetTimer` returns exactly `STATUS_TIMER_RESUME_IGNORED` and the timer is armed. A receive of 100 ms on an empty port whose event another thread keeps signalling times out on time. A named timer is opened and set between the last close and its callback, and fires.
 
 ---
 
 ## 37. Review follow-up: Thread lifetime
+
+**Release:** 1
 
 > **Spawned-by:** §34 (review)
 
@@ -1958,25 +2001,9 @@ How a thread is made, suspended and ended, beyond its argument counts. Ending on
 
 ---
 
-## 38. Review follow-up: ALPC waits and timer expiry
-
-> **Spawned-by:** §34 (review)
-
-> **User impact:** a program that waits for a message with a timeout can wait far past it, and a named timer that one program closes while another sets it may never fire.
-
-A first attempt at all of these was made and taken back in section 34 (`1fbf6c00b`, `f01d72113`); its two reviews say what it missed.
-
-- [ ] An ALPC receive or accept ends at its timeout however often it is woken with nothing to take, and takes no message that came later: one end for the whole wait, looked at before the event on every retry
-- [ ] Closing the last handle of a named timer cannot cancel it after another process has opened and set it
-  - `ObpFreeHandle` (`src/kernel/ob/handle_table.c`) decides on the last close and calls `on_close` with no lock held, and `timer_on_close` writes the timer after `nt_timer_detach` has let its lock go
-- [ ] Many timers due at once do not hold the timer lock while all their waiters are woken; a timer set again or cancelled meanwhile is still signalled before that or not at all
-- [ ] Commit: `"nt: a wait ends when it should and a timer fires"`
-
-**Test checkpoint:** a receive of 100 ms on an empty port whose event another thread keeps signalling times out on time. A named timer is opened and set between the last close and its callback, and fires.
-
----
-
 ## 39. Review follow-up: Costs of a native call and ring-3 checks
+
+**Release:** later
 
 > **Spawned-by:** §34 (review)
 
@@ -1998,6 +2025,8 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 
 ## 40. Review follow-up: Costs of a registry query
 
+**Release:** later
+
 > **Spawned-by:** §34 (review)
 
 > **User impact:** enumerating a key with thousands of subkeys, as a registry editor or an installer does, takes time that grows with the square of the count (performance passes at `13b7eae8f` and `10117ed61`).
@@ -2014,6 +2043,8 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 
 ## 41. Review follow-up: Native signatures of thread and process creation
 
+**Release:** 1
+
 > **Spawned-by:** §35 (split)
 
 `NtCreateThread` and `NtCreateProcess` were written when only registers arrived; a PE program that imports them from ntdll passes eight arguments the handlers do not read in that order.
@@ -2027,6 +2058,8 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 ---
 
 ## 42. Review follow-up: Handle widths and the remaining native signatures
+
+**Release:** 1
 
 > **Spawned-by:** §35 (split)
 
@@ -2581,6 +2614,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
+**Release:** 1
+
 > **Spawned-by:** §44 (split)
 
 The chain-correctness half of section 44: fsck stops repairing case by case, and reads and growth trust only successors the volume map can prove.
@@ -2608,6 +2643,8 @@ The chain-correctness half of section 44: fsck stops repairing case by case, and
 - [ ] Releasing a chain reports what it could not free (`fat32_free_chain` returns its result), so a replace or truncate that left clusters allocated records it for fsck instead of losing them silently (section 44 round)
 
 ## 46. FAT32 write-path performance: growth, gaps and first clusters
+
+**Release:** 1
 
 > **Spawned-by:** §44 (split)
 
@@ -3097,6 +3134,8 @@ The file systems and the VFS use UTF-8, and FAT32 stores every script since 05-s
 
 ## 50. Native file paths the Windows way: NtDeleteFile and handle-relative names
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **User impact:** a program that deletes an empty folder with `NtDeleteFile` gets "not found" and the folder stays; deleting a file another program has open says "not found" instead of a sharing violation; and a name relative to a directory handle, as the Windows loader and many installers pass it, is refused.
@@ -3477,6 +3516,8 @@ Split out of section 51 on 2026-12-18 by its last plan pass (2026-12-18 12:47), 
 > **Quality reviewed:** 2026-12-18 | Astra, 11 passes (2 plan, 6 round, 2 performance, 1 completion) | round, performance and completion P3 at `9df606f27`, their open findings in TODO-14 section 17 | scope: kernel-code-quality
 
 ## 53. Review follow-up 5: Native signatures of the file services
+
+**Release:** 1
 
 > **Spawned-by:** section 47 (review)
 

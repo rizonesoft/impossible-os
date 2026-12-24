@@ -67,6 +67,8 @@ title: "TODO-06 -- Security & User Accounts"
 
 ## 1. CSPRNG
 
+**Release:** 1
+
 The kernel CSPRNG SHIPPED 2026-06-12 in `02-kernel-core/TODO-03` §5: `src/kernel/csprng.c` (ChaCha20 fast-key-erasure, Blake2b conditioner, seeded at boot Phase 1, `NtGetRandom` syscall). This section is now a thin consumer: auth code calls `csprng_fill()`/`csprng_u64()` directly for §2 password salts and nonces.
 
 **Files:** consume `include/kernel/csprng.h` (exists; no desktop-side files)
@@ -128,6 +130,8 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 
 ## 3. User Account System
 
+**Release:** 1
+
 `user_account_t` (uid, username, display_name, password_hash, privilege_level, avatar_path, home_dir, auto_login). Registry at `HKU\{name}\`. `auth_create/delete/change_password`. Admin + optional Guest on first boot.
 
 **Files:** `src/kernel/auth.c` (extend), `include/kernel/auth.h` (extend)
@@ -149,6 +153,8 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 
 ## 4. Authentication API
 
+**Release:** 1
+
 `auth_login(username, password)` verifies hash, sets current user, loads `HKU\{username}\` hive. `auth_logout()` clears user, returns to login screen. `auth_get_current_user()`.
 
 **Files:** `src/kernel/auth.c` (extend), `include/kernel/auth.h` (extend)
@@ -166,6 +172,8 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 
 ## 5. User Home Directories
 
+**Release:** 1
+
 On `auth_create_user()`: create `C:\Users\{name}\{Desktop,Documents,Downloads,Pictures,AppData}`. Set inode `i_uid`. `%USERPROFILE%` env var. Shell CWD starts at home.
 
 **Files:** `src/kernel/auth.c` (extend)
@@ -180,6 +188,8 @@ On `auth_create_user()`: create `C:\Users\{name}\{Desktop,Documents,Downloads,Pi
 - [ ] Commit: `"auth: user home dirs -- vfs_mkdir Desktop/Documents/Downloads/Pictures/AppData, i_uid owner"`
 
 ## 6. Login Screen UI
+
+**Release:** 1
 
 **Design:** [`shell.md#lock-and-sign-in-screens`](../../docs/design/shell.md#lock-and-sign-in-screens)
 
@@ -203,6 +213,8 @@ Full-screen sign-in before the desktop loads, per `docs/design/shell.md#lock-and
 
 ## 7. Login Flow
 
+**Release:** 1
+
 **Design:** [`shell.md#lock-and-sign-in-screens`](../../docs/design/shell.md#lock-and-sign-in-screens)
 
 Other users as 48 px avatars in a bottom-left list (`docs/design/shell.md#lock-and-sign-in-screens`); selecting one swaps the centred avatar and name. On failure: shake animation + "The password is incorrect. Try again." in `caption_close_hover` below the box. Lockout after 5 failures (30 s cooldown). Auto-login bypass. On success: load wallpaper, pinned apps, `HKU\{name}` Registry.
@@ -221,6 +233,8 @@ Other users as 48 px avatars in a bottom-left list (`docs/design/shell.md#lock-a
 - [ ] Commit: `"login: login flow -- multi-user avatars, shake animation, lockout countdown, auto-login, profile load"`
 
 ## 8. Lock Screen
+
+**Release:** 1
 
 **Design:** [`shell.md#lock-and-sign-in-screens`](../../docs/design/shell.md#lock-and-sign-in-screens)
 
@@ -242,6 +256,8 @@ Win+L shows the lock screen of `docs/design/shell.md#lock-and-sign-in-screens`: 
 
 ## 9. User Switching
 
+**Release:** 1
+
 **Design:** [`shell.md#start-menu`](../../docs/design/shell.md#start-menu), [`shell.md#lock-and-sign-in-screens`](../../docs/design/shell.md#lock-and-sign-in-screens)
 
 The Start footer's user button and its menu are drawn by `08-graphics-ui/TODO-11` §2; this section supplies the account actions behind it (Lock, Sign out, Switch user) and the session keep-alive stub for fast user switching.
@@ -258,6 +274,8 @@ The Start footer's user button and its menu are drawn by `08-graphics-ui/TODO-11
 - [ ] Commit: `"desktop: user switching -- Start Menu avatar, sign out, switch user, lock entry points"`
 
 ## 10. File Permissions
+
+**Release:** 1
 
 Wire `ixfs_check_perm(inode, uid, access_type)` into `vfs_open/write/exec` paths. FAT32 fallback: all files owned by current user, full permissions. `security_check_access(path, uid, access_type)` enforced.
 
@@ -277,6 +295,8 @@ Wire `ixfs_check_perm(inode, uid, access_type)` into `vfs_open/write/exec` paths
 - [ ] Commit: `"security: file permissions -- vfs_open/write/exec enforcement, ixfs_check_perm, FAT32 bypass, admin skip"`
 
 ## 11. UAC-Equivalent Elevation
+
+**Release:** 1
 
 > **XREF:** installing a font for all users asks through this section's prompt (`08-graphics-ui/TODO-02` §14).
 
@@ -303,6 +323,8 @@ Wire `ixfs_check_perm(inode, uid, access_type)` into `vfs_open/write/exec` paths
 
 
 ## 12. Sign-in Method Enrolment
+
+**Release:** 1
 
 > **Spawned-by:** root
 

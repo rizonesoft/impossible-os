@@ -181,6 +181,8 @@ Extract the CONTEXT (§1) and fault address before deciding. Mark the old behavi
 
 ## 3. General Fault-to-Exception Mapping (#DE, #DB, #BP, #OF, #UD, #NP, #SS, #GP, #CP)
 
+**Release:** 1
+
 **Prompt:** Add per-exception ISR handlers for the CPU fault vectors that should not always panic. Register handlers via `idt_register_handler()` in a new `except_init()` called from `kernel_main`. Mapping:
 - Vector 0 (`#DE`) → `STATUS_INTEGER_DIVIDE_BY_ZERO` if user-mode, panic if kernel.
 - Vector 1 (`#DB`) → `STATUS_SINGLE_STEP`. Route through `ki_dispatch_exception()` (§4) which notifies the debugger first-chance; if no debugger or debugger declines, deliver to user-mode as `STATUS_SINGLE_STEP` via `KiUserExceptionDispatcher` (§5). Kernel-mode `#DB` routes to KD (→ XREF: `TODO-29 §5`).
@@ -333,6 +335,8 @@ Add `NtRaiseException(EXCEPTION_RECORD *, CONTEXT *, BOOLEAN)` and `NtContinue(C
 
 ## 6. x64 Table-Based Unwind (`.pdata`, `RtlVirtualUnwind`)
 
+**Release:** 1
+
 **Prompt:** Implement the x64 PE32+ unwind machinery used by `RtlUnwindEx` and the SEH chain walker. Add `RtlLookupFunctionEntry(ULONGLONG pc, ULONGLONG *base, void *history)` -- it scans the `.pdata` section of the module containing `pc` for the matching `RUNTIME_FUNCTION` entry. Implement `RtlVirtualUnwind(handler_type, image_base, pc, func_entry, ctx, handler_data, establisher_frame, ctx_ptrs)` -- it applies the `UNWIND_INFO` opcodes (`UWOP_PUSH_NONVOL`, `UWOP_ALLOC_SMALL`, `UWOP_ALLOC_LARGE`, `UWOP_SET_FPREG`, `UWOP_SAVE_NONVOL`, `UWOP_SAVE_XMM128`) to a `CONTEXT`, returning the parent frame's PC and RBP. These two functions live in a new `src/kernel/rtl/unwind.c` / `include/kernel/rtl/unwind.h`.
 
 > [!IMPORTANT]
@@ -441,6 +445,8 @@ Expose `RtlDispatchException(EXCEPTION_RECORD *, CONTEXT *)` -- returns TRUE if 
 ---
 
 ## 9. RtlUnwindEx -- Unwind to a Target Frame
+
+**Release:** 1
 
 **Prompt:** Implement `RtlUnwindEx(target_frame, target_ip, exception_record, return_value, ctx, history)`.
 It iterates from the current RSP upward via `RtlVirtualUnwind` (§6), calling each frame's `__finally` block (via the termination handler in the SCOPE_TABLE), until it reaches `target_frame`. At that point it restores `ctx` (with `return_value` in RAX and `target_ip` in RIP) and jumps to the target. It must correctly handle:
@@ -626,6 +632,8 @@ Add a WER (Windows Error Reporting) stub: `WerpReportFault()` calls into a futur
 
 ## 14. Kernel-Mode `__try`/`__except` for Drivers
 
+**Release:** later
+
 **Prompt:** Enable kernel-mode structured exception handling so drivers can wrap dangerous operations (MMIO access, DMA buffer reads) in `__try`/`__except`. The mechanism differs from user-mode: there is no user stack to push onto. Instead:
 1. Add `KI_EXCEPTION_REGISTRATION` -- a per-thread (kernel stack) record pushed by `__try` lowering code at the head of the thread's kernel stack frame.
 2. `ki_raise_kernel_exception(EXCEPTION_RECORD *, CONTEXT *, struct interrupt_frame *)` (declaration + UNHANDLED stub landed by §2; returns `KI_EXCEPTION_DISPOSITION`) -- walks the kernel-mode exception chain (stored in the per-CPU `current_thread->kernel_exception_list`), calls filter expressions, and invokes `RtlUnwindEx` (§9) for matching handlers.
@@ -771,6 +779,8 @@ This section is gated on the Linux compat layer existing -- stub it out with a c
 
 ## 18. Unwind Fixtures Independent of Where the Linker Put Real Code
 
+**Release:** later
+
 The RtlUnwindEx fixtures in `src/kernel/test/test_unwind.c` register a synthetic function table at `base = min(&img, &handler)`. Because `handler` is real kernel `.text`, `base` is a real code address, so any address the fixtures derive as a small offset from it can land inside a real function that carries its own `.pdata` entry -- and `RtlLookupFunctionEntry` may then answer with the kernel's own unwind info instead of the fixture's. Whether that happens is decided by the linker, not by the behavior under test.
 
 > [!NOTE]
@@ -789,6 +799,8 @@ The RtlUnwindEx fixtures in `src/kernel/test/test_unwind.c` register a synthetic
 ---
 
 ## 19. Nothing Compiles the EXCEPT_TELEMETRY=off Flavor
+
+**Release:** later
 
 > **Spawned-by:** root
 > **User impact:** a change that compiles cleanly by default can break the telemetry-off kernel outright, and nobody finds out until someone builds that flavor -- which today means a human, by hand, after the fact.
@@ -813,6 +825,8 @@ The RtlUnwindEx fixtures in `src/kernel/test/test_unwind.c` register a synthetic
 ---
 
 ## 20. Kernel SEH Cannot Be Armed Without Rewriting Scheduler Thread Metadata
+
+**Release:** later
 
 > **Spawned-by:** root
 > **User impact:** two correctness problems reach a user. A kernel component that wants to survive a fault has to mutate scheduler state to do it, which is unsound the moment threads migrate. And an SEH filter that asks "did this fault touch MY address?" can match an unrelated #GP, because #GP records claim a fault address of 0 they do not have.

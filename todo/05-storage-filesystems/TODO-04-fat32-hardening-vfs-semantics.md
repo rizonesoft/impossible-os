@@ -120,6 +120,8 @@ Validate critical BPB fields in `fat32_init()` before any further mount operatio
 
 ## 2. FSInfo Mount-Time Fallback
 
+**Release:** 1
+
 Validate FSInfo signatures on mount. Fall back to a full FAT scan when `FreeCount == 0xFFFFFFFF`. Write updated counts after every alloc/free.
 
 **Files:** `src/kernel/fs/fat32/fat32_core.c` (extend)
@@ -140,6 +142,8 @@ Validate FSInfo signatures on mount. Fall back to a full FAT scan when `FreeCoun
 
 ## 3. Dual-FAT Compare and Repair
 
+**Release:** 1
+
 On mount, compare FAT1 and FAT2 sector by sector. Log any mismatch. Use FAT1 as authoritative; repair FAT2 if they differ.
 
 **Files:** `src/kernel/fs/fat32/fat32_core.c` (extend)
@@ -157,6 +161,8 @@ On mount, compare FAT1 and FAT2 sector by sector. Log any mismatch. Use FAT1 as 
 ---
 
 ## 4. LFN Write
+
+**Release:** 1
 
 Write LFN directory entry chains before the 8.3 SFN entry. Encode names as UTF-16LE. Compute SFN checksum. Handle LFN delete (zero out slot chain).
 
@@ -185,6 +191,8 @@ Write LFN directory entry chains before the 8.3 SFN entry. Encode names as UTF-1
 
 ## 5. FAT32 Timestamps
 
+**Release:** 1
+
 Encode kernel FILETIME (100 ns ticks since 1601 UTC) to FAT32 date/time format. Set `CrtTime`/`CrtDate` on create, `WrtTime`/`WrtDate` on write, `LstAccDate` on read. Apply timezone bias.
 
 **Files:** `src/kernel/fs/fat32/fat32_write.c` (extend), `src/kernel/fs/fat32/fat32_ops.c` (extend)
@@ -205,6 +213,8 @@ Encode kernel FILETIME (100 ns ticks since 1601 UTC) to FAT32 date/time format. 
 ---
 
 ## 6. FAT32 fsck
+
+**Release:** 1
 
 Implement `fat32_fsck(vol, fix)` to validate BPB, compare FAT1/FAT2, detect cross-linked chains and lost clusters. Expose as `chkdsk D: /fat32` shell command.
 
@@ -248,6 +258,8 @@ Implement `fat32_fsck(vol, fix)` to validate BPB, compare FAT1/FAT2, detect cros
 
 ## 7. VFS Case-Insensitive Path Resolution
 
+**Release:** 1
+
 Apply a unified uppercase fold in `vfs_open()` before path component lookup, so `C:\WINDOWS\System32` resolves identically to `c:\windows\system32` on all filesystems.
 
 **Files:** `src/kernel/fs/vfs.c` (extend), `include/kernel/fs/vfs.h` (extend)
@@ -269,6 +281,8 @@ Apply a unified uppercase fold in `vfs_open()` before path component lookup, so 
 
 ## 8. VFS Share-Mode Enforcement
 
+**Release:** 1
+
 Add `share_mode` and `access_mode` to the per-open-handle struct. On `vfs_open()`, check existing handles for conflicts. Return `STATUS_SHARING_VIOLATION` on conflict.
 
 **Files:** `src/kernel/fs/vfs.c` (extend), `include/kernel/fs/vfs.h` (extend)
@@ -288,6 +302,8 @@ Add `share_mode` and `access_mode` to the per-open-handle struct. On `vfs_open()
 
 ## 9. Mark-for-Delete-on-Close
 
+**Release:** 1
+
 Implement `FILE_FLAG_DELETE_ON_CLOSE`: mark the inode for deletion when the handle is opened with this flag; perform the actual deletion when the last handle closes.
 
 **Files:** `src/kernel/fs/vfs.c` (extend)
@@ -304,6 +320,8 @@ Implement `FILE_FLAG_DELETE_ON_CLOSE`: mark the inode for deletion when the hand
 ---
 
 ## 10. Byte-Range Locks
+
+**Release:** 1
 
 Implement `LockFile`/`UnlockFile`: per-file lock list with offset, length, and exclusive/shared flag. Conflict detection returns `STATUS_FILE_LOCK_CONFLICT`.
 
@@ -323,6 +341,8 @@ Implement `LockFile`/`UnlockFile`: per-file lock list with offset, length, and e
 
 ## 11. VFS Feature-Spoofing Stubs
 
+**Release:** later
+
 Return correct stub responses for Win32 queries that user-mode programs issue on every file system: ADS, ACL, volume flags, and reparse-point queries.
 
 **Files:** `src/kernel/fs/vfs.c` (extend), `src/kernel/win32/file_info.c` (new or extend)
@@ -340,6 +360,8 @@ Return correct stub responses for Win32 queries that user-mode programs issue on
 
 ## 12. SFN Numeric Tail Collision Avoidance
 
+**Release:** 1
+
 Current `fat32_make_short_name()` hardcodes `~1` when a name needs truncation. Windows generates `~1` through `~9`, then truncates to 5 chars for `~10` through `~99`. Without collision avoidance, creating two files with similar long names produces duplicate 8.3 entries -- corrupting the directory.
 
 - [x] `fat32_generate_sfn(vol, dir_cluster, name, sfn)`: generates 8.3 SFN; if name doesn't need LFN, uses direct conversion; else tries `~1` through `~9` (6-char base), then `~10` through `~99` (5-char base)
@@ -353,6 +375,8 @@ Current `fat32_make_short_name()` hardcodes `~1` when a name needs truncation. W
 
 ## 13. FAT32 4 GiB Write Guard
 
+**Release:** 1
+
 FAT32 `file_size` is a 32-bit field in the directory entry -- max 4,294,967,295 bytes (4 GiB - 1). Writes that would push the file past this limit must fail gracefully with `STATUS_DISK_FULL` rather than wrapping the size field and corrupting the directory entry.
 
 - [x] `fat32_file_write_vfs()`: checks `(uint64_t)offset + size > 0xFFFFFFFF` before write; returns -1 with klog warning
@@ -365,6 +389,8 @@ FAT32 `file_size` is a 32-bit field in the directory entry -- max 4,294,967,295 
 ---
 
 ## 14. VFS Opportunistic Locks (Oplocks)
+
+**Release:** later
 
 Windows file system drivers support opportunistic locks that allow clients to cache file data locally for performance. `CreateFile` opens can break or request oplocks. Without oplock support, Win32 programs that request batch oplocks (e.g., compilers, editors) get `ERROR_SHARING_VIOLATION` or degraded performance.
 
@@ -595,6 +621,8 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 
 ## 18. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
 
+**Release:** later
+
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 
 From the stamped section 15:
@@ -643,6 +671,8 @@ From the TODO-10 §26 docs pass (2026-09-30), measured on the image the smoke te
 
 ## 19. Create options: share access, file attributes and the create race
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **User impact:** two opens that each check sharing can both pass before either takes its slot, and setting a file's attributes on IXFS rewrites its permission bits.
@@ -663,6 +693,8 @@ Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` sectio
 
 ## 20. Byte-range locks the Windows way
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **User impact:** a program holding an exclusive lock on a record still sees another program overwrite it.
@@ -678,6 +710,8 @@ Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` sectio
 ---
 
 ## 21. FAT32 chain reads that fail, and nodes a handle holds
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -696,6 +730,8 @@ Filed from round 3 of the `02-kernel-core/TODO-12-native-api-ssdt.md` section 35
 ---
 
 ## 22. Backend findings of the native file services review
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -784,6 +820,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 ---
 
 ## 23. A FAT32 node found by lookup stays that file until the VFS claims it
+
+**Release:** 1
 
 > **Spawned-by:** §17 (review)
 
@@ -1059,6 +1097,8 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 ## 26. One rule at the FAT32 sector cache for a write that fails
 
+**Release:** 1
+
 Still to run (2026-12-23): the round over the fixes of round 12, performance, completion, then the stamp. Every finding of the rounds before is fixed.
 
 > **Spawned-by:** §24 (review)
@@ -1163,6 +1203,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 
 ## 27. Names and paths as long as Windows allows
 
+**Release:** 1
+
 > **Spawned-by:** §25 (review)
 
 > **User impact:** a Chinese, Japanese or Korean file name of 86 to 255 characters, which Windows and Linux store, is shown by its 8.3 name and cannot be given; a folder tree copied from Windows fails where its path passes 511 bytes; and on drive C: a name of 252 characters or more is cut short without an error.
@@ -1198,6 +1240,8 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 ---
 
 ## 28. The FAT32 in-use mark is on the device before the first change
+
+**Release:** 1
 
 > **Spawned-by:** §26 (split)
 

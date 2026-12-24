@@ -187,6 +187,8 @@ Handle USB transport-level stalls -- a separate layer from SCSI sense errors. A 
 
 ## 5. Bulk Transfer Timeouts
 
+**Release:** 1
+
 Add bounded timeouts to all bulk transfers. The current code polls the xHCI event ring in a tight loop with no deadline -- if a device stops responding (cable disconnect mid-transfer, firmware hang, powered hub brownout), the kernel hangs indefinitely.
 
 **Files:** `src/kernel/drivers/xhci_dev.c` (extend), `src/kernel/drivers/xhci_ring.c` (extend)
@@ -254,6 +256,8 @@ With proper SCSI retry (§1-§3) and USB transport recovery (§4-§5), the 2-sec
 ---
 
 ## 7. XUSB2PR Port-Ready Polling (Intel EHCI→xHCI)
+
+**Release:** 1
 
 On Intel 7/8/9-series chipsets, USB 2.0 ports are routed from EHCI to xHCI via the XUSB2PR PCI register, then need a settle window before the routed devices re-present. §7 unifies the two previously-duplicated routing paths into one helper, gates the routing+wait on EHCI presence (so modern Intel skips it entirely), and waits a bounded proven-safe window. A sub-500ms event-driven early-exit was evaluated and deferred as unsafe (deferred item below).
 
@@ -484,6 +488,8 @@ Make boot tests detect slow media (USB) and skip or simplify I/O-heavy tests aut
 
 ## 15. Flush Progress on Splash Diagnostic Line
 
+**Release:** later
+
 **Design:** n/a -- drawn before the compositor exists, on the boot framebuffer; follows the boot splash and boot error screen styles, not the desktop
 
 Show klog flush progress on the diagnostic subtitle during boot, so slow flushes don't look frozen.
@@ -565,6 +571,8 @@ The xHCI command ring (`xhci_cmd_submit` / `xhci_wait_command`) and the MSC BOT 
 ---
 
 ## 17. USB-Disk Boot Legs in the Smoke Matrix
+
+**Release:** 1
 
 > **Spawned-by:** root
 

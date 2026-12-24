@@ -57,6 +57,8 @@ title: "TODO-05 -- Screensaver, Widgets & Display"
 
 ## 1. Screensaver System
 
+**Release:** later
+
 **Design:** [`shell.md#lock-and-sign-in-screens`](../../docs/design/shell.md#lock-and-sign-in-screens)
 
 Idle detection: track `g_last_input_ticks` in WM input handler. PIT tick comparison: `system_get_ticks() - g_last_input_ticks > idle_timeout_ticks`. On timeout → `scr_launch(type)`. API: `scr_entry_fn(msg, surface)` with `SCR_INIT / SCR_FRAME / SCR_CLOSE`. Any input → `scr_dismiss()`.
@@ -78,6 +80,8 @@ Idle detection: track `g_last_input_ticks` in WM input handler. PIT tick compari
 
 ## 2. Screensaver → Lock Screen
 
+**Release:** later
+
 **Design:** [`shell.md#lock-and-sign-in-screens`](../../docs/design/shell.md#lock-and-sign-in-screens)
 
 After dismiss: if `HKCU\Software\Impossible\Screensaver\RequirePassword=1` (default) → call `lock_screen_show()` (09-desktop-shell/TODO-06 §8) instead of resuming desktop directly. Screensaver runs over locked desktop.
@@ -94,6 +98,8 @@ After dismiss: if `HKCU\Software\Impossible\Screensaver\RequirePassword=1` (defa
 - [ ] Commit: `"desktop: screensaver lock bridge -- RequirePassword Registry, lock_screen_show() on dismiss"`
 
 ## 3. Desktop Widget Framework
+
+**Release:** later
 
 **Design:** [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
@@ -118,6 +124,8 @@ After dismiss: if `HKCU\Software\Impossible\Screensaver\RequirePassword=1` (defa
 
 ## 4. Built-in Widgets
 
+**Release:** later
+
 **Design:** [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 Five widgets: **Analog Clock** (150×150, `gfx_draw_line` hands), **CPU Meter** (200×100, rolling 60-s bar), **RAM Monitor** (200×80, PMM filled bar), **Mini Calendar** (200×180, month grid), **Quick Notes** (200×150, editable text).
@@ -137,6 +145,8 @@ Five widgets: **Analog Clock** (150×150, `gfx_draw_line` hands), **CPU Meter** 
 - [ ] Commit: `"desktop: built-in widgets -- analog clock, CPU meter, RAM monitor, mini calendar, quick notes"`
 
 ## 5. Display Management
+
+**Release:** 1
 
 `display_enum_modes()` returns `boot_info->gop_modes[]` array. `display_get_current_mode()` from `gop_mode_selected`. Store in `HKLM\HARDWARE\Display\CurrentMode`. Update `desk.cpl` resolution `CTRL_DROPDOWN`. Stretch: `display_set_mode()` via VirtIO-GPU.
 
@@ -158,6 +168,8 @@ Five widgets: **Analog Clock** (150×150, `gfx_draw_line` hands), **CPU Meter** 
 
 ## 6. Multi-Monitor Stubs
 
+**Release:** later
+
 `struct monitor` (id, resolution, position, DPI, framebuffer_addr). `monitor_enum()`. Virtual coordinate space stub. Taskbar on primary. Window draggable across monitors.
 
 **Files:** extend `src/kernel/display.c`
@@ -174,6 +186,8 @@ Five widgets: **Analog Clock** (150×150, `gfx_draw_line` hands), **CPU Meter** 
 
 ## 7. Import Screensavers
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- imports a program, it designs nothing
@@ -188,6 +202,8 @@ Screensavers is developed in its own repository and proved on Windows. This sect
 - [ ] Commit: `"apps: Screensavers imported"`
 
 ## 8. Screen Saver Selector
+
+**Release:** later
 
 > **Spawned-by:** root
 

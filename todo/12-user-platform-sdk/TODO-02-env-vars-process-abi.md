@@ -72,6 +72,8 @@ Every user-mode program launched via `task_exec` receives correct `argc`, `argv[
 
 ## 1. Per-Process Environ Storage (SDK Contract)
 
+**Release:** later
+
 > Implementation: `02-kernel-core/TODO-22 §1`. This section defines the **SDK contract** --
 > the stable API surface that apps and SDK headers depend on.
 
@@ -102,6 +104,8 @@ int         env_expand_path(struct task *t, const char *templ,
 
 ## 2. System Default Variables
 
+**Release:** 1
+
 > Implementation: `02-kernel-core/TODO-22 §2`. This section documents the **developer-visible
 > defaults** every app can rely on.
 
@@ -128,6 +132,8 @@ int         env_expand_path(struct task *t, const char *templ,
 
 ## 3. `%VAR%` Expansion + `env_expand_path`
 
+**Release:** 1
+
 > `env_expand` (single-pass `%VAR%` substitution with a work budget) is implemented in `02-kernel-core/TODO-22 §3`.
 > `env_expand_path` is **new** -- not in TODO-14 -- and is specified here.
 
@@ -152,6 +158,8 @@ int         env_expand_path(struct task *t, const char *templ,
 
 ## 4. SYS_GETENV / SYS_SETENV / SYS_UNSETENV
 
+**Release:** 1
+
 > Syscall implementation: `02-kernel-core/TODO-22 §5` (`NtQuery/SetEnvironmentVariable`).
 > This section documents the **user-mode syscall numbers** and the user32/kernel32 wrappers.
 
@@ -172,6 +180,8 @@ int         env_expand_path(struct task *t, const char *templ,
 
 ## 5. PATH-Based Command Lookup + Session Cache
 
+**Release:** 1
+
 > Core PATH iteration: `02-kernel-core/TODO-22 §7`. This section adds the **session cache**.
 
 - [ ] **Session cache**: `cmd_cache[8]` in `shell.c` -- cache a hit ONLY if `name` is bare AND every searched PATH entry is drive-qualified (fully CWD-independent); LRU evict; invalidate on `PATH`/`PATHEXT`
@@ -183,6 +193,8 @@ int         env_expand_path(struct task *t, const char *templ,
 ---
 
 ## 6. argv / argc Process ABI + `cmd_tokenize`
+
+**Release:** 1
 
 > Initial user stack layout (argc / argv / envp pushed before `iretq`): `02-kernel-core/TODO-11 §7`.
 > This section specifies **`cmd_tokenize`** -- the command-line tokenizer that produces the
@@ -207,6 +219,8 @@ int         env_expand_path(struct task *t, const char *templ,
 
 ## 7. Shell `.profile` Startup Script
 
+**Release:** later
+
 > Implementation: `02-kernel-core/TODO-22 §8`. This section adds the **default `.profile`**
 > content shipped in the ISO.
 
@@ -230,6 +244,8 @@ int         env_expand_path(struct task *t, const char *templ,
 ---
 
 ## 8. `set` / `echo` / `env` / `where` Shell Commands
+
+**Release:** later
 
 > Core dispatch: `02-kernel-core/TODO-22 §7`. This section consolidates the exact
 > **command contract** for each shell built-in.

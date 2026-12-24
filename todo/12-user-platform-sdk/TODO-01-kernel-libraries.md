@@ -78,6 +78,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 
 ## 1. String Library Consolidation
 
+**Release:** 1
+
 **Output files:** `src/libs/libc/string.c`, `include/libc/string.h`
 
 - [ ] Rescope against `02-kernel-core/TODO-03-kernel-libraries.md`: it shipped string (§1), maths (§2), Monocypher and CSPRNG (§5) and cJSON (§6); miniz (§4) and Mbed TLS (§7) are vendored with deferred ports
@@ -102,6 +104,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 ---
 
 ## 2. Math Library Extension
+
+**Release:** later
 
 > Existing `kmath.h` has: `fabs`, `floor`, `ceil`, `fmod`, `sqrt`, `pow`, `cos`, `acos`.
 > Add the following without removing existing implementations.
@@ -130,6 +134,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 
 ## 3. miniz (ZIP Writer + Stream Extension)
 
+**Release:** later
+
 > → XREF: `02-kernel-core/TODO-03-kernel-libraries.md §4` -- miniz port to `src/libs/miniz/`
 > and ZIP reader (`zip_open/entry_count/find/read/close`) must be complete first.
 > This section adds only the ZIP **writer** and **stream** APIs.
@@ -152,6 +158,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 ---
 
 ## 4. monocypher + CSPRNG + SYS_GETRANDOM
+
+**Release:** 1
 
 > Security-critical: RDRAND-seeded entropy, ChaCha20 stream CSPRNG, and Ed25519 sign/verify
 > have no prior Impossible OS precedent and are used by SSH (§4), WiFi WPA2, and the
@@ -185,6 +193,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 
 ## 5. cJSON
 
+**Release:** later
+
 **Output files:** `src/libs/cjson/cjson.c`, `include/libs/cjson.h`
 
 - [ ] **Port cJSON** (MIT, ~2000 lines, v1.7.x):
@@ -208,6 +218,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 ---
 
 ## 6. Mbed TLS Subset
+
+**Release:** later
 
 > Security-critical TLS 1.2 client: certificate chain validation, RSA key exchange, AES-GCM
 > record encryption. No prior Impossible OS TLS implementation exists.
@@ -239,6 +251,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 
 ## 7. STB Consolidation + `stb_image_write`
 
+**Release:** later
+
 > `stb_truetype.h` and `stb_image_write.h` are already present in `include/`. This section
 > audits, consolidates, and verifies memory redirects.
 
@@ -262,6 +276,8 @@ title: "TODO-01 -- Kernel Embedded Libraries"
 ---
 
 ## 8. Library Integration Tests + README
+
+**Release:** later
 
 **Output files:** `scripts/test-libs.sh`, `src/libs/README.md`
 

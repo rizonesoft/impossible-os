@@ -52,6 +52,8 @@ title: "TODO-14 -- Inkeys Screen Annotation and Whiteboard"
 
 ## 1. Inkeys Source Import and Provenance
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- source import and licence records, it draws nothing
@@ -75,6 +77,8 @@ Inkeys is imported as source, never forked: the tree under `src/apps/inkeys/` al
 
 ## 2. Inkeys API Inventory
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- a generated data file and report, it draws nothing
@@ -91,6 +95,8 @@ The list of what Impossible OS must provide, measured from Inkeys itself rather 
 **Test checkpoint:** `python3 tools/app-api-inventory/inventory.py --check docs/apps/inkeys-api.json` exits 0 and reports a count of implemented, stubbed and missing entries that matches the tracker; an entry with no owner fails the check.
 
 ## 3. Inkeys Compatibility Probes
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -110,6 +116,8 @@ Small programs, each one rung of what Inkeys does, run first on Windows 11 for t
 
 ## 4. Inkeys Build for Impossible OS
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Needs:** third-party
@@ -128,6 +136,8 @@ Inkeys is built from the imported tree with the project toolchain. Decision: cla
 
 ## 5. Inkeys App on Impossible OS
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- Inkeys draws its own interface; Impossible OS supplies the window, input and composition it runs in
@@ -143,6 +153,8 @@ Inkeys is built from the imported tree with the project toolchain. Decision: cla
 **Test checkpoint:** the serial log contains `inkeys: started` and, after a scripted stroke, `inkeys: stroke committed`; the desktop stays responsive throughout. Test on: QEMU TCG and KVM at 1 and 2 CPUs, QEMU WHPX.
 
 ## 6. Inkeys Conformance and Performance
+
+**Release:** later
 
 > **Spawned-by:** root
 

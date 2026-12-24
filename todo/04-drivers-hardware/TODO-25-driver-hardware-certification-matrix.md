@@ -43,11 +43,15 @@ title: "TODO-25 -- Driver Hardware Certification Matrix"
 
 ## 1. Certification Schema and Support Tiers
 
+**Release:** 1
+
 - [ ] Define matrix columns: TODO, device class, required hardware, VM coverage, bare-metal coverage, suspend, hot-plug, firmware, diagnostics, status.
 - [ ] Define tiers: required, supported, best-effort, experimental, unsupported.
 - [ ] Commit: `"docs: driver hardware certification schema"`
 
 ## 2. VM Driver Test Matrix
+
+**Release:** later
 
 - [ ] Cover QEMU, VirtualBox, Hyper-V, and VMware-compatible devices where applicable.
 - [ ] Include virtio, e1000, AHCI, NVMe, USB, display, input, and audio fixtures.
@@ -55,11 +59,15 @@ title: "TODO-25 -- Driver Hardware Certification Matrix"
 
 ## 3. Desktop/Laptop Bare-Metal Matrix
 
+**Release:** 1
+
 - [ ] Define minimum desktop and laptop hardware samples.
 - [ ] Include ACPI, battery, touchpad, WiFi, Bluetooth, audio, GPU, USB-C, and sensors.
 - [ ] Commit: `"docs: bare-metal driver certification matrix"`
 
 ## 4. USB/Peripheral Matrix
+
+**Release:** later
 
 - [ ] Test hubs, storage, HID, audio, camera, printer, serial, controller, Bluetooth dongle, and WiFi dongle.
 - [ ] Include hot-unplug and slow-device tests.
@@ -67,10 +75,14 @@ title: "TODO-25 -- Driver Hardware Certification Matrix"
 
 ## 5. Network/Wireless/Bluetooth Matrix
 
+**Release:** later
+
 - [ ] Cover wired NICs, WiFi chip families, Bluetooth profiles, firmware presence/absence, and reconnect.
 - [ ] Commit: `"test: network wireless bluetooth matrix"`
 
 ## 6. Suspend/Resume and Hot-Plug Matrix
+
+**Release:** later
 
 - [ ] Require S3/S4 or documented unsupported state for each hardware class.
 - [ ] Test surprise removal where physically safe.
@@ -78,21 +90,29 @@ title: "TODO-25 -- Driver Hardware Certification Matrix"
 
 ## 7. Firmware and License Matrix
 
+**Release:** later
+
 - [ ] Ensure every firmware-using device has source, license, hash, and redistribution status.
 - [ ] Block release on unknown firmware provenance.
 - [ ] Commit: `"docs: firmware certification matrix"`
 
 ## 8. Failure Injection and Recovery
 
+**Release:** later
+
 - [ ] Simulate probe failure, IRQ storm, DMA allocation failure, firmware missing, hot-unplug during I/O, and reset timeout.
 - [ ] Commit: `"test: driver failure injection suite"`
 
 ## 9. Support Bundle and Hardware Fingerprint
 
+**Release:** later
+
 - [ ] Generate a driver support bundle with PCI/USB/I2C topology, firmware hashes, interrupt mode, driver versions, and last errors.
 - [ ] Commit: `"drivers: hardware support bundle"`
 
 ## 10. Release Gate Automation
+
+**Release:** later
 
 - [ ] Add CI/manual checklist gate that fails unsupported required hardware classes.
 - [ ] Commit: `"release: driver certification gate"`

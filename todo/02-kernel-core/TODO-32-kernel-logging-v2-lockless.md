@@ -67,6 +67,8 @@ title: "TODO-32 -- Kernel Logging v2: Lockless, Priority-Lanes, Fail-Proof"
 
 ## 1. Per-CPU SPSC Ring Buffer + Atomic Primitives
 
+**Release:** later
+
 Each CPU owns a single-producer single-consumer ring of `klog_entry_v2_t`. Producer is the enqueueing CPU (interrupt-disabled or preemption-disabled). Consumer is the drain worker thread (§6). Atomic head/tail indices use `__atomic_load_n` / `__atomic_store_n` with `__ATOMIC_RELAXED` for indices and `__ATOMIC_RELEASE` / `__ATOMIC_ACQUIRE` for the data barrier between writing the entry and publishing the new head.
 
 - [ ] Define `klog_entry_v2_t` in `include/kernel/klog_v2.h`: `{uint64_t timestamp_ns; uint32_t cpu_id; uint32_t pid; uint32_t tid; uint8_t level; uint8_t lane; uint16_t tag_id; uint16_t file_id; uint16_t line; uint16_t msg_len; char msg[224];}` -- 256 bytes total, 64-byte cache aligned
@@ -83,6 +85,8 @@ Each CPU owns a single-producer single-consumer ring of `klog_entry_v2_t`. Produ
 
 ## 2. Lockless `klog_v2()` Enqueue + Format Helpers
 
+**Release:** later
+
 The hot-path entry point. Builds a `klog_entry_v2_t` on the caller's stack, copies into the per-CPU ring via §1 atomic enqueue, returns. Never touches a global lock. Format helpers handle the printf-style varargs into the bounded `msg[224]` field with explicit truncation marker.
 
 - [ ] Implement `void klog_v2(uint8_t level, const char *tag, const char *file, int line, const char *fmt, ...)` in `src/kernel/klog_v2.c`: builds `klog_entry_v2_t` on stack, calls `kvsnprintf(e.msg, sizeof(e.msg), fmt, ap)`, fills timestamp via `uptime_ns()`, fills cpu_id via `smp_this_cpu()->cpu_id`, fills pid/tid from current task if scheduler ready, calls `klog_ring_v2_try_enqueue(&smp_this_cpu()->klog_ring, &e)`
@@ -97,6 +101,8 @@ The hot-path entry point. Builds a `klog_entry_v2_t` on the caller's stack, copi
 **Test checkpoint:** Hot-path benchmark: tight loop calling `KLOG_INFO("bench", "msg %u", i)` for 1 million iterations on a single CPU; report cycles/call. Target under 200 cycles. Compare to v1 (`klog(LOG_INFO, ...)`) -- target at least 5x faster. Concurrent multi-CPU enqueue: 4 kthreads spamming logs to their own per-CPU rings; assert zero false sharing via PMU counters (cache-line invalidations between CPUs ~ 0). Verify all 4 platforms.
 
 ## 3. Priority Lanes + Per-Level Sub-Budgets
+
+**Release:** later
 
 Each priority level has its own slice of the per-CPU ring depth. DEBUG fills a small lane that gets recycled fast; FATAL has a reserved lane that DEBUG cannot consume. A debug flood from one subsystem cannot push out an error from another subsystem.
 
@@ -114,6 +120,8 @@ Each priority level has its own slice of the per-CPU ring depth. DEBUG fills a s
 
 ## 4. Fail-Proof FATAL Emergency Path
 
+**Release:** later
+
 FATAL must NEVER drop. Even if the per-CPU ring is full. Even if serial is hung. Even if we are in NMI context. The emergency path bypasses the ring and the worker entirely, writing directly to serial via a dedicated bounded-retry path that is preemption-safe and reentrant. If serial is unavailable, the message is captured to a static emergency buffer that boot-survival (§9) will recover.
 
 - [ ] Define `klog_emergency_buf[16][256]` static circular buffer (4 KiB total); per-CPU pointer + atomic head; written under `__atomic_compare_exchange_n` on head increment
@@ -129,6 +137,8 @@ FATAL must NEVER drop. Even if the per-CPU ring is full. Even if serial is hung.
 
 ## 5. Configurable Per-Subsystem Rate Limits + Diagnostic Exemption
 
+**Release:** later
+
 `klog_set_rate_limit(tag, msgs_per_sec)` lets each subsystem opt into a custom rate limit. Diagnostic tags (`TEST`, `bench`, `trace`) are exempt by default -- legitimate to flood. Real noise (`net`, `usb`) keeps tight default. Rate limit is per-CPU (no global table) so SMP scaling holds.
 
 - [ ] `klog_rate_v2_t` per CPU: `{tag_id, count, window_start_ns, max_rate}`; static array `s_rate[KLOG_RATE_V2_SLOTS=64]` per CPU
@@ -143,6 +153,8 @@ FATAL must NEVER drop. Even if the per-CPU ring is full. Even if serial is hung.
 **Test checkpoint:** Spam 5000 messages tagged `"net"` at default rate 100/sec; assert exactly 100 are enqueued in the first second and the rest are dropped with a single summary line. Spam 5000 messages tagged `"TEST"`; assert all 5000 are enqueued (exempt). Call `klog_set_rate_limit("net", 1000)`; spam 5000 again; assert all 5000 are enqueued. Verify all 4 platforms.
 
 ## 6. Background Drain Worker
+
+**Release:** later
 
 A dedicated kernel thread reads per-CPU rings round-robin, batches entries, and writes to serial. Eliminates serial latency from the call site (the v1 design has each `klog()` write to serial inside the lock, multiplying jitter). The worker uses DPC-friendly patterns from TODO-17 §4.
 
@@ -160,6 +172,8 @@ A dedicated kernel thread reads per-CPU rings round-robin, batches entries, and 
 
 ## 7. Backpressure-Aware Serial Drain + Pressure Counters
 
+**Release:** later
+
 When serial cannot keep up, the worker batches and the ring exposes a pressure counter. Non-debug messages are NEVER dropped due to backpressure -- only DEBUG lane is sacrificed. Pressure counters surface to user-mode via a new `NtQuerySystemInformation` class so monitoring tools can graph log throughput vs serial saturation.
 
 - [ ] `serial_write_batched(const char *buf, size_t len)`: writes to a 64 KiB serial output ring; the actual UART transmission is driven by serial's own background pump that polls THRE bit. Returns immediately on enqueue; falls back to synchronous write only if output ring is full
@@ -173,6 +187,8 @@ When serial cannot keep up, the worker batches and the ring exposes a pressure c
 **Test checkpoint:** Throttle serial to 9600 baud (slow UART); spam 10000 mixed-level messages; assert FATAL/ERROR/WARN/INFO all reach serial (just slowly), DEBUG entries are partially dropped with summary. Pressure counter is non-zero during throttle. Verify all 4 platforms.
 
 ## 8. Native Structured Field Wire Format + ETW + JSON Lines Feed
+
+**Release:** later
 
 The on-the-wire format for disk + remote consumers is a binary record with a version byte, fixed-size header, and variable-length fields. Plain-text serial render is computed from the same struct -- one source, two outputs. ETW provider (TODO-04 §1) consumes the binary form directly. JSON Lines disk (TODO-04 §8) is rendered from the struct fields, not parsed from a pre-formatted text string.
 
@@ -190,6 +206,8 @@ The on-the-wire format for disk + remote consumers is a binary record with a ver
 
 ## 9. Boot-Survival Ring Snapshot + Recovery
 
+**Release:** later
+
 On panic, all per-CPU rings are captured to a reserved physical region (16 MiB carved out of high RAM at boot, surviving warm reset). On next boot, the recovery path reads the region, validates the magic + checksum, writes the captured entries to `X:\Logs\crash_recovery_v2.log` in JSON Lines format, then zeroes the region for the next crash.
 
 - [ ] Reserve 16 MiB physical region at boot via `pmm_reserve_range(KLOG_V2_SURVIVAL_BASE, 16*1024*1024)`. Address comes from a fixed offset above kernel image; documented in `boot_init.h` (POST16 range `0xDF50..0xDF5F` for survival ops)
@@ -203,6 +221,8 @@ On panic, all per-CPU rings are captured to a reserved physical region (16 MiB c
 **Test checkpoint:** Boot, write 100 marker INFO messages, trigger `panic("test")`, reboot. Assert `X:\Logs\crash_recovery_v2.log` contains all 100 markers in JSON Lines format with original timestamps and CPU IDs. Verify on QEMU WHPX (most reliable for warm reset), VirtualBox, bare metal. TCG resets clear RAM so survival not testable there.
 
 ## 10. v1 -> v2 Migration Switch + Benchmarks + Retire v1
+
+**Release:** later
 
 Ship v2 alongside v1 behind a build-time flag (`KLOG_V2=1`) until benchmarks prove parity on every platform, then retire v1. Migration must be observable: a single boot config flag flips, all subsystems use the new entry points via macro indirection. No subsystem-by-subsystem migration -- big-bang or nothing.
 

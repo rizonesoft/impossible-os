@@ -80,6 +80,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 
 ## 2. Global and Per-Process Image Registries
 
+**Release:** later
+
 > [!IMPORTANT]
 > **Blocked on an operator-reserved architectural decision** (kimage-supersedes-exec migration strategy). The existing `exec_register_module` / `loaded_module_t` registry (`s_modules[64]` + `s_module_lock`, `src/kernel/exec.c:35-618`) is already the de-facto registry, consumed by the shipped crash-dump path (TODO-27 §3) and the FATAL kernel Phase-1 self-registration (`boot_interrupts.c:253`). §2's atomic-publish transaction explicitly fixes `exec_register_module`, so §2 IS that migration; a second parallel kimage store would create the exact registry fork this TODO exists to eliminate. Four questions must be answered first: (A) kimage as the backing store that `exec_register_module` delegates to, vs (B) kimage superset with consumers rewired; is a T17 LDR-list API extracted from `exec.c:340` first; per-process registry as a new `struct task` field vs PEB->Ldr only; does `kimage_init()` absorb the fatal Phase-1 self-registration; add `SUBSYS_KIMAGE`?
 
@@ -109,6 +111,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 
 ## 3. Address Range Index
 
+**Release:** later
+
 - [ ] Two separate indexes: one kernel-VA index, one per-address-space (per-process) index. The same user VA can belong to different images in different processes.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: nothing to index until §2's registry exists.
 - [ ] `image_lookup_by_address()` requires an address-space key `(asid/process, addr)` for user ranges; kernel ranges use the kernel index. No process-agnostic user lookup.
@@ -129,6 +133,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 
 ## 4. Symbol Provider Abstraction
 
+**Release:** later
+
 - [/] Providers: kernel symtab file, PE export/PDB-lite info, ELF symtab/dynsym, EIF metadata, synthetic stubs.
   - BLOCKED: providers hang off §2's entries. `symtab_resolve` remains the only kernel symbol path.
 - [/] API: `ksym_lookup_addr`, `ksym_lookup_name(image/namespace, name)`, `ksym_iterate_module`. Name lookup MUST take an image/namespace qualifier -- unqualified lookup can bind the wrong ring-0 function by incidental load order.
@@ -148,6 +154,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 ---
 
 ## 5. Unwind Metadata Registry
+
+**Release:** later
 
 - [x] Ownership split: T18 owns unwind-metadata lifetime + a normalized sorted/indexed representation; T23 owns the unwind execution/lookup engine; T17 owns parsing image sections. -> XREF: TODO-23 §6 (table-based unwind).
   - Recorded on the owner side at `TODO-23` §6's scope note, checked 2026-11-07.
@@ -171,6 +179,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 
 ## 6. Loader Integration
 
+**Release:** later
+
 - [ ] `exec_load`, PE loader, ELF loader, EIF loader, and kmod loader call `kimage_register`, mapping format via `kimage_format_from_exec_fmt()`.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q5: which loaders delegate or rewire is the decision itself.
 - [/] Set the TRUE format when EXEC_FMT is a WinDbg presentation lie: the ELF kernel registers EXEC_FMT_PE, so its KIMAGE record must be type=KERNEL, format=ELF (not the converted PE).
@@ -192,6 +202,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 ---
 
 ## 7. Image Notifications and Callbacks
+
+**Release:** later
 
 - [/] Publish `ImageLoad` and `ImageUnload` through Executive callback object.
   - BLOCKED: fires after §2's commit. `\Callback\CiImageLoad` exists for CI decisions (`include/kernel/ci/ci_image.h`) and is a separate event.
@@ -216,6 +228,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 ---
 
 ## 8. KD/Crash Dump Integration
+
+**Release:** later
 
 - [/] KD module list reads global/per-process registry.
   - BLOCKED: reads §2's registries.
@@ -243,6 +257,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 
 ## 9. Provenance, CI, and Hotpatch Metadata
 
+**Release:** later
+
 - [/] Store load source: bootloader, VFS path, memory buffer, generated/stub.
   - BLOCKED: field of §2's entries.
 - [/] Store CI hash, signer, policy mode, decision, and audit ID.
@@ -264,6 +280,8 @@ title: "TODO-18 -- Kernel Image & Module Registry"
 ---
 
 ## 10. Tests and Consistency Verifier
+
+**Release:** later
 
 - [/] Unit tests: register/unregister, overlap reject, addr lookup, symbol lookup, unwind lookup, per-process iteration.
   - BLOCKED: tests §2-§5. `test_kimage.c` covers §1's record only.

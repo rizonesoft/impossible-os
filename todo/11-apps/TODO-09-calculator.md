@@ -58,6 +58,8 @@ title: "TODO-09 -- Calculator"
 
 ## 1. Standard Calculator UI
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** calculator
@@ -69,6 +71,8 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 
 ## 2. Arithmetic Engine
 
+**Release:** later
+
 **Moved:** calculator
 
 Built in Calculator, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §7 has brought it and it is shown to work.
@@ -77,6 +81,8 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 - [ ] Commit: `"imports: calculator brings this section"`
 
 ## 3. Memory + History
+
+**Release:** later
 
 **Moved:** calculator
 
@@ -87,6 +93,8 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 
 ## 4. Scientific Mode
 
+**Release:** later
+
 **Moved:** calculator
 
 Built in Calculator, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §7 has brought it and it is shown to work.
@@ -96,6 +104,8 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 
 ## 5. Programmer Mode
 
+**Release:** later
+
 **Moved:** calculator
 
 Built in Calculator, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §7 has brought it and it is shown to work.
@@ -104,6 +114,8 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 - [ ] Commit: `"imports: calculator brings this section"`
 
 ## 6. Calculator
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -119,6 +131,8 @@ Built in Calculator, where the items of this section are kept in `docs/os-roadma
 - [ ] Commit: `"imports: calculator brings this section"`
 
 ## 7. Import Calculator
+
+**Release:** 1
 
 > **Spawned-by:** root
 

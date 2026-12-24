@@ -65,6 +65,8 @@ title: "TODO-04 -- System Restore, Recovery & Observability"
 
 ## 1. Event Log
 
+**Release:** later
+
 `struct kernel_event` (type INFO/WARN/ERROR/SECURITY, source[32], message[256], unix_ts). Add a security level to `klog.h` (value 4 is already `LOG_FATAL`, so take the next free value). `kevent_log()` appends to rolling `X:\Logs\events.log` (max 1 MiB, rotate on overflow). Event Viewer applet: `CTRL_TABSTRIP` filter by type/source, date range, export.
 
 **Files:** `src/kernel/event_log.c` (new), `include/kernel/event_log.h` (new)
@@ -85,6 +87,8 @@ title: "TODO-04 -- System Restore, Recovery & Observability"
 
 ## 2. Restore Point Creation
 
+**Release:** 1
+
 `restore_create(description)`: ZIP system files + registry backup → `C:\Impossible\System\Restore\{unix_ts}\`. `restore_list()`, `restore_delete(ts)`. Auto-evict oldest when > `HKLM\SYSTEM\Restore\MaxPoints` (default 10).
 
 **Files:** `src/kernel/restore.c` (new), `include/kernel/restore.h` (new)
@@ -103,6 +107,8 @@ title: "TODO-04 -- System Restore, Recovery & Observability"
 
 ## 3. System Rollback
 
+**Release:** 1
+
 `restore_rollback(ts)`: SHA-256 manifest integrity check, confirmation dialog, ZIP extract back to `C:\Impossible\System\`, registry hive restore from `registry_backup\`, bump "LastRestore" in Registry, restart.
 
 **Files:** extend `src/kernel/restore.c`
@@ -119,6 +125,8 @@ title: "TODO-04 -- System Restore, Recovery & Observability"
 - [ ] Commit: `"kernel: restore_rollback -- SHA-256 verify, zip extract, registry restore, restart"`
 
 ## 4. `rstrui.cpl` -- System Restore UI
+
+**Release:** later
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -140,6 +148,8 @@ Control Panel System Restore applet: calendar timeline of restore points (descri
 
 ## 5. First-Boot Setup Wizard
 
+**Release:** 1
+
 **Design:** [`shell.md#first-run-setup`](../../docs/design/shell.md#first-run-setup)
 
 Runs when `HKLM\SYSTEM\FirstBoot=1`. 6 pages: Welcome, Timezone/Region, Keyboard, Create User Account, Wallpaper, Update Check. Clears flag on [Finish] → boots to desktop.
@@ -160,6 +170,8 @@ Runs when `HKLM\SYSTEM\FirstBoot=1`. 6 pages: Welcome, Timezone/Region, Keyboard
 - [ ] Commit: `"oobe: first-boot setup wizard -- timezone, keyboard, user create, wallpaper, update check"`
 
 ## 6. Crash Dump Viewer
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -186,6 +198,8 @@ On next boot after crash (dump file present in `X:\Crash\`): `notify_send()` pro
 
 ## 7. F8 Recovery Environment
 
+**Release:** 1
+
 Text-mode boot menu (intercept F8 before scheduler): Normal / Safe / Recovery Shell / System Restore / Factory Reset / Startup Repair. Recovery Shell: 15 commands (ls/cd/cat/cp/mv/rm/pwd/fsck/fdisk/reg-reset/reg-query/reg-set/backup/restore/reboot).
 
 **Files:** `src/kernel/recovery.c` (new), `include/kernel/recovery.h` (new)
@@ -207,6 +221,8 @@ Text-mode boot menu (intercept F8 before scheduler): Normal / Safe / Recovery Sh
 
 ## 8. Factory Reset
 
+**Release:** 1
+
 Wipe all user data + app installs, restore system files from recovery partition or embedded fallback, recreate default directory tree + set `HKLM\SYSTEM\FirstBoot=1`. Typed "YES" confirmation required.
 
 **Files:** extend `src/kernel/recovery.c`
@@ -225,6 +241,8 @@ Wipe all user data + app installs, restore system files from recovery partition 
 
 ## 9. Startup Repair
 
+**Release:** 1
+
 Rewrite UEFI boot entry, recompute GPT header CRCs, verify kernel ELF SHA-256 vs manifest, repair `HKLM.default` hive if corrupt. Called from recovery menu §7.
 
 **Files:** extend `src/kernel/recovery.c`
@@ -242,6 +260,8 @@ Rewrite UEFI boot entry, recompute GPT header CRCs, verify kernel ELF SHA-256 vs
 - [ ] Commit: `"kernel: startup_repair -- UEFI boot entry, GPT CRC, kernel SHA-256, registry hive repair"`
 
 ## 10. Disk Cleanup Utility
+
+**Release:** later
 
 `src/apps/cleanup/cleanup.c`: scan `C:\Temp\`, Recycle Bin, old restore points (keep last 3), cached update packages, app crash dumps. Display space savings per category. [Clean up system files] deletes selected. Weekly scheduled task.
 

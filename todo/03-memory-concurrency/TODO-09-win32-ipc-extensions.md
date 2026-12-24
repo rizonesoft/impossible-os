@@ -59,6 +59,8 @@ title: "TODO-09 -- Win32 IPC Extensions & Async I/O"
 
 ## 1. Named Pipes (NPFS) -- Server Endpoint
 
+**Release:** 1
+
 Create the Named Pipe File System (`NPFS`) driver. `NtCreateNamedPipeFile` registers a server endpoint under `\Device\NamedPipe\<name>` in the Ob namespace. `FSCTL_PIPE_LISTEN` blocks the server thread until a client calls `NtOpenFile` on the same path. Supports byte-stream and message read modes; duplex, inbound-only, and outbound-only pipe directions.
 
 **Files:** `src/kernel/ipc/npfs.c` (new), `include/kernel/ipc/npfs.h` (new)
@@ -77,6 +79,8 @@ Create the Named Pipe File System (`NPFS`) driver. `NtCreateNamedPipeFile` regis
 
 ## 2. Named Pipe Instances + Overlapped I/O
 
+**Release:** 1
+
 Multiple server instances of the same named pipe name allow N simultaneous clients. `FILE_FLAG_OVERLAPPED` issues non-blocking I/O via an IRP (I/O Request Packet) struct; the caller polls or waits on an associated event object. `GetOverlappedResult` queries the IRP state.
 
 **Files:** `src/kernel/ipc/npfs.c`, `include/kernel/ipc/npfs.h`, `include/kernel/ipc/irp.h` (new)
@@ -93,6 +97,8 @@ Multiple server instances of the same named pipe name allow N simultaneous clien
 - [ ] Commit: `"ipc: named pipe instances -- dwMaxInstances, IRP overlapped I/O, GetOverlappedResult"`
 
 ## 3. Mailslots (MSFS)
+
+**Release:** 1
 
 One-way broadcast IPC: a server creates `\\.\Mailslot\<name>` (read-only); any number of clients open it for write-only access and post messages. `GetMailslotInfo` queries pending messages and slot size; `SetMailslotInfo` adjusts the read timeout.
 
@@ -111,6 +117,8 @@ One-way broadcast IPC: a server creates `\\.\Mailslot\<name>` (read-only); any n
 - [ ] Commit: `"ipc: MSFS mailslot driver -- NtCreateMailslotFile, broadcast write, GetMailslotInfo"`
 
 ## 4. I/O Completion Ports (IOCP)
+
+**Release:** 1
 
 `NtCreateIoCompletion` creates a completion port object. `NtSetIoCompletion` enqueues an `IO_COMPLETION_PACKET` onto the port's spinlock-protected FIFO. `NtRemoveIoCompletion` dequeues one packet, blocking if the queue is empty. File handles are associated at open time or via `NtSetInformationFile(FileCompletionInformation)`.
 
@@ -131,6 +139,8 @@ One-way broadcast IPC: a server creates `\\.\Mailslot\<name>` (read-only); any n
 
 ## 5. IOCP Worker Thread Pool + DMA Completion Hook
 
+**Release:** later
+
 AHCI and VirtIO DMA-done ISRs post completion packets to the associated IOCP port. A configurable-size worker thread pool calls `NtRemoveIoCompletion` in a loop, invoking user callbacks. The pool sizes to the IOCP `concurrency` value and expands/shrinks based on active worker count.
 
 **Files:** `src/kernel/ipc/iocp.c`, `src/kernel/drivers/ahci.c`, `src/kernel/drivers/virtio_blk.c`
@@ -150,6 +160,8 @@ AHCI and VirtIO DMA-done ISRs post completion packets to the associated IOCP por
 
 ## 6. Win32 Ob-Backed Named Sync Objects
 
+**Release:** 1
+
 `NtCreateEvent`, `NtCreateMutant`, and `NtCreateSemaphore` create kernel sync objects registered in the Object Manager namespace. They can be opened by name across processes, referenced by handle, and waited on via `NtWaitForSingleObject` / `NtWaitForMultipleObjects`. All integrate with the `waitable_t` vtable from `TODO-08 §8`.
 
 **Files:** `src/kernel/sched/ob_sync.c` (new), `include/kernel/sched/ob_sync.h` (new)
@@ -168,6 +180,8 @@ AHCI and VirtIO DMA-done ISRs post completion packets to the associated IOCP por
 - [ ] Commit: `"ipc: Win32 Ob-backed sync objects -- NtCreateEvent/Mutant/Semaphore, named cross-process access"`
 
 ## 7. LPC Basic -- Local Procedure Call
+
+**Release:** later
 
 LPC is the synchronous request/reply IPC used by Windows subsystems (CSRSS, Win32k). A server creates a port under `\RPC Control\`; clients connect; each call blocks until the server replies with a 256-byte `PORT_MESSAGE`. The kernel copies the message -- no shared memory needed for small messages.
 
@@ -189,6 +203,8 @@ LPC is the synchronous request/reply IPC used by Windows subsystems (CSRSS, Win3
 
 ## 8. ALPC Extensions
 
+**Release:** later
+
 ALPC handle-attribute marshalling and direct/indirect mode selection -- the incremental extensions on top of the core ALPC subsystem implemented in `02-kernel-core/TODO-24-alpc-message-ports.md`. TODO-12 provides `ALPC_PORT`, the three-way connection handshake, `NtAlpcSendWaitReceivePort`, and port sections. This section adds only what is deferred from TODO-12 or specific to the Win32 IPC integration layer.
 
 **Files:** `src/kernel/ipc/alpc.c` (extends TODO-12), `include/kernel/ipc/alpc.h` (extends TODO-12)
@@ -204,6 +220,8 @@ ALPC handle-attribute marshalling and direct/indirect mode selection -- the incr
 - [ ] Commit: `"ipc/alpc: ALPC extensions -- handle-attribute marshalling, direct/indirect mode selection"`
 
 ## 9. `ImpossibleRing` -- Async Submission Rings
+
+**Release:** later
 
 Two memory-mapped rings (submission queue SQ + completion queue CQ) shared between user and kernel via `NtMapViewOfSection`. User writes SQEs (submission queue entries) directly into the SQ ring without a syscall; calls `NtSubmitRing(count)` to notify the kernel; kernel drains SQEs in a workqueue and posts CQEs (completion queue entries) to the CQ ring. Provides io_uring–style zero-per-operation-syscall async I/O.
 
@@ -228,6 +246,8 @@ Two memory-mapped rings (submission queue SQ + completion queue CQ) shared betwe
 
 ## 10. IPC Syscalls Wired to SSDT
 
+**Release:** 1
+
 Wire named pipes, mailslots, and I/O completion port syscalls into the SSDT. (→ XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §5)
 
 - [ ] `NtCreateNamedPipeFile(...)` → SSDT 0x001B: named pipe creation via NPFS (§1)
@@ -248,6 +268,8 @@ Wire named pipes, mailslots, and I/O completion port syscalls into the SSDT. (�
 ---
 
 ## 11. Anonymous-Pipe Hardening -- SMP-Safe Slot State, Real Error Codes, Honest Capacity
+
+**Release:** 1
 
 > **Spawned-by:** §1 (review)
 > **User impact:** two processes calling `pipe()` at the same moment on different CPUs can be handed the SAME pipe id, so one process's stdout lands in another's stdin. That is a cross-process data leak reachable from ring 3 today, with no privilege needed. Below it, a caller that exhausts the 16-pipe machine-wide table cannot tell that apart from "you passed a bad handle", and two writers to one pipe can interleave a sub-`PIPE_BUF` write that POSIX guarantees is atomic.

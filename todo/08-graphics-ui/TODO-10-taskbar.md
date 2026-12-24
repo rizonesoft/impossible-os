@@ -58,6 +58,8 @@ title: "TODO-10 -- Taskbar"
 
 ## 1. Taskbar Window List
 
+**Release:** 1
+
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
 **Inventory:** `win11.taskbar.bar`, `win11.taskbar.overflow-button`, `win11.taskbar.overflow`
@@ -95,6 +97,8 @@ title: "TODO-10 -- Taskbar"
 
 ## 2. Taskbar Button Context Menu
 
+**Release:** 1
+
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar), [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
 **Inventory:** `win11.taskbar.menu`
@@ -115,6 +119,8 @@ Right-click window button → `context_menu_show()`: Close, Restore/Maximize (to
 - [ ] Commit: `"taskbar: window button context menu -- close/restore/maximize/minimize/pin/move-to-desktop"`
 
 ## 3. Aero Peek
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
@@ -139,6 +145,8 @@ Hover a window button for `THEME_MOTION_TASKBAR_PREVIEW_DELAY_MS` (400) → the 
 
 ## 4. Taskbar Progress Badges
 
+**Release:** 1
+
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
 `taskbar_set_progress(win, pct, state)` draws a thin 3 px bar at the bottom of the window button icon. States: `TASKBAR_PROGRESS_NORMAL` (green), `TASKBAR_PROGRESS_PAUSED` (yellow), `TASKBAR_PROGRESS_ERROR` (red), `TASKBAR_PROGRESS_NONE` (hidden). `SYS_TASKBAR_SET_PROGRESS=52` syscall for user-mode apps.
@@ -157,6 +165,8 @@ Hover a window button for `THEME_MOTION_TASKBAR_PREVIEW_DELAY_MS` (400) → the 
 - [ ] Commit: `"taskbar: progress badges -- NORMAL/PAUSED/ERROR states, 3px bar, SYS_TASKBAR_SET_PROGRESS=52"`
 
 ## 5. Pinned Apps
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
@@ -182,6 +192,8 @@ Load from `HKCU\Software\Impossible\Shell\TaskbarPins` (comma-separated paths) a
 
 ## 6. Jump Lists
 
+**Release:** 1
+
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
 **Inventory:** `win11.taskbar.pinned-jump-list`, `win11.taskbar.running-jump-list`, `win11.taskbar.grouped-jump-list`
@@ -204,6 +216,8 @@ Right-click pinned or window button → jump list popup above context menu showi
 
 ## 7. Taskbar Auto-Hide
 
+**Release:** 1
+
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
 `HKCU\Software\Impossible\Shell\TaskbarAutoHide`: slide off-screen when the mouse is not near the bottom edge (`THEME_MOTION_NORMAL_MS`, `gfx_ease_accelerate`, via `anim_mgr`). Slide back when the mouse reaches the bottom row (`THEME_MOTION_NORMAL_MS`, `gfx_ease_decelerate`).
@@ -224,6 +238,8 @@ Right-click pinned or window button → jump list popup above context menu showi
 - [ ] Commit: `"taskbar: auto-hide -- anim_mgr slide in/out, proximity trigger, full usable height when hidden"`
 
 ## 8. Taskbar Customization
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar)
 
@@ -247,6 +263,8 @@ The taskbar is always `THEME_SIZE_TASKBAR_HEIGHT` (48) tall and docked to the bo
 ---
 
 ## 9. Taskbar on Every Display
+
+**Release:** later
 
 > **Spawned-by:** root
 

@@ -289,6 +289,8 @@ title: "TODO-15 -- Security Reference Monitor"
 
 ## 4. ACCESS_TOKEN Object
 
+**Release:** 1
+
 - [ ] Another process's token opens for what its security descriptor grants; until then its user gets `TOKEN_QUERY` only (`SeSubjectMayOpenToken`). A caller that dropped a privilege must not change or copy a token that has it
 - [x] Define `struct ACCESS_TOKEN` in `include/kernel/security/token.h` (Win32 token ABI; field layout is the contract):
   <!-- spec-block-ok: Win32 ACCESS_TOKEN ABI layout is the contract -->
@@ -352,6 +354,8 @@ title: "TODO-15 -- Security Reference Monitor"
 ---
 
 ## 5. SeAccessCheck Engine
+
+**Release:** 1
 
 - [ ] Define `SECURITY_SUBJECT_CONTEXT`:
   ```c
@@ -877,6 +881,8 @@ AppContainer is the primary process sandboxing mechanism in modern Windows (used
 ---
 
 ## 16. Security Primitive Hardening
+
+**Release:** 1
 
 > [!NOTE]
 > Addresses three accepted findings from the TODO-15 §1 review. These are correctness and hardening upgrades to the SID/LUID primitives that depend on a SHA library (`TODO-03-kernel-libraries.md §5` Monocypher for the kernel path; `09-desktop-shell/TODO-07 §1` CNG for the user path). Not blocking for current security functionality but required for Windows parity and long-term robustness.

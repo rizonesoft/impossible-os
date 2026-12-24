@@ -63,6 +63,8 @@ title: "TODO-07 -- Collaboration & Network Client Apps"
 
 ## 1. VNC Client
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** remote-desktop
@@ -85,6 +87,8 @@ What is this OS's own work stays here:
 
 ## 2. IRC / Chat Client
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** chat
@@ -97,6 +101,8 @@ Built in Chat, where the items of this section are kept in `docs/os-roadmap`. Th
 ---
 
 ## 3. RSS / News Reader
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -119,6 +125,8 @@ What is this OS's own work stays here:
 
 ## 4. `ping` + `traceroute` Commands
 
+**Release:** later
+
 > → XREF: `07-networking/TODO-06-ntp-status-winsock.md §5` -- `ping` (IPv4 + IPv6 + flags).
 > → XREF: `07-networking/TODO-06-ntp-status-winsock.md §6` -- `traceroute` (TTL probe + rDNS).
 >
@@ -132,6 +140,8 @@ What is this OS's own work stays here:
 ---
 
 ## 5. Network Diagnostic Tools: `arp -a` + `route print`
+
+**Release:** later
 
 > → XREF: `07-networking/TODO-06-ntp-status-winsock.md §4` -- `ifconfig` (fully specified).
 > → XREF: `07-networking/TODO-06-ntp-status-winsock.md §7` -- `netstat` (fully specified).
@@ -153,6 +163,8 @@ What is this OS's own work stays here:
 
 ## 6. VNC Server (Stretch)
 
+**Release:** later
+
 > Captures the live compositor framebuffer and serves it via RFB to remote VNC clients.
 > Injects keyboard and mouse events into the WM input queue. Novel: no prior Impossible OS
 > component captures the output surface for network streaming.
@@ -173,6 +185,8 @@ What is this OS's own work stays here:
 
 ## 7. Import Remote Desktop
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- imports a program, it designs nothing
@@ -189,6 +203,8 @@ Remote Desktop is developed in its own repository and proved on Windows. This se
 
 ## 8. Import Chat
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- imports a program, it designs nothing
@@ -204,6 +220,8 @@ Chat is developed in its own repository and proved on Windows. This section brin
 - [ ] Commit: `"apps: Chat imported"`
 
 ## 9. Import News Reader
+
+**Release:** later
 
 > **Spawned-by:** root
 

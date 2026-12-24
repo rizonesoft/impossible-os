@@ -75,6 +75,8 @@ title: "TODO-12 -- Screenshot Tool & Archive Manager"
 
 ## 1. Full + Window Capture + Hotkeys
 
+**Release:** later
+
 **Moved:** stillframe
 
 Built in Stillframe, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -94,6 +96,8 @@ What is this OS's own work stays here:
 
 ## 2. Region Select Overlay
 
+**Release:** later
+
 **Design:** [`shell.md#snipping-toolbar`](../../docs/design/shell.md#snipping-toolbar), [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
 
 **Moved:** stillframe
@@ -106,6 +110,8 @@ Built in Stillframe, where the items of this section are kept in `docs/os-roadma
 ---
 
 ## 3. Snipping Tool UI
+
+**Release:** later
 
 **Design:** [`shell.md#snipping-toolbar`](../../docs/design/shell.md#snipping-toolbar), [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -120,6 +126,8 @@ Built in Stillframe, where the items of this section are kept in `docs/os-roadma
 
 ## 4. Archive Manager
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
 **Moved:** zip
@@ -132,6 +140,8 @@ Built in Zip, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 5. ZIP Shell Integration
+
+**Release:** later
 
 **Source file:** `src/apps/archiver/zip_shell.c`
 
@@ -154,6 +164,8 @@ Built in Zip, where the items of this section are kept in `docs/os-roadmap`. The
 
 ## 6. Screenshot Enhancements
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-12-utilities.md` §4** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -172,6 +184,8 @@ What is this OS's own work stays here:
 - [ ] Commit: `"imports: stillframe brings Screenshot Enhancements"`
 
 ## 7. Archive Manager
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -192,6 +206,8 @@ What is this OS's own work stays here:
 
 ## 8. Import Screenshot
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- imports a program, it designs nothing
@@ -207,6 +223,8 @@ Screenshot is developed in its own repository and proved on Windows. This sectio
 - [ ] Commit: `"apps: Screenshot imported"`
 
 ## 9. Import Zip
+
+**Release:** 1
 
 > **Spawned-by:** root
 

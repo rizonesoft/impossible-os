@@ -64,6 +64,8 @@ title: "TODO-09 -- ext4 Read/Write Driver"
 
 ## 1. Superblock + Block Group Descriptors
 
+**Release:** 1
+
 Parse the ext4 superblock at offset 1024. Validate magic. Check feature bits: refuse the mount on unknown incompatible bits, mount read-only on unknown read-only-compatible bits. Read the block group descriptor table.
 
 **Files:** `src/kernel/fs/ext4/ext4_core.c` (new), `include/kernel/fs/ext4.h` (new), `include/kernel/fs/ext4_internal.h` (new)
@@ -83,6 +85,8 @@ Parse the ext4 superblock at offset 1024. Validate magic. Check feature bits: re
 
 ## 2. Inode Reader
 
+**Release:** 1
+
 Read a 256-byte ext4 inode. Decode `i_flags`, `i_size` (64-bit), `i_block[15]`, `i_extra_isize`. Handle 128-byte legacy inodes.
 
 **Files:** `src/kernel/fs/ext4/ext4_inode.c` (new)
@@ -98,6 +102,8 @@ Read a 256-byte ext4 inode. Decode `i_flags`, `i_size` (64-bit), `i_block[15]`, 
 - [ ] Commit: `"fs/ext4: inode reader -- group lookup, 64-bit size, flags, i_extra_isize, inode→vfs_node"`
 
 ## 3. Extent Tree Decoder
+
+**Release:** 1
 
 Walk the extent tree rooted at `i_block[0..14]`. Implement `ext4_extent_lookup(inode, logical_block)` → physical block. Add triple-indirect fallback for `!EXTENTS` inodes.
 
@@ -118,6 +124,8 @@ Walk the extent tree rooted at `i_block[0..14]`. Implement `ext4_extent_lookup(i
 
 ## 4. Directory htree (B+ Tree) + Readdir
 
+**Release:** later
+
 Walk the htree index for fast name lookup. Fall back to linear scan for small directories. Implement `ext4_readdir()` iterating all `ext4_dir_entry_2` entries.
 
 **Files:** `src/kernel/fs/ext4/ext4_dir.c` (new)
@@ -134,6 +142,8 @@ Walk the htree index for fast name lookup. Fall back to linear scan for small di
 - [ ] Commit: `"fs/ext4: directory htree -- half_md4/tea hash, htree descent, linear fallback, readdir VFS callbacks"`
 
 ## 5. File Read
+
+**Release:** later
 
 Read file data by mapping logical blocks to physical blocks via the extent tree. Handle multi-block reads, sparse holes (return zeros), and inline data.
 
@@ -152,6 +162,8 @@ Read file data by mapping logical blocks to physical blocks via the extent tree.
 
 ## 6. JBD2 Journal Replay
 
+**Release:** 1
+
 Read the JBD2 journal inode (always inode 8). Replay committed but not yet checkpointed transactions before mounting read-write. Update the journal sequence after replay.
 
 **Files:** `src/kernel/fs/ext4/ext4_journal.c` (new), `include/kernel/fs/ext4_journal.h` (new)
@@ -169,6 +181,8 @@ Read the JBD2 journal inode (always inode 8). Replay committed but not yet check
 - [ ] Commit: `"fs/ext4: JBD2 journal replay -- descriptor/commit/revoke walk, block apply, transaction start/commit"`
 
 ## 7. File Write
+
+**Release:** 1
 
 Within-block read-modify-write. Block append via `ext4_alloc_block()`. All mutations wrapped in JBD2 transactions. Update `i_size`, `i_mtime`, `i_ctime` on every write.
 
@@ -189,6 +203,8 @@ Within-block read-modify-write. Block append via `ext4_alloc_block()`. All mutat
 
 ## 8. Extent Tree Write
 
+**Release:** 1
+
 Insert and remove leaf extents. Split full leaves and propagate index to parent. Goal: sequential writes produce single unfragmented extents.
 
 **Files:** `src/kernel/fs/ext4/ext4_extent.c` (extend)
@@ -206,6 +222,8 @@ Insert and remove leaf extents. Split full leaves and propagate index to parent.
 
 ## 9. Directory Write
 
+**Release:** later
+
 Add, remove, and maintain directory entries. Maintain htree index when `EXT4_INDEX_FL`. Allocate new directory blocks when current ones are full.
 
 **Files:** `src/kernel/fs/ext4/ext4_dir.c` (extend)
@@ -220,6 +238,8 @@ Add, remove, and maintain directory entries. Maintain htree index when `EXT4_IND
 - [ ] Commit: `"fs/ext4: directory write -- gap-fill add, rec_len merge delete, atomic rename, JBD2 wrapping"`
 
 ## 10. File Create / Delete / Rename
+
+**Release:** later
 
 Allocate inodes from inode bitmaps. Manage `i_links_count`. Free all blocks and the inode on unlink when link count reaches zero. Atomic rename via JBD2.
 
@@ -238,6 +258,8 @@ Allocate inodes from inode bitmaps. Manage `i_links_count`. Free all blocks and 
 
 ## 11. Extended Attributes
 
+**Release:** later
+
 Read and write inline xattrs (in the extra inode space) and xattr blocks. Support `system.posix_acl_access` and `security.capability` for Linux interoperability.
 
 **Files:** `src/kernel/fs/ext4/ext4_xattr.c` (new)
@@ -253,6 +275,8 @@ Read and write inline xattrs (in the extra inode space) and xattr blocks. Suppor
 - [ ] Commit: `"fs/ext4: extended attributes -- inline xattr, xattr block, ACL + capability namespaces"`
 
 ## 12. VFS Registration + Probe + fsck
+
+**Release:** later
 
 Register ext4 with `vfs_probe()`. Wire dirty-volume journal replay. Implement `ext4_fsck()`. Add `chkdsk <drive> /ext4`. Mount read-only if journal replay fails or unknown read-only-compatible features are present; refuse the mount on unknown incompatible features.
 

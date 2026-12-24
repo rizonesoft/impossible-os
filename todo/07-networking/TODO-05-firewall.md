@@ -54,6 +54,8 @@ title: "TODO-05 -- Network Firewall & Packet Filter"
 
 ## 1. Packet Filter Engine
 
+**Release:** 1
+
 Define `struct fw_rule`. Implement the 64-rule ordered table with first-match-wins semantics. `fw_check()` linear scan returns ALLOW or BLOCK. `fw_add_rule()`, `fw_remove_rule(index)`, `fw_set_default_policy(action)`.
 
 **Files:** `src/kernel/net/firewall.c` (new), `include/kernel/net/firewall.h` (new)
@@ -77,6 +79,8 @@ Define `struct fw_rule`. Implement the 64-rule ordered table with first-match-wi
 
 ## 2. IP Layer Hooks
 
+**Release:** 1
+
 Add `fw_check()` calls to `ipv4_handle()` (inbound) and `ipv4_send()` (outbound) in `ip.c`. Blocked packets are dropped silently (stealth mode). Blocked packets logged to serial in debug builds.
 
 **Files:** `src/kernel/net/ip.c` (extend)
@@ -92,6 +96,8 @@ Add `fw_check()` calls to `ipv4_handle()` (inbound) and `ipv4_send()` (outbound)
 - [ ] Commit: `"net/fw: ipv4_handle + ipv4_send hooks -- fw_check inbound/outbound, stealth drop, debug log"`
 
 ## 3. Stateful Connection Tracking Integration
+
+**Release:** 1
 
 Before the rule table scan, `fw_check()` for inbound packets consults the CT table from TODO-01 §7. If the packet matches an established or related outbound session, auto-allow without scanning rules.
 
@@ -109,6 +115,8 @@ Before the rule table scan, `fw_check()` for inbound packets consults the CT tab
 - [ ] Commit: `"net/fw: CT stateful integration -- established inbound auto-allow, SYN guard, ICMPv6 NDP bypass"`
 
 ## 4. Default Ruleset
+
+**Release:** 1
 
 Load the default allow-outbound / block-inbound ruleset on boot. Allow established via CT (§3). Explicit ALLOW rules for inbound ICMP, ICMPv6, DHCP (UDP 67/68), DHCPv6 (UDP 546), DNS responses (UDP 53), and NTP responses (UDP 123). Load from Registry if available; else install defaults.
 
@@ -133,6 +141,8 @@ Load the default allow-outbound / block-inbound ruleset on boot. Allow establish
 
 ## 5. IPv6 Firewall
 
+**Release:** 1
+
 Extend the same engine to filter IPv6 packets. Add `fw_check()` hooks in `ipv6_receive()` and `ipv6_send()`. `fw_rule` already carries IPv6 prefix fields; add IPv6-specific default rules.
 
 **Files:** `src/kernel/net/ip6.c` (extend), `src/kernel/net/firewall.c` (extend)
@@ -149,6 +159,8 @@ Extend the same engine to filter IPv6 packets. Add `fw_check()` hooks in `ipv6_r
 - [ ] Commit: `"net/fw: IPv6 filter -- fw_check IPv6 prefix match, ipv6_receive/send hooks, dual-stack rules"`
 
 ## 6. Firewall CLI
+
+**Release:** 1
 
 `fw list` (rules with index + hit counter), `fw add <in|out> <proto> <port|any> <allow|block> [log]`, `fw remove <index>`, `fw flush`, `fw enable`/`fw disable`, `fw status`.
 
@@ -169,6 +181,8 @@ Extend the same engine to filter IPv6 packets. Add `fw_check()` hooks in `ipv6_r
 
 ## 7. Registry Persistence
 
+**Release:** 1
+
 Serialize rules to `HKLM\SYSTEM\Network\Firewall\Rules\Rule0`…`RuleN`. Each subkey stores DWORD/string values for all `fw_rule_t` fields. `fw_save_registry()` called after any rule add/remove. `fw_load_registry()` at boot.
 
 **Files:** `src/kernel/net/firewall.c` (extend)
@@ -184,6 +198,8 @@ Serialize rules to `HKLM\SYSTEM\Network\Firewall\Rules\Rule0`…`RuleN`. Each su
 - [ ] Commit: `"net/fw: Registry persistence -- HKLM\\SYSTEM\\Network\\Firewall, save/load rules + policy, auto-save on change"`
 
 ## 8. `firewall.cpl` Control Panel Applet
+
+**Release:** 1
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#tabs`](../../docs/design/controls.md#tabs), [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views), [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
@@ -204,6 +220,8 @@ Enable/disable toggle. Rule list with add/remove buttons (inbound/outbound tabs)
 - [ ] Commit: `"desktop: firewall.cpl -- enable toggle, rule list CRUD, blocked packet log viewer"`
 
 ## 9. Per-Rule Hit Counters
+
+**Release:** 1
 
 Atomic `u64 hits` per `fw_rule_t` entry, incremented on each rule match in `fw_check()`. Global counters for CT bypass, blocked inbound, and blocked outbound. Exposed via read-only `/sys/firewall` VFS file.
 

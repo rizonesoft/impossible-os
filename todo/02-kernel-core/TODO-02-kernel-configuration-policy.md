@@ -124,6 +124,8 @@ Publish one read-only snapshot that all later phases consume instead of rereadin
 
 ## 3. Registry-Backed Policy Merge
 
+**Release:** later
+
 Merge persisted policy without letting malformed registry data silently reshape boot-critical behavior.
 
 - [/] Load `HKLM\SYSTEM\CurrentControlSet\Control\Kernel` during Phase 2. -- PARKED: the `CurrentControlSet` link this key hangs off is not created yet.
@@ -148,6 +150,8 @@ Merge persisted policy without letting malformed registry data silently reshape 
 ---
 
 ## 4. ControlSet and LastKnownGood Selection
+
+**Release:** 1
 
 Turn `Select` values and boot outcomes into deterministic control-set choice instead of ad-hoc registry reads.
 
@@ -370,6 +374,8 @@ Close the loop with operator-visible diagnostics, regression coverage, and expli
 ---
 
 ## 12. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 

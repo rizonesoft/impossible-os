@@ -72,6 +72,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 
 ## 1. Inference Runtime Options Survey
 
+**Release:** later
+
 > Compare three options; determine which is achievable within 6 months post-compiler.
 
 - [ ] **Option A -- ggml/llama.cpp** (MIT, ~100 K LOC C/C++):
@@ -105,6 +107,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 ---
 
 ## 2. SIMD Enablement for User Mode
+
+**Release:** later
 
 > [!NOTE]
 > **Shipped since this spike was written (verified 2026-09-30):** `cpu_configure_xcr0()` (`src/kernel/cpuid.c`) enables AVX and AVX-512 state (the AVX-512 bits are cleared again if `simd_enable_avx512()`'s throttle guard trips, so select paths on `g_cpu.xcr0_active`, not CPUID), and each `struct task` (process) gets a lazily allocated `xsave_area` (`#NM` in `src/kernel/sched/task.c`) saved with XSAVEOPT on switch, per `02-kernel-core/TODO-09` §1-§3. The area is per PROCESS, so sibling threads share it; per-thread areas are owned by `03-memory-concurrency/TODO-06` §16, which also keeps the SSE2 baseline per user thread (AVX optional, detected at run time) before the Impossible SDK apps run threaded; this section adds nothing there. The kernel also uses AVX2/AVX-512 in its memops, so the "kernel never uses AVX" bullet below is stale. Still open here: per-thread areas (via that owner), `TEB.XSaveArea`, the benchmark.
@@ -155,6 +159,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 
 ## 3. ggml C99 Kernel Port
 
+**Release:** later
+
 > Novel: porting a 40 K LOC ML compute library to a freestanding OS environment.
 > Replacing POSIX threading, POSIX I/O, and libc allocation with kernel primitives
 > requires systematic dependency mapping. Subtle concurrency design: ggml uses
@@ -198,6 +204,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 
 ## 4. GGUF Model Format & Loading
 
+**Release:** later
+
 **Source:** `src/libs/ggml/gguf.c` (vendored, VFS-adapted); GGUF format spec v3
 
 - [ ] **GGUF binary format** (`gguf_load(const char *path, gguf_ctx_t *out)`):
@@ -240,6 +248,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 
 ## 5. OS Integration Points (`SYS_AI_INFER` + Apps)
 
+**Release:** later
+
 - [ ] **`SYS_AI_INFER = 95` syscall** (add to `include/kernel/sched/syscall.h`):
   ```c
   // SYS_AI_INFER: initiate inference on background thread
@@ -280,6 +290,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 
 ## 6. GPU Inference Research (Stretch)
 
+**Release:** later
+
 > Depends entirely on `18-future-research/TODO-03` Vulkan driver being available.
 > Research-only section; no prototype code.
 
@@ -298,6 +310,8 @@ A `docs/architecture/ai-ml-runtime-plan.md` with: option comparison, SIMD enable
 ---
 
 ## 7. Research Deliverables
+
+**Release:** later
 
 **Source:** `docs/architecture/ai-ml-runtime-plan.md`
 

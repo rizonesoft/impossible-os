@@ -57,6 +57,8 @@ The desktop icon list, grid and drawing are owned by `08-graphics-ui/TODO-08` §
 
 ## 2. Special Folder Icons (Always Present)
 
+**Release:** 1
+
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
 The five default desktop icons, in order: This PC, Recycle Bin, the user folder, Network and Control Panel (`docs/design/shell.md#desktop`). They are added to the canonical icon list of `08-graphics-ui/TODO-08` §4 at boot, sit at the top of the grid, and cannot be renamed or deleted.
@@ -76,6 +78,8 @@ The five default desktop icons, in order: This PC, Recycle Bin, the user folder,
 
 ## 3. Dynamic Icons from Desktop Directory
 
+**Release:** 1
+
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 Scan `C:\Users\Default\Desktop\` and create icons for each file/folder found.
 
@@ -88,6 +92,8 @@ Scan `C:\Users\Default\Desktop\` and create icons for each file/folder found.
 **Test checkpoint:** Create `C:\Users\Default\Desktop\test.txt` -- icon appears on desktop after refresh.
 
 ## 4. Icon Interaction (Select, Drag, Rename)
+
+**Release:** 1
 
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 Click to select, drag to reposition, F2 or slow double-click to rename.
@@ -102,6 +108,8 @@ Click to select, drag to reposition, F2 or slow double-click to rename.
 **Test checkpoint:** Click icon -- highlights. Drag icon -- repositions. F2 -- rename inline. Delete -- icon removed.
 
 ## 5. Shortcut (.lnk) File Support
+
+**Release:** 1
 
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 Simple shortcut format: target path + optional icon override.
@@ -118,6 +126,8 @@ Simple shortcut format: target path + optional icon override.
 **Test checkpoint:** Create `test.lnk` with target `C:\cmd.exe` -- shows on desktop with arrow overlay. Double-click launches cmd.
 
 ## 6. File Type Icon Association
+
+**Release:** 1
 
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 Show correct icon based on file extension.
@@ -136,6 +146,8 @@ Show correct icon based on file extension.
 **Test checkpoint:** Desktop shows different icons for `.txt`, `.exe`, `.jpg` files.
 
 ## 7. Icon Right-Click Context Menu
+
+**Release:** 1
 
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 

@@ -65,6 +65,8 @@ title: "TODO-08 -- Advanced Synchronisation Primitives"
 
 ## 1. Ticket Locks -- FIFO Fair Spinlocks
 
+**Release:** 1
+
 Replace the CAS-spinlock with a ticket lock for high-contention sites. `atomic_fetch_add` on `next_ticket` gives each caller their position; they spin on `now_serving == my_ticket`. On release, `now_serving` is incremented, handing the lock to the next waiter in arrival order.
 
 **Files:** `include/kernel/sched/spinlock.h`, `src/kernel/sched/spinlock.c`
@@ -87,6 +89,8 @@ typedef struct { uint32_t next_ticket; uint32_t now_serving; } ticket_lock_t;
 
 ## 2. Preemption Count
 
+**Release:** 1
+
 Add a `preempt_count` field to `task_t`. `preempt_disable()` increments it; `preempt_enable()` decrements and reschedules if `preempt_count == 0` and `need_resched` is set. The scheduler tick ISR sets `need_resched` instead of switching when the count is non-zero. IRQs remain fully enabled -- only the voluntary scheduler switch is inhibited.
 
 **Files:** `include/kernel/sched/task.h`, `src/kernel/sched/sched.c`
@@ -104,6 +108,8 @@ Add a `preempt_count` field to `task_t`. `preempt_disable()` increments it; `pre
 - [ ] Commit: `"sched: preemption count -- preempt_disable/enable, need_resched, RCU read-side"`
 
 ## 3. Thread-Local Storage (TLS)
+
+**Release:** 1
 
 Every thread gets a `tls_block_t` pointed to by `FS:0`. On context switch the kernel saves and restores `IA32_FS_BASE` via `WRMSR`/`RDMSR`. Dynamic keys map to per-thread pointer slots; destructors run on `thread_exit()`. ELF `PT_TLS` template is copied per-thread at `exec()`. Per-thread `errno` uses `FS`-relative access.
 
@@ -124,6 +130,8 @@ Every thread gets a `tls_block_t` pointed to by `FS:0`. On context switch the ke
 
 ## 4. Futexes
 
+**Release:** 1
+
 Fast userspace mutexes: `FUTEX_WAIT(uaddr, expected)` atomically checks that `*uaddr == expected` and sleeps; `FUTEX_WAKE(uaddr, n)` wakes up to N waiters sleeping on `uaddr`. The per-process futex hash table maps user-space virtual addresses to kernel wait queues. User-mode `pthread_mutex_lock` avoids syscalls on the uncontended path entirely.
 
 **Files:** `src/kernel/sched/futex.c` (new), `include/kernel/sched/futex.h` (new), `src/kernel/sched/syscall.c`
@@ -142,6 +150,8 @@ Fast userspace mutexes: `FUTEX_WAIT(uaddr, expected)` atomically checks that `*u
 
 ## 5. `pthread_once` / `call_once`
 
+**Release:** later
+
 Guarantee a one-time initialisation function runs exactly once across any number of concurrent callers. The fast path is a single atomic read -- free once initialised. All concurrent callers block on the mutex while the first caller runs the init function.
 
 **Files:** `include/kernel/sched/once.h` (new), `src/kernel/sched/once.c` (new)
@@ -159,6 +169,8 @@ typedef struct { mutex_t mu; bool done; } once_flag_t;
 - [ ] Commit: `"sched: pthread_once / call_once -- double-checked locking, atomic fast path"`
 
 ## 6. `pthread_barrier_t` -- Kernel-Level Barrier
+
+**Release:** later
 
 A reusable phase barrier that releases all threads simultaneously after the last one arrives. Phase-toggle prevents spurious early release on reuse. First-class kernel primitive -- available to kernel threads and user processes alike without user-space pthread scaffolding.
 
@@ -188,6 +200,8 @@ typedef struct {
 
 ## 7. Thread Cancellation
 
+**Release:** later
+
 Deferred POSIX cancellation: `thread_cancel(tid)` marks the target thread; it exits cleanly at the next cancellation point. `pthread_cleanup_push/pop` registers LIFO cleanup handlers for lock release and resource cleanup on cancellation.
 
 **Files:** `include/kernel/sched/task.h`, `src/kernel/sched/sched.c`, `src/kernel/sched/cancel.c` (new)
@@ -208,6 +222,8 @@ Deferred POSIX cancellation: `thread_cancel(tid)` marks the target thread; it ex
 
 ## 8. `WaitForMultipleObjects` (`waitable_t` vtable)
 
+**Release:** 1
+
 A `waitable_t` vtable pointer is embedded in every sync object (`mutex_t`, `semaphore_t`, `event_t`, `condvar_t`). `wait_any(handles[], n, ms)` sleeps until any one handle is signalled; `wait_all(handles[], n, ms)` sleeps until all are signalled. Returns the index of the first-signalled handle or `WAIT_TIMEOUT`.
 
 **Files:** `include/kernel/sched/waitable.h` (new), `src/kernel/sched/wait_multi.c` (new)
@@ -225,6 +241,8 @@ A `waitable_t` vtable pointer is embedded in every sync object (`mutex_t`, `sema
 - [ ] Commit: `"sched: WaitForMultipleObjects -- waitable_t vtable, wait_any/wait_all, NtWaitForMultipleObjects"`
 
 ## 9. Unified `_timeout(ms)` API
+
+**Release:** 1
 
 Every blocking primitive gets a `_timeout(ms)` variant with identical semantics: pass milliseconds relative to now, receive `WAIT_SIGNALLED (0)` or `WAIT_TIMEOUT (-1)`. All variants use the calibrated tick counter from `TODO-06 §8` for ms-accurate measurement.
 
@@ -247,6 +265,8 @@ Every blocking primitive gets a `_timeout(ms)` variant with identical semantics:
 
 ## 10. Sync Syscalls Wired to SSDT (Keyed Events, Alerts)
 
+**Release:** 1
+
 Register keyed event and alert-by-thread-id syscalls in the SSDT for user-mode synchronisation primitives. (→ XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §5; the kernel keyed-event block is the pointer-sized park `02-kernel-core/TODO-06 §8` EX_PUSH_LOCK waits on)
 
 - [ ] `NtCreateKeyedEvent(KeyedEventHandle, DesiredAccess, ObjectAttributes, Flags)` → SSDT 0x0084
@@ -266,6 +286,8 @@ Register keyed event and alert-by-thread-id syscalls in the SSDT for user-mode s
 ---
 
 ## 11. Mutex Wait-Queue SMP-Safety Backfill
+
+**Release:** 1
 
 The "already complete" §1-§14 baseline (line 14) lists `mutex_t` as shipped, but the 2026-04-28 re-review of [the UEFI Runtime Services Sleepable Lock Migration](../01-boot-platform/TODO-02-uefi-hardening-secureboot.md#10-uefi-runtime-services-sleepable-lock-migration) caught a real SMP race in `mutex_lock()`'s loser path: `num_waiters`, `waiter_tasks[]`, and `waiter_threads[]` are mutated with plain loads/stores while multiple CPUs concurrently fail the CAS. Two waiters can pick the same slot, one entry gets clobbered before its thread sets `THREAD_BLOCKED`, and `mutex_unlock()` later wakes only what survived in the queue -- the stranded thread sleeps forever. UEFI Runtime Services calls (`s_rt_mutex` consumer) and any other contended `mutex_t` user is exposed.
 

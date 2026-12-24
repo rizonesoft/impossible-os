@@ -71,6 +71,8 @@ title: "TODO-07 -- IXFS Advanced Storage, Reliability & Enterprise"
 
 ## 1. Sparse File Support
 
+**Release:** later
+
 Implement hole extents (a special extent type marking unallocated data ranges), `FSCTL_SET_SPARSE`, `FSCTL_SET_ZERO_DATA`, and `FSCTL_QUERY_ALLOCATED_RANGES`.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_extent.c` (extend), `src/kernel/fs/ixfs/ixfs_sparse.c` (new), `include/kernel/fs/ixfs.h` (extend)
@@ -89,6 +91,8 @@ Implement hole extents (a special extent type marking unallocated data ranges), 
 
 ## 2. Real-Time TRIM
 
+**Release:** later
+
 Batch freed blocks within journal transactions. Coalesce adjacent ranges. Issue `blkdev_discard()` at `ixfs_txn_commit`. Auto-detect SSD via ATA IDENTIFY. Add `IXFS_MOUNT_DISCARD` option.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_alloc.c` (extend), `src/kernel/fs/ixfs/ixfs_journal.c` (extend)
@@ -104,6 +108,8 @@ Batch freed blocks within journal transactions. Coalesce adjacent ranges. Issue 
 - [ ] Commit: `"ixfs: real-time TRIM -- journal-batched discard, SSD auto-detect, 64-range coalesce"`
 
 ## 3. Transparent LZ4/Zstd Compression
+
+**Release:** later
 
 Per-4KiB compression unit on the write path. Skip compression if ratio < 10%. Decompress transparently on read. Wire `FSCTL_SET_COMPRESSION`/`FSCTL_GET_COMPRESSION`. Set `FILE_ATTRIBUTE_COMPRESSED`.
 
@@ -124,6 +130,8 @@ Per-4KiB compression unit on the write path. Skip compression if ratio < 10%. De
 
 ## 4. Inline Block Deduplication
 
+**Release:** later
+
 xxHash64 per-4KiB block at write time. In-memory `dedupe_ht` rebuilt on mount. Collision confirmed with byte-compare. Deduplicated blocks reuse CoW refcounts.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_dedup.c` (new), `include/kernel/fs/ixfs.h` (extend)
@@ -142,6 +150,8 @@ xxHash64 per-4KiB block at write time. In-memory `dedupe_ht` rebuilt on mount. C
 
 ## 5. Reflink Instant Copy
 
+**Release:** later
+
 `ixfs_reflink()` creates a new inode sharing the source's extent list. Increment refcount of every shared block. Wire into `CopyFileW` for same-volume IXFS. CoW fires automatically on first write.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_cow.c` (extend), `src/kernel/win32/fileops.c` (extend CopyFileW)
@@ -157,6 +167,8 @@ xxHash64 per-4KiB block at write time. In-memory `dedupe_ht` rebuilt on mount. C
 - [ ] Commit: `"ixfs: reflink instant copy -- O(1) extent clone, CoW on write, CopyFileW same-volume hook"`
 
 ## 6. Online Defragmentation
+
+**Release:** later
 
 `ixfs_defrag_file()`: skip if ≤2 extents, allocate contiguous range, copy data, update extent list, free old blocks. Background SCHED_IDLE thread. `FSCTL_DEFRAGMENT_FILE`. `defrag` CLI.
 
@@ -175,6 +187,8 @@ xxHash64 per-4KiB block at write time. In-memory `dedupe_ht` rebuilt on mount. C
 
 ## 7. Online Volume Resize
 
+**Release:** later
+
 `ixfs_grow(vol, new_total_blocks)`: extend block bitmap, update superblock fields, recalculate block groups. Flush via journal. Wire to Disk Manager "Extend Volume".
 
 **Files:** `src/kernel/fs/ixfs/ixfs_format.c` (extend), `src/kernel/fs/ixfs/ixfs_alloc.c` (extend)
@@ -190,6 +204,8 @@ xxHash64 per-4KiB block at write time. In-memory `dedupe_ht` rebuilt on mount. C
 - [ ] Commit: `"ixfs: online volume resize -- ixfs_grow(), bitmap extension, superblock update, group recalculation"`
 
 ## 8. Self-Healing Metadata
+
+**Release:** later
 
 Write backup superblock at last volume block on every flush. On mount, if primary superblock CRC32C fails: read backup, restore if valid. Wire to Disk Manager volume health panel.
 
@@ -207,6 +223,8 @@ Write backup superblock at last volume block on every flush. On mount, if primar
 
 ## 9. Automatic Scheduled Snapshots
 
+**Release:** later
+
 Configurable interval + retention policy. Prune oldest automatically. Wire to Explorer "Previous Versions" tab via shell protocol.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_snapshot_sched.c` (new), `src/desktop/prevversions.c` (new)
@@ -222,6 +240,8 @@ Configurable interval + retention policy. Prune oldest automatically. Wire to Ex
 - [ ] Commit: `"ixfs: auto snapshots -- scheduled create, retention 24h/7d/4w, prune, Explorer Previous Versions"`
 
 ## 10. Per-File AES-256-XTS Encryption
+
+**Release:** later
 
 Key table in reserved blocks. Master key via PBKDF2 (100 K iterations). Per-file random key wrapped by master key stored in `i_encrypt_key_id`. AES-256-XTS with block-number tweak. `FILE_ATTRIBUTE_ENCRYPTED`.
 
@@ -242,6 +262,8 @@ Key table in reserved blocks. Master key via PBKDF2 (100 K iterations). Per-file
 
 ## 11. USN Change Journal
 
+**Release:** later
+
 Circular 32-byte USN record buffer in the reserved journal region. 5 reason codes. `FSCTL_QUERY_USN_JOURNAL`/`FSCTL_READ_USN_JOURNAL`. Persists across reboots.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_usn.c` (new), `include/kernel/fs/ixfs.h` (extend)
@@ -257,6 +279,8 @@ Circular 32-byte USN record buffer in the reserved journal region. 5 reason code
 - [ ] Commit: `"ixfs: USN change journal -- circular 32B records, 5 reason codes, FSCTL_QUERY/READ_USN_JOURNAL, persists on reboot"`
 
 ## 12. Volume Quotas
+
+**Release:** later
 
 Quota table in reserved blocks. `ixfs_alloc_block` checks limit. `STATUS_DISK_FULL` on quota exceeded. `FSCTL_GET/SET_VOLUME_QUOTA`. Disk Manager quota panel.
 
@@ -274,6 +298,8 @@ Quota table in reserved blocks. `ixfs_alloc_block` checks limit. `STATUS_DISK_FU
 - [ ] Commit: `"ixfs: volume quotas -- quota table, ixfs_alloc check, STATUS_DISK_FULL, FSCTL_GET/SET_VOLUME_QUOTA"`
 
 ## 13. Filesystem-Native Storage Tiering
+
+**Release:** later
 
 Multi-device IXFS volume with SSD fast tier + HDD capacity tier. Background promote/demote thread. `i_access_count` + `i_tier_id` in v3 inode. Disk Manager tier config and migration progress.
 
@@ -293,6 +319,8 @@ Multi-device IXFS volume with SSD fast tier + HDD capacity tier. Background prom
 
 ## 14. Volume Health Dashboard
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Disk Manager panel with superblock health, journal state, checksum failures, fragmentation, snapshot count, dedup ratio, encryption count, and one-click actions.
@@ -309,6 +337,8 @@ Disk Manager panel with superblock health, journal state, checksum failures, fra
 - [ ] Commit: `"desktop: IXFS volume health dashboard -- stats, health score, one-click scrub/defrag/snapshot/repair"`
 
 ## 15. Comprehensive Test Suite
+
+**Release:** later
 
 Extend `ixfs_test.c` to cover every feature from TODO-06 and TODO-07. Journal recovery simulation. Full `bash scripts/build.sh clean run` green.
 
@@ -327,6 +357,8 @@ Extend `ixfs_test.c` to cover every feature from TODO-06 and TODO-07. Journal re
 ---
 
 ## 16. Inode-Table + On-Disk-Layout Hardening
+
+**Release:** 1
 
 > **Spawned-by:** §32 (review) -- Codex adversarial round 3 of `02-kernel-core/TODO-10-kernel-security-hardening.md` §32's `ixfs_finddir` use-after-free fix; findings 5-6 (vnode-cache locking, snapshot create) added by the kernel-quality-auditor and consistency legs of that same review
 > **User impact:** a crafted or corrupted IXFS volume (a malicious USB drive, a bit-flipped image, a partially-written snapshot) can make the kernel read or overwrite blocks outside the inode table, and a failed inode write during unlink can leave freed blocks still referenced by a live on-disk inode -- both are silent corruption paths reachable without any code bug beyond mounting the volume.
@@ -379,6 +411,8 @@ Six findings verified at file:line while fixing the unrelated `ixfs_finddir` UAF
 **Test checkpoint:** the six hostile-volume/failure-injection/concurrency cases above all pass; existing `ixfs` and `vfs` suites stay green; `bash scripts/test-smoke.sh` boots to `C:\>` on an ordinary, non-crafted volume (a validation gate that rejects a legitimate volume is a regression, not hardening). Scope: this section owns validation, failure-atomicity, and vnode-cache locking for the paths named above; it does not re-open `TODO-10` §32's `ixfs_finddir` fix or build new snapshot/journal features (`TODO-07` §6-§9 own those). Platforms: QEMU KVM + TCG.
 
 ## 17. Write, Truncate, Snapshot, Checksum and Mount Durability
+
+**Release:** 1
 
 > **Spawned-by:** root
 

@@ -124,6 +124,8 @@ Surface what firmware updates exist for the host and tell the operator how to ap
 
 ## 3. UEFI Memory Attributes (W^X)
 
+**Release:** later
+
 Enforce write-XOR-execute on UEFI runtime memory regions by walking the `EFI_MEMORY_ATTRIBUTES_TABLE`.
 
 **Files:** `src/kernel/uefi_runtime.c`, `src/kernel/mm/vmm.c`
@@ -262,6 +264,8 @@ Parse SMBIOS Type 2 (Baseboard), Type 3 (Chassis), Type 16 (Memory Array), Type 
 
 ## 7. DBX Revocation List Sync
 
+**Release:** later
+
 Detect when the installed UEFI dbx is missing revocations shipped with OS updates and warn proactively. DEFERRED: the freshness check is a security signal and needs an integrity-bound official revocation-list baseline (see the deferral note below); the authenticated write path is separately deferred.
 
 **Files:** `src/kernel/uefi_runtime.c` (extend DB inventory), `src/kernel/secureboot_dbx.c` (new, freshness consumer), `resources/secureboot/dbx-latest.bin` (new)
@@ -305,6 +309,8 @@ Detect when the installed UEFI dbx is missing revocations shipped with OS update
 
 ## 8. Firmware Advisor Live Metadata Refresh and Fixture Coverage
 
+**Release:** later
+
 > **Spawned-by:** §2 (split)
 
 §2 shipped the advisor against an offline `X:\Diag\lvfs-metadata.json` cache and pointed two follow-ups at "§8", which did not exist until the boot-platform documentation pass (00-infrastructure/TODO-10 §7) found the dangling reference. This section is their owner: a signed, fetched metadata refresh, and fixture tests that exercise the advisor with real ESRT rows instead of the empty OVMF table.
@@ -323,6 +329,8 @@ Detect when the installed UEFI dbx is missing revocations shipped with OS update
 ---
 
 ## 9. Stable Ids for Discovered OS Entries
+
+**Release:** later
 
 > **Spawned-by:** root
 > **User impact:** a dual-boot user cannot make Windows (or any other OS the loader found on disk) the default with the menu's `d` key, because its id `chainload-N` is a discovery slot that names a different OS when the disks change.

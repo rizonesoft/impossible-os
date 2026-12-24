@@ -56,6 +56,8 @@ title: "TODO-12 -- I2C/SMBus Bus & Precision Touchpad"
 
 ## 1. I2C/SMBus Host Controller Driver
 
+**Release:** 1
+
 Detect Intel PCH and AMD FCH SMBus controllers via PCI class `0x0C/0x05` and via ACPI `_HID` `PNP0C50`. Map MMIO or I/O base. Implement `i2c_transfer(addr, wbuf, wlen, rbuf, rlen)` for combined write+read transactions. Register multiple host adapters (PCH, embedded controller) as separate `bus_controller_t` instances.
 
 **Files:** `src/kernel/drivers/i2c.c` (new), `include/kernel/drivers/i2c.h` (new)
@@ -76,6 +78,8 @@ Detect Intel PCH and AMD FCH SMBus controllers via PCI class `0x0C/0x05` and via
 
 ## 2. Synaptics PS/2 Touchpad Fallback
 
+**Release:** later
+
 Send the Synaptics PS/2 magic identify sequence to detect Synaptics capability bits. Switch to 6-byte extended absolute packet mode. Map absolute X/Y to relative delta via a low-pass filter. Detect multi-finger from pressure + width heuristics. Implement scroll zone.
 
 **Files:** `src/kernel/drivers/mouse.c` (extend -- Synaptics probe + packet parser)
@@ -93,6 +97,8 @@ Send the Synaptics PS/2 magic identify sequence to detect Synaptics capability b
 
 ## 3. ACPI I2C Device Enumeration
 
+**Release:** 1
+
 Walk the ACPI namespace for I2C slave children under each I2C controller node. Extract `_CRS` for I2C address, IRQ, and GPIO interrupt pin. Build `i2c_device_db[]` so touchpad and sensor probes have a list of devices to bind against.
 
 **Files:** `src/kernel/drivers/i2c.c` (extend), `include/kernel/drivers/i2c.h` (extend)
@@ -108,6 +114,8 @@ Walk the ACPI namespace for I2C slave children under each I2C controller node. E
 - [ ] Commit: `"drivers: ACPI I2C device enumeration -- I2CSerialBusV2 CRS, i2c_device_db[], probe dispatch"`
 
 ## 4. HID-over-I2C (HoI2C) Transport
+
+**Release:** 1
 
 Detect the ACPI `PNP0C50` HID-over-I2C host. Fetch the HID descriptor at `wHIDDescRegister` (from `_DSM`). Issue `RESET`, wait for GPIO interrupt, then read reports via `wInputRegister` on each interrupt. Dispatch raw report bytes to the HID report parser (§5).
 
@@ -126,6 +134,8 @@ Detect the ACPI `PNP0C50` HID-over-I2C host. Fetch the HID descriptor at `wHIDDe
 
 ## 5. HID Report Descriptor Parser
 
+**Release:** 1
+
 Parse binary HID report descriptors into a `hid_field[]` array mapping byte+bit offsets to usage codes, logical/physical ranges, and report size/count. Support `Generic Desktop`, `Digitizer`, and `Button` usage pages. Used by PTP (§5) and USB HID (TODO-10).
 
 **Files:** `src/kernel/drivers/hid_parser.c` (new), `include/kernel/drivers/hid_parser.h` (new)
@@ -142,6 +152,8 @@ Parse binary HID report descriptors into a `hid_field[]` array mapping byte+bit 
 - [ ] Commit: `"drivers: HID report descriptor parser -- hid_field[], hid_get_field_value, Digitizer+Desktop usage"`
 
 ## 6. Microsoft Precision Touchpad (PTP) Multi-Touch
+
+**Release:** 1
 
 Detect PTP via HID usage `Digitizer/TouchPad (0x0D/0x05)` in the parsed descriptor. Parse multi-touch contact reports (up to 10 contacts × contact_id, tip_switch, x, y, confidence, azimuth, width, height). Emit `touch_contact[]` array for the gesture engine (§8).
 
@@ -161,6 +173,8 @@ Detect PTP via HID usage `Digitizer/TouchPad (0x0D/0x05)` in the parsed descript
 
 ## 7. ELAN and Goodix I2C Touchpad Quirks
 
+**Release:** 1
+
 Register device-specific probe functions for ELAN (`ELAN1000`–`ELAN9008`) and Goodix (`GT9110`/`GT9271`) touchpads. ELAN requires a wake-up I2C sequence before HoI2C. Goodix uses a direct I2C register protocol (not HID-over-I2C) and may require firmware update on first boot.
 
 **Files:** `src/kernel/drivers/touchpad_elan.c` (new), `src/kernel/drivers/touchpad_goodix.c` (new)
@@ -177,6 +191,8 @@ Register device-specific probe functions for ELAN (`ELAN1000`–`ELAN9008`) and 
 - [ ] Commit: `"drivers: ELAN + Goodix I2C touchpad quirks -- wake-up, firmware check, direct register read"`
 
 ## 8. PTP Gesture Engine
+
+**Release:** later
 
 Recognise two-finger scroll, pinch-to-zoom, three-finger swipe, tap-to-click, two-finger right-click, and palm rejection from the `touch_contact[]` array. Synthesise `MOUSE_WHEEL`, `WM_GESTURE_ZOOM`, `WM_GESTURE_SWIPE`, and click events. All thresholds configurable via Registry.
 
@@ -197,6 +213,8 @@ Recognise two-finger scroll, pinch-to-zoom, three-finger swipe, tap-to-click, tw
 
 ## 9. Touchpad Control Panel (`mouse.cpl` Touchpad Tab)
 
+**Release:** later
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 Extend `mouse.cpl` with a "Touchpad" settings tab: enable/disable toggle, tap-to-click, scroll direction, scroll speed slider, gesture toggles, palm rejection sensitivity. All settings → Registry `HKLM\SYSTEM\Input\Touchpad\*`; gesture engine hot-reloads on change.
@@ -214,6 +232,8 @@ Extend `mouse.cpl` with a "Touchpad" settings tab: enable/disable toggle, tap-to
 - [ ] Commit: `"desktop: mouse.cpl Touchpad tab -- enable/tap/scroll/gestures/palm, Registry hot-reload"`
 
 ## 10. `xinput list` / `touchpad-info` Shell Commands
+
+**Release:** later
 
 Print connected input devices and detailed touchpad diagnostics from the shell. For compatibility with scripts that expect Linux `xinput` output format.
 

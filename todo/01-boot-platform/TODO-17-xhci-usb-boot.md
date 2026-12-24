@@ -198,6 +198,8 @@ Finish the baseline xHCI boot path across controller vendors. The generic non-In
 
 ## 7. xHCI Serialized Event Consumer, DMA Lifetime, and USB HID Modifiers
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 Replace ad-hoc per-waiter event-ring draining and `retire_pending` state-machine workarounds with one serialized event consumer per xHCI controller that routes completions by `(slot_id, ep_id, trb_phys)`, separates coalescible port-status notifications from owned command/transfer completions, and retains DMA storage until the owning transfer completes or the endpoint/controller is confirmed quiesced. Wire USB HID boot-protocol keyboard modifier publication into `keyboard_usb_update_modifiers()` / `keyboard_usb_source_release()` on top of this clean ownership model.

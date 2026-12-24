@@ -63,6 +63,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 
 ## 1. COW `fork()`
 
+**Release:** 1
+
 `fork()` creates a child process sharing the parent's physical pages until either writes -- at which point the written page is copied (copy-on-write). After `fork()` both address spaces are identical; COW makes it nearly instant by sharing frames and deferring copies to the first write.
 
 **Files:** `src/kernel/mm/vmm.c`, `src/kernel/mm/pmm.c`, `src/kernel/sched/task.c`, `src/kernel/sched/syscall.c`
@@ -92,6 +94,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 
 ## 2. Huge Pages (2 MiB)
 
+**Release:** later
+
 Map large contiguous regions with 2 MiB PD entries (`PS=1`) instead of 512 × 4 KiB PTEs. Reduces TLB pressure dramatically for large buffers -- framebuffer back-buffer (3.6 MiB), file mmaps, DMA staging.
 
 **Files:** `src/kernel/mm/vmm.c`, `src/kernel/mm/pmm.c`, `include/kernel/mm/vmm.h`
@@ -109,6 +113,8 @@ Map large contiguous regions with 2 MiB PD entries (`PS=1`) instead of 512 × 4 
 
 ## 3. 1 GiB Pages (Kernel MMIO)
 
+**Release:** later
+
 Map large MMIO regions and reserved physical ranges with 1 GiB PDPTE entries (`PS=1`) to eliminate PT walks for device memory. Kernel-only -- user processes always use 4 KiB or 2 MiB pages.
 
 **Files:** `src/kernel/mm/vmm.c`, `include/kernel/mm/vmm.h`
@@ -121,6 +127,8 @@ Map large MMIO regions and reserved physical ranges with 1 GiB PDPTE entries (`P
 - [ ] Commit: `"mm: 1 GiB pages -- vmm_map_1g for kernel MMIO, PDPTE PS-bit entry"`
 
 ## 4. `madvise` / `MEM_RESET` Hints
+
+**Release:** later
 
 Allow callers to communicate access patterns and reclaim committed pages without unmapping -- mirrors POSIX `madvise` and Win32 `VirtualAlloc(MEM_RESET)`.
 
@@ -136,6 +144,8 @@ Allow callers to communicate access patterns and reclaim committed pages without
 - [ ] Commit: `"mm: madvise / MEM_RESET -- page reclaim hints and MADV_HUGEPAGE region flag"`
 
 ## 5. Section Object Multi-View Mappings
+
+**Release:** 1
 
 `NtCreateSection` / `NtMapViewOfSection` implement Windows shared-memory and file-backed section semantics: the same physical pages mapped simultaneously at different virtual addresses in different processes, with COW splitting on write.
 
@@ -167,6 +177,8 @@ Allow callers to communicate access patterns and reclaim committed pages without
 
 ## 6. Per-Process Memory Limits (Job Objects)
 
+**Release:** later
+
 Enforce committed-page limits per process or group of processes via the Win32 Job Object API, returning `STATUS_COMMITMENT_LIMIT` instead of silently failing or OOM-killing.
 
 **Files:** `include/kernel/job.h` (new), `src/kernel/job.c` (new), `src/kernel/sched/syscall.c`
@@ -184,6 +196,8 @@ Enforce committed-page limits per process or group of processes via the Win32 Jo
 - [ ] Commit: `"mm: Job Object ProcessMemoryLimit -- committed-page enforcement, STATUS_COMMITMENT_LIMIT"`
 
 ## 7. Zero-Copy DMA Buffer Pool
+
+**Release:** later
 
 A kernel DMA buffer API that allocates physically contiguous, cache-coherent memory for device drivers -- replacing ad-hoc `pmm_alloc_contiguous()` calls in AHCI, VirtIO, and RTL8139 with a unified scatter-gather interface.
 
@@ -203,6 +217,8 @@ A kernel DMA buffer API that allocates physically contiguous, cache-coherent mem
 - [ ] Commit: `"mm: zero-copy DMA buffer pool -- dma_alloc_coherent, dma_map_sg, migrate AHCI/VirtIO"`
 
 ## 8. Compressed Memory (zRAM-style)
+
+**Release:** later
 
 LZ4-compress pages that would otherwise be written to the pagefile under `MM_PRESSURE_HIGH` -- a vmalloc-backed in-kernel swap cache that reduces pagefile I/O by 2–5× for compressible data.
 
@@ -229,6 +245,8 @@ LZ4-compress pages that would otherwise be written to the pagefile under `MM_PRE
 
 ## 9. NUMA-Aware PMM
 
+**Release:** later
+
 Parse the ACPI SRAT table at boot to identify NUMA nodes and their physical memory ranges; allocate frames from the node closest to the requesting CPU to minimize cross-socket memory latency.
 
 **Files:** `src/kernel/mm/pmm.c`, `include/kernel/mm/pmm.h`, `src/kernel/acpi.c`
@@ -242,6 +260,8 @@ Parse the ACPI SRAT table at boot to identify NUMA nodes and their physical memo
 - [ ] Commit: `"mm: NUMA-aware PMM -- ACPI SRAT parse, pmm_alloc_node, task preferred node"`
 
 ## 10. Transparent Huge Pages Collapser
+
+**Release:** later
 
 A background kernel thread that promotes regions marked `MADV_HUGEPAGE` from 512 contiguous committed 4 KiB pages into a single 2 MiB page, reducing TLB miss rate for hot anonymous memory without requiring the application to use `MAP_HUGE` explicitly.
 
@@ -258,6 +278,8 @@ A background kernel thread that promotes regions marked `MADV_HUGEPAGE` from 512
 - [ ] Commit: `"mm: THP collapser -- background promotion of 512×4KiB to 2MiB for MADV_HUGEPAGE regions"`
 
 ## 11. Address Windowing Extensions (AWE)
+
+**Release:** later
 
 Windows AWE lets a process reserve physical pages it owns (`NtAllocateUserPhysicalPages`) and remap them into a fixed reserved virtual window (`NtMapUserPhysicalPages`) without the pagefile -- the mechanism large-memory / NUMA / large-page workloads use to control physical placement. It is the concrete owner for the three AWE SSDT stubs registered by 02-kernel-core/TODO-12 §9 (`nt_memory.c::NtAWE_stub`, SSDT 0x0059-0x005B), which return `STATUS_NOT_IMPLEMENTED` today. **Blocker:** AWE requires per-process physical-page ownership tracking and a per-process page-table window, neither of which exists while all user pages share the kernel's identity map (CLAUDE.md "User-mode pages need User bit at all 4 levels"; per-process isolation is planned for the Win32 PE loader / VirtualAlloc work). Do not implement until per-process page tables land.
 
@@ -277,6 +299,8 @@ Windows AWE lets a process reserve physical pages it owns (`NtAllocateUserPhysic
 ---
 
 ## 12. Physical Memory Compaction
+
+**Release:** later
 
 > **Spawned-by:** root
 

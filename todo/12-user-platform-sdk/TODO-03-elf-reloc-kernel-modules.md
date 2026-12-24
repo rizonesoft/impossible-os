@@ -72,6 +72,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 
 ## 1. ELF Relocation Engine
 
+**Release:** later
+
 > Novel architecture: applies CPU-specific `R_X86_64_*` relocation types against
 > live kernel address space. No prior Impossible OS relocation engine exists.
 
@@ -135,6 +137,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 
 ## 2. Kernel Module Format `.kmod`
 
+**Release:** later
+
 **Header:** `include/kernel/kmod.h`
 
 - [ ] **`.kmod` ELF relocatable object** (`ET_REL`, compiled with `clang-19 --target=x86_64-elf -r`):
@@ -168,6 +172,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 ---
 
 ## 3. Kernel Module Loader
+
+**Release:** later
 
 > Ring-0 code loaded from disk into kernel address space. Novel; security-sensitive.
 
@@ -207,6 +213,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 
 ## 4. Kernel Symbol Export (`EXPORT_SYMBOL`)
 
+**Release:** later
+
 > Novel linker-script + macro infrastructure. No prior Impossible OS `__ksymtab` exists.
 
 **Header:** `include/kernel/export.h`; linker script: `scripts/linker-kernel.ld`
@@ -245,6 +253,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 
 ## 5. `dlopen` / `dlsym` for Linux Compat
 
+**Release:** later
+
 > Implements the kernel-side infrastructure for `10-platform-services/TODO-10 §11`.
 > The Linux compat layer calls these; the native PE equivalent is
 > `LoadLibrary`/`GetProcAddress` (→ `D10T08 §7`).
@@ -274,6 +284,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 
 ## 6. GOT / PLT Lazy Binding
 
+**Release:** later
+
 > Novel lazy-binding PLT trampoline patching GOT entries. No prior Impossible OS precedent.
 
 **Source file:** `src/kernel/elf_plt.c`
@@ -302,6 +314,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 
 ## 7. Module Hot-Swap (Stretch)
 
+**Release:** later
+
 **Source file:** extension of `src/kernel/kmod.c`
 
 - [ ] **`int kmod_reload(const char *name)`**:
@@ -318,6 +332,8 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
 ---
 
 ## 8. `lsmod` / `insmod` / `rmmod` / `modprobe` Shell Commands
+
+**Release:** later
 
 **Source file:** `src/shell/cmd_kmod.c`
 

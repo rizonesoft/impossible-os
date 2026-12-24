@@ -55,6 +55,7 @@ Frontmatter, the title, `> **Goal:**` and `> **Current state:**`, `## Inputs`, `
 - A checklist of `- [ ]` items, each with a lead of at most 250 characters and a body of at most 1,000, split into sub-bullets instead of wrapped. One paragraph per physical line.
 - `- [/]` for an item parked on something named in its text.
 - `**Design:**` on every open section that draws UI, citing anchors in `docs/design/`.
+- `**Release:** 1` or `**Release:** later` on every open section: `1` when a person needs it to use a PC every day (install, start, sign in, desktop, files, network, sound, printing or a plain word that it is missing, updates, the shipped programs, recovery) or when a release 1 section depends on it. `later` drops nothing; it is built afterwards.
 - `**Needs:**` only when the section cannot finish without something outside the run (below).
 - Its stamps once it ships: `**Verified:**` and `**Quality reviewed:**`. A section is done when it has both, or a terminal `**Deferred:**`.
 

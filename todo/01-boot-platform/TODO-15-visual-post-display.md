@@ -79,6 +79,8 @@ title: "TODO-15 -- Visual POST Display (VPD)"
 
 ## 1. 4-Digit POST Code System (0x0000-0xFFFF)
 
+**Release:** later
+
 Replace the current 2-digit POST codes (28 values in 0x10-0x63) with a 4-digit system that gives every subsystem -- including the UEFI bootloader -- its own range. POST codes are the first diagnostic signal, active before any display, font, or kernel subsystem exists.
 
 **Files:** `src/boot/uefi/bootx64.c`, `include/kernel/boot_init.h`, `src/kernel/main/boot_init.c`, `src/kernel/main/boot_progress.c`
@@ -120,6 +122,8 @@ Replace the current 2-digit POST codes (28 values in 0x10-0x63) with a 4-digit s
 
 ## 2. POST Codes in Every Boot Function
 
+**Release:** later
+
 Instrument the main boot path -- from UEFI `efi_main` through kernel `compositor_run` -- with entry/exit POST codes. A crash between entry (even) and exit (odd) pinpoints the faulted stage.
 
 > [!NOTE]
@@ -152,6 +156,9 @@ Instrument the main boot path -- from UEFI `efi_main` through kernel `compositor
 > **Quality reviewed:** 2026-06-15 | Codex 3x (adversarial, consistency, perf) | 1H+3M fixed, 3H deferred | scope: kernel-code-quality
 
 ## 3. Embedded 5x7 Bitmap Micro-Font
+
+**Release:** later
+
 A zero-dependency pixel font baked into a single header -- renders ASCII text directly to VRAM before any kernel subsystem exists. This is the foundation for all VPD text rendering in Tier 1.
 
 **Files:** `include/kernel/vpd_font.h` (new)
@@ -183,6 +190,8 @@ A zero-dependency pixel font baked into a single header -- renders ASCII text di
 > **Quality reviewed:** 2026-06-15 | Codex 3x (adversarial, consistency, perf) | 0H+0M fixed, 1H deferred | scope: kernel-code-quality
 
 ## 4. Tier 1: Pre-Splash VPD Renderer
+
+**Release:** later
 
 **Design:** n/a -- drawn before the compositor exists, on the boot framebuffer; follows the boot splash and boot error screen styles, not the desktop
 Replace `HV_BAR` with a structured pre-splash renderer that draws named stage bars with text labels directly to VRAM. Active from the first instruction after `g_boot_info` is parsed until the splash takes over.
@@ -288,6 +297,9 @@ Add visual status icons and a proportional progress bar below the stage list.
 > **Quality reviewed:** 2026-06-15 | Codex 3x (adversarial, consistency, perf) | 0H+1M+2L fixed, 0 open | scope: kernel-code-quality
 
 ## 8. NVRAM Crash Persistence and "Last Boot Failed" Display
+
+**Release:** later
+
 On crash-restart, display exactly where the previous boot failed -- always active regardless of `postbars` setting. This is the killer feature: you crash, reboot, and the screen tells you what happened.
 
 **Files:** `src/kernel/vpd.c`, `src/kernel/main/boot_hw.c`, `src/kernel/main/boot_progress.c`
@@ -318,6 +330,8 @@ On crash-restart, display exactly where the previous boot failed -- always activ
 > **Quality reviewed:** 2026-06-14 | Codex 3x (adversarial, consistency, perf) | 0H+1M+0L fixed, 1M deferred | scope: kernel-code-quality
 
 ## 9. Tier 2: Splash-Integrated Progress *(deferred)*
+
+**Release:** later
 
 **Design:** [`controls.md#progress`](../../docs/design/controls.md#progress)
 > [!NOTE] Deferred -- the current Tier 1 VPD is a developer diagnostic screen (`postbars=on`). Tier 2 is end-user facing and should be designed after the splash UX is finalized. Revisit when boot reliability is proven on bare metal.
@@ -430,6 +444,8 @@ On crash, the VPD marks the active stage as failed. On next boot, the failure is
 ---
 
 ## 14. Display Scale That Follows Resolution
+
+**Release:** later
 
 > **Spawned-by:** root
 

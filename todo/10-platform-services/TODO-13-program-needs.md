@@ -62,6 +62,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 
 ## 1. Tier 0 Functions: Console
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- functions, they draw nothing
@@ -79,6 +81,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 - [ ] Commit: `"win32: tier 0 of Impossible SDK"`
 
 ## 2. Tier 1 Functions: Window
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -98,6 +102,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 
 ## 3. Tier 2 Functions: Documents
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- functions, they draw nothing
@@ -113,6 +119,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 
 ## 4. Tier 3 Functions: Media
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- functions, they draw nothing
@@ -126,6 +134,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 - [ ] Commit: `"win32: tier 3 of Impossible SDK"`
 
 ## 5. Tier 4 Functions: Network
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -145,6 +155,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 
 ## 6. Tier 5 Functions: Desktop
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- functions, they draw nothing
@@ -162,6 +174,8 @@ title: "TODO-13 -- What Programs Need of This OS"
 - [ ] Commit: `"win32: tier 5 of Impossible SDK"`
 
 ## 7. GPU Tier Functions: Direct3D 11 and DXGI
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -183,6 +197,8 @@ Impossible SDK gets a GPU tier after Desktop (the approved design `impossible-sd
 
 ## 8. GPU Tier Methods: Direct3D 11 by Interface
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- COM methods, they draw nothing
@@ -201,6 +217,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"win32: GPU tier methods of Impossible SDK"`
 
 ## 9. The GPU Tier in `--needs`: Resolved Names and Methods
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -221,6 +239,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 **Test checkpoint:** `python3 scripts/tests/test_imports.py` passes with the new cases; with a fixture tier listing `ID3D11Device` `CreateBuffer` and no item answering it, `python3 scripts/imports.py --needs` prints `impossible-sdk needs: ID3D11Device: CreateBuffer` and exits 1; adding the item makes it print nothing. Test on: WSL2 dev host.
 
 ## 10. 11 more Windows function(s) of tier 0
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -245,6 +265,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 11. 9 more Windows function(s) of tier 0
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -266,6 +288,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 12. 2 more Windows function(s) of tier 6
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -279,6 +303,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-6-getprocaddress"`
 
 ## 13. 9 more Windows function(s) of tier 1
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -301,6 +327,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 14. 1 more Windows function(s) of tier 1
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -313,6 +341,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-1-enumdisplaymonitors"`
 
 ## 15. 7 more Windows function(s) of tier 2
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -333,6 +363,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 16. 3 more Windows function(s) of tier 1
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -347,6 +379,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-1-getcaretblinktime"`
 
 ## 17. 4 more Windows function(s) of tier 1
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -364,6 +398,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 18. 1 more Windows function(s) of tier 0
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -376,6 +412,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-0-removedirectoryw"`
 
 ## 19. 3 more Windows function(s) of tier 1
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -392,6 +430,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 20. 2 more Windows function(s) of tier 0
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -405,6 +445,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-0-filetimetosystemtime"`
 
 ## 21. 6 more Windows function(s) of tier 1
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -424,6 +466,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 
 ## 22. 1 more Windows function(s) of tier 1
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- declared by a program; the session that builds it names its design
@@ -436,6 +480,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-1-adjustwindowrectexfordpi"`
 
 ## 23. 3 more Windows function(s) of tier 3
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -451,6 +497,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] Commit: `"needs: impossible-sdk-tier-3-waveoutgetposition"`
 
 ## 24. A Processor Renderer Behind Direct3D 11
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -470,6 +518,8 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 **Test checkpoint:** with no graphics driver, a program creates a device, draws and presents a textured triangle, and the picture matches. Test on: WSL2 dev host (KVM and TCG).
 
 ## 25. 1 more Windows function(s) of tier 1
+
+**Release:** 1
 
 > **Spawned-by:** root
 

@@ -53,6 +53,8 @@ title: "TODO-01 -- ObBrowse: Object Namespace Browser"
 
 ## 1. User-Mode Syscall Wrappers
 
+**Release:** later
+
 Wrap the existing kernel syscalls for use from user-mode code.
 
 - [x] Wrappers already ship: `sys_opendirobj()`, `sys_querydirobj()` and `sys_closehandle()` (`user/include/syscall.h:327,339,300`) over `SYS_OPENDIROBJ`, `SYS_QUERYDIROBJ`, `SYS_CLOSEHANDLE`
@@ -63,6 +65,8 @@ Wrap the existing kernel syscalls for use from user-mode code.
 ---
 
 ## 2. Console-Mode ObBrowse
+
+**Release:** later
 
 Text-based namespace tree -- works before GUI is needed.
 
@@ -81,6 +85,8 @@ Text-based namespace tree -- works before GUI is needed.
 
 ## 3. GUI ObBrowse with Tree View
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout), [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
 Graphical version with split-pane layout.
@@ -98,6 +104,8 @@ Graphical version with split-pane layout.
 ---
 
 ## 4. Object Detail and Type Icons
+
+**Release:** later
 
 **Design:** [`icons.md#which-icons-go-where`](../../docs/design/icons.md#which-icons-go-where)
 

@@ -51,6 +51,8 @@ title: "TODO-01 -- Clipboard System"
 
 ## 1. Kernel Clipboard Buffer
 
+**Release:** 1
+
 `clip_format_t` enum (`CLIP_TEXT`, `CLIP_IMAGE`, `CLIP_FILES`, `CLIP_HTML`). `struct clipboard_t` (format, `uint8_t *data`, size, source_pid, timestamp). `clipboard_set(fmt, data, size)` deep-copies into PMM/kmalloc-backed buffer. `clipboard_get/has/clear`. `SYS_CLIPBOARD_SET=56` / `SYS_CLIPBOARD_GET=57`.
 
 **Files:** `src/desktop/clipboard.c` (new), `include/desktop/clipboard.h` (new), `include/kernel/sched/syscall.h` (extend)
@@ -70,6 +72,8 @@ title: "TODO-01 -- Clipboard System"
 - [ ] Commit: `"clipboard: kernel buffer -- clip_format_t, set/get/has/clear, PMM/kmalloc alloc, SYS_CLIPBOARD_SET/GET=56/57"`
 
 ## 2. Keyboard Shortcut Wiring
+
+**Release:** 1
 
 Ctrl+C/X/V in global WM key handler → dispatch to focused window's focused control. `CTRL_TEXTBOX` handles: Ctrl+C reads selection → `clipboard_set(CLIP_TEXT,...)`; Ctrl+X = copy + delete selection; Ctrl+V = `clipboard_get` + insert at cursor. Ctrl+C in terminal with no text selection → SIGINT passthrough (do not intercept).
 
@@ -91,6 +95,8 @@ Ctrl+C/X/V in global WM key handler → dispatch to focused window's focused con
 
 ## 3. Win32 Clipboard API Stubs
 
+**Release:** 1
+
 `OpenClipboard(hWnd)` / `CloseClipboard()` no-ops. `SetClipboardData(CF_TEXT, hMem)` → `clipboard_set(CLIP_TEXT,...)`. `GetClipboardData(CF_TEXT)` → `clipboard_get`. `EmptyClipboard()` → `clipboard_clear`. `IsClipboardFormatAvailable(CF)` → `clipboard_has`. `CF_TEXT=1`, `CF_BITMAP=2`, `CF_HDROP=15`.
 
 **Files:** `src/desktop/win32/user32_clip.c` (new), `include/desktop/win32/user32.h` (extend)
@@ -111,6 +117,8 @@ Ctrl+C/X/V in global WM key handler → dispatch to focused window's focused con
 - [ ] Commit: `"win32: clipboard stubs -- OpenClipboard/SetClipboardData/GetClipboardData/IsClipboardFormatAvailable wired to CLIP_*"`
 
 ## 4. Clipboard History
+
+**Release:** 1
 
 **Design:** [`shell.md#clipboard-history`](../../docs/design/shell.md#clipboard-history), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -135,6 +143,8 @@ Ctrl+C/X/V in global WM key handler → dispatch to focused window's focused con
 - [ ] Commit: `"clipboard: history -- 25-entry ring, Win+V Acrylic popup, restore+paste, clear all"`
 
 ## 5. Multi-Format Clipboard
+
+**Release:** 1
 
 `clipboard_set_multi(entries[], count)` stores up to 4 simultaneous format slots. On single `clipboard_set()`, also derive and store a plain-text rendering. Rich text stub for future use. `clipboard_get_best(preferred[], n_preferred)` returns highest-priority available format.
 

@@ -207,6 +207,9 @@ Hardware abstraction layer: GDT/IDT, interrupt controllers, timer, RTC, display.
 ---
 
 ## 4. Phase 2 -- System Services
+
+**Release:** 1
+
 Storage, VFS, filesystem mount, registry, network, and AP bringup. BOOT_FATAL only if VFS or registry are completely broken; everything else degrades.
 
 **File:** `src/kernel/main/boot_storage.c` (restructured as `boot_phase2`)
@@ -292,6 +295,9 @@ Scheduler, IPC, exec loader, and desktop. The kernel is fully operational before
 ---
 
 ## 6. Dependency Gates
+
+**Release:** 1
+
 - [x] Add dependency guards in phase orchestrators for all critical chains (inline checks + `boot_halt()` + `kernel_subsystem_dump()`)
 - [x] Specifically verify these critical chains compile and enforce correctly at runtime:
   - `pmm_init` requires nothing; `vmm_init` requires PMM; `heap_init` requires VMM (Phase 0)
@@ -316,6 +322,9 @@ Scheduler, IPC, exec loader, and desktop. The kernel is fully operational before
 ---
 
 ## 7. Failure Policy
+
+**Release:** 1
+
 | Phase | Failure       | Action                                            |
 | ----- | ------------- | ------------------------------------------------- |
 | 0     | Any           | `boot_halt()` -- serial message + halt            |
@@ -395,6 +404,9 @@ These are bugs and structural violations that must be fixed as part of this TODO
 ---
 
 ## 9. Degraded-Boot Recovery Screen
+
+**Release:** 1
+
 In-kernel graphical recovery UI shown when a Phase 2 subsystem fails non-fatally. Renders directly to the GOP framebuffer -- no compositor, no window manager required. Displays which subsystem failed, its POST code, and a simple recovery menu (retry / boot to serial console / power off).
 
 **Files:** `src/kernel/main/boot_recovery.c`, `include/kernel/boot_recovery.h`
@@ -465,6 +477,9 @@ Write the current POST code to a UEFI NVRAM variable (`ImpossiblePOST`) at every
 ---
 
 ## 11. Deferred Init for Non-Critical Subsystems
+
+**Release:** 1
+
 Move non-critical subsystem init out of the blocking boot path so the desktop appears faster. Win11 defers non-critical services until after Explorer starts; Linux has `deferred_initcall()` for post-boot init.
 
 **Files:** `src/kernel/main/boot_storage.c`, `src/kernel/main/boot_desktop.c`, `include/kernel/boot_init.h`
@@ -501,6 +516,9 @@ Move non-critical subsystem init out of the blocking boot path so the desktop ap
 ---
 
 ## 12. Boot Performance Regression Detection
+
+**Release:** 1
+
 Compare `boot_timing` data across reboots to detect init regressions. Win11 uses ETW boot traces with XPerf analysis; Linux uses `systemd-analyze blame` + `bootchart`. Impossible OS stores structured timing per-boot and compares automatically.
 
 > [!TIP]
@@ -543,6 +561,9 @@ Compare `boot_timing` data across reboots to detect init regressions. Win11 uses
 ---
 
 ## 13. Async Subsystem Init (SMP Parallel)
+
+**Release:** 1
+
 Allow independent subsystems within a phase to initialize concurrently on different CPUs. Win11 uses parallel DLL loading (1--16 worker threads). Linux has `async_schedule()` for device probing. Impossible OS can parallelize Phase 2, where many subsystems (storage, NIC, USB) have no mutual dependencies.
 
 > [!TIP]

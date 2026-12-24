@@ -181,6 +181,8 @@ Loading the hives is also what switches saving on. A load, the journal and the s
 
 ## 2. Registry Save/Restore Hive Bodies and Transactional Load
 
+**Release:** later
+
 The privilege gates for these shipped in TODO-15 §8 (`SeSinglePrivilegeCheck` is live at `security/privileges.c:241`).
 The hive I/O bodies behind them did not -- both entry points return an error today, so the privilege check guards a
 function that cannot succeed. Recorded twice in the cohort, from TODO-14 and from TODO-15; it is one piece of work.
@@ -198,6 +200,8 @@ resolution, which does not exist in the tree. Those two source items are disposi
 ---
 
 ## 3. Quota Enforcement and Job Memory Accounting
+
+**Release:** 1
 
 `quota_charge_chain` is live at `quota/quota_owner.c` and TODO-21 §13 has shipped, so the accounting substrate these items waited on exists. What is missing is enforcement: working-set and pagefile limits are stored and returned but never acted on, and `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`'s memory fields report 0 rather than real pool bytes -- a caller reading them gets a confident wrong answer.
 
@@ -225,6 +229,8 @@ resolution, which does not exist in the tree. Those two source items are disposi
 
 ## 4. Module Identity and ELF Unwind Registration
 
+**Release:** later
+
 TODO-20 §5 and TODO-23 §6 shipped. ELF modules still register no unwind data, so an exception unwinding through an ELF frame has nothing to consult while the PE path has `.pdata`. Module identity is still a bare `name`, which is not enough to match a module to its symbols.
 
 - [ ] Extend module identity beyond `name`: image-ID storage for EIF `build_id`, PE CodeView GUID, and ELF `.note.gnu.build-id`.
@@ -239,6 +245,8 @@ TODO-20 §5 and TODO-23 §6 shipped. ELF modules still register no unwind data, 
 
 ## 5. User-Buffer Hardening on Fault-Recoverable Usercopy
 
+**Release:** 1
+
 Four call sites refuse a legitimate non-NULL user buffer purely because no fault-recoverable copy existed when they were written. It exists: `copy_from_user()` at `cpu_security.c:398` recovers a `#PF` inside `__uaccess_copy_from` via a static exception table and returns -1 rather than bugchecking. Each of these is now a small, bounded change, and each currently presents as a capability gap to a caller.
 
 - [ ] Boundary probe+copy for a non-NULL `Environment` in the environment-block path: copy the caller block into a terminated kernel snapshot, then operate on the snapshot.
@@ -252,6 +260,8 @@ Four call sites refuse a legitimate non-NULL user buffer purely because no fault
 ---
 
 ## 6. Boot, Entropy, Config and SRM Leftovers
+
+**Release:** 1
 
 The tail of the cohort: each waited on a capability that is now present, verified at file:line during the 2026-07-27
 triage. Grouped because none is large enough to carry a section alone, not because they share a subsystem.
@@ -367,6 +377,8 @@ A hive file the disk cannot read keeps that hive unsaved, so every change to it 
 
 ## 8. One-Shot Entropy Values Leave No Copy on the Disk
 
+**Release:** 1
+
 > **Spawned-by:** §1 (split)
 
 An administrator can offer entropy once through the registry. Once hives are saved, a copy of the value can stay in a journal or a backup after it was used, so the offer is refused until every copy can be removed first.
@@ -441,6 +453,8 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 
 ## 10. The Cost of Saving and Loading a Hive
+
+**Release:** 1
 
 > **Spawned-by:** section 9 (split)
 
@@ -551,6 +565,8 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 
 ## 11. Review follow-up 2: Two Alternating Registry Journals
 
+**Release:** 1
+
 > **Spawned-by:** section 9 (review)
 
 > **User impact:** A successful retry can leave the main hive as the only copy, and the other findings below, stay in the shipped code until this section lands.
@@ -578,6 +594,8 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
 ---
 
 ## 12. Review follow-up: The Cost of Saving and Loading a Hive
+
+**Release:** 1
 
 > **Spawned-by:** section 10 (review)
 

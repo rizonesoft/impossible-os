@@ -37,6 +37,8 @@ Every **named** `user32.dll` export that appears on a shipping Windows 11 machin
 
 ## Implementation Order
 
+**Release:** 1
+
 | Order | Deliverable                                                                                                                    | Status |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------ | ------ |
 | 1     | Tier 1 rows below kept in sync with Section 10 / T14 implementation                                                            | [ ]    |

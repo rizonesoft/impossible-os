@@ -68,6 +68,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 
 ## 1. Answer File Format + INI Parser
 
+**Release:** later
+
 **Source:** `src/installer/answer.c`; header `include/installer/answer.h`
 
 - [ ] **`answer.ini` INI format** -- parsed by `answer_parse(path)`:
@@ -118,6 +120,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 
 ## 2. Unattended Install Mode
 
+**Release:** later
+
 > Extends `10-platform-services/TODO-11` installer pipeline; auto-proceeds through
 > every step that would otherwise show a UI dialog.
 
@@ -142,6 +146,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 ---
 
 ## 3. `sysprep.exe` (Generalize + OOBE Seal)
+
+**Release:** later
 
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog); the OOBE it seals the image for is [`shell.md#first-run-setup`](../../docs/design/shell.md#first-run-setup)
 
@@ -171,6 +177,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 
 ## 4. OEM Customization
 
+**Release:** later
+
 **Source:** `src/installer/oem.c`; media layout convention `\$OEM$\`
 
 - [ ] **`$OEM$` media layout** (conventional paths on installation media root):
@@ -195,6 +203,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 ---
 
 ## 5. WIM / Image Capture (`imagex.exe`)
+
+**Release:** later
 
 > Novel: WIM single-instancing (SHA-1 hash deduplication). No prior Impossible OS file
 > archive with per-file identity-based deduplication. Custom `.iim` format if full WIM
@@ -226,6 +236,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 ---
 
 ## 6. Network Boot (PXE + TFTP Server)
+
+**Release:** later
 
 > Novel: DHCP proxy + TFTP server. No prior Impossible OS network boot infrastructure.
 > Requires UDP raw sockets and correct DHCP option parsing.
@@ -261,6 +273,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 
 ## 7. VM Provisioning Templates
 
+**Release:** later
+
 **Source:** `scripts/provision-qemu.sh`; `scripts/provision-hyperv.ps1`
 
 > -> XREF: developer-local QEMU/VirtualBox/secure-boot launchers are owned by [`00-infrastructure/TODO-01 §4`](../00-infrastructure/TODO-01-developer-tooling-stack.md#4-machine-launcher-and-debug-profile-matrix) and documented in [`docs/infrastructure/machine-matrix.md`](../../docs/infrastructure/machine-matrix.md). Provisioning templates in this section target answer-file-driven unattended installs; they are not a substitute for the developer matrix and must not inline its launcher tables.
@@ -284,6 +298,8 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 ---
 
 ## 8. Enterprise Deployment Guide
+
+**Release:** later
 
 **Source:** `docs/guides/enterprise-deployment.md`
 

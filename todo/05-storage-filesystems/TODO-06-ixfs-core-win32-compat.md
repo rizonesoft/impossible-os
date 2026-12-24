@@ -63,6 +63,8 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 ## 1. Crash Safety: the Redo Journal and Metadata Checksums
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **State (2026-12-23):** built and pushed; its suites pass. Still to run: a round over the fixes of round 1 and of the later plan pass, performance, completion, then the stamp.
@@ -147,6 +149,8 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 ## 2. Extended Inode v3
 
+**Release:** 1
+
 > **Version (2026-12-22, `todo/answers.md` Q172):** the redo journal and the metadata checksums of section 1 are format version 3, so this inode is version 4: read "version 3" and "v3" below as 4, and "v2" as version 3.
 
 Grow inode from 128 → 256 bytes. Add 10 new Win32-compatibility fields. Bump `IXFS_VERSION → 3`. Mount v2 volumes read-only with a clear error log.
@@ -168,6 +172,8 @@ Grow inode from 128 → 256 bytes. Add 10 new Win32-compatibility fields. Bump `
 
 ## 3. Case-Insensitive Paths
 
+**Release:** 1
+
 Replace `ixfs_strcmp()` with `ixfs_name_cmp()` in all directory lookups. Fold lowercase before FNV1a hash. Add `IXFS_MOUNT_CASE_SENSITIVE` per-mount override.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_internal.h` (extend), all `ixfs_*.c` files that call `ixfs_strcmp`
@@ -188,6 +194,8 @@ Replace `ixfs_strcmp()` with `ixfs_name_cmp()` in all directory lookups. Fold lo
 
 ## 4. Alternate Data Streams (ADS)
 
+**Release:** 1
+
 Implement ADS via the `i_ads_first` inode chain. Support `filename:streamname` path syntax in `vfs_open()`. Implement `FindFirstStreamW`/`FindNextStreamW` enumeration.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_ads.c` (new), `include/kernel/fs/ixfs.h` (extend), `src/kernel/fs/vfs.c` (path parser)
@@ -207,6 +215,8 @@ Implement ADS via the `i_ads_first` inode chain. Support `filename:streamname` p
 
 ## 5. Security Descriptors
 
+**Release:** 1
+
 Implement a hash-deduped security descriptor table in IXFS reserved inodes. Map each file to a table entry via `i_security_id`. Implement `GetFileSecurity`/`SetFileSecurity`. Inherit parent DACL on create.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_security.c` (new), `include/kernel/fs/ixfs.h` (extend)
@@ -225,6 +235,8 @@ Implement a hash-deduped security descriptor table in IXFS reserved inodes. Map 
 
 ## 6. Hard Links
 
+**Release:** 1
+
 Implement `CreateHardLink`: add a directory entry to the same inode, increment `i_links`. On last unlink, cascade-free ADS chain and security descriptor reference.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_inode.c` (extend), `src/kernel/win32/hardlink.c` (new)
@@ -240,6 +252,8 @@ Implement `CreateHardLink`: add a directory entry to the same inode, increment `
 - [ ] Commit: `"ixfs: hard links -- CreateHardLink, i_links refcount, cascade-free on last unlink"`
 
 ## 7. Symbolic Links + Reparse Points
+
+**Release:** 1
 
 Implement `IXFS_S_SYMLINK` inode type. Store target path in inline data (≤48 B) or extents. Resolve symlinks in VFS path traversal with max-8-hop guard. Implement `CreateSymbolicLink`.
 
@@ -259,6 +273,8 @@ Implement `IXFS_S_SYMLINK` inode type. Store target path in inline data (≤48 B
 
 ## 8. Extended Attributes
 
+**Release:** 1
+
 Implement EA block referenced by `i_ea_block`. Pack EA entries (name+value). Implement `NtQueryEaFile`/`NtSetEaFile`. Support WSL interop EAs (`LXATTRB`, `LXUID`, `LXGID`).
 
 **Files:** `src/kernel/fs/ixfs/ixfs_ea.c` (new), `include/kernel/fs/ixfs.h` (extend), `src/kernel/sched/syscall.c` (extend)
@@ -275,6 +291,8 @@ Implement EA block referenced by `i_ea_block`. Pack EA entries (name+value). Imp
 - [ ] Commit: `"ixfs: extended attributes -- EA block, NtQueryEaFile/NtSetEaFile, LXATTRB/LXUID/LXGID"`
 
 ## 9. Object IDs
+
+**Release:** 1
 
 Assign a 16-byte UUID to each file in `i_file_id`. Maintain an in-memory `objid → inode` hash table rebuilt on mount. Implement `FSCTL_CREATE_OR_GET_OBJECT_ID`, `FSCTL_DELETE_OBJECT_ID`, and `OpenFileById`.
 
@@ -293,6 +311,8 @@ Assign a 16-byte UUID to each file in `i_file_id`. Maintain an in-memory `objid 
 - [ ] Commit: `"ixfs: object IDs -- i_file_id UUID, objid hash table, FSCTL_CREATE_OR_GET_OBJECT_ID, OpenFileById"`
 
 ## 10. Format Tool v3
+
+**Release:** 1
 
 Upgrade `ixfs_format()` to emit a v3 superblock: 256-byte inodes, security descriptor table region, encryption key table region, backup superblock, USN journal region, quota table region.
 
@@ -313,6 +333,8 @@ Upgrade `ixfs_format()` to emit a v3 superblock: 256-byte inodes, security descr
 
 ## 11. Parity Gate
 
+**Release:** later
+
 Verify that after §1–10, IXFS matches NTFS on all Win32 compatibility features. Run the full `ixfs_test.c` suite and `bash scripts/build.sh clean run`.
 
 **Files:** `src/kernel/fs/ixfs/ixfs_test.c` (extend), `bash scripts/build.sh`
@@ -327,6 +349,8 @@ Verify that after §1–10, IXFS matches NTFS on all Win32 compatibility feature
 ---
 
 ## 12. IXFS Volume Basics
+
+**Release:** 1
 
 > **Spawned-by:** §1 (split)
 
@@ -350,6 +374,8 @@ What is left of the pass over the subsystems that is neither crash safety, exten
 
 ## 13. Extents Past the Inode
 
+**Release:** 1
+
 > **Spawned-by:** §1 (split)
 
 A file or folder is refused its fifth run of blocks, so a fragmented one stops growing.
@@ -363,6 +389,8 @@ A file or folder is refused its fifth run of blocks, so a fragmented one stops g
 ---
 
 ## 14. Block Reference Counts and Snapshots
+
+**Release:** later
 
 > **Spawned-by:** §1 (split)
 
@@ -380,6 +408,8 @@ Counts live in memory and drift from the disk, so snapshots refuse (`todo/answer
 ---
 
 ## 15. Space a Crash Leaked
+
+**Release:** 1
 
 > **Spawned-by:** §1 (split)
 

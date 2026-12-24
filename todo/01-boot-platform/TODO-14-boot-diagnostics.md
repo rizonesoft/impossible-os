@@ -107,6 +107,9 @@ Write I/O port 0x80 POST codes from the bootloader so hardware POST-code reader 
 ---
 
 ## 2. Boot Progress Named-Stage API
+
+**Release:** 1
+
 High-level named-stage wrapper over the existing `boot_progress()` that adds a 32-entry stage history (capped, no wrap), elapsed-ms tracking, and `boot_splash_status()` forwarding.
 
 **Files:** `include/kernel/boot_progress.h`, `src/kernel/main/boot_progress.c`
@@ -220,6 +223,9 @@ Capture a `panic_evidence` struct at fault time into a fixed physical page that 
 ---
 
 ## 6. Panic QR Code *(deferred -- multi-version QR encoder needs segno module-diff + phone-scan validation, unavailable in the autonomous env; bootloader V3 encoder is the reuse seed)*
+
+**Release:** 1
+
 Embed a minimal QR code encoder and render a phone-scannable URL in the BSOD corner. §5 (the dependency) has shipped, but the encoder itself is gated on a validation capability boot-code-quality Gate 11 makes mandatory.
 
 **Files:** `src/kernel/qr_encode.c`, `include/kernel/qr_encode.h`, `src/kernel/panic.c`
@@ -250,6 +256,8 @@ Embed a minimal QR code encoder and render a phone-scannable URL in the BSOD cor
 ---
 
 ## 7. System-Wide Multi-Instance Spinner *(deferred -- desktop polish, single spinner works)*
+
+**Release:** 1
 
 **Design:** [`controls.md#progress`](../../docs/design/controls.md#progress)
 Extend the existing single-instance `spinner.h` to support up to 8 simultaneous named spinner instances for use across the desktop.
@@ -284,6 +292,9 @@ Extend the existing single-instance `spinner.h` to support up to 8 simultaneous 
 ---
 
 ## 8. Runtime Vital Signs Strip *(deferred -- developer tool, needs scheduler stats first)*
+
+**Release:** 1
+
 An always-visible 20 px overlay strip at the bottom of the desktop showing live system metrics for developers.
 
 **Files:** `src/desktop/vital_signs.c`, `include/desktop/vital_signs.h`
@@ -426,6 +437,8 @@ Win11 `ntbtlog.txt` records every driver/service that loaded or failed during bo
 
 ## 13. klog Format-Width Contract, Compiler-Checked
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **Notes:** Unparked 2026-11-07 on `02-kernel-core/TODO-33` s11's sweep: `scripts/overnight/bss-headroom.py` measures a `.text` budget of 153647 bytes at `9b55ec6f0`, `__kernel_end` 0x7da000. Re-measure at implementation; the guard still applies. Earlier measurement, kept for its costs: 2026-08-30 | kernel-image ceiling, MEASURED, plus a sequencing correction recorded below
@@ -500,6 +513,8 @@ Section 5 captures `struct panic_evidence` at physical `0x80000` and the next bo
 
 ## 15. Anti-Rollback Terminal Give-Up: Durable Record
 
+**Release:** 1
+
 > **Spawned-by:** §12 (split)
 > **Notes:** Unparked 2026-11-07 on `02-kernel-core/TODO-33` s11's sweep: `scripts/overnight/bss-headroom.py` measures a `.text` budget of 153647 bytes at `9b55ec6f0`, `__kernel_end` 0x7da000. Re-measure at implementation; the guard still applies. Earlier measurement, kept for its costs: 2026-08-30 | kernel-image ceiling, MEASURED. The implementation is written and design-reviewed; it is parked on size alone
 
@@ -560,6 +575,8 @@ Section 9 ships `boot_timeline_dump_json()` and the `boot-timeline.json` artifac
 ---
 
 ## 17. Restore Panic Evidence Before Phase 0 Can Overwrite It
+
+**Release:** 1
 
 > **Spawned-by:** §14 (review)
 > **User impact:** a machine that crashes during Phase 0 and then crashes again on the next boot reports only the SECOND crash. The first one -- the one that started the failure -- is gone, so the user debugging a boot loop is handed the symptom and never the cause.
@@ -633,6 +650,8 @@ Found by the section 14 performance review, which was right where the boot-quali
 ---
 
 ## 19. Record the Panic-Page Pin Outcome in the `boot_info` Handoff
+
+**Release:** 1
 
 > **Spawned-by:** §14 (review)
 > **User impact:** on a machine where firmware refuses the pin, the kernel still writes the evidence page -- a page firmware may own -- because nothing tells it the pin failed. The user sees no warning, and a crash report that reads "no prior crash" is indistinguishable from one whose record was never protected in the first place.

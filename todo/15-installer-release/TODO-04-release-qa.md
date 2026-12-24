@@ -75,6 +75,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## 1. Automated Regression Test Suite
 
+**Release:** 1
+
 **Source:** `scripts/run-tests.sh`; test programs in `tests/compat/regression/`
 
 - [ ] **`scripts/run-tests.sh [--qemu-args <extra>]`**:
@@ -105,6 +107,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## 2. QEMU Validation
 
+**Release:** 1
+
 **Source:** `scripts/qemu-test.sh`
 
 > -> XREF: developer-local QEMU launchers (default + WHPX/KVM/TCG/SMP-bisect variants) are owned by [`00-infrastructure/TODO-01 §4`](../00-infrastructure/TODO-01-developer-tooling-stack.md#4-machine-launcher-and-debug-profile-matrix) and documented in [`docs/infrastructure/machine-matrix.md`](../../docs/infrastructure/machine-matrix.md). This section is release-validation only; do not duplicate the developer matrix here.
@@ -125,6 +129,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 ---
 
 ## 3. Hyper-V Certification
+
+**Release:** 1
 
 **Source:** `scripts/hyperv-test.ps1` (Windows host only)
 
@@ -154,6 +160,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## 4. VirtualBox Certification
 
+**Release:** 1
+
 **Source:** `scripts/vbox-test.sh`
 
 > -> XREF: developer-local VirtualBox launchers (`run-vbox.sh/.ps1/.bat`) are owned by [`00-infrastructure/TODO-01 §4`](../00-infrastructure/TODO-01-developer-tooling-stack.md#4-machine-launcher-and-debug-profile-matrix) and documented in [`docs/infrastructure/machine-matrix.md`](../../docs/infrastructure/machine-matrix.md). This section covers the release-certification sweep; developer-level iteration belongs in the machine matrix.
@@ -182,6 +190,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 ---
 
 ## 5. Real Hardware Test Checklist
+
+**Release:** 1
 
 **Source:** `docs/guides/hardware-test-checklist.md`
 
@@ -216,6 +226,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 ---
 
 ## 6. Performance Benchmarks
+
+**Release:** 1
 
 **Source:** `scripts/benchmark.sh`; output `build/benchmark-{version}.json`
 
@@ -258,6 +270,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## 7. Release Readiness Checklist
 
+**Release:** 1
+
 **Source:** `docs/guides/release-checklist.md`; also used as PR template for release branch
 
 - [ ] **Checklist** (PR template filled before tagging stable; all items must be `[x]`):
@@ -293,6 +307,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## 8. Crash Analytics Review
 
+**Release:** 1
+
 > Before every release: triage all crash dumps from testing, enable QA-build sanitisers,
 > run the 30-minute soak, and add kernel assertions that prevent recurrence.
 >
@@ -320,6 +336,8 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## 9. Demo Image Functional Gate (typed input, no placeholder controls)
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 Two public testers of the published image (2026-12-08) ran it under KVM at 7 vCPUs and 16 GiB and deleted it: the terminal opened but took no keystrokes, menu entries and window buttons did nothing, VirtIO graphics was unusable and QXL only moved windows. No image is published again until a script proves the basics a user tries first. The fixes live with their owners (keyboard: D06 T03 §2, §3, §5; terminal: D09 T08 §1; window buttons: D08 T08 §1). QXL and VirtIO speed (D04 T17 §9, §3) are tracked separately and do not hold the gate: the QXL and VirtIO legs prove input works on those adapters through the GOP fallback; this section is the gate that holds them together.
@@ -331,6 +349,8 @@ Two public testers of the published image (2026-12-08) ran it under KVM at 7 vCP
 - [ ] Commit: "qa: demo image functional gate, typed input and no placeholder controls"
 
 ## 10. The Scoreboard: Measured Beside Windows 11 and Linux
+
+**Release:** later
 
 > **Spawned-by:** root
 

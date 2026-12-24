@@ -183,6 +183,8 @@ Add the missing drawing state model so reusable UI and Win32 code can clip, nest
 
 ## 3. Path, Stroke, Fill, and SVG-Ready Vector Raster Contract
 
+**Release:** 1
+
 Build the vector/path layer that current shell polish and future Win32k path/SVG work need, instead of treating scalable assets as special cases forever.
 
 - [ ] Add `gfx_path_t` with `move_to`, `line_to`, `quad_to`, `cubic_to`, `arc_to`, and `close` builders in `include/gfx_path.h` and `src/kernel/gfx/gfx_path.c`
@@ -198,6 +200,8 @@ Build the vector/path layer that current shell polish and future Win32k path/SVG
 **Test checkpoint:** Filling and stroking a known multi-segment path produces stable pixels across repeated runs; vector checkmark and chevron helpers render identically at 16/24/32 px; serial shows `"GFX: path raster segments="` for test cases. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 4. Theme-Aware Icon, Cursor, and Scalable Asset Pipeline
+
+**Release:** 1
 
 **Design:** [`icons.md#system-icons`](../../docs/design/icons.md#system-icons), [`icons.md#the-set`](../../docs/design/icons.md#the-set)
 
@@ -227,6 +231,8 @@ Unify the current image, icon, and cursor code into one size-selection and theme
 
 ## 5. Thumbnail, Preview, and Multi-Size Asset Cache
 
+**Release:** 1
+
 Move preview generation and thumbnail reuse into one shared service so File Manager, Start Menu, dialogs, and shell surfaces do not each invent their own caches.
 
 - [ ] Add `thumb_cache_get()`, `thumb_cache_put()`, and `thumb_cache_invalidate_path()` in a new `src/kernel/thumb_cache.c` plus public header
@@ -247,6 +253,8 @@ Move preview generation and thumbnail reuse into one shared service so File Mana
 
 ## 6. Recorded Scene Lists and Deterministic Re-render
 
+**Release:** later
+
 Add a retained "record once, replay many" graphics layer that lets Impossible OS outperform the ad hoc immediate-mode redraw patterns common in legacy stacks.
 
 > [!TIP]
@@ -264,6 +272,8 @@ Add a retained "record once, replay many" graphics layer that lets Impossible OS
 ---
 
 ## 7. SVG Runtime Renderer (Vendored plutovg and plutosvg)
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -285,6 +295,8 @@ Impossible OS is SVG-first: icons, cursors and shell glyphs are drawn from SVG a
 **Test checkpoint:** the desktop draws every system icon from SVG at 100%, 150% and 200% scale, crisp at each; a malformed SVG from a test EIF is rejected without a crash. Test on: QEMU TCG, VirtualBox, bare metal.
 
 ## 8. Icon Engine (Build-Time Generator and Validator)
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -310,6 +322,8 @@ A host tool that builds the icon set from shared parts, so the set stays consist
 **Test checkpoint:** changing the monitor part regenerates exactly This PC and Network and nothing else; a second run changes nothing; hand-editing a generated SVG fails the check with the move-it-to-the-definition message; a hand-authored icon survives an engine run byte-for-byte. Test on: WSL2 dev host.
 
 ## 9. Missing Icons -- Detect, Draft-Generate, and Queue for Polish
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -340,6 +354,8 @@ Decided 2026-09-28: when any section, the unattended run included, needs an icon
 
 ## 10. Automatic Icon Polish and Promotion
 
+**Release:** later
+
 > **Spawned-by:** root
 
 Moving to [Impossible Icons](https://github.com/rizonesoft/ImpossibleIcons), which took the icon drawings and their engine over from Impossible Brand on 2026-12-23: the OS keeps the interface and Impossible Icons builds the art tools. §13 registers the source and marks this section `**Moved:** impossible-icons`, after which its items are kept in Impossible Icons' roadmap; until then this section is not built here, which is why it depends on §13.
@@ -368,6 +384,8 @@ Decided 2026-11-14 (owner direction: no manual icon work, and icons are finished
 **Test checkpoint:** `icon-engine score` on the fixture off-palette icon exits 1 naming `palette`; on a passing fixture it exits 0 and `icon-engine drafts` no longer lists it. `python3 scripts/site/build.py --check` passes with the rubric section present.
 
 ## 11. Icon and Cursor Contract for Impossible Brand
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -423,6 +441,8 @@ Impossible Brand draws the art; the OS owns what the art must satisfy ([brand sp
 
 ## 12. Art Import Kind, Five Sources
 
+**Release:** 1
+
 > **Spawned-by:** root
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
@@ -454,6 +474,8 @@ The art of the OS comes from five public repositories, each pinned by its own co
 **Test checkpoint:** `python3 scripts/imports.py --check` exits 0 on a fixture with five sources of this kind and on this repository; the upgrade fixture test passes and fails if `--pull` is changed to replace `resources/` whole. Test on: WSL2 dev host.
 
 ## 13. Switch-over to the Pinned Art
+
+**Release:** 1
 
 > **Spawned-by:** root
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
@@ -497,6 +519,8 @@ The art left this repository at OS commit `75c468c32` on 2026-11-25 ([brand spli
 
 ## 14. Adopt Redesigned Defaults from the Pinned Art
 
+**Release:** 1
+
 > **Spawned-by:** root
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 
@@ -534,6 +558,8 @@ Which wallpaper, cursor theme and sound set the OS ships as its default is one d
 
 ## 15. Asset Loader and Packer Integrity
 
+**Release:** 1
+
 > **Spawned-by:** section 11 (review)
 > **User impact:** A cursor with an unusable nearest frame can fall back to a built-in shape even when another frame would fit. §1 already released the temporary buffer through the PMM run API.
 
@@ -567,6 +593,8 @@ The plan review of §11 (2026-11-25, eight passes) found that every boundary an 
 
 ## 16. Verified Icon Render and Install Pipeline on the Contract
 
+**Release:** later
+
 > **Spawned-by:** section 11 (split)
 
 **Design:** [`icons.md#how-are-icons-rendered`](../../docs/design/icons.md#how-are-icons-rendered), [`icons.md#adding-or-changing-an-icon`](../../docs/design/icons.md#adding-or-changing-an-icon)
@@ -596,6 +624,8 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 **Test checkpoint:** `bash scripts/convert-icons.sh` reproduces the committed `SOURCES.sha256` byte for byte; `make sysroot-icons sysroot-cursors BUILD_DIR=<fresh>` installs exactly `icons.ires` and the contract's 11 cursors; the smoke test logs `IRES loaded` and `11/11` cursors. Test on: WSL2 dev host, QEMU TCG.
 
 ## 17. Compiler-Evaluated Brand Contract Inputs
+
+**Release:** later
 
 > **Spawned-by:** section 11 (review)
 > **User impact:** Nothing today: the contract reader refuses any C form it does not model, so a developer who writes one gets a refusal at lint, never a wrong contract; this section removes that friction and the digest pins.
@@ -670,6 +700,8 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 ## 20. Animated cursors
 
+**Release:** 1
+
 > **Spawned-by:** root
 > **User impact:** The Windows 11, Mac and Linux busy and progress cursors from Impossible Cursors stand still, so a busy program looks frozen instead of working.
 
@@ -692,6 +724,8 @@ The Xcursor loader in `src/kernel/drivers/cursor.c` (`xcur_parse`) keeps only th
 **Test checkpoint:** `bash scripts/test.sh SUITE=desktop` passes the frame-load, timing and hotspot tests; on QEMU TCG the busy cursor visibly rotates with the mouse still, and serial shows the frame count and period chosen for each animated cursor.
 
 ## 21. Fonts Import Kind
+
+**Release:** 1
 
 > **Spawned-by:** root
 > **Requested-by:** impossible/fonts 1797595130555277-36c29d (adopt v2.016: Iodine 1.002 with the approved SDK symbols)
@@ -719,6 +753,8 @@ Impossible Fonts is the system font pack: 262 static files, 35 families, one fla
 
 ## 22. Image Sized by Its Content, With Every Font
 
+**Release:** 1
+
 > **Spawned-by:** §21 (split)
 
 **Design:** n/a -- build work, nothing visual
@@ -742,6 +778,8 @@ Impossible Fonts is the system font pack: 262 static files, 35 families, one fla
 ---
 
 ## 23. The Sound Sets in the Image
+
+**Release:** later
 
 > **Spawned-by:** root
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)

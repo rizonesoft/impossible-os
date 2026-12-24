@@ -58,6 +58,8 @@ title: "TODO-02 -- Memory Security Hardening"
 
 ## 1. User-Space ASLR
 
+**Release:** 1
+
 Randomize stack, heap, and mmap base addresses for every user process at launch -- always on, no per-binary opt-in. Seed from `RDRAND ^ PIT ticks` so the entropy is hardware-backed and unpredictable across reboots.
 
 **Files:** `include/kernel/mm/vmm.h`, `src/kernel/mm/vmm.c`, `src/kernel/sched/task.c`
@@ -75,6 +77,8 @@ Randomize stack, heap, and mmap base addresses for every user process at launch 
 - [ ] Commit: `"mm: user-space ASLR -- mandatory for all processes, RDRAND seed"`
 
 ## 2. KASLR -- Kernel Address Space Randomization
+
+**Release:** 1
 
 > **Superseded by TODO-10 §14** (KASLR: RDRAND Kernel Load Address). Kernel-security-hardening is the live owner of the SMEP/SMAP/KASLR/KPTI capability set (it holds the shipped code and review stamps; forked-ownership resolved 2026-07-16). This section is retained as the memory-subsystem view only; do not implement it here -- track KASLR under TODO-10 §14.
 
@@ -96,6 +100,8 @@ Randomize the kernel's virtual load base at each boot so a kernel pointer leak c
 
 ## 3. SMEP
 
+**Release:** 1
+
 > **Superseded by TODO-10 §2** (SMEP & SMAP: CR4 Activation + CLAC/STAC Wrappers). Kernel-security-hardening owns SMEP/SMAP enablement (forked-ownership resolved 2026-07-16); do not implement it here -- track under TODO-10 §2.
 
 Supervisor Mode Execution Prevention: the CPU faults if the kernel attempts to execute a page with `U/S=1` (user-accessible), blocking ret2user exploit chains.
@@ -113,6 +119,8 @@ Supervisor Mode Execution Prevention: the CPU faults if the kernel attempts to e
 - [ ] Commit: `"mm: SMEP -- set CR4.SMEP, boot log, AP parity"`
 
 ## 4. SMAP + `copy_from_user` / `copy_to_user`
+
+**Release:** 1
 
 > **Superseded by TODO-10 §2** (SMEP & SMAP: CR4 Activation + CLAC/STAC Wrappers). Kernel-security-hardening owns SMAP enablement and the `copy_from_user`/`copy_to_user` wrappers (forked-ownership resolved 2026-07-16); do not implement it here -- track under TODO-10 §2.
 
@@ -138,6 +146,8 @@ Supervisor Mode Access Prevention: the CPU faults on any kernel access to a user
 
 ## 5. NX / DEP Mapping Audit
 
+**Release:** 1
+
 Confirm `EFER.NXE` is set and audit every kernel and user data mapping to ensure the NX (No-Execute) bit is applied -- no data page should ever be executable.
 
 **Files:** `src/kernel/mm/vmm.c`, `src/kernel/main/boot_hw.c`
@@ -154,6 +164,8 @@ Confirm `EFER.NXE` is set and audit every kernel and user data mapping to ensure
 - [ ] Commit: `"mm: NX/DEP audit -- confirm EFER.NXE, NX on all data pages"`
 
 ## 6. KPTI Basic
+
+**Release:** 1
 
 > **Superseded by TODO-10 §3-§6** (KPTI trampoline page, SYSCALL CR3 swap, IDT CR3 swap, user CR3 allocation). Kernel-security-hardening is the live owner of KPTI and holds `src/kernel/kpti_trampoline.asm` (forked-ownership resolved 2026-07-16); do not implement it here -- track under TODO-10 §3-§6.
 
@@ -174,6 +186,8 @@ Maintain a minimal user-visible page table that maps only the syscall entry tram
 
 ## 7. CET Shadow Stack Stub
 
+**Release:** later
+
 Probe for Intel CET (Control-flow Enforcement Technology) shadow stacks; if the hardware supports it, enable the feature and stub in the `NtSetInformationThread` hook so user-mode code can opt in.
 
 **Files:** `src/kernel/main/boot_hw.c`, `include/kernel/cpuid.h`, `src/kernel/sched/syscall.c`
@@ -186,6 +200,8 @@ Probe for Intel CET (Control-flow Enforcement Technology) shadow stacks; if the 
 - [ ] Commit: `"mm: CET shadow stack -- probe, enable if present, NtSetInformationThread stub"`
 
 ## 8. Security Layout Report
+
+**Release:** later
 
 Surface the active security configuration to diagnostics, the registry, and user-mode queries so tools, the task manager, and future security policy code can inspect the state.
 

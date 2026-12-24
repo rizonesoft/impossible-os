@@ -45,6 +45,10 @@ title: "TODO-NN -- Short Name"
 
 ## 1. Foundation Section
 
+**Release:** later
+
+> **Spawned-by:** root
+
 One-line intro explaining what this section does and why it matters.
 
 - [ ] Define `relevant_struct_t` in `include/kernel/relevant.h`
@@ -55,6 +59,10 @@ One-line intro explaining what this section does and why it matters.
 **Test checkpoint:** Serial log shows `"relevant: initialized (N items)"`. `POST16(0xD801)` on entry, `POST16(0xD802)` after init. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 2. Parity Feature
+
+**Release:** later
+
+> **Spawned-by:** root
 
 One-line intro explaining what this section does and why it matters.
 
@@ -68,6 +76,10 @@ One-line intro explaining what this section does and why it matters.
 **Test checkpoint:** `relevant_process(valid_input)` returns expected result. `relevant_process(NULL)` returns error without crash. Serial log shows `"relevant: processed <N> items"`. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 3. Exclusive Differentiator
+
+**Release:** later
+
+> **Spawned-by:** root
 
 One-line intro explaining what this section does and why it matters.
 
@@ -143,6 +155,7 @@ One-line intro explaining what this section does and why it matters.
   ```
   3-6 bullets, one line each. Human-readable counterpart to the Verified / Quality-reviewed stamps. Sections still `[ ]` (not shipped yet) MUST NOT have a Notes block.
 - `Depends On` column always uses `§N` notation, never bare numbers.
+- `**Release:**` is `1` when the first release needs the section (what a person needs to use a PC every day) or when a release 1 section depends on it, else `later`; `scripts/todo-plan.py --check` refuses an open section without the line.
 - The `> [!IMPORTANT] Current state:` callout after Goal is mandatory -- it's the implementer's starting context.
 - The OS Comparison table is **mandatory** -- populate from actual Win11/Linux research. **Do not** add `<!-- Sources: ... -->` URL comment blocks in the file. **Order:** keep `## OS Comparison` after every `## N.` implementation section and immediately before `## Unit Tests` (not directly under Implementation Order).
 - The Unit Tests section is **mandatory** -- derive test cases from implementation deliverables.

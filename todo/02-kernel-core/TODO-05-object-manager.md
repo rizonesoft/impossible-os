@@ -74,6 +74,9 @@ title: "TODO-05 -- Object Manager"
 ---
 
 ## 1. OBJECT_HEADER and OBJECT_TYPE Infrastructure
+
+**Release:** 1
+
 Every kernel object body is preceded in memory by an `OBJECT_HEADER`. Types are described by an `OBJECT_TYPE` singleton registered at boot.
 
 - [x] Define `OBJECT_HEADER` in `include/kernel/ob/ob.h`:
@@ -131,6 +134,9 @@ Every kernel object body is preceded in memory by an `OBJECT_HEADER`. Types are 
 ---
 
 ## 3. Per-Process Handle Table
+
+**Release:** 1
+
 The handle table maps opaque `HANDLE` integer values to (object pointer + granted access + flags) within a single process. `HANDLE` values are always multiples of 4 (low bits reserved for inheritance flags).
 
 - [x] Define `HANDLE_TABLE_ENTRY` in `include/kernel/ob/handle_table.h`:
@@ -198,6 +204,9 @@ The handle table maps opaque `HANDLE` integer values to (object pointer + grante
 ---
 
 ## 4. Object Namespace
+
+**Release:** 1
+
 A hierarchical in-memory namespace rooted at `\`. Directories hold named object entries. Symbolic links redirect name lookups.
 
 - [x] Define `OBJECT_DIRECTORY_ENTRY` -- linked list node: `name[64]`, `void *object`
@@ -245,6 +254,8 @@ Register VFS nodes, tasks, and threads as first-class Ob-managed objects.
 
 ## 5. File, Process, Thread object types
 
+**Release:** 1
+
 Implemented across the owning subsystems (VFS, `task.c`, `thread.c`), each registering its own `OBJECT_TYPE` entry via the §1 framework and `ObCreateObjectType`. This section documents the contract; the actual implementations live in the per-subsystem TODOs (handle-lookup paths, delete callbacks, and access-check integration). See §6 for synchronisation object types and §7 for Section.
 
 - [x] `FileObject` type: owned by VFS; close callback releases `vnode` reference.
@@ -267,6 +278,9 @@ Implemented across the owning subsystems (VFS, `task.c`, `thread.c`), each regis
 ---
 
 ## 6. Synchronisation Object Types
+
+**Release:** 1
+
 Re-register the existing event, mutex, semaphore, and timer primitives as Ob-managed objects so they can be named in `\BaseNamedObjects`, duplicated, and inherited.
 
 - [x] Register `ObpEventType` -- body wraps existing `event_t`; `on_delete` frees event state
@@ -303,6 +317,9 @@ Re-register the existing event, mutex, semaphore, and timer primitives as Ob-man
 ---
 
 ## 7. Section (Shared Memory) Object Type
+
+**Release:** 1
+
 Sections represent mappable memory objects; the foundation for `MapViewOfFile` and shared memory.
 
 - [x] Register `ObpSectionType` -- body: physical base address, size, page count, flags, refcount
@@ -351,6 +368,9 @@ Attach DACL/SACL/Owner/Group to named objects so the Security Reference Monitor 
 ---
 
 ## 9. NtClose / NtDuplicateObject / NtQueryObject
+
+**Release:** 1
+
 Core Win32 handle management syscalls routed through the Ob layer.
 
 - [x] `NtClose(HANDLE)` -- look up handle in calling process's table, call `ObpFreeHandle`
@@ -396,6 +416,9 @@ Core Win32 handle management syscalls routed through the Ob layer.
 ---
 
 ## 10. Handle Inheritance Across CreateProcess
+
+**Release:** 1
+
 Win32 `CreateProcess` with `bInheritHandles=TRUE` copies inheritable handles into the child.
 
 - [x] At process creation: if inherit flag is set, call `ob_handle_table_inherit(parent, child)`
@@ -425,6 +448,9 @@ Win32 `CreateProcess` with `bInheritHandles=TRUE` copies inheritable handles int
 ---
 
 ## 11. Unified Kernel-User Namespace Browser API
+
+**Release:** later
+
 Expose the Ob namespace as a queryable tree to user-mode via a dedicated syscall. Neither Windows nor Linux expose this publicly -- Windows `NtQueryDirectoryObject` is internal / undocumented; Linux has no equivalent.
 
 - [x] `NtOpenDirectoryObject(name, access, &handle)` -- opens a directory by path; returns HANDLE
@@ -542,6 +568,9 @@ Allow kernel-mode drivers to register pre- and post-operation callbacks on handl
 ---
 
 ## 14. Per-Process Handle Quota
+
+**Release:** later
+
 Enforce a configurable per-process handle limit to prevent resource exhaustion from buggy or malicious processes. Win11 enforces pool quota charges per handle with a theoretical 16M limit. Linux enforces `RLIMIT_NOFILE` per process. This section replaced the old hard compile-time 4096 grow cap with the configurable per-process quota: the table now grows on demand up to the quota (default 16384, ceiling 1M), bounded by `HANDLE_TABLE_ABSOLUTE_MAX`.
 
 > [!NOTE]
@@ -576,6 +605,9 @@ Enforce a configurable per-process handle limit to prevent resource exhaustion f
 ---
 
 ## 15. Handle Tracing and Leak Detection
+
+**Release:** later
+
 Provide tagged reference tracking and optional per-handle event recording for diagnosing object leaks and under-references. Win11 has `ObReferenceObjectWithTag` / `ObDereferenceObjectWithTag` (Win7+) and ETW handle tracing, but ETW is complex and buffer-limited. Linux has no equivalent. Impossible OS integrates tracing directly with klog for a better developer experience.
 
 > [!TIP]

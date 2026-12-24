@@ -389,6 +389,8 @@ Impossible OS is SVG-first: system icons are SVG and rendered at the exact size 
 
 ## 13. Remove EIF once native PE carries everything
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- loader removal, nothing drawn

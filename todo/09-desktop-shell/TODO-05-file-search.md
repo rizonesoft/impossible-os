@@ -54,6 +54,8 @@ title: "TODO-05 -- File Search & Indexing"
 
 ## 1. Search Index Core
 
+**Release:** 1
+
 `struct search_entry` (name[64], full_path[256], type: FILE/FOLDER/APP, size, modified_ts). `search_index_rebuild()` walks VFS tree via `vfs_readdir_entry` recursively; fills PMM-allocated flat array; caches to `C:\Impossible\System\Cache\search.idx`. Background kernel thread at boot + every 30 min via scheduler.
 
 **Files:** `src/kernel/search.c` (new), `include/kernel/search.h` (new)
@@ -74,6 +76,8 @@ title: "TODO-05 -- File Search & Indexing"
 
 ## 2. Search Query API
 
+**Release:** 1
+
 `search_query(query, results[], max)` -- case-insensitive substring match; scoring: exact name = 3, prefix = 2, substring = 1; apps first, then folders, then files. Live scan app dirs for fresh installs. `SYS_SEARCH=58` syscall.
 
 **Files:** `src/kernel/search.c` (extend), `include/kernel/search.h` (extend), `include/kernel/sched/syscall.h` (extend)
@@ -91,6 +95,8 @@ title: "TODO-05 -- File Search & Indexing"
 
 ## 3. `find` Shell Command
 
+**Release:** later
+
 `find <query>` searches index, prints full paths sorted by relevance. `--type file/folder/app` filter. `--path <dir>` limits to subtree. One full path per line.
 
 **Files:** `src/shell/cmds.c` (extend)
@@ -106,6 +112,8 @@ title: "TODO-05 -- File Search & Indexing"
 - [ ] Commit: `"shell: find command -- search index query, --type/--path filters, relevance-sorted output"`
 
 ## 4. Start Menu Integration
+
+**Release:** 1
 
 **Design:** [`shell.md#start-menu`](../../docs/design/shell.md#start-menu)
 
@@ -125,6 +133,8 @@ Feeds the file index into Start search. The Start search box, the results layout
 
 ## 5. File Manager Integration
 
+**Release:** later
+
 Provides `search_query_scoped()` for the File Explorer search box (the 260 px box in the address row, `docs/design/shell.md#file-explorer`), which is drawn and wired by `09-desktop-shell/TODO-09` §6. Results are constrained to the current directory subtree; File Explorer renders them in its details view. Click result → navigate or `file_assoc_open()`.
 
 **Files:** `src/kernel/search.c` (extend), `include/kernel/search.h` (extend)
@@ -138,6 +148,8 @@ Provides `search_query_scoped()` for the File Explorer search box (the 260 px bo
 - [ ] Commit: `"search: search_query_scoped() for File Explorer search"`
 
 ## 6. Index Change Notifications
+
+**Release:** later
 
 Hook `vfs_create`/`vfs_unlink`/`vfs_rename` to mark index dirty. `search_index_add_entry(path)` and `search_index_remove_entry(path)` for incremental updates. Dirty flag triggers rebuild within 60 s via scheduler.
 

@@ -71,6 +71,8 @@ title: "TODO-02 -- Text, Font, and Internationalization Foundation"
 
 ## 1. Font Catalog, Enumeration, Install/Remove, and Default Stacks
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Create the catalog layer that turns "slot 0/1/2" into a real system font inventory usable by shell, apps, and Win32 dialogs.
@@ -96,6 +98,8 @@ Create the catalog layer that turns "slot 0/1/2" into a real system font invento
 
 ## 2. Fallback Chains, Emoji, and Color-Font Support
 
+**Release:** 1
+
 Move from "one font or a single uncached glyph fallback" to real fallback stacks that can render mixed-script and emoji text correctly.
 
 - [ ] Add explicit fallback lists per default stack: UI, mono, icon, emoji, and high-contrast-friendly alternates
@@ -112,6 +116,8 @@ Move from "one font or a single uncached glyph fallback" to real fallback stacks
 
 ## 3. Shaping, Bidi, Line-Break, and Paragraph Layout Engine
 
+**Release:** 1
+
 Add the layout layer between raw glyphs and real UI text, including mixed-script and right-to-left text handling.
 
 - [ ] Add `text_run_t`, `text_layout_t`, and `text_paragraph_t` in a new `include/text_layout.h` plus `src/kernel/gfx/text_layout.c`
@@ -125,6 +131,8 @@ Add the layout layer between raw glyphs and real UI text, including mixed-script
 **Test checkpoint:** Measuring and drawing a wrapped paragraph yields stable line count and width; mixed LTR/RTL text respects run order; serial shows `"TEXT: layout runs="` with expected counts. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 4. Caret, Hit-Test, Selection, and Composition-Aware Text Editing Services
+
+**Release:** 1
 
 Build the reusable editing primitives that controls, Notepad, terminal, and IME composition all need.
 
@@ -142,6 +150,8 @@ Build the reusable editing primitives that controls, Notepad, terminal, and IME 
 
 ## 5. Desktop and Win32 Wiring: `DrawText`, `ChooseFont`, `WM_FONTCHANGE`
 
+**Release:** 1
+
 Make the text stack the only legitimate owner for system font enumeration and text layout across shell and Win32 layers.
 
 - [ ] Implement the `font_mgr_list()` / family/style APIs that the font picker dialog and `ChooseFontA` wrappers consume
@@ -154,6 +164,8 @@ Make the text stack the only legitimate owner for system font enumeration and te
 **Test checkpoint:** `ChooseFontA` sees the same family list reported by `font_mgr_list()`; changing the default UI font triggers a font-change broadcast and redraw; serial shows `"FONT: broadcast change"` on reload. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 6. Persistent Text-Run Cache and No-FPU Steady-State Draw Path
+
+**Release:** 1
 
 Make text rendering more predictable than both old GDI and many Linux toolkit hot paths by caching shaped runs and minimizing runtime floating-point churn.
 
@@ -172,6 +184,8 @@ Make text rendering more predictable than both old GDI and many Linux toolkit ho
 ---
 
 ## 7. Vendor FreeType and HarfBuzz as the Rasterizer and Shaper
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -197,6 +211,8 @@ Verdict on the vendor-first evaluation above: vendor. Windows 11 text quality co
 
 ## 8. Font Catalog From the Pack Manifest
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- no visual change
@@ -215,6 +231,8 @@ Verdict on the vendor-first evaluation above: vendor. Windows 11 text quality co
 
 ## 9. Any Number of Fonts, the Same Boot Cost
 
+**Release:** 1
+
 > **Spawned-by:** §8 (split)
 
 **Design:** n/a -- no visual change
@@ -232,6 +250,8 @@ Verdict on the vendor-first evaluation above: vendor. Windows 11 text quality co
 **Test checkpoint:** the 2,000-font test passes, and the two boot measurements are recorded side by side. Test on: QEMU TCG + KVM.
 
 ## 10. Font Name Resolution and Substitutes
+
+**Release:** 1
 
 > **Spawned-by:** §8 (split)
 
@@ -253,6 +273,8 @@ A program asks for a name. A font the user installed under that name wins, even 
 
 ## 11. Selenium UI and Tellurium Mono Replace Selawik and Cascadia Code
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
@@ -272,6 +294,8 @@ Not a file swap: Selenium UI has all 348 characters of Selawik, but 326 Semibold
 
 ## 12. Text Before the Font System: Boot, Crash and Recovery
 
+**Release:** 1
+
 > **Spawned-by:** §11 (split)
 
 **Design:** [`shell.md#boot-splash`](../../docs/design/shell.md#boot-splash), [`shell.md#boot-menu`](../../docs/design/shell.md#boot-menu)
@@ -287,6 +311,8 @@ The boot and crash screens draw from pictures made of `selawksb.ttf` and `selawk
 **Test checkpoint:** the boot, boot menu and crash captures show the new faces, and the double-panic leg of the boot matrix passes. Test on: QEMU TCG + KVM.
 
 ## 13. User Fonts Are Read Outside the Kernel
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -307,6 +333,8 @@ A font is a program in disguise and a common way into kernels. Windows moved par
 **Test checkpoint:** the crash, hang and false-size controls pass with the desktop alive. Test on: QEMU TCG + KVM at 1 and 2 CPUs.
 
 ## 14. Install a Font for Me or for All Users
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -331,6 +359,8 @@ One service in the catalog that the viewer, the Fonts folder, the Settings page 
 
 ## 15. An Install Is Whole or Refused
 
+**Release:** 1
+
 > **Spawned-by:** §14 (split)
 
 **Design:** n/a -- no visual change
@@ -348,6 +378,8 @@ A failed install leaves the fonts and registry values that were there.
 **Test checkpoint:** the full-disk and stopped-install controls pass. Test on: QEMU TCG + KVM.
 
 ## 16. Remove a Font and Tell Open Programs
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -369,6 +401,8 @@ Removal takes the file and its registry value. Every change reaches the programs
 
 ## 17. Hide, Find and Restore Fonts
 
+**Release:** 1
+
 > **Spawned-by:** §16 (split)
 
 **Design:** n/a -- the service; its surfaces are `09-desktop-shell/TODO-09` §9 and `09-desktop-shell/TODO-11` §6
@@ -388,6 +422,8 @@ The rest of what the Fonts folder of Windows does, as calls both surfaces use.
 **Test checkpoint:** the restore test ends with every hash equal to the manifest. Test on: QEMU TCG + KVM.
 
 ## 18. A New Pack Leaves the User's Fonts Alone
+
+**Release:** 1
 
 > **Spawned-by:** root
 

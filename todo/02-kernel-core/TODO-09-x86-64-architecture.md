@@ -255,6 +255,8 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 
 ## 7. FRED Unified Event Delivery
 
+**Release:** later
+
 **Needs:** bare-metal
 
 > [!WARNING]
@@ -287,6 +289,8 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 ---
 
 ## 8. LKGS Fast GS-Base Swap
+
+**Release:** later
 
 **Needs:** bare-metal
 
@@ -374,6 +378,8 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 
 ## 12. AMD IBS Profiling (Stretch)
 
+**Release:** later
+
 **Needs:** bare-metal
 
 > [!WARNING]
@@ -421,6 +427,8 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 ---
 
 ## 14. Boot Self-Benchmark + Auto-Tune
+
+**Release:** later
 
 - [x] Define `hw_profile_t` + `HW_PROFILE_*` validity bits in `include/kernel/hw_profile.h` (bw, lat, L1/L2/L3, sse2/avx/avx512 Gpix, ctx_switch_ns, tsc_mhz, flags)
 - [x] Persist field-by-field in `HKLM\SYSTEM\HwProfile` via the kernel hive writer (`RegCreateKeyEx`/`RegSetDword`/`RegSetString`, `src/kernel/registry.c`); brand as `CpuBrand` REG_SZ
@@ -484,6 +492,8 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 ---
 
 ## 16. Boot Page Tables: 1 GiB Pages From entry.asm
+
+**Release:** later
 
 **Needs:** bare-metal
 
@@ -549,6 +559,8 @@ Intel AMX adds 8 KiB of TMM tile state (XSAVE components 17/18). XFD (Extended F
 
 ## 18. Split-Lock + Bus-Lock Detection
 
+**Release:** later
+
 A misaligned LOCK-prefixed access that splits a cache line (split lock), or a bus lock on non-WB memory, stalls the whole coherency fabric. Intel detection raises #AC (split lock) and #DB (bus lock) so the offending thread is warned/terminated instead of degrading every core. Parity: Linux split-lock + bus-lock detection. **Design + adversarial Codex-vetted 2026-06-28; deferred** (see stamp + the [!WARNING]).
 
 > [!WARNING]
@@ -600,6 +612,8 @@ Three shipping x86 features the kernel detects but does not yet use: WAITPKG (us
 ---
 
 ## 20. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 

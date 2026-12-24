@@ -58,6 +58,8 @@ title: "TODO-09 -- Desktop Shell Features"
 
 ## 1. Context Menu Engine
 
+**Release:** 1
+
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
 **Owner of:** the work planned in `06-desktop-foundation/TODO-04 §5`, which is superseded there so the shell has one implementation.
@@ -89,6 +91,8 @@ title: "TODO-09 -- Desktop Shell Features"
 
 ## 2. Desktop Right-Click Menu
 
+**Release:** 1
+
 **Design:** [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
 **Inventory:** `win11.desktop.menu`
@@ -115,6 +119,8 @@ Right-click on wallpaper → the desktop menu in the order fixed by `docs/design
 
 ## 3. Wallpaper Engine
 
+**Release:** 1
+
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop)
 
 **Inventory:** `win11.desktop.fit-modes`, `win11.desktop.desktop.fit-span`, `win11.desktop.desktop.fit-apply`
@@ -139,6 +145,8 @@ Right-click on wallpaper → the desktop menu in the order fixed by `docs/design
 
 ## 4. DPI Scaling
 
+**Release:** 1
+
 **Design:** [`shell.md#display-scaling`](../../docs/design/shell.md#display-scaling)
 
 `g_dpi_pct` global (default 100). `DPI_SCALE(x)` macro. Auto-detect: ≥2560×1440→150%, ≥3840×2160→200%. Read from `HKCU\Software\Impossible\Display\ScaleFactor`. Apply to font sizes, icon sizes, chrome heights, control heights. `WM_DPI_CHANGED` broadcast. Display Control Panel dropdown.
@@ -160,6 +168,8 @@ Right-click on wallpaper → the desktop menu in the order fixed by `docs/design
 
 ## 5. Screenshot
 
+**Release:** 1
+
 **Design:** [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
 
 Intercept PrintScreen in keyboard handler. `screenshot_capture_full()`: copy compositor back buffer → `image_save_png()` to `C:\Users\Default\Pictures\Screenshot_%Y%m%d_%H%M%S.png`. Alt+PrintScreen → crop to active window rect. Win+PrintScreen → save to file + toast. PrintScreen alone → kernel clipboard (bitmap).
@@ -180,6 +190,8 @@ Intercept PrintScreen in keyboard handler. `screenshot_capture_full()`: copy com
 
 ## 6. Night Light
 
+**Release:** 1
+
 **Design:** [`shell.md#quick-settings`](../../docs/design/shell.md#quick-settings)
 
 `night_light_set_active(enabled, strength_pct)`: apply warm RGB shift LUT in `wm_composite()`. `R_out=R, G_out=G*(1-0.3*s), B_out=B*(1-0.6*s)`. Registry: `HKCU\Software\Impossible\Display\NightLight\Enabled`, `Strength` (0–100), `ScheduleStart/End` (HH:MM). Kernel timer checks schedule every minute.
@@ -198,6 +210,8 @@ Intercept PrintScreen in keyboard handler. `screenshot_capture_full()`: copy com
 - [ ] Commit: `"desktop: night light -- integer LUT warm shift, Registry schedule, compositor apply pass"`
 
 ## 7. Focus / Do Not Disturb
+
+**Release:** 1
 
 **Design:** [`shell.md#notifications-and-calendar`](../../docs/design/shell.md#notifications-and-calendar), [`shell.md#quick-settings`](../../docs/design/shell.md#quick-settings)
 
@@ -221,6 +235,8 @@ Intercept PrintScreen in keyboard handler. `screenshot_capture_full()`: copy com
 - [ ] Commit: `"desktop: focus/DND mode -- FOCUS_OFF/PRIORITY/ALARMS enum, toast filter, fullscreen auto-enable"`
 
 ## 8. Quick Settings Panel
+
+**Release:** 1
 
 **Design:** [`shell.md#quick-settings`](../../docs/design/shell.md#quick-settings)
 
@@ -252,6 +268,8 @@ Per `docs/design/shell.md#quick-settings`: Win+A or a click on the tray's system
 
 ## 9. Virtual Desktops
 
+**Release:** later
+
 **Design:** [`shell.md#task-view`](../../docs/design/shell.md#task-view)
 
 Up to 8 desktops. `vdesk_create()`, `vdesk_destroy(idx)`, `vdesk_switch(idx)` (cross-fade over `THEME_MOTION_FAST_MS` each way). Per-desktop window Z-order group. Win+Ctrl+D create, Win+Ctrl+F4 close, Win+Ctrl+←/→ switch. Task View (Win+Tab) per `docs/design/shell.md#task-view`: the desktop dims with `smoke` over a strong wallpaper blur; every window of the current desktop appears as a thumbnail (Alt+Tab thumbnail rules, close button on hover); a bottom strip shows the virtual desktops as 16:9 cards with names plus a "New desktop" card, the current one with the accent ring.
@@ -276,6 +294,8 @@ Up to 8 desktops. `vdesk_create()`, `vdesk_destroy(idx)`, `vdesk_switch(idx)` (c
 - [ ] Commit: `"desktop: virtual desktops -- 8 desktops, fade switch, per-desktop compositor, Task View overlay"`
 
 ## 10. Quick Settings Pages, Pager and Edit Mode
+
+**Release:** 1
 
 > **Spawned-by:** §8 (split)
 

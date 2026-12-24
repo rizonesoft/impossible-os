@@ -69,6 +69,8 @@ title: "TODO-04 -- Raspberry Pi 3, 4 and 5"
 
 ## 1. Boards and Support Levels
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -85,6 +87,8 @@ Which boards count, and what "supported" promises for each, decided before any c
 **Test checkpoint:** the docs page shows the generated table, and an unknown board revision fails the table's test. Test on: WSL2 dev host.
 
 ## 2. The Pi Loader
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -106,6 +110,8 @@ The board's own firmware loads a 64-bit image from the first FAT partition. That
 
 ## 3. The Emulated Pi in the Test Matrix
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -122,6 +128,8 @@ QEMU models the Pi 3 (`raspi3b`) and the Pi 4 (`raspi4b`), and has no Pi 5. The 
 **Test checkpoint:** the matrix prints the `raspi4b` leg, and a broken Pi loader turns CI red. Test on: WSL2 dev host (QEMU).
 
 ## 4. The Device Tree as a Source of Devices
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -141,6 +149,8 @@ No Pi describes itself through ACPI on its own firmware. `src/kernel/dtb.c` chec
 
 ## 5. Interrupt Controllers of the Three Boards
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -156,6 +166,8 @@ Pi 4 and 5 have a GIC-400 (GICv2). Pi 3 has none: `bcm2836-l1-intc` per core and
 **Test checkpoint:** timer, serial and between-core interrupts arrive on `raspi4b` and `virt` with both GIC versions. Test on: WSL2 dev host (QEMU).
 
 ## 6. Starting the Cores
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -173,6 +185,8 @@ The device trees of Pi 3 and 4 start their cores through a spin table; the Pi 5 
 
 ## 7. One Kernel for ARMv8.0 and Newer
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -189,6 +203,8 @@ The Pi 3 and 4 cores are ARMv8.0, the Pi 5's is newer. One kernel is built for t
 **Test checkpoint:** the same kernel file boots on `cortex-a53`, `cortex-a72` and `cortex-a76`, and a newer instruction added by hand fails the build. Test on: WSL2 dev host (QEMU).
 
 ## 8. Device Memory That Is Not Coherent
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -209,6 +225,8 @@ On a PC a device sees what the processor wrote. On a Pi it may read old memory, 
 
 ## 9. The Firmware Mailbox
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -224,6 +242,8 @@ The board's firmware answers questions through a mailbox: what board this is, ho
 **Test checkpoint:** `raspi4b` prints its board, memory and clocks at start; a mailbox that never answers costs its time limit and nothing else. Test on: WSL2 dev host (QEMU).
 
 ## 10. First Screen and Console
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -243,6 +263,8 @@ The first picture uses the framebuffer the firmware sets up and draws in softwar
 
 ## 11. The SD Card
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -260,6 +282,8 @@ The card is the system disk of most Pis. The general SDHCI driver belongs to `04
 **Test checkpoint:** `raspi4b` starts from the card and passes the storage suites; the power-loss test finds a whole file system after every cut. Test on: WSL2 dev host (QEMU).
 
 ## 12. PCI Express and NVMe
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -279,6 +303,8 @@ The Pi 4 reaches its USB ports through PCI Express, the Pi 5 also its RP1 chip a
 
 ## 13. RP1, the Pi 5's Input and Output Chip
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -295,6 +321,8 @@ On the Pi 5 the USB ports, network, pins and most small buses sit in RP1, a chip
 **Test checkpoint:** the fixtures show each RP1 child with the address and interrupt the device tree gives it, and a level interrupt fires once for each cause. Test on: WSL2 dev host (QEMU).
 
 ## 14. USB on the Three Boards
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -313,6 +341,8 @@ Keyboard, mouse and disks. The USB core, class drivers and hubs belong to `04-dr
 
 ## 15. The Network Cable
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -329,6 +359,8 @@ The cable socket is a different chip on each board.
 **Test checkpoint:** GENET and GEM pass their fixtures, with a whole file received whose hash is right. Test on: WSL2 dev host (QEMU).
 
 ## 16. Wi-Fi
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -349,6 +381,8 @@ The Wi-Fi interface, scanning and joining belong to `04-drivers-hardware/TODO-15
 
 ## 17. Bluetooth
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -364,6 +398,8 @@ The same chip speaks Bluetooth on a serial line. The Bluetooth stack belongs to 
 **Test checkpoint:** the transport's fixtures pass: a load that fails half way leaves Bluetooth off and the console working. Test on: WSL2 dev host (QEMU).
 
 ## 18. Our Own Display Output
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -384,6 +420,8 @@ The firmware's framebuffer is one fixed picture. Our own output brings modes, a 
 
 ## 19. Graphics Acceleration
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -401,6 +439,8 @@ The 3D unit is called V3D on the Pi 4 and 5 and is older and different on the Pi
 
 ## 20. Sound
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -417,6 +457,8 @@ The audio interface belongs to `04-drivers-hardware/TODO-18` §1. Pi 3 and 4 hav
 **Test checkpoint:** the recorded output of a test tone has no gap; changing the output while playing does not stop the player. Test on: WSL2 dev host (QEMU).
 
 ## 21. Clock, Heat and Power
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -436,6 +478,8 @@ A Pi slows itself down when hot, warns when its supply is weak, and on Pi 3 and 
 
 ## 22. Memory and Speed on Small Boards
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -452,6 +496,8 @@ The smallest Pi 4 has 1 GB, and the desktop has to be pleasant there, so its use
 **Test checkpoint:** the 1 GB leg opens the desktop and three programs inside the budget, and the 512 MB leg starts and says which costs are lowered. Test on: WSL2 dev host (QEMU).
 
 ## 23. The Image You Write to a Card
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -471,6 +517,8 @@ The Pi's firmware files stay unmodified and may be passed on only for use on a R
 
 ## 24. Updates and Going Back
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -487,6 +535,8 @@ A board with no screen attached must come back by itself after an update that fa
 **Test checkpoint:** with the firmware fixture, an update that cannot start is back on the old system after one restart, without a person; §27 repeats it on the boards. Test on: WSL2 dev host (QEMU).
 
 ## 25. Windows Programs Built for ARM
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -505,6 +555,8 @@ Programs for Windows on ARM hold ARM64 code, so they need no translation, only o
 
 ## 26. Windows Programs Built for PCs
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -521,6 +573,8 @@ Most Windows programs hold PC code, which an ARM core cannot run. This is what t
 **Test checkpoint:** the measurements and the choice are recorded, the new file is in the plan, and the page states today's truth. Test on: WSL2 dev host (QEMU).
 
 ## 27. Proof on Real Boards
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -542,6 +596,8 @@ Emulation proves the logic and not the hardware. This section holds only the che
 
 ## 28. Pages for Pi Owners
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- it draws nothing new
@@ -558,6 +614,8 @@ What an owner reads before and after writing a card.
 **Test checkpoint:** `python3 scripts/site/build.py --check` passes, and every statement of support on the pages comes from the table. Test on: WSL2 dev host (QEMU).
 
 ## 29. The Pi 3, Basic
+
+**Release:** later
 
 > **Spawned-by:** root
 

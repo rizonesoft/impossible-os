@@ -62,6 +62,8 @@ title: "TODO-11 -- Start Menu, System Tray & Notifications"
 
 ## 1. Start Menu Data Loading
 
+**Release:** 1
+
 **Design:** [`shell.md#start-menu`](../../docs/design/shell.md#start-menu), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 **Inventory:** `win11.start.start`
@@ -89,6 +91,8 @@ Replace the current two-column Start menu in `src/desktop/desktop.c` with the Wi
 
 ## 2. Start Menu Interaction
 
+**Release:** 1
+
 **Design:** [`shell.md#start-menu`](../../docs/design/shell.md#start-menu)
 
 **Inventory:** `win11.start.power-menu`, `win11.start.account-menu`, `win11.start.view-menu`, `win11.start.pinned-menu`, `win11.start.recommended-menu`, `win11.start.letter-jump`, `win11.start.bottom-bar`, `win11.start.entry-menu`, `win11.start.pinned-folder`, `win11.start.folder-menu`
@@ -115,6 +119,8 @@ Win key / Start button → toggle open/close. Click a pinned tile → `task_exec
 
 ## 3. Start Menu Search
 
+**Release:** 1
+
 **Design:** [`shell.md#start-menu`](../../docs/design/shell.md#start-menu)
 
 **Inventory:** `win11.start.search`, `win11.start.home`, `win11.start.results-app`, `win11.start.results-file`, `win11.start.results-folder`, `win11.start.results-setting`, `win11.start.no-results`
@@ -137,6 +143,8 @@ Typing in Start's search box, or clicking the taskbar's search button, opens sea
 - [ ] Commit: `"startmenu: search -- home page, word-start results across apps, settings and files, preview header, local answers"`
 
 ## 4. System Tray Icons
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar), [`shell.md#quick-settings`](../../docs/design/shell.md#quick-settings)
 
@@ -171,6 +179,8 @@ Typing in Start's search box, or clicking the taskbar's search button, opens sea
 
 ## 5. Toast Notifications
 
+**Release:** 1
+
 **Design:** [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
 
 **Inventory:** `win11.flyouts.notifications.toast-stack`, `win11.flyouts.notifications.toast-dismiss`, `win11.flyouts.notifications.toast-duration`
@@ -198,6 +208,8 @@ Typing in Start's search box, or clicking the taskbar's search button, opens sea
 
 ## 6. Notification Center
 
+**Release:** 1
+
 **Design:** [`shell.md#notifications-and-calendar`](../../docs/design/shell.md#notifications-and-calendar), [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
 
 **Inventory:** `win11.taskbar.tray.notifications`, `win11.flyouts.notifications`, `win11.flyouts.notifications-overflowing`, `win11.flyouts.empty`, `win11.flyouts.notifications.open`
@@ -224,6 +236,8 @@ The bell beside the clock (and a clock click) opens the shared notifications-and
 
 ## 7. Notification Settings
 
+**Release:** 1
+
 **Design:** [`shell.md#notifications-and-calendar`](../../docs/design/shell.md#notifications-and-calendar), [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
 
 `HKCU\Software\Impossible\Shell\Notifications\Enabled` (global on/off). Per-app `\{app_name}\Enabled` and `\{app_name}\Sound`. Settings → Notifications page: lists all registered apps with toggle switches and sound toggles.
@@ -243,6 +257,8 @@ The bell beside the clock (and a clock click) opens the shared notifications-and
 - [ ] Commit: `"notify_settings: per-app Registry toggle + sound, Settings page CTRL_LISTVIEW, global suppress"`
 
 ## 8. Search Filters, Result Actions and Options
+
+**Release:** 1
 
 > **Spawned-by:** §3 (split)
 
@@ -265,6 +281,8 @@ The parts of the search panel (section 3) that act on a result: the filter bar o
 
 ## 9. Rich Toast Content and Toast Kinds
 
+**Release:** 1
+
 > **Spawned-by:** §5 (split)
 
 **Design:** [`shell.md#toast-notifications`](../../docs/design/shell.md#toast-notifications)
@@ -285,6 +303,8 @@ The slots a toast can fill and the kinds it comes in, measured in `docs/design/i
 ---
 
 ## 10. Notification Cards: Expand, Menu and Do Not Disturb
+
+**Release:** 1
 
 > **Spawned-by:** §6 (split)
 

@@ -71,6 +71,8 @@ title: "TODO-02 -- FTP Client, wget/curl & WiFi"
 
 ## 1. FTP Protocol Core
 
+**Release:** later
+
 **Moved:** ftp
 
 Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §7 has brought it and it is shown to work.
@@ -81,6 +83,8 @@ Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 2. FTP Shell Commands + `wget ftp://`
+
+**Release:** later
 
 **Moved:** ftp
 
@@ -107,6 +111,8 @@ What is this OS's own work stays here:
 
 ## 3. `wget` Command (HTTP/HTTPS + Progress)
 
+**Release:** later
+
 **Moved:** ftp
 
 Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §7 has brought it and it is shown to work.
@@ -118,6 +124,8 @@ Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The
 
 ## 4. `curl` Command (Full Flag Set)
 
+**Release:** later
+
 **Moved:** ftp
 
 Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §7 has brought it and it is shown to work.
@@ -128,6 +136,8 @@ Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 5. FTP GUI Client (Dual-Pane, Stretch)
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -141,6 +151,8 @@ Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 6. WiFi Framework (Stretch)
+
+**Release:** later
 
 > Long-term stretch goal. Requires USB host stack (`04-drivers-hardware/TODO-10-usb-stack.md`) and real hardware or QEMU virtio-wifi. Do not start until §1–5 are complete.
 
@@ -172,6 +184,8 @@ Built in FTP, where the items of this section are kept in `docs/os-roadmap`. The
 - [ ] Commit: `"drivers: WiFi framework (RTL8188, WPA2 4-way handshake, ncpa.cpl WiFi tab)"`
 
 ## 7. Import FTP
+
+**Release:** later
 
 > **Spawned-by:** root
 

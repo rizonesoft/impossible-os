@@ -131,6 +131,8 @@ title: "TODO-19 -- Code Integrity & Trust Policy"
 
 ## 4. Embedded Signature Validation
 
+**Release:** later
+
 - [/] EIF: validate signed trailer before segment mapping. BLOCKED: the spec'd signature block (algo/sig_size/sig) carries no signer pubkey/key-id, and anchors store only key_id -- no pubkey to Ed25519-verify. -> XREF: D02 T20.
 - [/] EIF sig-block ABI decision (prereq): amend `specs/eif-format.md` to carry the signer pubkey[32] (+ key-id) + bump `EIF_VERSION`, so CI can Ed25519-verify and match the pubkey hash to a trust anchor. OWNED by D02 T20 §11. -> XREF: D02 T20 §11.
 - [ ] PE: parse `WIN_CERTIFICATE` (`WIN_CERT_TYPE_PKCS_SIGNED_DATA`) and verify its PKCS#7 SignedData with the vendored Mbed TLS against the Authenticode digest exclusions (Q165)
@@ -149,6 +151,8 @@ title: "TODO-19 -- Code Integrity & Trust Policy"
 ---
 
 ## 5. Catalog Database
+
+**Release:** later
 
 - [/] Load catalog files from `C:\Impossible\System\Catalogs\`. BLOCKED: a catalog file format must be decided (Windows `.cat` is PKCS#7/ASN.1 and §3 `ci_crypto` has no ASN.1 parser).
 - [/] Catalog file-format decision (prereq): define an Impossible-OS native catalog format (versioned header + hash->signer entries, Ed25519-signed) since ASN.1 `.cat` is out of scope. BLOCKED on §4 signer identity. -> XREF: D02 T20 §11.
@@ -236,6 +240,8 @@ title: "TODO-19 -- Code Integrity & Trust Policy"
 ---
 
 ## 11. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 

@@ -492,6 +492,8 @@ One item is one surface: write its capture module, run it in the reference VM, h
 
 ## 10. Settings Inventory: Frame, System, Devices, Network and Personalization
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- records the reference, draws nothing
@@ -731,6 +733,8 @@ One item is one surface: write its capture module, run it in the reference VM, h
 
 ## 11. Settings Inventory: Apps, Accounts, Language, Gaming, Accessibility, Privacy and Update
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- records the reference, draws nothing
@@ -826,6 +830,8 @@ One item is one surface: write its capture module, run it in the reference VM, h
 
 ## 12. File Explorer and Common Dialogs Inventory
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- records the reference, draws nothing
@@ -895,6 +901,8 @@ One item is one surface: write its capture module, run it in the reference VM, h
 ---
 
 ## 13. Control Panel, System Tools and Inbox Apps Inventory
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -1017,6 +1025,8 @@ One item is one surface: write its capture module, run it in the reference VM, h
 
 ## 14. Shortcut, Gesture, Metric, Motion and State Catalogues
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- records the reference, draws nothing
@@ -1082,6 +1092,8 @@ One item is one surface: write its capture module, run it in the reference VM, h
 
 ## 15. Inventory-to-Roadmap Authoring
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- writes roadmap sections, it draws nothing
@@ -1117,6 +1129,8 @@ The step that turns records into precise work: every record ends up owned by exa
 
 ## 16. Built-OS Layout Check
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- a comparison tool, it draws nothing
@@ -1139,6 +1153,8 @@ The inventory measures the reference; this measures Impossible OS against it, so
 ---
 
 ## 17. Design Spec Reconciliation
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -1164,6 +1180,8 @@ The spec was written before the reference was measured. This section makes it ag
 
 
 ## 18. Pixel Comparison Against Reference Screenshots
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -1316,6 +1334,8 @@ The host captures (§27) must share the reference VM's build, so the VM follows 
 
 ## 25. Service-State Fixtures: Delivered Updates
 
+**Release:** later
+
 > **Spawned-by:** section 23 (split)
 
 **Design:** n/a -- prepares the reference machine's service states, it draws nothing
@@ -1334,6 +1354,8 @@ Downloading, installing and restart required need an update Windows actually rec
 ---
 
 ## 26. Service-State Fixtures: Network Switch and Page States
+
+**Release:** later
 
 > **Spawned-by:** section 23 (split)
 
@@ -1383,6 +1405,8 @@ What the VM cannot show and the operator's Windows host has, captured on the hos
 
 ## 28. Recovery Branches: Reset This PC and Automatic Repair
 
+**Release:** later
+
 > **Spawned-by:** section 9 (review)
 
 **Design:** n/a -- records the reference, draws nothing
@@ -1404,6 +1428,8 @@ What the VM cannot show and the operator's Windows host has, captured on the hos
 ---
 
 ## 29. Host Captures: GPU Preferences and the Radio Flyouts
+
+**Release:** later
 
 > **Spawned-by:** section 27 (review)
 
@@ -1436,6 +1462,8 @@ What the VM cannot show and the operator's Windows host has, captured on the hos
 ---
 
 ## 30. Take turns with the SDK's test machine
+
+**Release:** later
 
 > **Spawned-by:** root (operator request, 2026-11-24)
 
@@ -1487,6 +1515,8 @@ The place is the one `bosun run --ns Bosun.VM --slots 1 --max-wait 360 -- <comma
 
 ## 31. Build Guards of the Reference Machine
 
+**Release:** later
+
 > **Spawned-by:** section 30 (review)
 
 **Design:** n/a -- host tooling, it draws nothing
@@ -1505,6 +1535,8 @@ The place is the one `bosun run --ns Bosun.VM --slots 1 --max-wait 360 -- <comma
 ---
 
 ## 32. Section 10's open findings
+
+**Release:** later
 
 > **Spawned-by:** section 10 (review)
 
@@ -1537,6 +1569,8 @@ Section 10 (Settings Inventory: Frame, System, Devices, Network and Personalizat
 ---
 
 ## 33. The Reference Moves to the Host's New Build
+
+**Release:** later
 
 > **Spawned-by:** root
 

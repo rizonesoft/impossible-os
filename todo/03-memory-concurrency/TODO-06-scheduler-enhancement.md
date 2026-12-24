@@ -73,6 +73,8 @@ title: "TODO-06 -- Scheduler Enhancement"
 
 ## 1. 40-Level Priority Queues + O(1) Bitmap Dequeue
 
+**Release:** 1
+
 Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-bit bitmap marks which levels are non-empty; `bsf` (bit-scan forward) finds the highest-priority non-empty level in one instruction -- strictly O(1) regardless of thread count.
 
 **Files:** `include/kernel/sched/sched.h`, `src/kernel/sched/sched.c`
@@ -1165,6 +1167,8 @@ Replace the single round-robin run-queue with 40 per-priority FIFO rings. A 64-b
 
 ## 2. Dynamic Priority Aging
 
+**Release:** 1
+
 Guarantee every thread eventually runs by boosting the effective priority of READY threads that have been waiting too long -- an exponential moving average (`sleep_avg`) raises the effective priority toward 0 while the thread starves, and resets when it runs.
 
 **Files:** `src/kernel/sched/sched.c`, `include/kernel/sched/sched.h`
@@ -1177,6 +1181,8 @@ Guarantee every thread eventually runs by boosting the effective priority of REA
 - [ ] Commit: `"sched: dynamic priority aging -- starvation prevention via ticks_waiting boost"`
 
 ## 3. CFS vruntime + `prio_to_weight` Table
+
+**Release:** 1
 
 Completely Fair Scheduler: within each priority level threads share CPU in proportion to their weight. Each thread tracks `vruntime` (nanoseconds of CPU time, normalised by weight); the scheduler always dispatches the thread with the lowest `vruntime`. High-weight (high-priority) threads accumulate `vruntime` more slowly and therefore get more CPU.
 
@@ -1198,6 +1204,8 @@ Completely Fair Scheduler: within each priority level threads share CPU in propo
 
 ## 4. `SCHED_FIFO` / `SCHED_RR` Real-Time Classes
 
+**Release:** 1
+
 Two POSIX real-time scheduling classes that always preempt any `SCHED_NORMAL` thread: `SCHED_FIFO` runs until it blocks or yields (no time slice); `SCHED_RR` round-robins with a 10 ms hard slice within the same RT priority level.
 
 **Files:** `src/kernel/sched/sched.c`, `include/kernel/sched/sched.h`
@@ -1215,6 +1223,8 @@ Two POSIX real-time scheduling classes that always preempt any `SCHED_NORMAL` th
 - [ ] Commit: `"sched: SCHED_FIFO / SCHED_RR real-time classes, CAP_SCHED_RT enforcement"`
 
 ## 5. `SCHED_DEADLINE` EDF Scheduling
+
+**Release:** 1
 
 Earliest-Deadline-First scheduling for hard real-time tasks: each thread declares a `(runtime, deadline, period)` triple; the scheduler always dispatches the thread whose deadline is nearest. Admission control at 90% utilisation prevents over-subscription; GRUB bandwidth reclaim returns unused runtime to other deadline threads.
 
@@ -1234,6 +1244,8 @@ Earliest-Deadline-First scheduling for hard real-time tasks: each thread declare
 
 ## 6. CPU Affinity
 
+**Release:** 1
+
 Pin threads to specific CPUs by setting an `affinity_mask` bitmask on the task; the scheduler only enqueues the thread on a run queue whose CPU bit is set in the mask.
 
 **Files:** `include/kernel/sched/task.h`, `src/kernel/sched/sched.c`, `src/kernel/sched/syscall.c`
@@ -1246,6 +1258,8 @@ Pin threads to specific CPUs by setting an `affinity_mask` bitmask on the task; 
 - [ ] Commit: `"sched: CPU affinity -- affinity_mask in task_t, NtSetInformationThread wiring"`
 
 ## 7. Scheduler Stats + `/sys/sched` VFS File
+
+**Release:** 1
 
 Expose per-thread scheduler metrics as a readable VFS file -- class, priority, vruntime, CPU time, voluntary and involuntary context-switch counts -- queryable by the `sched` shell command and Task Manager without a dedicated syscall.
 
@@ -1265,6 +1279,8 @@ Expose per-thread scheduler metrics as a readable VFS file -- class, priority, v
 
 ## 8. Scheduler Tick Calibration
 
+**Release:** 1
+
 Calibration itself is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration); this section turns its rates into the scheduler tick. Fall back to the Hyper-V synthetic timer on Gen 2 VMs where HPET is absent.
 
 **Files:** `src/kernel/drivers/lapic.c`, `include/kernel/drivers/lapic.h`, `src/kernel/sched/sched.c`
@@ -1280,6 +1296,8 @@ Calibration itself is owned by `02-kernel-core/TODO-08` section 23 (Accurate Tim
 - [ ] Commit: `"sched: calibrated tick, Hyper-V synthetic timer fallback"`
 
 ## 9. CPU Frequency Scaling Hook
+
+**Release:** 1
 
 Define a `cpufreq_governor_t` vtable and wire two built-in governors -- `performance` (always max P-state) and `powersave` (scale down on idle) -- to the scheduler's per-CPU load measurement. The ACPI P-state transition is deferred to the drivers domain; this section owns the scheduler-side load tracking and governor policy.
 
@@ -1298,6 +1316,9 @@ Define a `cpufreq_governor_t` vtable and wire two built-in governors -- `perform
 - [ ] Commit: `"sched: cpufreq governor vtable -- performance and powersave, load tracking"`
 
 ## 10. Worker Factory Syscalls Wired to SSDT
+
+**Release:** 1
+
 The Worker Factory is the kernel-side thread pool (backs `TpAllocPool` / `CreateThreadpoolWork`). The scheduler owns thread creation/reaping logic. (→ XREF: TODO-12-native-api-ssdt.md §5)
 
 - [ ] `NtCreateWorkerFactory(FactoryHandle, DesiredAccess, ObjectAttributes, CompletionPortHandle, WorkerProcessHandle, StartRoutine, StartParameter, MaxThreadCount, StackReserve, StackCommit)` → SSDT 0x0180
@@ -1314,6 +1335,8 @@ The Worker Factory is the kernel-side thread pool (backs `TpAllocPool` / `Create
 ---
 
 ## 11. Per-Thread Kernel Stack + TSS.rsp0 Switching
+
+**Release:** 1
 
 The scheduler currently stores `kernel_rsp` per-task (in `struct task`), not per-thread. `tss_set_kernel_stack()` and `smp_this_cpu()->syscall_rsp0` are updated only on task switches. When multiple ring-3 threads share a task, they all enter ring 0 on the same kernel stack -- a second interrupt or syscall while the first thread's kernel frame is live would corrupt it.
 
@@ -1336,6 +1359,8 @@ The scheduler currently stores `kernel_rsp` per-task (in `struct task`), not per
 ---
 
 ## 12. Dynamic Thread Table + Resource-Driven Thread Limits
+
+**Release:** 1
 
 The current thread model uses `struct task { struct thread threads[THREAD_MAX]; uint32_t num_threads; }`, where TID is implicitly the array slot and the user-mode TEB/stack layout derives virtual addresses from that bounded TID. Slot reuse fixes leaks, but it does not remove the architectural ceiling: thread creation still bottoms out at a small compile-time constant and the user-mode ABI still assumes tightly bounded TIDs. This section replaces the fixed-slot design with a full resource-driven implementation.
 
@@ -1361,6 +1386,8 @@ The current thread model uses `struct task { struct thread threads[THREAD_MAX]; 
 ---
 
 ## 13. Dynamic Task Table + Reusable PID Slot Allocation
+
+**Release:** 1
 
 Mirror of §12 applied to tasks (processes): the current `tasks[TASK_MAX]` storage with `task_create()` using `pid = num_tasks++` monotonically means the global task table is **append-only**, not reusable. `task_cleanup()` frees handles + stacks + TEBs but never restores the slot -- so after `TASK_MAX` process creations (32 today), every subsequent `task_create()` returns -1 even though dead slots are sitting there fully torn down.
 
@@ -1392,6 +1419,8 @@ Mirror of §12 applied to tasks (processes): the current `tasks[TASK_MAX]` stora
 
 ## 14. Process/Job CPU Bandwidth Control
 
+**Release:** later
+
 Enforce the CPU rate-limit records published by the quota subsystem: a per-period runtime budget for a process or job, refilled each period, with reservation admission and throttle/unthrottle. This is the CONSUMER of the policy record; §3 owns proportional weights within a priority level and does NOT own caps, periods, or reservations.
 
 **Files:** `src/kernel/sched/sched.c`, `src/kernel/sched/task.c`, `include/kernel/sched/sched.h`
@@ -1412,6 +1441,8 @@ Enforce the CPU rate-limit records published by the quota subsystem: a per-perio
 ---
 
 ## 15. Wait/Wake Transaction Locking (Lost-Wakeup Class)
+
+**Release:** 1
 
 Every wait primitive publishes its waiter into the queue BEFORE setting `THREAD_BLOCKED`, and checks its predicate outside any lock. A waker running in that window finds the thread not yet blocked, dequeues it, and the wake is LOST: the waiter then stores `THREAD_BLOCKED` and sleeps forever. Confirmed in `enqueue_and_block` (`src/kernel/sched/event.c`) and present in the semaphore, mutex, condvar, and rwlock wait paths plus the `thread_join`/`thread_exit` handshake.
 
@@ -1442,6 +1473,8 @@ Every wait primitive publishes its waiter into the queue BEFORE setting `THREAD_
 ---
 
 ## 16. Move XSAVE / FPU State Ownership from `struct task` to `struct thread`
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -1509,6 +1542,8 @@ A third need comes from programs, not from a section: Impossible SDK programs th
 
 ## 17. Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue
 
+**Release:** 1
+
 > **Spawned-by:** section 1 (review)
 
 > **User impact:** Code fixes for all nine spawned findings (including `src/kernel/nt/nt_syscall.c` stdin blocking wait in `1821b3c48`) are landed in section 1 and await Orchestrator runtime/boot verification on `main`.
@@ -1545,6 +1580,8 @@ Section 1 (40-Level Priority Queues + O(1) Bitmap Dequeue) stopped its review ch
 
 ## 18. Review follow-up: Cancellation-Safe Last-Handle Close and Process Termination Lifecycle
 
+**Release:** 1
+
 > **Spawned-by:** section 1 (review)
 
 > **User impact:** Closing the last handle to a file, pipe, or `KILL_ON_JOB_CLOSE` job while a sibling terminates or suspends the closing thread needs a dedicated `TASK_TERMINATING` lifecycle state, kernel-only suspension exclusion, and VFS node serialization so teardown never deadlocks or drops cleanup.
@@ -1575,6 +1612,8 @@ Deferred-close (`sys_wq`) and synchronous `cancel_disable` prototypes attempted 
 ---
 
 ## 19. Review follow-up: Move XSAVE / FPU State Ownership from `struct task` to `struct thread`
+
+**Release:** 1
 
 > **Spawned-by:** section 16 (review)
 

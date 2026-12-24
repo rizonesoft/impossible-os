@@ -62,6 +62,8 @@ title: "TODO-03 -- System Updates & IPKG Package Manager"
 
 ## 1. Update Check API
 
+**Release:** 1
+
 `struct update_info` (version[32], url[256], sha256_hash[65], size, type HOTFIX/MINOR/MAJOR, description[256]). `update_check(info)` HTTP GET to `https://impossible-os.dev/api/version`, parse INI/JSON response, compare with `HKLM\SYSTEM\Version`. Returns `UPDATE_AVAILABLE / UPDATE_CURRENT / UPDATE_ERROR`.
 
 **Files:** `src/kernel/update.c` (new), `include/kernel/update.h` (new)
@@ -80,6 +82,8 @@ title: "TODO-03 -- System Updates & IPKG Package Manager"
 
 ## 2. Update Download & Verification
 
+**Release:** 1
+
 `update_download(info, dst_path)`: HTTP GET to `info->url` → `C:\Temp\update.ipkg`; progress callback `(bytes, total)`. `update_verify(path, expected_sha256)`: compute `cng_sha256()` over full file; compare; return `0` on match, `-1` on mismatch.
 
 **Files:** extend `src/kernel/update.c`
@@ -95,6 +99,8 @@ title: "TODO-03 -- System Updates & IPKG Package Manager"
 - [ ] Commit: `"kernel: update_download/verify -- http_get_to_file, cng_sha256, hash compare, corrupt delete"`
 
 ## 3. Update Application
+
+**Release:** 1
 
 `update_apply(path)`: create restore point (`restore_create()`), extract `.ipkg` via `zip_extract()` to staging dir, replace files in `C:\Impossible\System\`, update `HKLM\SYSTEM\Version` + `LastUpdate`. Prompt restart for MAJOR/kernel updates.
 
@@ -115,6 +121,8 @@ title: "TODO-03 -- System Updates & IPKG Package Manager"
 - [ ] Commit: `"kernel: update_apply -- restore point, ipkg extract, file replace, version bump, restart prompt"`
 
 ## 4. `wuapp.cpl` -- Windows Update Applet
+
+**Release:** 1
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -137,6 +145,8 @@ Control Panel Windows Update applet: "Check for updates" button, auto-check togg
 - [ ] Commit: `"wuapp.cpl: update UI -- check, download/apply progress, auto-check, history list, boot toast"`
 
 ## 5. IPKG Package Format
+
+**Release:** 1
 
 `.ipkg` = ZIP archive containing `manifest.ini` (app metadata), `install.ini` (file destinations, registry, shortcuts, associations), `files/` tree. `ipkg_parse(path, manifest, install)` extracts and parses both INI files.
 
@@ -184,6 +194,8 @@ Control Panel Windows Update applet: "Check for updates" button, auto-check togg
 
 ## 6. App Installer Wizard
 
+**Release:** 1
+
 **Design:** [`shell.md#first-run-setup`](../../docs/design/shell.md#first-run-setup)
 
 `src/apps/installer/installer.c`: wizard UI (welcome → path → progress → finish). IPKG parse → files extract → registry entries → shortcuts → file associations. Restore point before install. Requires admin (`privilege_request()`).
@@ -206,6 +218,8 @@ Control Panel Windows Update applet: "Check for updates" button, auto-check togg
 
 ## 7. App Uninstaller
 
+**Release:** 1
+
 Read `HKLM\SOFTWARE\{name}\InstallPath`, reverse install: delete files, remove registry entries, delete shortcuts, clean empty dirs. Confirmation dialog "Uninstall {Name}? This will remove the application."
 
 **Files:** extend `src/apps/installer/installer.c`
@@ -224,6 +238,8 @@ Read `HKLM\SOFTWARE\{name}\InstallPath`, reverse install: delete files, remove r
 - [ ] Commit: `"installer: app uninstaller -- file delete, registry cleanup, shortcut remove, empty dir prune"`
 
 ## 8. `appwiz.cpl` -- Programs & Features Applet
+
+**Release:** later
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -245,6 +261,8 @@ List all installed apps from `HKLM\SOFTWARE\*`: Name, Version, Size, Install Dat
 
 ## 9. IPKG Build Tool (Host)
 
+**Release:** later
+
 `tools/ipkg_create.c`: host-side `gcc`-compiled tool. Packs a directory + manifest into `.ipkg` (ZIP). Validates required fields. `--name --version --dir --output` args. Runs on build host (Linux/Windows).
 
 **Files:** `tools/ipkg_create.c` (new)
@@ -261,6 +279,8 @@ List all installed apps from `HKLM\SOFTWARE\*`: Name, Version, Size, Install Dat
 - [ ] Commit: `"tools: ipkg_create -- host-side IPKG builder, manifest/install auto-gen, zip pack"`
 
 ## 10. Installed Fonts Survive a Slot Switch
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -280,6 +300,8 @@ The system has two slots, each a whole `C:`. A font installed for all users live
 **Test checkpoint:** the two-slot leg passes forward and back. Test on: QEMU TCG + KVM.
 
 ## 11. Users' Files and Settings Survive a Slot Switch
+
+**Release:** 1
 
 > **Spawned-by:** root
 

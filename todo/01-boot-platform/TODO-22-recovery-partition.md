@@ -90,6 +90,8 @@ Add a read-only recovery partition to the GPT disk layout.
 
 ## 2. Recovery Bootloader
 
+**Release:** 1
+
 **Design-locked + deferred [/] 2026-06-16 (Codex design review, 3 HIGH + cross-TODO reconciliation).** The original "standalone `recovery.efi` at the `\EFI\BOOT\BOOTX64.EFI` fallback path loading `kernel.bak`" is architecturally rejected -- recovery boots through the existing bootloader + TODO-07 boot-entry store, NOT a forked binary. See NOTE for the three HIGH findings and the blocker chain.
 
 - [x] Recovery boots via a `kind=recovery` entry through the existing `bootx64.c` producer (flips `boot_path=BOOT_PATH_RECOVERY`); ALREADY SHIPPED by TODO-07 §4. -> XREF: [`01-boot-platform/TODO-07 §4`](TODO-07-boot-entry-store-menu-policy.md)
@@ -123,6 +125,8 @@ Add a read-only recovery partition to the GPT disk layout.
 
 ## 3. Filesystem Integrity Check
 
+**Release:** 1
+
 Recovery can verify and repair the IXFS filesystem on a slot.
 
 - [x] `ixfs_fsck(fix, report)` + internal `ixfs_fsck_volume()` (`src/kernel/fs/ixfs/ixfs_fsck.c`): 11-pass check of superblock (magic/version/CRC32C/layout), inode table, free bitmap, directory tree, refcounts, and journal
@@ -151,6 +155,8 @@ Recovery can verify and repair the IXFS filesystem on a slot.
 
 ## 4. Backup Kernel Restore
 
+**Release:** 1
+
 > **XREF:** restoring the default fonts reads damaged font files back from the recovery image (`08-graphics-ui/TODO-02` §17).
 
 Restore a known-good kernel from recovery partition to the active slot.
@@ -174,6 +180,8 @@ Restore a known-good kernel from recovery partition to the active slot.
 
 ## 5. Boot Metadata Reset
 
+**Release:** 1
+
 Recovery can reset A/B boot metadata to a clean state.
 
 - [ ] Reset active slot to A, tries=0, successful=1
@@ -191,6 +199,8 @@ Recovery can reset A/B boot metadata to a clean state.
 ---
 
 ## 6. NVRAM Boot Entry Reconstruction
+
+**Release:** 1
 
 If UEFI NVRAM boot entries are lost (firmware reset, battery pull), rebuild them.
 
@@ -213,6 +223,8 @@ If UEFI NVRAM boot entries are lost (firmware reset, battery pull), rebuild them
 ---
 
 ## 7. Recovery UI
+
+**Release:** 1
 
 **Design:** n/a -- drawn before the compositor exists, on the boot framebuffer; follows the boot splash and boot error screen styles, not the desktop
 
@@ -238,6 +250,8 @@ User-visible recovery interface with clear status.
 ---
 
 ## 8. Gate IXFS fsck Repairs on Complete, Readable Scans
+
+**Release:** 1
 
 > **Spawned-by:** root
 

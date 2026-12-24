@@ -52,6 +52,8 @@ title: "TODO-11 -- Optical Media: ISO 9660, Joliet & UDF"
 
 ## 1. SCSI MMC Layer -- READ TOC, DISC INFO, TRACK INFO
 
+**Release:** later
+
 Extend `ahci_atapi.c` with READ TOC (CDB `0x43`), DISC INFORMATION (`0x51`), and READ TRACK INFO (`0x52`). Expose results in `atapi_disc_info_t`. Replace the bare `atapi_do_read()` call sites in the filesystem layers with the higher-level `atapi_read_cd()` cooked-sector helper.
 
 **Files:** `src/kernel/drivers/ahci/ahci_atapi.c` (extend), `include/kernel/drivers/ahci.h` (extend)
@@ -68,6 +70,8 @@ Extend `ahci_atapi.c` with READ TOC (CDB `0x43`), DISC INFORMATION (`0x51`), and
 - [ ] Commit: `"drivers/atapi: READ TOC, DISC INFO, TRACK INFO, atapi_disc_info_t, atapi_read_cd wrapper"`
 
 ## 2. ISO 9660 Base
+
+**Release:** later
 
 Scan sectors 16–31 for the Primary Volume Descriptor. Parse the root directory record. Walk directory extents. Read files via 2 KiB sector reads. Register VFS read-only.
 
@@ -90,6 +94,8 @@ Scan sectors 16–31 for the Primary Volume Descriptor. Parse the root directory
 
 ## 3. Rock Ridge Extensions
 
+**Release:** later
+
 Walk the System Use Sharing Protocol (SUSP) area appended to each directory record. Decode PX, SL, NM, TF, CL, RE entries. Use Rock Ridge names when present.
 
 **Files:** `src/kernel/fs/optical/iso9660.c` (extend), `src/kernel/fs/optical/rockridge.c` (new)
@@ -108,6 +114,8 @@ Walk the System Use Sharing Protocol (SUSP) area appended to each directory reco
 
 ## 4. Joliet
 
+**Release:** later
+
 Detect a Supplementary Volume Descriptor with `%/E` escape sequence (Joliet Level 3). Decode UCS-2BE filenames to UTF-8. Prefer Joliet SVD over PVD when present. Silently skip El Torito boot records.
 
 **Files:** `src/kernel/fs/optical/joliet.c` (new)
@@ -124,6 +132,8 @@ Detect a Supplementary Volume Descriptor with `%/E` escape sequence (Joliet Leve
 - [ ] Commit: `"fs/optical/joliet: SVD %/E detection, UCS-2BE→UTF-8 decode, readdir, El Torito skip"`
 
 ## 5. UDF
+
+**Release:** later
 
 Read the AVDP at sector 256. Parse the Volume Descriptor Sequence (Partition + Logical Volume + File Set). Walk ICB-based inodes for directory listing and file reads. Check volume integrity state.
 
@@ -147,6 +157,8 @@ Read the AVDP at sector 256. Parse the Volume Descriptor Sequence (Partition + L
 
 ## 6. Auto-Probe Priority
 
+**Release:** later
+
 In `vfs_probe()`, for optical drives call the three probes in order: UDF > Joliet > ISO 9660. Mount the richest available format. Fall back gracefully.
 
 **Files:** `src/kernel/fs/optical/optical_probe.c` (new), `src/kernel/fs/partition.c` (extend)
@@ -160,6 +172,8 @@ In `vfs_probe()`, for optical drives call the three probes in order: UDF > Jolie
 - [ ] Commit: `"fs/optical: auto-probe chain UDF > Joliet > ISO9660, vfs_probe integration, audio-disc fallback"`
 
 ## 7. Disc Label + Metadata
+
+**Release:** later
 
 Implement `GetVolumeInformationW` for optical drives. Return the disc volume identifier, filesystem name string, and a serial number derived from the PVD/LVD volume set identifier CRC. Support `GetDriveTypeW` returning `DRIVE_CDROM`.
 
@@ -177,6 +191,8 @@ Implement `GetVolumeInformationW` for optical drives. Return the disc volume ide
 - [ ] Commit: `"fs/optical: GetVolumeInformationW -- disc label, filesystem name, serial CRC32, GetDriveTypeW=CDROM"`
 
 ## 8. Audio CD Raw Reads
+
+**Release:** later
 
 Detect audio tracks from the TOC. Issue READ CD (CDB `0xBE`) for raw 2 352-byte CD-DA sectors. Expose via `ahci_atapi_read_audio()`. Document the hook point for a future CD ripping feature.
 

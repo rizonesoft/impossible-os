@@ -41,11 +41,15 @@ title: "TODO-21 -- Game Controllers, HID Force Feedback & Haptics"
 
 ## 1. Controller Class API
 
+**Release:** later
+
 - [ ] Define `controller_device_t`, axes/buttons/hats/triggers, and event packet ABI.
 - [ ] Register controller devices separately from mouse/keyboard.
 - [ ] Commit: `"drivers/input: controller class API"`
 
 ## 2. HID Gamepad Parser
+
+**Release:** later
 
 - [ ] Parse Generic Desktop Game Pad/Joystick usages.
 - [ ] Normalize axes to signed 16-bit and triggers to unsigned 8/16-bit.
@@ -53,11 +57,15 @@ title: "TODO-21 -- Game Controllers, HID Force Feedback & Haptics"
 
 ## 3. XInput-Compatible Profiles
 
+**Release:** later
+
 - [ ] Map common Xbox-compatible layouts to stable player slots.
 - [ ] Expose profile ids for user-mode APIs.
 - [ ] Commit: `"drivers/input: XInput controller profiles"`
 
 ## 4. Bluetooth Controllers
+
+**Release:** later
 
 - [ ] Accept Bluetooth HID gamepad reports from TODO-16.
 - [ ] Preserve reconnect identity and battery state.
@@ -65,11 +73,15 @@ title: "TODO-21 -- Game Controllers, HID Force Feedback & Haptics"
 
 ## 5. Force Feedback and Rumble
 
+**Release:** later
+
 - [ ] Add output-report path for rumble and simple haptics.
 - [ ] Fail gracefully for unsupported devices.
 - [ ] Commit: `"drivers/input: controller rumble output"`
 
 ## 6. Battery, LED and Player Index
+
+**Release:** later
 
 **Design:** n/a -- no desktop UI surface (developer tooling, data export, CLI or device plumbing)
 
@@ -79,11 +91,15 @@ title: "TODO-21 -- Game Controllers, HID Force Feedback & Haptics"
 
 ## 7. Calibration and Profiles
 
+**Release:** later
+
 - [ ] Store dead zones, axis inversion, and calibration in Registry.
 - [ ] Add per-device defaults.
 - [ ] Commit: `"drivers/input: controller calibration profiles"`
 
 ## 8. Hot-Plug and Latency
+
+**Release:** later
 
 - [ ] Publish controller add/remove events.
 - [ ] Keep event path allocation-free after open.
@@ -91,11 +107,15 @@ title: "TODO-21 -- Game Controllers, HID Force Feedback & Haptics"
 
 ## 9. Diagnostics
 
+**Release:** later
+
 - [ ] Add `joy.cpl`/diagnostic shell stub ownership and Device Manager details.
 - [ ] Show live axes, buttons, battery, LEDs, and rumble test.
 - [ ] Commit: `"drivers/input: controller diagnostics"`
 
 ## 10. Tests
+
+**Release:** later
 
 - [ ] HID descriptor fixtures for Xbox, DualShock/DualSense-compatible, generic gamepads.
 - [ ] Bare-metal USB and Bluetooth controller matrix.

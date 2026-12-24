@@ -57,6 +57,8 @@ title: "TODO-08 -- Terminal Emulator"
 
 ## 1. Terminal Cell Grid
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 `terminal_cell_t` (Unicode codepoint `uint32_t`, `fg_color`, `bg_color`, attrs byte). `terminal_t` struct (200-col × 2000-row PMM grid, cursor, viewport, ANSI parser state, selection, shell pipe). Spawn `shell.exe` via `task_create_user`; pipe shell stdout → `terminal_put_char()` → grid; pipe WM keyboard events → shell stdin.
@@ -85,6 +87,8 @@ title: "TODO-08 -- Terminal Emulator"
 
 ## 2. Character Rendering
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 `terminal_render(t, surface)`: iterate visible rows, fill cell background if non-default, `ttf_draw_char(FONT_MONO)`; handle `\n`, `\r`, `\b`, `\t`; cursor block/underline/bar with 500 ms blink.
@@ -104,6 +108,8 @@ title: "TODO-08 -- Terminal Emulator"
 - [ ] Commit: `"terminal: cell renderer -- bg fill, ttf_draw_char, inverse/underline/blink attrs, scroll-up, cursor blink"`
 
 ## 3. ANSI Escape Parser
+
+**Release:** 1
 
 **Design:** n/a -- the escape-sequence parser is a state machine; colours it produces come from the terminal_* tokens applied in §2
 
@@ -127,6 +133,8 @@ State machine: Normal → ESC → CSI → collect params → command. SGR (m): r
 
 ## 4. Scrollback & Text Selection
 
+**Release:** 1
+
 **Design:** [`controls.md#scroll-bar`](../../docs/design/controls.md#scroll-bar), [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
 2000-row scrollback buffer above visible area. Mouse wheel scrolls viewport ±3 rows. Proportional scrollbar on right. Click+drag text selection (inverted colors). Ctrl+Shift+C copy to clipboard; Ctrl+Shift+V paste from clipboard → shell stdin.
@@ -149,6 +157,8 @@ State machine: Normal → ESC → CSI → collect params → command. SGR (m): r
 
 ## 5. Resize Handling
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
 On window resize: `terminal_resize(t, new_w, new_h)` recalculates `visible_cols/rows`. Preserves history. Sends `SIGWINCH=28` to shell.
@@ -165,6 +175,8 @@ On window resize: `terminal_resize(t, new_w, new_h)` recalculates `visible_cols/
 - [ ] Commit: `"terminal: resize + SIGWINCH -- terminal_resize(), SIGWINCH=28, visible_cols/rows recalc, WM_RESIZE hook"`
 
 ## 6. Registry Settings
+
+**Release:** 1
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
@@ -186,6 +198,8 @@ On window resize: `terminal_resize(t, new_w, new_h)` recalculates `visible_cols/
 - [ ] Commit: `"terminal: Registry settings -- FontName/Size/CursorStyle/Blink/Opacity/Scrollback, WM_THEME_CHANGED"`
 
 ## 7. Advanced Features
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control), [`controls.md#tabs`](../../docs/design/controls.md#tabs)
 
@@ -212,6 +226,8 @@ Multi-tab strip (each tab = independent `terminal_t` + scrollback). Acrylic tran
 
 ## 8. Pseudo-Console (ConPTY)
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- console plumbing with no surface of its own; the terminal's look is owned by its window and settings sections
@@ -226,6 +242,8 @@ The terminal can only talk to the built-in shell through a pipe. (The SSH client
 **Test checkpoint:** a Win32 console test program that uses `SetConsoleCursorPosition` and colour attributes renders correctly in a terminal tab and resizes with the window. Test on: QEMU TCG.
 
 ## 9. Bismuth, the Raster Font Choice
+
+**Release:** later
 
 > **Spawned-by:** root
 

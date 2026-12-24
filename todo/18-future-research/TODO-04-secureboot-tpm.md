@@ -75,6 +75,8 @@ A `docs/architecture/secure-boot-tpm-plan.md` document defining the full securit
 
 ## 1. TPM 2.0 CSPRNG Integration + `swtpm` Dev Setup
 
+**Release:** later
+
 > Security-critical: feeds hardware entropy from TPM RNG into the kernel CSPRNG pool.
 > QEMU `swtpm` setup validates the driver before bare-metal. Extends `TODO-11 §8` --
 > this section documents the integration design without duplicating driver internals.
@@ -98,6 +100,8 @@ A `docs/architecture/secure-boot-tpm-plan.md` document defining the full securit
 ---
 
 ## 2. Measured Boot Chain (PCR 8–10 Extensions)
+
+**Release:** later
 
 > Novel: extending the TPM PCR chain beyond what UEFI firmware measures (PCR 0–7).
 > Bootloader and kernel must extend PCRs before loading each component. Security-critical:
@@ -141,6 +145,8 @@ A `docs/architecture/secure-boot-tpm-plan.md` document defining the full securit
 
 ## 3. UEFI Secure Boot PK/KEK/db Key Hierarchy
 
+**Release:** later
+
 > Security-critical: establishing the full UEFI Secure Boot chain-of-trust for
 > enterprise deployment. Extends `TODO-01` shim foundation with self-generated
 > PK/KEK/db and UEFI NVRAM enrollment.
@@ -178,6 +184,8 @@ A `docs/architecture/secure-boot-tpm-plan.md` document defining the full securit
 ---
 
 ## 4. AES-256-XTS Full Disk Encryption (FDE)
+
+**Release:** later
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -218,6 +226,8 @@ A `docs/architecture/secure-boot-tpm-plan.md` document defining the full securit
 
 ## 5. vTPM for ImpossibleHV Guests
 
+**Release:** later
+
 > Each VM guest in ImpossibleHV gets an isolated virtual TPM with independent PCR
 > hierarchy and sealed key material. Extends `18-future-research/TODO-02` (ImpossibleHV
 > Phase 2); §5 is design-only in this spike.
@@ -236,6 +246,8 @@ A `docs/architecture/secure-boot-tpm-plan.md` document defining the full securit
 ---
 
 ## 6. Research Deliverables
+
+**Release:** later
 
 **Source:** `docs/architecture/secure-boot-tpm-plan.md`
 

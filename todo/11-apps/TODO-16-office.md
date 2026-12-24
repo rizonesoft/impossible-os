@@ -52,6 +52,8 @@ title: "TODO-16 -- Rizonesoft Office"
 
 ## 1. Office Source Import and Provenance
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- source import and licence records, it draws nothing
@@ -74,6 +76,8 @@ Office is developed in its own repository and proved on Windows first. It is imp
 
 ## 2. Office Boundary Check on Import
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- a check over source and a built file, it draws nothing
@@ -89,6 +93,8 @@ An Office program may call Windows only through Impossible SDK. The SDK checks t
 **Test checkpoint:** `bash scripts/test-office.sh --boundary` prints `office: boundary OK (tier N)` and exits 0; a planted source file that includes `<windows.h>` makes it exit 1 naming that file.
 
 ## 3. Office Build with the SDK Toolchain
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -108,6 +114,8 @@ Office is built from the imported tree with the pinned SDK toolchain (`toolchain
 
 ## 4. Office App on Impossible OS
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Needs:** third-party
@@ -124,6 +132,8 @@ Office is built from the imported tree with the pinned SDK toolchain (`toolchain
 **Test checkpoint:** the serial log contains `office: started` for each program and `office: document saved` after a scripted save; the desktop stays responsive throughout. Test on: QEMU TCG and KVM at 1 and 2 CPUs, QEMU WHPX.
 
 ## 5. Office Conformance and Performance
+
+**Release:** later
 
 > **Spawned-by:** root
 

@@ -36,6 +36,8 @@ Every **named** `shell32.dll` export that appears on a shipping Windows 11 machi
 
 ## Implementation Order
 
+**Release:** later
+
 | Order | Deliverable                                                                                                  | Status |
 | ----- | ------------------------------------------------------------------------------------------------------------ | ------ |
 | 1     | Tier 1 rows kept in sync with PE loader + `TODO-08` when `shell32` is wired                                  | [ ]    |

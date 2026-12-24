@@ -84,6 +84,8 @@ title: "TODO-12 -- Long-Term Features"
 
 ## 1. Kernel Debugger (GDB RSP Stub)
 
+**Release:** later
+
 Implement the GDB Remote Serial Protocol over COM1 so a host GDB session can attach to the live kernel.
 
 - [ ] Create `src/kernel/debug/gdb_stub.c` + `include/kernel/debug/gdb_stub.h`
@@ -108,6 +110,8 @@ Implement the GDB Remote Serial Protocol over COM1 so a host GDB session can att
 ---
 
 ## 2. User-Mode Debugger (`debugger.exe`)
+
+**Release:** later
 
 Win32-compatible debug API + `debugger.exe` GUI application. Hooks into the kernel via privilege-controlled debug syscalls.
 
@@ -142,6 +146,8 @@ Win32-compatible debug API + `debugger.exe` GUI application. Hooks into the kern
 
 ## 3. Developer Tools
 
+**Release:** later
+
 F12 debug overlay and shell diagnostics. All gated by registry flags (disabled by default).
 
 - [ ] `HKLM\SYSTEM\Developer\DebugConsole = 0` -- F12 console toggle
@@ -159,6 +165,8 @@ F12 debug overlay and shell diagnostics. All gated by registry flags (disabled b
 ---
 
 ## 4. Touch Input + Gesture Recognizer
+
+**Release:** later
 
 Multi-touch input pipeline from USB HID Digitizer to WM events. Depends on USB HID driver (XREF: `04-drivers-hardware/TODO-10-usb-stack.md`).
 
@@ -187,6 +195,8 @@ Multi-touch input pipeline from USB HID Digitizer to WM events. Depends on USB H
 
 ## 5. Gamepad / Controller Input + XInput Stubs
 
+**Release:** later
+
 USB HID gamepad driver + XInput-compatible API. Requires USB HID (XREF: `04-drivers-hardware/TODO-10-usb-stack.md`).
 
 - [ ] Create `include/gamepad.h`:
@@ -209,6 +219,8 @@ USB HID gamepad driver + XInput-compatible API. Requires USB HID (XREF: `04-driv
 
 ## 6. Print Support
 
+**Release:** later
+
 PDF export as the primary print target. IPP network printing and USB printing as stretch goals.
 
 - [ ] **PDF export** (`src/kernel/print.c` + `include/print.h`):
@@ -228,6 +240,8 @@ PDF export as the primary print target. IPP network printing and USB printing as
 ---
 
 ## 7. Text-to-Speech (SAM → eSpeak-NG)
+
+**Release:** later
 
 Port SAM (Software Automatic Mouth, public domain, ~2 K lines) as the initial TTS engine. eSpeak-NG is the upgrade path.
 
@@ -249,6 +263,8 @@ Port SAM (Software Automatic Mouth, public domain, ~2 K lines) as the initial TT
 
 ## 8. Software OpenGL (TinyGL Port)
 
+**Release:** later
+
 Port TinyGL (~5 K lines, zlib license) to render to the Impossible OS framebuffer. Enables 3D apps and games.
 
 - [ ] Obtain TinyGL source (`github.com/C-Chads/tinygl` or similar zlib-licensed fork)
@@ -265,6 +281,8 @@ Port TinyGL (~5 K lines, zlib license) to render to the Impossible OS framebuffe
 ---
 
 ## 9. Multi-User Session Management + Fast Switching
+
+**Release:** later
 
 Per-user sessions with isolated compositor surfaces. Depends on user accounts (`09-desktop-shell/TODO-06`) and the window manager (`08-graphics-ui/TODO-08`).
 
@@ -283,6 +301,8 @@ Per-user sessions with isolated compositor surfaces. Depends on user accounts (`
 ---
 
 ## 10. Telemetry (Opt-In, Anonymous)
+
+**Release:** later
 
 Privacy-first, zero-by-default telemetry. All collection requires explicit user consent.
 
@@ -303,6 +323,8 @@ Privacy-first, zero-by-default telemetry. All collection requires explicit user 
 ---
 
 ## 11. Parental Controls (`parcon.cpl`)
+
+**Release:** later
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 

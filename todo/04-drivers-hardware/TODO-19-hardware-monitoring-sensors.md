@@ -43,11 +43,15 @@ title: "TODO-19 -- Hardware Monitoring, Sensors & Environmental Devices"
 
 ## 1. Sensor Class API
 
+**Release:** later
+
 - [ ] Define `sensor_device_t`, `sensor_reading_t`, typed units, capabilities, and polling/event flags.
 - [ ] Implement `sensor_register()`, `sensor_read()`, `sensor_subscribe()`.
 - [ ] Commit: `"drivers/sensors: sensor class API"`
 
 ## 2. ACPI Sensors
+
+**Release:** later
 
 - [ ] Register ACPI thermal zones, lid switch, tablet mode, and ambient light devices.
 - [ ] Normalize ACPI units and debounce switch events.
@@ -55,11 +59,15 @@ title: "TODO-19 -- Hardware Monitoring, Sensors & Environmental Devices"
 
 ## 3. SMBus/I2C hwmon Transport
 
+**Release:** later
+
 - [ ] Add SMBus read helpers for common monitor chips.
 - [ ] Support ACPI-enumerated sensor devices and board-specific quirks.
 - [ ] Commit: `"drivers/sensors: SMBus hwmon backend"`
 
 ## 4. Fan, Voltage, and Chassis Sensors
+
+**Release:** later
 
 - [ ] Expose fan RPM, voltage rails, chassis intrusion, and temperature chips.
 - [ ] Define unavailable/invalid reading semantics.
@@ -67,11 +75,15 @@ title: "TODO-19 -- Hardware Monitoring, Sensors & Environmental Devices"
 
 ## 5. Accelerometer and Orientation Sensors
 
+**Release:** later
+
 - [ ] Support ACPI and I2C accelerometers with orientation matrix metadata.
 - [ ] Publish orientation changes for shell rotation policy.
 - [ ] Commit: `"drivers/sensors: accelerometer orientation"`
 
 ## 6. Audio Jack and Presence Sensors
+
+**Release:** later
 
 - [ ] Route HDA/AC97 jack detect through sensor or notification path.
 - [ ] Notify audio policy of headphone/mic insert and remove.
@@ -79,11 +91,15 @@ title: "TODO-19 -- Hardware Monitoring, Sensors & Environmental Devices"
 
 ## 7. Event Notifications
 
+**Release:** later
+
 - [ ] Publish sensor threshold and state-change events.
 - [ ] Rate-limit noisy sensors and coalesce orientation events.
 - [ ] Commit: `"drivers/sensors: event notifications"`
 
 ## 8. Diagnostics
+
+**Release:** later
 
 - [ ] Add Device Manager sensor tab and `sensors` shell command.
 - [ ] Mirror critical readings under Registry for diagnostics.
@@ -91,10 +107,14 @@ title: "TODO-19 -- Hardware Monitoring, Sensors & Environmental Devices"
 
 ## 9. BlackBox Timeline
 
+**Release:** later
+
 - [ ] Persist thermal throttling, fan faults, lid events, and orientation changes to BlackBox.
 - [ ] Commit: `"drivers/sensors: BlackBox environmental timeline"`
 
 ## 10. Tests
+
+**Release:** later
 
 - [ ] Unit-test unit conversion, debouncing, and event coalescing.
 - [ ] QEMU ACPI fixtures and bare-metal laptop checks.

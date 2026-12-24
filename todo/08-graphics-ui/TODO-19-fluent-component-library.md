@@ -89,6 +89,8 @@ title: "TODO-19 -- Fluent Component Library"
 
 ## 1. Control Authoring Contract
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** impossible-sdk
@@ -101,6 +103,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `python3 scripts/ui/check-control.py _template` prints `control _template: 7 of 7 points` and exits 0; removing the gallery stub makes it exit 1 naming `gallery page`. `bash scripts/lint.sh` passes.
 
 ## 2. Button Family
+
+**Release:** 1
 
 **Design:** [`controls.md#button`](../../docs/design/controls.md#button)
 
@@ -115,6 +119,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 3. Toggle Switch
 
+**Release:** 1
+
 **Design:** [`controls.md#toggle-switch`](../../docs/design/controls.md#toggle-switch)
 
 **Moved:** impossible-sdk
@@ -127,6 +133,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_toggle` passes: Space toggles, a drag of 60 percent of the track toggles and a drag of 40 percent does not, and the peer reports the toggle action and the on state. `check-control.py toggle-switch` reports 7 of 7.
 
 ## 4. Text Box Family
+
+**Release:** 1
 
 **Design:** [`controls.md#text-box-password-box-and-search-box`](../../docs/design/controls.md#text-box-password-box-and-search-box)
 
@@ -141,6 +149,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 5. Number Box
 
+**Release:** 1
+
 **Design:** [`controls.md#text-box-password-box-and-search-box`](../../docs/design/controls.md#text-box-password-box-and-search-box)
 
 **Moved:** impossible-sdk
@@ -153,6 +163,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_numberbox` passes: Up from 9 with maximum 10 gives 10 and a second Up stays at 10, `2+3*4` commits as 14, and `abc` restores the previous value with the invalid state set. `check-control.py number-box` reports 7 of 7.
 
 ## 6. Auto-Suggest Box
+
+**Release:** 1
 
 **Design:** [`controls.md#text-box-password-box-and-search-box`](../../docs/design/controls.md#text-box-password-box-and-search-box), [`controls.md#combo-box-and-drop-down`](../../docs/design/controls.md#combo-box-and-drop-down)
 
@@ -167,6 +179,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 7. Rich Text Display and Hyperlink
 
+**Release:** later
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** impossible-sdk
@@ -179,6 +193,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_textblock` passes: a long string in a 100 unit block with a two-line maximum ends in an ellipsis and reports trimmed, Tab reaches an inline hyperlink and Enter activates it, and selection plus copy yields the plain text. `check-control.py text-block` reports 7 of 7.
 
 ## 8. Date, Time and Calendar Pickers
+
+**Release:** 1
 
 **Design:** [`controls.md#date-picker`](../../docs/design/controls.md#date-picker)
 
@@ -195,6 +211,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 9. Colour Picker
 
+**Release:** later
+
 **Design:** [`controls.md#slider`](../../docs/design/controls.md#slider)
 
 **Moved:** impossible-sdk
@@ -207,6 +225,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_colour` passes: converting 4,096 sampled colours RGB to HSV and back changes no channel by more than 1, typing a hex value moves the selector, and the peer's value is a colour name. `check-control.py colour-picker` reports 7 of 7.
 
 ## 10. Progress Ring
+
+**Release:** 1
 
 **Design:** [`controls.md#progress`](../../docs/design/controls.md#progress)
 
@@ -221,6 +241,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 11. Rating, Person Picture and Info Badge
 
+**Release:** later
+
 **Design:** [`controls.md#status-colours`](../../docs/design/controls.md#status-colours)
 
 **Moved:** impossible-sdk
@@ -233,6 +255,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_badges` passes: Right three times on an empty rating gives 3, a display name of two words yields two initials, and a badge value of 120 displays the capped form. `check-control.py rating` reports 7 of 7.
 
 ## 12. Flyout and Menu Flyout
+
+**Release:** 1
 
 **Design:** [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus), [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
@@ -247,6 +271,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 13. Command Bar and Command Bar Flyout
 
+**Release:** 1
+
 **Design:** [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus), [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
 **Moved:** impossible-sdk
@@ -259,6 +285,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_commandbar` passes: narrowing the bar from 600 to 200 units moves commands to overflow in declared order with none lost, widening restores them, and a command disabled in the group is disabled in both places. `check-control.py command-bar` reports 7 of 7.
 
 ## 14. Content Dialog and Teaching Tip
+
+**Release:** 1
 
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
@@ -273,6 +301,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 15. Navigation View
 
+**Release:** 1
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame)
 
 **Moved:** impossible-sdk
@@ -285,6 +315,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_navview` passes: at a width below the first breakpoint the pane is minimal and at a width above the second it is expanded, selecting an item navigates the frame once, and back restores the previous selection. `check-control.py navigation-view` reports 7 of 7.
 
 ## 16. Breadcrumb Bar
+
+**Release:** 1
 
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
@@ -299,6 +331,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 17. Tab View
 
+**Release:** 1
+
 **Design:** [`controls.md#tabs`](../../docs/design/controls.md#tabs)
 
 **Moved:** impossible-sdk
@@ -311,6 +345,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_tabview` passes: closing the selected tab selects its right neighbour (or the left when it was last), dragging tab 1 past tab 3 reorders the bound list, and Ctrl-Tab wraps from the last tab to the first. `check-control.py tab-view` reports 7 of 7.
 
 ## 18. Expander, Settings Card and Settings Expander
+
+**Release:** 1
 
 **Design:** [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -325,6 +361,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 19. Grid View, Items View and Flip View
 
+**Release:** 1
+
 **Design:** [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
 **Moved:** impossible-sdk
@@ -337,6 +375,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_gridview` passes: Shift-click selects a contiguous range across rows, a 50,000 item grid view holds fewer than 200 live containers, and the flip view's Right key advances one item and stops at the last. `check-control.py grid-view` reports 7 of 7.
 
 ## 20. Split View and Two-Pane View
+
+**Release:** later
 
 **Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout)
 
@@ -351,6 +391,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 21. Selector Bar and Segmented Control
 
+**Release:** later
+
 **Design:** [`controls.md#tabs`](../../docs/design/controls.md#tabs)
 
 **Moved:** impossible-sdk
@@ -363,6 +405,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_selector` passes: Right moves selection and raises selection-changed once, the bar is one tab stop, and the peer of the selected item reports selected. `check-control.py selector-bar` reports 7 of 7.
 
 ## 22. Title Bar Control
+
+**Release:** 1
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
@@ -377,6 +421,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 23. Media Transport Controls
 
+**Release:** later
+
 **Design:** [`controls.md#slider`](../../docs/design/controls.md#slider)
 
 **Moved:** impossible-sdk
@@ -389,6 +435,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `test_ctl_transport` passes: Space toggles play and pause on the bound session, narrowing the row moves secondary controls to the overflow menu, and seeking by keyboard changes the session position by the small step. `check-control.py media-transport` reports 7 of 7.
 
 ## 24. Classic Control Parity
+
+**Release:** 1
 
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -403,6 +451,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 25. Controls Gallery App
 
+**Release:** later
+
 **Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout)
 
 **Moved:** impossible-sdk
@@ -416,6 +466,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 26. State Matrix Conformance Suite
 
+**Release:** later
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** impossible-sdk
@@ -428,6 +480,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 **Test checkpoint:** `python3 scripts/ui/state-matrix.py --control button` prints `matrix: 42 cells, 0 differ` (7 states by 3 themes by 2 scales) and exits 0; changing the button's corner radius resource by 1 makes it exit 1 naming every button cell. Test on: QEMU TCG with the headless compositor.
 
 ## 27. Impossible UI on the Engines
+
+**Release:** 1
 
 > **Spawned-by:** root
 

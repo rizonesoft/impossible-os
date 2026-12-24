@@ -75,6 +75,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 
 ## 1. SDK Packaging (`make sdk`)
 
+**Release:** 1
+
 **Source:** `scripts/sdk-package.sh`; integrated as `make sdk` target in root `Makefile`
 
 - [ ] **`make sdk` target**: invoke `scripts/sdk-package.sh` after a successful `make` (check `build/build.log` tail); fail fast if build log does not end `=== BUILD OK ===`
@@ -99,6 +101,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 
 ## 2. SDK Documentation (`gendoc.c`)
 
+**Release:** later
+
 **Host tool:** `tools/gendoc.c` (compiled with `gcc -O2`); integrated as `make docs` target
 
 - [ ] **`tools/gendoc.c`** doc-comment extractor:
@@ -122,6 +126,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 
 ## 3. Code Samples
 
+**Release:** later
+
 **Directory:** `ImpossibleSDK/samples/`; each has a `Makefile` using `impossible-cc`, a `README.md`, and expected output comment
 
 - [ ] **`hello-console/`**: `main.c` -- `printf("Hello, Impossible OS!\n"); return 0;`; README shows compile + run; expected output: `Hello, Impossible OS!`
@@ -144,6 +150,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 ---
 
 ## 4. Sampling Profiler
+
+**Release:** later
 
 > Novel: PIT interrupt at 1000 Hz samples RIP per thread; maps samples to symbol names
 > from ELF `.symtab` or PE export directory. No prior Impossible OS profiler exists.
@@ -183,6 +191,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 ---
 
 ## 5. Unit Test Framework (`itest.h`)
+
+**Release:** later
 
 **Output:** `ImpossibleSDK/include/itest.h` (single-header, ~250 lines); host-side integration via `scripts/test-libs.sh`
 
@@ -230,6 +240,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 
 ## 6. Debugger Enhancements
 
+**Release:** later
+
 > Extends `10-platform-services/TODO-12 §2` base debugger. Novel additions: `.pdata`
 > section unwind, x86-64 disassembler, source-level debug map. Complex algorithm design.
 
@@ -255,6 +267,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 ---
 
 ## 7. IxUI Starter Templates (`ixui-new`)
+
+**Release:** later
 
 **Source:** `src/tools/ixui_new.c` (host or on-OS tool); installed as `ixui-new.exe`
 
@@ -289,6 +303,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 
 ## 8. SDK Release Pipeline
 
+**Release:** 1
+
 **Source:** `scripts/release-sdk.sh`
 
 - [ ] **`scripts/release-sdk.sh`**:
@@ -313,6 +329,8 @@ title: "TODO-06 -- SDK Distribution & Developer Experience"
 ---
 
 ## 9. User-Space Runtime Licensing
+
+**Release:** 1
 
 > **Spawned-by:** root
 

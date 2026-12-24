@@ -62,6 +62,8 @@ title: "TODO-15 -- Imported Programs and Parts"
 
 ## 1. Import Impossible SDK
 
+**Release:** 1
+
 **Design:** n/a -- imports code, it designs nothing
 
 **Import:** impossible-sdk
@@ -80,6 +82,8 @@ Impossible SDK is developed in its own repository and proved on Windows. This se
 
 ## 2. Impossible SDK's parts here
 
+**Release:** 1
+
 **Design:** n/a -- imports code, it designs nothing
 
 Impossible SDK is developed in its own repository and proved on Windows. They arrive with §1. This section builds and tests here its formats, network and web readers, each a part without system calls where it can be.
@@ -90,6 +94,8 @@ Impossible SDK is developed in its own repository and proved on Windows. They ar
 - [ ] Commit: `"libs: Impossible SDK's parts imported"`
 
 ## 3. Import Command
+
+**Release:** 1
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -105,6 +111,8 @@ Command is developed in its own repository and proved on Windows. This section b
 
 ## 4. Import Character Map
 
+**Release:** later
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** character-map
@@ -118,6 +126,8 @@ Character Map is developed in its own repository and proved on Windows. This sec
 - [ ] Commit: `"apps: Character Map imported"`
 
 ## 5. Import Chess
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -133,6 +143,8 @@ Chess is developed in its own repository and proved on Windows. This section bri
 
 ## 6. Import Clock
 
+**Release:** 1
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** clock
@@ -146,6 +158,8 @@ Clock is developed in its own repository and proved on Windows. This section bri
 - [ ] Commit: `"apps: Clock imported"`
 
 ## 7. Import Markdown
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -161,6 +175,8 @@ Markdown is developed in its own repository and proved on Windows. This section 
 
 ## 8. Import Compare
 
+**Release:** later
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** compare
@@ -174,6 +190,8 @@ Compare is developed in its own repository and proved on Windows. This section b
 - [ ] Commit: `"apps: Compare imported"`
 
 ## 9. Import Disk Map
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -189,6 +207,8 @@ Disk Map is developed in its own repository and proved on Windows. This section 
 
 ## 10. Import Icon Editor
 
+**Release:** later
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** icon-editor
@@ -202,6 +222,8 @@ Icon Editor is developed in its own repository and proved on Windows. This secti
 - [ ] Commit: `"apps: Icon Editor imported"`
 
 ## 11. Import Image Writer
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -217,6 +239,8 @@ Image Writer is developed in its own repository and proved on Windows. This sect
 
 ## 12. Import Minesweeper
 
+**Release:** 1
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** minesweeper
@@ -229,6 +253,8 @@ Minesweeper is developed in its own repository and proved on Windows. This secti
 - [ ] Commit: `"apps: Minesweeper imported"`
 
 ## 13. Import Music
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -244,6 +270,8 @@ Music is developed in its own repository and proved on Windows. This section bri
 
 ## 14. Import Hex Editor
 
+**Release:** later
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** nibble
@@ -257,6 +285,8 @@ Hex Editor is developed in its own repository and proved on Windows. This sectio
 - [ ] Commit: `"apps: Hex Editor imported"`
 
 ## 15. Import Perihelion
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -272,6 +302,8 @@ Perihelion is developed in its own repository and proved on Windows. This sectio
 
 ## 16. Import Rename
 
+**Release:** later
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** rename
@@ -285,6 +317,8 @@ Rename is developed in its own repository and proved on Windows. This section br
 - [ ] Commit: `"apps: Rename imported"`
 
 ## 17. Import Solitaire
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -300,6 +334,8 @@ Solitaire is developed in its own repository and proved on Windows. This section
 
 ## 18. Import Sound Recorder
 
+**Release:** later
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** sound-recorder
@@ -314,6 +350,8 @@ Sound Recorder is developed in its own repository and proved on Windows. This se
 
 ## 19. Import Sudoku
 
+**Release:** 1
+
 **Design:** n/a -- imports a program, it designs nothing
 
 **Import:** sudoku
@@ -326,6 +364,8 @@ Sudoku is developed in its own repository and proved on Windows. This section br
 - [ ] Commit: `"apps: Sudoku imported"`
 
 ## 20. Import Weather
+
+**Release:** later
 
 **Design:** n/a -- imports a program, it designs nothing
 
@@ -340,6 +380,8 @@ Weather is developed in its own repository and proved on Windows. This section b
 - [ ] Commit: `"apps: Weather imported"`
 
 ## 21. Moved Rows Carry the Old Text's Hash
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -367,6 +409,8 @@ A moved row accepts only `section`, `source` and `to` today (`ROW` in `scripts/i
 
 ## 22. Impossible SDK's cxx part here
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** n/a -- a language runtime, it draws nothing
@@ -387,6 +431,8 @@ Impossible SDK's `cxx` part supplies the C++ runtime for user programs: LLVM lib
 
 ## 23. Reproducible Build Check for Imported Programs
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- a check over built files, it draws nothing
@@ -403,6 +449,8 @@ Programs built with the SDK toolchain are reproducible (no timestamps), so an ex
 **Test checkpoint:** `python3 scripts/tests/test_imports.py` passes with the new cases; after a build, `python3 scripts/imports.py --repro office` prints `office: N executables match the release` and exits 0. Test on: WSL2 dev host.
 
 ## 24. Copy Lists Take Everything a Source Needs
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -428,6 +476,8 @@ Programs built with the SDK toolchain are reproducible (no timestamps), so an ex
 **Test checkpoint:** `python3 scripts/tests/test_imports.py` passes with the new cases; `python3 scripts/imports.py --alone impossible-sdk` exits 0 with the network off. Test on: WSL2 dev host.
 
 ## 25. The First Programs Open on the Desktop
+
+**Release:** 1
 
 > **Spawned-by:** root
 

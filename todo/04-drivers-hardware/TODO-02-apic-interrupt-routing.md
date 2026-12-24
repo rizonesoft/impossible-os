@@ -53,6 +53,8 @@ title: "TODO-02 -- APIC Architecture & Advanced Interrupt Routing"
 
 ## 1. x2APIC Mode -- MSR Register Access
 
+**Release:** 1
+
 Detect `CPUID.01H:ECX[21]` and switch from xAPIC MMIO to x2APIC MSR register access. Refactor `lapic_read()` / `lapic_write()` to dispatch based on a runtime flag. Widen APIC IDs to 32 bits for systems with >255 cores. The ICR becomes a single atomic 64-bit MSR write in x2APIC mode, eliminating the xAPIC write-ordering hazard.
 
 **Files:** `src/kernel/drivers/lapic.c`, `include/kernel/drivers/lapic.h`
@@ -80,6 +82,8 @@ Detect `CPUID.01H:ECX[21]` and switch from xAPIC MMIO to x2APIC MSR register acc
 
 ## 2. LAPIC Timer Calibration via HPET
 
+**Release:** 1
+
 > Calibration is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration). Build only what it does not cover; never a second calibration.
 
 Replace the hardcoded `ICR=10000000` with a `lapic_calibrate_timer()` that measures the LAPIC bus frequency against a 10 ms HPET reference window. Store the result in `g_lapic_ticks_per_ms`; set periodic mode with the derived ICR. Write `g_tick_ns` for the unified timer HAL.
@@ -103,6 +107,8 @@ Replace the hardcoded `ICR=10000000` with a `lapic_calibrate_timer()` that measu
 
 ## 3. MSI Vector Bitmap Allocator
 
+**Release:** 1
+
 Maintain a bitmap of vectors 32–254. `apic_alloc_msi_vector()` finds the lowest free bit, marks it, and returns the LAPIC `Message Address` + `Message Data` pair ready for `pci_enable_msi`. `apic_free_msi_vector(vec)` clears the bit. Both are protected by a `ticket_lock_t`.
 
 **Files:** `src/kernel/drivers/lapic.c`, `include/kernel/drivers/lapic.h`
@@ -118,6 +124,8 @@ Maintain a bitmap of vectors 32–254. `apic_alloc_msi_vector()` finds the lowes
 - [ ] Commit: `"lapic: MSI vector bitmap allocator -- apic_alloc/free_msi_vector, address/data helpers"`
 
 ## 4. TLB Shootdown IPI
+
+**Release:** 1
 
 Install the `IPI_TLB_FLUSH` ISR that runs `invlpg` over the requested VA range and atomically acks. The VMM/scheduler side (`03-memory-concurrency/TODO-07-smp-phase2.md §2`) calls `tlb_shootdown(cpu_mask, vaddr, len)` which invokes `lapic_send_ipi` per target CPU; this section provides the hardware send path and the per-CPU handler.
 
@@ -137,6 +145,8 @@ Install the `IPI_TLB_FLUSH` ISR that runs `invlpg` over the requested VA range a
 
 ## 5. NMI Watchdog via PMI Counter Overflow
 
+**Release:** later
+
 Configure `IA32_PERFEVTSEL0` as a fixed CPU-cycles counter and set its overflow to deliver an NMI via the LAPIC PMI vector. The NMI fires approximately every 1 s regardless of `CLI` or held spinlocks. The NMI handler checks the per-CPU `cpu_heartbeat` counter; a stall triggers a serial backtrace and the red framebuffer banner.
 
 **Files:** `src/kernel/drivers/lapic.c`, `src/kernel/drivers/nmi_watchdog.c` (new), `include/kernel/drivers/nmi_watchdog.h` (new)
@@ -155,6 +165,8 @@ Configure `IA32_PERFEVTSEL0` as a fixed CPU-cycles counter and set its overflow 
 
 ## 6. Interrupt Profiler -- `/sys/interrupts`
 
+**Release:** later
+
 Increment a per-vector `irq_count` and accumulate `irq_ns` in each IDT stub before dispatching to the registered handler. Expose the table via a `/sys/interrupts` VFS file and `irqstats` shell command. Wire `NtQuerySystemInformation(SystemInterruptInformation)` to return the same data.
 
 **Files:** `src/kernel/drivers/idt.c`, `include/kernel/drivers/idt.h`, `src/kernel/fs/sysfs_interrupts.c` (new), `src/shell/cmd_irqstats.c` (new)
@@ -171,6 +183,8 @@ Increment a per-vector `irq_count` and accumulate `irq_ns` in each IDT stub befo
 - [ ] Commit: `"apic: interrupt profiler -- per-vector count+ns, /sys/interrupts VFS, irqstats command"`
 
 ## 7. Interrupts Spread Across Processors
+
+**Release:** 1
 
 > **Spawned-by:** root
 

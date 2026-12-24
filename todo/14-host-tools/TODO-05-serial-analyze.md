@@ -48,6 +48,9 @@ $ serial-analyze --compare boot1.log boot2.log
 ---
 
 ## 1. Log Parser
+
+**Release:** later
+
 Parse serial log format: `[  t.ttt] [cpu:N] [LEVEL] SUBSYS: message` (no `[cpu:N]` on the earliest lines) and the bare `[PHASEn] STEP (0xNNNN)` progress lines.
 
 - [ ] Extract: timestamp (float seconds), log level (`[INFO]` debug, `[ OK ]` info, `[WARN]`, `[FAIL]` error, `[CRIT]` fatal then halt; `src/kernel/klog.c` `level_prefix`), subsystem, message
@@ -57,6 +60,9 @@ Parse serial log format: `[  t.ttt] [cpu:N] [LEVEL] SUBSYS: message` (no `[cpu:N
 - [ ] Handle ANSI color codes in VBox serial output (strip `[90m`, `[32m`, etc.)
 
 ## 2. Timing Analysis
+
+**Release:** later
+
 Break down boot time by phase and subsystem.
 
 - [ ] Per-phase total: Phase 0 = Nms, Phase 1 = Nms, etc.
@@ -65,6 +71,9 @@ Break down boot time by phase and subsystem.
 - [ ] Show timer calibration tier and result
 
 ## 3. Warning/Error Highlighter
+
+**Release:** later
+
 Extract and categorize all warnings and errors.
 
 - [ ] Filter log lines by level (WARN, ERROR, FATAL)
@@ -73,6 +82,9 @@ Extract and categorize all warnings and errors.
 - [ ] Summary count: N warnings, M errors
 
 ## 4. Boot Comparison
+
+**Release:** later
+
 Compare two serial logs and detect regressions.
 
 - [ ] `serial-analyze --compare old.log new.log`
@@ -83,6 +95,9 @@ Compare two serial logs and detect regressions.
 - [ ] Missing subsystems: flag any subsystem present in old but missing in new
 
 ## 5. HTML Report
+
+**Release:** later
+
 Generate a visual boot timing report.
 
 - [ ] ASCII waterfall chart for terminal

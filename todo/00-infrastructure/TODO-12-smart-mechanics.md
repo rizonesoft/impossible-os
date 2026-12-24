@@ -41,6 +41,8 @@ Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5
 
 ## 1. A repeated finding dispatches a redesign pass
 
+**Release:** later
+
 > **Spawned-by:** root
 > **User impact:** 76% of consecutive round pairs re-flag the same file; patching case by case keeps the chain going.
 
@@ -249,6 +251,8 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 ## 7. Spiral detector: heartbeat round and plan passes still owed
 
+**Release:** later
+
 **Needs:** attended
 
 > **Spawned-by:** section 6 (review)
@@ -357,6 +361,8 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 > **Quality reviewed:** 2026-12-09 | Codex: plan 1, round 7, performance 11, completion 2, reconciliation 2 (23 passes: pass_cap 20 plus closing_cap 3) | the round chain was stopped by the spiral detector and its two open findings filed in [§11](#11-review-follow-up-each-judge-use-names-its-key-and-its-providers), both fixed here in `67834846d`; the last reconciliation on `060b29ac6` approves; the closing performance pass on it found the stamp and lock files still opened blocking, fixed for every open in the module in `b75fc346e` and filed at the cap in §11 for its review; every other finding fixed with a regression, except two rejected and documented in `ask()` (a regular-file append stalled by writeback; dropping an answer received in budget whose validation ends late); a `ci-wait.py` finding the performance passes raised about another section's code went to TODO-11 §21 | open, filed in [§11](#11-review-follow-up-each-judge-use-names-its-key-and-its-providers): the two closing-pass P1s, fixed in `b75fc346e` and awaiting that section's review
 
 ## 9. The smart exit sorts nit-picking well enough to act
+
+**Release:** later
 
 > **Spawned-by:** section 5 (split)
 > **User impact:** a stopped review chain whose last findings are nit-picking still files them as a follow-up section, because the judge's sort is not yet trusted to drop them.
@@ -516,6 +522,8 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 
 ## 10. Spiral detector threshold: rebase, redesign and legacy stop handling
 
+**Release:** later
+
 > **Spawned-by:** section 5 (review)
 
 > **User impact:** A worker lane whose review chain stopped below its pass cap cannot hand off, and a recurrence of a redesigned finding can hide behind its ticked first occurrence, until this section lands.
@@ -547,6 +555,8 @@ Section 5 (The spiral detector's threshold) stopped its review chain (the spiral
 
 ## 11. Review follow-up: Each judge use names its key and its providers
 
+**Release:** later
+
 > **Spawned-by:** section 8 (review)
 
 > **User impact:** Filed when section 8's chain stopped with two framing defects open (a timeout finalizing an unfinished serving claim, a cap-tag prefix misread as a cap); section 8 fixed both in `67834846d` before it shipped.
@@ -571,6 +581,8 @@ Section 8 (Each judge use names its key and its providers) stopped its review ch
 
 ## 12. The judge's uses replayed on Opus 5.6
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Requested-by:** cadence/oliver-grant 1797891048986131-28073d (Replay the judge uses on Opus 5.6 so its default can move)
@@ -587,22 +599,34 @@ The judge defaults to `claude-opus-5-5` because every use acts on a replay that 
 
 ## 13. Review Follow-ups Converge
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
 
 Finished product sections made 1.42 follow-ups each from 9 to 16 December and 1.14 from 16 to 23 December (51 of 36, 25 of 22). At 1 or more the roadmap never ends, whatever the speed. The samples are small and lean to hard kernel and file system work. The rules of Q115 stand: a parity gap is built, a lineage stays open while it shrinks, a P1 always files.
 
-- [ ] One open follow-up for each parent file: `scripts/review_spawn.py` adds a new P2 or P3 to the one that is open; only a P1 or a parity gap gets a section of its own
-- [ ] An open follow-up that would pass 8 open items closes to new findings and the next one opens, so joining never makes a section too big to finish
-- [ ] A follow-up says whether the first release waits for it (`00-infrastructure/TODO-06` §64); one without the line counts as needed
-- [ ] When a file reaches its third generation of follow-ups, the next section must replace the mechanism, and the spawner writes that into it; FAT32 and the native file calls are there now
-- [ ] Fold the follow-ups that are open today by the same rule, item by item, and lose none: the count of open items before and after is in the commit
-- [ ] Commit: `"mechanics: review follow-ups converge"`
+- [x] One open follow-up for each parent file: `scripts/review_spawn.py` adds a new P2 or P3 to the one that is open; only a P1 or a parity gap gets a section of its own
+- [x] An open follow-up that would pass 8 open items closes to new findings and the next one opens, so joining never makes a section too big to finish
+- [x] A follow-up says whether the first release waits for it (`00-infrastructure/TODO-06` §64); one without the line counts as needed
+- [x] When a file reaches its third generation of follow-ups, the next section must replace the mechanism, and the spawner writes that into it; FAT32 and the native file calls are there now
+- [x] Fold the follow-ups that are open today by the same rule, item by item, and lose none: the count of open items before and after is in the commit
+  - Folded: section 41 of `00-infrastructure/TODO-11` into its 42 and 59, and section 38 of `02-kernel-core/TODO-12` into its 36. Left alone: sections with a P1 or more than 8 items together, sections drafted already, and those written as one capability with its own test
+- [x] A follow-up that the reviewed section waits for does not take its findings, so the two never wait for each other
+- [x] The plan pass's findings on joining, each with a test that failed first
+  - A track takes a shared follow-up when any of its parents is on it, not only the first
+  - A shared follow-up counts for no lineage's shrinking: findings of several sections together say nothing about one
+  - A follow-up with a review pass behind it takes no findings of another section
+  - A finding whose title is already open adds its other file, or that it is a P1 now, to that item
+  - Not changed: a completion gap gets a section of its own, only a P1 passes an ended lineage (Q115), and only equal release values join
+- [x] Commit: `"mechanics: review follow-ups converge, and the first release is written down"`
 
 **Test checkpoint:** fixtures show a P2 joining, a P1 and a parity gap filing, a full follow-up handing over, and a third generation asking for a replacement.
 
 ## 14. The Time a Review or a Push Takes Is Used
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -622,6 +646,8 @@ In 48 hours of the run, about 21 were spent in review commands, 10 in builds and
 
 ## 15. A Section Too Big to Finish Is Split Before It Starts
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
@@ -637,6 +663,8 @@ In 48 hours of the run, about 21 were spent in review commands, 10 in builds and
 **Test checkpoint:** no focus row that can start has more than 8 open items without a waiver, and the item count before and after the split is the same.
 
 ## 16. Gemini Reviews What Astra's Provider Refuses
+
+**Release:** later
 
 > **Spawned-by:** root
 

@@ -55,6 +55,8 @@ title: "TODO-04 -- Recycle Bin, ZIP & Task Scheduler"
 
 ## 1. Recycle Bin Core
 
+**Release:** 1
+
 `trash_delete(path)`: move to `C:\Recycle\trash_{counter}\`, write `C:\Recycle\_meta\trash_{counter}.meta` INI (`OriginalPath`, `OriginalName`, `DeletedAt`, `Size`). `trash_restore(trash_name)`: read meta → `vfs_rename` back → delete meta. `trash_restore_all()`, `trash_empty()`, `trash_count()`, `trash_size()`. Auto-purge oldest when `MaxSize` exceeded.
 
 **Files:** `src/kernel/trash.c` (new), `include/kernel/trash.h` (new)
@@ -75,6 +77,8 @@ title: "TODO-04 -- Recycle Bin, ZIP & Task Scheduler"
 - [ ] Commit: `"trash: recycle bin core -- counter-keyed slots, INI meta, restore/empty/count/size, auto-purge"`
 
 ## 2. Recycle Bin Window App
+
+**Release:** 1
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control), [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
@@ -99,6 +103,8 @@ As on Windows 11, the Recycle Bin opens as a File Explorer location, not a separ
 
 ## 3. miniz ZIP Library Integration
 
+**Release:** 1
+
 miniz is already vendored at `src/libs/miniz/` (MIT) and excluded from the build. Its freestanding port is owned by 02-kernel-core/TODO-03 §4, which rejects a `kmalloc` redirect: the inflate (~43 KiB) and deflate (~150 KiB) states exceed the 4 KiB `kmalloc` ceiling, so the port takes a caller-owned workspace. This section consumes that port: it owns the ZIP workspace for the §4 API and the round-trip test.
 
 **Files:** `src/libs/miniz/` (vendored; build port in 02-kernel-core/TODO-03 §4), `src/kernel/zip.c` (workspace owner, new)
@@ -113,6 +119,8 @@ miniz is already vendored at `src/libs/miniz/` (MIT) and excluded from the build
 - [ ] Commit: `"zip: miniz integration -- ZIP workspace owner over the kernel miniz port, round-trip test"`
 
 ## 4. ZIP Kernel API
+
+**Release:** 1
 
 `zip_create(path)`, `zip_add_file(archive, filepath, entry_name)`, `zip_extract(archive, dest_dir)`, `zip_extract_file(archive, entry_name, dest)`, `zip_list(archive, entries[], max)` → count + names + sizes.
 
@@ -136,6 +144,8 @@ miniz is already vendored at `src/libs/miniz/` (MIT) and excluded from the build
 
 ## 5. ZIP Shell Commands
 
+**Release:** 1
+
 `zip <archive.zip> <files…>` creates archive. `unzip <archive.zip> [dest]` extracts to current dir or `dest`. `unzip -l <archive.zip>` lists contents. Error on password-protected archives.
 
 **Files:** `src/shell/cmds.c` (extend)
@@ -150,6 +160,8 @@ miniz is already vendored at `src/libs/miniz/` (MIT) and excluded from the build
 - [ ] Commit: `"shell: zip/unzip commands -- create from files, extract with progress, list, encrypted error"`
 
 ## 6. Task Scheduler Core
+
+**Release:** 1
 
 `struct sched_task` (name[32], callback fn ptr, interval_seconds, next_run Unix ts, enabled, last_result). Static 16-entry table. `sched_task_add/remove/enable/tick`. `sched_task_tick()` hooked into PIT once per second.
 
@@ -170,6 +182,8 @@ miniz is already vendored at `src/libs/miniz/` (MIT) and excluded from the build
 
 ## 7. Built-In Scheduled Tasks
 
+**Release:** 1
+
 NTP sync every 3600 s → `ntp_sync()`. Registry flush every 2 s → `registry_flush()`. Search index rebuild every 1800 s → `search_index_rebuild()`. Log rotate every 86400 s → trim `klog.txt` to last 5000 lines. Task configs in `HKLM\SYSTEM\Scheduler\Tasks\{name}\{Interval,Enabled}`.
 
 **Files:** `src/kernel/scheduler_tasks.c` (extend)
@@ -188,6 +202,8 @@ NTP sync every 3600 s → `ntp_sync()`. Registry flush every 2 s → `registry_f
 - [ ] Commit: `"sched: built-in tasks -- ntp_sync/reg_flush/index_rebuild/log_rotate registered, klog_rotate()"`
 
 ## 8. `at` Shell Command
+
+**Release:** 1
 
 `at <HH:MM> <command>` schedules one-shot task (interval=0, auto-remove). `at list` shows pending. `at cancel <id>` removes.
 

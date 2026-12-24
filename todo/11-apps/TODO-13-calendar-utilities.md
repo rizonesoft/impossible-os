@@ -86,6 +86,8 @@ Calendar opens from the taskbar clock flyout, persists events in Registry, suppo
 
 ## 1. Calendar App (Recurring Events + ICS Export)
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 **Moved:** calendar
@@ -99,6 +101,8 @@ Built in Calendar, where the items of this section are kept in `docs/os-roadmap`
 
 ## 2. Sticky Notes
 
+**Release:** later
+
 **Moved:** sticky-notes
 
 Built in StickyNotes, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §12 has brought it and it is shown to work.
@@ -109,6 +113,8 @@ Built in StickyNotes, where the items of this section are kept in `docs/os-roadm
 ---
 
 ## 3. System Information (`sysinfo.exe`)
+
+**Release:** later
 
 > → XREF: `§9` -- `msinfo32.cpl` tabbed CPL; share the
 > data-aggregation layer (`sysinfo_gather()`) between `sysinfo.exe` and `sysdm.cpl`.
@@ -137,6 +143,8 @@ Built in StickyNotes, where the items of this section are kept in `docs/os-roadm
 
 ## 4. On-Screen Keyboard
 
+**Release:** later
+
 **Design:** [`controls.md#button`](../../docs/design/controls.md#button), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 **Inventory:** `win11.taskbar.tray.touch-keyboard`
@@ -155,6 +163,8 @@ What is this OS's own work stays here:
 
 ## 5. Color Picker
 
+**Release:** later
+
 **Moved:** color-picker
 
 Built in ColorPicker, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §14 has brought it and it is shown to work.
@@ -168,6 +178,8 @@ What is this OS's own work stays here:
 ---
 
 ## 6. Font Viewer Details
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -189,6 +201,8 @@ What the viewer of §10 tells about a font, beyond its sample. The items come fr
 
 ## 7. Shared Help / About Dialog
 
+**Release:** later
+
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
 **Source file:** `src/apps/common/ui_dialogs.c`; header `include/desktop/ui_dialogs.h`
@@ -204,6 +218,8 @@ What the viewer of §10 tells about a font, beyond its sample. The items come fr
   - [ ] `int ui_dialog_confirm(const char *message)` → returns 1 (OK) / 0 (Cancel) -- thin wrapper around `MessageBox(MB_OKCANCEL)`
 
 ## 8. Calendar App
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -222,6 +238,8 @@ What is this OS's own work stays here:
 - [ ] Commit: `"imports: calendar brings Calendar App"`
 
 ## 9. System Info
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -247,6 +265,8 @@ What is this OS's own work stays here:
 
 ## 10. Font Viewer
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-02-file-associations-resources.md` §8** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -267,6 +287,8 @@ What is this OS's own work stays here:
 
 ## 11. Import Calendar
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- imports a program, it designs nothing
@@ -282,6 +304,8 @@ Calendar is developed in its own repository and proved on Windows. This section 
 - [ ] Commit: `"apps: Calendar imported"`
 
 ## 12. Import Sticky Notes
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -299,6 +323,8 @@ Sticky Notes is developed in its own repository and proved on Windows. This sect
 
 ## 13. Import On-Screen Keyboard
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Design:** n/a -- imports a program, it designs nothing
@@ -314,6 +340,8 @@ On-Screen Keyboard is developed in its own repository and proved on Windows. Thi
 - [ ] Commit: `"apps: On-Screen Keyboard imported"`
 
 ## 14. Import Color Picker
+
+**Release:** later
 
 > **Spawned-by:** root
 

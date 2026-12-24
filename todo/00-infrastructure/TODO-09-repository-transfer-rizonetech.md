@@ -120,6 +120,8 @@ Capture the exact current state before changing any GitHub owner setting. The ou
 
 ## 2. `rizonetech` Organization Readiness and Policy Parity
 
+**Release:** later
+
 **Needs:** operator
 
 Prepare the receiving organization before transfer so the repository lands into a compatible policy envelope.
@@ -229,6 +231,8 @@ Perform the actual transfer as a short, observable operation with a clear stop/r
 ---
 
 ## 5. Post-Transfer Settings, Workflows, Secrets, and Environments Audit
+
+**Release:** 1
 
 **Needs:** operator
 

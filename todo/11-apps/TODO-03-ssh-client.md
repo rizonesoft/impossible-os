@@ -60,6 +60,8 @@ title: "TODO-03 -- SSH Client"
 
 ## 1. SSH2 Transport Layer
 
+**Release:** later
+
 **Moved:** ssh
 
 Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -70,6 +72,8 @@ Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 2. SSH Authentication
+
+**Release:** later
 
 **Moved:** ssh
 
@@ -82,6 +86,8 @@ Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The
 
 ## 3. Interactive Channel + PTY Relay
 
+**Release:** later
+
 **Moved:** ssh
 
 Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -92,6 +98,8 @@ Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 4. Shell Integration + TOFU + Known Hosts
+
+**Release:** later
 
 **Moved:** ssh
 
@@ -107,6 +115,8 @@ What is this OS's own work stays here:
 
 ## 5. SCP File Transfer
 
+**Release:** later
+
 **Moved:** ssh
 
 Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -121,6 +131,8 @@ What is this OS's own work stays here:
 
 ## 6. SSH Config File
 
+**Release:** later
+
 **Moved:** ssh
 
 Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §8 has brought it and it is shown to work.
@@ -131,6 +143,8 @@ Built in SSH, where the items of this section are kept in `docs/os-roadmap`. The
 ---
 
 ## 7. sftp Command (Stretch)
+
+**Release:** later
 
 **Moved:** ssh
 
@@ -143,6 +157,8 @@ What is this OS's own work stays here:
 - [ ] Commit: `"imports: ssh brings sftp Command (Stretch)"`
 
 ## 8. Import SSH
+
+**Release:** later
 
 > **Spawned-by:** root
 

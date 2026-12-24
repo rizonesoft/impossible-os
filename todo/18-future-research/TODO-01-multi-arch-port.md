@@ -71,6 +71,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 
 ## 1. x86-64 Gap Analysis
 
+**Release:** later
+
 > Novel: first comprehensive ISA audit of the codebase. Requires mapping x86-64
 > hardware constructs to AArch64/RISC-V equivalents across assembly, MSRs, interrupt
 > architecture, and timer subsystems.
@@ -121,6 +123,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 
 ## 2. Build System Multi-Arch
 
+**Release:** later
+
 **Source:** `scripts/build.sh`; arch-specific linker scripts; `include/arch/`
 
 - [ ] **`ARCH` variable in `scripts/build.sh`**:
@@ -153,6 +157,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 ---
 
 ## 3. AArch64 Boot Path (Minimal Kernel Prototype)
+
+**Release:** later
 
 > Novel: first hardware-interface code targeting AArch64. Exception vector table at
 > `VBAR_EL1`, `mrs`/`msr` system register access, EL1 setup -- no prior Impossible OS
@@ -189,6 +195,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 
 ## 4. RISC-V (RV64GC) Gap Analysis
 
+**Release:** later
+
 > Methodology established by §1; RISC-V has simpler privilege model than AArch64.
 > Primary question: is RV64GC worth pursuing given the simpler ecosystem versus ARM64?
 
@@ -222,6 +230,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 
 ## 5. ABI Considerations
 
+**Release:** later
+
 > Win32 ABI is architecturally specific. Mapping to ARM64 and RISC-V requires defining
 > ABI-conditional headers so the same Win32 API surface works on both.
 
@@ -248,6 +258,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 ---
 
 ## 6. AArch64 Port Plan (`src/arch/arm64/` Layer Design)
+
+**Release:** later
 
 > Novel architectural design: defining the arch abstraction boundary and the ARM64
 > hardware driver layer. Produces the design section of §7 deliverable, not actual code.
@@ -288,6 +300,8 @@ A `docs/architecture/multi-arch-port-plan.md` document that answers: how many li
 ---
 
 ## 7. Research Deliverables
+
+**Release:** later
 
 > Output of the entire research spike -- no code merged to main.
 

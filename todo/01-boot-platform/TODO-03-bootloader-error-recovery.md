@@ -1022,6 +1022,8 @@ The cross-section review (00-infrastructure/TODO-08 §35) read this whole file o
 
 ## 26. Runtime Services on Their Own Page Table
 
+**Release:** later
+
 > **Spawned-by:** §25 (review)
 > **User impact:** on a machine whose firmware places runtime services above 4 GiB, or whose runtime map has more than 64 regions, the clock, NVRAM variables and firmware reset are unavailable, because runtime calls still execute through the kernel's low identity map.
 
@@ -1052,6 +1054,8 @@ Round 11 of the §25 review found that runtime calls run firmware at its physica
 **Test checkpoint:** `SUITE=boot` green; smoke matrix green; a QEMU leg with OVMF runtime regions above 4 GiB (a `-m` size that pushes them high) logs `Runtime services: OK`.
 
 ## 27. Storage Findings of the Section 25 Review, Carried to Their Owners
+
+**Release:** 1
 
 > **Spawned-by:** section 25 (review)
 

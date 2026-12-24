@@ -129,6 +129,8 @@ title: "TODO-07 -- IRQL Model & DPCs"
 
 ## 3. Interrupt Entry/Exit IRQL Integration
 
+**Release:** 1
+
 - [x] On interrupt/trap entry from thread context, raise to the mapped DIRQL before ISR body execution.
 - [x] Preserve prior IRQL in the interrupt frame/context and restore it on exit.
 - [x] Ensure nested interrupts preserve highest-active IRQL correctly and unwind in strict LIFO order.
@@ -204,6 +206,8 @@ title: "TODO-07 -- IRQL Model & DPCs"
 ---
 
 ## 6. Timer/APIC Scheduling Path for DPC Dispatch
+
+**Release:** later
 
 - [x] `dpc_drain_current_cpu()` wired into LAPIC timer ISR (`lapic_timer_handler`) after EOI, before schedule
 - [x] Also wired into PIT timer ISR (`pit_irq_handler`) for TCG compatibility
@@ -289,6 +293,8 @@ Threaded DPCs run at `PASSIVE_LEVEL` in a kernel worker thread, allowing operati
 
 ## 9. Timer-DPC Association
 
+**Release:** later
+
 Bridge between kernel timer objects and the DPC subsystem. When a timer fires, its associated DPC is automatically queued -- no manual `KeInsertQueueDpc` in the timer callback.
 
 > [!NOTE]
@@ -322,6 +328,8 @@ Bridge between kernel timer objects and the DPC subsystem. When a timer fires, i
 
 ## 10. Driver Migration and Workqueue Contract Split
 
+**Release:** later
+
 - [x] Three-tier policy documented in `dpc.h` + `workqueue.h` headers: ISR claims+acks+queues a DPC (`KeRequestDpcFromIsr`); DPC at DISPATCH; blocking work to the PASSIVE workqueue.
 - [x] Migrated the RTL8139 error/stats path to DPC-first (`rtl8139.c`: ISR acks REG_ISR + queues `rtl8139_err_dpc`, logging at DISPATCH); RX drain stays inline (full RX DPC-first -> §12, filed in `04-drivers-hardware/TODO-14 §7`).
 - [x] `workqueue.h` comment de-conflated: PASSIVE thread tier (blocking work), explicitly NOT a DPC replacement; points the DPC analogue to `dpc.h`.
@@ -350,6 +358,8 @@ Bridge between kernel timer objects and the DPC subsystem. When a timer fires, i
 ---
 
 ## 11. APC Object Type and Per-Thread Queues
+
+**Release:** 1
 
 Asynchronous Procedure Calls (APCs) are the per-thread deferred work mechanism at `APC_LEVEL`. Kernel-mode APCs handle I/O completion, thread cleanup, and inter-thread injection. User-mode APCs deliver asynchronous callbacks to alertable threads. Without APCs, `NtQueueApcThread`, async I/O completion, and alertable waits cannot function.
 
@@ -386,6 +396,8 @@ Asynchronous Procedure Calls (APCs) are the per-thread deferred work mechanism a
 ---
 
 ## 12. APC Delivery Mechanism (KiDeliverApc)
+
+**Release:** 1
 
 > [!NOTE]
 > **Shipped: kernel-mode delivery via `KeLowerIrql` only.** The original plan also wired `KiDeliverApc` into the C interrupt-return path; the Codex design review rejected running PASSIVE-level APC work at the C `isr_handler` restore site (before `iretq` / interrupt-state restore), so that path is deferred to a future audited return-trampoline. Kernel APCs deliver when `KeLowerIrql` crosses below `APC_LEVEL` (and DPCs when crossing below `DISPATCH_LEVEL`). **Rollback:** remove the `KiDeliverApc` / `dpc_drain_current_cpu` calls from `irql_lower_deliver` / `KeLowerIrql`; queues accumulate but the system runs.
@@ -424,6 +436,8 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
 
 ## 13. IRQL Violation Traps and Structured Telemetry
 
+**Release:** later
+
 - [x] `IRQL_REQUIRE_AT_MOST(level)` / `IRQL_REQUIRE_AT_LEAST(level)` macros in `irql.h` routing to `_irql_check_max` / new `_irql_check_min` (log the `__func__` callsite + count the violation).
 - [x] Log IRQL contract violations (callsite, CPU, current + required level) + per-CPU `irql_violations` counter in `per_cpu_data`; monotonic `KeRaiseIrql`/`KeLowerIrql` mismatches also counted.
 - [x] Explicit fault path: `irql_set_strict()` strict mode bugchecks before any klog (default off = telemetry); `KeLowerIrqlForced(level,reason)` classifies + counts forced lowers (`task_exit`/`task_wrapper` routed).
@@ -456,6 +470,8 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
 
 ## 14. Budgeted DPC/APC Fairness and Starvation Watchdog
 
+**Release:** later
+
 - [x] Per-tick DPC count budget + carry-over: per-CPU token bucket in `dpc.c` (refill `DPC_BUDGET_PER_TICK`/tick, cap `DPC_BUDGET_CARRYOVER_MAX`); `drain_queue` spends a token/DPC, warns once/tick on exhaustion (hard bound stays `DPC_BATCH_LIMIT`).
 - [x] DPC watchdog 0x133 **param 0x0** (single DPC > 100us): `drain_queue` times each DPC via `rdtscp_read` vs a precomputed threshold (armed only when all online CPUs have RDTSCP); WARN default, `dpc_watchdog_set_strict()` -> `KeBugCheckEx`.
 - [ ] DPC watchdog 0x133 **param 0x1** (cumulative >= `DISPATCH_LEVEL` time/period): needs per-CPU time-at-DISPATCH accounting, which now has one hook point, `irql_store()` (see section 13).
@@ -483,6 +499,8 @@ The APC delivery engine runs at the `KeLowerIrql` transition point -- when IRQL 
 ---
 
 ## 15. Threaded DPC List Synchronization
+
+**Release:** later
 
 > [!NOTE]
 > **Resolved.** The original race (`drain_queue` ISR producer vs the worker thread both touching `threaded_head[cpu_id]` lock-free) is fixed: the threaded list is now a per-CPU FIFO whose head/tail/pending are mutated only under the per-CPU `DPC_QLOCK` (producer hand-off, worker pop, and `KeRemoveQueueDpc` all hold it), and the KDPC stays `queued`-owned across the cpu_queues->threaded hand-off so no concurrent re-insert can double-own it.

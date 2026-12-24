@@ -71,6 +71,8 @@ title: "TODO-08 -- Notepad"
 
 ## 1. Gap Buffer Text Engine
 
+**Release:** later
+
 **Moved:** notepad
 
 Built in Notepad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §13 has brought it and it is shown to work.
@@ -81,6 +83,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 2. Text Rendering + Cursor
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -95,6 +99,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 3. File Operations
 
+**Release:** later
+
 **Moved:** notepad
 
 Built in Notepad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §13 has brought it and it is shown to work.
@@ -106,6 +112,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 4. Editing Features
 
+**Release:** later
+
 **Moved:** notepad
 
 Built in Notepad, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until §13 has brought it and it is shown to work.
@@ -116,6 +124,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 ---
 
 ## 5. File Associations + App Registration
+
+**Release:** later
 
 **Moved:** notepad
 
@@ -135,6 +145,8 @@ What is this OS's own work stays here:
 
 ## 6. Gap Buffer
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-10-notepad.md` §1** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -149,6 +161,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: notepad brings Gap Buffer"`
 
 ## 7. Text Rendering & Cursor
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -165,6 +179,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 8. Undo/Redo
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-10-notepad.md` §3** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -179,6 +195,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: notepad brings Undo/Redo"`
 
 ## 9. File Menu
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -195,6 +213,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 10. Editing Features
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-10-notepad.md` §5** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -209,6 +229,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: notepad brings Editing Features"`
 
 ## 11. Find & Replace
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -225,6 +247,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 12. Stretch Features
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Moved here 2026-11-14 from `09-desktop-shell/TODO-10-notepad.md` §7** (operator decision: `11-apps` owns the apps; the source section is now a pointer).
@@ -239,6 +263,8 @@ Built in Notepad, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: notepad brings Stretch Features"`
 
 ## 13. Import Notepad
+
+**Release:** 1
 
 > **Spawned-by:** root
 

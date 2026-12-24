@@ -83,6 +83,8 @@ A `docs/architecture/android-app-compatibility-plan.md` that records: (1) reject
 
 ## 1. Research Charter and Success Criteria
 
+**Release:** later
+
 - [ ] Define **north star**: e.g. "F-Droid AOSP-only apps tier-1" vs "Play Store parity"
   (the latter is likely out of scope for years).
 - [ ] Define **minimum viable demo (MVD)**: e.g. static `hello-world.apk` Activity under
@@ -101,6 +103,8 @@ A `docs/architecture/android-app-compatibility-plan.md` that records: (1) reject
 ---
 
 ## 2. Architecture Options Record
+
+**Release:** later
 
 - [ ] **Option A -- Full Android guest VM** (recommended first): Impossible OS as host
   VMM boots minimal AOSP generic target; VirtIO console / GPU / net / disk; lifecycle
@@ -124,6 +128,8 @@ rationale.
 
 ## 3. Host Kernel Prerequisites
 
+**Release:** later
+
 - [ ] **Memory**: contiguous guest RAM budget; ballooning (stretch); host OOM policy.
 - [ ] **VirtIO**: align with `TODO-02` §5 host-side queue emulation; virtio-gpu,
   virtio-input, virtio-net minimum set for Android bring-up.
@@ -140,6 +146,8 @@ issue ID placeholder.
 ---
 
 ## 4. Guest Android Runtime Plan
+
+**Release:** later
 
 - [ ] Target **AOSP branch / tag** (e.g. quarterly release train) and **generic x86_64
   vs arm64** product choice tied to §6.
@@ -159,6 +167,8 @@ issue ID placeholder.
 
 ## 5. Display and Input Bridging
 
+**Release:** later
+
 - [ ] **Frame delivery**: guest VirtIO-GPU scanout to host texture vs shared memory
   blit; color space (sRGB) and DPI scaling.
 - [ ] **Input**: multi-touch, keyboard, mouse capture vs seamless integration; security
@@ -174,6 +184,8 @@ issue ID placeholder.
 ---
 
 ## 6. ABI and ISA Strategy
+
+**Release:** later
 
 - [ ] **ARM64 guest on x86_64 host** (Apple-silicon-class pattern): native ARM JNI and
   NDK `.so` without Houdini; requires `TODO-01` AArch64 maturity or a big-endian /
@@ -192,6 +204,8 @@ choice.
 
 ## 7. Distribution and Ecosystem Stance
 
+**Release:** later
+
 - [ ] **Pure AOSP + sideload** (F-Droid, `adb install`) as default research stance.
 - [ ] **GMS / Play Protect / SafetyNet / Play Integrity**: document certification wall;
   no engineering commitment in spike.
@@ -208,6 +222,8 @@ deferred).
 ---
 
 ## 8. Milestones, Exit Gates, and Deliverables
+
+**Release:** later
 
 - [ ] **Phase 0** (this TODO): plan doc only; no kernel merge.
 - [ ] **Phase 1** (future epic, not authorized here): QEMU or ImpossibleHV boots AOSP

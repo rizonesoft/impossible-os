@@ -60,6 +60,8 @@ title: "TODO-08 -- Window Manager Enhancements"
 
 ## 1. Minimize / Maximize / Restore
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
 **Owner of:** the work planned in `06-desktop-foundation/TODO-01 §1`, which is superseded there so the shell has one implementation.
@@ -523,6 +525,8 @@ Add `WM_FLAG_MINIMIZED=0x40`, `WM_FLAG_MAXIMIZED=0x80`, `WM_FLAG_SNAPPED=0x100` 
 
 ## 2. Window Decorations
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
 **Owner of:** the work planned in `06-desktop-foundation/TODO-01 §2`, which is superseded there so the shell has one implementation.
@@ -552,6 +556,8 @@ Per `docs/design/shell.md#window-chrome`: corner radius `THEME_RADIUS_WINDOW` (8
 
 ## 3. Snap Layouts
 
+**Release:** 1
+
 **Design:** [`shell.md#snap-layouts`](../../docs/design/shell.md#snap-layouts)
 
 **Owner of:** the work planned in `06-desktop-foundation/TODO-01 §3`, which is superseded there so the shell has one implementation.
@@ -574,6 +580,8 @@ Per `docs/design/shell.md#snap-layouts`: hovering the maximize button for `THEME
 - [ ] Commit: `"wm: snap layouts -- six-layout flyout, Win+Z and Win+arrow keyboard snap, edge-drag preview"`
 
 ## 4. Desktop Icons
+
+**Release:** 1
 
 **Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
@@ -602,6 +610,8 @@ Per `docs/design/shell.md#snap-layouts`: hovering the maximize button for `THEME
 
 ## 5. Keyboard Shortcuts & Task Switching
 
+**Release:** 1
+
 **Design:** [`shell.md#alttab`](../../docs/design/shell.md#alttab)
 
 **Owner of:** the work planned in `06-desktop-foundation/TODO-01 §4`, which is superseded there so the shell has one implementation.
@@ -624,6 +634,8 @@ Global hotkey dispatch table. Win+D (show-desktop toggle), Win+M (minimize all),
 - [ ] Commit: `"desktop: hotkeys -- Win+D/M/Shift+M/L, Alt+F4, Win+arrows, Win+number, dispatch table"`
 
 ## 6. Alt+Tab Task Switcher
+
+**Release:** 1
 
 **Design:** [`shell.md#alttab`](../../docs/design/shell.md#alttab)
 
@@ -652,6 +664,8 @@ Per `docs/design/shell.md#alttab`: a row of window thumbnails centred on screen 
 
 ## 7. Drag and Drop
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
 Intra-desktop: drag desktop icon to reposition (§4 extends). File drag from File Manager to desktop (create shortcut/copy). Window title-bar drag → move (exists, verify). Window edge/corner drag → resize (does NOT exist: only the resize cursor is shown, `wm_get_cursor_context()`; implemented in §2). Visual drag ghost: semi-transparent copy of the dragged element rendered at cursor position.
@@ -671,6 +685,8 @@ Intra-desktop: drag desktop icon to reposition (§4 extends). File drag from Fil
 - [ ] Commit: `"desktop: drag+drop -- ghost window, file drag to desktop, drag_start/end/tick protocol"`
 
 ## 8. Compositor Performance
+
+**Release:** 1
 
 **Design:** [`shell.md#materials`](../../docs/design/shell.md#materials)
 
@@ -703,6 +719,8 @@ Dirty-rect union: only re-composite screen regions touched by changed windows. F
 
 ## 9. Desktop Responsiveness
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
@@ -724,6 +742,8 @@ Staying responsive while an application is frozen is section 11, and while the m
 
 ## 10. Smoother Than Windows and Linux, Measured
 
+**Release:** 1
+
 > **Spawned-by:** root
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
@@ -743,6 +763,8 @@ The target is to beat both on every measure, on the same host with the same CPUs
 **Test checkpoint:** The comparison table is in this section, Impossible OS leads every row or names the owner of the gap, and a deliberate slowdown fails the test run.
 
 ## 11. Frozen Apps Never Freeze Anything Else
+
+**Release:** 1
 
 > **Spawned-by:** section 9 (split)
 
@@ -765,6 +787,8 @@ Nothing the desktop does may wait for an application. Today button handlers run 
 
 ## 12. The Window in Use Comes First
 
+**Release:** 1
+
 > **Spawned-by:** section 9 (split)
 
 **Design:** n/a -- scheduling policy; it draws nothing
@@ -786,6 +810,8 @@ The scheduler always runs the highest-priority ready thread and has no aging yet
 ---
 
 ## 13. Review follow-up: Minimize / Maximize / Restore
+
+**Release:** 1
 
 > **Spawned-by:** section 1 (review)
 

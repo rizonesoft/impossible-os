@@ -77,6 +77,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 
 ## 1. API Coverage Tracker
 
+**Release:** 1
+
 **Output:** `tests/compat/win32-compat.md` (hand-maintained + `tools/compat-scan.sh` regeneration)
 
 - [ ] **`tests/compat/win32-compat.md`** structure:
@@ -114,6 +116,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 
 ## 2. Bring-Up Ladder Framework
 
+**Release:** later
+
 **Directory:** `tests/compat/` -- one subdirectory per tier
 
 - [ ] **Directory structure**:
@@ -142,6 +146,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 
 ## 3. Tier 1 -- Process Exit Only
 
+**Release:** 1
+
 > Gate: `10-platform-services/TODO-07 §1` (ring-3 fix + `SYS_EXITPROCESS`)
 
 **~2 functions:** `ExitProcess`, `GetLastError`
@@ -156,6 +162,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 4. Tier 2 -- Console I/O
+
+**Release:** 1
 
 > Gate: `10-platform-services/TODO-08 §5 §8`
 
@@ -174,6 +182,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 5. Tier 3 -- File I/O
+
+**Release:** 1
 
 > Gate: `10-platform-services/TODO-07 §7`, `D10T08 §1` partial
 
@@ -194,6 +204,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 
 ## 6. Tier 4 -- Process & Registry
 
+**Release:** 1
+
 > Gate: `10-platform-services/TODO-08 §4`, `02-kernel-core/TODO-14-registry-completion.md`
 
 **~20 functions** adds: `CreateProcess`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess`, `RegOpenKeyExA`, `RegQueryValueExA`, `RegSetValueExA`, `RegCreateKeyExA`, `RegCloseKey`, `GetEnvironmentVariableA`, `SetEnvironmentVariableA`, `GetCommandLineA`, `OpenProcess`, `GetCurrentProcessId`, `GetCurrentThreadId`
@@ -212,6 +224,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 7. Tier 5 -- Memory & Sync
+
+**Release:** 1
 
 > Gate: `10-platform-services/TODO-08 §3 §6`, `12-user-platform-sdk/TODO-04 §4`
 
@@ -232,6 +246,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 
 ## 8. Tier 6 -- MessageBox & Basic GUI
 
+**Release:** 1
+
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
 > Gate: `12-user-platform-sdk/TODO-05 §1–3`, `10-platform-services/TODO-08 §10`
@@ -251,6 +267,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 
 ## 9. Tier 7 -- Full Win32 Window + Controls
 
+**Release:** 1
+
 > Gate: `12-user-platform-sdk/TODO-05 §4–4`, `10-platform-services/TODO-08 §7 §10 §11`
 
 **~40 additional functions** adds: `RegisterClassExA`, `CreateWindowExA`, `ShowWindow`, `UpdateWindow`, `DestroyWindow`, `GetMessage`, `DispatchMessage`, `DefWindowProcA`, `TranslateMessage`, `PostQuitMessage`, `BeginPaint`, `EndPaint`, `InvalidateRect`, `TextOutA`, `DrawTextA`, `SetBkColor`, `SetTextColor`, `GetDC`, `ReleaseDC`, `CreatePen`, `CreateSolidBrush`, `SelectObject`, `DeleteObject`, `MoveWindow`, `SetWindowTextA`, `GetWindowTextA`, `GetClientRect`, `SetWindowLongPtrA`, `GetWindowLongPtrA`, standard control message set (`WM_COMMAND`, `BM_SETSTATE`, `EM_GETTEXT`, `LB_ADDSTRING`, etc.)
@@ -267,6 +285,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 10. Tier 8 -- Extended Win32 Surface
+
+**Release:** later
 
 > Gate: all Tiers 1–7; `advapi32.dll` security functions; `shell32.dll`; GDI+ subset
 
@@ -287,6 +307,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 11. Stub Call Log Analysis
+
+**Release:** later
 
 **Source:** extends `src/tools/win32compat.c` (§1)
 
@@ -314,6 +336,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 12. CI Compatibility Gate
+
+**Release:** 1
 
 **Source:** `scripts/compat-check.sh`
 
@@ -347,6 +371,8 @@ title: "TODO-07 -- Win32 Compatibility Matrix & Bring-Up Ladder"
 ---
 
 ## 13. Tier 9 -- WinRT + DirectX + WinUI 3 / Windows App SDK Apps
+
+**Release:** later
 
 > **Spawned-by:** root
 

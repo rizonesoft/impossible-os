@@ -44,12 +44,16 @@ title: "TODO-06 -- Firmware Loader & Device Blob Policy"
 
 ## 1. Firmware Directory and Manifest Format
 
+**Release:** 1
+
 - [ ] Define `C:\Impossible\System\Firmware\vendor\device\version\blob.bin`.
 - [ ] Add `firmware.toml` or compact INI with device ids, version, license, source URL, hash, and redistribution flag.
 - [ ] Define policy for blobs that cannot be redistributed.
 - [ ] Commit: `"drivers: firmware manifest and directory policy"`
 
 ## 2. `request_firmware()` Kernel API
+
+**Release:** 1
 
 - [ ] Implement `request_firmware(const char *name, const firmware_constraints_t *, firmware_image_t *)`.
 - [ ] Return precise NTSTATUS values for missing, denied, corrupt, wrong version, and unsupported license.
@@ -58,12 +62,16 @@ title: "TODO-06 -- Firmware Loader & Device Blob Policy"
 
 ## 3. Pinning and DMA-safe Copies
 
+**Release:** later
+
 - [ ] Pin firmware pages while a driver owns them.
 - [ ] Provide `firmware_copy_to_dma()` for devices that need physically contiguous buffers.
 - [ ] Wipe temporary buffers that contain key material or calibration secrets.
 - [ ] Commit: `"drivers: firmware lifetime and DMA copy rules"`
 
 ## 4. Integrity and Signature Policy
+
+**Release:** 1
 
 - [ ] Verify SHA-256 before exposing bytes to drivers.
 - [ ] Optionally require signatures for security-sensitive firmware.
@@ -72,11 +80,15 @@ title: "TODO-06 -- Firmware Loader & Device Blob Policy"
 
 ## 5. Version Matching
 
+**Release:** later
+
 - [ ] Match by PCI/USB/I2C ids, subsystem id, revision, ACPI HID/CID, and driver-declared minimum version.
 - [ ] Support fallback to older known-good firmware when a new blob fails device init.
 - [ ] Commit: `"drivers: firmware version selection"`
 
 ## 6. Firmware Update and Rollback
+
+**Release:** later
 
 - [ ] Stage updates atomically with `.new` and manifest hash verification.
 - [ ] Keep previous known-good version until the driver reports success.
@@ -84,11 +96,15 @@ title: "TODO-06 -- Firmware Loader & Device Blob Policy"
 
 ## 7. Device Manager and Log Integration
 
+**Release:** later
+
 - [ ] Surface missing firmware as `DRIVER_HEALTH_WARN` with exact blob name.
 - [ ] Add `fw list` shell command or Device Manager details tab.
 - [ ] Commit: `"drivers: firmware diagnostics"`
 
 ## 8. License Audit Report
+
+**Release:** later
 
 - [ ] Generate `NOTICE.md` rows from firmware manifests.
 - [ ] Refuse non-redistributable blobs in release images unless explicitly marked external.
@@ -96,11 +112,15 @@ title: "TODO-06 -- Firmware Loader & Device Blob Policy"
 
 ## 9. Driver Conversion Pass
 
+**Release:** later
+
 - [ ] Convert WiFi, Bluetooth, touchpad, GPU, camera, and storage firmware references to `request_firmware()`.
 - [ ] Add per-driver fallback messages.
 - [ ] Commit: `"drivers: convert firmware consumers"`
 
 ## 10. Tests
+
+**Release:** later
 
 - [ ] Fixture blobs: valid, hash mismatch, missing, revoked, rollback.
 - [ ] QEMU tests for missing firmware and success path.

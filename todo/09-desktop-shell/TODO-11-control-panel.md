@@ -62,6 +62,8 @@ title: "TODO-11 -- Control Panel & Settings"
 
 ## 1. CPL Framework
 
+**Release:** 1
+
 **Design:** n/a -- the Win32 CPL message and struct contract; the visible host and applets are §2 and §3
 
 `include/cpl.h` matching Windows `cpl.h`: `CPL_INIT/GETCOUNT/INQUIRE/NEWINQUIRE/DBLCLK/STOP/EXIT` messages; `NEWCPLINFO` struct; `CPlApplet` function pointer; Win32-compatible flag values.
@@ -78,6 +80,8 @@ title: "TODO-11 -- Control Panel & Settings"
 - [ ] Commit: `"cpl: framework -- cpl.h Win32-compatible messages, NEWCPLINFO, CPlApplet_t typedef"`
 
 ## 2. Control Panel Host App
+
+**Release:** 1
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -102,6 +106,8 @@ title: "TODO-11 -- Control Panel & Settings"
 - [ ] Commit: `"control: settings frame -- 280 px nav pane, settings rows, CPL_DBLCLK dispatch, Win+I hotkey, keyboard nav"`
 
 ## 3. Core Applets
+
+**Release:** 1
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -149,6 +155,8 @@ Nine applets: `sysdm.cpl` (System), `desk.cpl` (Display), `ncpa.cpl` (Network), 
 
 ## 4. Additional Applets
 
+**Release:** 1
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 `nusrmgr.cpl` (User Accounts), `appwiz.cpl` (Programs), `firewall.cpl` (Firewall), `datetime.cpl` (alias for `timedate.cpl`).
@@ -173,6 +181,8 @@ Nine applets: `sysdm.cpl` (System), `desk.cpl` (Display), `ncpa.cpl` (Network), 
 
 ## 5. Settings Search
 
+**Release:** 1
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 Search bar at top of Control Panel filters all applet names + descriptions live. In-process substring match (no search index). Enter opens first result.
@@ -191,6 +201,8 @@ Search bar at top of Control Panel filters all applet names + descriptions live.
 - [ ] Commit: `"control: settings search -- inline name+desc filter, accent highlight, Enter opens first match"`
 
 ## 6. Fonts Page in Settings
+
+**Release:** 1
 
 > **Spawned-by:** root
 

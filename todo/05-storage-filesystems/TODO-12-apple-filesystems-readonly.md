@@ -58,6 +58,8 @@ title: "TODO-12 -- Apple Filesystems: APFS & HFS+ (Read-Only)"
 
 ## 1. APFS Container Superblock + Fletcher-64
 
+**Release:** later
+
 Read block 0 of the partition. Verify the `obj_phys_t` header checksum using Apple's Fletcher-64 variant. Locate the latest valid checkpoint and read the container superblock.
 
 **Files:** `src/kernel/fs/apfs/apfs_core.c` (new), `include/kernel/fs/apfs.h` (new), `include/kernel/fs/apfs_internal.h` (new)
@@ -74,6 +76,8 @@ Read block 0 of the partition. Verify the `obj_phys_t` header checksum using App
 - [ ] Commit: `"fs/apfs: container superblock -- BSXN magic, Fletcher-64, checkpoint resolution, block read+verify"`
 
 ## 2. APFS Object Map B-Tree
+
+**Release:** later
 
 Read the container object map. Walk `btree_node_phys_t` nodes. Implement `apfs_omap_lookup(oid, xid)` → physical block address. Cache the omap root node.
 
@@ -92,6 +96,8 @@ Read the container object map. Walk `btree_node_phys_t` nodes. Implement `apfs_o
 
 ## 3. APFS Volume Mount
 
+**Release:** later
+
 Resolve each non-zero `nx_fs_oid` to its volume superblock (`APSB`). Parse volume name, size, and fstree root OID. Mount the first non-sealed volume as the VFS root.
 
 **Files:** `src/kernel/fs/apfs/apfs_vol.c` (new)
@@ -108,6 +114,8 @@ Resolve each non-zero `nx_fs_oid` to its volume superblock (`APSB`). Parse volum
 
 ## 4. APFS Filesystem B-Tree Search + Walk
 
+**Release:** later
+
 Implement generic filesystem B-tree search and range walk over the volume's fstree. Dispatch on `j_key_t` type field. Implement `apfs_fstree_walk()` for sequential directory and extent enumeration.
 
 **Files:** `src/kernel/fs/apfs/apfs_fstree.c` (new)
@@ -122,6 +130,8 @@ Implement generic filesystem B-tree search and range walk over the volume's fstr
 - [ ] Commit: `"fs/apfs: filesystem B-tree -- j_key_t dispatch, virtual OID resolution, search + range walk"`
 
 ## 5. APFS Inode Reader
+
+**Release:** later
 
 Read `APFS_TYPE_INODE` items from the fstree. Decode `j_inode_val_t` including variable-length extended fields. Extract `j_dstream_t` for file size. Build VFS nodes.
 
@@ -139,6 +149,8 @@ Read `APFS_TYPE_INODE` items from the fstree. Decode `j_inode_val_t` including v
 
 ## 6. APFS File Extent Reader
 
+**Release:** later
+
 Walk `APFS_TYPE_FILE_EXTENT` items for a file's `private_id`. Map logical offsets to physical blocks. Detect FileVault-encrypted extents and return `STATUS_ACCESS_DENIED`.
 
 **Files:** `src/kernel/fs/apfs/apfs_io.c` (new)
@@ -155,6 +167,8 @@ Walk `APFS_TYPE_FILE_EXTENT` items for a file's `private_id`. Map logical offset
 - [ ] Commit: `"fs/apfs: file extent reader -- FILE_EXTENT walk, physical block read, sparse zeros, FileVault deny"`
 
 ## 7. APFS Directory Reader
+
+**Release:** later
 
 Walk `APFS_TYPE_DIR_REC` items in the fstree for a given directory OID. Decode hashed keys. Apply NFD→NFC normalization for display. Implement VFS `finddir` and `readdir`.
 
@@ -174,6 +188,8 @@ Walk `APFS_TYPE_DIR_REC` items in the fstree for a given directory OID. Decode h
 
 ## 8. APFS Symlinks + XAttrs
 
+**Release:** later
+
 Read symlink targets from `APFS_TYPE_XATTR` items using the `com.apple.fs.symlink` xattr name. Read arbitrary xattrs -- inline data or stream dnode. Implement VFS `readlink`.
 
 **Files:** `src/kernel/fs/apfs/apfs_xattr.c` (new)
@@ -188,6 +204,8 @@ Read symlink targets from `APFS_TYPE_XATTR` items using the `com.apple.fs.symlin
 - [ ] Commit: `"fs/apfs: symlinks + xattrs -- j_xattr_key, inline + stream, com.apple.fs.symlink, VFS readlink"`
 
 ## 9. HFS+ Volume Header + Journal Replay
+
+**Release:** later
 
 Read the HFS+ volume header at partition byte offset 1024. Replay the journal if dirty. Decode fork data for the Catalog and Extents Overflow files.
 
@@ -204,6 +222,8 @@ Read the HFS+ volume header at partition byte offset 1024. Replay the journal if
 - [ ] Commit: `"fs/hfsplus: volume header -- H+/HX magic, fork data, dirty flag, journal replay, block layout"`
 
 ## 10. HFS+ Catalog B-Tree + Directory Reader
+
+**Release:** later
 
 Walk the HFS+ Catalog B-tree. Search by `(parentCNID, filename)` key. Decode `HFSUniStr255` (UTF-16BE) filenames to UTF-8. List directories. Handle HFSX case-sensitivity.
 
@@ -225,6 +245,8 @@ Walk the HFS+ Catalog B-tree. Search by `(parentCNID, filename)` key. Decode `HF
 
 ## 11. HFS+ File Read + Extents Overflow B-Tree
 
+**Release:** later
+
 Map CNID logical blocks to physical blocks using inline catalog extents. For fragmented files (> 8 extents), look up additional extents in the Extents Overflow B-tree.
 
 **Files:** `src/kernel/fs/hfsplus/hfsplus_io.c` (new)
@@ -239,6 +261,8 @@ Map CNID logical blocks to physical blocks using inline catalog extents. For fra
 - [ ] Commit: `"fs/hfsplus: file read -- inline extents, Extents Overflow B-tree, CNID→physical block walk"`
 
 ## 12. VFS Registration -- `apfs_probe`, `hfsplus_probe`, Read-Only Mount
+
+**Release:** later
 
 Register both drivers with `vfs_probe()`. Probe APFS then HFS+ for Apple-partitioned volumes. Display "(read-only, Apple)" in volume properties for both.
 

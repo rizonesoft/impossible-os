@@ -54,6 +54,8 @@ title: "TODO-05 -- Kernel Module System"
 
 ## 1. Kernel Symbol Table + `EXPORT_SYMBOL`
 
+**Release:** 1
+
 Export ~60 core kernel functions into a `.ksymtab` linker section. The module loader resolves undefined ELF symbols against this table. A linear search by name is acceptable at load time -- modules load once and symbol resolution is not on the hot path.
 
 **Files:** `src/kernel/main/ksymtab.c` (new), `include/kernel/ksymtab.h` (new), `src/kernel/kernel.ld` (linker script)
@@ -81,6 +83,8 @@ Export ~60 core kernel functions into a `.ksymtab` linker section. The module lo
 
 ## 2. Module Build System
 
+**Release:** later
+
 Add `src/modules/` to the build tree. Each subdirectory compiles to a freestanding relocatable `.kmod`. The build script installs `.kmod` files into the IXFS disk image at `C:\Impossible\System\Drivers\`.
 
 **Files:** `src/modules/` (new directory), `include/kernel/module.h`, `Makefile`, `scripts/build.sh`
@@ -99,6 +103,8 @@ Add `src/modules/` to the build tree. Each subdirectory compiles to a freestandi
 
 ## 3. Driver Model + HAL Vtables + PCI Match Tables
 
+**Release:** 1
+
 Define `struct driver` with a PCI match table and `probe()`/`remove()` lifecycle. Three HAL vtable structs -- `blk_ops`, `net_ops`, `input_ops` -- form the Hardware Abstraction Layer. `driver_register()` adds to the global list and immediately probes all known PCI devices for a match.
 
 **Files:** `src/kernel/main/driver_model.c` (new), `include/kernel/driver_model.h` (new)
@@ -116,6 +122,8 @@ Define `struct driver` with a PCI match table and `probe()`/`remove()` lifecycle
 - [ ] Commit: `"kernel: driver model -- struct driver, pci_match, blk_ops/net_ops/input_ops HAL vtables"`
 
 ## 4. ELF Relocatable Module Loader
+
+**Release:** later
 
 Parse an `ET_REL`/`EM_X86_64` ELF file from disk, allocate PMM-backed executable memory, copy sections, apply the four standard x86-64 relocation types, resolve undefined externals via `ksym_lookup()`, and call `module_init()`. `module_unload()` calls `module_cleanup()` and frees the PMM pages.
 
@@ -145,6 +153,8 @@ Parse an `ET_REL`/`EM_X86_64` ELF file from disk, allocate PMM-backed executable
 
 ## 5. Auto-Load Modules at Boot
 
+**Release:** later
+
 After IXFS mounts `C:\`, scan `C:\Impossible\System\Drivers\` and load every `.kmod` file. Each load is non-fatal -- a failed module logs `[WARN]` and boot continues. The `[modinfo]` `.modinfo` section data is parsed to produce the log line.
 
 **Files:** `src/kernel/main.c`, `src/kernel/main/module.c`
@@ -160,6 +170,8 @@ After IXFS mounts `C:\`, scan `C:\Impossible\System\Drivers\` and load every `.k
 - [ ] Commit: `"kernel: auto-load modules at boot -- module_load_all, .modinfo parse, non-fatal scan"`
 
 ## 6. RTL8139 as First Loadable Module
+
+**Release:** later
 
 Convert the existing built-in RTL8139 driver to `src/modules/rtl8139/rtl8139.kmod`. This exercises the complete module pipeline end-to-end and validates that networking survives the transition from static to dynamic loading.
 
@@ -180,6 +192,8 @@ Convert the existing built-in RTL8139 driver to `src/modules/rtl8139/rtl8139.kmo
 ---
 
 ## 7. Plug and Play syscalls wired to SSDT
+
+**Release:** later
 
 PnP syscalls (`NtPlugPlayControl`, device-enumeration) are exposed through the native API SSDT so user-mode tools (Device Manager, `dmgr.exe`) can enumerate and control devices without a separate RPC layer. Depends on the §1 symbol export surface and `02-kernel-core/TODO-12-native-api-ssdt.md §4` SSDT dispatcher.
 

@@ -79,6 +79,8 @@ loop works end-to-end before committing to full implementation.
 
 ## 1. Intel VT-x / AMD-V Gap Analysis
 
+**Release:** later
+
 > Novel: first hypervisor feasibility study for Impossible OS. Requires reading Intel
 > SDM Vol. 3C (VMX) and AMD APM Vol. 2 (SVM). Documents VMCS field layout, EPT
 > structure, and VM exit reason taxonomy that the rest of the spike builds on.
@@ -126,6 +128,8 @@ loop works end-to-end before committing to full implementation.
 ---
 
 ## 2. Minimal Hypervisor Design (Type-1.5 VMM)
+
+**Release:** later
 
 > Novel architectural design: kernel transitions into VMX root mode; VMCS per vCPU
 > allocated from PMM. Ring-transition primitives (VMXON, VMLAUNCH, VMRESUME) are
@@ -184,6 +188,8 @@ loop works end-to-end before committing to full implementation.
 
 ## 3. Minimal Linux Guest Proof-of-Concept
 
+**Release:** later
+
 > Novel: VMLAUNCH with EPT setup, Linux boot protocol, and VM exit dispatch loop.
 > Hardware-interface primitives throughout. Prototype only -- not production quality.
 
@@ -234,6 +240,8 @@ loop works end-to-end before committing to full implementation.
 
 ## 4. virtio Device Emulation Design (Host-Side)
 
+**Release:** later
+
 > Novel: host-side virtio ring emulation. The existing `src/kernel/drivers/virtio/`
 > code implements the *guest driver* (consuming virtio devices). This section designs
 > the *host VMM side* -- responding to guest driver requests via VM exits.
@@ -260,6 +268,8 @@ loop works end-to-end before committing to full implementation.
 
 ## 5. Snapshot & Live Migration Research
 
+**Release:** later
+
 > Complex algorithm: dirty page tracking via EPT write bits while vCPU runs; concurrent
 > memory copy; brief pause to copy final pages. No prior Impossible OS VM migration.
 > This section is research and design only -- not prototype code.
@@ -283,6 +293,8 @@ loop works end-to-end before committing to full implementation.
 
 ## 6. GPU Passthrough Research (VT-d / AMD-Vi)
 
+**Release:** later
+
 > Documentation/feasibility study. GPU passthrough has substantial hardware prerequisites
 > that do not yet exist in Impossible OS. This section documents what is needed.
 
@@ -301,6 +313,8 @@ loop works end-to-end before committing to full implementation.
 ---
 
 ## 7. Research Deliverables
+
+**Release:** later
 
 > Primary output: `docs/architecture/hypervisor-design.md`. Prototype code (non-production)
 > in `src/kernel/hypervisor/` gated by `#ifdef ENABLE_HYPERVISOR`. No changes to kernel

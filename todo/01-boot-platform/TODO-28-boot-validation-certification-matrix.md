@@ -108,6 +108,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 
 ## 3. Storage/Media Boot Suite
 
+**Release:** 1
+
 > [!NOTE]
 > Plan sharpened by Codex design review (2026-06-19). §3 is NOT host-tooling-only: it needs a kernel boot-path readback marker, typed QEMU storage topologies, per-format serial standardization, and a coverage schema. The items below are the vetted implementation plan. Checked 2026-11-07: `boot-test-qemu.sh` has no `--storage`, the ISO, VHDX and VBox launchers have no `--serial-out`, and `boot_hw.c` has no readback.
 
@@ -125,6 +127,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 
 ## 4. Security Boot Suite
 
+**Release:** later
+
 - [ ] Test Secure Boot off/on, signed/unsigned bootloader, dbx mismatch, SBAT generation. Starts from `scripts/test-secureboot-smoke.sh` (offline) and `src/boot/uefi/sbat.csv`; no live Secure Boot or dbx case exists yet.
 - [ ] Test TPM present/absent, PCR replay, entropy sources, and manifest validation. Starts from `scripts/test-swtpm.sh`.
 - [ ] Capture attestation and entropy reports.
@@ -136,6 +140,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 ---
 
 ## 5. Recovery and Rollback Suite
+
+**Release:** 1
 
 - [ ] Test A/B success and failed-slot rollback: selection and `tries` counting ship in `bootx64.c` (`01-boot-platform/TODO-21` §4).
 - [/] Test recovery partition fallback. BLOCKED: no kernel route. -> XREF: 01-boot-platform/TODO-22 §2 (item: "Kernel recovery-mode entry point").
@@ -189,6 +195,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 
 ## 8. Boot Support Bundle Collector
 
+**Release:** later
+
 > [!NOTE]
 > Plan sharpened by Codex design review (2026-06-19). §8 is a SECURITY-bearing collector (a shared bundle must leak nothing), so the design below is the vetted plan. §2 and §7 outputs exist today and the self-test uses a mock `--in` dir; suite outputs that arrive later are optional artifacts recorded in the manifest.
 
@@ -204,6 +212,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 ---
 
 ## 9. Release Gate and Dashboard
+
+**Release:** later
 
 **Design:** n/a -- no desktop UI surface (developer tooling, data export, CLI or device plumbing)
 
@@ -221,6 +231,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 
 ## 10. Certification Docs
 
+**Release:** later
+
 - [ ] Add `docs/testing/boot-certification.md`, covering the suites that have shipped and naming each parked one with its owner.
 - [ ] Explain how to run VM and bare-metal certification.
 - [ ] Link common failure signatures to TODO owners.
@@ -232,6 +244,8 @@ title: "TODO-28 -- Boot Validation & Hardware Certification Matrix"
 ---
 
 ## 11. Firmware Sanity Certification Gate
+
+**Release:** 1
 
 Gate releases on firmware-table sanity, not just Secure Boot/TPM: malformed or degraded ACPI/SMBIOS/MAT/RT tables are exactly the bare-metal failure class this matrix must catch (FWTS does the same for Linux). Consumes the TODO-04 firmware inventory rather than re-validating.
 
@@ -247,6 +261,8 @@ Gate releases on firmware-table sanity, not just Secure Boot/TPM: malformed or d
 ---
 
 ## 12. Error-Screen Pixel Oracle -- Assert What Was Drawn, Not What the Loader Says It Drew
+
+**Release:** later
 
 > **Spawned-by:** root
 > **User impact:** a bootloader error screen can report a successful render on serial and put nothing legible on the panel -- a renderer drawing to the wrong offset, a QR the fill erased, a field cut off mid-instruction. The user in front of the machine sees a blank or truncated screen while every log and every gate reads green.

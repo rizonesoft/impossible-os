@@ -188,6 +188,8 @@ title: "TODO-16 -- Kernel Notification Facility"
 
 ## 7. Coalescing and Payload Retention
 
+**Release:** later
+
 - [x] Level-triggered coalescing (default): a slow subscriber's poll collapses a burst to the latest `(pending_prev, latest)`; intermediate updates are counted, not delivered. Edge-triggered "deliver every update" mode deferred (Deferred stamp).
 - [x] Retain last payload for query-after-miss: kernel-private `knf_query_last_kernel` returns retained payload + stamp (WNF too-small shape). Kernel-only; user exposure + redaction owned by the WNF query surface.
 - [x] Bounded per-subscriber missed-update counter: `knf_subscriber.missed` (saturating at `UINT64_MAX`, bumped under the lock when a publish coalesces over an unread pending) + read-and-reset `knf_subscription_missed_count`.
@@ -216,6 +218,8 @@ title: "TODO-16 -- Kernel Notification Facility"
 ---
 
 ## 8. Native WNF-Compatible Syscall Surface
+
+**Release:** later
 
 - [ ] Reserve SSDT entries for `NtCreateWnfStateName`, `NtUpdateWnfStateData`, `NtQueryWnfStateData`, `NtSubscribeWnfStateChange`, `NtUnsubscribeWnfStateChange`, and `NtDeleteWnfStateData`.
 - [ ] Provide compatibility structs with explicit little-endian fields.
@@ -252,6 +256,8 @@ title: "TODO-16 -- Kernel Notification Facility"
 ---
 
 ## 10. Unit/Boot Tests
+
+**Release:** later
 
 - [/] Kernel tests: create/publish/query, coalescing, missed-sequence, retention, mode/trace flags, and diagnostics all ship in the 25-suite `test_knf` (TEST_CAT_KNF). ACL-denied publish + wait-wakeup deferred (Deferred stamps).
 - [/] Boot test: publish `System/ShellReady`, a service-manager subscriber wakes once. Deferred: needs waitable user subscriptions + the service manager (Deferred stamp).

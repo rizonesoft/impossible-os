@@ -55,6 +55,8 @@ title: "TODO-08 -- Core Built-in Driver Enhancements"
 
 ## 1. PCI Enhanced Config Space (ECAM)
 
+**Release:** 1
+
 Read the ACPI MCFG table to find the PCIe ECAM base address. Map the region and implement `pci_read_config32_ext(bus, dev, fn, reg)` / `pci_write_config32_ext(...)` using MMIO at `ecam_base + ((bus << 20) | (dev << 15) | (fn << 12) | reg)`. Fall back to legacy I/O CF8/CFC for buses not in the MCFG table.
 
 **Files:** `src/kernel/drivers/pci.c`, `include/kernel/drivers/pci.h`
@@ -72,6 +74,8 @@ Read the ACPI MCFG table to find the PCIe ECAM base address. Map the region and 
 
 ## 2. PCIe Capability Chain Scanner
 
+**Release:** 1
+
 Walk the PCI standard capability list (pointer at config offset 0x34) and the PCIe extended capability list (starting at 0x100 in ECAM space). Expose `pci_find_capability(dev, cap_id)` and `pcie_find_extended_capability(dev, ext_cap_id)` returning the offset of the matching capability structure, or 0 if absent. Decode the PCIe Link Status register.
 
 **Files:** `src/kernel/drivers/pci.c`, `include/kernel/drivers/pci.h`
@@ -85,6 +89,8 @@ Walk the PCI standard capability list (pointer at config offset 0x34) and the PC
 - [ ] Commit: `"drivers: PCIe capability chain scanner -- pci_find_capability, pcie_find_extended_capability, link speed"`
 
 ## 3. MSI / MSI-X Interrupt Support
+
+**Release:** 1
 
 Enable Message Signalled Interrupts for PCIe devices. MSI writes a single `uint32_t` to a LAPIC-format address; MSI-X writes per-entry tables in device MMIO BAR space. Both eliminate shared legacy INTx pins and are required for multi-queue NVMe and high-bandwidth NICs.
 
@@ -113,6 +119,8 @@ Enable Message Signalled Interrupts for PCIe devices. MSI writes a single `uint3
 
 ## 4. HPET Timer Driver
 
+**Release:** 1
+
 Map the HPET MMIO registers from the ACPI HPET table base address. Parse the capabilities register for comparator count and `COUNTER_CLK_PERIOD`. Enable the main counter. Expose `hpet_read_ns()` returning monotonic nanoseconds. Use HPET as the reference clock for LAPIC timer calibration, replacing the hardcoded ICR.
 
 **Files:** `src/kernel/drivers/hpet.c` (new), `include/kernel/drivers/hpet.h` (new)
@@ -131,6 +139,8 @@ Map the HPET MMIO registers from the ACPI HPET table base address. Parse the cap
 - [ ] Commit: `"drivers: HPET timer -- MMIO map, hpet_read_ns(), LAPIC calibration reference"`
 
 ## 5. NVMe Storage Driver (Built-in)
+
+**Release:** 1
 
 Port from SerenityOS BSD-2 (`Kernel/Devices/Storage/NVMe/`) and adapt to the Impossible OS driver model. Detect PCI class `0x01/0x08/0x02`, map BAR0 MMIO, initialise Admin Queue, run Identify commands, create one I/O Queue pair, and register the namespace via `blkdev_register`. Must complete before IXFS mounts.
 
@@ -161,6 +171,8 @@ Port from SerenityOS BSD-2 (`Kernel/Devices/Storage/NVMe/`) and adapt to the Imp
 - [ ] Commit: `"drivers: NVMe 1.4 built-in driver -- Admin+IO queues, Identify, read/write, blkdev_register"`
 
 ## 6. PCIe Hot-Plug
+
+**Release:** 1
 
 Subscribe to the Hot-Plug interrupt via the PCIe Slot Control register. On a Presence Detect Changed event, scan the downstream port for a new device or mark the departed device removed. Call `driver_probe_all()` for newly arrived devices to trigger driver `probe()`.
 

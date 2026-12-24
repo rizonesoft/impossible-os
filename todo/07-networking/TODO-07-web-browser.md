@@ -58,6 +58,8 @@ title: "TODO-07 -- Web Browser"
 
 ## 1. Text-Only Browser
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-01` §9 has brought it and it is shown to work.
@@ -67,6 +69,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 2. HTML Parser + DOM Tree
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-01` §9 has brought it and it is shown to work.
@@ -75,6 +79,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: browser brings HTML Parser + DOM Tree"`
 
 ## 3. Tab Management
+
+**Release:** later
 
 **Design:** [`controls.md#tabs`](../../docs/design/controls.md#tabs)
 
@@ -87,6 +93,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 4. Block / Inline Layout Engine
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-01` §9 has brought it and it is shown to work.
@@ -95,6 +103,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: browser brings Block / Inline Layout Engine"`
 
 ## 5. Image Loading in Browser
+
+**Release:** later
 
 **Moved:** browser
 
@@ -105,6 +115,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 6. CSS Parser + Style Engine
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-01` §9 has brought it and it is shown to work.
@@ -114,6 +126,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 
 ## 7. JavaScript Stub
 
+**Release:** later
+
 **Moved:** browser
 
 Built in Browser, where the items of this section are kept in `docs/os-roadmap`. The section keeps its place here and stays open until `11-apps/TODO-01` §9 has brought it and it is shown to work.
@@ -122,6 +136,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: browser brings JavaScript Stub"`
 
 ## 8. Bookmarks Manager
+
+**Release:** later
 
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog), [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus)
 
@@ -133,6 +149,8 @@ Built in Browser, where the items of this section are kept in `docs/os-roadmap`.
 - [ ] Commit: `"imports: browser brings Bookmarks Manager"`
 
 ## 9. Download Manager
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#progress`](../../docs/design/controls.md#progress), [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
@@ -147,6 +165,8 @@ What is this OS's own work stays here:
 - [ ] Commit: `"imports: browser brings Download Manager"`
 
 ## 10. Privacy + Security
+
+**Release:** later
 
 **Moved:** browser
 

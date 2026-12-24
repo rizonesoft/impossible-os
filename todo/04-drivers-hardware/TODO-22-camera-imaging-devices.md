@@ -43,11 +43,15 @@ title: "TODO-22 -- Camera, Video Capture & Imaging Devices"
 
 ## 1. Camera Class API and Buffer Model
 
+**Release:** later
+
 - [ ] Define `camera_device_t`, frame formats, controls, streaming states, and buffer queues.
 - [ ] Use pinned pages or DMA-safe buffers with explicit ownership.
 - [ ] Commit: `"drivers/camera: class API and buffers"`
 
 ## 2. USB UVC Discovery and Controls
+
+**Release:** later
 
 - [ ] Detect UVC interfaces and parse VideoControl descriptors.
 - [ ] Expose brightness, contrast, focus, exposure, and privacy controls.
@@ -55,11 +59,15 @@ title: "TODO-22 -- Camera, Video Capture & Imaging Devices"
 
 ## 3. UVC Streaming and Frame Formats
 
+**Release:** later
+
 - [ ] Support uncompressed YUY2 and MJPEG baseline.
 - [ ] Schedule isochronous transfers through USB core.
 - [ ] Commit: `"drivers/camera: UVC streaming"`
 
 ## 4. Privacy LED and Switch Enforcement
+
+**Release:** later
 
 - [ ] Require LED-on before streaming when hardware exposes LED control.
 - [ ] Honor hardware privacy switch and report blocked state.
@@ -67,11 +75,15 @@ title: "TODO-22 -- Camera, Video Capture & Imaging Devices"
 
 ## 5. MIPI/IPU Boundary
 
+**Release:** later
+
 - [ ] Document unsupported/limited state for IPU3/IPU6 and vendor firmware needs.
 - [ ] Add detection stubs and Device Manager messaging.
 - [ ] Commit: `"drivers/camera: laptop IPU boundary"`
 
 ## 6. Capture Devices
+
+**Release:** later
 
 - [ ] Support USB HDMI grabbers that expose UVC.
 - [ ] Add frame drop and bandwidth diagnostics.
@@ -79,11 +91,15 @@ title: "TODO-22 -- Camera, Video Capture & Imaging Devices"
 
 ## 7. Scanner Class
 
+**Release:** later
+
 - [ ] Detect USB scanner class devices where feasible.
 - [ ] Define driver-layer scan request and image buffer contract.
 - [ ] Commit: `"drivers/imaging: scanner class boundary"`
 
 ## 8. Permissions and Audit
+
+**Release:** later
 
 - [ ] Gate camera stream start through security policy.
 - [ ] Emit audit events for first use and denied access.
@@ -91,11 +107,15 @@ title: "TODO-22 -- Camera, Video Capture & Imaging Devices"
 
 ## 9. Diagnostics
 
+**Release:** later
+
 - [ ] Add Device Manager camera details, active client, firmware, format, and privacy state.
 - [ ] Add BlackBox privacy violation records.
 - [ ] Commit: `"drivers/camera: diagnostics"`
 
 ## 10. Tests
+
+**Release:** later
 
 - [ ] QEMU/USB fixture for descriptor parsing.
 - [ ] Bare-metal USB webcam matrix.

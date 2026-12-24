@@ -52,6 +52,8 @@ title: "TODO-01 -- TCP Protocol & Network Infrastructure"
 
 ## 1. TCP Header + Checksum
 
+**Release:** 1
+
 Define `struct tcp_header`. Declare TCP flag constants. Implement the TCP pseudo-header checksum. Route `IP_PROTO_TCP` in `ipv4_handle()`.
 
 **Files:** `src/kernel/net/tcp.c` (new), `include/kernel/net/net.h` (extend)
@@ -73,6 +75,8 @@ Define `struct tcp_header`. Declare TCP flag constants. Implement the TCP pseudo
 
 ## 2. TCP Connection State Machine
 
+**Release:** 1
+
 Implement `struct tcp_connection` with a 32-connection table. Drive all 11 RFC 793 states. Handle SYN, SYN+ACK, ACK, FIN, RST on both active and passive sides.
 
 **Files:** `src/kernel/net/tcp.c` (extend), `include/kernel/net/net.h` (extend)
@@ -89,6 +93,8 @@ Implement `struct tcp_connection` with a 32-connection table. Drive all 11 RFC 7
 - [ ] Commit: `"net/tcp: 11-state RFC 793 machine, 32-slot connection table, SYN/ACK/FIN/RST transitions"`
 
 ## 3. TCP API
+
+**Release:** 1
 
 Expose `tcp_connect()`, `tcp_send()`, `tcp_recv()`, `tcp_close()`. Allocate ephemeral source ports from the range 49152–65535. Wire `tcp_recv()` to the per-connection 4 KiB ring buffer filled by `tcp_handle()`.
 
@@ -108,6 +114,8 @@ Expose `tcp_connect()`, `tcp_send()`, `tcp_recv()`, `tcp_close()`. Allocate ephe
 
 ## 4. TCP Robustness
 
+**Release:** 1
+
 Retransmission timer (1 s, exponential backoff, 3 retries). Sequence window validation. RST abort. Nagle's algorithm. Congestion window slow-start. Out-of-order segment hold queue.
 
 **Files:** `src/kernel/net/tcp.c` (extend)
@@ -124,6 +132,8 @@ Retransmission timer (1 s, exponential backoff, 3 retries). Sequence window vali
 - [ ] Commit: `"net/tcp: retransmit 1s/3x backoff, window validation, Nagle 200ms, slow-start cwnd, OOO 4-slot"`
 
 ## 5. Network Interface Manager
+
+**Release:** 1
 
 Replace the single global `net_cfg` with `struct net_interface` and `netif_register/get_default/set_ip/get_by_name`. Maintain backward compatibility via a `netif_get_default()` shim.
 
@@ -147,6 +157,8 @@ Replace the single global `net_cfg` with `struct net_interface` and `netif_regis
 
 ## 6. Loopback Interface
 
+**Release:** 1
+
 Register a virtual `lo` interface. Detect `127.0.0.0/8` in `ipv4_send()` and short-circuit directly to `ipv4_handle()` without touching the NIC.
 
 **Files:** `src/kernel/net/netif.c` (extend), `src/kernel/net/ip.c` (extend)
@@ -162,6 +174,8 @@ Register a virtual `lo` interface. Detect `127.0.0.0/8` in `ipv4_send()` and sho
 - [ ] Commit: `"net: loopback interface lo -- 127/8 short-circuit in ipv4_send, loopback_tx → ipv4_handle direct"`
 
 ## 7. Stateful Connection Tracking
+
+**Release:** 1
 
 Hash table keyed on `(src_ip, src_port, dst_ip, dst_port)`. Create entries on outbound SYN and outbound UDP. Auto-allow inbound packets that match an established entry. Expire on FIN/RST (TCP) or timeout (UDP 60 s, TCP 300 s).
 

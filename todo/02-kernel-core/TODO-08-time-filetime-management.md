@@ -537,6 +537,9 @@ The NTP protocol client (network stack TODO) needs a kernel interface to correct
 ---
 
 ## 18. Clocksource Quality Watchdog
+
+**Release:** later
+
 Continuously cross-check the active monotonic clock source against a reference and demote a drifting source (an unstable TSC) to HPET/PMTMR, matching Linux `clocksource.c` (watchdog ~every 0.5 s, "Marking TSC unstable") and the Win11 HAL silent demotion. Replaces the boot-time `platform_is_tcg()` gate in `timer_hal_init()`. Split out of §2 by the gap-audit + design review.
 
 - [x] Boot-time source qualification (design review [H]): `mono_source_qualify()` rejects an implausible-frequency candidate so `mono_clock_init()` selects the highest-priority QUALIFIED source by measurement, not a platform guess.
@@ -602,6 +605,9 @@ Apply the stored NTP frequency/slew correction (from §17 `ke_ntp_adjtime`) to t
 ---
 
 ## 20. CMOS RTC Time Basis: UTC or Local (RealTimeIsUniversal)
+
+**Release:** 1
+
 > **Spawned-by:** root -- from the review of `01-boot-platform/TODO-03-bootloader-error-recovery.md` section 25 (Astra round 27), a different file.
 
 The boot wall clock reads only the CMOS RTC and publishes it as UTC (no firmware GetTime after ExitBootServices: a call that never returns has nothing behind it, todo/answers.md Q81). A machine whose CMOS keeps local civil time, the Windows default, then runs offset by its zone. Windows reads the RTC as local unless `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\RealTimeIsUniversal` is 1; Linux reads it as UTC unless `/etc/adjtime` says LOCAL.
@@ -617,6 +623,9 @@ The boot wall clock reads only the CMOS RTC and publishes it as UTC (no firmware
 ---
 
 ## 21. CMOS RTC Read: Coherent, Validated, Century-Safe Wall-Clock Seed
+
+**Release:** 1
+
 > **Spawned-by:** root -- moved out of `01-boot-platform/TODO-03-bootloader-error-recovery.md` section 25 (rounds 26-29), whose recovery history no longer reads any clock (todo/answers.md Q81).
 
 The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off the boot path). Shipped with that move (commits 2f3e150a0, 5efee03e0): `rtc_snapshot` (two matching full reads, each after update-in-progress clears, four tries, injectable reader), `rtc_decode_raw` (12-hour PM before decode, BCD digit check, 24-hour bit 7 invalid, status B SET refused), one locked index/data transaction per register with the NMI gate bit clear, and a release-flavor build of `rtc.c`. Open, from Astra round 29 of the old home:
@@ -749,6 +758,8 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 > **Quality reviewed:** 2026-12-10 | Astra from base `03816dab0`: plan, rounds until the spiral stop (its findings are section 24), performance at `efc04c177` (none), completion at `261289e22` (1 P2 and 1 P3, fixed), reconciliation at `efc04c177` (one P3, a comment, in section 24) | scope: kernel-code-quality
 
 ## 23. Accurate Timer Calibration
+
+**Release:** 1
 
 > **Spawned-by:** root
 

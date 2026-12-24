@@ -53,6 +53,8 @@ title: "TODO-07 -- Device Manager & Driver Diagnostics"
 
 ## 1. PCI Device Registry
 
+**Release:** 1
+
 During `pci_scan()`, populate a static `pci_device_db[]` array with one entry per found device: BDF, vendor/device/class IDs, BAR addresses, IRQ vector, and bound driver name. Provide iteration and lookup APIs. Retrofit `pci_find_device()` to search the registry.
 
 **Files:** `src/kernel/drivers/pci.c` (extend), `include/kernel/drivers/pci.h` (extend)
@@ -67,6 +69,8 @@ During `pci_scan()`, populate a static `pci_device_db[]` array with one entry pe
 - [ ] Commit: `"drivers: PCI device registry -- pci_device_db[], pci_bind_driver, pci_enumerate_devices"`
 
 ## 2. Embedded PCI ID Database
+
+**Release:** later
 
 Embed a compact binary lookup table of the top-2000 PCI vendor/device IDs by market share (~60 KiB). Provide `pci_vendor_name(vid)` and `pci_device_name(vid, did)` returning static strings.
 
@@ -85,6 +89,8 @@ Embed a compact binary lookup table of the top-2000 PCI vendor/device IDs by mar
 
 ## 3. Live Interrupt Counter
 
+**Release:** later
+
 Maintain a per-IRQ-vector `irq_count[]` (u64) array incremented in each IDT stub. Track `irq_last_ns[]` timestamps. `irq_rate(vec)` computes interrupts-per-second over a 1-second sliding window. Match `NtQuerySystemInformation(SystemInterruptInformation)` semantics.
 
 **Files:** `src/kernel/irq_stats.c` (new), `include/kernel/irq_stats.h` (new); IDT stubs in `src/kernel/idt.c` or equivalent (extend)
@@ -102,6 +108,8 @@ Maintain a per-IRQ-vector `irq_count[]` (u64) array incremented in each IDT stub
 
 ## 4. Driver Health Registry
 
+**Release:** later
+
 Provide a global `driver_health_map` where each driver reports `DRIVER_HEALTH_OK`, `DRIVER_HEALTH_WARN`, or `DRIVER_HEALTH_ERROR`. Updated in probe and error-handling paths. Device Manager reads health per device to display status badges.
 
 **Files:** `src/kernel/driver_health.c` (new), `include/kernel/driver_health.h` (new)
@@ -115,6 +123,8 @@ Provide a global `driver_health_map` where each driver reports `DRIVER_HEALTH_OK
 - [ ] Commit: `"kernel: driver health registry -- driver_health_set/get, OK/WARN/ERROR badges"`
 
 ## 5. `/sys/devices` + `/sys/interrupts` VFS Files
+
+**Release:** later
 
 Register two read-only VFS files under `/sys/` that expose `pci_device_db[]` and `irq_stats_snapshot()` in human-readable tabular format.
 
@@ -133,6 +143,8 @@ Register two read-only VFS files under `/sys/` that expose `pci_device_db[]` and
 
 ## 6. `lspci` / `lsusb` Shell Commands
 
+**Release:** later
+
 Implement `lspci` and `lsusb` as built-in shell commands outputting Linux-compatible tabular format. Suitable for diagnostic scripts and headless environments.
 
 **Files:** `src/shell/cmd_lspci.c` (new), `src/shell/cmd_lsusb.c` (new)
@@ -145,6 +157,8 @@ Implement `lspci` and `lsusb` as built-in shell commands outputting Linux-compat
 - [ ] Commit: `"shell: lspci + lsusb -- PCI device registry + USB topology, Linux-compatible format"`
 
 ## 7. Device Manager GUI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -166,6 +180,8 @@ Build the Device Manager window: a tree view of PCI devices grouped by class, wi
 
 ## 8. USB Device Tree Integration
 
+**Release:** later
+
 Walk the `usb_device_t` list (populated by TODO-10 xHCI/EHCI drivers) and display the hub topology under a "Universal Serial Bus Controllers" tree node in Device Manager. Show class driver name for each USB device.
 
 **Files:** `src/desktop/devmgr.c` (extend §7), `src/kernel/drivers/usb_hub.c` (extend -- expose `usb_device_list`)
@@ -181,6 +197,8 @@ Walk the `usb_device_t` list (populated by TODO-10 xHCI/EHCI drivers) and displa
 - [ ] Commit: `"desktop: Device Manager USB tree -- hub topology, class driver name, hot-plug refresh"`
 
 ## 9. `SetupDiGetClassDevs` / `SetupDiEnumDeviceInfo` Win32 API
+
+**Release:** later
 
 Implement the Win32 `SetupDi` device enumeration API surface so applications can query installed devices by class GUID, enumerate `SP_DEVINFO_DATA` records, and retrieve device properties (driver name, hardware ID).
 
@@ -200,6 +218,8 @@ Implement the Win32 `SetupDi` device enumeration API surface so applications can
 - [ ] Commit: `"win32: SetupDiGetClassDevs/EnumDeviceInfo -- PCI registry wrapper, DEVPKEY properties"`
 
 ## 10. Driver Unload / Reload
+
+**Release:** later
 
 Expose "Unload Driver" and "Reload Driver" actions in the Device Manager context menu. Calls `module_unload(name)` → driver `remove()` → frees module memory. Reload calls `driver_probe_all()` to re-bind any unbound device.
 

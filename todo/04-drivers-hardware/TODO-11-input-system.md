@@ -53,6 +53,8 @@ title: "TODO-11 -- Input System Enhancement"
 
 ## 1. Keyboard Layout System
 
+**Release:** 1
+
 Define `kbd_layout_t` -- a fixed structure of 128-entry arrays for normal, shift, and AltGr planes, plus up to 32 dead-key entries. `kbd_set_layout(code)` hot-swaps the active layout and persists to Registry.
 
 **Files:** `include/kernel/drivers/kbd_layout.h` (new), `src/kernel/drivers/keyboard.c`, `src/kernel/drivers/kbd_layouts/` (new directory)
@@ -66,6 +68,8 @@ Define `kbd_layout_t` -- a fixed structure of 128-entry arrays for normal, shift
 - [ ] Commit: `"drivers: keyboard layout system -- kbd_layout_t, kbd_set_layout, codepoint translation"`
 
 ## 2. Built-in Layouts -- en-US, en-GB, de-DE, fr-FR, es-ES, Dvorak
+
+**Release:** 1
 
 Populate six `kbd_layout_t` instances with correct normal/shift/AltGr codepoints and dead-key entries. All registered at kernel init via `kbd_register_layout()`.
 
@@ -82,6 +86,8 @@ Populate six `kbd_layout_t` instances with correct normal/shift/AltGr codepoints
 
 ## 3. UTF-8 / Unicode Codepoint Output
 
+**Release:** 1
+
 Add `utf8_encode(cp, buf)` / `utf8_decode(buf, &cp)` helper functions. All keyboard output flows through `utf8_encode`; font rendering (`stb_truetype`) already takes codepoints -- wire the translation chain together.
 
 **Files:** `include/kernel/unicode.h` (new), `src/kernel/unicode.c` (new), `src/kernel/drivers/keyboard.c`
@@ -96,6 +102,8 @@ Add `utf8_encode(cp, buf)` / `utf8_decode(buf, &cp)` helper functions. All keybo
 
 ## 4. Dead Key Compose
 
+**Release:** 1
+
 Track a `pending_dead_cp` codepoint in keyboard state. When a dead key is struck, store its codepoint. On the next non-modifier key, look up `(dead_cp, base_cp)` in the active layout's `deadkeys[]` table; emit the composed codepoint or -- on miss -- emit the dead character followed by the base character.
 
 **Files:** `src/kernel/drivers/keyboard.c`, `include/kernel/drivers/keyboard.h`
@@ -108,6 +116,8 @@ Track a `pending_dead_cp` codepoint in keyboard state. When a dead key is struck
 - [ ] Commit: `"drivers: dead key compose -- pending_dead_cp, (dead, base, composed) triple lookup, double-emit fallback"`
 
 ## 5. PS/2 Packet Resync
+
+**Release:** 1
 
 Every PS/2 mouse packet byte 0 has bit 3 always set. Validate this on each packet boundary. On failure, discard bytes one-by-one (re-scan mode) until sync is re-established. Track sync loss count as a diagnostic counter.
 
@@ -125,6 +135,8 @@ Every PS/2 mouse packet byte 0 has bit 3 always set. Validate this on each packe
 
 ## 6. PS/2 Intellimouse Scroll Wheel (ID 3)
 
+**Release:** 1
+
 Send the magic rate sequence (200→100→80 Hz) to the PS/2 mouse to unlock Intellimouse extension (ID 3). Switch to 4-byte packet parsing. Deliver the scroll delta as `WM_SCROLL` to the focused window.
 
 **Files:** `src/kernel/drivers/mouse.c`, `include/kernel/drivers/mouse.h`
@@ -137,6 +149,8 @@ Send the magic rate sequence (200→100→80 Hz) to the PS/2 mouse to unlock Int
 - [ ] Commit: `"drivers: PS/2 Intellimouse scroll wheel -- magic init, 4-byte packet, WM_SCROLL"`
 
 ## 7. Explorer 5-Button Extension (ID 4)
+
+**Release:** 1
 
 **Design:** n/a -- a hardware button event path; it draws nothing
 
@@ -153,6 +167,8 @@ A second magic sequence (200→200→80 Hz) after the ID-3 sequence upgrades to 
 
 ## 8. Mouse Acceleration + Sensitivity
 
+**Release:** 1
+
 Apply a configurable 16.16 fixed-point polynomial acceleration curve to relative delta inputs. Skip for absolute sources (VirtIO tablet, VBox absolute). Expose `MouseSensitivity` (0–200, default 100) in Registry; 100 = 1× multiplier, 200 = 2×.
 
 **Files:** `src/kernel/drivers/mouse_accel.c` (new), `include/kernel/drivers/mouse_accel.h` (new), `src/kernel/drivers/mouse.c`
@@ -165,6 +181,8 @@ Apply a configurable 16.16 fixed-point polynomial acceleration curve to relative
 - [ ] Commit: `"drivers: mouse acceleration -- 16.16 fixed-point curve, sensitivity Registry, absolute bypass"`
 
 ## 9. Raw Input Grab API
+
+**Release:** later
 
 `mouse_raw_grab(task)` hides the system cursor and routes all mouse deltas directly to the grabbing task as `WM_INPUT` messages. Required for first-person games and 3D viewport control. Release is triggered by the task or by ESC/Alt+F4 policy.
 
@@ -182,6 +200,8 @@ Apply a configurable 16.16 fixed-point polynomial acceleration curve to relative
 - [ ] Commit: `"drivers: raw input grab -- WM_INPUT, cursor hide, task ownership, SYS_MOUSE_GRAB"`
 
 ## 10. Layout Switching -- Win+Space, Tray Indicator
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar), [`shell.md#context-menus`](../../docs/design/shell.md#context-menus)
 
@@ -203,6 +223,8 @@ Win+Space cycles through installed layouts. The taskbar layout button (three-let
 - [ ] Commit: `"drivers: keyboard layout switching -- Win+Space cycle, WM_INPUT_LAYOUT_CHANGED, tray indicator"`
 
 ## 11. Sticky Keys + Typematic Rate
+
+**Release:** 1
 
 Sticky Keys activates after 5 rapid consecutive Shift presses (< 500 ms each); modifier keys are latched until the next non-modifier key. PS/2 typematic delay and rate are programmed via command `0xF3` and configurable via Registry.
 

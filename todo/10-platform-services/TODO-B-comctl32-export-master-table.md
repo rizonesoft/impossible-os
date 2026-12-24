@@ -37,6 +37,8 @@ Every **named** `comctl32.dll` export that appears on a shipping Windows 11 mach
 
 ## Implementation Order
 
+**Release:** later
+
 | Order | Deliverable                                                                                                   | Status |
 | ----- | ------------------------------------------------------------------------------------------------------------- | ------ |
 | 1     | Tier 1 rows kept in sync with PE loader + `TODO-08` when `comctl32` is wired                                  | [ ]    |

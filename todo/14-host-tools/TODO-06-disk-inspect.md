@@ -53,6 +53,9 @@ $ disk-inspect build/system-disk.img
 ---
 
 ## 1. GPT Partition Table Parser
+
+**Release:** later
+
 Read and display GPT header, partition entries, type GUIDs.
 
 - [ ] Reuse `tools/bootimg/bootimg.py inspect`, which already lists every GPT partition (name, type GUID, filesystem, label, size, LBA range) for raw/VHD/VHDX/VDI/ISO images, instead of writing a second GPT reader
@@ -62,6 +65,9 @@ Read and display GPT header, partition entries, type GUIDs.
 - [ ] Display: formatted table with sizes and filesystem types
 
 ## 2. IXFS Superblock + Inode Inspector
+
+**Release:** later
+
 Parse IXFS metadata and display detailed inode information.
 
 - [ ] Read superblock: magic, version, block size, counts
@@ -70,6 +76,9 @@ Parse IXFS metadata and display detailed inode information.
 - [ ] Validate: check for inconsistencies (size vs extent coverage)
 
 ## 3. Directory Listing
+
+**Release:** later
+
 Browse the IXFS directory tree.
 
 - [ ] `ls /path` -- list directory entries with type, inode, size
@@ -78,6 +87,9 @@ Browse the IXFS directory tree.
 - [ ] `stat /path` -- detailed inode info for a path
 
 ## 4. Hex Dump and Raw Sector Read
+
+**Release:** later
+
 Low-level inspection of raw disk data.
 
 - [ ] `hexdump inode offset length` -- hex dump of file data
@@ -86,6 +98,9 @@ Low-level inspection of raw disk data.
 - [ ] `bitmap` -- display block allocation bitmap (visual)
 
 ## 5. Interactive Shell
+
+**Release:** later
+
 REPL for browsing without restarting the tool.
 
 - [ ] Command loop with prompt: `disk-inspect>`

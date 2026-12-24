@@ -51,6 +51,8 @@ title: "TODO-02 -- Event Viewer (Log Viewer)"
 
 ## 1. Console-Mode Log Viewer
 
+**Release:** later
+
 **Design:** n/a -- no desktop UI surface (developer tooling, data export, CLI or device plumbing)
 
 Text-based event log reader -- works before GUI is needed.
@@ -66,6 +68,8 @@ Text-based event log reader -- works before GUI is needed.
 ---
 
 ## 2. GUI Event Viewer
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -86,6 +90,8 @@ Graphical version with filterable table.
 ---
 
 ## 3. Live Tail and Auto-Refresh
+
+**Release:** later
 
 **Design:** [`controls.md#button`](../../docs/design/controls.md#button)
 

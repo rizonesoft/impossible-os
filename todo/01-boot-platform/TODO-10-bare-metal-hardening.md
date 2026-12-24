@@ -1143,6 +1143,8 @@ Both defects predate §21 and neither is created by it: the async timeout has fa
 
 ## 28. Cross-Boot Evidence Durability Across a Hardware Reset (from the §23 review)
 
+**Release:** later
+
 **Needs:** bare-metal
 
 > **Spawned-by:** §23 (review)
@@ -1402,6 +1404,8 @@ So the original concern is still open, and it moved rather than closed. It is a 
 ---
 
 ## 33. Kernel IDT Before Phase 0 Reclaims Loader Memory
+
+**Release:** 1
 
 > **Spawned-by:** root
 

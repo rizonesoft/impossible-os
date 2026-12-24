@@ -360,6 +360,8 @@ This is the refinement step: test the workflow itself.
 
 ## 10. CLAUDE.md Under 50 KB
 
+**Release:** later
+
 > **Spawned-by:** root
 
 > **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"

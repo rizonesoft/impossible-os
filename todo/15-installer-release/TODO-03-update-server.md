@@ -71,6 +71,8 @@ and Cloudflare R2 -- no live server to maintain.
 
 ## 1. Version Manifest API
 
+**Release:** 1
+
 **Hosting:** GitHub Pages (`gh-pages` branch of `rizonesoft/impossible-os-updates`)
 **URL:** `GET https://impossible-os.dev/api/version?channel=<channel>`
 
@@ -104,6 +106,8 @@ and Cloudflare R2 -- no live server to maintain.
 
 ## 2. CDN & Hosting
 
+**Release:** 1
+
 **Sources:** GitHub Releases (disk images, ISO ≤ 2 GB), Cloudflare R2 free tier (IPKG packages)
 
 - [ ] **`scripts/upload-release.sh <version>`**:
@@ -118,6 +122,8 @@ and Cloudflare R2 -- no live server to maintain.
 ---
 
 ## 3. Release Promotion Pipeline
+
+**Release:** 1
 
 > Every CI green build auto-lands on `dev`; humans promote to `beta` then `stable`.
 
@@ -143,6 +149,8 @@ and Cloudflare R2 -- no live server to maintain.
 ---
 
 ## 4. IPKG Package Repository
+
+**Release:** later
 
 **URL:** `GET https://pkg.impossible-os.dev/index.json`
 
@@ -177,6 +185,8 @@ and Cloudflare R2 -- no live server to maintain.
 
 ## 5. Package Submission
 
+**Release:** later
+
 **Mechanism:** GitHub PR to `rizonesoft/impossible-os-packages` repository
 
 - [ ] **`ipkg-sign <package.ipkg> <private_key_path>`** (host tool `tools/ipkg_sign.c`):
@@ -197,6 +207,8 @@ and Cloudflare R2 -- no live server to maintain.
 ---
 
 ## 6. Update Delta Packages
+
+**Release:** later
 
 > File-level delta: find changed files between two versions, package them into a small
 > `.zip` with a `delta.ini` manifest. 10–50× smaller than a full image update for minor
@@ -232,6 +244,8 @@ and Cloudflare R2 -- no live server to maintain.
 
 ## 7. Telemetry Pipeline
 
+**Release:** later
+
 > Server-side receiver only. On-OS sender (`telemetry_record_event`, privacy.cpl,
 > `Telemetry=0` default) is specced in `10-platform-services/TODO-12 §10`.
 
@@ -251,6 +265,8 @@ and Cloudflare R2 -- no live server to maintain.
 ---
 
 ## 8. Status Page
+
+**Release:** later
 
 **URL:** `https://status.impossible-os.dev/` -- static site, GitHub Pages
 

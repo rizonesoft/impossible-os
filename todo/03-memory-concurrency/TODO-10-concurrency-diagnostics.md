@@ -61,6 +61,8 @@ title: "TODO-10 -- Concurrency & Memory Diagnostics"
 
 ## 1. Thread Stack Guard Pages
 
+**Release:** 1
+
 Map a `PROT_NONE` page immediately below each thread's stack at `thread_create()` time. The page fault handler checks whether the faulting address is in any thread's guard range; if so, it panics cleanly with thread name and stack pointer rather than silently corrupting adjacent memory.
 
 **Files:** `src/kernel/sched/sched.c`, `src/kernel/mm/vmm.c`, `include/kernel/mm/vmm.h`
@@ -78,6 +80,8 @@ Map a `PROT_NONE` page immediately below each thread's stack at `thread_create()
 
 ## 2. Preemption Count -- Debug Extensions
 
+**Release:** 1
+
 Extend the `preempt_disable()` / `preempt_enable()` definition from `TODO-08 §2` with debug-mode assertions, a nesting depth cap, and documentation of the interaction with lockdep and KCSAN (both of which call `preempt_disable()` internally to prevent races during their shadow-memory checks).
 
 **Files:** `include/kernel/sched/task.h`, `src/kernel/sched/sched.c`
@@ -94,6 +98,8 @@ Extend the `preempt_disable()` / `preempt_enable()` definition from `TODO-08 §2
 
 ## 3. Heap Canaries + SLAB Red Zones
 
+**Release:** 1
+
 Place a magic-word canary at the end of every `kmalloc` block; validate it on `kfree`. For SLAB caches, map a `PROT_NONE` red-zone page after each object's backing physical pages. Both mechanisms are gated on `KMALLOC_DEBUG` and catch out-of-bounds writes at free time rather than silently propagating corruption.
 
 **Files:** `src/kernel/mm/heap.c`, `include/kernel/mm/heap.h`; SLAB: `src/kernel/mm/slab.c`
@@ -107,6 +113,8 @@ Place a magic-word canary at the end of every `kmalloc` block; validate it on `k
 - [ ] Commit: `"mm: heap canaries + SLAB red zones -- kmalloc canary, SLAB_POISON, guard page"`
 
 ## 4. Lock Dependency Validator (Lockdep)
+
+**Release:** 1
 
 Build a directed lock-class dependency graph at runtime. On every `mutex_lock`, `rwlock_write_lock`, and `spin_lock`, record the transition from each already-held lock class to the acquiring class. A DFS cycle check on this graph fires immediately -- before the thread sleeps -- with the full held-locks stack printed to the serial log and `/sys/locks`.
 
@@ -128,6 +136,8 @@ Build a directed lock-class dependency graph at runtime. On every `mutex_lock`, 
 
 ## 5. Kernel Watchdog Thread
 
+**Release:** 1
+
 A high-priority kernel thread checks per-CPU heartbeat counters every 5 seconds. If a CPU's counter has not advanced since the last check (indicating the PIT ISR has not fired -- a spinlock hold, infinite loop, or interrupt storm), the watchdog fires: logs to serial, draws a red banner on the framebuffer, and optionally panics or reboots per Registry configuration.
 
 **Files:** `src/kernel/sched/watchdog.c` (new), `include/kernel/sched/watchdog.h` (new)
@@ -146,6 +156,8 @@ A high-priority kernel thread checks per-CPU heartbeat counters every 5 seconds.
 
 ## 6. KCSAN -- Kernel Concurrency Sanitiser
 
+**Release:** 1
+
 Instrument every kernel memory read and write with `__tsan_read*` / `__tsan_write*` callbacks (via `-fsanitize=thread` adapted for freestanding). Each access checks a per-location shadow cell; a concurrent write without a common lock is reported with both access addresses, sizes, and call stacks. `READ_ONCE`, `WRITE_ONCE`, and `data_race()` annotations suppress known-benign races.
 
 **Files:** `src/kernel/mm/kcsan.c` (new), `include/kernel/mm/kcsan.h` (new)
@@ -163,6 +175,8 @@ Instrument every kernel memory read and write with `__tsan_read*` / `__tsan_writ
 - [ ] Commit: `"debug: KCSAN -- __tsan_read/write callbacks, shadow cells, data_race() suppressor"`
 
 ## 7. Graphical Deadlock Visualisation
+
+**Release:** 1
 
 **Design:** n/a -- a LOCKDEP-only debug overlay drawn straight to the framebuffer before the compositor; never shipped in a user build
 
@@ -184,6 +198,8 @@ When lockdep detects a cycle (§4), instead of a serial text dump, draw the depe
 
 ## 8. Named Lock Browser (`/sys/locks`)
 
+**Release:** 1
+
 Register every initialised synchronisation primitive in a global lock registry. Expose the registry as a `/sys/locks` VFS virtual file showing type, name, owner thread, waiter count, and hold time. A `locks` shell command reads and formats it; the Task Manager lock viewer panel queries the same file.
 
 **Files:** `src/kernel/sched/lock_registry.c` (new), `include/kernel/sched/lock_registry.h` (new), `src/kernel/fs/sysfs_locks.c` (new), `src/shell/cmd_locks.c` (new)
@@ -198,6 +214,8 @@ Register every initialised synchronisation primitive in a global lock registry. 
 - [ ] Commit: `"kernel: /sys/locks named lock browser -- registry, VFS file, locks shell command"`
 
 ## 9. KASAN -- Kernel Address Sanitiser
+
+**Release:** 1
 
 Map one shadow byte per 8 kernel heap bytes. `kmalloc` poisons shadow bytes as `KASAN_FREE` on free and `KASAN_ALLOC` on alloc. Any load or store to a poisoned address fires with a precise stack trace. Freed objects enter a per-CPU quarantine queue before their shadow bytes are cleared, catching use-after-free across the allocation/free boundary.
 
@@ -218,6 +236,8 @@ Map one shadow byte per 8 kernel heap bytes. `kmalloc` poisons shadow bytes as `
 - [ ] Commit: `"mm: KASAN -- 1:8 shadow memory, kmalloc intercept, quarantine, use-after-free detection"`
 
 ## 10. `/sys/mem` Unified Memory Observability
+
+**Release:** 1
 
 Aggregate statistics from PMM, SLAB, huge pages, compressed memory, and swap into a single `/sys/mem` VFS file readable by any process. A `memstats` shell command formats it. Win32 `GlobalMemoryStatusEx` and `NtQuerySystemInformation(SystemPerformanceInformation)` read from the same data source.
 

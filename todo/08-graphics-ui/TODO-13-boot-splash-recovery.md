@@ -49,6 +49,8 @@ title: "TODO-13 -- Boot Splash & F8 Recovery"
 
 ## 1. Boot Splash Renderer
 
+**Release:** 1
+
 **Design:** [`shell.md#boot-splash`](../../docs/design/shell.md#boot-splash)
 
 Extend existing `boot_splash.c` with: (a) `boot_splash_progress(uint8_t pct)`: a `THEME_SIZE_PROGRESS_BAR` (3 px) accent bar 48 px below the spinner, drawn ONLY in verbose boot (normal boot shows logo and spinner only, per `docs/design/shell.md#boot-splash`), (b) full 8-step fade-to-black in `boot_splash_finish()` using PIT delay between frames, (c) the logo mark from `os_logo.h` on black.
@@ -67,6 +69,8 @@ Extend existing `boot_splash.c` with: (a) `boot_splash_progress(uint8_t pct)`: a
 
 ## 2. Loading Spinner
 
+**Release:** 1
+
 **Design:** [`shell.md#boot-splash`](../../docs/design/shell.md#boot-splash)
 
 The arc ring spinner is fully implemented via `spinner.c` + `arc_ring.h`. This section confirms `spinner_draw_faded(uint8_t fade)` is integrated into the fade path, documents the existing API for implementors, and adds a `spinner_draw_faded` call-site in the fade loop from §1.
@@ -84,6 +88,8 @@ The arc ring spinner is fully implemented via `spinner.c` + `arc_ring.h`. This s
 
 ## 3. Build Pipeline
 
+**Release:** 1
+
 **Design:** [`shell.md#boot-splash`](../../docs/design/shell.md#boot-splash)
 
 The splash uses the canonical logo mark (`resources/brand/logo.svg`, spec in `docs/design/icons.md#the-logo-and-the-start-button`). Its rasters already exist: `resources/logo/os_logo_{16..256}.png` are rendered from the mark and `tools/convert_icon.py` generates `include/kernel/os_logo.h` / `src/kernel/os_logo.c`, with `OS_LOGO_FOR_HEIGHT()` picking 128 or 256 px. This section reuses that pipeline; it does not add a second logo source.
@@ -99,6 +105,8 @@ The splash uses the canonical logo mark (`resources/brand/logo.svg`, spec in `do
 - [ ] Commit: `"boot splash: draw the canonical logo mark from os_logo.h"`
 
 ## 4. Boot Progress Milestones
+
+**Release:** 1
 
 **Design:** [`shell.md#boot-splash`](../../docs/design/shell.md#boot-splash), [`controls.md#progress`](../../docs/design/controls.md#progress)
 
@@ -117,6 +125,8 @@ The splash uses the canonical logo mark (`resources/brand/logo.svg`, spec in `do
 - [ ] Commit: `"boot/splash: BOOT_MILESTONE_* constants, boot_splash_milestone(), wired into subsystem inits"`
 
 ## 5. F8 Boot Menu
+
+**Release:** 1
 
 **Design:** n/a -- drawn before the compositor exists, on the boot framebuffer; follows the boot splash and boot error screen styles, not the desktop
 

@@ -55,6 +55,8 @@ title: "TODO-15 -- WiFi Hardware Drivers"
 
 ## 1. WiFi Driver Abstraction Layer
 
+**Release:** 1
+
 Define `wifi_device_t` vtable and `wifi_manager.c` singleton. Expose `SYS_WIFI_SCAN`, `SYS_WIFI_CONNECT`, `SYS_WIFI_DISCONNECT`, and `SYS_WIFI_STATUS` syscalls. Maintain preferred-network list in Registry.
 
 **Files:** `include/kernel/net/wifi_device.h` (new), `src/kernel/net/wifi_manager.c` (new)
@@ -85,6 +87,8 @@ Define `wifi_device_t` vtable and `wifi_manager.c` singleton. Expose `SYS_WIFI_S
 
 ## 2. 802.11 Frame Layer
 
+**Release:** 1
+
 Parse and build IEEE 802.11 data frames. Strip the 802.11 header + LLC/SNAP on RX and deliver the Ethernet payload to `net_rx()`. Add 802.11 header + LLC/SNAP on TX. Handle management frame subtypes for scan and association.
 
 **Files:** `src/kernel/net/wifi_frame.c` (new), `include/kernel/net/wifi_frame.h` (new)
@@ -105,6 +109,8 @@ Parse and build IEEE 802.11 data frames. Strip the 802.11 header + LLC/SNAP on R
 
 ## 3. WiFi Scan & Association State Machine
 
+**Release:** 1
+
 Implement `wifi_scan()` (channel sweep with probe requests) and `wifi_connect()` state machine (scan → authenticate → associate → WPA2 handshake → DHCP). Retry logic with exponential backoff.
 
 **Files:** `src/kernel/net/wifi_manager.c` (extend §1)
@@ -122,6 +128,8 @@ Implement `wifi_scan()` (channel sweep with probe requests) and `wifi_connect()`
 - [ ] Commit: `"net: WiFi scan+association SM -- channel sweep, auth/assoc/WPA2/DHCP, retry, auto-reconnect"`
 
 ## 4. RTL8188 / RTL8192 USB WiFi Driver
+
+**Release:** later
 
 Implement USB WiFi for Realtek RTL8188EUS/RTL8192EU/RTL8812AU. Upload embedded firmware via USB control transfer. Use bulk-IN for RX, bulk-OUT for TX. Inject received frames into the 802.11 frame layer (§2).
 
@@ -141,6 +149,8 @@ Implement USB WiFi for Realtek RTL8188EUS/RTL8192EU/RTL8812AU. Upload embedded f
 - [ ] Commit: `"drivers: RTL8188EUS USB WiFi -- firmware upload, bulk RX/TX, channel set, MAC read"`
 
 ## 5. WPA2-PSK Supplicant -- EAPOL 4-Way Handshake + CCMP
+
+**Release:** 1
 
 Implement the WPA2-PSK 4-way EAPOL handshake and AES-128-CCM (CCMP) per-frame decryption. Security-critical code: constant-time MIC comparison, no timing side-channels in key derivation.
 
@@ -164,6 +174,8 @@ Implement the WPA2-PSK 4-way EAPOL handshake and AES-128-CCM (CCMP) per-frame de
 
 ## 6. RTL8821CE / RTL8822BE PCIe WiFi Driver
 
+**Release:** 1
+
 Implement PCIe WiFi for RTL8821CE and RTL8822BE -- the most common WiFi chipset in 2018–2023 laptops. BAR0 MMIO. Load firmware from VFS. DMA descriptor rings for RX/TX. PCIe MSI IRQ for RX.
 
 **Files:** `src/kernel/drivers/rtl8821ce.c` (new), `include/kernel/drivers/rtl8821ce.h` (new)
@@ -183,6 +195,8 @@ Implement PCIe WiFi for RTL8821CE and RTL8822BE -- the most common WiFi chipset 
 - [ ] Commit: `"drivers: RTL8821CE PCIe WiFi -- MMIO, firmware load from VFS, DMA rings, MSI IRQ"`
 
 ## 7. Intel AX200 / AX210 iwlwifi PCIe Driver
+
+**Release:** 1
 
 Implement Intel iwlwifi for AX200 and AX210 -- the most prevalent WiFi chipset in modern x86-64 laptops (>40% market share). BAR0 MMIO transport layer. Load `iwlwifi-cc-a0-72.ucode` (BSD-licensed) from VFS. Firmware command/response protocol.
 
@@ -206,6 +220,8 @@ Implement Intel iwlwifi for AX200 and AX210 -- the most prevalent WiFi chipset i
 
 ## 8. MediaTek MT7921 / MT7922 PCIe WiFi Driver
 
+**Release:** later
+
 Implement PCIe WiFi for MT7921/MT7922 -- common in AMD Ryzen laptops (ASUS, MSI, Lenovo). WFDMA (WiFi DMA) TX/RX rings. Load firmware from MediaTek open-source firmware project.
 
 **Files:** `src/kernel/drivers/mt7921.c` (new), `include/kernel/drivers/mt7921.h` (new)
@@ -227,6 +243,8 @@ Implement PCIe WiFi for MT7921/MT7922 -- common in AMD Ryzen laptops (ASUS, MSI,
 
 ## 9. WiFi Power Management
 
+**Release:** later
+
 Implement 802.11 Power Save Poll (PS-Poll) after association: set the Power Management bit in the frame control field so the AP buffers frames while the station sleeps. Wire wake-on-WLAN to the ACPI S3 resume path.
 
 **Files:** `src/kernel/net/wifi_manager.c` (extend), `src/kernel/drivers/rtl8821ce.c` / `iwlwifi.c` / `mt7921.c` (extend)
@@ -243,6 +261,8 @@ Implement 802.11 Power Save Poll (PS-Poll) after association: set the Power Mana
 - [ ] Commit: `"net: WiFi power management -- PS-Poll, wake-on-WLAN, S3 register save/restore"`
 
 ## 10. `ncpa.cpl` WiFi Tab + `netsh wlan` Commands
+
+**Release:** 1
 
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
@@ -268,6 +288,8 @@ Add a WiFi tab to `ncpa.cpl` (Network Connections): scan results list, Connect/D
 ---
 
 ## 11. Airplane Mode Radio Coordinator
+
+**Release:** later
 
 > **Spawned-by:** root
 

@@ -275,6 +275,8 @@ Create the canonical semantic tree that turns windows and controls into accessib
 
 ## 2. Provider/Query API, Focus/Hit-Test Lookup, and Accessibility Events
 
+**Release:** 1
+
 Add the programmatic API that lets screen readers, automation tools, and Win32k consumers query and react to the semantic tree.
 
 - [ ] Implement `ui_access_get_focused()`, `ui_access_hit_test(x, y)`, `ui_access_get_children(node)`, and `ui_access_invoke(node, action)` on top of the semantic tree
@@ -289,6 +291,8 @@ Add the programmatic API that lets screen readers, automation tools, and Win32k 
 
 ## 3. Inspect Bridge, Screen-Reader Hooks, and Automation Subscription Model
 
+**Release:** later
+
 Provide the bridge that lets user-mode tooling inspect the semantic tree and subscribe to changes without baking assistive behavior into every widget.
 
 - [ ] Add an inspector-facing service or syscall surface for enumerating nodes, reading properties, and subscribing to semantic events
@@ -301,6 +305,8 @@ Provide the bridge that lets user-mode tooling inspect the semantic tree and sub
 **Test checkpoint:** An inspector client can enumerate the current desktop tree and observe focus-change events without polling; serial shows `"UIA: subscriber add"` and `"UIA: subscriber remove"` during test flows. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 4. IME and Text-Composition Framework
+
+**Release:** later
 
 Build the shared pre-edit and commit pipeline needed for multilingual text entry and future Win32 IME APIs.
 
@@ -315,6 +321,8 @@ Build the shared pre-edit and commit pipeline needed for multilingual text entry
 
 ## 5. Win32 and Platform-Service Wiring
 
+**Release:** later
+
 Connect the semantics and IME foundation to the roadmap items that sit above it without duplicating ownership.
 
 - [ ] Wire Win32k accessibility and IME-facing roadmap work in `TODO-15 §21,§22` to this provider model instead of inventing separate per-syscall metadata
@@ -327,6 +335,8 @@ Connect the semantics and IME foundation to the roadmap items that sit above it 
 **Test checkpoint:** A Win32 or desktop accessibility query resolves through the shared provider layer; enabling assistive features still uses the same focused semantic node; serial shows `"UIA: win32 bridge query"` and `"IME: layout change"` during integration tests. Test on: QEMU WHPX + TCG; bare metal.
 
 ## 6. Deterministic Automation Transport for Testing and Assistive Tooling
+
+**Release:** later
 
 Add a first-class automation transport that lets Impossible OS do better than pixel-scraping or brittle synthetic-click frameworks.
 
@@ -345,6 +355,8 @@ Add a first-class automation transport that lets Impossible OS do better than pi
 ---
 
 ## 7. Review follow-up: Semantic Node Tree, Roles, States, Values, and Action Descriptors
+
+**Release:** 1
 
 > **Spawned-by:** section 1 (review)
 

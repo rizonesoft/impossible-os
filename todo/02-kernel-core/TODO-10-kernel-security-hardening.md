@@ -313,6 +313,8 @@ With trampoline and CR3 swap paths wired (S3-S5), allocate the actual sparse use
 
 ## 9. CET Shadow Stack (Kernel Ring 0)
 
+**Release:** later
+
 > [!WARNING]
 > **Unblocked 2026-11-09: both prerequisites have shipped (Codex design review 2026-06-28 named them; #CP routing 2026-07-18, per-CPU TSS 2026-11-09).** Enabling supervisor CET (`CR4.CET` + `S_CET.SH_STK_EN`) is unsafe until it lands, so CET stays detected-but-disabled (the current, safe state -- `CPU_FEATURE_CET_SS` is probed from CPUID.(07H,0):ECX[7] in `cpuid.c`):
 > 1. **#CP fault routing (RESOLVED)** -- SHIPPED in TODO-23 §3: `except_common_handler` registers a CET-gated `#CP` (vector 21) handler -- user-mode routes through `ki_dispatch_exception()` (`STATUS_STACK_BUFFER_OVERRUN`+subcode 0x39), kernel-mode calls `KeBugCheckEx(0x139, 0x39)` directly -- so a shadow-stack (or IBT) violation is caught rather than triple-faulting. Registration is gated on `cpu_has(CPU_FEATURE_CET_SS) || cpu_has(CPU_FEATURE_CET_IBT)` (both raise #CP), so it activates automatically once either capability is present. -> XREF: `02-kernel-core/TODO-23-exception-dispatch-seh.md §3`.
@@ -464,6 +466,8 @@ With trampoline and CR3 swap paths wired (S3-S5), allocate the actual sparse use
 
 ## 13. Kernel Stack Guard Pages
 
+**Release:** 1
+
 > [!NOTE]
 > Guard pages are ALREADY installed on every kernel stack (the core of this section). The remaining work -- routing a guard `#PF` to the specific NT stop code, plus two latent guard-table bugs the design review surfaced -- needs frame-aware bugcheck infrastructure + an SMP-safe guard table and is tracked as the `[ ]` items below.
 
@@ -571,6 +575,8 @@ Register VBS/SGX enclave management and code signing verification syscalls in th
 
 ## 16. Secure Boot Lockdown Enforcement
 
+**Release:** later
+
 Kernel-side enforcement policy gated on the canonical Secure Boot state. Owns the `boot.conf` lockdown knob reserved at the top of this TODO. Consumes the canonical `uefi_secureboot_*` state API from `01-boot-platform/TODO-02 §5` (detection) + `§15` (drift); does NOT re-read SB variables. -> XREF: `01-boot-platform/TODO-27-uefi-advanced.md §5` (deferred here -- §5's enforcement-policy core blocks on the kernel lockdown mechanism, which is this section).
 
 **Files:** `src/kernel/uefi_runtime.c`, `src/kernel/uefi_vars.c`, `include/kernel/uefi_runtime.h`, `include/kernel/boot_info.h` (boot_config), `src/boot/uefi/bootx64.c` (boot.conf parse)
@@ -604,6 +610,8 @@ Kernel-side enforcement policy gated on the canonical Secure Boot state. Owns th
 ---
 
 ## 17. Kernel-Image W^X: .text Read-Only + .rodata RO-After-Init
+
+**Release:** 1
 
 Complete W^X on the static kernel image (Linux `STRICT_KERNEL_RWX` / `mark_rodata_ro()`, Win11 HVCI). §1 marks non-code pages NX; this clears the WRITABLE bit on kernel `.text` and `.rodata` so a kernel write primitive cannot patch executable code or constant data. Distinct from `03-memory-concurrency/TODO-01 §2` (dynamic mprotect W^X policy). Shipped via `vmm_set_ro()` (the split-aware helper; the draft's `vmm_make_range_readonly`/`vmm.c:456` never existed).
 
@@ -690,6 +698,8 @@ VERW/MD_CLEAR buffer flush on every kernel-to-user return (Linux `mds`/`tsx_asyn
 
 ## 20. kCFI: Software Control-Flow Integrity for Indirect Calls
 
+**Release:** later
+
 Clang kCFI (`-fsanitize=kcfi`, Linux `CONFIG_CFI_CLANG`) enforces that every indirect call targets a function of the matching type signature. Complements §10 hardware IBT for CPUs without CET-IBT and adds forward-edge type checking IBT alone does not.
 
 > [!NOTE]
@@ -713,6 +723,8 @@ Clang kCFI (`-fsanitize=kcfi`, Linux `CONFIG_CFI_CLANG`) enforces that every ind
 
 ## 21. FORTIFY_SOURCE: Bounds-Checked str/mem Builtins
 
+**Release:** later
+
 Compile + runtime bounds checking on the `memcpy`/`strcpy`/`strcat`/`snprintf` family (Linux `CONFIG_FORTIFY_SOURCE`, MSVC `__builtin___*_chk`). Catches the buffer-overflow class at the call site where the destination object size is known.
 
 > [!NOTE]
@@ -732,6 +744,8 @@ Compile + runtime bounds checking on the `memcpy`/`strcpy`/`strcat`/`snprintf` f
 
 ## 22. stackleak: Erase Kernel Stack on Return to User
 
+**Release:** later
+
 Zero the used portion of the kernel stack on every syscall/interrupt return to user mode (Linux `CONFIG_KSTACK_ERASE` / former `STACKLEAK`). Prevents stale kernel data (pointers, secrets, canaries) left on the stack from leaking to a later syscall or via an info-leak primitive.
 
 > [!NOTE]
@@ -750,6 +764,8 @@ Zero the used portion of the kernel stack on every syscall/interrupt return to u
 ---
 
 ## 23. KFENCE: Sampling Use-After-Free / Out-of-Bounds Detector
+
+**Release:** later
 
 A low-overhead page-granularity sampling allocator (Linux `CONFIG_KFENCE`) placing a fraction of allocations on guard-page-bracketed pages so OOB/UAF accesses fault deterministically in production. Complements §11's always-on cookie/redzone with page-fault-level detection.
 
@@ -924,6 +940,8 @@ Every `#ifdef KERNEL_TESTS` seam in the tree was live in the shipped kernel, bec
 
 ## 29. Guard Unguarded Test-Only Helper Functions in Production TUs
 
+**Release:** later
+
 §27's release proof (PART A flavor-diff) and §28's TU pruning both miss test-only helper FUNCTIONS defined UNCONDITIONALLY in production translation units: present in BOTH `KERNEL_TESTS` flavors, so the on/off symbol diff never sees them and they ship in the release image. Codex adversarial review of §27 flagged this as a concrete false-GREEN -- the off-flavor `kernel.map` carries `compositor_set_test_seed`/`compositor_get_test_seed` (`compositor.c`), `tpm_attest_test_reset` (`tpm_attest.c`; its own comment: "unit-test setup ONLY -- Not on any production path"), `boot_health_check_test_reset`/`_registered_count` (`boot_health_check.c`), `boot_load_status_test_save`/`_restore` (`boot_load_status.c`), and `tpm_evlog_fail_offset`/`s_evlog_fail_offset`.
 
 - [x] Guarded all 8 test-only helpers with `#ifdef KERNEL_TESTS` (compositor seed pair, `tpm_attest_test_reset`, `boot_health_check_{test_reset,registered_count}`, `boot_load_status_test_{save,restore}`, `tpm_evlog_fail_offset`); off map clean
@@ -955,6 +973,8 @@ Every `#ifdef KERNEL_TESTS` seam in the tree was live in the shipped kernel, bec
 
 ## 30. Signed CI Attestation for the Release-Flavor Proof Gate
 
+**Release:** later
+
 §27's PART B binds the link trace to `kernel.exe` with an in-tree `kernel.link-trace.sha` manifest, and §29's gate re-derives the full ~678-compile proof on every `build-image.sh` run. Both gaps need a tamper-resistant, reusable attestation an in-tree file cannot provide: a build-tree writer can rewrite all three sha records, and an unsigned in-tree receipt is only a forgeable cache hint (Codex design review 2026-07-17). Closing this needs cryptographic signing and is operator-reserved -- it adds a signing-mechanism decision (Sigstore/cosign keyless via GitHub OIDC vs a keyed release identity) and a new tool dependency.
 
 - [/] F8: signed CI attestation over {`kernel.exe` sha, `kernel.link-trace.txt` sha, `compile_commands.json` flag-fingerprint}, replacing the forgeable in-tree `kernel.link-trace.sha` so PART B resists a build-tree writer -> XREF: §27 F8
@@ -972,6 +992,8 @@ Every `#ifdef KERNEL_TESTS` seam in the tree was live in the shipped kernel, bec
 ---
 
 ## 31. Legacy-Syscall User-Pointer Validation
+
+**Release:** 1
 
 `sys_write` (`src/kernel/sched/syscall.c`) casts the caller-supplied `buf` straight to `const char *` and dereferences it in kernel context: no user-range check, no overflow-safe bounds, no `copy_from_user`. A ring-3 process can therefore pass ANY kernel address and have the kernel read that memory and emit it byte by byte to serial (and to the terminal window) until it hits a NUL or `len`. The kernel links at a fixed address, so a caller can compute the address of any static it wants from the matching image. That is an arbitrary-kernel-memory disclosure primitive, not merely a bad-pointer crash: it reads out stack canaries, key material, and any secret the kernel holds in a static buffer.
 
@@ -1000,6 +1022,8 @@ Every `#ifdef KERNEL_TESTS` seam in the tree was live in the shipped kernel, bec
 ---
 
 ## 32. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 

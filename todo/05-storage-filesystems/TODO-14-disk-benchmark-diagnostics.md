@@ -51,6 +51,8 @@ title: "TODO-14 -- Disk Benchmark & I/O Diagnostics"
 
 ## 1. `diskbench` CLI
 
+**Release:** later
+
 Sequential read/write, random 4 KiB read/write, mixed 70/30, queue-depth sweep (QD=1/4/16/32). TSC-delta timing for latency percentiles. Bypass VFS -- raw `blkdev_read`/`blkdev_write` on a scratch LBA range.
 
 **Files:** `src/shell/cmd_diskbench.c` (new), `include/shell/diskbench.h` (new)
@@ -69,6 +71,8 @@ Sequential read/write, random 4 KiB read/write, mixed 70/30, queue-depth sweep (
 - [ ] Commit: `"shell: diskbench CLI -- seq/rand/mixed MB/s + IOPS, TSC-delta latency percentiles, QD sweep"`
 
 ## 2. Disk Benchmark GUI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -89,6 +93,8 @@ Drive selector, queue depth picker, Start button. Real-time bar chart updating a
 
 ## 3. SMART Extended Diagnostics
 
+**Release:** later
+
 ATA SMART READ DATA and READ THRESHOLDS commands. Full 30-attribute table with color-coded failure detection. Disk health score (0–100%). Registry export to `HKLM\HARDWARE\Disk\<id>\SMART\*`.
 
 **Files:** `src/kernel/drivers/ata_smart.c` (new), `include/kernel/drivers/ata_smart.h` (new)
@@ -107,6 +113,8 @@ ATA SMART READ DATA and READ THRESHOLDS commands. Full 30-attribute table with c
 - [ ] Commit: `"drivers: ATA SMART -- READ DATA + THRESHOLDS, attribute parse, health score, registry export"`
 
 ## 4. Generic `blkdev_stats_t` + Histogram API
+
+**Release:** later
 
 Generalize VirtIO's `blk_telemetry.c` primitives into a kernel-wide `blkdev_stats_t` and `blkdev_latency_hist_t`. Add `blkdev_stats_record()` to every driver's completion path. Expose AHCI NCQ tag occupancy.
 
@@ -128,6 +136,8 @@ Generalize VirtIO's `blk_telemetry.c` primitives into a kernel-wide `blkdev_stat
 
 ## 5. Per-Device Latency Histogram + `/sys/ioqueue`
 
+**Release:** later
+
 Expose per-device `blkdev_stats_t` via a `/sys/ioqueue` VFS virtual file. Implement `NtQuerySystemInformation(SystemDiskPerformanceInformation)` parity. Provide a `latency` shell command.
 
 **Files:** `src/kernel/fs/sysfs.c` (new or extend), `src/shell/cmd_latency.c` (new)
@@ -143,6 +153,8 @@ Expose per-device `blkdev_stats_t` via a `/sys/ioqueue` VFS virtual file. Implem
 - [ ] Commit: `"kernel: /sys/ioqueue + NtQuerySystemInformation disk perf + latency CLI command"`
 
 ## 6. VFS Hot-Path Profiler
+
+**Release:** later
 
 Wrap `vfs_read`, `vfs_write`, and `vfs_readdir_entry` with TSC-delta measurement. Per-filesystem per-op running average. Expose via `/sys/fsperfstats`. Highlight slowest driver.
 
@@ -160,6 +172,8 @@ Wrap `vfs_read`, `vfs_write`, and `vfs_readdir_entry` with TSC-delta measurement
 - [ ] Commit: `"kernel: VFS hot-path profiler -- per-fs per-op EMA, /sys/fsperfstats, sysctl vfs_perf"`
 
 ## 7. Storage Health Monitor Daemon
+
+**Release:** later
 
 SCHED_IDLE background thread. Polls SMART every 60 seconds. Compares attribute deltas. Logs `[WARN] Disk health degraded` to serial + event log. Posts desktop notification when health score drops below 80%.
 

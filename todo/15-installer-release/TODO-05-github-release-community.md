@@ -73,6 +73,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 
 ## 1. GitHub Release Workflow
 
+**Release:** 1
+
 **Source:** `scripts/create-release.sh`; `.github/workflows/release.yml`
 
 - [ ] Scope the stable-tag pre-release cleanup (`release.yml` step "Clean up old pre-releases") to versions older than the stable tag; today it deletes every listed pre-release, newer release candidates included
@@ -96,6 +98,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 ---
 
 ## 2. Changelog Discipline
+
+**Release:** 1
 
 **Source:** `CHANGELOG.md` (overhaul existing); `scripts/gen-changelog.sh` (from `D10T03 §5`)
 
@@ -130,6 +134,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 
 ## 3. Contribution Guide Overhaul
 
+**Release:** 1
+
 **Source:** `CONTRIBUTING.md` (overhaul existing file)
 
 - [ ] Reconcile the DCO sign-off and "no direct pushes to `main`" items with the repo's zero-trailer commit policy and main-only workflow (`CONTRIBUTING.md`, `CLAUDE.md`) before writing them into the guide
@@ -149,6 +155,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 ---
 
 ## 4. Issue & PR Templates
+
+**Release:** 1
 
 **Source:** `.github/ISSUE_TEMPLATE/` (replace existing); `.github/PULL_REQUEST_TEMPLATE.md` (replace existing)
 
@@ -209,6 +217,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 
 ## 5. README Overhaul
 
+**Release:** later
+
 **Source:** `README.md` (overhaul existing file)
 
 - [ ] **README structure**:
@@ -265,6 +275,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 
 ## 6. Project Website
 
+**Release:** later
+
 **Source:** `docs/website/` directory; deployed to `gh-pages` branch → `impossible-os.dev`
 
 - [ ] **Static site structure** (`docs/website/`):
@@ -287,6 +299,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 ---
 
 ## 7. Community Channels
+
+**Release:** later
 
 **Sources:** GitHub repository settings; Discord server; `CODE_OF_CONDUCT.md` (enhance existing)
 
@@ -312,6 +326,8 @@ Visiting `https://github.com/rizonesoft/impossible-os` shows a polished README w
 ---
 
 ## 8. Roadmap Publication + GitHub Milestones Sync
+
+**Release:** later
 
 **Source:** `docs/roadmap.md`; `scripts/sync-milestones.sh`; `scripts/sync-issues.sh`
 

@@ -74,6 +74,8 @@ title: "TODO-31 -- Kernel Bulletproofing"
 
 ## 1. per_cpu_data Assembly Offsets
 
+**Release:** later
+
 Assembly code (syscall_entry.asm, ap_trampoline.asm) reads `gs:0`, `gs:24`, `gs:32` as hardcoded offsets into `struct per_cpu_data`. If anyone adds a field before `syscall_rsp0`, the assembly reads the wrong data -- silent corruption or triple fault.
 
 **Files:** `include/kernel/smp.h`, `src/kernel/sched/syscall_entry.asm`
@@ -96,6 +98,8 @@ Assembly code (syscall_entry.asm, ap_trampoline.asm) reads `gs:0`, `gs:24`, `gs:
 
 ## 2. boot_config and Early Config Struct Layout
 
+**Release:** later
+
 The UEFI bootloader (bootx64.c) and kernel (boot_info.h) each define `struct boot_config` separately. The `cmdline` field must be at **exactly byte offset 32** for stable ABI across bootloader versions. If someone adds a field and forgets to decrement `_reserved[]`, cmdline shifts and the bootloader writes garbage.
 
 **Files:** `include/kernel/boot_info.h`, `src/boot/uefi/bootx64.c`
@@ -117,6 +121,8 @@ The UEFI bootloader (bootx64.c) and kernel (boot_info.h) each define `struct boo
 
 ## 3. User ELF Range (0x800000-0x900000) 3-File Sync
 
+**Release:** later
+
 Three files must agree on the user-mode ELF load range: `user.ld` (linker base), `vmm.c` (page table U/S policy), `pmm.c` (mark region used). If these diverge, user binaries load at wrong addresses or overwrite kernel memory.
 
 **Files:** `user/user.ld`, `src/kernel/mm/vmm.c`, `src/kernel/mm/pmm.c`
@@ -136,6 +142,8 @@ Three files must agree on the user-mode ELF load range: `user.ld` (linker base),
 
 ## 4. AP Trampoline Data Area Layout (0x8E00)
 
+**Release:** later
+
 The AP trampoline assembly reads data from fixed offsets at physical 0x8E00. `smp.h` defines `AP_OFF_CR3`, `AP_OFF_STACK`, etc. If these diverge from the assembly, APs read garbage during boot and crash.
 
 **Files:** `include/kernel/smp.h`, `src/kernel/smp/ap_trampoline.asm`
@@ -153,6 +161,8 @@ The AP trampoline assembly reads data from fixed offsets at physical 0x8E00. `sm
 ---
 
 ## 5. Task Interrupt Frame Layout
+
+**Release:** later
 
 `struct interrupt_frame` in idt.h defines the register save order. The ISR assembly stubs push registers in reverse order and pop in forward order. `schedule()` returns a frame pointer -- if the struct layout doesn't match the asm push/pop order, register restore corrupts the CPU state.
 
@@ -175,6 +185,8 @@ The AP trampoline assembly reads data from fixed offsets at physical 0x8E00. `sm
 
 ## 6. IDT Vector Assignment Collision Detection
 
+**Release:** later
+
 Multiple subsystems claim IDT vectors: INT 0x80 (syscall), INT 0x81 (yield), INT 0x2E (NT syscall), IPI 0xFC (async), 0xFD (reschedule), 0xFE (TLB shootdown), 0xFF (spurious). If two subsystems register the same vector, one handler silently overwrites the other.
 
 **Files:** `src/kernel/idt.c`, `include/kernel/boot_init.h`
@@ -193,6 +205,8 @@ Multiple subsystems claim IDT vectors: INT 0x80 (syscall), INT 0x81 (yield), INT
 
 ## 7. SSDT Service Number Count Stability
 
+**Release:** later
+
 `SSDT_MAIN_COUNT` must exactly match the number of `SSDT_NtXxx` defines in `service_numbers.h`. If a service is added without incrementing the count, dispatch silently fails.
 
 **Files:** `include/kernel/nt/service_numbers.h`, `include/kernel/nt/ssdt.h`
@@ -209,6 +223,8 @@ Multiple subsystems claim IDT vectors: INT 0x80 (syscall), INT 0x81 (yield), INT
 ---
 
 ## 8. XSAVE/FXSAVE Area Alignment
+
+**Release:** later
 
 XSAVE requires 64-byte alignment. FXSAVE requires 16-byte alignment. `task_alloc_xsave()` allocates from PMM (page-aligned, which satisfies both). If allocation changes to kmalloc, alignment breaks.
 
@@ -227,6 +243,8 @@ XSAVE requires 64-byte alignment. FXSAVE requires 16-byte alignment. `task_alloc
 ---
 
 ## 9. ISR swapgs Symmetry Verification
+
+**Release:** later
 
 Every `swapgs` on ring-3 entry MUST have a matching `swapgs` on ring-3 exit. A missing or double swapgs corrupts GS for all subsequent kernel code.
 
@@ -248,6 +266,8 @@ Every `swapgs` on ring-3 entry MUST have a matching `swapgs` on ring-3 exit. A m
 ---
 
 ## 10. Memory Layout Guard Pages
+
+**Release:** later
 
 Protect critical memory boundaries with unmapped guard pages that trigger #PF on overflow. Required `vmm_split_huge_page()` to split boot-time 2 MiB identity-mapped huge pages into 4 KiB PTEs before individual pages can be unmapped.
 
@@ -273,6 +293,8 @@ Protect critical memory boundaries with unmapped guard pages that trigger #PF on
 
 ## 11. IXFS Superblock Layout and Magic
 
+**Release:** later
+
 IXFS superblock magic (0x49584653) and struct layout must match between `mkfs-ixfs` (host tool) and kernel `ixfs_core.c`. A mismatch corrupts the filesystem.
 
 **Files:** `include/kernel/fs/ixfs.h`, `tools/mkfs-ixfs.c`
@@ -291,6 +313,8 @@ IXFS superblock magic (0x49584653) and struct layout must match between `mkfs-ix
 ---
 
 ## 12. Security Structs (SID, TOKEN, ACL/ACE)
+
+**Release:** later
 
 Windows security structs have exact binary layouts for ABI compatibility. If sizes or offsets drift, security checks produce wrong results.
 
@@ -313,6 +337,8 @@ Windows security structs have exact binary layouts for ABI compatibility. If siz
 
 ## 13. VFS Drive Letter Range and Partition Offsets
 
+**Release:** later
+
 VFS uses A-Z (26 letters). MBR partition table is at offset 0x1BE. GPT header at LBA 1. These are industry standards that must not drift.
 
 **Files:** `src/kernel/fs/vfs.c`, `src/kernel/fs/mbr.c`, `src/kernel/fs/gpt.c`
@@ -333,6 +359,8 @@ VFS uses A-Z (26 letters). MBR partition table is at offset 0x1BE. GPT header at
 
 ## 14. exec_pending State Machine Verification
 
+**Release:** later
+
 `exec_pending` in the task struct controls whether the scheduler saves the interrupt frame. If set but never cleared, the task's ring-3 frame is lost. If cleared prematurely, the exec'd frame is overwritten.
 
 **Files:** `src/kernel/sched/task.c`
@@ -350,6 +378,8 @@ VFS uses A-Z (26 letters). MBR partition table is at offset 0x1BE. GPT header at
 ---
 
 ## 15. Framebuffer Bare-Metal Safety (5 Rules)
+
+**Release:** later
 
 Five non-negotiable rules for correct framebuffer/GOP handling on real hardware. VMs hide violations (forgiving caching, no real scanout). Violating these causes perf degradation, display corruption, or UEFI faults on bare metal.
 

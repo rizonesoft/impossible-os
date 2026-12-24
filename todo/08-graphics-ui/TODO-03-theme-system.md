@@ -114,6 +114,8 @@ Static global `theme_t g_theme` in `theme.c`. `theme_get()` returns `const theme
 
 ## 3. Built-in Presets
 
+**Release:** 1
+
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
 Two `const theme_t` constants: `THEME_DARK` and `THEME_LIGHT`, built entirely from the generated `THEME_DARK_*` / `THEME_LIGHT_*` and `THEME_MAT_DARK_*` / `THEME_MAT_LIGHT_*` constants in `include/desktop/theme_tokens.h`. The accent is per theme: `#60CDFF` in dark, `#005FB8` in light (`THEME_DARK_ACCENT`, `THEME_LIGHT_ACCENT`). Declared as `extern const theme_t THEME_DARK, THEME_LIGHT` in the header; defined in `theme.c`.
@@ -129,6 +131,8 @@ Two `const theme_t` constants: `THEME_DARK` and `THEME_LIGHT`, built entirely fr
 - [ ] Commit: `"desktop/theme: THEME_DARK + THEME_LIGHT presets built from the generated design tokens"`
 
 ## 4. Registry Load
+
+**Release:** 1
 
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
@@ -152,6 +156,8 @@ Two `const theme_t` constants: `THEME_DARK` and `THEME_LIGHT`, built entirely fr
 
 ## 5. Custom Accent Color
 
+**Release:** 1
+
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
 Keep the authored hover and pressed tokens when the selected accent matches the active preset, including an explicitly saved default (Q146 in [answers.md](../answers.md)). Only a different custom accent uses the integer formulas below.
@@ -169,6 +175,8 @@ Keep the authored hover and pressed tokens when the selected accent matches the 
 - [ ] Commit: `"desktop/theme: computed accent_hover/accent_pressed variants from loaded accent"`
 
 ## 6. Migration Pass
+
+**Release:** 1
 
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
@@ -201,6 +209,8 @@ Replace all hardcoded `0xRRGGBB` / `0xAARRGGBB` color literals in `desktop.c`, `
 
 ## 7. Theme-Aware Shadow Rendering
 
+**Release:** 1
+
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 Update every `gfx_drop_shadow()` call to use the elevation token for its surface (`THEME_ELEV_<NAME>_Y/_BLUR/_ALPHA`: control, card, tooltip, flyout, start, window_active, window_inactive) and every `gfx_acrylic()` call to pass the theme's material for that surface (`theme_get()->mat.taskbar/start/flyout/menu/frame`), per `docs/design/shell.md#materials`.
@@ -219,6 +229,8 @@ Update every `gfx_drop_shadow()` call to use the elevation token for its surface
 - [ ] Commit: `"desktop/theme: shadows from elevation tokens, glass from theme materials"`
 
 ## 8. Hot-Reload
+
+**Release:** 1
 
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
@@ -239,6 +251,8 @@ Update every `gfx_drop_shadow()` call to use the elevation token for its surface
 ---
 
 ## 9. Fluent Token Corpus and Win11 Personalization Contract
+
+**Release:** 1
 
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 

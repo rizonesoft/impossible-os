@@ -251,6 +251,8 @@ The three-way handshake: client connects by name, server accepts/rejects, both s
 
 ## 6. Large Data: Port Sections & View Mapping
 
+**Release:** later
+
 > [!IMPORTANT]
 > **Design review 2026-07-17 (Codex needs-attention, 5 findings verified against the codebase) -- implement to THIS contract; the naive plan is NO-SHIP:**
 > - **Handle safety (D1):** resolve an existing `SectionHandle` via `ObpLookupHandle` + `OB_HEADER_FROM_BODY(...)->type == ObpSectionType` check + `ObReferenceObject` (there is NO `ObReferenceObjectByHandle`), holding the ref until DeletePortSection. The residual lookup-then-ref race + `SECTION_MAP_*` granted-access enforcement are the repo-wide gap -> XREF: `02-kernel-core/TODO-05 §3` (item: "Add `ObpReferenceObjectByHandle` primitive" at line 148).
@@ -297,6 +299,8 @@ The three-way handshake: client connects by name, server accepts/rejects, both s
 ---
 
 ## 7. Security: Client Token Capture & Impersonation
+
+**Release:** later
 
 > [!NOTE]
 > **Ceiling cleared; SHIPPED 2026-07-17.** This section was parked because its kernel `.text` pushed the `-DKERNEL_TESTS` image's BSS end to exactly `0x800000`, colliding with `USER_BASE`. `02-kernel-core/TODO-33 §10` converted the large static pools to frame-backed storage (BSS end `0x7fe000` -> `0x6c0000`, headroom 8 KiB -> 1280 KiB), so the stash re-applied and built with room to spare (BSS end `0x6c1000`) -- no higher-half move and no ABI change needed -> XREF: `02-kernel-core/TODO-33 §11` (item: "`TODO-24 §7` (ALPC client token)"). The re-apply was re-reviewed against the moved HEAD and tightened: the UserMode same-SID exemption now also requires NON-AMPLIFICATION (see item 3 below). The `RequiredServerSid` compare stays `[/]`: it is correct and reachable from KernelMode, but the SYSCALL transport cannot deliver a 6th argument from ring 3 -> XREF: `02-kernel-core/TODO-24 §8`.
@@ -350,6 +354,8 @@ The three-way handshake: client connects by name, server accepts/rejects, both s
 ---
 
 ## 8. NtAlpc* SSDT Registration & Stub Retrofit
+
+**Release:** later
 
 > [!IMPORTANT]
 > **BLOCKED on the 6-word SSDT transport (2026-07-17) -- no code ships from this section today.** Registration is DONE (all 16 slots live). What remains is gated by a constraint the original plan missed: `SSDT_HANDLER` is hard-capped at **six `uint64_t` args** (`ssdt.h:30-31`) and `zw_dispatch` inherits that cap (`zw.h:101`). The real ALPC ABI does not fit -- `NtAlpcConnectPort` takes 11 args, `NtAlpcSendWaitReceivePort` 8 -- which is exactly why the shipped compact handlers discard `PortContext` / `ConnectionMessage` / `ConnMsgAttr`. Publishing `ZwAlpc*` wrappers on that shape would freeze an incomplete kernel ABI that this section's own full-width item must then break (Codex design review 2026-07-17, [high], verified at file:line). Choosing the wider transport is an **ABI change = operator-reserved**, filed as a concrete item below. Secondary blocker: the 8 KiB BSS ceiling (`build/kernel.map` end `0x7fe000` vs `USER_BASE` `0x800000`) rejects any new handler `.text` -> XREF: `02-kernel-core/TODO-33 §10` (item: "Convert `reg_value_pool` (784 KiB) + `reg_key_pool` (228 KiB)").
@@ -411,6 +417,8 @@ The three-way handshake: client connects by name, server accepts/rejects, both s
 ---
 
 ## 9. NtAlpc QueryInformation, SetInformation & CancelMessage
+
+**Release:** later
 
 > [!IMPORTANT]
 > **Partly blocked on the 6-word SSDT transport (2026-07-17); the 3-arg and 4-arg items can ship. The ceiling half is CLEARED.** The `USER_BASE`/BSS ceiling that co-blocked this section is GONE: §10 of `02-kernel-core/TODO-33` moved the BSS end from `0x7fe000` to `0x6c2000` (~1272 KiB headroom), so handler `.text` is no longer the constraint. What remains, and is sufficient alone: `SSDT_HANDLER` carries six `uint64_t` args (`ssdt.h:30-31`) and `zw_dispatch` inherits the cap (`zw.h:101`), which the 8-11-arg ALPC ABI does not fit. Widening it is an ABI change = operator-reserved.
@@ -608,6 +616,8 @@ High-throughput ports like `\Windows\ApiPort` (CSRSS) process thousands of messa
 ---
 
 ## 13. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 

@@ -48,11 +48,15 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 ## 1. Storage Driver Capability Matrix
 
+**Release:** 1
+
 - [ ] Document which driver owns AHCI, ATA, ATAPI, NVMe advanced, VirtIO-blk, SDHCI/eMMC, USB MSC, and card readers.
 - [ ] Define common `blkdev_driver_caps_t` flags.
 - [ ] Commit: `"drivers/storage: capability matrix"`
 
 ## 2. AHCI/SATA Parity Completion
+
+**Release:** 1
 
 - [ ] Audit NCQ, hot-plug, port reset, error recovery, FIS receive, and MSI mode against existing AHCI files.
 - [ ] A drive put back after it was taken out is seen again, and no connection change is handled in the interrupt
@@ -64,6 +68,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] Commit: `"drivers/ahci: complete SATA parity path"`
 
 ## 3. ATA/ATAPI and Optical Media
+
+**Release:** 1
 
 - [ ] Support ATAPI inquiry/read for CD/DVD ISO media.
 - [ ] Surface media-change events for optical drives.
@@ -77,6 +83,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
   - Include one read left in its data phase, so the channel reset of `02-kernel-core/TODO-12` section 44 runs for real; done by hand on KVM and TCG on 2026-12-15
 
 ## 4. VirtIO-blk Production Integration
+
+**Release:** 1
 
 - [ ] Register VirtIO-blk through the central PnP driver model.
 - [ ] Expose feature negotiation, queue count, flush/discard/zoned support, and health state.
@@ -98,11 +106,15 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 ## 5. SDHCI/eMMC/SD Card Driver
 
+**Release:** 1
+
 - [ ] Detect PCI SDHCI controllers and ACPI-enumerated eMMC devices.
 - [ ] Implement command, data, ADMA2, voltage, card detect, and write-protect handling.
 - [ ] Commit: `"drivers: SDHCI and eMMC block driver"`
 
 ## 6. USB Card Readers and Multi-LUN
+
+**Release:** 1
 
 - [ ] Ensure USB multi-LUN devices expose each card slot as a separate block device.
 - [ ] Add media-change polling or interrupt-driven update where available.
@@ -110,11 +122,15 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 ## 7. Storage Identity and Health
 
+**Release:** 1
+
 - [ ] Normalize serial/model/firmware/capacity across AHCI, NVMe, VirtIO, USB, SD, and ATAPI.
 - [ ] Add SMART/NVMe health log bridge where hardware supports it.
 - [ ] Commit: `"drivers/storage: identity and health API"`
 
 ## 8. Surprise Removal and Media Change
+
+**Release:** 1
 
 - [ ] Mark devices removed before dispatching new I/O.
 - [ ] Unblock pending I/O with deterministic errors.
@@ -123,17 +139,23 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 ## 9. Diagnostics Report
 
+**Release:** 1
+
 - [ ] Add `storage-devices` shell output and BlackBox storage inventory.
 - [ ] Include queue mode, interrupt mode, health, media, and last error.
 - [ ] Commit: `"drivers/storage: diagnostics report"`
 
 ## 10. Tests
 
+**Release:** 1
+
 - [ ] QEMU matrix: AHCI disk, IDE CD-ROM, VirtIO-blk, USB card reader fixture, SDHCI where supported.
 - [ ] Bare-metal: SATA SSD, NVMe SSD, SD reader, USB card reader.
 - [ ] Commit: `"test: storage controller driver matrix"`
 
 ## 11. VirtIO-blk Offline State Is Total
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -153,6 +175,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 
 ## 12. The ATA Boot Probe Times Its Reset
 
+**Release:** 1
+
 > **Spawned-by:** section 3 (split)
 
 > **User impact:** on a machine with an IDE disk and no ACPI PM timer, the disk can be missing after a boot.
@@ -169,6 +193,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 ---
 
 ## 13. One Place Decides Every ATA Wait and Reset
+
+**Release:** 1
 
 > **Spawned-by:** root
 

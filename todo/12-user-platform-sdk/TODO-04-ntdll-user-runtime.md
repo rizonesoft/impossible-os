@@ -80,6 +80,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 
 ## 1. ntdll.dll Structure + TEB / PEB Extensions
 
+**Release:** 1
+
 **Source layout:** `src/user/ntdll/` split into:
 - `ntdll_syscalls.asm` -- thin `SYSCALL` wrappers for all `Nt*` functions
 - `ntdll_heap.c` -- `RtlHeap` (§2)
@@ -166,6 +168,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 
 ## 2. RtlHeap Process Heap Allocator
 
+**Release:** 1
+
 > Novel user-mode heap: free-list + best-fit with coalescing. No prior Impossible OS
 > user-mode allocator exists; `kmalloc` is ring-0 only.
 
@@ -194,6 +198,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 ---
 
 ## 3. LdrLoadDll (PE DLL Loader)
+
+**Release:** 1
 
 > Novel: ntdll-side DLL loading pipeline. No prior Impossible OS in-ntdll loader. Manages
 > the PEB loaded-modules list and drives recursive import resolution.
@@ -230,6 +236,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 
 ## 4. Thread-Local Storage (TLS)
 
+**Release:** 1
+
 **Source file:** `src/user/ntdll/ntdll_tls.c`
 
 - [ ] **TLS index allocation**:
@@ -248,6 +256,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 ---
 
 ## 5. Vectored Exception Handling (VEH)
+
+**Release:** 1
 
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog), [`controls.md#status-colours`](../../docs/design/controls.md#status-colours)
 
@@ -306,6 +316,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 
 ## 6. Process Startup (CRT0)
 
+**Release:** 1
+
 **Source file:** `user/lib/crt0_pe.asm` (extend existing); `src/user/ntdll/ntdll_crt.c`
 
 - [ ] **EXE startup sequence** (extend `_mainCRTStartup` / `_start` in `crt0_pe.asm`):
@@ -330,6 +342,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 
 ## 7. User-Mode libc Shims
 
+**Release:** 1
+
 **Output:** `user/lib/libc.lib` (static; linked by default by `impossible-cc` wrapper)
 
 - [ ] **`printf(fmt, ...)`** → `WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), buf, len, NULL, NULL)` using a stack-local vsnprintf buffer (4096 bytes)
@@ -353,6 +367,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 ---
 
 ## 8. Fiber API
+
+**Release:** later
 
 > Novel user-mode context switching. No prior Impossible OS fiber/coroutine mechanism.
 > Requires explicit register save/restore at user level without OS involvement.
@@ -391,6 +407,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 
 ## 9. Local Atom Tables (RtlAtomTable)
 
+**Release:** later
+
 > Win32 LOCAL atom tables (`AddAtom`/`FindAtom`/`DeleteAtom`) are USER-MODE, per Windows parity: they live in the process heap and are destroyed at process exit, unlike the kernel-owned GLOBAL atom table (`GlobalAddAtom` -> `NtAddAtom`, kept global-only in the kernel per `D02T13 §3`). This section owns the user-mode local-table implementation the kernel deliberately does not host. **Source file:** `src/user/ntdll/ntdll_atom.c`.
 
 - [ ] **`RtlCreateAtomTable(NumberOfBuckets, AtomTable)`** in `include/win32/ntdll.h`: allocate a per-process `RTL_ATOM_TABLE` from the process heap (`RtlAllocateHeap`) with a hash-bucket index; lazily created on first `AddAtom`.
@@ -404,6 +422,8 @@ Every Win32 process has a fully-functional user-mode runtime on startup: a proce
 ---
 
 ## 10. WNF User Runtime (RtlPublish / RtlSubscribe)
+
+**Release:** later
 
 > The user-mode Rtl surface over the kernel notification facility (WNF-compatible SSDT surface owned by `D02 T16 §8`). Windows keeps the WNF `Rtl*` layer in `ntdll`: it owns the per-process subscription table + the single delivery worker that turns a kernel wake into user callback dispatch, while the kernel owns state storage, coalescing, and the syscall boundary. This section owns ONLY the user-mode half; it must not duplicate kernel state. **Source file:** `src/user/ntdll/ntdll_wnf.c`. -> XREF: D02 T16 §3 (waitable user subscriptions), D02 T16 §8 (WNF-compatible SSDT surface).
 

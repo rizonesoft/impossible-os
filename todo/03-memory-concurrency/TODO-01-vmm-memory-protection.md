@@ -250,6 +250,8 @@ Change page permissions on an existing mapping -- essential for W^X policy, JIT 
 
 ## 2. W^X Enforcement
 
+**Release:** 1
+
 Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so no user-mode or kernel path can bypass it -- a hard kernel-level security invariant.
 
 **Files:** `src/kernel/mm/vmm.c`, `include/kernel/mm/vmm.h`
@@ -261,6 +263,8 @@ Disallow write-and-execute simultaneously on any mapping. Enforced in the VMM so
 - [ ] Commit: `"mm: W^X enforcement -- hard reject write+exec on any mapping"`
 
 ## 3. Demand Paging -- MEM_RESERVE / MEM_COMMIT
+
+**Release:** 1
 
 Reserve virtual address space without backing frames; commit pages on-demand with zero-fill on first access -- the core of the Win32 `VirtualAlloc` model and a prerequisite for large address space consumers.
 
@@ -290,6 +294,8 @@ Reserve virtual address space without backing frames; commit pages on-demand wit
 
 ## 4. `NtQueryVirtualMemory`
 
+**Release:** 1
+
 Expose the VMM region state to user-mode so Win32 apps can walk their own address space and query protection, commit state, and type for any virtual address range.
 
 **Files:** `include/kernel/mm/vmm.h`, `src/kernel/mm/vmm.c`, `src/kernel/sched/syscall.c`
@@ -304,6 +310,8 @@ Expose the VMM region state to user-mode so Win32 apps can walk their own addres
 - [ ] Commit: `"mm: NtQueryVirtualMemory -- MEMORY_BASIC_INFORMATION"`
 
 ## 5. `VirtualAlloc` / `VirtualFree` / `VirtualProtect` Win32 Wrappers
+
+**Release:** 1
 
 Thin Win32 shim layer over the NT memory API so user-mode code can use the standard Windows memory management interface directly.
 
@@ -322,6 +330,8 @@ Thin Win32 shim layer over the NT memory API so user-mode code can use the stand
 
 ## 6. kmalloc Size Audit
 
+**Release:** later
+
 Audit all `kmalloc` calls across the kernel and migrate any allocation that can exceed 4 KB at runtime to `pmm_alloc_contiguous()`. Annotate all remaining legitimate small-struct calls so the build-time lint (§7) can whitelist them.
 
 **Files:** all `*.c` under `src/`, `include/kernel/mm/heap.h`
@@ -337,6 +347,8 @@ Audit all `kmalloc` calls across the kernel and migrate any allocation that can 
 
 ## 7. Build-Time kmalloc Lint
 
+**Release:** later
+
 Fail the build on any `kmalloc` call that lacks a `/* kmalloc OK: */` whitelist annotation, preventing future regressions from ever reaching the repo.
 
 **Files:** `scripts/lint-alloc.sh` (new), `scripts/build.sh`
@@ -347,6 +359,8 @@ Fail the build on any `kmalloc` call that lacks a `/* kmalloc OK: */` whitelist 
 - [ ] Commit: `"build: kmalloc lint -- build fails on unannotated kmalloc call"`
 
 ## 8. PMM Statistics
+
+**Release:** 1
 
 Surface physical memory utilization so `meminfo`, Task Manager, and diagnostics tools can report total/free/used without digging through WinDbg or `/proc`.
 
@@ -361,6 +375,8 @@ Surface physical memory utilization so `meminfo`, Task Manager, and diagnostics 
 
 ## 9. Heap Canaries + Double-Free Detection
 
+**Release:** later
+
 Catch heap buffer overruns at `kfree` time and detect double-free without any instrumentation overhead in release builds.
 
 **Files:** `src/kernel/mm/heap.c`, `include/kernel/mm/heap.h`
@@ -371,6 +387,8 @@ Catch heap buffer overruns at `kfree` time and detect double-free without any in
 - [ ] Commit: `"mm: heap tail canaries + double-free detection"`
 
 ## 10. Kernel Memory Leak Detector
+
+**Release:** later
 
 Debug-mode allocation tracker with zero overhead in release builds -- enabled by a boot param or compile flag so developers can catch leaks without a full debug recompile.
 
@@ -385,6 +403,8 @@ Debug-mode allocation tracker with zero overhead in release builds -- enabled by
 - [ ] Commit: `"mm: kmalloc leak detector (debug build) + kmalloc_stats"`
 
 ## 11. MMIO Mapping with UC Attributes + HPET Validation
+
+**Release:** later
 
 Implement `vmm_map_mmio()` / `MmMapIoSpace()` to create uncacheable (UC) mappings for device MMIO regions. The boot identity map uses write-back (WB) caching on all 2 MiB pages -- directly accessing MMIO through WB pages causes stale reads, data corruption, or machine check exceptions (MCE) on real hardware. Every MMIO access in the kernel (HPET, ECAM, NVMe BARs, future GPU BARs) must go through this function.
 
@@ -416,6 +436,8 @@ Implement `vmm_map_mmio()` / `MmMapIoSpace()` to create uncacheable (UC) mapping
 
 ## 12. Per-Process User Page Mapping (`vmm_map_user_page`)
 
+**Release:** 1
+
 Map an arbitrary PMM-allocated physical frame into a specific process PML4 at a chosen user-mode virtual address. The current `vmm_set_user_page()` only sets the User bit on an existing identity-mapped page -- it cannot map a DIFFERENT physical frame at a given VA. This blocks `uthread_create()` (per-thread user stacks) and future `VirtualAlloc(MEM_COMMIT)` which both need to place specific physical pages at process-chosen VAs.
 
 > [!IMPORTANT]
@@ -446,6 +468,8 @@ Map an arbitrary PMM-allocated physical frame into a specific process PML4 at a 
 
 ## 13. Auto-Growing User Stacks
 
+**Release:** 1
+
 When a thread's stack guard page is hit, expand the stack instead of killing the thread. Windows grows stacks automatically up to the PE header's `SizeOfStackReserve` (default 1 MiB reserve, 4 KiB initial commit). Linux uses `RLIMIT_STACK` (default 8 MiB) and grows on fault. Currently Impossible OS allocates a fixed 16 KiB user stack -- any overflow past the guard page is fatal.
 
 - [ ] In the page fault handler: if faulting address is the guard page below a user stack, allocate a new frame via `vmm_map_user_page()`, install it below the current stack, move the guard page down by one page
@@ -461,6 +485,8 @@ When a thread's stack guard page is hit, expand the stack instead of killing the
 
 ## 14. NtLockVirtualMemory / mlock -- Pin Pages in RAM
 
+**Release:** later
+
 Pin committed pages so they cannot be paged out. Required for DMA buffers, crypto key storage, and real-time tasks. Windows provides `VirtualLock` / `NtLockVirtualMemory`; Linux provides `mlock(2)`.
 
 - [ ] Implement `vmm_lock_pages(virt, size)` -- mark pages non-evictable in the VMM region tracker
@@ -475,6 +501,8 @@ Pin committed pages so they cannot be paged out. Required for DMA buffers, crypt
 ---
 
 ## 15. Commit Charge Tracking + Enforcement
+
+**Release:** 1
 
 Track system-wide committed virtual memory (sum of all MEM_COMMIT pages across all processes) against the commit limit (physical RAM + pagefile size). Prevents silent overcommit that would cause OOM crashes. Windows enforces this via the commit charge; Linux uses `vm.overcommit_memory` (default: heuristic overcommit, no hard limit).
 
@@ -493,6 +521,8 @@ Track system-wide committed virtual memory (sum of all MEM_COMMIT pages across a
 ---
 
 ## 16. Process Memory Counters (`GetProcessMemoryInfo`)
+
+**Release:** 1
 
 Expose per-process memory statistics: working set size, peak working set, page fault count (minor/major split), private bytes. Required for Task Manager, performance monitoring, and process diagnostics. Windows provides `GetProcessMemoryInfo` / `NtQueryInformationProcess(ProcessVmCounters)`; Linux provides `/proc/PID/status` (VmRSS, VmPeak) plus `getrusage` `ru_minflt`/`ru_majflt`.
 
@@ -513,6 +543,8 @@ Expose per-process memory statistics: working set size, peak working set, page f
 ---
 
 ## 17. Private-Memory Protection Under Concurrent Dispatch
+
+**Release:** 1
 
 > **Spawned-by:** §1 (review)
 > **User impact:** none while ring-3 runs only on the BSP; once a process's threads run on several CPUs, a failed private-memory protect can end a sibling thread mid-access.

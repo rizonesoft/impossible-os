@@ -77,6 +77,8 @@ title: "TODO-11 -- OS Installer & ISO Build"
 
 ## 1. ISO Build Script
 
+**Release:** 1
+
 Create `scripts/make-iso.sh` to produce a hybrid El Torito + EFI-bootable ISO from the existing build output. Does not require GRUB -- uses `BOOTX64.EFI` directly.
 
 - [ ] ISO directory structure assembled at `build/iso-root/`:
@@ -102,6 +104,8 @@ Create `scripts/make-iso.sh` to produce a hybrid El Torito + EFI-bootable ISO fr
 
 ## 2. Installer Init Process
 
+**Release:** 1
+
 The installer runs as a user-mode PE process rather than a special kernel mode. The kernel detects installer mode via a registry flag baked into the ISO disk image. Network-boot entry into installer mode (fetch assets over TFTP/HTTP, verify, then set `InstallerMode`) is owned by `01-boot-platform/TODO-25 §8` -- the same-kernel installer, no separate WinPE/initramfs.
 
 - [ ] Pre-bake `HKLM\SYSTEM\InstallerMode = 1` (REG_DWORD) into the registry hive on the ISO image (set during `make-iso.sh` via a host-side registry tool or by including a pre-built hive)
@@ -114,6 +118,8 @@ The installer runs as a user-mode PE process rather than a special kernel mode. 
 ---
 
 ## 3. Installer GUI Wizard
+
+**Release:** 1
 
 **Design:** [`shell.md#first-run-setup`](../../docs/design/shell.md#first-run-setup)
 
@@ -163,6 +169,8 @@ Seven IxUI wizard screens laid out per `docs/design/shell.md#first-run-setup`: f
 
 ## 4. GPT Partition Write
 
+**Release:** 1
+
 Implement `gpt_create()` and `gpt_commit()` in `src/kernel/fs/gpt.c` (header: `include/kernel/fs/gpt.h`). This is a security-critical disk write path -- incorrect GPT CRC or LBA placement corrupts the target disk.
 
 - [ ] `gpt_new(dev)` → allocate and zero `struct gpt_table`; generate random disk GUID (`getrandom()` or kernel RNG); set `disk_guid`
@@ -188,6 +196,8 @@ Implement `gpt_create()` and `gpt_commit()` in `src/kernel/fs/gpt.c` (header: `i
 
 ## 5. Partition Format (ESP FAT32 + IXFS System)
 
+**Release:** 1
+
 - [ ] After `gpt_commit()`, open each partition as a sub-device (offset `blkdev`): `blkdev_subdev(parent_dev, lba_start, lba_count)` → new `struct blkdev` scoped to the partition
 - [ ] Format ESP: `fat32_format(esp_dev, "EFI")` → returns 0 on success; log result to serial + update Screen F status
 - [ ] Format system partition: `ixfs_format(sys_dev, "ImpossibleOS")` → returns 0 on success
@@ -199,6 +209,8 @@ Implement `gpt_create()` and `gpt_commit()` in `src/kernel/fs/gpt.c` (header: `i
 ---
 
 ## 6. File Copy Engine
+
+**Release:** 1
 
 Copy all OS files from the ISO's read-only VFS to the installed IXFS partition. A build-time generated copy manifest drives the copy loop.
 
@@ -222,6 +234,8 @@ Copy all OS files from the ISO's read-only VFS to the installed IXFS partition. 
 
 ## 7. UEFI Bootloader Install + NVRAM Boot Entry
 
+**Release:** 1
+
 Install `BOOTX64.EFI` to the ESP and register a UEFI boot entry so the firmware boots Impossible OS first.
 
 - [ ] Copy `BOOTX64.EFI` to ESP: `EFI\BOOT\BOOTX64.EFI` (fallback path -- all UEFI firmware boots this automatically, no NVRAM required for the fallback case)
@@ -239,6 +253,8 @@ Install `BOOTX64.EFI` to the ESP and register a UEFI boot entry so the firmware 
 
 ## 8. Post-Install First Boot + OOBE Trigger
 
+**Release:** 1
+
 **Design:** [`shell.md#first-run-setup`](../../docs/design/shell.md#first-run-setup)
 
 - [ ] After §7 completes: write `HKLM\SYSTEM\FirstBoot = 1` to installed registry hive (signals OOBE wizard on first boot)
@@ -251,6 +267,8 @@ Install `BOOTX64.EFI` to the ESP and register a UEFI boot entry so the firmware 
 ---
 
 ## 9. Validation: QEMU + Hyper-V Gen2 + VirtualBox
+
+**Release:** 1
 
 **QEMU (primary):**
 - [ ] T1: `qemu-system-x86_64 -cdrom build/os-build.iso -boot d` → installer Welcome screen appears
@@ -275,6 +293,8 @@ Install `BOOTX64.EFI` to the ESP and register a UEFI boot entry so the firmware 
 ---
 
 ## 10. Stability + Performance Pass
+
+**Release:** 1
 
 - [ ] Boot installed OS and run for 30+ minutes without crash; serial log must show no panics or assertion failures
 - [ ] Memory stress: allocate/free 1 MiB blocks in a loop for 5 minutes via test PE; verify PMM free list remains consistent

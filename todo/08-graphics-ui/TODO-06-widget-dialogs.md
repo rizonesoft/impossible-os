@@ -58,6 +58,8 @@ title: "TODO-06 -- Extended Widget Library: Complex Controls & Dialogs"
 
 ## 1. ListView
 
+**Release:** 1
+
 **Design:** [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
 **Moved:** impossible-sdk
@@ -68,6 +70,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings ListView"`
 
 ## 2. TreeView
+
+**Release:** 1
 
 **Design:** [`controls.md#list-tree-and-grid-views`](../../docs/design/controls.md#list-tree-and-grid-views)
 
@@ -80,6 +84,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 3. Toolbar
 
+**Release:** 1
+
 **Design:** [`controls.md#button`](../../docs/design/controls.md#button), [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus)
 
 **Moved:** impossible-sdk
@@ -90,6 +96,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings Toolbar"`
 
 ## 4. MenuBar
+
+**Release:** 1
 
 **Design:** [`controls.md#menu-bar-and-menus`](../../docs/design/controls.md#menu-bar-and-menus)
 
@@ -102,6 +110,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 5. StatusBar
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 **Moved:** impossible-sdk
@@ -113,6 +123,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 6. GroupBox + Separator
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 **Moved:** impossible-sdk
@@ -123,6 +135,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings GroupBox + Separator"`
 
 ## 7. Tooltip Integration
+
+**Release:** 1
 
 **Design:** [`controls.md#tooltip`](../../docs/design/controls.md#tooltip)
 
@@ -139,6 +153,8 @@ What is this OS's own work stays here:
 
 ## 8. Dialog System
 
+**Release:** 1
+
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 
 **Moved:** impossible-sdk
@@ -154,6 +170,8 @@ What is this OS's own work stays here:
 ---
 
 ## 9. Info Bar Control
+
+**Release:** 1
 
 > **Spawned-by:** root
 

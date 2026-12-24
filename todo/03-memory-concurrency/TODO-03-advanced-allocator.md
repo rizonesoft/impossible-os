@@ -171,6 +171,8 @@ Replace the fixed 2 MiB first-fit allocator with a growable, SMP-safe heap. Star
 
 ## 2. Memory Pressure Notifications
 
+**Release:** later
+
 Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callbacks. Subsystems (glyph cache, disk buffer, SLAB shrinker) shed non-critical memory before OOM.
 
 **Files:** `src/kernel/mm/pressure.c` (new), `include/kernel/mm/pressure.h` (new)
@@ -415,6 +417,8 @@ Poll PMM free-frame count at 1 Hz; broadcast pressure level to registered callba
 
 ## 3. vmalloc -- Virtual Contiguous Allocator
 
+**Release:** 1
+
 Allocate virtually contiguous memory from scattered physical frames. For large kernel buffers that don't need DMA.
 
 **Files:** `src/kernel/mm/vmalloc.c` (new), `include/kernel/mm/vmalloc.h` (new)
@@ -447,6 +451,8 @@ Allocate virtually contiguous memory from scattered physical frames. For large k
 
 ## 4. SLAB Allocator + Lock-Free Per-CPU Fast Path
 
+**Release:** 1
+
 Pre-sized object caches for high-frequency kernel types. Lock-free per-CPU freelist using `cmpxchg` (inspired by Linux SLUB's `cmpxchg_double` pattern). No interrupt disable needed on the fast path.
 
 **Files:** `src/kernel/mm/slab.c` (new), `include/kernel/mm/slab.h` (new)
@@ -473,6 +479,8 @@ Pre-sized object caches for high-frequency kernel types. Lock-free per-CPU freel
 
 ## 5. SLAB Shrinker
 
+**Release:** later
+
 Release fully-empty slab pages back to PMM on memory pressure.
 
 **Files:** `src/kernel/mm/slab.c`, `include/kernel/mm/slab.h`
@@ -488,6 +496,8 @@ Release fully-empty slab pages back to PMM on memory pressure.
 ---
 
 ## 6. Tagged Allocation API
+
+**Release:** later
 
 Mirror `ExAllocatePoolWithTag` -- every allocation carries a 4-byte tag. Tag mismatch on free = immediate panic.
 
@@ -506,6 +516,8 @@ Mirror `ExAllocatePoolWithTag` -- every allocation carries a 4-byte tag. Tag mis
 ---
 
 ## 7. NonPagedPool / PagedPool
+
+**Release:** later
 
 Two pool classes matching the Windows NT contract. NonPagedPool: always resident, DMA-safe, any IRQL. PagedPool: swappable, PASSIVE_LEVEL only.
 
@@ -526,6 +538,8 @@ Two pool classes matching the Windows NT contract. NonPagedPool: always resident
 ---
 
 ## 8. Out-of-Band Metadata
+
+**Release:** later
 
 > [!TIP]
 > **Neither Windows nor Linux does this.** Both store block headers immediately before user data (in-band). A heap overflow corrupts the next block's header, giving attackers control of the allocator. Out-of-band metadata stores headers in separate metadata pages -- overflow writes to user data only, never to allocator control structures.
@@ -550,6 +564,8 @@ Move SLAB and heap block headers to dedicated metadata pages, separate from user
 
 ## 9. Type-Isolated Pools (kalloc_type Model)
 
+**Release:** later
+
 > [!TIP]
 > **Inspired by Apple XNU kalloc_type.** Apple demonstrated that type isolation reduces UAF exploitation success rate from ~100% to ~8% by preventing cross-type reallocation. Windows has no type isolation at all. Linux has per-cache separation but allows cache merging, weakening isolation. Our implementation: strict type isolation with NO merging for security-critical types.
 
@@ -570,6 +586,8 @@ Assign security-critical kernel types to dedicated SLAB caches that are never me
 
 ## 10. Per-Page Header Encoding Keys
 
+**Release:** later
+
 > [!TIP]
 > **Better than Windows.** Windows XOR-encodes all block headers with a SINGLE per-heap key. One info leak anywhere in pool = all headers forgeable. Our approach: derive the encoding key from `page_address XOR boot_random_seed`. Each page has a unique key. An attacker must leak per-page info, not just a global secret.
 
@@ -588,6 +606,8 @@ Encode SLAB metadata entries with a key derived from the page address, preventin
 ---
 
 ## 11. Probabilistic Guard Pages (KFENCE Model)
+
+**Release:** later
 
 > [!TIP]
 > **Better than both.** Linux KFENCE samples 255 objects into a fixed pool -- too small to catch rare bugs. Windows Special Pool uses 2 pages per allocation -- too expensive for production. Our approach: integrate guard pages WITHIN the SLAB allocator. 1-2% of slab page boundaries become guard pages (not-present PTE). Near-zero average overhead because most allocations are unaffected. On a system with millions of allocations, even 1% sampling catches bugs within hours.
@@ -609,6 +629,8 @@ Insert not-present guard pages at random slab page boundaries. Any out-of-bounds
 
 ## 12. Production Quarantine (Delayed Reuse)
 
+**Release:** later
+
 > [!TIP]
 > **Better than both.** Windows only has quarantine in Driver Verifier (debug mode, 5-10x slowdown). Linux only has quarantine in KASAN (3x slowdown). Our approach: a small FIFO quarantine (256 KB default) that is ALWAYS active. Freed objects sit in quarantine before reuse. If any code touches a quarantined object, it reads `0xDEADDEAD` poison bytes -- detectable. Cost: 256 KB memory + one pointer indirection on free.
 
@@ -629,6 +651,8 @@ Hold freed SLAB objects in a per-cache FIFO quarantine before returning them to 
 
 ## 13. Zero-on-Free
 
+**Release:** later
+
 > [!TIP]
 > **Better than Windows.** Microsoft is moving to zero-on-alloc (hot path cost -- every allocation pays). Linux has CONFIG_INIT_ON_FREE but it's opt-in. Our approach: zero freed memory at FREE time, not ALLOC time. The cost is amortized -- free typically happens at lower priority than alloc. For quarantined objects, zeroing happens at quarantine eviction (even lower priority). Info leaks from stale data are eliminated without slowing down the allocation fast path.
 
@@ -648,6 +672,8 @@ Zero freed memory to eliminate information leaks from stale data.
 
 ## 14. Bulk Alloc/Free API
 
+**Release:** later
+
 Amortize per-object overhead across batches. Critical for networking (sk_buff-like structures) and VFS (inode batches).
 
 **Files:** `src/kernel/mm/slab.c`, `include/kernel/mm/slab.h`
@@ -662,6 +688,8 @@ Amortize per-object overhead across batches. Critical for networking (sk_buff-li
 ---
 
 ## 15. `/sys/slab` + `/sys/pooltags` + Shell Commands
+
+**Release:** later
 
 Surface live allocator state through VFS for diagnostics.
 
@@ -679,6 +707,8 @@ Surface live allocator state through VFS for diagnostics.
 ---
 
 ## 16. Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
+
+**Release:** 1
 
 > **Spawned-by:** §1 (review)
 > **User impact:** a machine with much memory still runs out of kernel heap at 16 MiB until someone raises the limit; the other items harden tests and bound worst-case IRQ-off time on large allocations, and make the boot-cap and two-CPU growth guarantees proven by a real boot rather than by unit fixtures.
@@ -845,6 +875,8 @@ Carries every open item the section 1 reviews found (worker plan passes, main's 
 
 ## 17. Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression
 
+**Release:** 1
+
 > **Spawned-by:** section 16 (review)
 
 > **User impact:** Shared PMM fixture metadata causes deterministic false exhaustion, and the other findings below, stay in the shipped code until this section lands.
@@ -864,6 +896,8 @@ Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Reg
 ---
 
 ## 18. Per-Processor Free-Page Caches
+
+**Release:** 1
 
 > **Spawned-by:** root
 
@@ -886,6 +920,8 @@ Each processor keeps a small stock of single free frames and goes to the shared 
 ---
 
 ## 19. Memory Benchmark Against Linux on the Same Machine
+
+**Release:** later
 
 > **Spawned-by:** root
 

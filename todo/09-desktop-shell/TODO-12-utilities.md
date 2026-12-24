@@ -63,6 +63,8 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 
 ## 1. Shell Command Expansion
 
+**Release:** 1
+
 **Design:** n/a -- no desktop UI surface (developer tooling, data export, CLI or device plumbing)
 
 `cd`, `pwd`, `mkdir`, `rmdir`, `cp`, `mv`, `rm`, `touch`, `whoami`, `date`, `free`. Output redirect `>` and `>>`. Stretch: tab completion, pipe `|`, `&&` chaining.
@@ -127,6 +129,8 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 
 ## 7. Task Manager
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Ctrl+Shift+Esc hotkey. Two tabs: **Processes** (Name/CPU%/RAM/PID/Status, End Task). **Performance** (rolling CPU line chart, RAM bar, Network/Disk KB/s). Status bar process count + CPU% + RAM. Requires `cpu_ticks` in `struct task`.
@@ -151,6 +155,8 @@ Ctrl+Shift+Esc hotkey. Two tabs: **Processes** (Name/CPU%/RAM/PID/Status, End Ta
 - [ ] Commit: `"taskmgr: task manager -- cpu_ticks, sched_get_task_list, process list, CPU chart, End Task"`
 
 ## 8. Device Manager
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 

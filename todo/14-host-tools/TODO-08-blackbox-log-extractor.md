@@ -42,6 +42,8 @@ title: "TODO-08 -- BlackBox Log Extractor"
 
 ## 3. `read-blackbox.sh` Reads Any Image or Drive, Whole
 
+**Release:** later
+
 > **Spawned-by:** root
 
 - [ ] Find the partition by its GPT name `BlackBox` when there is no `.info` file beside the image, so a real drive or a copied image works, in place of the fixed default offset; the label check stays

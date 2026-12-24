@@ -60,6 +60,8 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 
 ## 1. Fix Ring-3 User-Mode Execution
 
+**Release:** 1
+
 Set `MSR_STAR` (SYSCALL/SYSRET CS selectors), `MSR_LSTAR` (`syscall_entry` address), `MSR_SFMASK` (clear IF on entry). Write `syscall_entry` in NASM: `SWAPGS`, save all registers (including R12-R15, RBX, RBP), dispatch by RAX, restore + `SYSRETQ`. Minimal ring-3 test: `SYSRET` to stub calling `SYS_EXIT(0)`.
 
 **Files:** `include/kernel/gdt.h`, `include/kernel/smp.h`, `include/kernel/sched/syscall.h`, `src/kernel/sched/syscall_entry.asm`, `src/kernel/sched/syscall_fast.c`, `src/kernel/sched/syscall.c`, `src/kernel/smp/smp.c`, `src/kernel/main/boot_desktop.c`, `src/kernel/test/test_bulletproof.c`, `user/test/test_fastpath.c`, `user/test/test_fastpath_fuzz.c`
@@ -77,6 +79,8 @@ Set `MSR_STAR` (SYSCALL/SYSRET CS selectors), `MSR_LSTAR` (`syscall_entry` addre
 - [/] Ready for Orchestrator integration, full build/QEMU test verification, and final `[x]` stamp
 
 ## 2. Windows x64 Syscall ABI
+
+**Release:** 1
 
 `include/kernel/sched/abi.h`: Win32-named `SYS_*` constants mapping to existing numeric IDs. Windows x64 calling convention: args in RCX, RDX, R8, R9 (then stack), syscall number in RAX. New file I/O, process, memory, and UI syscall numbers.
 
@@ -216,6 +220,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 
 ## 5. Base Relocations
 
+**Release:** 1
+
 `pe_apply_relocations(base, data, delta)`: parse DataDirectory[5] (BASE_RELOCATION). Walk relocation blocks. For each `IMAGE_REL_BASED_DIR64` entry: add `delta` to the 64-bit value at `base + page_rva + entry_offset`. Skip type=0 (padding).
 
 **Files:** extend `src/kernel/pe.c`
@@ -237,6 +243,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 
 ## 6. Import Resolution
 
+**Release:** 1
+
 `pe_resolve_imports(base, data)`: parse DataDirectory[1] (IMPORT_TABLE). For each `IMAGE_IMPORT_DESCRIPTOR`, find matching built-in DLL stub table. For each `IMAGE_THUNK_DATA`: by name → name hash lookup; by ordinal → ordinal lookup. Write resolved function pointer to IAT. Fail with detailed klog on missing symbols.
 
 **Files:** extend `src/kernel/pe.c`; `src/kernel/win32/dll_stubs.c` (new)
@@ -254,6 +262,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] Commit: `"kernel: pe_resolve_imports -- IAT walk, dll_find name/ordinal, stub tables, missing import trap"`
 
 ## 7. PE Execution
+
+**Release:** 1
 
 `pe_exec(path)`: VFS load → `pe_load()` → TEB/PEB minimal setup (`PEB.ImageBaseAddress`, `TEB.StackBase/StackLimit`, `PEB.ProcessParameters.CommandLine`) → switch to ring-3 at PE entry point. Process exit via `SYS_EXITPROCESS` → kernel reclaims memory.
 
@@ -276,6 +286,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 
 ## 8. EXE Format Precedence
 
+**Release:** 1
+
 `exec_load(path)`: try PE (first 2 bytes == `MZ` + valid PE signature) → if valid: `pe_exec(path)`. Else try ELF (`\x7FELF`) → `task_exec()` existing. Else error. `file_assoc_open` uses `exec_load` for `.exe` files.
 
 **Files:** `src/kernel/exec.c` (new or extend `task.c`)
@@ -291,6 +303,8 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [ ] Commit: `"kernel: exec_load -- PE32+ first, ELF fallback, format probe, .exe file assoc"`
 
 ## 9. Minimal User-Mode Runtime
+
+**Release:** 1
 
 `user/lib/crt0_pe.asm`: Windows `_start` entry (RCX=PEB ptr), sets up stack, calls `main(argc, argv)`, calls `ExitProcess(ret)`. `user/lib/kernel32_stub.c`: thin `CreateFile/ReadFile/WriteFile/ExitProcess/GetStdHandle` wrappers using `SYSCALL` instruction + Windows x64 calling convention. Compile to `user/lib/libcrt.a`.
 
@@ -348,6 +362,8 @@ Section 3 reached its then-current limit of 23 passes; what its last passes foun
 ---
 
 ## 11. Native PE carries what EIF carried
+
+**Release:** 1
 
 > **Spawned-by:** root
 

@@ -54,6 +54,8 @@ title: "TODO-05 -- Extended Widget Library: Core Controls"
 
 ## 1. Checkbox
 
+**Release:** 1
+
 **Design:** [`controls.md#check-box-and-radio-button`](../../docs/design/controls.md#check-box-and-radio-button)
 
 **Moved:** impossible-sdk
@@ -64,6 +66,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings Checkbox"`
 
 ## 2. Radio Button
+
+**Release:** 1
 
 **Design:** [`controls.md#check-box-and-radio-button`](../../docs/design/controls.md#check-box-and-radio-button)
 
@@ -76,6 +80,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 3. Slider / TrackBar
 
+**Release:** 1
+
 **Design:** [`controls.md#slider`](../../docs/design/controls.md#slider)
 
 **Moved:** impossible-sdk
@@ -86,6 +92,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings Slider / TrackBar"`
 
 ## 4. Progress Bar
+
+**Release:** 1
 
 **Design:** [`controls.md#progress`](../../docs/design/controls.md#progress)
 
@@ -98,6 +106,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 5. Dropdown / ComboBox
 
+**Release:** 1
+
 **Design:** [`controls.md#combo-box-and-drop-down`](../../docs/design/controls.md#combo-box-and-drop-down)
 
 **Moved:** impossible-sdk
@@ -108,6 +118,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings Dropdown / ComboBox"`
 
 ## 6. Tab Strip
+
+**Release:** 1
 
 **Design:** [`controls.md#tabs`](../../docs/design/controls.md#tabs)
 
@@ -120,6 +132,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 
 ## 7. Theming
 
+**Release:** 1
+
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system), [`shell.md#materials`](../../docs/design/shell.md#materials)
 
 **Moved:** impossible-sdk
@@ -130,6 +144,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 - [ ] Commit: `"imports: impossible-sdk brings Theming"`
 
 ## 8. Accessibility Stubs
+
+**Release:** 1
 
 **Design:** [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 
@@ -143,6 +159,8 @@ Built in Impossible SDK, where the items of this section are kept in `docs/os-ro
 ---
 
 ## 9. Overlay Scroll Bar (Collapse and Expand on Hover)
+
+**Release:** 1
 
 > **Spawned-by:** root
 

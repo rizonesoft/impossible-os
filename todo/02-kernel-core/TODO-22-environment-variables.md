@@ -215,6 +215,8 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 
 ## 4. argv Array: Kernel Storage & Shell Parsing
 
+**Release:** 1
+
 - [x] `task_set_argv(t, argc, argv)` (`env.c`): deep-copies each string via the env string allocator (so `env_free` reclaims argv), serialized on `environ_lock`, unwinding on failure; caps at `ARG_ARGC_MAX` (511)
 - [x] `task_set_argv` builds the `argc+1` pointer array + `env_strdup`'d strings + `argv[argc]=NULL` BEFORE freeing the old argv; SYS_EXEC checks its return
 - [x] On task exit / `env_free`: `kfree` each argv string + the pointer array (already in `env_free`)
@@ -558,6 +560,8 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 
 ## 14. SearchPathW / SearchPathA Win32 API
 
+**Release:** 1
+
 - [x] `SearchPathW(caller, lpPath, lpFileName, lpExtension, nBufferLength, lpBuffer, lpFilePart)` -- kernel32 API wrapping a shared UTF-8 core `env_search_path` (`src/kernel/env_searchpath.c`):
   - `lpPath == NULL`: order is (1) current directory, (2) system dir `%SYSTEMROOT%\System32`, (3) Windows dir `%SYSTEMROOT%`, (4) `PATH` dirs. System/Windows dirs derive from the IMMUTABLE `ENV_SYSTEM32_DIR`/`ENV_SYSTEMROOT_DIR` kernel constants, NEVER the caller-mutable `SYSTEMROOT` env var (DLL-hijack hardening). Safe-search mode REORDERS the current directory (safe: after `PATH`; unsafe: before system dirs); it never removes it. A `PATH`-buffer allocation failure fails closed with `ERROR_OUTOFMEMORY` (never falls through to the CWD leg).
   - `lpPath != NULL`: search only its semicolon-delimited dirs.
@@ -858,6 +862,8 @@ The `env.c` half of the completeness work §20's review deferred, split from the
 ---
 
 ## 24. Rtl Expansion Completeness: Boundary Copy, Measured Budget, Lookup Cache
+
+**Release:** 1
 
 The `nt_rtlenv.c` half of §20's deferred completeness work (§22 shipped the `env.c` half). Reopened 2026-11-07: the boundary-copy items were parked on missing fault-recoverable usercopy, and `02-kernel-core/TODO-23` §13 has since shipped it (`try_copy_from_user`, `src/kernel/nt/ssdt.c:174`; `copy_from_user`, `src/kernel/cpu_security.c:652`). A fault while scanning an extent-less caller block now returns an error instead of bugchecking. Two limits still apply: recoverable usercopy is not an isolation boundary (see the item below), and nothing here may become user-reachable until §20's BLOCKING PMM item closes (§21 carries that gate).
 

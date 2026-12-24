@@ -119,6 +119,8 @@ The registry serializes handle reservation and release across unrelated opens. E
 
 ## 2. Time Formatting
 
+**Release:** 1
+
 `time_format(dt, buf, size, fmt)` with strftime-style specifiers: `%H` (00–23), `%I` (01–12), `%M`, `%S`, `%p` (AM/PM), `%Y`, `%m`, `%d`, `%A` (full weekday), `%a` (abbr), `%B` (full month), `%b` (abbr). Registry `HKLM\SYSTEM\DateTime\Use24Hour` + `DateFormat` ("MM/DD/YYYY" etc.).
 
 **Files:** `src/kernel/time.c` (extend), `include/kernel/time.h` (extend)
@@ -134,6 +136,8 @@ The registry serializes handle reservation and release across unrelated opens. E
 - [ ] Commit: `"time: time_format() -- 13 strftime specifiers, Registry 24h/date-format, no libc dependency"`
 
 ## 3. Taskbar Clock
+
+**Release:** 1
 
 **Design:** [`shell.md#taskbar`](../../docs/design/shell.md#taskbar), [`shell.md#notifications-and-calendar`](../../docs/design/shell.md#notifications-and-calendar)
 
@@ -159,6 +163,8 @@ Render the time over the date in the caption style (12/16), right-aligned in a `
 
 ## 4. Date/Time Control Panel
 
+**Release:** 1
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 The Date & time page of the Settings / Control Panel host (`09-desktop-shell/TODO-11`), reached as `timedate.cpl` (and its `datetime.cpl` alias): settings rows per `docs/design/controls.md#cards-and-settings-rows`, no standalone window and no analog clock face, as in Windows 11.
@@ -175,6 +181,8 @@ The Date & time page of the Settings / Control Panel host (`09-desktop-shell/TOD
 - [ ] Commit: `"datetime: Date & time settings page -- automatic time, time zone, DST, 24-hour, manual change dialog, sync now"`
 
 ## 5. Timezone Database
+
+**Release:** 1
 
 Embedded minimal timezone table: UTC, UTC±1 through ±14, plus named entries (US/Eastern, US/Central, US/Pacific, Europe/London, Europe/Paris, Asia/Tokyo, Australia/Sydney, etc.). `struct tz_entry { name, offset_min, dst_offset_min, dst_start_rule, dst_end_rule }`. DST adjustment computed from rules on `time_now_local()`.
 
@@ -193,6 +201,8 @@ Embedded minimal timezone table: UTC, UTC±1 through ±14, plus named entries (U
 - [ ] Commit: `"tz_table: embedded 30-entry timezone database with DST rules (Nth-weekday-of-month)"`
 
 ## 6. Monotonic Uptime Extension
+
+**Release:** later
 
 `uptime_ms()` returns uint64 milliseconds since boot (wraps at ~584M years, not 49 days). `SYS_UPTIME=12` already dispatches to seconds; extend `sys_uptime()` to return ms. `uptime` shell command: "Xd Xh Xm Xs". Used by: ping RTT, disk latency histogram.
 

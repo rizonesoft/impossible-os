@@ -80,6 +80,8 @@ The caller supplies storage of at least the input length plus one byte, which ca
 
 ## 2. HTTP GET
 
+**Release:** 1
+
 `http_get(url_str, response_buf, max_len)`: parse URL → `dns_resolve` → `kern_connect` → send `GET` request → receive and parse status line + headers → read body → `kern_close`. Follow up to 5 redirects (301/302 Location header). Return status code.
 
 **Files:** `src/kernel/net/http.c` (new), `include/kernel/net/http.h` (extend)
@@ -98,6 +100,8 @@ The caller supplies storage of at least the input length plus one byte, which ca
 
 ## 3. HTTP POST + Chunked Transfer Encoding
 
+**Release:** 1
+
 `http_post(url_str, content_type, body, body_len, response_buf, max)`: send `POST` with `Content-Length` + `Content-Type` headers. Implement the chunked transfer decoder (`hex-size\r\ndata\r\n…0\r\n\r\n`).
 
 **Files:** `src/kernel/net/http.c` (extend)
@@ -114,6 +118,8 @@ The caller supplies storage of at least the input length plus one byte, which ca
 - [ ] Commit: `"net/http: POST + chunked TE decoder -- hex chunk size state machine, chunked body assembly"`
 
 ## 4. `wget` / `curl` Shell Commands
+
+**Release:** 1
 
 `wget <url> [-o file]` downloads to file or stdout. `curl <url>` always prints to stdout. Progress bar (bytes / Content-Length + KB/s). Auto-detect `ftp://` for FTP passthrough stub.
 
@@ -133,6 +139,8 @@ The caller supplies storage of at least the input length plus one byte, which ca
 
 ## 5. Mbed TLS Kernel Port
 
+**Release:** 1
+
 Integrate Mbed TLS (Apache-2.0, ~60 K lines) as a static kernel library (`lib/libmbedtls.a`). Redirect `malloc`/`free` → `kmalloc`/`kfree`. Provide `time_now()` from kernel uptime. Provide entropy via `RDRAND`. Compile under `-ffreestanding -nostdlib -nostdinc`.
 
 **Files:** `lib/mbedtls/` (new -- Mbed TLS source tree), `lib/mbedtls/platform_port.c` (new), `scripts/build_mbedtls.sh` (new)
@@ -151,6 +159,8 @@ Integrate Mbed TLS (Apache-2.0, ~60 K lines) as a static kernel library (`lib/li
 
 ## 6. CA Certificate Store
 
+**Release:** 1
+
 Embed Mozilla CA bundle at `resources/certs/ca-bundle.crt` (MPL-2.0, ~130 root CAs). Install to `C:\Impossible\System\Certs\ca-bundle.crt` on the disk image. `tls_load_ca_bundle(path)` PEM parser. `tls_verify_cert()` validates chain against trust store.
 
 **Files:** `resources/certs/ca-bundle.crt` (new), `src/kernel/net/tls.c` (new), `include/kernel/net/tls.h` (new)
@@ -168,6 +178,8 @@ Embed Mozilla CA bundle at `resources/certs/ca-bundle.crt` (MPL-2.0, ~130 root C
 - [ ] Commit: `"net/tls: CA bundle PEM parser, tls_load_ca_bundle(), tls_verify_cert(), base64 decoder"`
 
 ## 7. HTTPS GET / POST
+
+**Release:** 1
 
 TLS handshake after `tcp_connect` using Mbed TLS (ClientHello → ServerHello → certificate verify → key exchange). `https_get()`/`https_post()` identical to HTTP variants but over the encrypted channel. `wget`/`curl` auto-detect `https://`. Reject self-signed unless explicitly trusted.
 
@@ -189,6 +201,8 @@ TLS handshake after `tcp_connect` using Mbed TLS (ClientHello → ServerHello �
 - [ ] Commit: `"net/tls: HTTPS client -- Mbed TLS handshake, SNI, cert verify, BIO wrappers, https_get/post"`
 
 ## 8. HTTP/1.1 Keep-Alive Connection Pool
+
+**Release:** 1
 
 Pool of 8 connections per host (`host:port` key). Reuse existing TCP (or TLS) connection for subsequent requests. LRU eviction. `Connection: keep-alive` header. Spinlock-guarded shared state.
 

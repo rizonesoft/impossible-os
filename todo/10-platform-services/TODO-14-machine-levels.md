@@ -44,6 +44,8 @@ title: "TODO-14 -- The System Fits the Machine"
 
 ## 1. Measure the Machine and Choose Its Level
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Requested-by:** cadence/oliver-grant 1798038581700869-b62139
@@ -63,6 +65,8 @@ The first start measures and the later ones read the result. A board, a brand or
 **Test checkpoint:** the 512 MB leg reports Light with memory as the reason, a 4-processor 8 GB leg reports a higher one, and a second start measures nothing. Test on: WSL2 dev host (QEMU).
 
 ## 2. One Source for the Level, and Word of Each Change
+
+**Release:** later
 
 > **Spawned-by:** root
 
@@ -89,6 +93,8 @@ Programs ask Windows about power through settings with a GUID, and get the prese
 
 ## 3. The System's Own Costs Follow the Level
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Requested-by:** cadence/oliver-grant 1798038581700869-b62139
@@ -111,6 +117,8 @@ What each level spends, in one table that the code and the page both read. Nothi
 
 ## 4. Step Down Under Load, and Back Without Flapping
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Requested-by:** cadence/oliver-grant 1798038581700869-b62139
@@ -131,6 +139,8 @@ The chosen level is the ceiling. Heat, shortage of memory and the battery lower 
 
 ## 5. The Level in Settings
 
+**Release:** later
+
 > **Spawned-by:** root
 
 **Requested-by:** cadence/oliver-grant 1798038581700869-b62139
@@ -150,6 +160,8 @@ A person sees what the system chose and why, and can decide otherwise. The name 
 **Test checkpoint:** screenshots of the page at each level, automatic, fixed and stepped down, match their references. Test on: WSL2 dev host (QEMU).
 
 ## 6. The Light Level Proved on a 1 GB PC
+
+**Release:** later
 
 > **Spawned-by:** root
 

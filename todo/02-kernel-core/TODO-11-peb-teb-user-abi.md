@@ -331,6 +331,9 @@ Make the PEB and TEB for any process queryable by name through the Object Manage
 ---
 
 ## 11. KUSER_SHARED_DATA -- Kernel-User Shared Page
+
+**Release:** 1
+
 Windows maps a single physical page at fixed virtual address `0x7FFE0000` (user read-only) and a kernel-mode writable address. This `KUSER_SHARED_DATA` structure gives every user-mode process access to system time, tick count, OS version, processor features, and QPC frequency without a syscall -- `GetTickCount()`, `QueryInterruptTime()`, and ntdll's fast-path `NtQuerySystemTime` all read from this page. Linux's vDSO serves the same purpose. Without this page, every time query requires a full syscall round-trip.
 
 - [x] `KUSER_SHARED_DATA` struct in `kusd.h` -- packed, all fields at exact Windows x64 offsets (0x000-0x340), padded to page size
@@ -505,6 +508,9 @@ Currently, all threads in a process share `tasks[pid].teb` (one TEB per task), w
 ---
 
 ## 16. TEB Multi-Page Mapping and User-VA Non-Overlap
+
+**Release:** 1
+
 `sizeof(TEB)` is 0x2000 -- `TlsSlots` at 0x1480 and `TlsExpansionSlots` at 0x1780 push the struct into a second page -- but `teb_alloc_for_task()` allocates one frame, maps one 4 KiB page, zeroes 4096 bytes, and strides per-thread TEBs by 0x1000. Triple-confirmed by the §1 review (Codex adversarial + consistency + perf): `gs:[0x1480]`/`gs:[0x1780]` and `tls_get_value`/`tls_set_value` touch the unmapped second page, which for TID 0 aliases the env block (0x7FFDC000) and for TID N aliases TID N-1's TEB. Latent today (single-thread binaries; short env lands in the zeroed page-tail) but a real isolation/corruption defect. -> XREF: §1 (TEB struct/size), §6 (teb_alloc_for_task), §15 (per-thread TEB stride).
 
 - [x] A TEB's extent is `sizeof(TEB)` in whole pages: `TEB_BYTES` and `TEB_PAGES` in `task.c`
@@ -533,6 +539,9 @@ Currently, all threads in a process share `tasks[pid].teb` (one TEB per task), w
 ---
 
 ## 17. PEB x64 Version-Field Offsets
+
+**Release:** 1
+
 The §2 PEB places OSMajorVersion at 0xA4, OSMinorVersion at 0xA8, OSBuildNumber at 0xAC, CriticalSectionTimeout at 0xC8, TlsBitmap at 0x230 -- these are the **x86-32** PEB offsets. The real x64 `_PEB` (Geoff Chappell pebteb / ntdoc / bytepointer tebpeb64) puts OSMajorVersion at 0x118, OSMinorVersion at 0x11C, OSBuildNumber at 0x120, CriticalSectionTimeout at 0xC0. The early pointer block (ImageBaseAddress 0x10, Ldr 0x18, ProcessParameters 0x20) is x64-correct; only the post-0x28 region is wrong. A real Win64 ntdll reading `PEB+0x118` gets the reserved-zero pad, not 10.0.22621. Latent today (in-tree tests assert the same wrong offsets; no real ntdll yet) but breaks Win64 compat when the PE loader lands. -> XREF: §2 (PEB struct), §5 (population), `D02 T17` (PE loader / ntdll).
 
 - [ ] Rebuild the post-0x28 PEB region in `peb.h` to the authoritative x64 `_PEB`: OSMajorVersion 0x118, OSMinorVersion 0x11C, OSBuildNumber 0x120, OSCSDVersion 0x122, OSPlatformId 0x124, ImageSubsystem 0x128
@@ -555,6 +564,9 @@ The §2 PEB places OSMajorVersion at 0xA4, OSMinorVersion at 0xA8, OSBuildNumber
 ---
 
 ## 18. Paranoid swapgs Entry for NMI / #DF / #MCE
+
+**Release:** 1
+
 `isr_common_stub` decides swapgs purely on the saved CS RPL (`test [rsp+24],3`). NMI, #DF, and #MCE route through the same stub on IST stacks and are not masked by IF. If one fires after kernel entry but before the entry swapgs, or in the acknowledged post-swapgs-exit CPL0 window (isr_stubs.asm:122), the nested vector sees a ring-0 saved CS, skips swapgs, and `isr_handler` runs gs:-relative with USER GS in ring 0 -- a fatal halt / wrong per-CPU access on bare metal (latent on QEMU where NMI/MCE are rare). Linux solves this with paranoid entry: read the actual GS base via MSR to decide swapgs, not the CS RPL. -> XREF: §3 (INT 0x80 swapgs), `D02 T01` (IDT/IST setup).
 
 - [ ] Add a paranoid entry for the IST vectors (NMI 2, #DF 8, #MCE 18): read `IA32_GS_BASE` to determine whether GS is currently user or kernel, swapgs only if user, and record the decision
@@ -571,6 +583,9 @@ The §2 PEB places OSMajorVersion at 0xA4, OSMinorVersion at 0xA8, OSBuildNumber
 ---
 
 ## 19. exec/fork/switch GS-base Staging Correctness and Cost
+
+**Release:** 1
+
 The §4 context-switch save/restore (per-thread GS, NULL guard, fail-closed) is structurally sound, but the Codex 3x review of §4 surfaced staging + cost defects across `task_exec`, `task_fork`, and the switch save path. -> XREF: §4 (switch save/restore), §5 (task_exec), §6 (TEB alloc).
 
 - [x] [CRITICAL] task_exec sets `exec_pending=1` (1996) before priming TEB/GS (2014); a preemption there can clobber the primed GS via the save-gate. Fix: stage fully before publishing exec_pending, or disable preemption across it
@@ -601,6 +616,9 @@ The §4 context-switch save/restore (per-thread GS, NULL guard, fail-closed) is 
 ---
 
 ## 20. PEB Allocation Robustness and Win32 ABI Handoff
+
+**Release:** 1
+
 The §5 review (Codex 3x) found the PEB/RTLPP/env setup proceeds through unchecked mappings, an unbounded string builder, and several Win32-ABI-handoff metadata defects. Latent today (short names, single exec, no real ntdll/console) but each breaks a real consumer once PE/ntdll/console arrive. -> XREF: §5 (peb_alloc_for_task), §7 (initial frame RCX=PEB), §11 (PEB/KUSD build constant).
 
 - [ ] [HIGH] peb_alloc_for_task (1369) ignores the 3 vmm_map_page returns then writes the fixed VAs; a failed map corrupts what is mapped there + still returns non-NULL. Fix: checked per-process mapping, roll back frames, return NULL before writing
@@ -618,6 +636,9 @@ The §5 review (Codex 3x) found the PEB/RTLPP/env setup proceeds through uncheck
 ---
 
 ## 21. Format-Specific User Startup Frame (ELF / PE / EIF) + Env Unification
+
+**Release:** 1
+
 `task_exec` emits one SysV ELF process-init stack (argc/argv/envp/auxv) for EVERY loaded format, only zeroing PHDR metadata for non-ELF, then also sets the Win64 RCX=PEB. The ELF stack is correct for ELF (the §7 adversarial pass found no overflow/alignment/overlap bug), but a real PE32+ CRT/ntdll needs a format-specific Win64 startup frame and EIF its own; the current single frame works only for the bare-asm PE smoke test that ignores CRT startup. -> XREF: §7 (ELF stack), `D02 T17` (PE loader / ntdll startup), §5 (PEB env).
 
 - [ ] [HIGH] Branch the initial user-frame builder by loaded format: keep argc/argv/envp/auxv for ELF; add an explicit PE32+ Win64 startup frame (shadow/home space, no argc-at-rsp) for ntdll/CRT; give EIF a documented native startup contract
@@ -633,6 +654,9 @@ The §5 review (Codex 3x) found the PEB/RTLPP/env setup proceeds through uncheck
 ---
 
 ## 22. PEB Ldr Module Identity (DllBase / SizeOfImage / Name)
+
+**Release:** 1
+
 The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_for_task` is called with `entry` (the entry point) as `image_base`, so DllBase=EntryPoint=entry (not the load base; e.g. 0x800100 vs 0x800000), SizeOfImage is a hardcoded 0x20000, and FullDllName/BaseDllName come from the stale `tasks[pid].name`. ntdll/loader walks of PEB->Ldr get an address inside the image, a fake range, and the pre-exec name (a cmd.exe child that execs hello.exe shows cmd.exe). -> XREF: §8 (Ldr population), §5 (PEB alloc signature), `D02 T17` (PE module metadata), §20 (peb_build_ustr bound).
 
 - [ ] [HIGH] Resolve the loaded_module_t (exec_load_fmt) and pass base + entry + size into the PEB builder; set DllBase=base (not the entry point), SizeOfImage=actual (not the hardcoded 0x20000)
@@ -646,6 +670,9 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ---
 
 ## 23. Per-thread TLS Value Storage (Static + Expansion)
+
+**Release:** 1
+
 §9's TLS allocation bitmaps are per-process (correct), but the value-access helpers index `tasks[pid].teb` (the thread-0 mirror) after §15 made `TEB.TlsSlots` per-thread. A secondary thread's `tls_get/set/free` hit thread-0's slots, and the expansion-array pointer is installed only in thread-0's TEB (secondary threads see `TlsExpansionSlots == NULL`). Breaks the Windows current-thread `TlsGetValue/TlsSetValue` contract; sharpens the vague §12 deferred "per-thread TLS expansion" item. -> XREF: §9 (TLS helpers), §12 (deferred per-thread expansion), §16 (TEB under-mapping + VA non-overlap).
 
 - [ ] [HIGH] Route static-slot `tls_get_value`/`tls_set_value`/`tls_free` through the current thread's TEB (`tasks[pid].threads[current_thread].teb` when pid==current_task) or add a TID param; add a 2-user-thread test
@@ -662,6 +689,9 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ---
 
 ## 24. PEB/TEB Ob-Namespace Exposure: Safe Wrapper Objects + Lifecycle
+
+**Release:** 1
+
 §10 inserts raw user-VA PEB/TEB pages directly as Ob object bodies, which is unsafe: `ObInsertObject` writes `OB_HEADER_FROM_BODY` (body - sizeof(OBJECT_HEADER)) into the page BEFORE the PEB/TEB (corrupting the RTLPP page / pre-TEB memory), the `Process<PID>` directory collides with `ob_process_create`'s existing object (so `\KernelObjects\Process<PID>\Peb` is never actually published and proc_dir leaks), and nothing removes the entries at task_exit (dangling after address-space teardown). The exclusive feature is non-functional + unsafe as built. -> XREF: §10 (Ob insertion), ob_process.c (existing Process<PID>), src/kernel/ob (ObInsertObject / ObpPebType).
 
 - [x] [CRITICAL] Stop inserting raw PEB/TEB user VAs as Ob bodies (done 2026-12-10 in `TODO-33 §5`: the insertion faulted once page neighbours were unmapped)
@@ -678,6 +708,9 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ---
 
 ## 25. TLS Expansion Mapping Safety and Alloc Race
+
+**Release:** 1
+
 §12's `tls_expansion_demand_alloc` commits a broken TLS pointer when mapping fails and can free another allocator's frames. -> XREF: §12 (demand-alloc), §16 (VA collision + huge-page split), §20 (unchecked vmm_map_page pattern), `D03 T03 §1` (PMM bitmap SMP lock).
 
 - [ ] [CRITICAL] tls_expansion_demand_alloc (2443) does not check vmm_map_page; 0x7FFD0000 may be 1-GiB-mapped so the map fails, then it zero-fills the huge mapping + publishes a broken pointer + leaks. Fix: check maps, roll back/free/return -1
@@ -690,6 +723,9 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ---
 
 ## 26. auxv Hardening: Classified AT_RANDOM + Validated AT_PHDR
+
+**Release:** 1
+
 §13's auxv is structurally clean (§7 verified the stack layout), but the AT_RANDOM entropy grade is unenforced and AT_PHDR is unvalidated. -> XREF: §13 (auxv emission + the open TSC-fallback item), `D02 T03 §5` (csprng classified API), `D02 T17` (ELF load-result phdr).
 
 - [ ] [HIGH] AT_RANDOM uses the unclassified csprng_fill (1851); it can emergency-seed pre-init or return DEGRADED-class bytes -> weak canary on low-entropy boot. Fix: csprng_fill_classified()/csprng_crypto_ok() gate (subsumes the stale §13 TSC item)
@@ -703,6 +739,9 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ---
 
 ## 27. uthread_create Robustness: Guard-page Cleanup + tid Reservation + Stack-size Validation
+
+**Release:** 1
+
 §14's uthread_create has failure-mode + concurrency holes. -> XREF: §14 (uthread_create), §16 (teb_alloc mapping rollback), §15 (per-thread TEB).
 
 - [x] [HIGH] uthread_create frees a GUARDED kernel stack via pmm_free_pages (2777) without vmm_uninstall_stack_guard; the freed frame keeps a stale guard PTE/slot + faults the next allocator. Fix: uninstall the guard before any free
@@ -720,6 +759,8 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ---
 
 ## 28. Intermittent TEB-without-kernel_gs_base Halt at Ring-3 Entry
+
+**Release:** 1
 
 A 2-CPU `SUITE=exec` run halted at the FIRST user-mode binary with `[CRIT] sched: ring-3 task 4 thread 0 has TEB but kernel_gs_base=0 (task.teb=0x7ffdb000 thread.teb=0x7ffdb000)` (`src/kernel/sched/task.c:1426`), immediately after `PID 4 -> entry 0x800000`. Both TEB pointers were populated and only `kernel_gs_base` was zero, so the TEB was allocated and published while the MSR write that pairs with it did not land -- the check fired exactly as designed and the halt is correct behaviour; the DEFECT is the state it caught.
 

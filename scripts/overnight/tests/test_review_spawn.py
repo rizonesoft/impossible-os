@@ -418,6 +418,151 @@ def test_an_unreadable_table_writes_nothing(repo):
     assert _run(root, "--cap") == 2 and (root / TODO).read_text() == text
 
 
+
+SMALL = """Findings:
+- [medium] P2: Allocation failure loops (src/kernel/pe.c:800)
+  Recommendation: Return OOM.
+HIGHEST: P2
+"""
+
+
+def _shared(items=1, status="[ ]", release="", generation=""):
+    """The fixture with section 5: the open follow-up of section 2, holding `items` findings."""
+    text = _todo()
+    row = f"| X | 5 | \u00a75 Review follow-up{generation}: Thing 2 | \u00a72 | {status} |\n"
+    at = text.index("\n## 1. ")
+    body = ("## 5. Review follow-up: Thing 2\n\n> **Spawned-by:** section 2 (review)\n\n**Design:** n/a\n\n" + release
+            + "".join(f"- [ ] Old finding {i}\n  - P2, round pass\n" for i in range(items))
+            + '- [ ] Commit: "x"\n\n---\n\n')
+    text = text[:at] + row + text[at:]
+    return text.replace("## Verification", body + "## Verification")
+
+
+def _section(text, n):
+    lines = text.splitlines()
+    return "\n".join(next(lines[s:e] for k, s, e in rs._bounds(lines) if k == n))
+
+
+def _cap(root, receipt, text, findings):
+    (root / TODO).write_text(text)
+    (root / "manifest.jsonl").write_text(receipt("round", findings) + "\n")
+    assert _run(root, "--cap") == 0
+    return (root / TODO).read_text()
+
+
+def test_a_p2_joins_the_files_open_follow_up(repo):
+    root, receipt = repo
+    text = _cap(root, receipt, _shared(), SMALL)
+    five = _section(text, 5)
+    assert "## 6." not in text and "Allocation failure loops" in five and "Old finding 0" in five
+    assert "> **Spawned-by:** section 2 (review)\n> **Spawned-by:** section 4 (review)" in five
+    row = next(b for b in text.splitlines() if b.startswith("|") and "\u00a75 " in b)
+    assert "\u00a74, \u00a72" in row
+    assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text      # a retry finds it filed
+
+
+@pytest.mark.parametrize("why, text, findings", [
+    ("a P1 is its own work", _shared(), ROUND),
+    ("it is full", _shared(items=8), SMALL),
+    ("its work has begun", _shared(status="[/]"), SMALL),
+    ("it is for a later release", _shared(release="**Release:** later\n\n"), SMALL),
+])
+def test_a_follow_up_of_its_own(repo, why, text, findings):
+    root, receipt = repo
+    after = _cap(root, receipt, text, findings)
+    assert "Allocation failure loops" in _section(after, 6), why
+    assert "section 4 (review)" in _section(after, 6) and "Allocation" not in _section(after, 5), why
+
+
+def test_a_parity_gap_gets_a_section_of_its_own(repo):
+    root, receipt = repo
+    text = _shared().replace("| [ ] |\n| X | 5", "| [x] |\n| X | 5")
+    text = text.replace("## 5. Review", "> **Verified:** 2026-07-31 | commit `x` | 1/1\n"
+                        "> **Quality reviewed:** 2026-07-31 | Codex\n\n---\n\n## 5. Review", 1)
+    (root / TODO).write_text(text)
+    assert _run(root, "--gaps", "completion", "--transcript", receipt.transcript(COMPLETION)) == 0
+    after = (root / TODO).read_text()
+    assert "The unload path has no test" in _section(after, 6) and "unload" not in _section(after, 5)
+
+
+def test_its_own_full_follow_up_hands_over_to_the_next(repo):
+    root, receipt = repo
+    text = _shared(items=8).replace("Spawned-by:** section 2", "Spawned-by:** section 4")
+    after = _cap(root, receipt, text, SMALL)
+    assert "Allocation failure loops" in _section(after, 6) and "Allocation" not in _section(after, 5)
+
+
+def test_a_third_generation_replaces_the_mechanism(repo):
+    root, receipt = repo
+    text = _todo().replace("## 3. Thing 3\n\n", "## 3. Thing 3\n\n> **Spawned-by:** section 2 (review)\n\n")
+    text = text.replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n> **Spawned-by:** section 1 (review)\n"
+                        "> **Spawned-by:** section 3 (review)\n\n")
+    assert [k for k, _c in rs.generations(text.splitlines(), 4)] == [3, 4]      # the longest line, not the first
+    after = _section(_cap(root, receipt, text, SMALL), 5)
+    assert after.index("- [ ] Redesign of: the mechanism") < after.index("- [ ] Allocation failure loops")
+    assert "generation 3" in after
+
+
+def test_a_second_generation_does_not(repo):
+    root, receipt = repo
+    text = _todo().replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n> **Spawned-by:** section 3 (review)\n"
+                           "**Release:** later\n\n")
+    after = _section(_cap(root, receipt, text, SMALL), 5)
+    assert "Redesign of:" not in after and "**Release:** later" in after
+
+
+def test_a_follow_up_of_a_section_with_no_release_line_is_for_the_first_release(repo):
+    root, receipt = repo
+    assert "\n**Release:** 1\n" in _section(_cap(root, receipt, _todo(), SMALL), 5)
+
+
+def test_a_follow_up_that_the_section_waits_for_does_not_take_its_findings(repo):
+    root, receipt = repo
+    text = _shared()
+    row = next(b for b in text.splitlines() if b.startswith("|") and "\u00a74 " in b)
+    after = _cap(root, receipt, text.replace(row, row.replace("| -- |", "| \u00a75 |")), SMALL)
+    assert "Allocation failure loops" in _section(after, 6) and "Allocation" not in _section(after, 5)
+
+
+def test_a_follow_up_whose_review_has_begun_takes_no_findings_of_another_section(repo):
+    root, receipt = repo
+    log = root / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(json.dumps(json.loads(receipt("plan", ROUND)) | {"section": "5"}) + "\n")
+    assert rs._receipts(log, TODO, 5)                       # the fixture is a pass of section 5
+    after = _cap(root, receipt, _shared(), SMALL)
+    assert "Allocation failure loops" in _section(after, 6) and "Allocation" not in _section(after, 5)
+
+
+def test_a_shared_generation_does_not_end_the_lineages_it_holds():
+    text = _todo().replace("## 3. Thing 3\n\n", "## 3. Thing 3\n\n> **Spawned-by:** section 2 (review)\n\n"
+                           + "- [ ] a\n" * 10 + "\n")
+    shared = "> **Spawned-by:** section 3 (review)\n> **Spawned-by:** section 1 (review)\n\n" + "- [ ] b\n" * 10
+    text = text.replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n" + shared + "\n")
+    line = rs.generations(text.splitlines(), 4)
+    assert [k for k, _c in line] == [3, 4] and line[1][1] is None
+    found = [(f"finding {i}", "P2", "round", "", "a.py:1", "") for i in range(10)]
+    assert rs.lineage_verdict(text.splitlines(), 4, found) == (found, None)
+
+
+def test_a_title_already_open_records_the_other_file_and_the_higher_level():
+    lines = ("## 5. F\n\n- [ ] same title\n  - P2, round pass, `a.py:3`\n- [ ] next\n").splitlines()
+    span = [(0, len(lines))]
+    assert not rs._note_again(lines, span, [("same title", "P2", "round", "", "a.py:90-92", "")])   # only it moved
+    assert rs._note_again(lines, span, [("same title", "P2", "round", "", "b.py:7", "")])
+    span = [(0, len(lines))]
+    assert rs._note_again(lines, span, [("same title", "P1", "round", "", "a.py:3", "")])
+    assert lines[2:6] == ["- [ ] same title", "  - P2, round pass, `a.py:3`", "  - P2, round pass, `b.py:7`",
+                          "  - P1, round pass, `a.py:3`"] and lines[6] == "- [ ] next"
+    span = [(0, len(lines))]
+    assert not rs._note_again(lines, span, [("same title", "P1", "round", "", "b.py:9", "")])       # a retry
+
+
+def test_sections_that_name_each_other_end_the_walk():
+    text = _todo().replace("## 3. Thing 3\n\n", "## 3. Thing 3\n\n> **Spawned-by:** section 4 (review)\n\n")
+    text = text.replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n> **Spawned-by:** section 3 (review)\n\n")
+    assert [k for k, _c in rs.generations(text.splitlines(), 4)] == [3, 4]
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
 

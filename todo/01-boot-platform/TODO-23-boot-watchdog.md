@@ -198,6 +198,8 @@ Show watchdog countdown in the VPD display during boot.
 
 ## 7. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
 
+**Release:** 1
+
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 
 From the stamped section 5:

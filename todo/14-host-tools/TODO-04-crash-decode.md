@@ -51,6 +51,9 @@ $ crash-decode serial.log
 ---
 
 ## 1. Serial Log Parser
+
+**Release:** later
+
 Extract the BSOD register dump block from a serial log or stdin.
 
 - [ ] Detect both panic formats in `src/kernel/panic.c`: the compact serial-only `[PANIC]` block and the full `Stop code:` block
@@ -61,6 +64,9 @@ Extract the BSOD register dump block from a serial log or stdin.
 - [ ] Also accept manual input: `crash-decode --rip 0x800000 --cr2 0x800000 --err 0x15`
 
 ## 2. Register Dump Decoder
+
+**Release:** later
+
 Decode all registers using addr2line (TODO-03) integration.
 
 - [ ] RIP → function + file + line + source context
@@ -71,6 +77,9 @@ Decode all registers using addr2line (TODO-03) integration.
 - [ ] Error code → full bit decode per exception type
 
 ## 3. Timeline Extraction
+
+**Release:** later
+
 Parse boot timing from the serial log to show where in boot the crash occurred.
 
 - [ ] Parse `[PHASE0]`, `[PHASE1]`, etc. markers with timestamps
@@ -79,6 +88,9 @@ Parse boot timing from the serial log to show where in boot the crash occurred.
 - [ ] Show last successful POST code before crash
 
 ## 4. Root Cause Hypothesis Engine
+
+**Release:** later
+
 Based on error patterns, suggest likely causes.
 
 - [ ] Page fault + User + not-present + CR2 in ELF range → "User page missing User bit"

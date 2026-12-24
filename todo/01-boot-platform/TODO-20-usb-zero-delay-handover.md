@@ -53,6 +53,9 @@ title: "TODO-20 -- Zero-Delay USB Boot (Pre-ExitBootServices Driver Loading)"
 ---
 
 ## 1. Bootloader Allocates xHCI DMA Structures
+
+**Release:** later
+
 Allocate DCBAA, device output contexts, and transfer rings using `gBS->AllocatePages(EfiLoaderData)` so the memory survives ExitBootServices. The kernel PMM must be aware these pages are in use.
 
 **Files:** `src/boot/uefi/bootx64.c`, `include/kernel/boot_info.h`
@@ -93,6 +96,9 @@ Allocate DCBAA, device output contexts, and transfer rings using `gBS->AllocateP
 ---
 
 ## 2. Bootloader Performs USBLEGSUP + Controller Takeover
+
+**Release:** later
+
 While firmware USB stack is still active, take xHCI ownership via USBLEGSUP and configure the controller to use our persistent DMA structures.
 
 **Files:** `src/boot/uefi/bootx64.c`
@@ -132,6 +138,9 @@ While firmware USB stack is still active, take xHCI ownership via USBLEGSUP and 
 ---
 
 ## 3. Bootloader Enumerates Devices with Persistent State
+
+**Release:** later
+
 Enumerate connected devices in the bootloader so slot contexts and endpoint rings are in persistent memory. This is the true Windows-style zero-delay -- devices have pre-configured slots when the kernel inherits.
 
 > [!NOTE]
@@ -165,6 +174,9 @@ Enumerate connected devices in the bootloader so slot contexts and endpoint ring
 ---
 
 ## 4. boot_info Passes Controller + Device DMA State
+
+**Release:** later
+
 Extend boot_info to carry the full controller state: DCBAA physical address, scratchpad pointers, per-device slot contexts, transfer ring addresses.
 
 **Files:** `include/kernel/boot_info.h`, `src/boot/uefi/bootx64.c`
@@ -195,6 +207,9 @@ Extend boot_info to carry the full controller state: DCBAA physical address, scr
 ---
 
 ## 5. Kernel Inherits Controller Without Halt/Reset
+
+**Release:** later
+
 When `boot_info.usb_handover_complete` is set, the kernel skips the entire xhci_init_controller() halt/reset/DCBAA/rings sequence and directly uses the bootloader's DMA structures.
 
 **Files:** `src/kernel/drivers/xhci.c`
@@ -230,6 +245,9 @@ When `boot_info.usb_handover_complete` is set, the kernel skips the entire xhci_
 ---
 
 ## 6. Kernel Registers MSC Devices from boot_info Geometry
+
+**Release:** later
+
 Skip INQUIRY + READ CAPACITY for MSC devices -- use sector count/size from Phase A's EFI_BLOCK_IO_PROTOCOL query.
 
 **Files:** `src/kernel/drivers/usb_msc.c`, `src/kernel/main/blkdev_adapters.c`
@@ -256,6 +274,9 @@ Skip INQUIRY + READ CAPACITY for MSC devices -- use sector count/size from Phase
 ---
 
 ## 7. Fallback: Detect Corrupt State, Revert to TODO-17 Path
+
+**Release:** later
+
 If any handover validation fails, transparently fall back to the proven halt/reset/enumerate path.
 
 **Files:** `src/kernel/drivers/xhci.c`

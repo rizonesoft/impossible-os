@@ -54,6 +54,8 @@ title: "TODO-04 -- Pager, Reclaim, and Working Set Manager"
 
 ## 1. Pagefile Manager + Swap Metadata Foundation
 
+**Release:** later
+
 Replace the fixed-slot, path-special-cased swap globals with a real pagefile manager that owns slot allocation, policy, and failure handling.
 
 **Files:** `include/kernel/mm/swap.h`, `src/kernel/mm/swap.c`, `include/kernel/mm/pager.h` (new), `src/kernel/mm/pager.c` (new)
@@ -81,6 +83,8 @@ Replace the fixed-slot, path-special-cased swap globals with a real pagefile man
 
 ## 2. Working-Set Tracking + Lock-Aware Residency Rules
 
+**Release:** later
+
 Make residency an explicit per-process concept so reclaim, trimming, and counters have a real owner instead of scattered ad hoc checks.
 
 **Files:** `include/kernel/mm/pager.h`, `src/kernel/mm/pager.c`, `include/kernel/sched/task.h`, `src/kernel/sched/task.c`
@@ -101,6 +105,8 @@ Make residency an explicit per-process concept so reclaim, trimming, and counter
 
 ## 3. Background Reclaim + Modified-Page Writer
 
+**Release:** later
+
 Add the reclaim threads and queues that keep memory healthy under pressure instead of waiting for every caller to fail first.
 
 **Files:** `src/kernel/mm/pager.c`, `include/kernel/mm/pager.h`, `src/kernel/mm/swap.c`, `src/kernel/mm/pressure.c`
@@ -120,6 +126,8 @@ Add the reclaim threads and queues that keep memory healthy under pressure inste
 **Test checkpoint:** Under forced pressure, serial shows `[RECLAIM] pressure=HIGH scanned=<n> reclaimed=<n>` and `[PAGEWRITE] wrote=<n> dirty pages`. High-pressure allocations recover without panicking, while non-sleepable allocations fail deterministically instead of hanging. Test on: QEMU WHPX + TCG; VirtualBox; bare metal.
 
 ## 4. Lazy File-Backed Pager + Soft/Hard Fault Resolution
+
+**Release:** later
 
 Replace eager `mmap()` loading with real lazy page-in and make the fault path distinguish demand-zero, soft-fault, standby, and hard pagefile/mapped-file faults.
 
@@ -142,6 +150,8 @@ Replace eager `mmap()` loading with real lazy page-in and make the fault path di
 **Regression risk:** This section changes page-fault resolution and mapped-file semantics. If file-backed faults loop or deadlock, revert to eager `mmap()` loading and keep `pager_resolve_fault()` disabled for file-backed VMAs only.
 
 ## 5. Replacement Policy + Refault Tracking
+
+**Release:** later
 
 Upgrade victim selection from a flat clock array to a policy that can keep the real workingset hot and punish bad evictions instead of repeating them.
 
@@ -167,6 +177,8 @@ Upgrade victim selection from a flat clock array to a policy that can keep the r
 **Test checkpoint:** A sequential file scan under pressure evicts cold file-backed pages first; a hot anonymous working set that refaults immediately is promoted rather than thrashed. Serial log shows `[PAGER] refault promote` and `[PAGER] victim class=file-backed-clean` under the expected workloads. Test on: QEMU WHPX + TCG; VirtualBox; bare metal.
 
 ## 6. Control Surface + Observability Handoff
+
+**Release:** later
 
 Wire the pager to the APIs and telemetry surfaces that make policy visible and debuggable from user mode, shell tools, and future diagnostics.
 

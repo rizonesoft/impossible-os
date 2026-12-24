@@ -79,6 +79,9 @@ title: "TODO-15 -- Win32k Shadow SSDT (NtGdi / NtUser)"
 ---
 
 ## 1. Shadow SSDT Infrastructure (Table 1 Dispatch)
+
+**Release:** 1
+
 Register the Win32k shadow SSDT as Table 1 in the SSDT dispatcher. Service numbers `0x1000–0x13FF` (table selector bits 13:12 = 1, `SSDT_SHADOW_MAX` = 1,024 slots) are routed to this table. (→ XREF: TODO-12-native-api-ssdt.md §4)
 
 - [ ] Create `include/kernel/nt/win32k_ssdt.h`:
@@ -96,6 +99,9 @@ Register the Win32k shadow SSDT as Table 1 in the SSDT dispatcher. Service numbe
 **Test checkpoint:** `syscall_dispatch(0x1000)` routes to shadow SSDT, not main SSDT. Unimplemented shadow slot returns `STATUS_NOT_IMPLEMENTED`. Serial: `"win32k: shadow SSDT registered, 1300 services"` once the full table from `TODO-A` is registered.
 
 ## 2. GDI Device Context (DC) Object Table
+
+**Release:** 1
+
 The HDC is a kernel-side handle to a drawing surface. All GDI drawing goes through a DC.
 
 - [ ] Create `src/kernel/win32k/gdi_dc.c`:
@@ -112,6 +118,9 @@ The HDC is a kernel-side handle to a drawing surface. All GDI drawing goes throu
 **Test checkpoint:** `NtGdiGetDC(hwnd)` returns valid HDC backed by window surface. `NtGdiSelectObject` swaps pen into DC. `NtGdiDeleteObjectApp` frees the object.
 
 ## 3. GDI Drawing Syscalls
+
+**Release:** 1
+
 Core 2D drawing operations that wrap `gfx_*` primitives.
 
 - [ ] `NtGdiSetPixel(hdc, x, y, color)` → shadow SSDT 0x1010
@@ -133,6 +142,9 @@ Core 2D drawing operations that wrap `gfx_*` primitives.
 **Test checkpoint:** `NtGdiGetDC` + `NtGdiRectangle` draws visible rectangle on window. `NtGdiBitBlt` copies region between DCs. `NtGdiSetTextColor` changes subsequent text color.
 
 ## 4. GDI Text and Font Syscalls
+
+**Release:** 1
+
 Text rendering that wraps `ttf_*` primitives.
 
 - [ ] `NtGdiCreateFont(height, width, escapement, orientation, weight, italic, underline, strikeout, charset, outPrecision, clipPrecision, quality, pitchAndFamily, faceName)` → shadow SSDT 0x1020: create logical font (wraps `ttf_get`)
@@ -148,6 +160,9 @@ Text rendering that wraps `ttf_*` primitives.
 **Test checkpoint:** `NtGdiCreateFont` + `NtGdiSelectObject` + `NtGdiTextOut` renders text on window DC. `NtGdiGetTextMetrics` returns correct line height. `NtGdiGetTextExtentPoint` returns correct string width.
 
 ## 5. GDI Bitmap and DIB Syscalls
+
+**Release:** 1
+
 Bitmap creation, DIB (device-independent bitmap) operations.
 
 - [ ] `NtGdiCreateCompatibleBitmap(hdc, width, height)` → shadow SSDT 0x1030: allocate pixel buffer
@@ -162,6 +177,9 @@ Bitmap creation, DIB (device-independent bitmap) operations.
 **Test checkpoint:** `NtGdiCreateCompatibleBitmap` + `NtGdiSelectObject` into memory DC + `NtGdiBitBlt` renders offscreen buffer. `NtGdiCreateDIBSection` returns direct pixel pointer. `NtGdiGetDIBits` reads correct pixel data.
 
 ## 6. GDI Pen, Brush, and Region Syscalls
+
+**Release:** 1
+
 Drawing tool creation and region management.
 
 - [ ] `NtGdiCreatePen(style, width, color)` → shadow SSDT 0x1040: PS_SOLID, PS_DASH, PS_DOT, etc.
@@ -179,6 +197,9 @@ Drawing tool creation and region management.
 **Test checkpoint:** `NtGdiCreatePen(PS_SOLID, 2, red)` + `NtGdiSelectObject` + `NtGdiLineTo` draws red 2px line. `NtGdiCreateRectRgn` + `NtGdiSelectClipRgn` clips drawing to region. `NtGdiGetStockObject(WHITE_BRUSH)` returns valid handle.
 
 ## 7. USER Window Management Syscalls
+
+**Release:** 1
+
 Window creation, positioning, and properties -- wraps `wm_*` APIs.
 
 - [ ] `NtUserCreateWindowEx(dwExStyle, className, windowName, dwStyle, x, y, w, h, hwndParent, hMenu, hInstance, lpParam)` → shadow SSDT 0x1050: create window (wraps `wm_create_window`)
@@ -202,6 +223,9 @@ Window creation, positioning, and properties -- wraps `wm_*` APIs.
 **Test checkpoint:** `NtUserCreateWindowEx` returns valid HWND. `NtUserShowWindow(SW_SHOW)` makes window visible. `NtUserBeginPaint` + `NtGdiRectangle` + `NtUserEndPaint` draws on window. `NtUserDestroyWindow` removes it.
 
 ## 8. USER Message Queue Syscalls
+
+**Release:** 1
+
 Windows message loop -- the heart of Win32 UI. Wraps the kernel message queue infrastructure.
 
 - [ ] `NtUserGetMessage(msg, hwnd, msgFilterMin, msgFilterMax)` → shadow SSDT 0x1060: block until message available (migrates SYS_GETMESSAGE=74)
@@ -223,6 +247,8 @@ Windows message loop -- the heart of Win32 UI. Wraps the kernel message queue in
 
 ## 9. USER Input and Cursor Syscalls
 
+**Release:** 1
+
 **Design:** n/a -- syscall plumbing; the visible cursor set is outside the design system for now
 Keyboard and mouse input, cursor management.
 
@@ -242,6 +268,9 @@ Keyboard and mouse input, cursor management.
 **Test checkpoint:** `NtUserGetCursorPos` returns current mouse position. `NtUserSetCursor` changes cursor shape. `NtUserGetKeyState(VK_SHIFT)` returns correct state. `NtUserGetSystemMetrics(SM_CXSCREEN)` returns framebuffer width.
 
 ## 10. USER Menu and Accelerator Syscalls
+
+**Release:** 1
+
 Menu creation and keyboard accelerators.
 
 - [ ] `NtUserCreateMenu()` → shadow SSDT 0x1080
@@ -259,6 +288,9 @@ Menu creation and keyboard accelerators.
 **Test checkpoint:** `NtUserCreateMenu` + `NtUserAppendMenu` + `NtUserSetMenu` shows menu bar on window. `NtUserTrackPopupMenu` displays context menu at cursor. `NtUserCreateAcceleratorTable` with Ctrl+S fires WM_COMMAND.
 
 ## 11. USER Clipboard Syscalls
+
+**Release:** 1
+
 Clipboard data exchange between applications.
 
 - [ ] `NtUserOpenClipboard(hwnd)` → shadow SSDT 0x1090
@@ -276,6 +308,9 @@ Clipboard data exchange between applications.
 **Test checkpoint:** `NtUserOpenClipboard` + `NtUserSetClipboardData(CF_TEXT, "hello")` + `NtUserCloseClipboard` stores text. Another process `NtUserGetClipboardData(CF_TEXT)` retrieves "hello". `NtUserAddClipboardFormatListener` receives WM_CLIPBOARDUPDATE.
 
 ## 12. Migrate Legacy SYS_* to Shadow SSDT
+
+**Release:** 1
+
 Migrate the 4 existing Win32 UI syscalls from the main SSDT placeholder to proper shadow SSDT entries.
 
 - [ ] Remove `SYS_GETMESSAGE=74` from main SSDT; replace with `NtUserGetMessage` → shadow SSDT 0x1060
@@ -289,6 +324,9 @@ Migrate the 4 existing Win32 UI syscalls from the main SSDT placeholder to prope
 **Test checkpoint:** Existing desktop shell still works after migration. `syscall` with RAX=0x1060 reaches `NtUserGetMessage`. Old `SYS_GETMESSAGE=74` alias still works during transition.
 
 ## 13. GDI Path, Curve, and Extended Drawing
+
+**Release:** later
+
 Path operations (BeginPath/EndPath/StrokePath), arcs, Bezier curves, gradient fills, alpha blending, and flood fills. Wraps `gfx_*` primitives with GDI path state tracking.
 
 - [ ] Implement path state machine in `GDI_DC`: `BeginPath` starts recording, `EndPath` closes, `StrokePath`/`FillPath` renders
@@ -304,6 +342,9 @@ Path operations (BeginPath/EndPath/StrokePath), arcs, Bezier curves, gradient fi
 **Test checkpoint:** `NtGdiBeginPath` + `NtGdiMoveTo` + `NtGdiLineTo` × 3 + `NtGdiCloseFigure` + `NtGdiEndPath` + `NtGdiStrokePath` draws a triangle. `NtGdiGradientFill` produces visible gradient. `NtGdiAlphaBlend` produces translucent overlay.
 
 ## 14. GDI Transform, Palette, and Color Management
+
+**Release:** later
+
 Coordinate transforms (viewport/window origin, world transform matrix), color palettes (256-color legacy), ICM color management.
 
 - [ ] Implement 3×2 world transform matrix in `GDI_DC` for `SetWorldTransform`/`ModifyWorldTransform`
@@ -316,6 +357,9 @@ Coordinate transforms (viewport/window origin, world transform matrix), color pa
 **Test checkpoint:** `NtGdiSetWorldTransform` with rotation matrix + `NtGdiLineTo` draws rotated line. `NtGdiCreatePalette` + `NtGdiSelectPalette` + `NtGdiRealizePalette` activates palette.
 
 ## 15. GDI Print and Metafile
+
+**Release:** later
+
 Printer DC, document lifecycle (StartDoc/EndDoc/StartPage/EndPage), Enhanced Metafile recording and playback. Print spooler integration deferred.
 
 - [ ] Implement printer DC stub: `NtGdiCreateDC("DISPLAY")` returns screen DC; printer names return `STATUS_NOT_SUPPORTED` until print spooler exists
@@ -327,6 +371,9 @@ Printer DC, document lifecycle (StartDoc/EndDoc/StartPage/EndPage), Enhanced Met
 **Test checkpoint:** `NtGdiGetDeviceCaps(HORZRES)` returns framebuffer width. `NtGdiCreateEnhMetaFile` + draw operations + `NtGdiCloseEnhMetaFile` + `NtGdiPlayEnhMetaFile` replays correctly.
 
 ## 16. GDI Font Advanced
+
+**Release:** later
+
 Font enumeration, glyph metrics, kerning, character placement, and font resource management. Wraps `ttf_*` with Win32-compatible metric structures. Fonts that programs add from files or memory are §28.
 
 - [ ] `NtGdiGetFontData` (0x1130): read raw TrueType table data from loaded font
@@ -340,6 +387,9 @@ Font enumeration, glyph metrics, kerning, character placement, and font resource
 **Test checkpoint:** `NtGdiEnumFontFamiliesEx` returns at least 1 font family. `NtGdiGetCharABCWidths('A')` returns non-zero B width.
 
 ## 17. GDI Extended Object Management
+
+**Release:** later
+
 Extended pens (geometric with join/cap styles), indirect brush creation, bitmap dimension control, region arithmetic extensions.
 
 - [ ] `NtGdiExtCreatePen` (0x1160): geometric pen with PS_JOIN_ROUND/BEVEL/MITER and PS_ENDCAP_ROUND/SQUARE/FLAT
@@ -352,6 +402,9 @@ Extended pens (geometric with join/cap styles), indirect brush creation, bitmap 
 **Test checkpoint:** `NtGdiExtCreatePen` with PS_JOIN_ROUND + `NtGdiPolyline` draws smooth-joined polyline. `NtGdiCreatePolygonRgn` + `NtGdiPtInRegion` correctly tests point containment.
 
 ## 18. USER Window Properties, Styles, and Enumeration
+
+**Release:** 1
+
 Window long values (GWL_STYLE, GWL_EXSTYLE), class properties, per-window user data, window hierarchy traversal, coordinate mapping, layered windows.
 
 - [ ] `NtUserGetWindowLong/SetWindowLong` (0x1180-0x1183): read/write GWL_STYLE, GWL_EXSTYLE, GWLP_WNDPROC, GWLP_USERDATA
@@ -369,6 +422,8 @@ Window long values (GWL_STYLE, GWL_EXSTYLE), class properties, per-window user d
 
 ## 19. USER Dialog, Caret, and Drawing Helpers
 
+**Release:** 1
+
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 Dialog box creation/management, caret (text cursor), and drawing utility functions (DrawEdge, DrawFrameControl, DrawText).
 
@@ -383,6 +438,9 @@ Dialog box creation/management, caret (text cursor), and drawing utility functio
 **Test checkpoint:** `NtUserDialogBoxParam` shows modal dialog; `NtUserEndDialog` closes it. `NtUserCreateCaret` + `NtUserShowCaret` shows blinking caret in focused window. `NtUserSetScrollInfo` updates scrollbar thumb position.
 
 ## 20. USER Scrollbar
+
+**Release:** 1
+
 Scrollbar control syscalls -- dedicated section because scrollbar is a core UI primitive.
 
 > [!NOTE]
@@ -397,6 +455,9 @@ Scrollbar control syscalls -- dedicated section because scrollbar is a core UI p
 **Test checkpoint:** Window with `WS_VSCROLL` style shows vertical scrollbar. `NtUserSetScrollInfo` changes thumb position. `NtUserGetScrollInfo` returns correct range/page/pos.
 
 ## 21. USER Keyboard, IME, and Hook
+
+**Release:** later
+
 Keyboard state, virtual key mapping, input method (IME) context, window hooks (WH_KEYBOARD, WH_MOUSE, WH_CBT, etc.), hotkey registration.
 
 - [ ] `NtUserGetKeyboardState` / `NtUserSetKeyboardState` (0x1210-0x1211): full 256-key state array
@@ -410,6 +471,9 @@ Keyboard state, virtual key mapping, input method (IME) context, window hooks (W
 **Test checkpoint:** `NtUserGetKeyboardState` returns current key state array. `NtUserSetWindowsHookEx(WH_KEYBOARD_LL)` intercepts keystrokes. `NtUserRegisterHotKey(MOD_CONTROL, 'S')` fires WM_HOTKEY.
 
 ## 22. USER DPI, Accessibility, and System Parameters
+
+**Release:** 1
+
 DPI awareness, system-wide parameters (SystemParametersInfo), color scheme, input timing, message queue state.
 
 - [ ] `NtUserSystemParametersInfo` (0x1240): SPI_GETWORKAREA, SPI_GETNONCLIENTMETRICS, SPI_GETDRAGFULLWINDOWS, SPI_GETBEEP, etc.
@@ -423,6 +487,9 @@ DPI awareness, system-wide parameters (SystemParametersInfo), color scheme, inpu
 **Test checkpoint:** `NtUserSystemParametersInfo(SPI_GETWORKAREA)` returns desktop rect minus taskbar. `NtUserGetDpiForWindow` returns 96 (100%) or scaled value. `NtUserGetSysColor(COLOR_WINDOW)` returns theme-appropriate color.
 
 ## 23. USER Raw Input, Touch, and Gesture
+
+**Release:** later
+
 Raw HID input, multi-touch, pointer input, gesture recognition, deferred window positioning.
 
 - [ ] `NtUserRegisterRawInputDevices` / `NtUserGetRawInputData` (0x1270-0x1276): raw keyboard/mouse/HID without message processing
@@ -435,6 +502,9 @@ Raw HID input, multi-touch, pointer input, gesture recognition, deferred window 
 **Test checkpoint:** `NtUserRegisterRawInputDevices(MOUSE)` + `NtUserGetRawInputData` receives raw mouse delta. `NtUserBeginDeferWindowPos(4)` + 4× `NtUserDeferWindowPos` + `NtUserEndDeferWindowPos` moves 4 windows atomically.
 
 ## 24. USER Multi-Monitor and Display
+
+**Release:** later
+
 Monitor enumeration, display mode changes, gamma ramp, display configuration.
 
 - [ ] `NtUserEnumDisplayMonitors` / `NtUserGetMonitorInfo` (0x1290-0x1291): enumerate active monitors
@@ -447,6 +517,9 @@ Monitor enumeration, display mode changes, gamma ramp, display configuration.
 **Test checkpoint:** `NtUserEnumDisplayMonitors` returns at least 1 monitor. `NtUserGetMonitorInfo` returns correct work area. `NtGdiSetDeviceGammaRamp` shifts display to warm tones.
 
 ## 25. USER Shell Integration
+
+**Release:** later
+
 Shell hook windows, broadcast system messages, message timeouts, power/suspend notifications, message filtering.
 
 - [ ] `NtUserRegisterShellHookWindow` (0x12A0): receive shell events (window create/destroy/activate)
@@ -461,6 +534,9 @@ Shell hook windows, broadcast system messages, message timeouts, power/suspend n
 **Test checkpoint:** `NtUserRegisterShellHookWindow` receives HSHELL_WINDOWCREATED when new window opens. `NtUserBroadcastSystemMessage(WM_SETTINGCHANGE)` reaches all top-level windows. `NtUserSendMessageTimeout` returns `STATUS_TIMEOUT` for hung window.
 
 ## 26. GDI/USER DirectX and DXGI Kernel Integration
+
+**Release:** later
+
 Direct3D kernel thunks (DXGK) -- the kernel-mode interface between user-mode DirectX runtime and the GPU driver. Wraps WDDM display miniport driver calls.
 
 > [!NOTE]
@@ -481,6 +557,9 @@ Direct3D kernel thunks (DXGK) -- the kernel-mode interface between user-mode Dir
 **Test checkpoint:** `NtGdiDdDDIEnumAdapters` returns at least 1 adapter (software rasterizer). `NtGdiDdDDICreateDevice` returns valid device handle. `NtGdiDdDDIQueryAdapterInfo` returns framebuffer size.
 
 ## 27. Impossible OS Exclusive Graphics Extensions
+
+**Release:** later
+
 Desktop compositor stats, Acrylic/Mica effects, virtual desktops, snap layouts, taskbar control, toast notifications, theme management, font cache, wallpaper, screen capture -- all as first-class kernel APIs.
 
 > [!IMPORTANT]
@@ -504,6 +583,8 @@ Desktop compositor stats, Acrylic/Mica effects, virtual desktops, snap layouts, 
 **Test checkpoint:** `NtGdiQueryCompositorStats` returns valid frame rate. `NtGdiSetAcrylicBlur(hwnd, 20)` makes window background blurry. `NtUserCreateVirtualDesktop` creates desktop 2; `NtUserSwitchVirtualDesktop(2)` switches to it. `NtUserSendToast("Hello")` shows notification.
 
 ## 28. Fonts That Programs Add
+
+**Release:** 1
 
 > **Spawned-by:** §16 (split)
 

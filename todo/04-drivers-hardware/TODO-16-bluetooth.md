@@ -53,6 +53,8 @@ title: "TODO-16 -- Bluetooth Full Stack"
 
 ## 1. HCI Transport Layer
 
+**Release:** later
+
 Build the HCI command/event/ACL layer on top of the `bt_hci_ops_t` stub from TODO-10 §13. Parse all required HCI events. Maintain a `hci_conn[]` table of 16 BR/EDR + BLE connections. Send the baseline HCI initialisation sequence.
 
 **Files:** `src/kernel/drivers/bt_hci.c` (new/extend), `include/kernel/drivers/bt_hci.h` (new)
@@ -75,6 +77,8 @@ Build the HCI command/event/ACL layer on top of the `bt_hci_ops_t` stub from TOD
 
 ## 2. HCI Firmware Loading
 
+**Release:** later
+
 Bluetooth chipsets require firmware upload on each power-on. Implement vendor-specific firmware download for Intel AX200-BT and Realtek RTL8761B. Load firmware from `C:\Impossible\System\Firmware\bt\` via VFS.
 
 **Files:** `src/kernel/drivers/bt_hci_intel.c` (new), `src/kernel/drivers/bt_hci_realtek.c` (new)
@@ -92,6 +96,8 @@ Bluetooth chipsets require firmware upload on each power-on. Implement vendor-sp
 - [ ] Commit: `"drivers: BT firmware -- Intel AX200-BT TLV download, Realtek RTL8761B vendor opcodes"`
 
 ## 3. L2CAP -- Logical Link Control and Adaptation Protocol
+
+**Release:** later
 
 Implement L2CAP channel-based multiplexing over HCI ACL data. Handle the signalling channel (CID 0x0001): Connection Request/Response, Configuration Request/Response, Disconnection. Provide `l2cap_send()` / `l2cap_recv()` per channel.
 
@@ -113,6 +119,8 @@ Implement L2CAP channel-based multiplexing over HCI ACL data. Handle the signall
 
 ## 4. SDP -- Service Discovery Protocol
 
+**Release:** later
+
 Issue `SDP_ServiceSearchAttributeRequest` to remote devices to discover PSM/channel for HID, A2DP, and RFCOMM. Build a minimal local SDP server with records for local services.
 
 **Files:** `src/kernel/drivers/bt_sdp.c` (new), `include/kernel/drivers/bt_sdp.h` (new)
@@ -128,6 +136,8 @@ Issue `SDP_ServiceSearchAttributeRequest` to remote devices to discover PSM/chan
 - [ ] Commit: `"drivers: SDP -- ServiceSearchAttributeRequest, PSM discovery, local SDP server records"`
 
 ## 5. HID Profile -- Bluetooth HID
+
+**Release:** later
 
 Establish L2CAP control (PSM 0x0011) + interrupt (PSM 0x0013) channels. Receive HID INPUT reports on the interrupt channel. Reuse the HID report descriptor parser from TODO-12 §5. Register with the keyboard/mouse input pipeline identically to USB HID.
 
@@ -146,6 +156,8 @@ Establish L2CAP control (PSM 0x0011) + interrupt (PSM 0x0013) channels. Receive 
 - [ ] Commit: `"drivers: BT HID -- L2CAP ctrl/intr channels, SDP descriptor, boot-protocol, input injection"`
 
 ## 6. BLE -- Bluetooth Low Energy
+
+**Release:** later
 
 Implement BLE scanning (LE_SET_SCAN_PARAMETERS + LE_SET_SCAN_ENABLE), LE connection creation, ATT protocol over L2CAP CID 0x0004, and GATT profiles for Battery Service (0x180F) and Device Information (0x180A). Used for modern BLE mice, keyboards, and peripherals.
 
@@ -166,6 +178,8 @@ Implement BLE scanning (LE_SET_SCAN_PARAMETERS + LE_SET_SCAN_ENABLE), LE connect
 
 ## 7. RFCOMM & Serial Port Profile (SPP)
 
+**Release:** later
+
 Implement RFCOMM multiplexed serial over L2CAP PSM 0x0003. Support SABM/UA/DM/DISC frames, port negotiation (RPN), modem status (MSC). Expose `/dev/rfcomm0` VFS node for user-mode access.
 
 **Files:** `src/kernel/drivers/bt_rfcomm.c` (new), `include/kernel/drivers/bt_rfcomm.h` (new)
@@ -183,6 +197,8 @@ Implement RFCOMM multiplexed serial over L2CAP PSM 0x0003. Support SABM/UA/DM/DI
 - [ ] Commit: `"drivers: BT RFCOMM/SPP -- SABM/UA/UIH frames, port negotiation, /dev/rfcomm0 VFS node"`
 
 ## 8. A2DP + SBC Encoder + AVRCP
+
+**Release:** later
 
 Implement A2DP audio streaming via AVDTP on L2CAP PSM 0x0019: SEP discovery, SBC configuration, stream start. Implement SBC encoder (8 subbands, 16 blocks, bitpool 53). Stream via RTP on the transport channel. Add AVRCP control channel for play/pause/volume.
 
@@ -206,6 +222,8 @@ Implement A2DP audio streaming via AVDTP on L2CAP PSM 0x0019: SEP discovery, SBC
 
 ## 9. Bluetooth Manager + Pairing UI + `bluetooth.cpl`
 
+**Release:** later
+
 **Design:** [`shell.md#settings-and-control-panel-frame`](../../docs/design/shell.md#settings-and-control-panel-frame), [`controls.md#cards-and-settings-rows`](../../docs/design/controls.md#cards-and-settings-rows)
 
 Implement `bt_manager.c` as the central Bluetooth state controller. Handle SSP Just-Works and Numeric Comparison pairing. Store paired devices in Registry. Feed the quick settings Bluetooth tile. Provide `bluetooth.cpl` settings applet for scan, pair, connect, disconnect, forget.
@@ -227,6 +245,8 @@ Implement `bt_manager.c` as the central Bluetooth state controller. Handle SSP J
 - [ ] Commit: `"desktop: BT manager -- SSP pairing, link key Registry, auto-reconnect, bluetooth.cpl applet"`
 
 ## 10. `btctl` Shell Command
+
+**Release:** later
 
 Implement `btctl` as a built-in shell command matching Linux `bluetoothctl` syntax for diagnostic and scripting compatibility.
 

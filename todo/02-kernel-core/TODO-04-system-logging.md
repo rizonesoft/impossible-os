@@ -107,6 +107,9 @@ The current `klog_disk.c` assumes VFS is available when it initialises. After TO
 ---
 
 ## 2. Per-Subsystem Log Splitting
+
+**Release:** 1
+
 Route log entries to dedicated per-subsystem log files based on the subsystem tag. Entries with no matching tag continue to go to `kernel.log`.
 
 - [x] Define dispatch table in `klog_disk.c` with 18 tag-to-file mappings:
@@ -165,6 +168,9 @@ Allow silencing verbose subsystems in release builds without recompiling.
 ---
 
 ## 4. Log Rotation
+
+**Release:** 1
+
 Prevent log files growing unbounded on long-running or repeatedly booted systems.
 
 - [x] Before each `klog_disk_flush()`: check `kernel_log_size` against threshold
@@ -278,6 +284,8 @@ Event Tracing for Windows (ETW) provides high-performance kernel/user tracing. T
 
 ## 8. Crash-Persistent Log Capture
 
+**Release:** later
+
 Reserve a physical memory region at boot so the ring buffer survives a kernel panic. On next boot, recover entries and write them to `X:\Crash\crash_recovery.log`. Linux has pstore/ramoops; Windows writes minidumps with log context. Without this, any crash before `klog_disk_flush()` loses the most recent ring buffer entries -- the entries most likely to contain the crash cause.
 
 > [!WARNING]
@@ -357,6 +365,8 @@ Add CPU number, process ID, and thread ID to every klog entry. Windows ETW inclu
 
 ## 10. Log Integrity Verification
 
+**Release:** later
+
 HMAC-chain `events.jsonl` entries so tampering is mathematically detectable. Linux journald has optional Forward Secure Sealing (FSS) but it's rarely enabled and uses a binary format unreadable by standard tools. Windows Event Log has no built-in cryptographic integrity. Impossible OS can be the first OS with kernel-level tamper-evident structured logging in a human-readable format.
 
 > [!TIP]
@@ -390,6 +400,8 @@ HMAC-chain `events.jsonl` entries so tampering is mathematically detectable. Lin
 ---
 
 ## 11. ETW Provider Registration and Session Filtering
+
+**Release:** later
 
 §7 wires the 7 `NtTrace*` session syscalls but ETW is not yet usable by real providers: there is no provider registry (GUID to name to channel), and no per-session filtering, so every `NtTraceEvent` writes to every running session. Windows registers providers via `EtwRegister` + manifest and applies a 64-bit keyword bitmask + level kernel-side before the buffer write. This section adds the missing provider/consumer bridge. (→ XREF: TODO-12 §5 SSDT ETW range; §7 of this TODO.)
 
@@ -460,6 +472,8 @@ The OS Comparison row "Rotated log compress" is listed as planned (LZ4) but no s
 
 ## 14. Serial Timestamp Render Bound
 
+**Release:** later
+
 Discovered 2026-07-29 during a `00-infrastructure/TODO-04-usermode-test-framework.md` §29 re-adversarial review (a wire-cost derivation elsewhere needed to bound the timestamp field's worst-case byte count, which surfaced this). The serial-line renderer's timestamp digit loop (`src/kernel/klog.c` around the function documented at `klog.c:1240-1341`) writes decimal digits of `uint32_t sec` into a fixed local buffer with no bound on digit count: `char tmp[8]; ... while (v > 0) { tmp[n++] = ...; v /= 10; }`. `sec` is a `uint32_t` (max value 4,294,967,295, 10 decimal digits), but `tmp` holds only 8 bytes -- a boot whose uptime reaches 100,000,000 seconds (~3.17 years of continuous uptime) writes past the end of `tmp` on the stack. No test, panic path, or bare-metal gate currently catches this because reaching it requires uptime far beyond any real boot-test cycle or realistic continuous-uptime deployment; it is a latent stack buffer overflow, not a live one.
 
 - [x] Bounded the timestamp digit loop in `klog.c`'s serial renderer against the width of the value it renders, so it cannot write past its stack buffer at any uptime
@@ -487,6 +501,8 @@ Discovered 2026-07-29 during a `00-infrastructure/TODO-04-usermode-test-framewor
 ---
 
 ## 15. Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)
+
+**Release:** later
 
 Items moved here VERBATIM from their original, already-stamped sections, where they were unreachable: the triage oracle classifies a stamped section DONE without reading its body, so an item appended after the stamp is invisible to every later pass. Source section noted per group. Cohort context: `todo/overnight-runner-improvements/overnight-runner-improvements-v05.md` item 3.
 
@@ -523,6 +539,8 @@ From `01-boot-platform/TODO-24` sections 5 and 10 (BlackBox klog follow-ups, 202
 ---
 
 ## 16. Klog Assertions and Scans That Depend on Nothing Else Having Logged
+
+**Release:** later
 
 Two related defects in how this subsystem's own tests read the ring. First, `test_klog.c` decides whether an entry landed by comparing two ring HEAD positions -- `head_after != head_before` for a delivery, `head_after == head_before` for a drop. Head is a shared cursor that every accepted entry from any CPU advances, so a positive assertion passes on somebody else's line and a NEGATIVE assertion ("this was filtered, so head did not move") FAILS the moment an AP logs anything inside the window. Second, and underneath it, `klog_get_ring`/`klog_get_ring_snapshot` lock only the head/count/seq metadata and hand back the LIVE array: `src/kernel/klog.c:1065-1069` states plainly that entry contents race concurrent logging, and records the copying API as deliberately deferred because no production caller needed it. Every window scan in the test tree is a caller that does.
 
@@ -565,6 +583,8 @@ Two related defects in how this subsystem's own tests read the ring. First, `tes
 ---
 
 ## 17. Bounded Wait Until the Sinks Have Caught Up to a Given Sequence
+
+**Release:** later
 
 A caller can ask klog what the current sequence is (`klog_get_seq`), how much of it is unflushed (`klog_flush_window`), and how much the ring already lost (`klog_lost_count`), but it cannot ask to WAIT until a particular record is out. `klog_disk_flush_all()` is the closest thing and is not the same shape: it forces one flush and clears deferred mode, takes no target sequence and no timeout, and covers only the disk sink. So a subsystem that must not proceed until its last record is externally visible -- a shutdown path, a pre-reset diagnostic, a test that has to read back what it just emitted -- has no primitive to say so and instead sleeps a guessed interval or proceeds blind.
 

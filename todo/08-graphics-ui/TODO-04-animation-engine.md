@@ -84,6 +84,8 @@ title: "TODO-04 -- Animation Engine"
 
 ## 2. Easing Functions
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 9 easing functions, all with signature `int32_t fn(int32_t t)` where `t` is 16.16 (0→65536). LINEAR, IN_QUAD/OUT_QUAD/IN_OUT_QUAD, IN_CUBIC/OUT_CUBIC/IN_OUT_CUBIC, BOUNCE, BACK. Exported as named function pointers.
@@ -117,6 +119,8 @@ title: "TODO-04 -- Animation Engine"
 
 ## 3. Global Animation Manager
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 Fixed table of 64 `gfx_tween_t*` pointers. `anim_mgr_add(tw)` registers; `anim_mgr_cancel(tw)` removes; `anim_mgr_tick(delta_ms)` advances all and auto-removes completed. Wired into `wm_composite()` as first call. delta_ms derived from `system_get_ticks()` diff, capped at 33 ms.
@@ -144,6 +148,8 @@ Fixed table of 64 `gfx_tween_t*` pointers. `anim_mgr_add(tw)` registers; `anim_m
 
 ## 4. Registry Controls
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 `HKCU\Software\Impossible\Theme\EnableAnimations` DWORD (default 1). `AnimationSpeed` DWORD (default 100 = 1×, range 50–200). When `EnableAnimations = 0`: `anim_mgr_add()` snaps tween to final value immediately instead of registering it. `AnimationSpeed` scales the `duration_ms` passed to `gfx_tween_start()`.
@@ -165,6 +171,8 @@ Fixed table of 64 `gfx_tween_t*` pointers. `anim_mgr_add(tw)` registers; `anim_m
 - [ ] Commit: `"gfx/anim: registry controls -- EnableAnimations + AnimationSpeed, snap reduce-motion path"`
 
 ## 5. Window Transition Animations
+
+**Release:** 1
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`shell.md#materials`](../../docs/design/shell.md#materials), [`shell.md#start-menu`](../../docs/design/shell.md#start-menu)
 
@@ -193,6 +201,8 @@ Per-window `wm_anim_state_t` with tweens for x, y, w, h, opacity, scale (in 16.1
 
 ## 6. Spring Physics
 
+**Release:** 1
+
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 `spring_t` struct with position, velocity, target, stiffness (k), damping (d). `spring_update(sp, delta_ms)` applies Hooke's law as an integer Euler step. `spring_settled(sp)` returns true when velocity and displacement are below threshold. Applied to window bounce on restore and elastic scroll overshoot.
@@ -214,6 +224,8 @@ Per-window `wm_anim_state_t` with tweens for x, y, w, h, opacity, scale (in 16.1
 - [ ] Commit: `"gfx/spring: integer Hooke's law spring -- critically-damped default, spring_settled, substep"`
 
 ## 7. Compositor Integration
+
+**Release:** 1
 
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 

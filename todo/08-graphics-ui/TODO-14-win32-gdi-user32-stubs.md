@@ -89,6 +89,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 
 ## 2. GDI Device Context Stubs
 
+**Release:** 1
+
 `HDC`, `HBITMAP`, `HBRUSH`, `HPEN`, `HFONT`, `HGDIOBJ` as opaque kernel handles backed by a 256-slot object table. `CreateCompatibleDC/CreateCompatibleBitmap` → allocate `gfx_surface_t`. `SelectObject/DeleteObject/DeleteDC`. `GetDC(hWnd)` / `ReleaseDC(hWnd, hdc)` → window surface handle.
 
 **Files:** `src/desktop/win32/gdi_dc.c` (new), `include/desktop/win32/gdi.h` (new)
@@ -111,6 +113,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 - [ ] Commit: `"gdi: device context stubs -- 256-slot object table, GetDC/CreateCompatibleDC/HBITMAP, DC state"`
 
 ## 3. GDI Drawing Functions
+
+**Release:** 1
 
 `SetPixel/GetPixel`, `MoveToEx/LineTo`, `Rectangle`, `Ellipse`, `FillRect`, `SetBkColor/SetTextColor/SetBkMode`. `BitBlt` (SRCCOPY → `gfx_blit`; PATCOPY stub). `StretchBlt` → `gfx_blit` with scale via `image_scale`.
 
@@ -135,6 +139,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 
 ## 4. GDI Text Functions
 
+**Release:** 1
+
 `TextOutA(hdc, x, y, str, len)` → `ttf_draw_string`. `DrawTextA(hdc, text, len, rect, flags)` → multi-line word-wrap. `CreateFontA(height, ..., facename)` → `ttf_get` nearest match. `GetTextMetricsA(hdc, tm)` → `TEXTMETRIC` from `ttf_line_height`.
 
 **Files:** `src/desktop/win32/gdi_text.c` (new), `include/desktop/win32/gdi.h` (extend)
@@ -151,6 +157,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 - [ ] Commit: `"gdi: text functions -- TextOutA/DrawTextA word-wrap/CreateFontA/GetTextMetricsA wired to ttf_*"`
 
 ## 5. USER32 Window Functions
+
+**Release:** 1
 
 `CreateWindowExA(exstyle, classname, title, style, x, y, w, h, parent, ...)` → `wm_create_window`. `ShowWindow(hWnd, nCmdShow)` → minimize/maximize/restore/show. `DestroyWindow` → `wm_destroy_window`. `SetWindowTextA` → `wm_set_title`. `GetClientRect/GetWindowRect`. `InvalidateRect/UpdateWindow`.
 
@@ -175,6 +183,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 
 ## 6. USER32 Message Loop
 
+**Release:** 1
+
 `GetMessageA(msg, hWnd, min, max)` blocks on kernel per-window message queue. `TranslateMessage(msg)` synthesizes `WM_CHAR` from `WM_KEYDOWN` + layout. `DispatchMessageA(msg)` calls `WNDPROC`. `PostMessage/SendMessage`. Standard `WM_*` IDs: `WM_CREATE`, `WM_DESTROY`, `WM_PAINT`, `WM_CLOSE`, `WM_KEY*`, `WM_CHAR`, `WM_LBUTTONDOWN/UP`, `WM_MOUSEMOVE`, `WM_SIZE`, `WM_COMMAND`.
 
 **Files:** `src/desktop/win32/user32_msg.c` (new), `include/desktop/win32/user32.h` (extend)
@@ -198,6 +208,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 
 ## 7. USER32 Cursor, Icon & System Metrics
 
+**Release:** 1
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
 `LoadCursor(NULL, IDC_ARROW/IDC_WAIT/IDC_IBEAM/IDC_HAND/IDC_SIZEALL/etc.)` → `CURSOR_*` enum. `SetCursor(hCursor)` → `cursor_set_shape()`. `LoadIcon(NULL, IDI_*)` → `win32_idi_to_sysicon()` lookup. `GetSystemMetrics(SM_*)` → WM/display state.
@@ -219,6 +231,8 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 - [ ] Commit: `"user32: cursor/icon/metrics -- LoadCursor/SetCursor IDC_* map, LoadIcon IDI_*, GetSystemMetrics SM_*"`
 
 ## 8. USER32 Dialogs
+
+**Release:** 1
 
 **Design:** [`controls.md#dialog`](../../docs/design/controls.md#dialog)
 

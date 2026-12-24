@@ -56,6 +56,8 @@ title: "TODO-10 -- Btrfs Read-Only Driver"
 
 ## 1. Superblock Parse + CRC32C Verify
 
+**Release:** later
+
 Read the primary superblock at byte offset 65 536. Verify CRC32C. Fall back to backup superblocks at 64 MiB and 256 GiB on failure. Populate `btrfs_vol_t`.
 
 **Files:** `src/kernel/fs/btrfs/btrfs_core.c` (new), `include/kernel/fs/btrfs.h` (new), `include/kernel/fs/btrfs_internal.h` (new)
@@ -72,6 +74,8 @@ Read the primary superblock at byte offset 65 536. Verify CRC32C. Fall back to b
 
 ## 2. B-Tree Node Format
 
+**Release:** later
+
 Decode `btrfs_header` (32 bytes). Parse internal nodes (`btrfs_key_ptr` array) and leaf nodes (`btrfs_item` array + item data area). Verify per-node CRC32C.
 
 **Files:** `src/kernel/fs/btrfs/btrfs_btree.c` (new)
@@ -87,6 +91,8 @@ Decode `btrfs_header` (32 bytes). Parse internal nodes (`btrfs_key_ptr` array) a
 - [ ] Commit: `"fs/btrfs: B-tree node format -- header CRC verify, leaf/internal decode, binary search, item data accessor"`
 
 ## 3. Chunk Tree -- Logical→Physical Map
+
+**Release:** later
 
 Load the chunk tree. Build an in-memory logical→physical chunk map. Implement `btrfs_logical_to_physical()`. Handle SINGLE and RAID1 stripes; reject RAID5/6.
 
@@ -105,6 +111,8 @@ Load the chunk tree. Build an in-memory logical→physical chunk map. Implement 
 
 ## 4. Tree Search + Walk
 
+**Release:** later
+
 Generic B-tree descent by key. `btrfs_tree_search()` for single-item point lookup. `btrfs_tree_walk()` for range iteration. All subtree I/O goes through the chunk map.
 
 **Files:** `src/kernel/fs/btrfs/btrfs_btree.c` (extend)
@@ -119,6 +127,8 @@ Generic B-tree descent by key. `btrfs_tree_search()` for single-item point looku
 - [ ] Commit: `"fs/btrfs: tree search + walk -- B-tree descent, min_key walk, path context, 16-entry node cache"`
 
 ## 5. Root Tree + Subvolume Enumeration
+
+**Release:** later
 
 Read the root tree from `super.root`. Walk all `ROOT_ITEM` entries. Mount FS_TREE (subvolume id 5) as the VFS root. Expose other subvolumes under `/.btrfs/<name>`.
 
@@ -137,6 +147,8 @@ Read the root tree from `super.root`. Walk all `ROOT_ITEM` entries. Mount FS_TRE
 
 ## 6. Inode Reader
 
+**Release:** later
+
 Read `INODE_ITEM` (type `0x01`) from a subvolume tree. Decode `INODE_REF` for name and parent. Build `vfs_node_t`.
 
 **Files:** `src/kernel/fs/btrfs/btrfs_inode.c` (new)
@@ -151,6 +163,8 @@ Read `INODE_ITEM` (type `0x01`) from a subvolume tree. Decode `INODE_REF` for na
 - [ ] Commit: `"fs/btrfs: inode reader -- INODE_ITEM decode, INODE_REF name+parent, vfs_node construction"`
 
 ## 7. Extent Data Decoder
+
+**Release:** later
 
 Walk `EXTENT_DATA` items for a file. Handle inline extents (data in item body), regular extents (physical block + window), and preallocated extents (zeros). Decompress zlib, LZO, and Zstd extents.
 
@@ -174,6 +188,8 @@ Walk `EXTENT_DATA` items for a file. Handle inline extents (data in item body), 
 
 ## 8. Directory Reader
 
+**Release:** later
+
 Walk `DIR_INDEX` items for fast readdir. Decode `DIR_ITEM` entries for name lookup. Implement VFS `finddir` and `readdir` callbacks.
 
 **Files:** `src/kernel/fs/btrfs/btrfs_dir.c` (new)
@@ -191,6 +207,8 @@ Walk `DIR_INDEX` items for fast readdir. Decode `DIR_ITEM` entries for name look
 
 ## 9. Symlinks + XAttrs
 
+**Release:** later
+
 Read symlink targets from inline `EXTENT_DATA`. Read `XATTR_ITEM` entries for `security.capability` and `system.posix_acl_*` Linux interoperability.
 
 **Files:** `src/kernel/fs/btrfs/btrfs_dir.c` (extend), `src/kernel/fs/btrfs/btrfs_xattr.c` (new)
@@ -206,6 +224,8 @@ Read symlink targets from inline `EXTENT_DATA`. Read `XATTR_ITEM` entries for `s
 - [ ] Commit: `"fs/btrfs: symlinks + xattrs -- inline extent target, XATTR_ITEM name-hash lookup, VFS readlink"`
 
 ## 10. VFS Registration + Probe + Read-Only Mount
+
+**Release:** later
 
 Register Btrfs with `vfs_probe()`. Mount unconditionally read-only. Show subvolume count in log. Display "(read-only)" in volume properties.
 

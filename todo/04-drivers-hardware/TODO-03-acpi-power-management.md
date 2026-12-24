@@ -60,6 +60,8 @@ title: "TODO-03 -- ACPI Full Subsystem & Power Management"
 
 ## 1. ACPICA AML Interpreter Integration
 
+**Release:** 1
+
 Integrate ACPICA (Intel's open-source AML interpreter; triple-licensed Intel ACPI CA / BSD-3-Clause / GPL-2.0, BSD arm taken) as a static library. Replace the current hand-rolled table parsing stubs with ACPICA's `AcpiInitializeSubsystem()` → `AcpiLoadTables()` → `AcpiEnableSubsystem()` sequence. Provide the required OS Services Layer (`acpi_osl.c`) to connect ACPICA to Impossible OS memory, I/O, and synchronisation primitives.
 
 **Files:** `src/kernel/acpica/` (imported), `src/kernel/acpi_osl.c` (new), `src/kernel/acpi_global_lock.{c,h}` (new), `include/freestanding/ctype.h` (new)
@@ -124,6 +126,8 @@ Integrate ACPICA (Intel's open-source AML interpreter; triple-licensed Intel ACP
 
 ## 2. Clean Shutdown Sequence
 
+**Release:** 1
+
 `system_shutdown(reason)` is a deterministic multi-stage orchestrator: broadcast `WM_CLOSE` to all user processes, wait up to 5 s and force-kill stragglers, flush filesystem caches, flush Registry, release DHCP lease, unmount all volumes, then call `acpi_poweroff()` or `acpi_reboot()`.
 
 **Files:** `src/kernel/main/shutdown.c` (new), `include/kernel/shutdown.h` (new)
@@ -147,6 +151,8 @@ Integrate ACPICA (Intel's open-source AML interpreter; triple-licensed Intel ACP
 
 ## 3. ACPI Power Button SCI
 
+**Release:** 1
+
 **Design:** n/a -- a hardware button event path; it draws nothing
 
 Configure the System Control Interrupt from FADT `SCI_INT`, route via IOAPIC as level-triggered, install an ISR. On PM1a `PWRBTN_STS` assertion, initiate the clean shutdown sequence in §9. Support short-press (shutdown) vs. long-press (force power-off) distinction via press duration timer.
@@ -169,6 +175,8 @@ Configure the System Control Interrupt from FADT `SCI_INT`, route via IOAPIC as 
 
 ## 4. Thermal Monitoring
 
+**Release:** 1
+
 Read per-core temperature from `IA32_THERM_STATUS` MSR (`0x19C`): `Tj_max - digital_readout`. Configure the LAPIC Thermal LVT to deliver a thermal interrupt at Tj_max - 10 °C. Expose `QueryCpuTemperature(id)` syscall and color-coded per-core bars in Task Manager. Emergency shutdown above 100 °C.
 
 **Files:** `src/kernel/acpi/acpi_thermal.c` (new), `include/kernel/acpi/acpi_thermal.h` (new)
@@ -188,6 +196,8 @@ Read per-core temperature from `IA32_THERM_STATUS` MSR (`0x19C`): `Tj_max - digi
 
 ## 5. Battery Status (`_BST` / `_BIF`)
 
+**Release:** 1
+
 Evaluate ACPI `_BST` (Battery Status) and `_BIF` (Battery Information) methods via ACPICA every 30 s. Expose battery percentage, state (charging/discharging/critical), and estimated time remaining to the system tray and Registry.
 
 **Files:** `src/kernel/acpi/acpi_battery.c` (new), `include/kernel/acpi/acpi_battery.h` (new)
@@ -203,6 +213,8 @@ Evaluate ACPI `_BST` (Battery Status) and `_BIF` (Battery Information) methods v
 - [ ] Commit: `"acpi: battery status -- _BST/_BIF evaluation, percentage, tray icon, Registry"`
 
 ## 6. CPU Frequency Scaling -- DVFS
+
+**Release:** 1
 
 Parse the `_PSS` (Performance Supported States) package for each processor via ACPICA. Detect Intel SpeedStep (`CPUID[01h].ECX[7]`) or AMD ACPI performance control. Register a `cpufreq_governor_t` driver (→ XREF `03-memory-concurrency/TODO-06-scheduler-enhancement.md §9`) that switches P-states by writing `IA32_PERF_CTL` MSR (Intel) or `PERF_CTL` (AMD). Performance governor when scheduler run-queue is non-empty; powersave on 100 ms idle.
 
@@ -221,6 +233,8 @@ Parse the `_PSS` (Performance Supported States) package for each processor via A
 
 ## 7. Power Profiles
 
+**Release:** 1
+
 Three named power profiles -- Balanced, Performance, Power Saver -- configure the cpufreq governor, C-state latency budget, and display timeout. Active profile stored in Registry; `powercfg.cpl` stub allows selection.
 
 **Files:** `src/kernel/acpi/acpi_power_profile.c` (new), `include/kernel/acpi/acpi_power_profile.h` (new)
@@ -232,6 +246,8 @@ Three named power profiles -- Balanced, Performance, Power Saver -- configure th
 ---
 
 ## 8. ACPI C-States Idle
+
+**Release:** 1
 
 Read the `_CST` (C-States) package for each processor via ACPICA. Enter C1 via `hlt` on idle, C2/C3 via `mwait` with the appropriate hint from the `_CST` register descriptor. Track per-CPU idle depth histogram in `/sys/cpuidle`.
 
@@ -249,6 +265,8 @@ Read the `_CST` (C-States) package for each processor via ACPICA. Enter C1 via `
 - [ ] Commit: `"acpi: C-states idle -- _CST parsing, hlt C1, mwait C2/C3, /sys/cpuidle stats"`
 
 ## 9. ACPI S3 Suspend / Resume
+
+**Release:** 1
 
 Enter S3 (Suspend to RAM): flush filesystem caches and Registry, save CPU register state + GDT/IDT/CR3/EFER, park APs, write `SLP_TYP_S3 | SLP_EN` to PM1a_CNT. On resume, the BIOS/firmware jumps to the 1 MiB wakeup trampoline; the trampoline re-enters long mode and calls `acpi_resume()` which restores full kernel state, re-inits APIC and drivers.
 
@@ -269,6 +287,8 @@ Enter S3 (Suspend to RAM): flush filesystem caches and Registry, save CPU regist
 - [ ] Commit: `"acpi: S3 suspend/resume -- trampoline, CPU state save/restore, driver re-init"`
 
 ## 10. Hibernate (S4)
+
+**Release:** 1
 
 Serialise all physical RAM pages to `C:\Impossible\System\hiberfil.sys`, write an S4 signature header, then power off via S5. On next boot, the bootloader detects the hiberfil signature and passes `BOOT_HIBERNATE_RESUME=1` in `boot_info`; the kernel reads the file, restores all pages, and jumps to the saved resume instruction pointer.
 

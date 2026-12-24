@@ -50,6 +50,8 @@ title: "TODO-01 -- Architecture Abstraction Layer"
 
 ## 1. Define HAL Interface
 
+**Release:** later
+
 Create `include/kernel/arch/hal.h` with architecture-neutral prototypes.
 
 **Files:** `include/kernel/arch/hal.h` (new)
@@ -75,6 +77,8 @@ Create `include/kernel/arch/hal.h` with architecture-neutral prototypes.
 ---
 
 ## 2. Create arch/x86_64/ and Move Files
+
+**Release:** later
 
 Move x86-64-specific source files from `src/kernel/` to `src/kernel/arch/x86_64/`.
 
@@ -104,6 +108,8 @@ Move x86-64-specific source files from `src/kernel/` to `src/kernel/arch/x86_64/
 
 ## 3. Update Makefile
 
+**Release:** later
+
 Add `ARCH` variable to build system.
 
 - [ ] `ARCH ?= x86_64` (default)
@@ -116,6 +122,8 @@ Add `ARCH` variable to build system.
 
 ## 4. Update Include Paths
 
+**Release:** later
+
 Fix all `#include` directives that reference moved files.
 
 - [ ] Grep all source files for old include paths, update to new locations
@@ -125,6 +133,8 @@ Fix all `#include` directives that reference moved files.
 ---
 
 ## 5. Verify 4-Platform Boot
+
+**Release:** later
 
 Full regression test across all platforms.
 

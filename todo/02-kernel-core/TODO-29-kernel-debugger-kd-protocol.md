@@ -83,6 +83,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 1. Serial Line Setup: 115200 Baud, 8N1, FIFO
 
+**Release:** 1
+
 - [ ] Update `serial_init()` in `src/kernel/drivers/serial.c`:
   ```c
   /* Divisor for 115200 baud: 115200 = 1843200 / (16 * divisor) -> divisor=1 */
@@ -107,6 +109,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 2. IRQ-Driven RX Ring Buffer and KD COM Port Selection
 
+**Release:** 1
+
 - [ ] `#define SERIAL_RX_BUF_SIZE 256` -- power-of-two, static allocation
 - [ ] `static uint8_t serial_rx_buf[SERIAL_RX_BUF_SIZE]`
 - [ ] `static volatile uint32_t rx_head, rx_tail` -- producer (ISR) and consumer (KD reader); no lock needed because ISR is single-producer
@@ -124,6 +128,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 ---
 
 ## 3. KD Packet Framing: Send / Receive, Checksum, ACK/RESEND
+
+**Release:** 1
 
 - [ ] Define in `include/kernel/kd/kd_protocol.h`:
   ```c
@@ -181,6 +187,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 4. KD Connection Handshake & Breakin Detection
 
+**Release:** 1
+
 - [ ] In `src/kernel/kd/kd.c`:
   ```c
   static bool kd_present    = false; /* connection attempted (boot flag) */
@@ -208,6 +216,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 ---
 
 ## 5. `#DB` / `#BP` Exception Routing to KD, AP Freeze/Thaw
+
+**Release:** 1
 
 - [ ] In `kd_init()`, register:
   ```c
@@ -249,6 +259,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 6. Context Get / Set
 
+**Release:** later
+
 - [ ] `DBGKD_WAIT_STATE_CHANGE64` payload for `PACKET_TYPE_KD_STATE_CHANGE64`:
   ```c
   typedef struct {
@@ -288,6 +300,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 7. Memory Read / Write
 
+**Release:** later
+
 - [ ] **Virtual read (`DbgKdReadVirtualMemoryApi`):** request `{BaseAddress (uint64_t), TransferCount (uint32_t)}`; response `{ActualBytesRead (uint32_t)}` plus raw bytes; walk page tables to verify each page is mapped and present before `memcpy`; on absent page return partial read; cap `TransferCount` at 4096 bytes per KD request
 - [ ] **Virtual write (`DbgKdWriteVirtualMemoryApi`):** request `{BaseAddress, TransferCount}` plus raw payload; same page-walk validation as read; if PTE is read-only (NX or RO), temporarily set `PTE_WRITE`, perform write, restore original PTE (supports kernel `INT3` patches under `TODO-10-kernel-security-hardening.md §1`); return `ActualBytesWritten`
 
@@ -304,6 +318,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 ---
 
 ## 8. Software Breakpoint Management
+
+**Release:** later
 
 - [ ] Static table of 64 slots:
   ```c
@@ -333,6 +349,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 9. Hardware Breakpoints: DR0--DR3, DR7, `#DB` Reporting
 
+**Release:** later
+
 - [ ] `kd_dr_read(n)` / `kd_dr_write(n, val)` for n in {0,1,2,3,6,7}:
   ```asm
   mov rax, dr0   ; kd_dr_read(0)
@@ -361,6 +379,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 10. Single-Step (RFLAGS.TF) + Continue / Step
 
+**Release:** later
+
 - [ ] Request: `{ContinueStatus (uint32_t)}` -- `DBG_CONTINUE (0x10002)` or `DBG_EXCEPTION_NOT_HANDLED (0x80010001)`
 - [ ] Set `kd_continue = true`; exit the command loop; do not set `RFLAGS.TF` -- execution resumes normally
 
@@ -376,6 +396,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 ---
 
 ## 11. DbgKdGetVersionApi + Module List
+
+**Release:** later
 
 - [ ] `DbgKdGetVersionApi (0x314A)` response payload:
   ```c
@@ -414,6 +436,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 12. I/O Port & MSR Read / Write
 
+**Release:** later
+
 - [ ] Request: `{IoAddress (uint64_t), DataSize (uint32_t)}`:
   - `DataSize = 1` -> `inb(IoAddress)` / `outb(IoAddress, data)`
   - `DataSize = 2` -> `inw` / `outw`
@@ -435,6 +459,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 ---
 
 ## 13. `kd_break()`, Keyboard F12 Breakin & QEMU Guide
+
+**Release:** later
 
 - [ ] `void kd_break(void)` -- callable from any kernel code to programmatically enter the debugger:
   ```c
@@ -475,6 +501,8 @@ title: "TODO-29 -- Kernel Debugger (KD Protocol)"
 
 ## 14. Debug Syscalls Wired to SSDT
 
+**Release:** later
+
 Register user-mode debug API entry points in the SSDT so debuggers can attach/detach/wait via `syscall`. (-> XREF: `TODO-12-native-api-ssdt.md` §5 SSDT indices, §21 Exception/Debug syscalls)
 
 - [ ] `NtCreateDebugObject(DebugObjectHandle, DesiredAccess, ObjectAttributes, Flags)` -> SSDT 0x0135: allocate debug port object; register as ObpDebugType
@@ -491,6 +519,8 @@ Register user-mode debug API entry points in the SSDT so debuggers can attach/de
 ---
 
 ## 15. KD Transport Roadmap, SMP Policy, and Coexistence
+
+**Release:** later
 
 > [!WARNING]
 > `kd_freeze_aps()` must not resurrect deprecated broadcast Init Level De-Assert IPI sequences; follow `CLAUDE.md` AP bring-up guidance and use only supported per-CPU freeze vectors plus LAPIC rules already used for SMP stop-machine class work.

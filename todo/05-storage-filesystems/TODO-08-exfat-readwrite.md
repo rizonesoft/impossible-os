@@ -59,6 +59,8 @@ title: "TODO-08 -- exFAT Read/Write Driver"
 
 ## 1. VBR Parser + Boot Checksum
 
+**Release:** 1
+
 Parse the exFAT Volume Boot Record. Verify the 11-sector boot checksum. Fall back to the backup VBR at sector offset 12 on primary failure.
 
 **Files:** `src/kernel/fs/exfat/exfat_core.c` (new), `include/kernel/fs/exfat.h` (new), `include/kernel/fs/exfat_internal.h` (new)
@@ -77,6 +79,8 @@ Parse the exFAT Volume Boot Record. Verify the 11-sector boot checksum. Fall bac
 
 ## 2. Allocation Bitmap
 
+**Release:** 1
+
 Load the Allocation Bitmap cluster into memory. Implement `exfat_alloc_cluster(n)` (first-fit contiguous) and `exfat_free_cluster(start, n)`. Flush on `fsync` and unmount.
 
 **Files:** `src/kernel/fs/exfat/exfat_alloc.c` (new)
@@ -94,6 +98,8 @@ Load the Allocation Bitmap cluster into memory. Implement `exfat_alloc_cluster(n
 
 ## 3. Up-Case Table
 
+**Release:** 1
+
 Load and verify the Up-Case Table. Cache in memory. Implement `exfat_upcase(codepoint)` for all name comparisons. Implement `exfat_name_hash()`.
 
 **Files:** `src/kernel/fs/exfat/exfat_upcase.c` (new)
@@ -108,6 +114,8 @@ Load and verify the Up-Case Table. Cache in memory. Implement `exfat_upcase(code
 - [ ] Commit: `"fs/exfat: Up-Case Table -- load+verify CRC32, exfat_upcase(), exfat_name_hash(), case-insensitive cmp"`
 
 ## 4. Directory Entry Sets
+
+**Release:** 1
 
 Parse File Entry (type `0x85`), Stream Extension (type `0xC0`), and Filename Extension (type `0xC1`) entry sets. Decode UTF-16LE names. Verify SetChecksum. Assemble into `exfat_inode_t`.
 
@@ -126,6 +134,8 @@ Parse File Entry (type `0x85`), Stream Extension (type `0xC0`), and Filename Ext
 
 ## 5. Directory Read
 
+**Release:** 1
+
 Walk directory cluster chains. Assemble entry sets. Emit `vfs_dirent` per valid file. Handle multi-cluster directories. Skip deleted entries.
 
 **Files:** `src/kernel/fs/exfat/exfat_dir.c` (extend)
@@ -141,6 +151,8 @@ Walk directory cluster chains. Assemble entry sets. Emit `vfs_dirent` per valid 
 - [ ] Commit: `"fs/exfat: directory read -- cluster chain walk, entry set scan, finddir, readdir VFS callbacks"`
 
 ## 6. File Read
+
+**Release:** 1
 
 Read file data via FAT cluster chain. Add `NoFatChain` fast path (contiguous allocation, no FAT traversal). Handle offsets spanning multiple clusters.
 
@@ -160,6 +172,8 @@ Read file data via FAT cluster chain. Add `NoFatChain` fast path (contiguous all
 
 ## 7. File Write
 
+**Release:** 1
+
 Within-cluster update, cluster append (alloc + extend FAT chain), truncation (free tail clusters). Update `DataLength`, `ValidDataLength`, `LastModifiedTimestamp`, `SetChecksum` on every write.
 
 **Files:** `src/kernel/fs/exfat/exfat_io.c` (extend), `src/kernel/fs/exfat/exfat_dir.c` (extend)
@@ -177,6 +191,8 @@ Within-cluster update, cluster append (alloc + extend FAT chain), truncation (fr
 
 ## 8. File Create / Delete / Rename
 
+**Release:** 1
+
 Write a complete File/Stream/Filename entry set in the parent directory. Free cluster chains and bitmap bits on delete. Atomic move within the same volume.
 
 **Files:** `src/kernel/fs/exfat/exfat_dir.c` (extend)
@@ -193,6 +209,8 @@ Write a complete File/Stream/Filename entry set in the parent directory. Free cl
 
 ## 9. Timestamp Encoding
 
+**Release:** 1
+
 Convert between `FILETIME` (100 ns ticks since 1601 UTC) and exFAT binary timestamps (2 s granularity + 10 ms offset field + UTC offset byte).
 
 **Files:** `src/kernel/fs/exfat/exfat_time.c` (new)
@@ -206,6 +224,8 @@ Convert between `FILETIME` (100 ns ticks since 1601 UTC) and exFAT binary timest
 - [ ] Commit: `"fs/exfat: timestamp encoding -- FILETIME↔exFAT binary, 10ms precision, UTC offset, year-2107 clamp"`
 
 ## 10. VFS Registration + Probe + fsck
+
+**Release:** 1
 
 Register exFAT with `vfs_probe()`. Wire dirty-volume auto-fsck. Implement `exfat_fsck()`. Add `chkdsk <drive> /exfat` shell command.
 
@@ -227,6 +247,8 @@ Register exFAT with `vfs_probe()`. Wire dirty-volume auto-fsck. Implement `exfat
 
 ## 11. Unicode Edge Cases
 
+**Release:** later
+
 Filenames up to 255 UTF-16 characters. Emoji and CJK round-trip correctly. `NameHash` validated. Illegal characters rejected with `STATUS_OBJECT_NAME_INVALID`.
 
 **Files:** `src/kernel/fs/exfat/exfat_dir.c` (extend), `src/kernel/fs/exfat/exfat_upcase.c` (extend)
@@ -241,6 +263,8 @@ Filenames up to 255 UTF-16 characters. Emoji and CJK round-trip correctly. `Name
 - [ ] Commit: `"fs/exfat: Unicode -- 255-char names, emoji/CJK round-trip, surrogate pairs, illegal char reject"`
 
 ## 12. Large File Support (> 4 GiB)
+
+**Release:** 1
 
 Verify 64-bit `DataLength` and `ValidDataLength` in the Stream Extension are handled correctly throughout the read, write, and truncate paths. Test with a 5 GiB sparse file.
 

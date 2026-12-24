@@ -71,6 +71,8 @@ title: "TODO-25 -- Network / PXE / HTTP Boot"
 
 ## 2. DHCP/PXE Provenance Capture
 
+**Release:** later
+
 - [x] `net_dhcp_capture()` (`bootx64.c`) reads firmware PXE `Mode->DhcpAck`: client IP (yiaddr), next-server (siaddr), gateway (opt 3 / giaddr), DHCP server (opt 54), boot filename; MAC from §1 `g_net_discovery`.
 - [x] Preserves the raw 1472-byte DhcpAck in `g_net_dhcp_raw` for diagnostics; the boot_info `BOOT_PAYLOAD_NETWORK_CONFIG` wiring is §6.
 - [x] Redacted log: prints only IPs + boot filename; vendor option 43 + root-path option 17 stay in the raw copy, never logged.
@@ -142,6 +144,8 @@ title: "TODO-25 -- Network / PXE / HTTP Boot"
 
 ## 5. Network Boot Asset Integrity
 
+**Release:** later
+
 > [!IMPORTANT] Deferred (2026-06-17, unattended sequencer + Codex design review): the bootloader has no asymmetric crypto (it has since gained runtime SHA-256, `include/boot/sha256_boot.h`), and `efi.h` exposes no `EFI_PKCS7_VERIFY_PROTOCOL`. The whole section pivots on the network-asset **manifest signature trust model** (firmware-PKCS7 verify vs in-bootloader X.509 vs wrapping the network payload in a Secure-Boot-signed PE like the UKI) -- a user-reserved security-architecture decision. Shipping a digest/manifest wire format before that choice would authenticate nothing and risks cementing the wrong trust boundary. Anti-rollback, revocation/allowlist, and PCR attestation each need signing-toolchain + TPM-NV infrastructure owned elsewhere. Network boot stays fail-closed-to-local until the trust model is chosen. See Deferred stamps below.
 
 - [ ] **BLOCKER, awaiting-answer Q28:** choose the manifest trust model (firmware PKCS7 vs in-bootloader X.509 vs Secure-Boot-signed-PE wrap); gates every item below. -> XREF: `01-boot-platform/TODO-02 §11`, `02-kernel-core/TODO-19 §3`
@@ -171,6 +175,8 @@ title: "TODO-25 -- Network / PXE / HTTP Boot"
 ---
 
 ## 6. boot_info Network Provenance
+
+**Release:** later
 
 > [!IMPORTANT] Deferred (2026-06-17, unattended sequencer + Codex design review, 2 HIGH): §6's authoritative outputs are blocked. (1) Promoting a selected network boot (`boot_device_type=network`, `boot_path=NETWORK`, selected `HKLM\SYSTEM\Boot\Network`, boot-decision record) while §5 verification + the insecure-override/console-confirm path are deferred would ship the exact insecure selected-boot state §5 forbids -- `boot_decision.c:269` already accepts `BOOT_REASON_NETWORK_INSECURE` as a valid `BOOT_PATH_NETWORK`. (2) `boot_media_role=network` is a closed inline-enum extension (`BOOT_MEDIA_ROLE_MAX=6`, pinned offset 23968) needing a `BOOT_INFO_VERSION` bump -- an ABI change to stop on. Non-authoritative provenance staging is the only unblocked sliver and is premature until §5+§7 make network a selected boot path. See Deferred stamps below.
 
@@ -224,6 +230,8 @@ title: "TODO-25 -- Network / PXE / HTTP Boot"
 
 ## 8. Recovery and Installer over Network
 
+**Release:** later
+
 > [!IMPORTANT] Deferred (2026-06-17, unattended sequencer): every item downloads and BOOTS executable assets (recovery image, installer kernel) over the §3/§4 network transports "verified by §5". With §5 verification deferred, executing network-fetched assets is exactly the insecure network boot §5's fail-closed contract forbids. Gated on §5. See Deferred stamp below.
 
 - [/] Allow recovery image download when local recovery partition is missing or corrupt. Waits on the §5 trust-model BLOCKER.
@@ -248,6 +256,8 @@ title: "TODO-25 -- Network / PXE / HTTP Boot"
 
 ## 9. Network Boot Diagnostics and BlackBox Report
 
+**Release:** later
+
 > [!IMPORTANT] Deferred (2026-06-17, unattended sequencer): the kernel writes `X:\Diag\network-boot.json`, but its data source -- the network provenance -- is the §6 boot_info handoff (deferred), and per-file hashes come from §5 verification (deferred). A non-authoritative diagnostic provenance handoff (the §6 sliver Codex blessed) is the future unblock path. Gated on §6 -> §5. See Deferred stamp below.
 
 - [/] Write `X:\Diag\network-boot.json` with DHCP, protocol, timings, retries, file hashes. Waits on §6 provenance; file hashes on §5.
@@ -270,6 +280,8 @@ title: "TODO-25 -- Network / PXE / HTTP Boot"
 ---
 
 ## 10. PXE/HTTP Boot Tests
+
+**Release:** later
 
 **Needs:** bare-metal
 

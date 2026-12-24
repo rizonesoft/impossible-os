@@ -181,6 +181,8 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
 
 ## 6. Locale and LCID Metadata
 
+**Release:** 1
+
 - [x] Locale records in `nls_locale.c` (LCID, BCP-47, language/region, ANSI/OEM code page, separators, date/time formats, currency, first-day); invariant + en-US/en-GB/de-DE/fr-FR/es-ES; `by_lcid`/`by_bcp47` round-trip.
 - [x] Kernel stores invariant + installed-locale metadata (compiled `s_locales[]`); user-mode libraries format UI strings over it.
 - [ ] Registry policy: `HKLM\SYSTEM\Nls` SystemLocale/UserLocale/UILanguage seeded + boot-cached; `NtQueryDefaultLocale`/`NtQueryDefaultUILanguage` bound to it. `SePrivilegeCheck` shipped, so un-gate privileged `NtSetDefault*`.
@@ -242,6 +244,8 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
 
 ## 8. Native Atom/NLS/Locale Syscalls
 
+**Release:** later
+
 - [/] Wire `NtGetNlsSectionPtr` as a read-only per-process-mapped NLS SECTION -- blocked on SECTION objects + a per-process address space. (gap-audit)
   - -> XREF: [`03-memory-concurrency/TODO-05 §5`](../03-memory-concurrency/TODO-05-advanced-virtual-memory.md#5-section-object-multi-view-mappings) (item: "Implement `NtCreateSection(handle_out, access, obj_attrs, max_size, protect, attrs, file_handle)`").
   - User pages still share the kernel's physical frames, so there is no per-process VA to map a read-only section into; the syscall cannot be honest until that lands.
@@ -282,6 +286,8 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
 
 ## 9. Retrofit Kernel Consumers
 
+**Release:** later
+
 - [x] OB namespace lookup is case-insensitive via the compiled fold: `dir_name_eq` (`ob_ns.c`) folds each name byte through `rtl_upcase_char_inline`, so `\BaseNamedObjects\Foo` and `...\foo` resolve to the same object.
 - [x] Disk-fold trust decision (DECIDED): OB/registry/atom SECURITY compares stay on the compiled `rtl_upcase_char`/`_inline`, NEVER the disk-backed `nls_upcase_char`; the `nls.h` contract records it. (Codex §4)
 - [x] Hot name-compare/hash loops fold through inline `rtl_upcase_char_inline` (ASCII fast path; non-ASCII delegates to the one authority): OB `dir_name_eq`, registry `reg_stricmp`/`reg_fnv1a`, atom `atom_name_eq`/`atom_name_hash`. (Codex §4 perf)
@@ -320,6 +326,8 @@ title: "TODO-13 -- Atom, NLS & Locale Subsystem"
 ---
 
 ## 10. Tests and Compatibility Corpus
+
+**Release:** later
 
 - [x] Unit tests: UTF-8 invalid/overlong/surrogate rejection, surrogate round-trip, case-insensitive compare, atom refcounts (test_nt_misc.c), CP437 + CP1252 round trip -- all under TEST_CAT_NLS/ABI.
 - [x] Win32 atom APIs via SSDT dispatch (`test_nls_atom_syscall_roundtrip`: NtAddAtom/NtFindAtom/NtDeleteAtom) + pure nt_atom_* helpers + `CompareStringOrdinal` (test_nls.c).

@@ -351,6 +351,8 @@ title: "TODO-25 -- Kernel Resource Accounting & Quotas"
 
 ## 10. Tests, Leak Sweeps, and Dashboards
 
+**Release:** later
+
 **Design:** n/a -- no desktop UI surface (developer tooling, data export, CLI or device plumbing)
 
 - [/] Unit tests: charge/return, rollback, concurrent charges ship in `test_quota.c`; ALPC quota under `TEST_CAT_IPC`. Duplicate-handle and registry quota have no charge point yet. -> XREF: `§13`, `§6`
@@ -683,6 +685,8 @@ Split out of §18 on 2026-07-25 when the design review grew both halves past one
 ---
 
 ## 20. Per-Process Network I/O Accounting
+
+**Release:** later
 
 > **Spawned-by:** root
 

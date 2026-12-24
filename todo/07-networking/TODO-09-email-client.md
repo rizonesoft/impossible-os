@@ -57,6 +57,8 @@ title: "TODO-09 -- Email Client"
 
 ## 1. Message Parser
 
+**Release:** later
+
 RFC 2822 header parsing (From, To, CC, BCC, Subject, Date, Message-ID, In-Reply-To). MIME multipart (text/plain + text/html alternatives, `application/octet-stream` attachments). `Content-Transfer-Encoding: base64` decode. Quoted-printable decode. Attachment save-to-disk. Defines `mail_message_t` used by all protocol sections.
 
 **Files:** `src/apps/mail/mime.c` (new), `include/apps/mail/mail.h` (new)
@@ -78,6 +80,8 @@ RFC 2822 header parsing (From, To, CC, BCC, Subject, Date, Message-ID, In-Reply-
 
 ## 2. SMTP Client
 
+**Release:** later
+
 TCP port 587 + STARTTLS upgrade (EHLO → `STARTTLS` capability → `tls_connect` → re-EHLO). AUTH LOGIN (base64 username + base64 password). MAIL FROM, RCPT TO (multiple), DATA + `\r\n.\r\n`. MIME encoding for UTF-8 body (Content-Type + `Content-Transfer-Encoding: quoted-printable`).
 
 **Files:** `src/apps/mail/smtp.c` (new), `include/apps/mail/smtp.h` (new)
@@ -97,6 +101,8 @@ TCP port 587 + STARTTLS upgrade (EHLO → `STARTTLS` capability → `tls_connect
 - [ ] Commit: `"apps/mail/smtp: TCP 587 STARTTLS, AUTH LOGIN base64, MAIL FROM/RCPT TO/DATA, QP-encoded MIME"`
 
 ## 3. POP3 Client
+
+**Release:** later
 
 TCP port 995 + TLS (immediate TLS -- no STARTTLS for POP3S). USER/PASS auth. STAT (count+size), LIST (per-message sizes), RETR N (download message N), DELE N (mark for deletion), QUIT (commits deletions). Store downloaded messages as `.eml` files in local mailbox folder.
 
@@ -118,6 +124,8 @@ TCP port 995 + TLS (immediate TLS -- no STARTTLS for POP3S). USER/PASS auth. STA
 - [ ] Commit: `"apps/mail/pop3: TCP 995 TLS, USER/PASS, STAT/LIST/UIDL/RETR/DELE, .eml local store"`
 
 ## 4. IMAP Client
+
+**Release:** later
 
 TCP port 993 + TLS. Tagged command protocol: `A001 CAPABILITY`, `A002 LOGIN`, `A003 SELECT INBOX`, `A004 FETCH 1:* (FLAGS ENVELOPE)`, `A005 FETCH N BODY[]`, `A006 STORE N +FLAGS (\Seen)`, `A007 SEARCH DATE/FROM/SUBJECT`, `A008 EXPUNGE`. IDLE command for push notification. Sync state to local message cache.
 
@@ -143,6 +151,8 @@ TCP port 993 + TLS. Tagged command protocol: `A001 CAPABILITY`, `A002 LOGIN`, `A
 
 ## 5. Email Account Manager
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#dialog`](../../docs/design/controls.md#dialog), [`controls.md#text-box-password-box-and-search-box`](../../docs/design/controls.md#text-box-password-box-and-search-box)
 
 Account settings (server host, port, TLS mode, username, password in credential store). Multiple accounts. `HKCU\Software\Impossible\Mail\Accounts\{name}\*` Registry. Account setup wizard with MX autodiscover from domain.
@@ -164,6 +174,8 @@ Account settings (server host, port, TLS mode, username, password in credential 
 
 ## 6. Notifications
 
+**Release:** later
+
 Background thread polls POP3/IMAP every 5 minutes. The toast, taskbar badge and tray icon are owned by `11-apps/TODO-04 §7` (taskbar badge per `docs/design/shell.md#taskbar`, not a tray badge).
 
 **Files:** `src/apps/mail/notify.c` (new), `src/desktop/taskbar.c` (extend)
@@ -176,6 +188,8 @@ Background thread polls POP3/IMAP every 5 minutes. The toast, taskbar badge and 
 - [ ] Commit: `"apps/mail: notifications -- 5-min poll, toast auto-dismiss, tray envelope badge"`
 
 ## 7. Email GUI
+
+**Release:** later
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
@@ -192,6 +206,8 @@ Three-panel layout: sidebar (account tree: Inbox/Sent/Drafts/Trash/custom folder
 
 ## 8. Compose Window
 
+**Release:** later
+
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
 To/CC/BCC/Subject fields. Rich-text body (bold/italic/underline via inline markup). Attachment drag-and-drop. Inline spell-check stub. Send/Save Draft/Discard buttons.
@@ -206,6 +222,8 @@ To/CC/BCC/Subject fields. Rich-text body (bold/italic/underline via inline marku
 - [ ] Commit: `"apps/mail: compose window -- To/CC/BCC/Subject, body markup, attachments, reply/forward"`
 
 ## 9. Contacts Integration
+
+**Release:** later
 
 Parse `From:` addresses from all received messages into a contacts cache. Autocomplete To/CC from contacts in compose. Store in `C:\Users\Default\AppData\Contacts\contacts.json`.
 
@@ -225,6 +243,8 @@ Parse `From:` addresses from all received messages into a contacts cache. Autoco
 - [ ] Commit: `"apps/mail: contacts -- JSON load/save, From: harvest, autocomplete in compose To/CC"`
 
 ## 10. Search
+
+**Release:** later
 
 Full-text search over local message cache (grep headers + body). `SEARCH <term>` shell command. IMAP server-side `SEARCH` forwarding. Search box in sidebar.
 

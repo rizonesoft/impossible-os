@@ -89,6 +89,8 @@ title: "TODO-08 -- Win32 API Surface Completion"
 
 ## 1. Win32 Type Definitions
 
+**Release:** 1
+
 Create `include/win32/types.h` (included by `include/win32.h`). All Windows types map to Impossible OS primitives -- no stdlib required.
 
 - [ ] Create `include/win32/types.h`:
@@ -108,6 +110,8 @@ Create `include/win32/types.h` (included by `include/win32.h`). All Windows type
 ---
 
 ## 2. Console & Process API (`kernel32.dll` tier 1)
+
+**Release:** 1
 
 Create `src/win32/kernel32.c`. File I/O functions are **re-exports** of the native API from `TODO-07 §2`.
 
@@ -139,6 +143,8 @@ Create `src/win32/kernel32.c`. File I/O functions are **re-exports** of the nati
 
 ## 3. C Runtime (`msvcrt.dll`)
 
+**Release:** 1
+
 Create `src/win32/msvcrt.c`. All functions map directly to the kernel's freestanding implementations.
 
 - [ ] `printf(fmt, ...)` / `fprintf(stream, fmt, ...)` → kernel `kprintf` engine → `WriteFile(stdout, ...)`
@@ -159,6 +165,8 @@ Create `src/win32/msvcrt.c`. All functions map directly to the kernel's freestan
 
 ## 4. NT Runtime Stubs (`ntdll.dll`)
 
+**Release:** 1
+
 Create `src/win32/ntdll.c`. These are minimal stubs that satisfy the import resolver for programs that link against `ntdll`.
 
 - [ ] `RtlInitUnicodeString(dest, src)` → populate `Length` and `Buffer` fields; no-op if `src == NULL`
@@ -173,6 +181,8 @@ Create `src/win32/ntdll.c`. These are minimal stubs that satisfy the import reso
 ---
 
 ## 5. Memory Management API
+
+**Release:** 1
 
 Extend `src/win32/kernel32.c` with virtual memory and heap management. Backed by `vmm_alloc_user()` and `vmm_free_user()` from `TODO-07 §4`.
 
@@ -194,6 +204,8 @@ Extend `src/win32/kernel32.c` with virtual memory and heap management. Backed by
 
 ## 6. Synchronization API
 
+**Release:** 1
+
 Add to `src/win32/kernel32.c`. All Win32 sync objects are thin wrappers over kernel primitives (`mutex_t`, `semaphore_t`, `event_t`) stored in the task handle table.
 
 - [ ] **Mutex:** `CreateMutexA/W(attr, bInitialOwner, name)` → allocate `mutex_t`, optionally `mutex_lock()`; return HANDLE
@@ -213,6 +225,8 @@ Add to `src/win32/kernel32.c`. All Win32 sync objects are thin wrappers over ker
 
 ## 7. DLL Loading API
 
+**Release:** 1
+
 Add to `src/win32/kernel32.c` and extend `src/win32/pe_loader.c`. Enables loading PE DLLs (same loader as EXEs but `IMAGE_FILE_DLL` flag) and resolving exports at runtime.
 
 - [ ] `LoadLibraryA/W(path)` → detect if already loaded (walk PEB loaded-modules list by `BaseDllName`); if not: `pe_load(path)`, validate `IMAGE_FILE_DLL`, `pe_apply_relocations()`, `pe_resolve_imports()`, call `DllMain(hModule, DLL_PROCESS_ATTACH, NULL)` if present; add to PEB loaded-modules list; return `HMODULE` = `ImageBase`
@@ -226,6 +240,8 @@ Add to `src/win32/kernel32.c` and extend `src/win32/pe_loader.c`. Enables loadin
 
 ## 8. Error API
 
+**Release:** 1
+
 - [ ] `GetLastError()` → read `TEB.LastErrorValue` (set during all Win32 API failures)
 - [ ] `SetLastError(code)` → write `TEB.LastErrorValue`
 - [ ] `FormatMessageA(flags, source, msgId, langId, buf, size, args)` → `FORMAT_MESSAGE_FROM_SYSTEM`: look up `msgId` in a built-in table of Win32 error strings (at minimum: `ERROR_SUCCESS`, `ERROR_FILE_NOT_FOUND`, `ERROR_ACCESS_DENIED`, `ERROR_INVALID_HANDLE`, `ERROR_NOT_ENOUGH_MEMORY`, `ERROR_INVALID_PARAMETER`, `ERROR_PROC_NOT_FOUND`, `ERROR_MOD_NOT_FOUND`); copy to `buf`
@@ -235,6 +251,8 @@ Add to `src/win32/kernel32.c` and extend `src/win32/pe_loader.c`. Enables loadin
 ---
 
 ## 9. Unimplemented Function Logger
+
+**Release:** 1
 
 Prevents crashes when a PE calls a function not yet implemented. Maps to Impossible OS's superior diagnostics story.
 
@@ -248,6 +266,8 @@ Prevents crashes when a PE calls a function not yet implemented. Maps to Impossi
 
 ## 10. Window Management (`user32.dll`)
 
+**Release:** 1
+
 Create `src/win32/user32.c`. Maps Win32 window and message API to the native WM (`wm_create_window`, `wm_destroy_window`).
 
 - [ ] Per-export tracking and Done bits: authoritative table in [`TODO-A-user32-export-master-table.md`](TODO-A-user32-export-master-table.md) (Tier 1 core pump; Tier 2 TODO-11 bridge). Mark each row `[x]` only when callable from a PE and tested per [`../12-user-platform-sdk/TODO-07-win32-compat-matrix.md`](../12-user-platform-sdk/TODO-07-win32-compat-matrix.md) tiers.
@@ -258,6 +278,8 @@ Create `src/win32/user32.c`. Maps Win32 window and message API to the native WM 
 ---
 
 ## 11. GDI Rendering (`gdi32.dll`)
+
+**Release:** 1
 
 > **XREF:** the exports `AddFontResourceEx`, `RemoveFontResourceEx` and `AddFontMemResourceEx` call the services of `08-graphics-ui/TODO-15` §28.
 
@@ -271,6 +293,8 @@ Create `src/win32/gdi32.c`. Maps GDI primitives to the kernel `gfx_*` and `ttf_*
 
 ## 12. Shell & Icon API (`shell32.dll`)
 
+**Release:** 1
+
 **Design:** [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
 Create `src/win32/shell32.c`.
@@ -281,6 +305,8 @@ Create `src/win32/shell32.c`.
 ---
 
 ## 13. IxUI Native Toolkit
+
+**Release:** 1
 
 IxUI is Impossible OS's **native** Win32-compatible GUI framework. Unlike Wine's user32 emulation, IxUI is a first-class, kernel-backed GUI toolkit for native app development. Apps link `ImpossibleSDK/lib/libixui.a` or use Win32 `#include <windows.h>`.
 
@@ -307,6 +333,8 @@ IxUI is Impossible OS's **native** Win32-compatible GUI framework. Unlike Wine's
 
 ## 14. Win32 Shell Integration
 
+**Release:** 1
+
 Add to `src/win32/shell32.c`. Enables `ShellExecute` and file-association-aware launching from both shell and desktop.
 
 - [ ] `ShellExecuteA/W(hwnd, verb, file, params, dir, show)`:
@@ -325,6 +353,8 @@ Add to `src/win32/shell32.c`. Enables `ShellExecute` and file-association-aware 
 ---
 
 ## 15. Developer SDK
+
+**Release:** 1
 
 Provides the cross-compilation toolchain for targeting Impossible OS from a host Linux system.
 

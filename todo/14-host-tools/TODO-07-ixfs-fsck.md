@@ -51,6 +51,9 @@ $ ixfs-fsck --repair build/system-disk.img 3
 ---
 
 ## 1. Superblock Validation
+
+**Release:** later
+
 Verify superblock magic, version, sizes, and field consistency.
 
 - [ ] Reconcile with the shipped kernel checker before writing any pass: build the host tool from `ixfs_fsck()` logic, not a second implementation
@@ -62,6 +65,9 @@ Verify superblock magic, version, sizes, and field consistency.
 - [ ] Free block count ≤ total blocks
 
 ## 2. Block Bitmap Verification
+
+**Release:** later
+
 Scan the block allocation bitmap for consistency.
 
 - [ ] Count set bits -- must match `total - free` from superblock
@@ -69,6 +75,9 @@ Scan the block allocation bitmap for consistency.
 - [ ] Superblock, inode table, bitmap blocks marked as used
 
 ## 3. Inode Table Scan
+
+**Release:** later
+
 Walk all inodes and verify field integrity.
 
 - [ ] Each used inode has valid type (file, directory, symlink)
@@ -77,6 +86,9 @@ Walk all inodes and verify field integrity.
 - [ ] Link count ≥ 1 for used inodes
 
 ## 4. Extent Integrity Check
+
+**Release:** later
+
 Verify all extent entries point to valid blocks.
 
 - [ ] Each extent: start block within [0, total_blocks)
@@ -85,6 +97,9 @@ Verify all extent entries point to valid blocks.
 - [ ] Total extent coverage matches inode size (rounded up to block size)
 
 ## 5. Directory Structure + Orphan Detection
+
+**Release:** later
+
 Walk the directory tree from root and find unreachable inodes.
 
 - [ ] BFS/DFS from root inode -- mark all reachable inodes
@@ -94,6 +109,9 @@ Walk the directory tree from root and find unreachable inodes.
 - [ ] `.` and `..` entries correct in every directory
 
 ## 6. Cross-Reference
+
+**Release:** later
+
 Verify that the block bitmap exactly matches the blocks referenced by extents.
 
 - [ ] Build "expected bitmap" from all inode extents + metadata blocks
@@ -101,6 +119,9 @@ Verify that the block bitmap exactly matches the blocks referenced by extents.
 - [ ] Report: leaked blocks (in bitmap but no extent), phantom blocks (in extent but not bitmap)
 
 ## 7. Repair Mode
+
+**Release:** later
+
 Fix detected issues when `--repair` flag is given.
 
 - [ ] Out-of-bounds extents: truncate inode to last valid extent
