@@ -334,6 +334,7 @@ static int hive_read_once(const char *path, hive_image_t *img, int mode, uint32_
     n = hive_open(&f, path, VFS_O_READ);
     if (n != 0)
         return hive_refused() == refused && n != HIVE_NO_MEMORY ? HIVE_UNREAD : HIVE_NO_MEMORY;
+    img->opened = 1;
     img->size = f.node->size;
     if (cap > img->size)
         cap = (uint32_t)img->size;
@@ -483,8 +484,7 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
             s_between_reads(path);
 #endif
         next = hive_read_once(path, &again, mode, upto);
-        if (next == HIVE_UNREAD && again.size == 0)
-            again.size = img->size ? img->size : 1u;    /* it opened before, and so was there: hive_set_read */
+        again.opened |= img->opened;    /* once seen, it was there: hive_set_read */
         if (next == rc && !again.buf == !img->buf && again.size == img->size && again.have == img->have &&
             (!img->buf || __builtin_memcmp(again.buf, img->buf, img->have) == 0)) {
             hive_image_free(&again);
@@ -808,11 +808,11 @@ static int hive_note_write(const char *path, hive_note_t *note)
     return rc;
 }
 
-/* Give file COPY of the hive at PATH another name, for a person to look at: the number the
- * name ends in. 0, with the file where it was, when all are taken or the folder fails. */
-static uint32_t hive_keep(const char *path, enum hive_copy copy)
+/* The number of the first free name to keep file COPY of the hive at PATH under. 0 when all are
+ * taken or the folder fails. */
+static uint32_t hive_keep_name(const char *path, enum hive_copy copy)
 {
-    char from[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
+    char to[HIVE_PATH_MAX];
     int state = VFS_NAME_PRESENT;
     uint32_t n = 0;
 
@@ -820,8 +820,24 @@ static uint32_t hive_keep(const char *path, enum hive_copy copy)
         hive_kept_path(path, copy, n, to);
         state = vfs_name_state(to);
     }
+    if (state == VFS_NAME_ABSENT)
+        return n;
+    hive_copy_path(path, copy, to);
+    klog(LOG_ERROR, "hive", "'%s' has to be kept, and there is no other name for it", to);
+    return 0;
+}
+
+/* Give file COPY of the hive at PATH the name of number N, for a person to look at: N. 0, with
+ * the file where it was, when N is 0 or the folder fails. */
+static uint32_t hive_keep(const char *path, enum hive_copy copy, uint32_t n)
+{
+    char from[HIVE_PATH_MAX], to[HIVE_PATH_MAX];
+
+    if (n == 0)
+        return 0;
+    hive_kept_path(path, copy, n, to);
     hive_copy_path(path, copy, from);
-    if (state != VFS_NAME_ABSENT || vfs_rename(from, to) != 0) {
+    if (vfs_rename(from, to) != 0) {
         klog(LOG_ERROR, "hive", "'%s' has to be kept, and could not get another name", from);
         return 0;
     }
@@ -860,7 +876,7 @@ static uint32_t hive_keep_unread(hive_set_t *set)
         uint32_t n = 0;
 
         if (set->rc[c] == HIVE_UNREAD && (last & (1u << c)))
-            n = hive_keep(set->path, (enum hive_copy)c);
+            n = hive_keep(set->path, (enum hive_copy)c, hive_keep_name(set->path, (enum hive_copy)c));
         if (n != 0) {
             set->rc[c] = HIVE_NONE;
             kept = n;
@@ -976,10 +992,10 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
             const int state = vfs_name_state(at);
 
             /* One that opened and went away since is not a file that was never there. */
-            if (state == VFS_NAME_ABSENT && set->at[c].size == 0) {
+            if (state == VFS_NAME_ABSENT && !set->at[c].opened) {
                 set->rc[c] = HIVE_NONE;
                 set->absent |= 1u << c;
-            } else if (state == VFS_NAME_PRESENT && !set->at[c].buf && set->at[c].size == 0) {
+            } else if (state == VFS_NAME_PRESENT && !set->at[c].opened) {
                 /* It did not open, and is there: the listing that hid it was read wrong. */
                 set->rc[c] = hive_read_bytes(at, &set->at[c], mode, 0);
             } else if (state == VFS_NAME_UNKNOWN && hive_refused() != refused) {
@@ -1502,7 +1518,8 @@ static int hive_set_newer_read(hive_set_t *set)
     return bases && set->rc[HIVE_COPY_BAK] == HIVE_WHOLE && hive_set_body(set, HIVE_COPY_BAK) != HIVE_WHOLE ? -1 : 0;
 }
 
-/* Whether every file a save from FROM writes or marks passes hive_set_writable: 0, or -1. */
+/* Whether every file a save from FROM writes or marks passes hive_set_writable, and each it has to
+ * keep has a free name to go to: 0, or -1. The save has written nothing yet. */
 static int hive_set_save_writable(hive_set_t *set, enum hive_copy from)
 {
     const uint32_t to = hive_save_target(set, from);
@@ -1521,17 +1538,24 @@ static int hive_set_save_writable(hive_set_t *set, enum hive_copy from)
      * it. Else it is replaced, its name free for a moment. */
     if (from == HIVE_COPY_NEW ? hive_set_newer_read(set) != 0 : hive_set_writable(set, HIVE_COPY_NEW) < 0)
         return -1;
+    if (hive_set_writable(set, to) == HIVE_ASIDE &&
+        !(set->keep_as[to] = (uint8_t)hive_keep_name(set->path, (enum hive_copy)to)))
+        return -1;
+    if (hive_set_writable(set, HIVE_COPY_NEW) == HIVE_ASIDE &&
+        !(set->keep_as[HIVE_COPY_NEW] = (uint8_t)hive_keep_name(set->path, HIVE_COPY_NEW)))
+        return -1;
     return 0;
 }
 
 /* File C of SET, whose name the save is about to use, gets another name when it proves nothing:
- * it is kept, byte for byte, for whoever can read it (Q180). Called only once every read of the
- * save is done, so that one a read refuses leaves every file its name. 0, or -1. */
+ * it is kept, byte for byte, for whoever can read it (Q180), under the name hive_set_save_writable
+ * found free. Called only once every read of the save is done, so that one a read refuses leaves
+ * every file its name. 0, or -1. */
 static int hive_set_aside(hive_set_t *set, uint32_t c)
 {
     if (hive_set_writable(set, c) != HIVE_ASIDE)
         return 0;
-    if (!hive_keep(set->path, (enum hive_copy)c))
+    if (!hive_keep(set->path, (enum hive_copy)c, set->keep_as[c]))
         return -1;
     set->absent |= (uint8_t)(1u << c);
     return 0;

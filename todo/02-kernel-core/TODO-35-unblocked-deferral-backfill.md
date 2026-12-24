@@ -479,7 +479,7 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 
 - [x] A late read of a journal's or the backup's pages that fails refuses the save, and nothing is written
   - plan pass at `429db686e`; `test_fat32_hive_late_read_refuses`
-- [x] An IXFS read writes the access time only as Linux's relatime does (`todo/answers.md` Q179), and a read of a hive file never (`vfs_read_quiet`), so an unchanged save writes nothing
+- [x] An IXFS read writes the access time only as Linux's relatime does (`todo/answers.md` Q179), and a read of a hive file never (`vfs_read_quiet`), so an unchanged save writes nothing but a mark a cut save left out
 - [x] IXFS files take SetFileTime and SetFileAttributes: `ixfs_file_ops` had no `set_times` or `set_attr`, so both failed on every file
 - [x] IXFS stamps are Unix seconds (`ixfs_now`), as the VFS and NT read them; NT queries convert them with no 2026 epoch (`nt_file_vfs_time`), 0 for none
   - round 1 at `82a4c76ff`; relatime compared Unix times set by SetFileTime with uptime, and every query added a fixed epoch
@@ -536,6 +536,8 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `c64131f65`: a copy that opened and then went away is unreadable, not a file that was never there
 - [x] Completion at `c64131f65`: a save that makes `X.new` first marks the journals after it, so one that cannot make it has changed no file (`test_hive_refused_save_changes_nothing`)
 - [x] Completion at `c64131f65`: no read of a hive file notes its access time, so a refused save has written nothing at all (same test)
+- [x] Reconciliation at `df81762b4`: the name a damaged file is kept under is found free before anything is written (same test)
+- [x] Reconciliation at `df81762b4`: a copy that opened once is there whatever its next read fails for, want of memory included (same test)
 
 **Test checkpoint:** a work count in `test_ixfs.c` shows that an unchanged save reads the hive, the first two pages of each journal and of the backup (the second says whose hive a journal holds, Q180), and the newer journal whole, and writes nothing; that a one-page change compares each page once and reads the hive, the first two pages of each journal and of the backup, then both journals whole (the older is the one it writes over, checked first) and the backup whole; and that a hive that shrank is read only as far as it is in use. The recovery tests of sections 7 and 9 still pass.
 
@@ -596,7 +598,7 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
   - The same holds for the journal a save writes over: `hive_set_writable` checks it, and a writer replacing or creating it after the check is refused only once the files are held (section 10 reconciliation at `552e3afa5`)
 - [x] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost: `hive_write_new`, layout `HV_ENTRY_PENDING`
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
-- [x] The registry reads its hive files without noting their access time (`vfs_read_quiet`, as Linux's O_NOATIME; built in section 10), so an unchanged save writes nothing on any day
+- [x] The registry reads its hive files without noting their access time (`vfs_read_quiet`, as Linux's O_NOATIME; built in section 10), so an unchanged save writes nothing on any day but a mark a cut save left out
   - P2, section 10 round 2 at `d120a8479`; a read of a file whose access time is a day old writes its inode, and `hive_settle` flushes it
 - [ ] A complete journal is laid over nothing: today one whose page count is not a multiple of four has the main hive copied under it first, and every page of it is then written over
   - P3, section 10 completion at `258c3c8d9`, `src/kernel/registry_hive_files.c:1147`; `hive_pages_for` rounds up, so `page_count < img->pages` also holds for a journal that is whole
@@ -623,6 +625,8 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
 - [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
   - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page. Section 11's materialize step is a save's and does not close it: a held start never saves
 - [ ] The first cluster taken from a FAT sector the cache does not hold reads that sector twice, not four times (`fat32_alloc_cluster`)
+- [ ] A version 1 or 2 IXFS volume, which has no checksum for its inode table, uses a table block only when two reads agree (`ixfs_checksum_meets`)
+  - P2, reconciliation of section 10 at `df81762b4`; such a volume mounts read-only, and one stale inode sector makes its hive look empty for a boot
   - P3, performance pass of section 10 at `885732c3f`
 
 ---

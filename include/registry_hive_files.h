@@ -32,6 +32,7 @@ typedef struct {
     uint64_t size;          /* of the file, as it opened */
     uint8_t  too_large;     /* read: not taken in, for more names than there is room for */
     uint8_t  borrowed;      /* buf is another's to free */
+    uint8_t  opened;        /* the file was there: it opened, whatever became of the read */
 } hive_image_t;
 
 static inline hive_header_t *hive_image_header(const hive_image_t *img)
@@ -91,6 +92,7 @@ typedef struct {
     uint8_t      absent;            /* bit per copy: no file of that name */
     uint8_t      part;              /* bit per copy: only its first two pages are read (hive_set_body) */
     uint8_t      proved;            /* bit per copy: a damaged file hive_set_writable found to be ours */
+    uint8_t      keep_as[HIVE_COPIES]; /* the .keptN a save gives this copy, found free before it writes */
     uint8_t      unsure;            /* something that may be newer is not known */
 } hive_set_t;
 

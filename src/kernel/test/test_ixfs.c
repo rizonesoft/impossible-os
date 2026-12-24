@@ -7780,20 +7780,25 @@ static void test_hive_writes_one_rule(void)
 }
 
 static char s_hv_goes[24];
-static uint32_t s_hv_went;
+static uint32_t s_hv_went, s_hv_goes_quietly;
 
 static void ixfs_hv_goes_away(const char *path)
 {
     if (s_hv_goes[0] && __builtin_strcmp(path, s_hv_goes) == 0) {
         s_hv_went = vfs_unlink(path) == 0;
         s_hv_goes[0] = 0;
+        if (s_hv_goes_quietly)
+            kmalloc_fail_countdown_set(1);
     }
 }
 
 /* A save that is refused has changed no file. Way 0, 1: the older or the newer journal goes away
  * between the two reads of it, which is not a file that was never there. Way 2: the newer journal is
  * gone, the older has no mark, and the file such a save makes first cannot be made: the older one
- * gets no mark either, and no file a new time of its last read. The save after it, with nothing in its way, goes on. */
+ * gets no mark either, and no file a new time of its last read. Way 3: as way 0, and
+ * the second look for the journal has no memory. Way 4: the older journal is damaged and has to be
+ * kept, every name to keep it under is taken, and the newer has no mark. The save after it,
+ * with nothing in its way, goes on. */
 static void test_hive_refused_save_changes_nothing(void)
 {
     enum { BLOCKS = 320, FILE_MAX = 65536 };
@@ -7805,7 +7810,7 @@ static void test_hive_refused_save_changes_nothing(void)
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
-    char file[] = "Z:\\g0.HIV", path[3][24], log[24];
+    char file[] = "Z:\\g0.HIV", path[3][24], log[24], kept[32];
     static const char suffix[3][6] = { "", ".log1", ".log2" };
     static hive_log_header_t hdr;
     const uint32_t zero = 0;
@@ -7824,7 +7829,7 @@ static void test_hive_refused_save_changes_nothing(void)
         ixfs_mc_release(vol);
         return;
     }
-    for (way = 0; way < 3u; way++) {
+    for (way = 0; way < 5u; way++) {
         file[4] = (char)('0' + way);
         for (f = 0; f < 3u; f++) {
             __builtin_memcpy(path[f], file, sizeof(file));
@@ -7838,8 +7843,24 @@ static void test_hive_refused_save_changes_nothing(void)
             e++;
         if (way == 2u)
             TEST_ASSERT_EQ(vfs_unlink(log), 0, "the newer journal is gone");
+        if (way == 4u)
+            TEST_ASSERT_EQ(ixfs_hv_write_at(log, (uint32_t)__builtin_offsetof(hive_log_header_t, installed),
+                                            (const uint8_t *)&zero, 4u), 0, "the newer journal has no mark");
         if (way != 1u)
             log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';      /* the older journal */
+        if (way == 4u) {
+            __builtin_memset(buf, 0x5A, 64u);
+            TEST_ASSERT(ixfs_hv_write_at(log, 0, buf, 64u) == 0 &&
+                            ixfs_hv_write_at(log, HIVE_PAGE_SIZE, buf, 64u) == 0, "and the older proves nothing");
+            __builtin_memcpy(kept, log, e);
+            __builtin_memcpy(kept + e, ".kept1", 7);
+            for (; kept[e + 5u] <= '9'; kept[e + 5u]++) {
+                struct vfs_node *n = vfs_open(kept, VFS_O_WRITE | VFS_O_CREATE);
+
+                TEST_ASSERT_NOT_NULL(n, "a name to keep it under is taken");
+                vfs_close(n);
+            }
+        }
         if (way == 2u)
             TEST_ASSERT_EQ(ixfs_hv_write_at(log, (uint32_t)__builtin_offsetof(hive_log_header_t, installed),
                                             (const uint8_t *)&zero, 4u), 0, "and the older has no mark");
@@ -7856,17 +7877,19 @@ static void test_hive_refused_save_changes_nothing(void)
         TEST_ASSERT_EQ(ixfs_commit(vol), 0, "all of it on the disk");
         w = m.writes;
         s_hv_went = 0;
+        s_hv_goes_quietly = way == 3u;
         if (way == 2u) {
             registry_test_hive_new_no_memory();
-        } else {
+        } else if (way != 4u) {
             __builtin_memcpy(s_hv_goes, log, sizeof(log));
             registry_test_hive_between_reads(ixfs_hv_goes_away);
         }
         TEST_ASSERT(ixfs_hv_save(file, 'R') != 0, "the save is refused");
         registry_test_hive_between_reads((void (*)(const char *))0);
-        TEST_ASSERT(way == 2u ? m.writes == w : s_hv_went == 1u, "for what this way is about");
+        kmalloc_fail_countdown_clear();
+        TEST_ASSERT(way == 2u || way == 4u ? m.writes == w : s_hv_went == 1u, "for what this way is about");
         for (f = 0; f < 3u; f++) {
-            if (way != 2u && __builtin_strcmp(path[f], log) == 0) {
+            if (way != 2u && way != 4u && __builtin_strcmp(path[f], log) == 0) {
                 TEST_ASSERT_EQ(vfs_name_state(path[f]), VFS_NAME_ABSENT, "the journal that went is not made again");
                 continue;
             }
@@ -7874,7 +7897,13 @@ static void test_hive_refused_save_changes_nothing(void)
                             __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
                         "and every other file is as it was");
         }
+        if (way == 4u) {
+            kept[e + 5u] = '1';
+            TEST_ASSERT_EQ(vfs_unlink(kept), 0, "a name is free again");
+        }
         TEST_ASSERT_EQ(ixfs_hv_save(file, 'R'), 0, "the next save goes on");
+        for (; way == 4u && kept[e + 5u] <= '9'; kept[e + 5u]++)
+            TEST_ASSERT_EQ(vfs_unlink(kept), 0, "and the damaged one is kept under it");
         for (f = 0; f < 3u; f++)
             (void)vfs_unlink(path[f]);
     }
