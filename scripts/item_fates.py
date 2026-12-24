@@ -38,7 +38,8 @@ import mechanics  # noqa: E402
 
 USE = "item-fate"
 BATCH, BUDGET, ROOM = 6, 900, 56000      # items a question, seconds in which one may begin, characters the judge takes
-PRODUCT = ("src", "include", "user", "resources", "scripts", "tools", "Makefile", ".githooks", ".github")
+PRODUCT = ("src", "include", "user", "resources", "scripts", "tools", "Makefile", ".githooks", ".github",
+           "gh-pages", "project.json", "README.md")         # the website and its facts: 2026-12-24, four false doubts
 NAME = re.compile(r"`([A-Za-z_.][\w./-]{3,}?)(?:\(\))?`")
 TICKED = re.compile(r"^\s*- \[x\]\s+(.*)")
 TEST = re.compile(r"(^|/)tests?(/|_)|test_")

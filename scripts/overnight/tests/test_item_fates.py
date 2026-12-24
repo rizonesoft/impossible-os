@@ -122,6 +122,15 @@ def test_the_tree_tells_a_function_only_tests_use_from_one_in_use(repo):
     assert "load_hives: 1 product line(s), 1 test line(s)" in said and "never_written: 0 product line(s)" in said
 
 
+def test_the_website_and_its_facts_count_as_the_product(repo):
+    """2026-12-24: an address in project.json and gh-pages was called missing, since only its test was looked at."""
+    (repo.root / "gh-pages").mkdir()
+    for name, text in (("project.json", '{"brand_url": "https://brand.example.invalid"}'),
+                       ("gh-pages/index.html", '<a href="{{brand_url}}/">Brand</a>'), ("README.md", "`brand_url`")):
+        (repo.root / name).write_text(text + "\n")
+    assert "brand_url: 3 product line(s), 0 test line(s)" in fates.where(repo.root, repo.commit(), "`brand_url` in the site")
+
+
 def test_a_doubt_and_a_silence_are_told_and_what_holds_is_not(repo, capsys, monkeypatch):
     repo.roadmap("- [ ] alpha `one_thing`\n- [ ] beta `two_thing`")
     old = repo.commit()
