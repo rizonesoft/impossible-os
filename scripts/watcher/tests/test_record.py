@@ -388,6 +388,23 @@ class ReviewPasses(unittest.TestCase):
             finally:
                 record.ROOT, record.SESSIONS = orig_root, orig_list
 
+    def test_a_chain_of_plan_passes_is_named_long_before_the_general_limit(self):
+        """2026-12-24: 11 plan passes of one section in 4 h, and no alert."""
+        import tempfile
+        n = record.PLAN_PASSES_N
+        kinds = {"1": ["plan"] * n, "2": ["plan"] * (n - 1) + ["round"] * 5}
+        rows = [{"todo": "t.md", "section": sec, "kind": kind, "ts": 10, "prompt_sha256": f"{sec}-{i}", "rc": 0}
+                for sec, passes in kinds.items() for i, kind in enumerate(passes)]
+        with tempfile.TemporaryDirectory() as d:
+            rev = Path(d) / "x/.claude/overnight/reviews"
+            rev.mkdir(parents=True)
+            rev.joinpath("manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with mock.patch.object(record, "ROOT", Path(d) / "x"), mock.patch.object(record, "SESSIONS", []):
+                plans = record.review_passes(0, kind="plan")
+        self.assertEqual(plans, {"t.md#1": n, "t.md#2": n - 1})
+        self.assertEqual(record.plan_alerts(plans, plans), [f"ALERT plan spiral? t.md#1 has {n} plan passes in 24 h"])
+        self.assertEqual(record.plan_alerts(plans, {}), [])
+
     def test_an_operator_terminals_passes_are_reported_and_never_judged(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

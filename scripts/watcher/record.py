@@ -141,9 +141,9 @@ def _manifest_lines(path: Path) -> list[str]:
             return []
 
 
-def review_passes(since: int, manual: bool = True) -> dict:
+def review_passes(since: int, manual: bool = True, kind: str = "") -> dict:
     """Review passes per section since SINCE: the run's, and with MANUAL each operator terminal's too. Those are only
-    reported: an alert judges the run alone.
+    reported: an alert judges the run alone. KIND counts the passes of that kind alone.
 
     A broker launch and its completion receipt are one pass: they share the prompt digest and kind. A pass whose
     receipt ended non-zero (the reviewer refused the turn, the pass was incomplete or abandoned) is not counted, as
@@ -173,7 +173,8 @@ def review_passes(since: int, manual: bool = True) -> dict:
             if ts >= since and r["todo"] and key not in seen:
                 seen.add(key)
     for key in seen - failed:
-        c[f"{key[0]}#{key[1]}"] += 1
+        if kind in ("", key[2]):
+            c[f"{key[0]}#{key[1]}"] += 1
     return dict(c)
 
 
@@ -185,6 +186,18 @@ def spiral_alerts(day: dict, recent: dict) -> list[str]:
     the last SPIRAL_ACTIVE_S has ended or moved on, and re-alerting it every check all day only buries live signals
     (2026-12-13: two chains, one of them on main, alerted for hours after their last pass)."""
     return [f"ALERT spiral? {sec} has {n} review passes in 24 h" for sec, n in day.items() if n >= 20 and sec in recent]
+
+
+# A plan pass is followed by the build, so a chain of them is a draft that grows with every answer. 2026-12-24: one
+# section had 11 plan passes in 4 h, each with new findings in the locking its draft had added, and only a look at the
+# run's screen found it, because the alert above waits for 20.
+PLAN_PASSES_N = 6
+
+
+def plan_alerts(day: dict, recent: dict) -> list[str]:
+    """ALERT for a section with PLAN_PASSES_N plan passes or more in 24 h and one in the last SPIRAL_ACTIVE_S."""
+    return [f"ALERT plan spiral? {sec} has {n} plan passes in 24 h" for sec, n in day.items()
+            if n >= PLAN_PASSES_N and sec in recent]
 
 
 
@@ -617,6 +630,9 @@ def main() -> int:
         print(f"ALERT session list unreadable: {SESSIONS_ERROR[:160]}")
     ours = review_passes(now - 86400, manual=False)
     for a in spiral_alerts(ours, review_passes(now - SPIRAL_ACTIVE_S, manual=False)):
+        print(a)
+    for a in plan_alerts(review_passes(now - 86400, manual=False, kind="plan"),
+                         review_passes(now - SPIRAL_ACTIVE_S, manual=False, kind="plan")):
         print(a)
     for a in infra_share_alerts(ours):
         print(a)
