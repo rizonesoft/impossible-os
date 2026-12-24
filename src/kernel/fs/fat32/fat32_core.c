@@ -550,7 +550,11 @@ static int scache_after_failure(struct fat32_volume *vol, scache_entry_t *e, int
  * clusters: no file needs it, and a power cut before it lands leaves them allocated. Any other
  * FAT or data sector fails every flush while it is owed: a growth records its size on the
  * strength of one. `watch` gets
- * what became of one sector, whatever the others did. */
+ * what became of one sector, whatever the others did.
+ *
+ * A sector that fails nobody's flush is only retried for the volume's sake. Without `all`, the first
+ * of those that fails again ends such retries, so a bad patch of the disk costs each change one
+ * write and not one for every sector owed; the next flush starts after it. */
 struct scache_watch {
     uint32_t sector;
     uint8_t *device;        /* 512 bytes, set with SCACHE_IS_READ */
@@ -581,14 +585,20 @@ static int scache_only_frees(const struct fat32_volume *vol, const scache_entry_
 static int scache_write_back(struct fat32_volume *vol, int all, struct scache_watch *watch)
 {
     uint8_t disk[512];
-    int i, seen;
+    const uint32_t first = vol->cache_retry;
+    uint32_t i;
+    int seen, gave_up = 0;
     int rc = 0;
 
     for (i = 0; i < SCACHE_SLOTS; i++) {
-        scache_entry_t *e = &vol->cache[i];
-        int left;
+        const uint32_t slot = (first + i) % SCACHE_SLOTS;
+        scache_entry_t *e = &vol->cache[slot];
+        int left, spare;
 
         if (!e->valid || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY)
+            continue;
+        spare = !all && e->told && (e->dir || e->reclaim) && !(watch && e->sector == watch->sector);
+        if (spare && gave_up)
             continue;
         if (fat32_dev_write(vol, e->sector, 1, e->data) == 0) {
             e->dirty = 0;
@@ -599,6 +609,10 @@ static int scache_write_back(struct fat32_volume *vol, int all, struct scache_wa
         left = scache_after_failure(vol, e, 1, disk, &seen);
         if (left == SCACHE_LANDED)
             continue;
+        if (spare) {
+            gave_up = 1;
+            vol->cache_retry = (slot + 1u) % SCACHE_SLOTS;
+        }
         if (seen)
             e->reclaim = (uint8_t)scache_only_frees(vol, e, disk);
         if (watch && e->sector == watch->sector) {
@@ -674,23 +688,22 @@ void scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector)
         e->dirty = SCACHE_MEMORY_ONLY;
 }
 
-int scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset)
+int scache_entries_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset, uint32_t count)
 {
     const scache_entry_t *e = scache_lookup(vol, sector);
     uint8_t disk[512];
+    int is;
 
-    if (!e || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY || !e->dir || offset > 512u - 32u)
+    if (!e || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY || !e->dir || offset + count * 32u > 512u)
         return 0;
-    return fat32_read_proved(vol, sector, 1u, disk) != 0 ||
-           __builtin_memcmp(&disk[offset], &e->data[offset], 32) != 0;
-}
-
-int scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset)
-{
-    if (!scache_entry_owed(vol, sector, offset))
+    if (fat32_read_proved(vol, sector, 1u, disk) == 0 &&
+        __builtin_memcmp(&disk[offset], &e->data[offset], count * 32u) == 0)
         return 0;
-    (void)scache_flush(vol);
-    return scache_entry_owed(vol, sector, offset);
+    is = scache_flush_watch(vol, sector, disk);
+    e = scache_lookup(vol, sector);
+    if (is == SCACHE_IS_WRITTEN || !e)
+        return 0;
+    return is != SCACHE_IS_READ || __builtin_memcmp(&disk[offset], &e->data[offset], count * 32u) != 0;
 }
 
 int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)

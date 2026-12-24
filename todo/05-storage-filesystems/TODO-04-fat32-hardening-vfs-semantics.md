@@ -851,6 +851,9 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - P3, round 4 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/vfs.c:1103`; no hive path ends in a separator
 - [ ] A name found through an index that stops at a bad block is read once, and building a folder's index needs one block buffer, not two
   - P3, performance pass 6 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/ixfs/ixfs_ops.c`: the lookup rereads the block the build just read, and holds its own buffer while the build takes another
+- [ ] Creating a file reads the same large directory three times
+  - The lookup, the short-name claims (`fat32_generate_sfn`) and the free slots (`fat32_find_free_dir_slots`) each walk it. One validated walk collects all three.
+  - Done when creating an absent name in a full 2 MiB directory reads each of its sectors in one walk, counted by a test. From the performance pass of section 26.
 - [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.
@@ -1208,6 +1211,10 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Plan pass at `db37f8f7f`: a repair of the second copy of the FAT reaches the cache too, so no later change undoes it (`FAT32: a mirror repair reaches the cache`)
 - [x] Plan pass at `34badcb4c`: an online repair is refused on a volume a fault made read-only, whose cache hides what the disk has (`FAT32: an online repair sees no hidden name`)
 - [x] A repair cannot go around the sector cache: lint Check 48 names the functions that may call the device and fails on any other (`scripts/lint/check_fat32_device_access.py`)
+- [x] Performance pass at `04e7aae0c`: another file's owed long name costs a write no directory walk (`FAT32: an owed name costs no directory walk`)
+- [x] Performance pass: an ordinary flush stops retrying told and reclaim-only sectors at the first that fails again (`FAT32: failing sectors cost a flush one write`)
+- [x] Performance pass: a repair finds what is above a directory in logarithmic steps, however deep the tree (`FAT32: a deep tree's ancestors are found`)
+- [x] Performance pass: a retry's own reading is used, slots of one sector share one, and an overwrite asks for the name once (`FAT32: an overwrite asks for the name once`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

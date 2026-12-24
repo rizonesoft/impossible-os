@@ -338,6 +338,7 @@ struct fat32_volume {
     /* Sector cache */
     scache_entry_t      cache[SCACHE_SLOTS];
     uint32_t            cache_access;
+    uint32_t            cache_retry;        /* the slot an ordinary flush starts at */
     /* FSInfo state */
     uint32_t            fsinfo_free_count;
     /* 1 while fsinfo_free_count was counted from the FAT (a scan or fsck) and
@@ -435,13 +436,12 @@ int      scache_fat_owed(const struct fat32_volume *vol);
 int      scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum);
 /* scache_keep_in_memory for one sector: lookups go on seeing its bytes, and no flush counts it. */
 void     scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector);
-/* 1 when the 32-byte entry at `offset` of the directory sector is in the cache and not known
- * to be on the device: a change of it failed, and the device has something else there or
- * cannot be read. It asks the device only when that sector is owed. */
-int      scache_entry_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
-/* The same after another try. While it is 1 no new change of the entry may start: one that did
- * not land would leave the device with neither the old entry nor the new, which reads as torn. */
-int      scache_entry_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset);
+/* 1 when one of the `count` 32-byte entries from `offset` of the directory sector is in the cache
+ * and, after another try, not known to be on the device: a change of it failed, and the device has
+ * something else there or cannot be read. It asks the device only when that sector is owed. While
+ * it is 1 no new change of the entry may start: one that did not land would leave the device with
+ * neither the old entry nor the new, which reads as torn. */
+int      scache_entries_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_t offset, uint32_t count);
 /* 1 when the device is not known to have the whole name of a file, after another try: its short
  * entry `sfn` at `sector` and `offset` of the directory `dir_cluster`, or a slot of its long
  * name. What reports a file's change as done asks this first: without its name, a power cut

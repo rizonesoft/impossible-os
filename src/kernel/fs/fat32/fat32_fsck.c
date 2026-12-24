@@ -238,10 +238,16 @@ static void fsck_rename_report(struct fat32_volume *vol, const struct fsck_renam
 
 /* The directories of the volume in the order the walk found them, each with the one that named
  * it: a list that grows by whole pages. Every directory enters it once, when its chain is
- * first marked. */
+ * first marked. A directory comes after the one that named it, so places only fall on the way
+ * up, and `jump` skips part of that way: a damaged tree can be as deep as it has directories,
+ * each with an entry that asks what is above it. */
 struct fsck_dir {
     uint32_t cluster;
     uint32_t parent;    /* its place in the list; the root's is its own */
+    uint32_t jump;      /* the place of one further up; the root's is its own */
+    uint32_t depth;     /* the root's is 0 */
+    uint32_t bucket;    /* 1 + the place last entered whose cluster hashes to this place */
+    uint32_t next;      /* 1 + the one entered before it with the same hash; 0 = none */
 };
 
 struct fsck_dirq {
@@ -260,15 +266,32 @@ static void dirq_release(struct fsck_dirq *q)
     q->count = q->cap = q->pages = 0;
 }
 
+static uint32_t *dirq_bucket(const struct fsck_dirq *q, uint32_t cluster)
+{
+    return &q->items[(cluster * 2654435761u) % q->cap].bucket;
+}
+
+static void dirq_index(struct fsck_dirq *q, uint32_t place)
+{
+    uint32_t *bucket = dirq_bucket(q, q->items[place].cluster);
+
+    q->items[place].next = *bucket;
+    *bucket = place + 1u;
+}
+
 /* 0, or -1 when the list cannot grow (the caller marks the walk failed). */
 static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
 {
+    struct fsck_dir *d;
+    uint32_t parent, up, i;
+
     if (q->count == q->cap) {
         uint32_t pages = q->pages ? q->pages * 2u : 1u, count = q->count;
         struct fsck_dir *grown = (struct fsck_dir *)pmm_alloc_run(pages);
 
         if (!grown)
             return -1;
+        __builtin_memset(grown, 0, pages * 4096u);
         if (count)
             __builtin_memcpy(grown, q->items, count * sizeof(*grown));
         dirq_release(q);
@@ -276,9 +299,27 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
         q->pages = pages;
         q->cap = pages * (4096u / sizeof(*grown));
         q->count = count;
+        for (i = 0; i < count; i++)
+            grown[i].bucket = 0;
+        for (i = 0; i < count; i++)
+            dirq_index(q, i);
     }
-    q->items[q->count].cluster = cluster;
-    q->items[q->count++].parent = q->at;
+    d = &q->items[q->count];
+    parent = q->at;
+    d->cluster = cluster;
+    d->parent = parent;
+    if (parent == q->count) {           /* the root */
+        d->jump = parent;
+        d->depth = 0;
+    } else {
+        /* Two jumps of one length above it make one of twice that, so the way up from any
+         * directory to any above it takes steps in the logarithm of the depth. */
+        up = q->items[parent].jump;
+        d->depth = q->items[parent].depth + 1u;
+        d->jump = q->items[parent].depth - q->items[up].depth ==
+                  q->items[up].depth - q->items[q->items[up].jump].depth ? q->items[up].jump : parent;
+    }
+    dirq_index(q, q->count++);
     return 0;
 }
 
@@ -286,14 +327,16 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
  * Its ".." entries are not asked: a damaged one would name any directory. */
 static int dirq_above(const struct fsck_dirq *q, uint32_t cluster)
 {
-    uint32_t at = q->at;
+    uint32_t at = q->at, place = *dirq_bucket(q, cluster);
 
-    while (q->items[at].cluster != cluster) {
-        if (at == 0)
-            return 0;
-        at = q->items[at].parent;
-    }
-    return 1;
+    while (place != 0 && q->items[place - 1u].cluster != cluster)
+        place = q->items[place - 1u].next;
+    if (place == 0)
+        return 0;
+    place--;
+    while (at > place)
+        at = q->items[at].jump >= place ? q->items[at].jump : q->items[at].parent;
+    return at == place;
 }
 
 /* The first clusters the directory being scanned has named so far: an open-addressed

@@ -9290,6 +9290,202 @@ static void test_fat32_online_repair_sees_no_hidden_name(void)
     fx_close(&fx);
 }
 
+/* A directory far down names ones above it: those entries go, however deep, and its tree stays.
+ * One that names a directory beside its path is a second parent, and nothing is dropped. */
+static void test_fat32_fsck_finds_ancestors_of_a_deep_tree(void)
+{
+    enum { DEEP = 40, WIDE = 400 };
+    struct fx_volume fx;
+    uint32_t path[DEEP], beside = 0, dir, i;
+    int shared;
+
+    TEST_KLOG_SUPPRESS("fsck");
+    for (shared = 0; shared < 2; shared++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        /* Enough directories beside it that the list of them grows twice. */
+        for (i = 0, dir = FX_ROOT_CLUSTER; i < WIDE; i++) {
+            char name[] = "W0";
+
+            name[1] = (char)('0' + i % 10u);
+            if (i % 10u == 0) {
+                fat32_create_dir_vol(fx.vol, dir, "NEXT");
+                dir = fx_cluster_of(fx.vol, dir, "NEXT");
+            }
+            fat32_create_dir_vol(fx.vol, dir, name);
+        }
+        for (i = 0, dir = FX_ROOT_CLUSTER; i < DEEP; i++) {
+            fat32_create_dir_vol(fx.vol, dir, "DOWN");
+            fat32_create_dir_vol(fx.vol, dir, "BESIDE");
+            if (i == DEEP / 2)
+                beside = fx_cluster_of(fx.vol, dir, "BESIDE");
+            dir = path[i] = fx_cluster_of(fx.vol, dir, "DOWN");
+        }
+        TEST_ASSERT(dir != 0u && beside != 0u, "a deep tree");
+        for (i = 0; i < 10u; i++) {
+            char name[] = "UP0        ";
+
+            name[2] = (char)('0' + i);
+            fx_plant_dir_entry(&fx, dir, name, path[i * 4u + 1u]);
+        }
+        if (shared)
+            fx_plant_dir_entry(&fx, dir, "OTHER      ", beside);
+        scache_flush(fx.vol);
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), shared ? -1 : 0, "cycles are repaired, a second parent is not");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, path[DEEP - 2], "DOWN"), dir, "the tree stays");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, path[DEEP / 2 - 1], "BESIDE"), beside, "with what is beside it");
+        if (!shared)
+            for (i = 0; i < 10u; i++) {
+                char name[] = "UP0";
+
+                name[2] = (char)('0' + i);
+                TEST_ASSERT_EQ(fx_cluster_of(fx.vol, dir, name), 0u, "no entry names one above");
+            }
+        fx_close(&fx);
+    }
+}
+
+/* Directory sectors that fail, and whose writers were told, are retried by every flush for the
+ * volume's sake. While the device goes on failing that costs an ordinary flush one write, not one
+ * for each, and a bad one does not keep the others back. A flush of everything tries them all. */
+static void test_fat32_failing_sectors_cost_a_flush_one_write(void)
+{
+    enum { DIRS = 4 };
+    struct fx_volume fx;
+    uint32_t lba[DIRS], i;
+    uint8_t buf[512];
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    for (i = 0; i < DIRS; i++) {
+        char name[] = "D0";
+
+        name[1] = (char)('0' + i);
+        fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, name);
+        lba[i] = cluster_to_sector(fx.vol, fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, name));
+        TEST_ASSERT_EQ(lba[i], lba[0] + i, "directories side by side");
+    }
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "on the device");
+    fx.fail_write_lba = lba[0];
+    fx.fail_write_more = DIRS - 1u;
+    for (i = 0; i < DIRS; i++) {
+        TEST_ASSERT_EQ(fat32_read_sector(fx.vol, lba[i], buf), 0, "read");
+        buf[13] ^= 1u;                          /* a time in its first entry */
+        TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, lba[i], buf), 0, "changed");
+    }
+    fx.watch_lo = lba[0];
+    fx.watch_hi = lba[0] + DIRS;
+    TEST_ASSERT_EQ(scache_flush(fx.vol), -1, "the flush that first fails says so");
+    TEST_ASSERT_EQ(fx.watch_writes, (uint32_t)DIRS, "having tried each");
+    fx.watch_writes = 0;
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "a later one is another operation's");
+    TEST_ASSERT_EQ(fx.watch_writes, 1u, "and tries one");
+    fx.watch_writes = 0;
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), -1, "a flush of everything fails");
+    TEST_ASSERT_EQ(fx.watch_writes, (uint32_t)DIRS, "having tried each");
+    TEST_ASSERT_EQ(scache_entries_still_owed(fx.vol, lba[3], 0u, 1u), 1, "one that is asked for is tried");
+    fx.fail_write_more = 0;                     /* only the first goes on failing */
+    (void)scache_flush(fx.vol);
+    (void)scache_flush(fx.vol);
+    for (i = 0; i < DIRS; i++)
+        TEST_ASSERT_EQ(scache_sector_owed(fx.vol, lba[i]), i == 0u, "it keeps no other back");
+    fx_close(&fx);
+}
+
+/* While a file's long name is owed, another file whose name has the same checksum, at the end of a
+ * large directory, finds its own slots beside its entry and does not read the directory. Slots of
+ * one sector are compared with one reading of it. */
+static void test_fat32_owed_name_costs_no_directory_walk(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc at;
+    struct fat32_file f, other;
+    uint8_t buf[512];
+    uint32_t i;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a name in two sectors of one cluster");
+    for (i = 0; i < 150u; i++) {
+        char name[] = "F000";
+
+        name[1] = (char)('0' + i / 100u);
+        name[2] = (char)('0' + i / 10u % 10u);
+        name[3] = (char)('0' + i % 10u);
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, name), 0, "a large directory");
+    }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "1Y.TXT"), 0, "a file of the same checksum");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    fx_file_from_entry(&fx, "Long name.txt", &f);
+    fx_file_from_entry(&fx, "1Y.TXT", &other);
+    fx_one_landed(&fx, at.run_cluster, at.run_offset);
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u) != 0,
+                "a rename that cannot put the long name back");
+    fx.watch_lo = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    fx.watch_hi = fx.sectors;
+    fx.watch_sectors = 0;
+    TEST_ASSERT_EQ(fat32_file_ops.close(&other.node), 0, "the other file closes");
+    TEST_ASSERT(fx.watch_sectors <= 8u, "after a few sectors");
+    TEST_ASSERT_EQ(fat32_file_ops.close(&f.node), -1, "the first one's close reports its name");
+    fx.fault_lba = FX_NO_FAULT;
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_file_ops.close(&f.node), 0, "until the device is well");
+
+    /* Six slots and their entry in one sector, which stays owed for the entry before them. */
+    fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    i = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, i, "FIRST"), 0, "an entry,");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, i, "A name of more than sixty-five letters, in six slots of a "
+                                         "directory.txt"), 0, "and a long name");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, i, "A name of more than sixty-five letters, in six slots of a "
+                                    "directory.txt", &at), 1, "found");
+    TEST_ASSERT_EQ(at.run_entries, 7u, "in six slots");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    fx.fail_write_lba = cluster_to_sector(fx.vol, i);
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, cluster_to_sector(fx.vol, i), buf), 0, "its sector");
+    buf[2u * 32u + 13u] ^= 1u;
+    TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, cluster_to_sector(fx.vol, i), buf), 0, "has a change");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), -1, "that is owed");
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_dir_run_still_owed(fx.vol, &at), 0, "the name is whole");
+    TEST_ASSERT(fx.watch_calls <= 2u, "from one look at its slots and one at its entry");
+    fx_close(&fx);
+}
+
+/* An overwrite asks once whether the file's name is on the device. */
+static void test_fat32_overwrite_asks_for_the_name_once(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    struct fat32_dirent_loc at;
+    uint8_t buf[512];
+    uint32_t lba, old = 0;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "FIRST"), 0, "an entry");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "OVER.TXT"), 0, "and the file's");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
+    fx_file_from_entry(&fx, "OVER.TXT", &f);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "FIRST", &at), 1, "found");
+    lba = cluster_to_sector(fx.vol, at.cluster);
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, lba, buf), 0, "their sector");
+    buf[at.byte_offset + 13u] ^= 1u;
+    TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, lba, buf), 0, "has a change");
+    fx.fail_write_lba = lba;
+    TEST_ASSERT_EQ(scache_flush(fx.vol), -1, "that is owed");
+    fx.fail_write_lba = FX_NO_FAULT;
+    fx.watch_lo = lba;
+    fx.watch_hi = lba + 1u;
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_replace_entry(fx.vol, &f, 0u, 0, &old), 0, "it is overwritten");
+    TEST_ASSERT_EQ(fx.watch_calls, 3u, "the walk to it, its name, and what its sector owes");
+    fx_close(&fx);
+}
+
 /* An overwrite beside a directory sector the device refuses: its own chain is freed, and once
  * the device is well the volume shuts down clean. */
 static void test_fat32_replace_asks_no_repair_for_others(void)
@@ -16516,6 +16712,14 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a mirror repair reaches the cache",
                             test_fat32_mirror_repair_reaches_the_cache, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a deep tree's ancestors are found",
+                            test_fat32_fsck_finds_ancestors_of_a_deep_tree, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: failing sectors cost a flush one write",
+                            test_fat32_failing_sectors_cost_a_flush_one_write, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an owed name costs no directory walk",
+                            test_fat32_owed_name_costs_no_directory_walk, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an overwrite asks for the name once",
+                            test_fat32_overwrite_asks_for_the_name_once, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an online repair sees no hidden name",
                             test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",

@@ -736,14 +736,14 @@ int fat32_dir_flush_entry(struct fat32_volume *vol, uint32_t sector, uint32_t of
     return __builtin_memcmp(there, before, sizeof(*before)) == 0 ? FAT32_ENTRY_NOT_LANDED : FAT32_ENTRY_UNKNOWN;
 }
 
-int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t offset,
-                           const struct fat32_dir_entry *was, uint8_t *buf)
+/* fat32_dir_change_entry for a caller that knows the whole name to be on the device. */
+static int dir_change_named(struct fat32_volume *vol, uint32_t sector, uint32_t offset,
+                            const struct fat32_dir_entry *was, uint8_t *buf)
 {
     struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[offset];
     int landed;
 
-    if (fat32_name_still_owed(vol, dir_cluster, sector, offset, was->name) ||
-        fat32_write_dir_sector(vol, sector, buf) != 0)
+    if (fat32_write_dir_sector(vol, sector, buf) != 0)
         return FAT32_ENTRY_NOT_LANDED;
     landed = fat32_dir_flush_entry(vol, sector, offset, was, de);
     if (landed != FAT32_ENTRY_LANDED) {
@@ -752,6 +752,14 @@ int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint3
         scache_told(vol, sector);
     }
     return landed;
+}
+
+int fat32_dir_change_entry(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector, uint32_t offset,
+                           const struct fat32_dir_entry *was, uint8_t *buf)
+{
+    if (fat32_name_still_owed(vol, dir_cluster, sector, offset, was->name))
+        return FAT32_ENTRY_NOT_LANDED;
+    return dir_change_named(vol, sector, offset, was, buf);
 }
 
 int fat32_dir_flush_loc(struct fat32_volume *vol, const struct fat32_dirent_loc *loc,
@@ -973,13 +981,52 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
     return dirent_is_file((const uint8_t *)&loc->de, 0, f) ? 0 : -1;
 }
 
+/* Finds the long-name run of the entry at `loc`, which has the short name `sfn`, from the slots
+ * before it. 0 when those of this cluster do not tell: the run goes on in the one before, or is
+ * not whole. The directory is then walked. */
+static int dir_run_before(struct fat32_volume *vol, const uint8_t sfn[11], struct fat32_dirent_loc *loc)
+{
+    const uint32_t base = cluster_to_sector(vol, loc->cluster);
+    const uint8_t sum = fat32_lfn_checksum(sfn);
+    uint32_t at = loc->byte_offset, held = at / 512u, n;
+    uint8_t buf[512];
+
+    if (fat32_read_sector(vol, base + held, buf) != 0 || __builtin_memcmp(&buf[at % 512u], sfn, 11) != 0)
+        return 0;
+    for (n = 1; at != 0; n++) {
+        const uint8_t *slot;
+
+        at -= 32u;
+        if (at / 512u != held) {
+            held = at / 512u;
+            if (fat32_read_sector(vol, base + held, buf) != 0)
+                return 0;
+        }
+        slot = &buf[at % 512u];
+        if (slot[0] == 0xE5 || slot[11] != FAT32_ATTR_LFN || slot[13] != sum ||
+            (uint32_t)(slot[0] & ~LFN_LAST_ENTRY) != n) {
+            loc->run_cluster = loc->cluster;
+            loc->run_offset = loc->byte_offset;
+            loc->run_entries = 1u;
+            return n == 1u;
+        }
+        if (slot[0] & LFN_LAST_ENTRY) {
+            loc->run_cluster = loc->cluster;
+            loc->run_offset = at;
+            loc->run_entries = n + 1u;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector,
                           uint32_t offset, const uint8_t sfn[11])
 {
     const uint32_t from_data = sector - cluster_to_sector(vol, 2u);
     struct fat32_dirent_loc at = { 0 }, own;
 
-    if (scache_entry_still_owed(vol, sector, offset))
+    if (scache_entries_still_owed(vol, sector, offset, 1u))
         return 1;
     if (!scache_long_name_owed(vol, fat32_lfn_checksum(sfn)))
         return 0;
@@ -987,6 +1034,8 @@ int fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32
      * whether it is this file's. */
     at.cluster = from_data / vol->bpb.sectors_per_cluster + 2u;
     at.byte_offset = from_data % vol->bpb.sectors_per_cluster * 512u + offset;
+    if (dir_run_before(vol, sfn, &at))
+        return fat32_dir_run_still_owed(vol, &at);
     return dir_lookup(vol, dir_cluster, (const char *)0, &at, &own) != 1 || fat32_dir_run_still_owed(vol, &own);
 }
 
@@ -1128,14 +1177,20 @@ int fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_dirent
 {
     uint32_t cluster = loc->run_cluster;
     uint32_t byte = loc->run_offset;
-    uint32_t n;
+    uint32_t left = loc->run_entries - 1u;
 
-    for (n = 1; n < loc->run_entries; n++)
-        if (scache_entry_still_owed(vol, cluster_to_sector(vol, cluster) + byte / 512u, byte % 512u) ||
-            dir_cursor_next(vol, &cluster, &byte) != 0)
+    while (left != 0) {
+        const uint32_t room = (512u - byte % 512u) / 32u, n = left < room ? left : room;
+
+        if (scache_entries_still_owed(vol, cluster_to_sector(vol, cluster) + byte / 512u, byte % 512u, n))
             return 1;
-    return scache_entry_still_owed(vol, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u,
-                                   loc->byte_offset % 512u);
+        left -= n;
+        byte += (n - 1u) * 32u;
+        if (dir_cursor_next(vol, &cluster, &byte) != 0)
+            return 1;
+    }
+    return scache_entries_still_owed(vol, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u,
+                                     loc->byte_offset % 512u, 1u);
 }
 
 int fat32_dir_drop_long_name(struct fat32_volume *vol,
@@ -2577,7 +2632,7 @@ int fat32_replace_entry(struct fat32_volume *vol, struct fat32_file *f, uint32_t
         return -1;
     }
     owed_before = scache_sector_owed(vol, sector);
-    landed = fat32_dir_change_entry(vol, f->dir_cluster, sector, off, &was, buf);
+    landed = dir_change_named(vol, sector, off, &was, buf);
     if (landed != FAT32_ENTRY_LANDED) {
         if (landed == FAT32_ENTRY_UNKNOWN) {
             /* The old entry stays for lookups only. The repair settles it, not a flush: left owed
