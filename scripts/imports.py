@@ -750,12 +750,6 @@ def file_needs(root, *, sdk_ref="HEAD", strict_sdk=False, sdk_only=False, sdk_di
         _file_needs_locked(root, found)
 
 
-def _section_text(text, number):
-    """The body of one numbered section, empty when the text has none."""
-    found = re.search(rf"^## {number}\. .*?(?=^## |\Z)", text, re.M | re.S)
-    return found[0] if found else ""
-
-
 def _file_needs_locked(root, found):
     path = root / NEEDS
     if git(root, "diff", "--name-only", "--", "todo").stdout or git(root, "ls-files", "-o", "--exclude-standard", "--", "todo").stdout:
@@ -792,14 +786,14 @@ def _file_needs_locked(root, found):
                 extra_texts[home_file] = _add_io_dependency(owner_text, home_num, dep_ref, append=True)
         # Due when the tier it completes is; what a program of ours needs by itself is due with the program.
         home_text = text if home_file == NEEDS else extra_texts.get(home_file, "")
-        due = re.search(r"^\*\*Release:\*\* (1|later)\s*$", _section_text(home_text, home_num), re.M) if home_match else None
+        home = next((b for k, _title, b in todo_fence.section_blocks(home_text, unmasked=True) if k == int(home_num)), []) if home_match else []
         items = ["- [ ] Name what it stands on (a driver, a protocol, an engine, a file system) and the section that builds that; add it to this row's dependencies, and file a section where there is none"]
         items += [f"- [ ] `{f}` of `{dll}` acts as on Windows, whichever section builds it" for dll, f in new] or [f"- [ ] {what[0].upper()}{what[1:]}, as {source} declares it"]
         table = list(re.finditer(r"^\|[^\n]*\n", text[text.index("## Implementation Order"):], re.M))
         rows = text.index("## Implementation Order") + next(m.end() for k, m in enumerate(table) if k + 1 == len(table) or table[k + 1].start() != m.end())
         row = f"| 💎 | {number} | {SIGN}{number} {what[0].upper()}{what[1:]} | {stands} | [ ] |\n"
         body = "\n".join([f"## {number}. {what[0].upper()}{what[1:]}", "", "> **Spawned-by:** root", "", "**Design:** n/a -- declared by a program; the session that builds it names its design", "",
-                          f"**Release:** {due[1] if due else '1'}", "", f"**Need:** {name}", "", *items, f"- [ ] Show it on this OS and on Windows with {source}'s own test, and compare", f'- [ ] Commit: `"needs: {name}"`', ""])
+                          f"**Release:** {todo_fence.release_of(home)}", "", f"**Need:** {name}", "", *items, f"- [ ] Show it on this OS and on Windows with {source}'s own test, and compare", f'- [ ] Commit: `"needs: {name}"`', ""])
         text = text[:rows] + row + text[rows:]
         end = text.index("\n---\n", text.index(f"## {number - 1}. "))
         text = text[:end].rstrip("\n") + "\n\n" + body + text[end:]

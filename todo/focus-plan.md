@@ -85,7 +85,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    55 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     5 |
-| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     7 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     9 |
 
 ## 3. The SDK comes in
 
@@ -95,7 +95,7 @@ The Impossible SDK imported and wired. Its own engine and glyph work is tracked 
 | :--: | ------------- | ----------------------------------------- | ----- | ----: |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs | none  |     7 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                     | none  |     6 |
-| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                | none  |     8 |
+| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                | none  |     9 |
 
 ## 4. What the critics hit first
 
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=4f84d0e910bdf4e0d9f432db6e4f1819325d2acb28467ff1426d6465c524b7cd -->
+<!-- track: end sha256=8c2b94160ddf6c285b7d5adffcec3abb0b694afb1e079b3d41bb42d6a2b6db5d -->

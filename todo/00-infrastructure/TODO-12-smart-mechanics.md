@@ -620,6 +620,12 @@ Finished product sections made 1.42 follow-ups each from 9 to 16 December and 1.
   - A follow-up with a review pass behind it takes no findings of another section
   - A finding whose title is already open adds its other file, or that it is a P1 now, to that item
   - Not changed: a completion gap gets a section of its own, only a P1 passes an ended lineage (Q115), and only equal release values join
+- [x] Round 1: one rule (`_takes`) decides every filing into a shared section, in this file and in a continuation
+  - Before, a second filing and the continuation went past the rules: a P1 or a gap could join, a P1's section could be shared, and a continuation had no limit
+  - What the reviewed section waits for comes from the plan's graph, with ranges and paths through other files
+  - A shared follow-up stands after all its parents on a track, also when a join adds one further down
+  - A repeated finding keeps every file and the highest level, in one batch, in a shared section and in a continuation
+  - Not changed: one review with more than 8 findings files them in one section, because the limit is on joining
 - [x] Commit: `"mechanics: review follow-ups converge, and the first release is written down"`
 
 **Test checkpoint:** fixtures show a P2 joining, a P1 and a parity gap filing, a full follow-up handing over, and a third generation asking for a replacement.

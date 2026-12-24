@@ -258,6 +258,8 @@ def test_rows_with_no_section_of_their_own_take_the_files_line():
         assert "has no **Release:** line" in run(root, "--check").stderr
         beta.write_text(text.replace("## Implementation Order\n", "## Implementation Order\n\n**Release:** later\n"))
         assert "Release:" not in run(root, "--check").stderr
+        beta.write_text(text.replace("## Base Layer\n", "## Base Layer\n\n**Release:** later\n"))     # some prose, not the file
+        assert "has no **Release:** line" in run(root, "--check").stderr
 
 
 def test_a_roadmap_with_no_release_line_is_not_asked_for_one():
@@ -719,6 +721,24 @@ def test_a_shared_follow_up_joins_the_track_of_any_section_it_holds_findings_of(
         assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
         rows = [ln.split("`")[1] for ln in (root / TRACK).read_text().splitlines() if ln.startswith("| [")]
         assert rows == [f"D01 T01 {S}2", f"D01 T01 {S}3"], rows
+
+
+def test_a_shared_follow_up_stands_after_every_section_it_holds_findings_of():
+    """A join can add a parent that stands further down, on a track that has the follow-up already."""
+    first = "\n> **Spawned-by:** section 1 (review)\n"
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d, beta_rows=[(n, f"b{n}", dep, " ") for n, dep in ((1, "--"), (2, "--"), (3, f"{S}1"))],
+                         beta_bodies={1: ("Beta 1", ""), 2: ("Beta 2", ""), 3: ("Beta 3", first)})
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1", f"D01 T01 {S}2")
+        beta = root / "todo" / "01-beta" / "TODO-01-beta.md"
+        for order in ((1, 3, 2), (1, 2, 3)):
+            assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
+            rows = [ln.split("`")[1] for ln in (root / TRACK).read_text().splitlines() if ln.startswith("| [")]
+            assert rows == [f"D01 T01 {S}{n}" for n in order], rows
+            assert run(root, "--check").returncode == 0, run(root, "--check").stderr
+            text = beta.read_text().replace(first, first + "> **Spawned-by:** section 2 (review)\n")
+            beta.write_text(text.replace(f"| {S}1 |", f"| {S}1, {S}2 |"))
 
 
 def test_a_follow_up_filed_in_a_continuation_file_joins_the_track_after_its_parent():

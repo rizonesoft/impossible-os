@@ -435,7 +435,8 @@ def _shared(items=1, status="[ ]", release="", generation=""):
             + "".join(f"- [ ] Old finding {i}\n  - P2, round pass\n" for i in range(items))
             + '- [ ] Commit: "x"\n\n---\n\n')
     text = text[:at] + row + text[at:]
-    return text.replace("## Verification", body + "## Verification")
+    front = "---\nschema_version: 1\nid: fixture\ndomain: 09-test\nstatus: active\ntitle: \"Fixture\"\n---\n\n"
+    return front + text.replace("## Verification", body + "## Verification")
 
 
 def _section(text, n):
@@ -543,6 +544,115 @@ def test_a_shared_generation_does_not_end_the_lineages_it_holds():
     assert [k for k, _c in line] == [3, 4] and line[1][1] is None
     found = [(f"finding {i}", "P2", "round", "", "a.py:1", "") for i in range(10)]
     assert rs.lineage_verdict(text.splitlines(), 4, found) == (found, None)
+
+
+def _find(title, level="P2", kind="round", loc="a.py:1"):
+    return (title, level, kind, "", loc, "")
+
+
+def _file(root, text, *batches, mode="cap", **kw):
+    """The fixture after each batch of findings of section 4 was filed, one filing after the other."""
+    if text:
+        (root / TODO).write_text(text)
+    for batch in batches:
+        rs.file_findings(str(root), TODO, "4", batch, mode, **kw)
+    return (root / TODO).read_text()
+
+
+STAMPS = "> **Verified:** 2026-07-31 | commit `x` | 1/1\n> **Quality reviewed:** 2026-07-31 | Codex\n\n"
+
+
+@pytest.mark.parametrize("first, then, mode", [
+    (_find("small"), _find("grave", "P1"), "cap"),                      # after a join, a P1 still stands alone
+    (_find("small"), _find("missing", kind="completion"), "gaps"),      # and so does a parity gap
+])
+def test_a_shared_follow_up_takes_no_p1_or_gap_later(repo, first, then, mode):
+    root, _receipt = repo
+    text = _shared().replace("| [ ] |\n| X | 5", "| [x] |\n| X | 5").replace("## 5. Review", STAMPS + "---\n\n## 5. Review", 1)
+    assert "small" in _section(_file(root, text, [first]), 5)
+    after = _file(root, None, [then], mode=mode)
+    assert then[0] in _section(after, 6) and then[0] not in _section(after, 5)
+
+
+@pytest.mark.parametrize("held", ["P1, round pass", "P2, completion pass at `abc`"])
+def test_a_section_opened_for_a_p1_or_a_gap_is_never_shared(repo, held):
+    root, _receipt = repo
+    after = _file(root, _shared().replace("P2, round pass", held), [_find("small")])
+    assert "small" in _section(after, 6) and "small" not in _section(after, 5)
+
+
+def test_a_title_the_shared_follow_up_holds_is_one_item(repo):
+    root, _receipt = repo
+    after = _section(_file(root, _shared(items=8), [_find("Old finding 0", loc="b.py:2")]), 5)     # full, yet no new item
+    assert after.count("- [ ] Old finding 0") == 1 and "`b.py:2`" in after and "section 4 (review)" in after
+
+
+def test_a_third_generation_does_not_join_another_sections_follow_up(repo):
+    root, _receipt = repo
+    text = _shared()
+    for child, parent in ((3, 1), (4, 3)):
+        text = text.replace(f"## {child}. Thing {child}\n\n", f"## {child}. Thing {child}\n\n> **Spawned-by:** section {parent} (review)\n\n")
+    after = _file(root, text, [_find("small")])
+    six = _section(after, 6)
+    assert six.index("- [ ] Redesign of: the mechanism") < six.index("- [ ] small") and "small" not in _section(after, 5)
+
+
+def test_a_range_or_a_path_through_another_file_is_a_wait(repo):
+    root, _receipt = repo
+    other = root / "todo/09-test/TODO-02-other.md"
+    row = next(b for b in _shared().splitlines() if b.startswith("|") and "\u00a74 " in b)
+    front = _shared()[:_shared().index("# Fixture")].replace("fixture", "other")
+    other.write_text(front + "# Other\n\n## Implementation Order\n\n| \u2b50 | Order | Deliverable | Depends On | Status |\n"
+                     "| --- | :---: | --- | --- | :---: |\n| X | 1 | \u00a71 One | TODO-01 \u00a75 | [ ] |\n\n## 1. One\n\n- [ ] a\n")
+    for cell in ("\u00a75-\u00a75", "TODO-02 \u00a71"):
+        after = _file(root, _shared().replace(row, row.replace("| -- |", f"| {cell} |")), [_find("small")])
+        assert "small" in _section(after, 6) and "small" not in _section(after, 5), cell
+
+
+def test_a_section_number_of_another_file_is_not_the_dependency(repo):
+    root, _receipt = repo
+    text = _shared()
+    row = next(b for b in text.splitlines() if b.startswith("|") and "\u00a75 " in b)
+    after = _file(root, text.replace(row, row.replace("| \u00a72 |", "| \u00a72, TODO-07 \u00a74 |")), [_find("small")])
+    rows = {r["n"]: r["depends_on"] for r in rs.graph_build.extract_implementation_order(after)}
+    assert any(d["target"] == "self" and 4 in d["sections"] for d in rows[5]), rows[5]
+
+
+def test_the_callers_manifest_says_what_was_reviewed(repo):
+    root, receipt = repo
+    log = root / "elsewhere.jsonl"
+    log.write_text(json.dumps(json.loads(receipt("plan", ROUND)) | {"section": "5"}) + "\n")
+    after = _file(root, _shared(), [_find("small")], manifest=log)
+    assert "small" in _section(after, 6) and "small" not in _section(after, 5)
+
+
+def test_an_example_in_a_fence_is_no_provenance_and_no_release_line(repo):
+    root, _receipt = repo
+    example = "```\n> **Spawned-by:** section 3 (review)\n**Release:** later\n```\n\n"
+    text = _shared().replace("**Design:** n/a\n\n- [ ] Old", example + "**Design:** n/a\n\n- [ ] Old")
+    five = _section(_file(root, text, [_find("small")]), 5)
+    assert "> **Spawned-by:** section 2 (review)\n> **Spawned-by:** section 4 (review)" in five
+    lines = ("## 1. A\n\n```\n**Release:** 1\n```\n\n**Release:**  later").splitlines()
+    assert rs._release(lines, 0, len(lines)) == "later"
+
+
+def test_a_raised_level_counts_and_a_batch_names_every_file():
+    lines = "- [ ] a\n  - P3, round pass\n  - P1, round pass\n- [ ] b\n  - P3, round pass".splitlines()
+    assert rs._blocking_items(lines, 0, len(lines)) == 1
+    got = rs._dedupe([_find("a", "P3", loc="x.py:1"), _find("a", "P2", loc="y.py:2, x.py:9"), _find("a", "P3", loc="z.py:3")])
+    assert [(f[1], f[4]) for f in got] == [("P2", "y.py:2, x.py:9, z.py:3")]
+
+
+def test_a_follow_up_in_the_continuation_has_the_same_rules(repo):
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    _file(root, None, [_find("Allocation failure loops", loc="other.c:5")])
+    assert "`other.c:5`" in (root / SUCC).read_text()                            # the place is not lost
+    _file(root, None, *[[_find(f"more {i}")] for i in range(9)])
+    lines = (root / SUCC).read_text().splitlines()
+    counts = [rs._open_count(lines, s, e) for _k, s, e in rs._bounds(lines) if rs._parents(lines, s, e)]
+    assert counts == [8, 3], counts
 
 
 def test_a_title_already_open_records_the_other_file_and_the_higher_level():

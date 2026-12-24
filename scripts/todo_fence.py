@@ -171,6 +171,17 @@ def section_blocks(text: str, unmasked: bool = False) -> list:
     return out
 
 
+RELEASE_RE = re.compile(r"^\*\*Release:\*\*[ \t]*(?P<value>.*?)\s*$")   # parser-allow: this repo's own line
+
+
+def release_of(lines, mask=None) -> str:
+    """What a section's `**Release:**` line says, by the plan's own grammar and never from a fenced example; `1` when
+    it says nothing the plan accepts, because a section without the line counts as needed for the first release."""
+    mask = mask if mask is not None else [False] * len(lines)
+    got = next((m.group("value") for b, masked in zip(lines, mask) if not masked for m in [RELEASE_RE.match(b)] if m), "")
+    return got if got in ("1", "later") else "1"
+
+
 CONTINUED_PREFIX = "> **Continued in:** "
 # A successor is named with the repository's two-digit TODO number (`TODO-11-`), so one number has one spelling.
 # Every repeat is bounded (a title 200 characters, a file name 120, a plain-text name 200), so each match attempt

@@ -482,7 +482,7 @@ class Imports(unittest.TestCase):
             self.assertEqual(imports.wanted(self.root), ["impossible-sdk needs 1 more Windows function(s) of tier 1: FunctionOfNobody"])
             self.commit(root=repos / "Calculator")
             self.assertIn("calculator needs a sound (calculator-sound)", imports.wanted(self.root))
-            self.write(imports.NEEDS, "# T\n\n## Implementation Order\n\n| a | Order | Deliverable | Depends On | Status |\n| --- | --- | --- | --- | --- |\n| x | 1 | " + imports.SIGN + "1 one | -- | [ ] |\n\n---\n\n## 1. One\n\n**Release:** later\n\n**Need:** impossible-sdk-tier-1\n\n- [ ] `kernel32.dll`: `FunctionNamedHere`\n\n---\n\n## Verification\n")
+            self.write(imports.NEEDS, "# T\n\n## Implementation Order\n\n| a | Order | Deliverable | Depends On | Status |\n| --- | --- | --- | --- | --- |\n| x | 1 | " + imports.SIGN + "1 one | -- | [ ] |\n\n---\n\n## 1. One\n\n```\n**Release:** 1\n```\n\n**Release:**  later\n\n**Need:** impossible-sdk-tier-1\n\n- [ ] `kernel32.dll`: `FunctionNamedHere`\n\n---\n\n## Verification\n")
             self.write(FILE, TEXT.replace("text", "**Import:** impossible-sdk"))
             self.save()
             with self.assertRaisesRegex(SystemExit, "not staged"):
@@ -499,7 +499,7 @@ class Imports(unittest.TestCase):
             self.assertIn("- [ ] `FunctionOfNobody` of `kernel32.dll` acts as on Windows", text)
             self.assertEqual(text.count("Name what it stands on"), 2)
             due = [b for b in text.split("\n") if b.startswith("**Release:**")]
-            self.assertEqual(due, ["**Release:** later", "**Release:** 1", "**Release:** later"])  # as its tier; a program's own
+            self.assertEqual(due, ["**Release:** 1", "**Release:**  later", "**Release:** 1", "**Release:** later"])  # an example, the tier, a program's own, as the tier
             self.assertLess(text.index("## 3. 1 more"), text.index("## Verification"))
             imports.file_needs(self.root)  # nothing new: nothing written
             self.assertEqual((self.root / imports.NEEDS).read_text(), text)

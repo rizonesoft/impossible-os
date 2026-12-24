@@ -3531,6 +3531,8 @@ A closed section is never opened again, so an unfinished item in it happens only
 - [x] The plan pass's findings, each with a test that failed first
   - `scripts/imports.py --file-needs` writes the line: the value of the tier its section completes, else 1
   - A commit that removes the plan is refused; until now the staged check judged nothing without it
+- [x] Round 1: the plan, the filer and the import tool read the Release line with one reader (`todo_fence.release_of`), never from a fenced example
+- [x] Round 1: a file's own Release line counts only above its table; one under a later heading was taken for every row
 - [x] Commit: `"mechanics: review follow-ups converge, and the first release is written down"`
 
 **Test checkpoint:** fixtures: a bad value, a release 1 section that needs a later one, and a missing line are each refused; `--progress` prints the release 1 count.

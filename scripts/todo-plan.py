@@ -101,7 +101,6 @@ OLD_RULE_RE = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
 NEEDS = ("bare-metal", "whpx-host", "display-session", "attended", "owner-decision", "third-party", "operator")
 # Which release a section belongs to: 1 is what a person needs to use a PC every day, later is built afterwards.
 RELEASES = ("1", "later")
-RELEASE_RE = re.compile(r"^\*\*Release:\*\*[ \t]*(?P<value>.*?)\s*$")
 NEEDS_RE = re.compile(r"^\*\*Needs:\*\*[ \t]*(?P<value>.*?)\s*$")
 # The lines git leaves in a file it could not merge. The rows are derived, so a
 # conflicted plan is repaired by a sync: the markers go, a row both sides carry
@@ -289,6 +288,7 @@ def read_bodies(sections: dict, root: Path) -> None:
         cur = None
         headed, own = set(), Section.__new__(Section)     # own: the file's line, for rows with no section of their own
         own.release = own.release_fault = None
+        above, order = True, False                        # the file's own line stands above its table
         for line, masked in zip(scan.lines, scan.mask):
             if masked:
                 continue
@@ -296,9 +296,12 @@ def read_bodies(sections: dict, root: Path) -> None:
                 head = todo_fence.classify_heading(line)
                 cur = by_n.get(head.n) if head.kind == "ok" else None
                 headed.add(head.n if cur else None)
+                above = above and not order
+                order = order or todo_fence.h2_title(line) == "Implementation Order"
             elif cur is None:
-                m = RELEASE_RE.match(line)
-                if m:
+                above = above and not (order and line.startswith("|"))
+                m = todo_fence.RELEASE_RE.match(line)
+                if m and above:
                     _read_release(own, m.group("value"))
             elif ITEM_RE.match(line):
                 cur.items += 1
@@ -306,7 +309,7 @@ def read_bodies(sections: dict, root: Path) -> None:
                 m = NEEDS_RE.match(line)
                 if m:
                     _read_needs(cur, m.group("value"))
-                m = RELEASE_RE.match(line)
+                m = todo_fence.RELEASE_RE.match(line)
                 if m:
                     _read_release(cur, m.group("value"))
                 m = SPAWNED_RE.match(line)
@@ -1063,11 +1066,17 @@ def with_follow_ups(lines: list, sections: dict) -> list:
         return out
 
     lines = list(lines)
-    for s in sorted(sections.values(), key=lambda s: s.sort):
+    above = {s.ref: ancestors(s) for s in sections.values() if s.box != "x"}
+    # A section comes after all it was spawned from, so those are placed first.
+    for s in sorted((sections[r] for r in above), key=lambda s: (len(above[s.ref]), s.sort)):
         have = {m.group("ref"): i for i, m in enumerate(map(ROW_RE.match, lines)) if m}
-        parent = next((r for r in ancestors(s) if r in have), None)
-        if s.box == "x" or s.ref in have or parent is None:
+        parents = [r for r in above[s.ref] if r in have]
+        if not parents or s.ref in have and not any(have[r] > have[s.ref] for r in parents if sections[r].box != "x"):
             continue
+        if s.ref in have:                                 # it took findings of a section further down
+            lines.pop(have[s.ref])
+            have = {r: i - (i > have[s.ref]) for r, i in have.items() if r != s.ref}
+        parent = max(parents, key=have.get)
         at = have[parent] + 1
         while at < len(lines) and (m := ROW_RE.match(lines[at])) and m.group("ref") in sections \
                 and parent in ancestors(sections[m.group("ref")]):

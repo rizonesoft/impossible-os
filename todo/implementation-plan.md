@@ -450,10 +450,10 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    55 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none       |     5 |
-| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |     7 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |     9 |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none       |     7 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                                | none       |     6 |
-| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                                                                           | none       |     8 |
+| [ ]  | `D00 T12 §13` | Review Follow-ups Converge                                                                           | none       |     9 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                                 | none       |    50 |
 | [ ]  | `D06 T03 §6`  | Review follow-up: Key Event Struct + Dispatch Pipeline                                               | none       |     6 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                       | none       |     6 |
