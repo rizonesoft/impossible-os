@@ -286,7 +286,7 @@ enabled = false
 name = "Wallpapers"
 lane = "impossible/wallpapers"
 repository = "../Wallpapers"
-enabled = false
+enabled = true
 
 [[project]]
 name = "Sounds"
