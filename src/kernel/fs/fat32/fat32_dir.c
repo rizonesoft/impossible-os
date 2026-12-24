@@ -309,6 +309,21 @@ out:
     return result;
 }
 
+/* Bytes that were cleared so that no reader takes them for entries are on the device before
+ * anything makes their place reachable: an entry over the directory's end, a link to a new
+ * cluster, the entry of a new directory. The device may store its writes in any order, and a
+ * power cut between the two would bring old entries back. The mark outlives a sync that
+ * failed, so the next user of the space asks again. */
+static int fat32_dir_clears_stored(struct fat32_volume *vol)
+{
+    if (!vol->clears_unstored)
+        return 0;
+    if (fat32_device_order(vol) != 0)
+        return -1;
+    vol->clears_unstored = 0;
+    return 0;
+}
+
 /* Clear `cluster` from byte `from` to its end, on the disk rather than in the
  * cache, skipping the write when it is already clear. */
 static int dir_scrub_cluster(struct fat32_volume *vol, uint32_t cluster,
@@ -326,6 +341,7 @@ static int dir_scrub_cluster(struct fat32_volume *vol, uint32_t cluster,
     }
     if (!dirty)
         return 0;
+    vol->clears_unstored = 1;
     return fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster),
                                      vol->bpb.sectors_per_cluster, cluster_buf);
 }
@@ -486,8 +502,8 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
      * entries than one small cluster holds. The zeros go through the
      * write-through path before the cached FAT link exists, so the flush that
      * publishes the link cannot overtake them and expose a recycled cluster's
-     * old bytes as directory entries. (The device's own volatile cache is not
-     * ordered here: the device sync is not taken under vol->lock.) */
+     * old bytes as directory entries, and the device stores them before it
+     * gets the link (fat32_dir_clears_stored). */
     while (run_len < count) {
         uint32_t new_cluster;
         uint32_t k;
@@ -507,6 +523,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         }
         for (k = 0; k < bytes_per_cluster; k++)
             cluster_buf[k] = 0;
+        vol->clears_unstored = 1;
         if (fat32_write_sectors_multi(vol, cluster_to_sector(vol, new_cluster),
                                       vol->bpb.sectors_per_cluster,
                                       cluster_buf) != 0) {
@@ -517,7 +534,7 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
         /* The cluster is allocated on the device before anything links to it:
          * its FAT sector can be another than the link's, and a directory that
          * runs into a free cluster is one no mount can repair. */
-        if (scache_flush(vol) != 0) {
+        if (scache_flush(vol) != 0 || fat32_dir_clears_stored(vol) != 0) {
             fat32_free_chain(vol, new_cluster);
             kfree(cluster_buf);
             return -1;
@@ -549,9 +566,14 @@ int fat32_find_free_dir_slots(struct fat32_volume *vol,
     }
 
 found:
-    if (orphan_cluster != 0 &&
-        (dir_mark_deleted(vol, orphan_cluster, orphan_offset) != 0 ||
-         scache_flush(vol) != 0)) {
+    if (orphan_cluster != 0) {
+        vol->clears_unstored = 1;
+        if (dir_mark_deleted(vol, orphan_cluster, orphan_offset) != 0 || scache_flush(vol) != 0) {
+            kfree(cluster_buf);
+            return -1;
+        }
+    }
+    if (fat32_dir_clears_stored(vol) != 0) {
         kfree(cluster_buf);
         return -1;
     }

@@ -1189,6 +1189,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Plan pass at `c812eb4f1`: two reads agree by their bytes, not by their checksums (`FAT32: reads agree by their bytes`)
 - [x] Plan pass at `09ce25071`: a repair ends only when the device has stored it, at a mount and online, so a second power cut does not bring a removed name back (`FAT32: a rename survives any write first`)
 - [x] The scans of the FAT and the comparison of its two copies use sectors that two reads agree on (`FAT32: an older FAT sector changes no count`)
+- [x] Plan pass at `0430fb880`: cleared space of a directory is stored before a name or a link makes it reachable (`FAT32: cleared folder space is stored first`)
+  - Four places had it: a name over the directory's end, a cluster a directory takes, a new directory's cluster, and an orphaned long-name slot (`fat32_dir_clears_stored`).
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 

@@ -150,6 +150,9 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
     if (new_cluster == 0)
         return -1;
 
+    /* Its cluster is on the device, cleared and with its first entries, before its name is:
+     * the search for a place for the name asks for that. */
+    vol->clears_unstored = 1;
     if (fat32_zero_cluster(vol, new_cluster) != 0) {
         fat32_free_chain(vol, new_cluster);
         return -1;

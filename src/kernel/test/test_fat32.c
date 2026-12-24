@@ -8667,6 +8667,8 @@ static void test_fat32_rename_orders_the_two_names(void)
     fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 1u);
     n = fx_populated(&fx, &root, "OLD.TXT", 0u);
     TEST_ASSERT(n != NULL, "a file in the last entry of its sector");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "ROOM"), 0, "the directory has room after it,");
+    TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "ROOM"), 0, "so the new name adds no cluster");
     fx.synced = (uint8_t *)pmm_alloc_run(fx.disk_pages);
     if (!n || !fx.synced) {
         TEST_ASSERT(fx.synced != NULL, "room for the durable copy");
@@ -8724,6 +8726,8 @@ static void test_fat32_rename_taken_back_unproved(void)
     n = fx_populated(&fx, &root, "OLD.TXT", 0u);
     TEST_ASSERT(n != NULL, "a file in the last entry of its sector");
     if (!n) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "ROOM"), 0, "the directory has room after it,");
+    TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "ROOM"), 0, "so the new name adds no cluster");
     first = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "OLD.TXT");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "handed over");
     fx.fail_sync_skip = 1u;                 /* the one before the new name works */
@@ -8964,6 +8968,115 @@ static void test_fat32_rename_survives_any_write_first(void)
             fx_close(&after);
         }
         TEST_ASSERT(total > 1u, "each rename writes more than once");
+    }
+}
+
+/* Old directory entries in the free clusters of `fx`, and one behind the end of the root when
+ * `behind`: each names the chain of KEEP.TXT with a size it does not have, which no repair settles. */
+static void fx_old_entries(struct fx_volume *fx, uint32_t keep, uint32_t behind)
+{
+    const uint32_t *fat = (const uint32_t *)(void *)(fx->disk + FX_RESERVED * 512u);
+    struct fat32_dir_entry de;
+    uint32_t c, i;
+
+    memset(&de, 0, sizeof(de));
+    memcpy(de.name, "STALE   TXT", 11);
+    de.attr = FAT32_ATTR_ARCHIVE;
+    de.first_cluster_lo = (uint16_t)keep;
+    de.file_size = 9000u;
+    if (behind)
+        memcpy(fx->disk + cluster_to_sector(fx->vol, FX_ROOT_CLUSTER) * 512u + behind * FX_ENTRY_SIZE, &de,
+               sizeof(de));
+    for (c = 3u; c < 40u; c++) {
+        uint8_t *at = fx->disk + cluster_to_sector(fx->vol, c) * 512u;
+
+        if (fat[c] != 0)
+            continue;
+        for (i = 0; i < 2u * FX_DIR_ENTRIES; i++) {
+            memcpy(at + i * FX_ENTRY_SIZE, &de, sizeof(de));
+            if (i != 3u)
+                at[i * FX_ENTRY_SIZE] = 0xE5;
+        }
+    }
+    fx_cold(fx);
+}
+
+/* Space of a directory that held other bytes is cleared before it is used, and a device may store
+ * any write since the last sync first. A name over the directory's end, a directory that takes one
+ * more cluster, also behind a slot it clears, and a new directory: no power cut brings an old
+ * entry back. */
+static void test_fat32_cleared_directory_space_is_stored_first(void)
+{
+    static const uint32_t pads[4] = { FX_DIR_ENTRIES - 2u, 2u * FX_DIR_ENTRIES - 1u, 1u,
+                                       2u * FX_DIR_ENTRIES - 2u };
+    int which;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    for (which = 0; which < 4; which++) {
+        uint32_t at, total = 1;
+
+        for (at = 0; at < total; at++) {
+            struct fx_volume fx, after;
+            struct fat32_file root;
+            uint32_t keep, made;
+
+            TEST_ASSERT_EQ(fx_open_sized(&fx, FX_SECTORS, 2u), 0, "fixture volume allocated");
+            TEST_ASSERT_EQ(fx_open_sized(&after, FX_SECTORS, 2u), 0, "second view allocated");
+            fx.synced = fx.disk ? (uint8_t *)pmm_alloc_run(fx.disk_pages) : (uint8_t *)0;
+            TEST_ASSERT(fx.synced != NULL, "room for the durable copy");
+            if (!fx.vol || !fx.synced || !after.vol || !after.disk) {
+                if (fx.synced)
+                    pmm_free_run(fx.synced, fx.disk_pages);
+                fx_close(&fx);
+                fx_close(&after);
+                return;
+            }
+            fx_root_dir(&fx, &root);
+            TEST_ASSERT(fx_populated(&fx, &root, "KEEP.TXT", 0u) != NULL, "a file");
+            keep = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT");
+            fx_pad_short(&fx, FX_ROOT_CLUSTER, pads[which]);
+            TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "handed over");
+            fx_old_entries(&fx, keep, which == 0 ? FX_DIR_ENTRIES : 0u);
+            if (which == 3) {   /* a long-name slot nobody owns ends the root: it is cleared as well */
+                uint8_t *slot = fx.disk + cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u +
+                                (2u * FX_DIR_ENTRIES - 1u) * FX_ENTRY_SIZE;
+
+                slot[0] = 0x41;
+                slot[11] = FAT32_ATTR_LFN;
+            }
+            TEST_ASSERT_EQ(blkdev_sync(&fx.dev), 0, "and durable");
+            memcpy(after.disk, fx.disk, (size_t)fx.sectors * 512u);
+
+            if (at == 0) {      /* a device that cannot say so: the space is not used, then or later */
+                fx.fail_sync = 1;
+                for (made = 0; made < 2u; made++)
+                    TEST_ASSERT(which == 2 ? fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "NEW") != 0
+                                           : fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW") != 0,
+                                "no name is made over space the device did not confirm");
+                fx.fail_sync = 0;
+                memcpy(fx.disk, after.disk, (size_t)fx.sectors * 512u);
+                fx_cold(&fx);
+            }
+            fx.early = after.disk;
+            fx.early_at = at;
+            fx.writes = 0;
+            TEST_ASSERT_EQ(which == 2 ? fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "NEW")
+                                      : fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "NEW"), 0, "it is made");
+            total = fx.writes;
+            fx.early = (uint8_t *)0;
+
+            TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "the repair settles the volume");
+            TEST_ASSERT_EQ(fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "STALE.TXT"), 0u, "no old entry is back");
+            made = which == 2 ? fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "NEW") : 0u;
+            if (made != 0)
+                TEST_ASSERT_EQ(fx_cluster_of(after.vol, made, "STALE.TXT"), 0u, "nor in the new directory");
+            TEST_ASSERT_EQ(fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "KEEP.TXT"), keep, "and the file stays");
+            pmm_free_run(fx.synced, fx.disk_pages);
+            fx.synced = (uint8_t *)0;
+            fx_close(&fx);
+            fx_close(&after);
+        }
+        TEST_ASSERT(total > 1u, "each writes more than once");
     }
 }
 
@@ -16182,6 +16295,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename survives any write first", test_fat32_rename_survives_any_write_first,
                             TEST_CAT_FS);
+    test_suite_register_cat("FAT32: cleared folder space is stored first",
+                            test_fat32_cleared_directory_space_is_stored_first, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",

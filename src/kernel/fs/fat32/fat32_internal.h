@@ -365,6 +365,8 @@ struct fat32_volume {
     uint8_t             volume_dirty;   /* 1 if FAT[1] dirty bit was clear on mount */
     uint8_t             needs_repair;   /* this session left lost space or an unverified entry: no clean marker.
                                          * Set by fat32_ask_repair */
+    uint8_t             clears_unstored; /* folder space was cleared and the device has not confirmed it
+                                         * (under lock): fat32_dir_clears_stored */
     uint32_t            reclaims_pending; /* replaced chains not yet freed (under lock): no clean marker */
     uint8_t             mounted_read_only; /* no write path at mount: FSInfo hints stay in memory */
     uint8_t             sealed;         /* shutdown begun (under lock): no replace is admitted */
