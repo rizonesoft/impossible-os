@@ -66,6 +66,13 @@ def test_the_command_runs_holding_the_lock_it_inherits(lock):
     assert push_lock.push_locked([]) == 2
 
 
+def test_an_option_is_answered_without_the_lock(monkeypatch, capsys):
+    """`--help` was taken for the command: it waited behind another session's push, to fail once it had the lock."""
+    monkeypatch.setattr(push_lock, "push_locked", lambda argv: pytest.fail(f"waited for the lock to run {argv}"))
+    assert push_lock.main(["--help"]) == 0 and "one push to main at a time" in capsys.readouterr().out
+    assert push_lock.main(["--hold"]) == 2 and "--hold" in capsys.readouterr().err
+
+
 def test_the_lock_file_is_where_sessions_on_an_older_checkout_take_it(lock, tmp_path):
     """The run and the operator's sessions pull at different times: a moved file would let two pushes run at once."""
     assert lock == tmp_path / "xdg/impossible-os/lanes/bus/push.lock"

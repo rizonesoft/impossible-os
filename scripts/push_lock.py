@@ -285,6 +285,12 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     if args == ["--held"]:
         return 0 if held() else 1
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if args and args[0].startswith("-") and args[0] != "--":    # no command: it would wait for the lock to fail
+        print(f"push-lock: unknown option {args[0]}; the command goes after --", file=sys.stderr)
+        return 2
     return push_locked(args[1:] if args[:1] == ["--"] else args)
 
 
