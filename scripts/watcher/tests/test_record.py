@@ -81,10 +81,22 @@ class ScratchAlerts(unittest.TestCase):
                 raise subprocess.TimeoutExpired(cmd, 1)
             return real(cmd, **kw)
         with mock.patch.object(record.subprocess, "run", run), mock.patch.object(record, "SCRATCH_GB", 0):
-            alerts = list(record.scratch_alerts(self.root))
+            alerts = sorted(record.scratch_alerts(self.root))
         self.assertEqual(len(alerts), 2)
         self.assertIn("111 could not be measured", alerts[0])
         self.assertIn("222 holds", alerts[1])
+
+    def test_a_pass_cut_off_at_its_first_folder_does_not_begin_with_it_every_time(self):
+        with mock.patch.object(record, "SCRATCH_GB", 0):
+            first = {next(record.scratch_alerts(self.root, user=lambda ident: "")).split()[3] for _ in range(60)}
+        self.assertEqual(first, {f"{self.root}/111", f"{self.root}/222"})
+
+    def test_a_cut_off_pass_ends_its_du_too_and_an_unnamed_folder_is_not_called_unused(self):
+        loop = (Path(record.__file__).parent / "loop.sh").read_text(encoding="utf-8")
+        self.assertRegex(loop, r"(?m)^  timeout 1500 .*record\.py\" --disk")       # --foreground would leave du running
+        with mock.patch.object(record, "SCRATCH_GB", 0):
+            alert = next(record.scratch_alerts(self.root, user=lambda ident: ""))
+        self.assertIn("no live process names it", alert)
 
     def test_a_pass_that_was_cut_off_is_made_again_and_a_whole_one_waits_an_hour(self):
         found = mock.Mock(side_effect=[KeyboardInterrupt, iter(["ALERT x"]), iter(["ALERT y"])])

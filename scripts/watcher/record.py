@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import random
 import re
 import stat
 import shutil
@@ -447,17 +448,19 @@ def scratch_user(ident: str, proc: Path = Path("/proc")) -> str:
 
 
 def scratch_alerts(root: Path, seconds: float = 120, user=scratch_user):
-    """An ALERT for each folder in ROOT above SCRATCH_GB, as it is found. Each folder has SECONDS of its own."""
-    for d in sorted(p for p in root.glob("*") if p.is_dir() and not p.is_symlink()):
+    """An ALERT for each folder in ROOT above SCRATCH_GB, as it is found. Each folder has SECONDS of its own. The order
+    differs each time, so that a pass which is cut off again and again still reaches every folder."""
+    folders = [p for p in root.glob("*") if p.is_dir() and not p.is_symlink()]
+    for d in random.sample(folders, len(folders)):
         try:                                        # du ends with 1 when a file went away under it, and its sum still stands
-            out = subprocess.run(["du", "-sk", str(d)], capture_output=True, text=True, timeout=seconds).stdout.split()
+            out = subprocess.run(["du", "-sk", str(d)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=seconds).stdout.split()
         except subprocess.TimeoutExpired:
             yield f"ALERT scratch folder {d} could not be measured in {seconds:.0f} s"
             continue
         gb = int(out[0]) / 1024 ** 2 if out and out[0].isdigit() else 0
         if gb > SCRATCH_GB:
             where = user(d.name)
-            yield (f"ALERT scratch folder {d} holds {gb:.0f} GB, " + (f"used from {where}" if where else "used by no live process")
+            yield (f"ALERT scratch folder {d} holds {gb:.0f} GB, " + (f"used from {where}" if where else "no live process names it")
                    + ": its session removes what it no longer needs")
 
 
