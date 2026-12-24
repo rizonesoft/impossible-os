@@ -854,6 +854,10 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] Creating a file reads the same large directory three times
   - The lookup, the short-name claims (`fat32_generate_sfn`) and the free slots (`fat32_find_free_dir_slots`) each walk it. One validated walk collects all three.
   - Done when creating an absent name in a full 2 MiB directory reads each of its sectors in one walk, counted by a test. From the performance pass of section 26.
+- [ ] Five alternating files can force a complete directory FAT walk on every write
+  - Performance pass of section 26 at `9801b6327`: while a long name is owed to a failing sector, a name whose slots begin in the cluster before its entry needs that cluster. Eight are remembered, two for each such file, so a fifth file pushes out the first.
+  - An open file keeps where its name's slots begin, dropped when its entry moves; the volume's memory of clusters goes.
+  - Test: writes in turn to five such files in a fragmented directory walk its FAT chain once for each file.
 - [ ] Commit: `"fs/fat32: a looked-up node keeps its slot until the VFS claims it"`
 
 **Test checkpoint:** the forced interleaving above passes and fails with the reservation removed.
@@ -1219,6 +1223,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - The chain is walked once: the cluster before is remembered and used while its link still says so (`FAT32: the cluster before a name is remembered`).
 - [x] Performance pass at `a14ea18a1`: a repair finds the first name of a cluster in at most 28 steps (`FAT32: fsck finds two names in a large directory`)
 - [x] Performance pass: a name and its entry in one owed sector are compared with one reading of it
+- [x] Performance passes at `2fbae7884` and `779259e64`: a long name over three clusters finds both clusters before its entry in one walk
+  - More than four such files written in turn is the item "Five alternating files can force a complete directory FAT walk on every write" of section 23.
 - [x] Performance pass: a retry's own reading is used, slots of one sector share one, and an overwrite asks for the name once (`FAT32: an overwrite asks for the name once`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.

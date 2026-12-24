@@ -447,7 +447,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                                                                 | none       |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    73 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    74 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none       |     5 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |    11 |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none       |     7 |
@@ -491,7 +491,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T15 §14` | Display Scale That Follows Resolution                                                                | none       |     7 |
 | [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services                                           | none       |     6 |
 | [/]  | `D05 T02 §8`  | NTFS damage, growth and recovery                                                                     | none       |    27 |
-| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |    10 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |    11 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    14 |
 | [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                                                            | none       |    12 |
