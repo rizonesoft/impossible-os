@@ -11,7 +11,7 @@ Runs on the host (WSL), drives the VM through ref-run.ps1:
 1. Stages capture-ui.py, capture_core.py, the surface module and profiles.json,
    and runs capture-ui.py on a fresh restore of clean (of profile-<id> for a
    machine profile, which ref-vm.ps1 -Derive takes).
-   One capture runs at a time (build/inventory/capture.lock, and D:\\11\\ref-shots.lock
+   One capture runs at a time (build/inventory/capture.lock, and G:\\11\\ref-shots.lock
    for every checkout that shares the shot store; exit 4 when either is held),
    and ref-run gets its timeout plus a margin before the host gives up and runs
    ref-run -Stop, which turns the VM off only when no live run holds it.
@@ -27,7 +27,7 @@ Runs on the host (WSL), drives the VM through ref-run.ps1:
 4. Runs check-inventory.py over a scratch copy of the inventory holding the new
    file; a file that fails is not published.
 5. Publishes docs/design/inventory/<surface>/<file>.json, moves the screenshots
-   to the store (D:\\11\\ref-shots\\<surface>\\<state>.<profile>.<sha16>.png) and records
+   to the store (G:\\11\\ref-shots\\<surface>\\<state>.<profile>.<sha16>.png) and records
    each in docs/design/inventory/shots.json (surface, state, profile, size,
    SHA-256); writes build/inventory/<surface>-unnamed.json for hand labels.
 
@@ -78,8 +78,8 @@ _spec.loader.exec_module(core)
 INVENTORY = REPO / "docs" / "design" / "inventory"
 FIXTURES = HERE / "fixtures"
 SHOTS_MANIFEST = INVENTORY / "shots.json"
-STORE = pathlib.Path("/mnt/d/11/ref-shots")
-WORK = pathlib.Path("/mnt/d/11/captures")
+STORE = pathlib.Path("/mnt/g/11/ref-shots")
+WORK = pathlib.Path("/mnt/g/11/captures")
 # deadline: ref-run.ps1 bounds the guest command by --timeout and its session by
 # 600 s; this margin covers restore, transfer and teardown on top, so ref-run's
 # own finally (which turns the VM off) always gets to run before the host gives up.

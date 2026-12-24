@@ -30,7 +30,7 @@ title: "TODO-17 -- Windows 11 Parity Inventory"
 - Windows UI Automation (UIA): names, control types, automation ids, class names and bounding rectangles of every element.
 - [`docs/design/shell.md`](../../docs/design/shell.md), [`docs/design/controls.md`](../../docs/design/controls.md), [`docs/design/tokens.json`](../../docs/design/tokens.json): the spec the inventory corrects in §17.
 - [`scripts/test-tooling.sh`](../../scripts/test-tooling.sh): the pack the host tests of §1, §3 and §7 join as a nested suite.
-- Legal boundary: the inventory records names, positions, types, ids, shortcuts and numbers, with behaviour written in our own words. It never commits Microsoft icons, screenshots, sounds, fonts, wallpaper or help text; screenshots stay outside the repository in `D:\11\ref-shots\` (§3), with only their hash manifest committed. The rule and its checker are §4.
+- Legal boundary: the inventory records names, positions, types, ids, shortcuts and numbers, with behaviour written in our own words. It never commits Microsoft icons, screenshots, sounds, fonts, wallpaper or help text; screenshots stay outside the repository in `G:\11\ref-shots\` (§3), with only their hash manifest committed. The rule and its checker are §4.
 - Vendor verdict: the capture tool is a new host script on the `comtypes` UIA bindings (MIT). The completeness baselines of §5 are read from the reference machine's own files and Registry, plus the control list of the WinUI Gallery (MIT; read its LICENSE file before importing). Nothing else is vendored.
 - -> XREF: `TODO-07-ui-accessibility-automation-ime.md §1,§6` -- the semantic tree and automation transport that §16 reads to compare the built OS against the inventory
 - -> XREF: `TODO-18-ui-framework-engines.md §1` -- the engines the inventoried surfaces are built on; §15 assigns records to them
@@ -1443,7 +1443,7 @@ What the VM cannot show and the operator's Windows host has, captured on the hos
 
 > **User impact:** two 4 GB virtual machines started at once leave the host short of memory, and a capture of the reference then runs slowly, times out or fails.
 
-Impossible SDK has its own Hyper-V machine, `ui-test-win11`, in `D:\11\ui-test-win11`. It shares no disk, checkpoint, lock or password with `ios-win11-ref`, and it does not start while `ios-win11-ref` is anything but Off. Its jobs queue under `bosun run --ns Bosun.VM --slots 1`. Our scripts never start, stop, change or delete it, or anything in its folder.
+Impossible SDK has its own Hyper-V machine, `ui-test-win11`, in `G:\11\ui-test-win11`. It shares no disk, checkpoint, lock or password with `ios-win11-ref`, and it does not start while `ios-win11-ref` is anything but Off. Its jobs queue under `bosun run --ns Bosun.VM --slots 1`. Our scripts never start, stop, change or delete it, or anything in its folder.
 
 The place is the one `bosun run --ns Bosun.VM --slots 1 --max-wait 360 -- <command>` gives (Bosun `8d5f318` or later). The command is a holder, `cmd.exe /d /c set BOSUN_& sort >nul`: it prints the place Bosun gave and then reads its standard input, a pipe the script holds, until the script ends for any reason. The script itself is not started again under `bosun run`: that would pass `-Command` through a second round of Windows PowerShell 5.1 quoting, and a run killed by its caller would leave its child holding the VM lock, which `-Stop` could then not take over (todo/answers.md Q63).
 

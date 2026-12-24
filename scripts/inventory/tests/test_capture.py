@@ -1594,6 +1594,24 @@ class Profile(unittest.TestCase):
         lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
         self.assertEqual(lines, ["\\install.iso", "\\ios-win11-ref\\both.iso", "gone=True", "dir=True"], out.stderr)
 
+    def test_read_access_the_machine_has_is_not_asked_for_again(self):
+        # The store copied to G:\\11 belongs to Administrators: icacls was refused
+        # over an ISO the machine could read already, and no checkpoint started.
+        shell = self._powershell(INV / "ref-common.ps1", windows=True)[0]
+        ps = (self._ps_functions((INV / "ref-common.ps1", ["Grant-RefRead"]))
+              + "$script:asked = 0; function cmd.exe { $script:asked++; $global:LASTEXITCODE = $script:code }; "
+              "$f = [IO.Path]::GetTempFileName(); "
+              "try { "
+              "$acl = Get-Acl -LiteralPath $f; $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule('NT AUTHORITY\\LOCAL SERVICE', 'Read', 'Allow'))); "
+              "Set-Acl -LiteralPath $f -AclObject $acl; $script:code = 5; "
+              "Grant-RefRead $f 'NT AUTHORITY\\LOCAL SERVICE'; 'has=' + $script:asked; "
+              "try { Grant-RefRead $f 'NT AUTHORITY\\NETWORK SERVICE' } catch { 'refused=' + $script:asked }; "
+              "$script:code = 0; Grant-RefRead $f 'NT AUTHORITY\\NETWORK SERVICE'; 'asked=' + $script:asked "
+              "} finally { Remove-Item -LiteralPath $f }")
+        out = subprocess.run([shell, "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=120)
+        lines = [line.strip() for line in out.stdout.splitlines() if line.strip()]
+        self.assertEqual(lines, ["has=0", "refused=1", "asked=2"], out.stderr)
+
     def test_the_build_note_keeps_the_operators_own_notes(self):
         # A match replaced the whole Notes field (review, 2026-11-19).
         shell = self._powershell(INV / "ref-common.ps1", windows=True)[0]

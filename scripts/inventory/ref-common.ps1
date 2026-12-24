@@ -553,6 +553,23 @@ function Repair-RefPromotion([string]$Name, [string]$Checkpoint) {
     }
 }
 
+# Lets $Account read the file at $Path. Asked for only when it cannot yet: a
+# store copied by an administrator belongs to Administrators, and then this
+# user may not change its permissions though they are right already (the move to
+# G:\11, 2026-12-24).
+function Grant-RefRead([string]$Path, [string]$Account) {
+    $read = [Security.AccessControl.FileSystemRights]::Read
+    $has = @((Get-Acl -LiteralPath $Path).Access | Where-Object {
+        $_.IdentityReference.Value -eq $Account -and $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $read) -eq $read })
+    if ($has) { return }
+    # Through cmd so a refusal is an exit code, not a PowerShell error record;
+    # started from the Windows folder, since cmd refuses a WSL share as its
+    # working directory.
+    Push-Location -LiteralPath $env:SystemRoot
+    try { $out = & cmd.exe /c "icacls.exe `"$Path`" /grant `"${Account}:(R)`" 2>&1" } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "icacls on $Path failed: $out" }
+}
+
 # Where a checkpoint's media file is now: the same file name in $VmPath, else
 # in the store root that holds $VmPath (the install ISO lives there). $null
 # when neither has it, and the restore leaves that drive as the saved state has it.
@@ -591,8 +608,8 @@ function Restore-RefCheckpoint([string]$Name, [string]$Checkpoint, [string]$VmPa
     # with "virtual disk support provider ... not found" (pre-oobe and
     # answer-install.iso, 2026-11-18). Attaching the media again from where it
     # is now writes the path the saved state uses. The same holds when the
-    # whole store moved (R:\11 to D:\11, 2026-11-19): the install ISO sits in
-    # the store root above $VmPath, so Find-RefMedia looks there too.
+    # whole store moved (R:\11 to D:\11 on 2026-11-19, D:\11 to G:\11 on 2026-12-24): the
+    # install ISO sits in the store root above $VmPath, so Find-RefMedia looks there too.
     foreach ($d in @(Get-VMDvdDrive -VMName $Name | Where-Object { $_.Path })) {
         $here = Find-RefMedia $d.Path $VmPath
         if ($here) { Set-VMDvdDrive -VMDvdDrive $d -Path $here }
@@ -600,12 +617,7 @@ function Restore-RefCheckpoint([string]$Name, [string]$Checkpoint, [string]$VmPa
     $store = (Split-Path -Parent $root.TrimEnd('\')).TrimEnd('\') + '\'
     $id = (Get-VM -Name $Name).Id
     foreach ($d in @(Get-VMDvdDrive -VMName $Name | Where-Object { $_.Path -and $_.Path.StartsWith($store, [StringComparison]::OrdinalIgnoreCase) })) {
-        # Through cmd so a refusal is an exit code, not a PowerShell error record;
-        # started from the Windows folder, since cmd refuses a WSL share as its
-        # working directory.
-        Push-Location -LiteralPath $env:SystemRoot
-        try { $out = & cmd.exe /c "icacls.exe `"$($d.Path)`" /grant `"NT VIRTUAL MACHINE\${id}:(R)`" 2>&1" } finally { Pop-Location }
-        if ($LASTEXITCODE -ne 0) { throw "icacls on $($d.Path) failed: $out" }
+        Grant-RefRead $d.Path "NT VIRTUAL MACHINE\$id"
     }
     if ($NoStart) { return }
     if ((Get-VM -Name $Name).State -ne 'Running') { Start-RefVm $Name }

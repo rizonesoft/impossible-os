@@ -490,8 +490,8 @@ class Turns(unittest.TestCase):
         folder = self.scripts(60)
         sdk, pattern = "Impossible SDK's machine", "is a pattern"
         for name, path, why in (("ui-test-win11", None, sdk), ("UI-Test-Win11", None, sdk), ("ui-test*", None, pattern),
-                                ("ios-win11-re[f]", None, pattern), (None, "D:\\11\\ui-test-win11", sdk),
-                                (None, "D:\\11\\x\\..\\UI-test-win11\\disks", sdk), ("ui-test-win11", "NoDrive:\\x", sdk),
+                                ("ios-win11-re[f]", None, pattern), (None, "G:\\11\\ui-test-win11", sdk),
+                                (None, "G:\\11\\x\\..\\UI-test-win11\\disks", sdk), ("ui-test-win11", "NoDrive:\\x", sdk),
                                 (None, "NoDrive:\\x", "is not a file path")):
             code, out = self.call(self.ref_run(folder, name=name, vm=path))
             self.assertEqual(code, 2, out)
