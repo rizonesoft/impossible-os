@@ -4291,10 +4291,19 @@ else:
     cs = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cs)
 
+    # Processor time and the best of five: one wall-clock sample measured the
+    # other jobs on the machine too, and read 8.9 for this linear matcher on a
+    # busy GitHub runner (2026-12-24, 56d11d0ca).
     def timed(s):
-        t = time.monotonic()
-        r = cs.is_complete_tag_line(s)
-        return r, time.monotonic() - t
+        best = None
+        for _ in range(5):
+            t = time.process_time()
+            r = cs.is_complete_tag_line(s)
+            spent = time.process_time() - t
+            best = spent if best is None else min(best, spent)
+            if best > 4.0:
+                break
+        return r, best
 
     # A VALID witness, because the invalid one is now rejected in O(1) by the
     # trailing-`>` check and would time nothing. Latin-1 is deliberate: every
@@ -4319,7 +4328,9 @@ else:
     if t_big > 4.0:
         print("dfa-too-slow %.3fs for %d chars" % (t_big, len(full)))
         sys.exit(1)
-    if t_small > 0.02 and t_big / t_small > 8.0:
+    # The best of five of the quarter is about 0.013s, so a floor of 0.02 would
+    # skip the ratio on every run.
+    if t_small > 0.002 and t_big / t_small > 8.0:
         print("dfa-superlinear %.3f -> %.3f (ratio %.1f for 4x input)"
               % (t_small, t_big, t_big / t_small))
         sys.exit(1)
