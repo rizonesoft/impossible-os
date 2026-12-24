@@ -339,94 +339,88 @@ static int dirq_above(const struct fsck_dirq *q, uint32_t cluster)
     return at == place;
 }
 
-/* The first clusters the directory being scanned has named so far: an open-addressed
- * table. A slot holds the cluster, the generation, and where the name's run (or its own
- * slot) starts, so the first of two names is reached without walking the directory; the
- * rest of that entry is read from there. A slot is live only in the current generation, so
- * moving on to the next directory is one increment, and lookups and inserts are O(1)
- * however many names a directory holds. A cluster number has 28 bits, an entry's index in
- * its cluster 11 (128 sectors of 16 entries), and a volume has fewer than 2^28 directories. */
+/* The first clusters the directory being scanned has named so far, each with where the name's run
+ * (or its own slot) starts, so the first of two names is reached without walking the directory;
+ * the rest of that entry is read from there. Like the list of directories a tree by the bits of
+ * the number, lowest first: whatever a damaged directory names, a lookup or an insert takes at
+ * most as many steps as a number has bits. */
 struct fsck_name {
-    uint32_t fc : 28, index_lo : 4;
-    uint32_t cluster : 28, index_mid : 4;
-    uint32_t gen : 29, index_hi : 3;
+    uint32_t fc;
+    uint32_t cluster;   /* where the run starts, */
+    uint32_t index;     /* and at which entry of that cluster */
+    uint32_t below[2];  /* 0 = none */
 };
-_Static_assert(sizeof(struct fsck_name) == 12, "a large directory's table needs one unbroken run");
 
 struct fsck_names {
     struct fsck_name *slots;
-    uint32_t  cap;      /* slots, a power of two; 0 = none allocated */
-    uint32_t  pages;
-    uint32_t  used;     /* live slots in this generation */
-    uint32_t  gen;      /* never 0: a zeroed slot is not live */
+    uint32_t  cap;      /* names the pages hold */
+    uint32_t  pages;    /* 0 = none allocated */
+    uint32_t  used;
 };
+
+/* The first pages: doubled, they come to hold exactly the 65536 names of the largest directory,
+ * in 320 pages, which must be one unbroken run. */
+#define NAMES_PAGES 5u
+_Static_assert((NAMES_PAGES << 6) * 4096u == 65536u * sizeof(struct fsck_name), "a full directory fits exactly");
 
 static void name_set_place(struct fsck_name *name, const struct fat32_dirent_loc *loc)
 {
-    uint32_t index = loc->run_offset / 32u;
-
-    name->cluster = loc->run_cluster & 0x0FFFFFFFu;
-    name->index_lo = index & 0xFu;
-    name->index_mid = (index >> 4) & 0xFu;
-    name->index_hi = (index >> 8) & 0x7u;
+    name->cluster = loc->run_cluster;
+    name->index = loc->run_offset / 32u;
 }
 
-static uint32_t names_hash(uint32_t fc, uint32_t cap)
+/* The name of `fc`, or NULL and in `link` where a new one goes (NULL when there is none yet). */
+static struct fsck_name *names_look(const struct fsck_names *n, uint32_t fc, uint32_t **link)
 {
-    uint32_t h = fc * 0x9E3779B1u;
+    uint32_t at = 0, bits = fc;
 
-    return (h ^ (h >> 15)) & (cap - 1u);
+    *link = (uint32_t *)0;
+    if (n->used == 0)
+        return (struct fsck_name *)0;
+    while (n->slots[at].fc != fc) {
+        *link = &n->slots[at].below[bits & 1u];
+        if (**link == 0)
+            return (struct fsck_name *)0;
+        at = **link;
+        bits >>= 1;
+    }
+    return &n->slots[at];
 }
 
-/* The slot holding `fc` in this generation, or NULL. */
 static struct fsck_name *names_find(const struct fsck_names *n, uint32_t fc)
 {
-    uint32_t k;
+    uint32_t *link;
 
-    if (n->cap == 0)
-        return (struct fsck_name *)0;
-    for (k = names_hash(fc, n->cap); n->slots[k].gen == n->gen; k = (k + 1u) & (n->cap - 1u))
-        if (n->slots[k].fc == fc)
-            return &n->slots[k];
-    return (struct fsck_name *)0;
+    return names_look(n, fc, &link);
 }
 
-static void names_put(struct fsck_names *n, const struct fsck_name *name)
-{
-    uint32_t k = names_hash(name->fc, n->cap);
-
-    while (n->slots[k].gen == n->gen)
-        k = (k + 1u) & (n->cap - 1u);
-    n->slots[k] = *name;
-    n->used++;
-}
-
-/* Record the name at `loc` of the chain at `fc` (not yet in the table). -1 when the table
- * could not grow. Kept at most half full, so every probe ends at a free slot. */
+/* Record the name at `loc` of the chain at `fc` (not yet in the tree). -1 when the tree could
+ * not grow. */
 static int names_add(struct fsck_names *n, uint32_t fc, const struct fat32_dirent_loc *loc)
 {
-    struct fsck_name name;
+    struct fsck_name *name;
+    uint32_t *link;
 
-    if ((n->used + 1u) * 2u > n->cap) {
-        struct fsck_names grown = { (struct fsck_name *)0, n->cap ? n->cap * 2u : 256u, 0, 0, n->gen };
-        uint32_t k;
+    if (n->used == n->cap) {
+        uint32_t pages = n->pages ? n->pages * 2u : NAMES_PAGES;
+        struct fsck_name *grown = (struct fsck_name *)pmm_alloc_run(pages);
 
-        grown.pages = (grown.cap * (uint32_t)sizeof(struct fsck_name) + 4095u) / 4096u;
-        grown.slots = (struct fsck_name *)pmm_alloc_run(grown.pages);
-        if (!grown.slots)
+        if (!grown)
             return -1;
-        __builtin_memset(grown.slots, 0, (uint64_t)grown.pages * 4096u);
-        for (k = 0; k < n->cap; k++)
-            if (n->slots[k].gen == n->gen)
-                names_put(&grown, &n->slots[k]);
-        if (n->slots)
+        if (n->slots) {
+            __builtin_memcpy(grown, n->slots, n->used * sizeof(*grown));
             pmm_free_run(n->slots, n->pages);
-        *n = grown;
+        }
+        n->slots = grown;
+        n->pages = pages;
+        n->cap = pages * 4096u / (uint32_t)sizeof(*grown);
     }
-    name.fc = fc & 0x0FFFFFFFu;
-    name.gen = n->gen & 0x1FFFFFFFu;
-    name_set_place(&name, loc);
-    names_put(n, &name);
+    if (!names_look(n, fc, &link) && link)
+        *link = n->used;
+    name = &n->slots[n->used++];
+    name->fc = fc;
+    name->below[0] = name->below[1] = 0;
+    name_set_place(name, loc);
     return 0;
 }
 
@@ -434,7 +428,6 @@ static int names_add(struct fsck_names *n, uint32_t fc, const struct fat32_diren
 static void names_next_dir(struct fsck_names *n)
 {
     n->used = 0;
-    n->gen++;
 }
 
 /* The long-name slot at `offset` of `cluster`, as the walk passes it: the run so far. */
@@ -469,7 +462,7 @@ static int name_entry(struct fat32_volume *vol, const struct fsck_name *name, st
 {
     struct fsck_run run = { 0, 0, 0, { 0, 0, 0 } };
     uint32_t cluster = name->cluster, n;
-    uint32_t i = (name->index_lo | (uint32_t)name->index_mid << 4 | (uint32_t)name->index_hi << 8) * 32u;
+    uint32_t i = name->index * 32u;
     uint8_t buf[512];
 
     for (n = 0; n <= FAT32_LFN_MAX_ENTRIES; n++, i += 32u) {
@@ -780,7 +773,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     uint8_t *cluster_buf;
     uint8_t *dir_seen;   /* first clusters of the directories walked */
     uint8_t *dir_chain;  /* every cluster of the directory chains walked */
-    struct fsck_names names = { (struct fsck_name *)0, 0, 0, 0, 1u };
+    struct fsck_names names = { (struct fsck_name *)0, 0, 0, 0 };
     uint32_t seen_pages = ((max_cluster + 7u) / 8u + 4095u) / 4096u;
     uint32_t pmm_pages = 0;
     uint32_t cross_links = 0;

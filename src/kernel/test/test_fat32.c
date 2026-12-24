@@ -9474,6 +9474,109 @@ static void test_fat32_owed_name_costs_no_directory_walk(void)
     fx.watch_calls = 0;
     TEST_ASSERT_EQ(fat32_dir_run_still_owed(fx.vol, &at), 0, "the name is whole");
     TEST_ASSERT_EQ(fx.watch_calls, 1u, "from one look at its slots and its entry");
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_name_still_owed(fx.vol, i, cluster_to_sector(fx.vol, i), at.byte_offset, at.de.name), 0,
+                   "nor is it owed");
+    TEST_ASSERT_EQ(fx.watch_calls, 1u, "from one look too");
+    fx_close(&fx);
+}
+
+/* Puts on the disk a full directory NAME of `clusters` clusters, the second at 200 and each `step`
+ * after the one before, of files F0000 on: empty, or of one cluster each from `files` on. */
+static void fx_plant_large_dir(struct fx_volume *fx, const char *name, uint32_t clusters, uint32_t step,
+                               uint32_t files)
+{
+    uint32_t *fat1 = (uint32_t *)&fx->disk[FX_RESERVED * 512u];
+    uint32_t *fat2 = (uint32_t *)&fx->disk[(FX_RESERVED + FX_FAT_SECTORS) * 512u];
+    uint32_t at, k, i, n = 0;
+
+    fat32_create_dir_vol(fx->vol, FX_ROOT_CLUSTER, name);
+    at = fx_cluster_of(fx->vol, FX_ROOT_CLUSTER, name);
+    TEST_ASSERT(at != 0u && scache_flush_all(fx->vol) == 0, "a directory on the device");
+    scache_invalidate(fx->vol);
+    for (k = 0; k < clusters; k++) {
+        struct fat32_dir_entry *de =
+            (struct fat32_dir_entry *)&fx->disk[cluster_to_sector(fx->vol, at) * 512u];
+        uint32_t next = k + 1u < clusters ? 200u + k * step : 0x0FFFFFFFu;
+
+        for (i = k ? 0u : 2u; i < FX_DIR_ENTRIES; i++, n++) {
+            memset(&de[i], 0, sizeof(de[i]));
+            memcpy(de[i].name, "F0000      ", 11);
+            de[i].name[1] = (uint8_t)('0' + n / 1000u);
+            de[i].name[2] = (uint8_t)('0' + n / 100u % 10u);
+            de[i].name[3] = (uint8_t)('0' + n / 10u % 10u);
+            de[i].name[4] = (uint8_t)('0' + n % 10u);
+            de[i].attr = FAT32_ATTR_ARCHIVE;
+            if (files) {
+                de[i].first_cluster_lo = (uint16_t)(files + n);
+                de[i].file_size = 512u;
+                fat1[files + n] = fat2[files + n] = 0x0FFFFFFFu;
+            }
+        }
+        fat1[at] = fat2[at] = next;
+        at = next;
+    }
+}
+
+/* The cluster before a name's is looked for once in the FAT chain of its directory, not on every
+ * write, while another name with the same checksum is owed. */
+static void test_fat32_cluster_before_a_name_is_remembered(void)
+{
+    enum { CLUSTERS = 31, STEP = 128, LAST = 200 + (CLUSTERS - 2) * STEP };     /* each link in its own sector */
+    struct fx_volume fx;
+    struct fat32_dirent_loc at;
+    uint8_t buf[512];
+    uint32_t sub, i;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a long name");
+    fx_plant_large_dir(&fx, "SUB", CLUSTERS, STEP, 0u);
+    memcpy(&fx.disk[cluster_to_sector(fx.vol, LAST) * 512u], "1Y      TXT", 11);
+    sub = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    fx_one_landed(&fx, at.run_cluster, at.run_offset);
+    TEST_ASSERT(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "Long name.txt", "LONGNA~1.TXT", 0u) != 0,
+                "a rename that cannot put the long name back");
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
+    for (i = 0; i < 2u; i++) {
+        uint32_t k;
+
+        for (k = 0; k < SCACHE_SLOTS; k++)      /* the cache keeps no sector of the FAT */
+            TEST_ASSERT_EQ(fat32_read_sector(fx.vol, cluster_to_sector(fx.vol, 3000u + k), buf), 0, "read");
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(fat32_name_still_owed(fx.vol, sub, cluster_to_sector(fx.vol, LAST), 0u,
+                                             (const uint8_t *)"1Y      TXT"), 0, "the other name is not owed");
+        TEST_ASSERT(i == 0 ? fx.watch_calls >= CLUSTERS - 2u : fx.watch_calls <= 1u, "the chain is walked once");
+    }
+    fx_close(&fx);
+}
+
+/* Two names of one file far apart in a directory of more names than the first pages of the
+ * repair's list hold: the repair still finds the first of them. */
+static void test_fat32_fsck_two_names_in_a_large_directory(void)
+{
+    enum { CLUSTERS = 70, LAST = 200 + CLUSTERS - 2 };
+    struct fx_volume fx;
+    struct fat32_dir_entry *second;
+    struct fat32_dirent_loc at;
+    uint32_t sub;
+
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_plant_large_dir(&fx, "SUB", CLUSTERS, 1u, 1000u);
+    sub = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    second = (struct fat32_dir_entry *)&fx.disk[(cluster_to_sector(fx.vol, LAST) + 1u) * 512u] - 1;
+    ((uint32_t *)&fx.disk[FX_RESERVED * 512u])[second->first_cluster_lo] = 0;
+    ((uint32_t *)&fx.disk[(FX_RESERVED + FX_FAT_SECTORS) * 512u])[second->first_cluster_lo] = 0;
+    second->first_cluster_lo = 1000u;           /* the file of F0000 */
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "repaired");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, sub, "F0000", &at) == 1, fat32_dir_lookup(fx.vol, sub, "F1117", &at) != 1,
+                   "one of the two names is left");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, sub, "F1116", &at), 1, "and every other");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "with nothing more to repair");
     fx_close(&fx);
 }
 
@@ -16743,6 +16846,10 @@ void test_register_fat32(void)
                             test_fat32_owed_name_costs_no_directory_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an overwrite asks for the name once",
                             test_fat32_overwrite_asks_for_the_name_once, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the cluster before a name is remembered",
+                            test_fat32_cluster_before_a_name_is_remembered, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck finds two names in a large directory",
+                            test_fat32_fsck_two_names_in_a_large_directory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an online repair sees no hidden name",
                             test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",

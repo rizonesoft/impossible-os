@@ -37,7 +37,7 @@ ALLOWED = {
         "fat32_read_dir_sectors", "fat32_read_sectors_multi", "fat32_write_sectors_multi",
         # the cache writing its own bytes, and asking what the disk has after a failure
         "scache_evict", "scache_write_back", "scache_flush_watch", "scache_invalidate",
-        "scache_after_failure", "scache_entries_still_owed", "scache_long_name_owed",
+        "scache_after_failure", "scache_entries_still_owed",
         # a sector that is not in the cache, by two reads that agree
         "fat32_fat_entry_snap",
         # the marker's sector, written before anything else is
@@ -53,7 +53,7 @@ ALLOWED = {
 
 # These only look at the disk: any other direct call in them is a finding too.
 PROVED_READ_ONLY = {"fat32_compare_repair_fats", "fat32_fat_entry_snap", "scache_entries_still_owed",
-                    "scache_long_name_owed", "dir_name_owed"}
+                    "dir_name_owed"}
 
 
 def strip_comments(text: str) -> str:

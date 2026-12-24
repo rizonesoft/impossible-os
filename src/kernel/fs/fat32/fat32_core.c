@@ -708,24 +708,17 @@ int scache_entries_still_owed(struct fat32_volume *vol, uint32_t sector, uint32_
 
 int scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum)
 {
-    uint8_t disk[512];
     uint32_t i, at;
 
     for (i = 0; i < SCACHE_SLOTS; i++) {
         const scache_entry_t *e = &vol->cache[i];
-        int read = 0;
 
         if (!e->valid || !e->dir || !e->dirty || e->dirty == SCACHE_MEMORY_ONLY)
             continue;
         for (at = 0; at < 512u; at += 32u) {
             const uint8_t *slot = &e->data[at];
 
-            if (slot[0] == 0x00 || slot[0] == 0xE5 || slot[11] != FAT32_ATTR_LFN || slot[13] != sum)
-                continue;
-            if (!read && fat32_read_proved(vol, e->sector, 1u, disk) != 0)
-                return 1;
-            read = 1;
-            if (__builtin_memcmp(slot, &disk[at], 32) != 0)
+            if (slot[0] != 0x00 && slot[0] != 0xE5 && slot[11] == FAT32_ATTR_LFN && slot[13] == sum)
                 return 1;
         }
     }

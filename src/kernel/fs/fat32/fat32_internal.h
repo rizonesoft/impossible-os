@@ -339,6 +339,10 @@ struct fat32_volume {
     scache_entry_t      cache[SCACHE_SLOTS];
     uint32_t            cache_access;
     uint32_t            cache_retry;        /* the slot an ordinary flush starts at */
+    /* The cluster before `cluster` in the directory `dir`, as a walk of its FAT chain last found
+     * it (a place is its cluster's number modulo the count). Used only while its link still says so. */
+#define FAT32_DIR_BEFORE 8u
+    struct { uint32_t dir, cluster, before; } dir_before[FAT32_DIR_BEFORE];
     /* FSInfo state */
     uint32_t            fsinfo_free_count;
     /* 1 while fsinfo_free_count was counted from the FAT (a scan or fsck) and
@@ -430,9 +434,9 @@ void     scache_told(struct fat32_volume *vol, uint32_t sector);
 int      scache_sector_owed(struct fat32_volume *vol, uint32_t sector);
 /* 1 when a FAT sector is not yet written. */
 int      scache_fat_owed(const struct fat32_volume *vol);
-/* 1 when a live long-name slot in the cache with the checksum `sum` is not on the device. The
- * slot may be another file's with the same checksum: a filter, which costs no device I/O while
- * nothing is owed. */
+/* 1 when a directory sector not known to be on the device has a live long-name slot with the
+ * checksum `sum`. The slot may be another file's, or may be on the device: a filter, which costs
+ * no device I/O. */
 int      scache_long_name_owed(const struct fat32_volume *vol, uint8_t sum);
 /* scache_keep_in_memory for one sector: lookups go on seeing its bytes, and no flush counts it. */
 void     scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector);

@@ -986,13 +986,21 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
 static uint32_t dir_cluster_before(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster)
 {
     uint32_t left = FAT32_DIR_INDEX_NAMES / (vol->bpb.sectors_per_cluster * 16u);
+    const uint32_t place = cluster % FAT32_DIR_BEFORE;
     uint32_t at = dir_cluster, next;
 
+    if (vol->dir_before[place].cluster == cluster && vol->dir_before[place].dir == dir_cluster &&
+        fat32_next_cluster_checked(vol, vol->dir_before[place].before, &next) == 0 && next == cluster)
+        return vol->dir_before[place].before;
     for (; at != cluster && left != 0; left--) {
         if (fat32_next_cluster_checked(vol, at, &next) != 0 || next < 2 || next >= FAT32_EOC)
             return 0;
-        if (next == cluster)
+        if (next == cluster) {
+            vol->dir_before[place].cluster = cluster;
+            vol->dir_before[place].dir = dir_cluster;
+            vol->dir_before[place].before = at;
             return at;
+        }
         at = next;
     }
     return 0;
@@ -1049,12 +1057,10 @@ int fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32
     const uint32_t from_data = sector - cluster_to_sector(vol, 2u);
     struct fat32_dirent_loc at = { 0 }, own;
 
-    if (scache_entries_still_owed(vol, sector, offset, 1u))
-        return 1;
     if (!scache_long_name_owed(vol, fat32_lfn_checksum(sfn)))
-        return 0;
-    /* A slot like this file's is owed. Its own run, before its entry in its directory, tells
-     * whether it is this file's. */
+        return scache_entries_still_owed(vol, sector, offset, 1u);
+    /* A slot like this file's may be owed. Its own run, before its entry in its directory, tells
+     * whether it is this file's; it is compared together with the entry. */
     at.cluster = from_data / vol->bpb.sectors_per_cluster + 2u;
     at.byte_offset = from_data % vol->bpb.sectors_per_cluster * 512u + offset;
     if (dir_run_before(vol, dir_cluster, sfn, &at))
