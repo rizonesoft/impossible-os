@@ -346,15 +346,15 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
                 continue;
             }
             klog(LOG_WARN, "fat32", "FAT mismatch at sector %u -- repairing FAT2", (uint64_t)(s + k));
-            if (fat32_dev_write(vol, fat2_base + s + k, 1, buf1 + k * 512u) != 0) {
+            /* The cache takes the new bytes too: a copy it kept would be written back whole with
+             * the next change of a neighbour, and undo this. */
+            if (fat32_write_sectors_multi(vol, fat2_base + s + k, 1, buf1 + k * 512u) != 0) {
                 klog(LOG_WARN, "fat32", "FAT2 repair write failed at sector %u", (uint64_t)(s + k));
                 unrepaired++;
                 if (flags & FAT32_CMP_STOP) {
                     unreadable = 1;     /* the comparison ends here, incomplete */
                     break;
                 }
-            } else {
-                __atomic_store_n(&vol->dirty_since_sync, 1, __ATOMIC_RELEASE);
             }
         }
         if (unreadable && (flags & FAT32_CMP_STOP))

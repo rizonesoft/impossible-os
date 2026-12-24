@@ -9217,6 +9217,37 @@ static void test_fat32_wrong_read_hides_no_mismatch(void)
     fx_close(&fx);
 }
 
+/* The cache holds the second copy of a FAT sector as it was before a repair. A change of a neighbour
+ * after the repair writes that sector whole, and does not bring the old bytes back. */
+static void test_fat32_mirror_repair_reaches_the_cache(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint8_t *fat1, *fat2;
+    uint32_t cluster;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fat1 = fx.disk + FX_RESERVED * 512u;
+    fat2 = fat1 + FX_FAT_SECTORS * 512u;
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT(fx_populated(&fx, &root, "KEEP.TXT", 0u) != NULL, "a file");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "handed over");
+    cluster = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT");
+    memset(fat2 + cluster * 4u, 0, 4u);
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, FX_RESERVED + FX_FAT_SECTORS, fx.vol->sector_buf), 0,
+                   "the old second copy is in the cache");
+    TEST_ASSERT_EQ(fat32_run_fsck(fx.vol, 1), 0, "a repair settles it");
+    TEST_ASSERT_EQ(memcmp(fat1, fat2, FX_FAT_SECTORS * 512u), 0, "on the disk");
+    TEST_ASSERT(fx_populated(&fx, &root, "NEXT.TXT", 0u) != NULL, "a neighbour changes");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "and is handed over");
+    TEST_ASSERT_EQ(memcmp(fat1, fat2, FX_FAT_SECTORS * 512u), 0, "both copies still agree");
+    fx_close(&fx);
+}
+
 /* An overwrite beside a directory sector the device refuses: its own chain is freed, and once
  * the device is well the volume shuts down clean. */
 static void test_fat32_replace_asks_no_repair_for_others(void)
@@ -16441,6 +16472,8 @@ void test_register_fat32(void)
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: a wrong read hides no mismatch", test_fat32_wrong_read_hides_no_mismatch,
                             TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a mirror repair reaches the cache",
+                            test_fat32_mirror_repair_reaches_the_cache, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",
