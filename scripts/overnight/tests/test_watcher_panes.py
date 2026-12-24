@@ -382,6 +382,22 @@ FAKE_BOX_STUCK = FAKE_BOX.replace('buf = "" if c in "\\r\\n" else buf + c',
                                   'buf = buf if c in "\\r\\n" else buf + c', 1)    # busy: Enter never clears it
 FAKE_BOX_DRAFT = FAKE_BOX.replace('buf = ""', 'buf = "my own draft"', 1)
 FAKE_BOX_TRUNCATING = FAKE_BOX.replace('else buf + c', 'else (buf + c)[:12]', 1)   # keeps only part of the steer
+FAKE_BOX_DRAWS_LATE = """import os, select, sys, time, tty
+R = {rule!r}
+tty.setraw(0)
+buf, whole_at = "", 0
+def draw():
+    shown = buf if time.time() >= whole_at else buf[:12]
+    sys.stdout.write("\\x1b[2J\\x1b[H" + R + "\\r\\n" + "\\u276f " + shown + "\\r\\n" + R + "\\r\\n")
+    sys.stdout.flush()
+draw()
+while True:
+    if select.select([0], [], [], 0.2)[0]:
+        c = os.read(0, 1).decode(errors="ignore")
+        whole_at = whole_at or time.time() + 3                 # a busy PC: the first part at once, the rest 3 s later
+        buf = "" if c in "\\r\\n" else buf + c
+    draw()
+"""
 FAKE_MENU = """import os, sys, tty
 tty.setraw(0)
 sys.stdout.write({rule!r} + "\\r\\n\\u276f 1. Yes\\r\\n  2. No\\r\\n" + {rule!r} + "\\r\\n")
@@ -555,6 +571,13 @@ def test_a_box_holding_an_operator_s_draft_gets_nothing_typed(tmp_path, servers)
     r = _steer(tmp_path, root)
     assert r.returncode == 1 and "nothing typed" in r.stderr, r.stderr + r.stdout
     assert not (root / ".claude/overnight/watcher/steering.log").exists()
+
+
+def test_a_steer_drawn_in_parts_is_submitted_once_it_stands_whole(tmp_path, servers):
+    """2026-12-24: on a busy PC the box held a part of the steer after one second and all of it a little later."""
+    root = _fake_claude(tmp_path, servers("steerl"), FAKE_BOX_DRAWS_LATE)
+    r = _steer(tmp_path, root, message="a steer that is drawn late")
+    assert r.returncode == 0 and "delivered to mechanics" in r.stdout, r.stderr + r.stdout
 
 
 def test_a_steer_that_does_not_land_whole_is_left_unsubmitted(tmp_path, servers):
