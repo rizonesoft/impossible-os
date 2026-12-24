@@ -15,6 +15,17 @@ import review_pin as rp  # noqa: E402
 GOOD = (REPO / ".conclave/reviewers.toml").read_text()
 
 
+@pytest.fixture
+def tmp_path():
+    """A short folder: under pytest's own long one a pass directory would be made in the folder for long bases
+    (scripts/lib/pass-dir.sh), and the checks here of reviews/.cp would look at a place nothing is made in."""
+    import shutil
+    import tempfile
+    made = pathlib.Path(tempfile.mkdtemp(prefix="rp", dir="/tmp"))
+    yield made
+    shutil.rmtree(made, ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
 def _own_git_config(monkeypatch):
     """Every git these tests start, directly or through the dispatchers, reads no config of the operator's:

@@ -4,9 +4,11 @@ suite: its own tests, and the dispatcher driving the REAL companion against upst
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -35,7 +37,6 @@ def _run(argv, **kw):
 def test_the_companion_effort_tests_pass(tmp_path):
     # Under the descendant-reaping supervisor: a stalled test's detached broker and app-server are outside its
     # process group, and a timeout here must end them too (round review, 2026-11-23).
-    import shlex
     limiter = REPO / "scripts/overnight/review_runtime_limit.py"
     command = "exec node --test " + shlex.quote(str(VENDOR / "tests/effort.test.mjs"))
     # Its helpers make folders and leave them: they go with this test's own.
@@ -58,7 +59,7 @@ def _marked(prefix):
     return found
 
 
-def test_a_real_pass_applies_its_effort_and_leaves_nothing_behind(tmp_path):
+def test_a_real_pass_applies_its_effort_and_leaves_nothing_behind(tmp_path, request):
     """The dispatcher's default companion against the upstream fake app-server: the pin's effort reaches turn/start,
     and with TMPDIR inside the checkout the pass leaves no file there and no process of its plugin data running
     (round review, 2026-11-23: the broker's cxc-* directory and log survived and changed the candidate)."""
@@ -88,7 +89,9 @@ def test_a_real_pass_applies_its_effort_and_leaves_nothing_behind(tmp_path):
                                  'next_steps: ["LENS plan: clean", "HIGHEST: none"]'))
     inside = repo / "scratch"
     inside.mkdir()
-    reviews = tmp_path / "reviews"
+    # Short, so the pass folder is made here, where the checks below look, and not in the folder for long bases.
+    reviews = pathlib.Path(tempfile.mkdtemp(prefix="r", dir="/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(reviews, ignore_errors=True))
     env = {k: v for k, v in os.environ.items()
            if k not in ("CODEX_COMPANION_PATH", "CODEX_COMPANION_ACCEPTS_EFFORT",
                         "CODEX_COMPANION_APP_SERVER_ENDPOINT")}
@@ -104,12 +107,37 @@ def test_a_real_pass_applies_its_effort_and_leaves_nothing_behind(tmp_path):
     assert receipt.get("pass_checked") is True and receipt.get("rc") == 0, receipt
     assert pathlib.Path(receipt["logFile"] + ".done").read_text().strip() == "0"
     assert not any(inside.iterdir()), list(inside.iterdir())
-    assert not list(reviews.glob(".cp/[0-9]*")), list(reviews.iterdir())
+    assert not list(reviews.glob(".cp/[0-9]*")), list(reviews.glob(".cp/*"))
     for _ in range(40):
         if not _marked(str(reviews)):
             break
         time.sleep(0.05)
     assert not _marked(str(reviews)), "a process of the pass's companion outlived it"
+
+
+def test_a_pass_folder_leaves_room_for_its_socket(tmp_path):
+    """A socket path above 107 bytes is cut without an error, and the socket then stood beside the pass folder, where no
+    cleanup looked. A base that is short enough is used as it is; a longer one gets a short folder of this user's own. The widest pid decides, never the owner's."""
+    lib = REPO / "scripts/lib/pass-dir.sh"
+    tail = "/cxc-XXXXXX/broker.sock"
+    pid = str(os.getpid())          # a live owner: another pass sweeps the folders of one that is gone
+    room = 107 - len("/.cp/4194304.XXXXXX" + tail)
+    top = pathlib.Path(tempfile.mkdtemp(prefix="p", dir="/tmp"))
+    try:
+        for extra, own in ((0, True), (1, False)):
+            base = top / ("b" * (room + extra - len(str(top)) - 1))
+            base.mkdir()
+            done = _run(["bash", "-c", f'. {shlex.quote(str(lib))}; new_pass_dir "$1" "$2"', "t", str(base), pid],
+                        cwd=str(tmp_path), env=dict(os.environ))
+            assert done.returncode == 0, done.stderr
+            made = pathlib.Path(done.stdout.strip())
+            try:
+                assert made.is_dir() and (base in made.parents) is own, made
+                assert len(str(made) + tail) <= 107, made
+            finally:
+                made.rmdir()
+    finally:
+        shutil.rmtree(top)
 
 
 def test_a_pass_folder_goes_even_when_its_first_removal_fails(tmp_path):

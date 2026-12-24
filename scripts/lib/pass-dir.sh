@@ -5,8 +5,13 @@
 # user, not a link) and uses for nothing else. The sweep removes entries there whose owner process is gone and
 # never looks anywhere else, so no caller-chosen BASE (a reviews directory set to /tmp, a TMPDIR) can expose
 # another program's files to it (round reviews, 2026-11-23: a sweep of TMPDIR, then of a reviews directory set to
-# /tmp, could delete an operator's own directory). The names are short: a pass's broker socket,
-# <pass>/cxc-XXXXXX/broker.sock, must stay under the 108-byte Unix limit.
+# /tmp, could delete an operator's own directory).
+#
+# A pass's broker socket, <pass>/cxc-XXXXXX/broker.sock, has to fit the 107 bytes of a Unix socket path. A longer one is
+# cut there without an error: on 2026-12-24 the cut fell inside the pass directory's own name, so the socket was made
+# beside that directory and outlived it. A BASE too long for the socket is replaced by a short one of this user's own.
+PASS_SOCKET_MAX=107
+PASS_SOCKET_TAIL="/cxc-XXXXXX/broker.sock"
 
 # Print BASE/.cp once it is proven ours: owned by this user, not a link, and carrying the marker file
 # .codex-dispatch-passes (written when this helper made it, or when it adopts an empty one).
@@ -51,8 +56,15 @@ sweep_pass_dirs() {
 
 # Make and print a new pass directory under BASE owned by OWNER_PID (default: this shell), sweeping first.
 new_pass_dir() {
-    local parent
-    parent="$(pass_dir_parent "$1")" || return 1
+    local LC_ALL=C parent base="$1" longest
+    # The widest pid Linux gives (7 digits), whatever this one is: a base has one place, so the next pass sweeps there.
+    longest="$1/.cp/4194304.XXXXXX$PASS_SOCKET_TAIL"
+    if [ "${#longest}" -gt "$PASS_SOCKET_MAX" ]; then
+        base="/tmp/codex-passes-$UID"
+        mkdir -m 700 -- "$base" 2>/dev/null
+        [ -d "$base" ] && [ ! -L "$base" ] && [ -O "$base" ] || return 1
+    fi
+    parent="$(pass_dir_parent "$base")" || return 1
     sweep_pass_dirs "$parent"
     mktemp -d "$parent/${2:-$$}.XXXXXX"
 }
