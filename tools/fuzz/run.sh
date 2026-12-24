@@ -4,7 +4,8 @@
 # Each target is the kernel's or loader's own source compiled for the host with
 # libFuzzer + AddressSanitizer + UndefinedBehaviorSanitizer. A crash, a read
 # past the input or undefined behaviour stops the target and leaves the
-# reproducer under the output directory.
+# reproducer under the output directory, which this run then keeps and names.
+# A run that finds nothing removes it; FUZZ_OUT names one that always stays.
 #
 #   bash tools/fuzz/run.sh                    every target, 20 s each
 #   FUZZ_SECONDS=600 bash tools/fuzz/run.sh   a longer soak
@@ -16,7 +17,6 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$REPO_ROOT/tools/fuzz"
-OUT="${FUZZ_OUT:-${TMPDIR:-/tmp}/impossible-os-fuzz}"
 SECONDS_EACH="${FUZZ_SECONDS:-20}"
 CLANG="${FUZZ_CC:-clang-19}"
 
@@ -91,12 +91,19 @@ build_target() {
 }
 ALL_TARGETS="url boot_entries boot_conf security_descriptor pe elf eif fat32 registry_hive utest_klog_attr tcg_evlog"
 
-mkdir -p "$OUT"
+KEEP=1
+if [ -n "${FUZZ_OUT:-}" ]; then
+    OUT="$FUZZ_OUT"; mkdir -p "$OUT"
+else
+    OUT="$(mktemp -d -t impossible-os-fuzz.XXXXXX)"
+    trap '[ "$KEEP" = 1 ] && echo "fuzz: kept $OUT" >&2 || rm -rf -- "${OUT:?}"' EXIT
+fi
 
 if [ "${1:-}" = "--repro" ]; then
     [ $# -eq 3 ] || { echo "usage: run.sh --repro <target> <file>" >&2; exit 2; }
     build_target "$2"
-    exec "$OUT/$2" "$3"
+    "$OUT/$2" "$3"; KEEP=0
+    exit 0
 fi
 
 TARGETS="${*:-$ALL_TARGETS}"
@@ -145,4 +152,5 @@ for t in $TARGETS; do
         done
     fi
 done
+KEEP="$FAILED"
 exit "$FAILED"

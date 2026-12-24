@@ -1353,8 +1353,9 @@ _tt_nested_fail_detail() {
     # The lines that name the defect. Bounded so a cascade cannot flood the push
     # log; the file above carries everything.
     # A traceback's `File` lines are kept too: on 2026-12-04 a CI-only IndexError in the site suite was reported
-    # with no location, and the full log stayed in the runner's container.
-    printf '%s\n' "$out" | grep -E '^[[:space:]]*\[FAIL\]|(^|[[:space:]])FAIL[: ]|rc=13[0-9]|Traceback|Error:|^[[:space:]]*File "' \
+    # with no location, and the full log stayed in the runner's container. So is what a suite left behind
+    # (scripts/clean_tmp.py): on 2026-12-24 a clean fuzz run failed there with no reason shown.
+    printf '%s\n' "$out" | grep -E '^[[:space:]]*\[FAIL\]|(^|[[:space:]])FAIL[: ]|rc=13[0-9]|Traceback|Error:|^clean-tmp: |^[[:space:]]*File "' \
         | grep -vE '^\[test_build(:[a-z_]+)?\] |\[PASS\]' | head -20 | sed 's/^/    | /'
 }
 
