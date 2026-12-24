@@ -165,6 +165,8 @@ struct vfs_ops {
     int      (*open)(struct vfs_node *node, uint32_t flags);
     int      (*close)(struct vfs_node *node);
     int      (*read)(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer);
+    /* As read, and the file does not note that it was read; NULL where a read notes nothing. */
+    int      (*read_quiet)(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer);
     int      (*write)(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8_t *buffer);
     struct vfs_node *(*finddir)(struct vfs_node *node, const char *name);
     int      (*create)(struct vfs_node *parent, const char *name, uint8_t type);
@@ -345,6 +347,9 @@ static inline int vfs_offset_ok(uint64_t offset)
 
 /* Read from an open file */
 int vfs_read(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer);
+
+/* As vfs_read, and the time of the last read stays as it was (Linux's O_NOATIME). */
+int vfs_read_quiet(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer);
 
 /* Write to an open file */
 int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8_t *buffer);

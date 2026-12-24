@@ -72,7 +72,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 
 | Done | Section       | Deliverable                                                       | Needs | Items |
 | :--: | ------------- | ----------------------------------------------------------------- | ----- | ----: |
-| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    87 |
+| [/]  | `D02 T35 §10` | The Cost of Saving and Loading a Hive                             | none  |    90 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none  |     3 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=cecc960ab48ff9cf0e1cfeb1907c2582d77d5ca7837f69266be0d778a0563cdf -->
+<!-- track: end sha256=3e6a004a947b3f1613f72157c93fee2d6f39118304a28966cea3ae9c64cd71da -->

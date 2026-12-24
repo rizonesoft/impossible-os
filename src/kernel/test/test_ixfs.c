@@ -5809,6 +5809,14 @@ static void test_ixfs_read_is_no_write(void)
             (void)vfs_read(n, 0, 100u, data);
             TEST_ASSERT(vfs_flush(n) == 0 && m.writes == before,
                         "and a read after a write time in the past writes nothing");
+            TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, (const filetime_t *)0, &late) == 0 &&
+                            vfs_flush(n) == 0, "its last read long ago again");
+            before = m.writes;
+            TEST_ASSERT(vfs_read_quiet(n, 0, 100u, data) == 100 && vfs_flush(n) == 0 && m.writes == before &&
+                            vfs_stat(file, &st) == 0 && st.atime == late.seconds,
+                        "a quiet read notes no time and writes nothing");
+            TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, (const filetime_t *)0,
+                                          &(filetime_t){ now }) == 0 && vfs_flush(n) == 0, "and the time as it was");
             vol->test_write_fail_in = 1u;
             TEST_ASSERT(n->ops->set_times(n, (const filetime_t *)0, &late, (const filetime_t *)0) != 0 &&
                             vfs_stat(file, &st) == 0 && st.mtime == at.seconds,
@@ -7766,6 +7774,109 @@ static void test_hive_writes_one_rule(void)
     if (k) {
         (void)RegCloseKey(k);
         TEST_ASSERT_EQ(RegDeleteKey(HKEY_LOCAL_MACHINE, "OneRuleTest"), ERROR_SUCCESS, "cleanup");
+    }
+    (void)vfs_unmount(file[0]);
+    ixfs_mc_release(vol);
+}
+
+static char s_hv_goes[24];
+static uint32_t s_hv_went;
+
+static void ixfs_hv_goes_away(const char *path)
+{
+    if (s_hv_goes[0] && __builtin_strcmp(path, s_hv_goes) == 0) {
+        s_hv_went = vfs_unlink(path) == 0;
+        s_hv_goes[0] = 0;
+    }
+}
+
+/* A save that is refused has changed no file. Way 0, 1: the older or the newer journal goes away
+ * between the two reads of it, which is not a file that was never there. Way 2: the newer journal is
+ * gone, the older has no mark, and the file such a save makes first cannot be made: the older one
+ * gets no mark either, and no file a new time of its last read. The save after it, with nothing in its way, goes on. */
+static void test_hive_refused_save_changes_nothing(void)
+{
+    enum { BLOCKS = 320, FILE_MAX = 65536 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(snap_mem, 3u * FILE_MAX);
+    TEST_SCRATCH_KBUF(buf_mem, FILE_MAX);
+    uint8_t *snap = (uint8_t *)snap_mem, *buf = (uint8_t *)buf_mem;
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    char file[] = "Z:\\g0.HIV", path[3][24], log[24];
+    static const char suffix[3][6] = { "", ".log1", ".log2" };
+    static hive_log_header_t hdr;
+    const uint32_t zero = 0;
+    uint32_t writes = 0, len[3], way, f, e, w;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("hive");
+    TEST_KLOG_SUPPRESS("ixfs");
+    TEST_ASSERT(ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0, "a RAM volume");
+    file[0] = ixfs_hv_letter(vol);
+    if (!file[0]) {
+        TEST_SKIP("no free drive letter");
+        ixfs_mc_release(vol);
+        return;
+    }
+    for (way = 0; way < 3u; way++) {
+        file[4] = (char)('0' + way);
+        for (f = 0; f < 3u; f++) {
+            __builtin_memcpy(path[f], file, sizeof(file));
+            __builtin_memcpy(path[f] + sizeof(file) - 1u, suffix[f], 6);
+        }
+        TEST_ASSERT(ixfs_hv_save(file, 'O') == 0 && ixfs_hv_save(file, 'P') == 0 && ixfs_hv_save(file, 'Q') == 0 &&
+                        ixfs_hv_journal(file, &hdr, log) == 0,
+                    "three saves");
+        e = 0;
+        while (log[e])
+            e++;
+        if (way == 2u)
+            TEST_ASSERT_EQ(vfs_unlink(log), 0, "the newer journal is gone");
+        if (way != 1u)
+            log[e - 1u] = log[e - 1u] == '1' ? '2' : '1';      /* the older journal */
+        if (way == 2u)
+            TEST_ASSERT_EQ(ixfs_hv_write_at(log, (uint32_t)__builtin_offsetof(hive_log_header_t, installed),
+                                            (const uint8_t *)&zero, 4u), 0, "and the older has no mark");
+        for (f = 0; f < 3u; f++)
+            len[f] = ixfs_hv_whole_file(path[f], snap + f * FILE_MAX, FILE_MAX, 0);
+        for (f = 0; f < 3u; f++) {      /* each last read long ago: a read that notes it is a write */
+            struct vfs_node *n = len[f] ? vfs_open(path[f], VFS_O_WRITE) : (struct vfs_node *)0;
+
+            TEST_ASSERT(!len[f] || (n && n->ops->set_times(n, (const filetime_t *)0, (const filetime_t *)0,
+                                                           &(filetime_t){ 5u }) == 0),
+                        "read long ago");
+            vfs_close(n);
+        }
+        TEST_ASSERT_EQ(ixfs_commit(vol), 0, "all of it on the disk");
+        w = m.writes;
+        s_hv_went = 0;
+        if (way == 2u) {
+            registry_test_hive_new_no_memory();
+        } else {
+            __builtin_memcpy(s_hv_goes, log, sizeof(log));
+            registry_test_hive_between_reads(ixfs_hv_goes_away);
+        }
+        TEST_ASSERT(ixfs_hv_save(file, 'R') != 0, "the save is refused");
+        registry_test_hive_between_reads((void (*)(const char *))0);
+        TEST_ASSERT(way == 2u ? m.writes == w : s_hv_went == 1u, "for what this way is about");
+        for (f = 0; f < 3u; f++) {
+            if (way != 2u && __builtin_strcmp(path[f], log) == 0) {
+                TEST_ASSERT_EQ(vfs_name_state(path[f]), VFS_NAME_ABSENT, "the journal that went is not made again");
+                continue;
+            }
+            TEST_ASSERT(ixfs_hv_whole_file(path[f], buf, FILE_MAX, 0) == len[f] &&
+                            __builtin_memcmp(buf, snap + f * FILE_MAX, len[f]) == 0,
+                        "and every other file is as it was");
+        }
+        TEST_ASSERT_EQ(ixfs_hv_save(file, 'R'), 0, "the next save goes on");
+        for (f = 0; f < 3u; f++)
+            (void)vfs_unlink(path[f]);
     }
     (void)vfs_unmount(file[0]);
     ixfs_mc_release(vol);
@@ -11037,6 +11148,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: a refused journal needs the whole checksum table",
                             test_ixfs_refused_journal_needs_the_table, TEST_CAT_FS);
     test_suite_register_cat("Registry hive: one rule for every write", test_hive_writes_one_rule, TEST_CAT_FS);
+    test_suite_register_cat("Registry hive: a refused save changes nothing", test_hive_refused_save_changes_nothing,
+                            TEST_CAT_FS);
     test_suite_register_cat("Registry hive: a read wrong once chooses nothing",
                             test_hive_reads_twice_before_writing_over, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a block on no volume is not read", test_ixfs_no_block_is_not_read, TEST_CAT_FS);

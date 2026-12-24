@@ -70,6 +70,7 @@ uint32_t registry_test_hive_misread(uint32_t nth, uint32_t at)
 
 static void (*s_before_body)(const char *path);
 static void (*s_after_open)(const char *path);
+static void (*s_between_reads)(const char *path);
 
 void registry_test_hive_before_body(void (*fn)(const char *path))
 {
@@ -79,6 +80,11 @@ void registry_test_hive_before_body(void (*fn)(const char *path))
 void registry_test_hive_after_open(void (*fn)(const char *path))
 {
     s_after_open = fn;
+}
+
+void registry_test_hive_between_reads(void (*fn)(const char *path))
+{
+    s_between_reads = fn;
 }
 #define HIVE_WORK(what) registry_test_count_work(what)
 
@@ -281,13 +287,14 @@ static uint32_t hive_log_meaningful(const uint8_t *page, uint32_t used)
 }
 
 /* Read up to LEN bytes of F behind what IMG has, STEP at a time. The last read's result:
- * a read may stop early, and one of no bytes is the end. */
+ * a read may stop early, and one of no bytes is the end. The file does not note it: a save writes
+ * nothing, not that time either, before every read it needs has passed. */
 static int hive_read_on(struct vfs_node *f, hive_image_t *img, uint32_t len, uint32_t step)
 {
     int n = 1;
 
     while (img->have < len && n > 0) {
-        n = vfs_read(f, img->have, step < len - img->have ? step : len - img->have, img->buf + img->have);
+        n = vfs_read_quiet(f, img->have, step < len - img->have ? step : len - img->have, img->buf + img->have);
         if (n > 0) {
             HIVE_WORK_PAGES(img->have, img->have + (uint32_t)n);
             img->have += (uint32_t)n;
@@ -471,7 +478,13 @@ static int hive_read_bytes(const char *path, hive_image_t *img, int mode, uint32
     uint32_t reads;
 
     for (reads = 1; reads < HIVE_READS_MAX && (rc == HIVE_WHOLE || rc == HIVE_NONE); reads++) {
+#ifdef KERNEL_TESTS
+        if (s_between_reads)
+            s_between_reads(path);
+#endif
         next = hive_read_once(path, &again, mode, upto);
+        if (next == HIVE_UNREAD && again.size == 0)
+            again.size = img->size ? img->size : 1u;    /* it opened before, and so was there: hive_set_read */
         if (next == rc && !again.buf == !img->buf && again.size == img->size && again.have == img->have &&
             (!img->buf || __builtin_memcmp(again.buf, img->buf, img->have) == 0)) {
             hive_image_free(&again);
@@ -750,7 +763,7 @@ static int hive_note_read_once(const char *path, hive_note_t *note)
     __builtin_memset(note, 0, sizeof(*note));
     if (hive_open(&f, path, VFS_O_READ) != 0)
         return vfs_name_state(path) == VFS_NAME_ABSENT ? 0 : -1;
-    n = vfs_read(f.node, 0, sizeof(*note), (uint8_t *)note);
+    n = vfs_read_quiet(f.node, 0, sizeof(*note), (uint8_t *)note);
     hive_close(&f);
     if (n == (int)sizeof(*note) && note->magic == HIVE_NOTE_MAGIC &&
         note->checksum == hive_note_sum(note))
@@ -962,7 +975,8 @@ void hive_set_read(hive_set_t *set, const char *path, const char *name, uint32_t
             const uint64_t refused = hive_refused();
             const int state = vfs_name_state(at);
 
-            if (state == VFS_NAME_ABSENT) {
+            /* One that opened and went away since is not a file that was never there. */
+            if (state == VFS_NAME_ABSENT && set->at[c].size == 0) {
                 set->rc[c] = HIVE_NONE;
                 set->absent |= 1u << c;
             } else if (state == VFS_NAME_PRESENT && !set->at[c].buf && set->at[c].size == 0) {
@@ -1562,6 +1576,15 @@ static int hive_write_new(hive_set_t *set, hive_log_header_t *log)
     return rc;
 }
 
+/* Finish the save the main hive of SET holds, by the marks of its journals: 0, or -1, said. */
+static int hive_set_mark(hive_set_t *set)
+{
+    if (hive_set_installed(set) == 0)
+        return 0;
+    klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", set->path);
+    return -1;
+}
+
 /* Write IMG over the files of SET, whose last whole state rests on FROM. LOG has room for a
  * journal of all of IMG; SAME, unless NULL, says which pages of IMG the hive has already; SAFE is
  * what hive_set_safe said. Unless it is safe, IMG is first made durable in a file of its own.
@@ -1592,7 +1615,9 @@ static int hive_set_save(hive_set_t *set, hive_image_t *img, enum hive_copy from
     log->base_checksum = set->at[HIVE_COPY_MAIN].buf ? hive_image_header(&set->at[HIVE_COPY_MAIN])->checksum : 0;
     log->image_len = img->len;
     hive_log_pages(log, img);
-    if (!safe && hive_write_new(set, log) != 0)
+    /* SAME is there when the main hive is the last state: its journals' marks go on after the new
+     * file, so a save that cannot make that file has changed none of the others. */
+    if (!safe && (hive_write_new(set, log) != 0 || (same && hive_set_mark(set) != 0)))
         return -1;
     if (hive_set_aside(set, to) != 0 || (safe && hive_set_aside(set, HIVE_COPY_NEW) != 0))
         return -1;
@@ -1685,13 +1710,12 @@ static int hive_save_once(const char *path, const char *name, hive_image_t *img)
             klog(LOG_ERROR, "hive", "A file of '%s' is another system's or cannot be read; not saved", path);
             rc = -1;
         }
-        if (rc == 0 && found && from == HIVE_COPY_MAIN && hive_set_installed(&set) != 0) {
-            klog(LOG_ERROR, "hive", "The last save of '%s' cannot be finished; not saved", path);
-            rc = -1;
-        }
+        const int safe = rc == 0 && hive_set_safe(&set, found, from);
+
+        if (rc == 0 && found && from == HIVE_COPY_MAIN && (saved || safe))
+            rc = hive_set_mark(&set);
         if (rc == 0 && !saved)
-            rc = hive_set_save(&set, img, from, log, found && from == HIVE_COPY_MAIN ? same : (uint8_t *)0,
-                               hive_set_safe(&set, found, from));
+            rc = hive_set_save(&set, img, from, log, found && from == HIVE_COPY_MAIN ? same : (uint8_t *)0, safe);
         if (log)
             pmm_free_run(log, room);
     }

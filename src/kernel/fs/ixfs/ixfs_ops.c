@@ -50,7 +50,7 @@ static void ixfs_note_read(struct ixfs_volume *vol, struct ixfs_vnode *v)
 }
 
 static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
-                          uint32_t size, uint8_t *buffer)
+                          uint32_t size, uint8_t *buffer, int note)
 {
     struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
     struct ixfs_volume *vol = v->vol;
@@ -72,7 +72,8 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
         uint32_t i;
         for (i = 0; i < size; i++)
             buffer[i] = src[offset + i];
-        ixfs_note_read(vol, v);
+        if (note)
+            ixfs_note_read(vol, v);
         return (int)size;
     }
 
@@ -125,7 +126,7 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
 
     kfree(data_buf);
 
-    if (bytes_read > 0)
+    if (bytes_read > 0 && note)
         ixfs_note_read(vol, v);
 
     return (int)bytes_read;
@@ -379,7 +380,14 @@ static struct ixfs_volume *ixfs_node_vol(struct vfs_node *n)
 static int ixfs_l_read(struct vfs_node *n, uint32_t off, uint32_t sz, uint8_t *b)
 {
     int rc;
-    IXFS_LOCKED(ixfs_node_vol(n), ixfs_file_read(n, off, sz, b));
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_file_read(n, off, sz, b, 1));
+    return rc;
+}
+
+static int ixfs_l_read_quiet(struct vfs_node *n, uint32_t off, uint32_t sz, uint8_t *b)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_file_read(n, off, sz, b, 0));
     return rc;
 }
 
@@ -511,6 +519,7 @@ struct vfs_ops ixfs_file_ops = {
     .open    = ixfs_file_open,
     .close   = ixfs_file_close,
     .read    = ixfs_l_read,
+    .read_quiet = ixfs_l_read_quiet,
     .write   = ixfs_l_write,
     .finddir = (void *)0,
     .create  = (void *)0,

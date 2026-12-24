@@ -981,6 +981,13 @@ int vfs_read(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buf
     return node->ops->read(node, offset, size, buffer);
 }
 
+int vfs_read_quiet(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer)
+{
+    if (node && node->ops && node->ops->read_quiet)
+        return node->ops->read_quiet(node, offset, size, buffer);
+    return vfs_read(node, offset, size, buffer);
+}
+
 /* The node's write_lock. A panic writes its dump with the scheduler stopped
  * and may have interrupted the holder, so it writes without the lock. */
 static int vfs_write_lock(struct vfs_node *node)

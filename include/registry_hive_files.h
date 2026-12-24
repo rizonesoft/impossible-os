@@ -137,6 +137,7 @@ void registry_test_hive_misread_as(const uint8_t *sector);
 void registry_test_hive_before_body(void (*fn)(const char *path));
 /* Each file a hive read opens, once it has its length and before it reads: FN, NULL for none. */
 void registry_test_hive_after_open(void (*fn)(const char *path));
+void registry_test_hive_between_reads(void (*fn)(const char *path));
 void registry_test_count_work(enum reg_work what);
 #endif
 
