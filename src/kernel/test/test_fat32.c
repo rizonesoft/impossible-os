@@ -9119,6 +9119,104 @@ static void test_fat32_repair_first_writes_what_is_owed(void)
     fx_close(&fx);
 }
 
+/* A new name and the old one are both in the device's cache, and only the old one is stored: a
+ * rename whose sync failed, and then a mount. The repair drops the old name. Whatever single
+ * write of it a power cut keeps, the file has one of the two. */
+static void test_fat32_repair_drops_no_only_name(void)
+{
+    uint32_t at, total = 1;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_KLOG_SUPPRESS("fsck");
+    for (at = 0; at < total; at++) {
+        struct fx_volume fx, after;
+        struct fat32_dirent_loc old;
+        struct fat32_file root;
+        uint8_t was[512];
+        uint32_t data, lba;
+
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        TEST_ASSERT_EQ(fx_open(&after), 0, "second view allocated");
+        fx.synced = fx.disk ? (uint8_t *)pmm_alloc_run(fx.disk_pages) : (uint8_t *)0;
+        TEST_ASSERT(fx.synced != NULL, "room for the durable copy");
+        if (!fx.vol || !fx.synced || !after.vol || !after.disk) {
+            if (fx.synced)
+                pmm_free_run(fx.synced, fx.disk_pages);
+            fx_close(&fx);
+            fx_close(&after);
+            return;
+        }
+        fx_root_dir(&fx, &root);
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "HOLE"), 0, "a place before");
+        fx_pad_short(&fx, FX_ROOT_CLUSTER, FX_DIR_ENTRIES - 1u);
+        TEST_ASSERT(fx_populated(&fx, &root, "SRC.TXT", 0u) != NULL, "the file, in the next sector");
+        TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "HOLE"), 0, "the place is free");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT", &old), 1, "found");
+        data = fx_first_cluster(&old);
+        lba = cluster_to_sector(fx.vol, old.cluster) + old.byte_offset / 512u;
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "handed over");
+        TEST_ASSERT_EQ(blkdev_sync(&fx.dev), 0, "and durable");
+        memcpy(after.disk, fx.disk, (size_t)fx.sectors * 512u);
+        memcpy(was, fx.disk + lba * 512u, 512u);
+
+        /* The rename as far as its new name, which no sync has stored. */
+        TEST_ASSERT_EQ(fat32_rename_vol(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT", "NEW.TXT", 0u), 0, "renamed");
+        memcpy(fx.disk + lba * 512u, was, 512u);
+        memcpy(fx.synced, after.disk, (size_t)fx.sectors * 512u);
+        fx_cold(&fx);
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "NEW.TXT"), data, "both names are there");
+        TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SRC.TXT"), data, "for one file");
+
+        fx.early = after.disk;
+        fx.early_at = at;
+        fx.writes = 0;
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair settles it");
+        total = fx.writes;
+        fx.early = (uint8_t *)0;
+        TEST_ASSERT_EQ(fat32_fsck(after.vol, 1), 0, "and again after a power cut");
+        TEST_ASSERT((fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "NEW.TXT") == data) !=
+                        (fx_cluster_of(after.vol, FX_ROOT_CLUSTER, "SRC.TXT") == data),
+                    "with the file under one name");
+        pmm_free_run(fx.synced, fx.disk_pages);
+        fx.synced = (uint8_t *)0;
+        fx_close(&fx);
+        fx_close(&after);
+    }
+    TEST_ASSERT(total != 0, "the repair wrote");
+}
+
+/* The second copy of the FAT is behind, and one read of the first gives the same old bytes: that
+ * read hides the difference from no repair. */
+static void test_fat32_wrong_read_hides_no_mismatch(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint8_t old[512];
+    uint8_t *fat2;
+    uint32_t cluster;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_KLOG_SUPPRESS("fsck");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT(fx_populated(&fx, &root, "KEEP.TXT", 0u) != NULL, "a file");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "handed over");
+    cluster = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT");
+    fat2 = fx.disk + (FX_RESERVED + FX_FAT_SECTORS) * 512u;
+    memset(fat2 + cluster * 4u, 0, 4u);
+    memcpy(old, fat2, 512u);
+    fx_cold(&fx);
+    fx.wrong_from = old;
+    fx.wrong_skip = 0;
+    fx.wrong_lba = FX_RESERVED;
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair is done");
+    TEST_ASSERT_EQ(fx.wrong_lba, 0u, "with a first read wrong");
+    TEST_ASSERT_EQ(memcmp(fx.disk + FX_RESERVED * 512u, fat2, FX_FAT_SECTORS * 512u), 0, "and both copies agree");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "KEEP.TXT"), cluster, "on the file's cluster");
+    fx_close(&fx);
+}
+
 /* An overwrite beside a directory sector the device refuses: its own chain is freed, and once
  * the device is well the volume shuts down clean. */
 static void test_fat32_replace_asks_no_repair_for_others(void)
@@ -10941,7 +11039,7 @@ static void test_fat32_fsck_torn_first_cluster_keeps_data(void)
 }
 
 /* fsck refuses an incomplete mirror compare, so the compare stops at the
- * first unreadable sector instead of reading the rest of the FAT. */
+ * first request that fails instead of trying its sectors or the rest of the FAT. */
 static void test_fat32_fsck_compare_stops_on_unreadable(void)
 {
     TEST_KLOG_EXPECT("fsck", "FAT mirror unreadable or unrepairable; refusing to walk or repair");
@@ -10954,10 +11052,10 @@ static void test_fat32_fsck_compare_stops_on_unreadable(void)
     fx.fail_read_lba = FX_RESERVED;
     fx.watch_lo = FX_RESERVED;
     fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
-    fx.watch_sectors = 0;
+    fx.watch_calls = 0;
     TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck refuses");
     fx.fail_read_lba = FX_NO_FAULT;
-    TEST_ASSERT_EQ(fx.watch_sectors, 1u, "only the failing FAT sector is read");
+    TEST_ASSERT_EQ(fx.watch_calls, 1u, "after the one request that failed");
     fx_close(&fx);
 }
 
@@ -11121,6 +11219,7 @@ static void test_fat32_kept_chain_marks_unread_marker(void)
     fx.fail_read_lba = FX_RESERVED;
     fx.fail_read_once = 1;
     fx.fail_sync = 1;
+    fx.fail_sync_skip = 1u;             /* the one before the repair works */
     if (!mounted)
         mounted = fat32_init(&fx.dev);
     TEST_ASSERT(mounted == (struct fat32_volume *)0, "and so does one the device cannot sync");
@@ -16338,6 +16437,10 @@ void test_register_fat32(void)
                             test_fat32_cleared_directory_space_is_stored_first, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a repair first writes what is owed",
                             test_fat32_repair_first_writes_what_is_owed, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a repair drops no only name", test_fat32_repair_drops_no_only_name,
+                            TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a wrong read hides no mismatch", test_fat32_wrong_read_hides_no_mismatch,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",

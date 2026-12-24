@@ -296,77 +296,72 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
  * instead of going through the rest. */
 int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 {
+    const uint32_t pages = 2u * PROVED_RUN / PROVED_PART;
     int fix = (flags & FAT32_CMP_FIX) != 0;
     uint32_t fat_size = vol->bpb.fat_size_sectors;
     uint32_t fat1_base = vol->bpb.first_fat_sector;
     uint32_t fat2_base = fat1_base + fat_size;
     uint32_t mismatch_count = 0;
     uint32_t unrepaired = 0;
+    uint32_t alone = 0;         /* before this sector they are read one at a time */
     int unreadable = 0;
-    uint32_t s;
-    uint8_t buf1[512];
-    uint8_t buf2[512];
+    uint32_t s, n, k;
+    uint8_t one[2][512];
+    uint8_t *run, *buf1, *buf2;
 
     if (vol->bpb.num_fats < 2)
         return 0;
     if (fix)
         vol->fat_gen++;     /* a repair may rewrite the first FAT */
+    run = fat_size > 1u ? (uint8_t *)pmm_alloc_run(pages) : (uint8_t *)0;
+    buf1 = run ? run : one[0];
+    buf2 = run ? run + PROVED_RUN * 512u : one[1];
 
-    for (s = 0; s < fat_size; s++) {
-        uint32_t i;
-        int differ = 0;
+    for (s = 0; s < fat_size; s += n) {
+        n = !run || s < alone ? 1u : fat_size - s < PROVED_RUN ? fat_size - s : PROVED_RUN;
 
-        if (blkdev_read(vol->dev, fat1_base + s, 1, buf1) != 0 ||
-            blkdev_read(vol->dev, fat2_base + s, 1, buf2) != 0) {
-            klog(LOG_WARN, "fat32", "FAT compare: sector %u unreadable", (uint64_t)s);
+        /* One wrong read is no mismatch, nor does it hide one, and a repair writes the whole of
+         * one copy over the other: both are read until two reads agree. */
+        if (fat32_read_proved(vol, fat1_base + s, n, buf1) != 0 ||
+            fat32_read_proved(vol, fat2_base + s, n, buf2) != 0) {
+            if (n > 1u && !(flags & FAT32_CMP_STOP)) {
+                alone = s + n;      /* the good sectors of the run still count */
+                n = 0;
+                continue;
+            }
+            klog(LOG_WARN, "fat32", "FAT compare: unreadable from sector %u on, of %u", (uint64_t)s, (uint64_t)n);
             unreadable = 1;
             if (flags & FAT32_CMP_STOP)
-                return -1;
+                break;
             continue;
         }
 
-        for (i = 0; i < 512; i++) {
-            if (buf1[i] != buf2[i]) {
-                differ = 1;
-                break;
-            }
-        }
-
-        /* One wrong read is no mismatch, and a repair writes the whole of one copy over the other. */
-        if (differ) {
-            if (fat32_read_proved(vol, fat1_base + s, 1u, buf1) != 0 ||
-                fat32_read_proved(vol, fat2_base + s, 1u, buf2) != 0) {
-                klog(LOG_WARN, "fat32", "FAT compare: sector %u reads differently each time", (uint64_t)s);
-                unreadable = 1;
-                if (flags & FAT32_CMP_STOP)
-                    return -1;
+        for (k = 0; k < n; k++) {
+            if (__builtin_memcmp(buf1 + k * 512u, buf2 + k * 512u, 512u) == 0)
                 continue;
-            }
-            differ = __builtin_memcmp(buf1, buf2, 512) != 0;
-        }
-        if (differ) {
             mismatch_count++;
             if (!fix) {
-                klog(LOG_WARN, "fat32", "FAT mismatch at sector %u (not repaired)", (uint64_t)s);
+                klog(LOG_WARN, "fat32", "FAT mismatch at sector %u (not repaired)", (uint64_t)(s + k));
                 unrepaired++;
                 continue;
             }
-            klog(LOG_WARN, "fat32",
-                 "FAT mismatch at sector %u -- repairing FAT2",
-                 (uint64_t)s);
-            if (fat32_dev_write(vol, fat2_base + s, 1, buf1) != 0) {
-                klog(LOG_WARN, "fat32",
-                     "FAT2 repair write failed at sector %u",
-                     (uint64_t)s);
+            klog(LOG_WARN, "fat32", "FAT mismatch at sector %u -- repairing FAT2", (uint64_t)(s + k));
+            if (fat32_dev_write(vol, fat2_base + s + k, 1, buf1 + k * 512u) != 0) {
+                klog(LOG_WARN, "fat32", "FAT2 repair write failed at sector %u", (uint64_t)(s + k));
                 unrepaired++;
-                if (flags & FAT32_CMP_STOP)
-                    return -1;
+                if (flags & FAT32_CMP_STOP) {
+                    unreadable = 1;     /* the comparison ends here, incomplete */
+                    break;
+                }
             } else {
-                __atomic_store_n(&vol->dirty_since_sync, 1,
-                                 __ATOMIC_RELEASE);
+                __atomic_store_n(&vol->dirty_since_sync, 1, __ATOMIC_RELEASE);
             }
         }
+        if (unreadable && (flags & FAT32_CMP_STOP))
+            break;
     }
+    if (run)
+        pmm_free_run(run, pages);
 
     if (mismatch_count > 0) {
         klog(LOG_WARN, "fat32",

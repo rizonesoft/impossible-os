@@ -823,8 +823,10 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
 
     /* A repair compares and changes what the device holds, so the device first gets what the
      * cache still owes it. A change that had reached one copy of the FAT alone would be taken
-     * out of that copy as a mismatch, and then be written to the other. */
-    if (fix && scache_flush_all(vol) != 0) {
+     * out of that copy as a mismatch, and then be written to the other. And it stores what it was
+     * handed before: a mount after a sync that failed reads its cache, where a file may have two
+     * names of which only the one the repair drops is stored. */
+    if (fix && (scache_flush_all(vol) != 0 || (!vol->read_only && fat32_device_order(vol) != 0))) {
         klog(LOG_ERROR, "fsck", "earlier changes cannot be written; nothing is repaired");
         return -1;
     }
