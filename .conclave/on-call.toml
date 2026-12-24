@@ -292,4 +292,4 @@ enabled = false
 name = "Sounds"
 lane = "impossible/sounds"
 repository = "../Sounds"
-enabled = false
+enabled = true
