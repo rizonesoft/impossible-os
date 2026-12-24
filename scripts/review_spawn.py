@@ -468,7 +468,7 @@ def _replacement(lines, n, new, load):
 def _open_count(lines, s, e):
     """The open work items of a section, its Commit item left out."""
     mask = todo_fence.scan_text("\n".join(lines)).mask
-    return sum(1 for i in range(s, e) if not mask[i] and re.match(r"^- \[ \] (?!Commit\b)", lines[i]))
+    return sum(1 for i in range(s, e) if not mask[i] and re.match(r"^- \[ \] (?!Commit:\s*[\"`])", lines[i]))
 
 
 def _release(lines, s, e):
@@ -511,19 +511,18 @@ def _alone(findings, mode):
     return mode == "gaps" or any(f[1] in ("P1", REDESIGN) for f in findings)
 
 
-def _takes(lines, bounds, k, n, findings, mode, reviewed):
-    """THE RULE for section k taking `findings` of section n beside another section's: they need no section of their
+def _takes(lines, bounds, k, due, findings, mode, reviewed):
+    """THE RULE for section k taking `findings` of a section due for release `due` beside another section's: they need no section of their
     own, neither does anything k holds (a P1, a redesign, or the gap a plan, completion or reconciliation pass named),
     k is due for the same release, its work has not begun, and no pass has read it (its review would begin again)."""
     s, e = next((s, e) for j, s, e in bounds if j == k)
-    own = next(((s, e) for j, s, e in bounds if j == n), None)
     mask = todo_fence.scan_text("\n".join(lines)).mask
     table = _table(lines)
     begun = table is None or any(r.get("n") == k and r.get("status") in ("x", "/") for r in table[2])
     held = [m for i in range(s, e) if not mask[i] for m in [re.match(r"^\s+- (\w+), (\w+) pass", lines[i])] if m]
     return (not begun and not _alone(findings, mode)
             and not any(m.group(1) in ("P1", REDESIGN) or m.group(2) in GAP_KINDS for m in held)
-            and (own is None or _release(lines, s, e) == _release(lines, *own)) and not reviewed(k))
+            and _release(lines, s, e) == due and not reviewed(k))
 
 
 def _room(lines, s, e, findings):
@@ -533,10 +532,12 @@ def _room(lines, s, e, findings):
     return new if _open_count(lines, s, e) + len(new) <= FOLLOW_ROOM else None
 
 
-def _own_follow_up(lines, bounds, follow, n, findings, mode, reviewed):
-    """Section n's own open follow-up that takes the findings: one it shares with another section only by _takes."""
+def _own_follow_up(lines, bounds, follow, due, findings, mode, reviewed):
+    """The open follow-up of a section due for release `due` that takes its findings: one it shares with another
+    section only by _takes, and never one put off to a later release than the section itself."""
     return next(((k, s, e) for k, s, e in reversed(follow) if _room(lines, s, e, findings) is not None
-                 and (len(_parents(lines, s, e)) < 2 or _takes(lines, bounds, k, n, findings, mode, reviewed))), None)
+                 and (_release(lines, s, e) == "1" or due != "1")
+                 and (len(_parents(lines, s, e)) < 2 or _takes(lines, bounds, k, due, findings, mode, reviewed))), None)
 
 
 def _shared_follow_up(lines, bounds, n, findings, mode, reviewed, needed):
@@ -545,10 +546,11 @@ def _shared_follow_up(lines, bounds, n, findings, mode, reviewed, needed):
     table = _table(lines)
     if table is None:
         return None
+    due = _release(lines, *next((s, e) for k, s, e in bounds if k == n))
     waiting = {r.get("n") for r in table[2] if r.get("status") not in ("x", "/")}
     fit = [(k, s, e) for k, s, e in reversed(bounds)
            if k != n and k in waiting and _parents(lines, s, e) and _room(lines, s, e, findings) is not None
-           and _takes(lines, bounds, k, n, findings, mode, reviewed) and not _stamped(lines, k, s, e)]
+           and _takes(lines, bounds, k, due, findings, mode, reviewed) and not _stamped(lines, k, s, e)]
     never = needed() if fit else None
     return next((c for c in fit if never is not None and c[0] not in never), None)
 
@@ -1101,6 +1103,7 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
     else the first declared successor with room (created at its declared name when it does not exist yet). A full
     file with no declared successor is refused (exit 4): the successor is named by a person or writer with a
     proper subject name, never invented here."""
+    due = _release(lines, *next((s, e) for k, s, e in _bounds(lines) if k == n))
     succ = _successors(path, todo, before)
     target = next((cp for cp, _t, _l, ok in succ
                    if ok and _spawned_here(cp.read_text(encoding="utf-8").splitlines(), n, todo)), None)
@@ -1149,7 +1152,7 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
             return "nothing to file: every finding is already an open item"
         items = [x for f in new for x in _item(f)]
         wait = _spawned_here(clines, n, todo)
-        into = _own_follow_up(clines, _bounds(clines), wait, None, new, mode, _reviewed(manifest, rel))
+        into = _own_follow_up(clines, _bounds(clines), wait, due, new, mode, _reviewed(manifest, rel))
         if wait and _next_in("\n".join(clines)) > HARD_CAP:
             into = into or wait[-1]                  # a full file: past its room is better than not filed
         if into:
@@ -1287,7 +1290,9 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, manifest, d
     else:
         have = _unchecked(lines, ranges)
     new = [f for f in findings if _lead(f).lower() not in have]
-    noted = _note_again(lines, ranges, [f for f in findings if _lead(f).lower() in have])
+    # A lifted stop filed into the section itself, so a later stop looks for the open item there too.
+    noted = _note_again(lines, ranges if own in ranges or mode != "stop" else ranges + [own],
+                        [f for f in findings if _lead(f).lower() in have])
     if not new:
         if noted and not dry_run:
             _publish(path, before, lines)
@@ -1307,6 +1312,8 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, manifest, d
         # one, and never recounts the streak.
         new = [f for f in new if f[1] == "P1"]
         if not new:
+            if noted and not dry_run:
+                _publish(path, before, lines)
             return f"nothing filed: the lineage of section {n} ended, so only a P1 is still filed"
     elif not follow and not into_section and not joined:
         # A new follow-up is a new generation of the lineage, whichever filing creates it (a cap, a stop, or gaps
@@ -1329,7 +1336,7 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, manifest, d
     # Section n's own follow-up takes them while it has room, else the file's; a third generation is asked to replace
     # its own mechanism, which no section holding another section's findings can be.
     reviewed = _reviewed(manifest, todo)
-    into = _own_follow_up(lines, bounds, follow, n, new, mode, reviewed)
+    into = _own_follow_up(lines, bounds, follow, _release(lines, *own), new, mode, reviewed)
     shared = None
     if not follow and not into_section and not continued and not _replacement(lines, n, new, sibling_loader(root, todo)):
         shared = _shared_follow_up(lines, bounds, n, new, mode, reviewed, lambda: _needed_by(root, todo, n))

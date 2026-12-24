@@ -85,7 +85,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
 | [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    55 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     5 |
-| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |     9 |
+| [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |    10 |
 
 ## 3. The SDK comes in
 
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=8c2b94160ddf6c285b7d5adffcec3abb0b694afb1e079b3d41bb42d6a2b6db5d -->
+<!-- track: end sha256=b26849c6d12e5bda369d72a98560bd295dad268470f6d6bcc984d171d0bdab9e -->

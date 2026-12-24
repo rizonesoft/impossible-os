@@ -479,6 +479,7 @@ The art of the OS comes from five public repositories, each pinned by its own co
 
 > **Spawned-by:** root
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
+> **Requested-by:** impossible/brand 1798117756944752-914f89 (this section stamped, so Impossible Brand can remove its old copies; send them a request then)
 
 **Design:** [`icons.md#what-happens-when-an-icon-is-missing`](../../docs/design/icons.md#what-happens-when-an-icon-is-missing), [`icons.md#adding-or-changing-an-icon`](../../docs/design/icons.md#adding-or-changing-an-icon)
 

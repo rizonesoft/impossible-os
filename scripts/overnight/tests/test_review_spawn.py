@@ -694,6 +694,45 @@ def test_a_level_only_rises_and_a_file_is_compared_whole():
     assert rs._places("a.py:1, 5, b.py:2-3") == {"a.py": "a.py:1, 5", "b.py": "b.py:2-3"}
 
 
+def test_a_retry_after_the_lineage_ended_keeps_the_new_place(repo):
+    root, _receipt = repo
+    text = _shared().replace("section 2 (review)", "section 4 (review)").replace("P2, round pass", "P1, round pass")
+    text = text.replace("## 4. Thing 4\n\n", f"## 4. Thing 4\n\n{rs.ENDED} at its allowance\n\n")
+    again = [_find("Old finding 0", "P1", loc="b.py:2"), _find("small")]
+    after = _file(root, text, again)
+    assert "`b.py:2`" in _section(after, 5) and "small" not in after
+
+
+def test_a_stop_raises_the_item_a_lifted_stop_left_in_the_section(repo):
+    root, _receipt = repo
+    text = _todo().replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n- [ ] leak\n  - P2, round pass, `a.py:1`\n")
+    after = _section(_file(root, text, [_find("leak", "P1", loc="b.py:2")], mode="stop"), 4)
+    assert after.count("- [ ] leak") == 1 and "  - P1, round pass, `b.py:2`" in after
+
+
+def test_a_finding_about_commits_counts_for_the_room():
+    lines = ["- [ ] Commit signature detection rereads the index", '- [ ] Commit: "x"', "- [ ] other"]
+    assert rs._open_count(lines, 0, len(lines)) == 2
+
+
+def test_a_follow_up_put_off_takes_nothing_of_a_section_due_now(repo):
+    root, receipt = repo
+    text = _shared(release="**Release:** later\n\n").replace("section 2 (review)", "section 4 (review)")
+    after = _file(root, text, [_find("small")])
+    assert "small" in _section(after, 6) and "\n**Release:** 1\n" in _section(after, 6)
+    now = text.replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n**Release:** later\n\n")
+    assert "small" in _section(_file(root, now, [_find("small")]), 5)
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    succ = (root / SUCC).read_text()
+    assert succ.count("**Release:** 1") == 1
+    (root / SUCC).write_text(succ.replace("**Release:** 1", "**Release:** later"))
+    _file(root, None, [_find("small")])
+    lines = (root / SUCC).read_text().splitlines()
+    held = next((s, e) for _k, s, e in rs._bounds(lines) if "- [ ] small" in lines[s:e])
+    assert rs._release(lines, *held) == "1"
+
+
 def test_a_title_already_open_records_the_other_file_and_the_higher_level():
     lines = ("## 5. F\n\n- [ ] same title\n  - P2, round pass, `a.py:3`\n- [ ] next\n").splitlines()
     span = [(0, len(lines))]
