@@ -62,7 +62,7 @@ title: "TODO-35 -- Unblocked-Deferral Backfill (2026-07-27 cohort)"
 | 💎  |   7   | Two alternating registry journals                                                               | §1               |  [x]   |
 | 💎  |   8   | One-shot entropy values leave no copy on the disk                                               | §1               |  [ ]   |
 | 💎  |   9   | Review follow-up: Two Alternating Registry Journals -- recovery                                 | §7               |  [x]   |
-| 💎  |  10   | The cost of saving and loading a hive                                                           | §9               |  [/]   |
+| 💎  |  10   | The cost of saving and loading a hive                                                           | §9               |  [x]   |
 | 💎  |  11   | Review follow-up 2: Two Alternating Registry Journals -- 3 left when its review chain stopped   | §9               |  [ ]   |
 | 💎  |  12   | Review follow-up: The Cost of Saving and Loading a Hive -- 1 left when its review chain stopped | §10              |  [ ]   |
 
@@ -458,8 +458,6 @@ Section 7 (Two Alternating Registry Journals) stopped its review chain (the spir
 
 > **Spawned-by:** section 9 (split)
 
-> **State (2026-12-23):** built and pushed; not stamped. Completion passes read it at `f4f945315` and `6fb5c9edd`; their findings are fixed below. Still to run: a pass over those fixes, then the stamp.
-
 Section 7's performance passes found these costs; section 9 keeps its recovery findings. Every change here keeps what recovery reads: a read is bounded only by a header whose checksum holds.
 
 - [x] Healthy loads and unchanged saves eagerly read the entire backup
@@ -572,7 +570,30 @@ Section 7's performance passes found these costs; section 9 keeps its recovery f
 - [x] Completion at `94999b0ef`: an older checksum table read once does not make an IXFS volume read-only; the table is read again (`IXFS: one wrong read is no damage`)
 - [x] Completion at `94999b0ef`: the scans for free and lost clusters, and a comparison of the two FATs that finds a difference, use sectors that two reads agree on (`FAT32: an older FAT sector changes no count`)
 - [x] Completion at `94999b0ef`: this section says how often a wrong read meets a cut, as Q182 does
+- [x] Combined basic-information updates still commit partially
+  - P2, round pass at `e5a67614c`. Closed: `set_basic`, one inode write under one lock
+- [x] Failed growing truncate publishes inline promotion
+  - P2, round pass at `e5a67614c`. Closed: the promotion is staged and its block given back (`ixfs_promote_inline_to`)
+- [x] Legacy replay refuses valid recovery because an unused tail block fails
+  - P2, round pass at `e5a67614c`. Closed: the replay reads to the entry's own length (`hive_set_reach`)
+- [x] An early EOF after reopening defeats the new length checks
+  - P2, round pass at `e5a67614c`. Closed: a file that ends before the length it opened with is unreadable (`hive_read_once`)
+- [x] Distinct large IXFS file lengths compare equal
+  - P2, round pass at `e5a67614c`. Closed: `hive_image_t` keeps the size in 64 bits
 - [x] Commit: "registry: a save and a load do only the work their change needs"
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat` and `scripts/debug/kernel/run-abi-tests.bat`; all PASS.
+> **Notes:**
+> - A save with nothing new writes nothing but a mark a cut save left out; one with a change writes a whole journal entry and the changed pages (Q176, Q180).
+> - A save writes nothing until every read it needs has passed, and a file seen once is never absent; nothing is decided from bytes two reads did not give alike (Q182).
+> - FAT32 uses a FAT or folder sector only when two reads agree; IXFS reads a table block again when a checksum fails.
+> - The registry page `docs/kernel/registry.md` says what each file of a hive is for and when a save is refused.
+> - Another program writing the files during a save is section 11's; the costs and old formats left are section 12's.
+> **Verified:** 2026-12-24 | commit `fbe71bec0` | 97/97 items | build OK | tests 118740 kernel PASS, CI parity 118711 PASS | boot matrix 52/53 legs PASS, `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run (03-memory-concurrency/TODO-03 section 3)
+> **Accepted:** [M] A large image decode needs one run of frames and fails on a small machine -> XREF: 03-memory-concurrency/TODO-03 §3 (item: "Image decoding (`src/kernel/image.c`) and the accessibility tree's pool (`src/desktop/ui_access_tree.c`) take their large buffers from vmalloc" at line 441)
+> **Fallback review:** gemini-4-neon-high read the completion on `f4f945315`: the provider refused it by its content rules; every later completion is Astra's.
+> **Fallback review:** gemini-4-neon-high read the reconciliation on `8a0785ed1`: the provider refused it by its content rules; every later reconciliation is Astra's.
+> **Quality reviewed:** 2026-12-24 | Astra, 32 passes with a verdict (1 plan, 3 round, 4 performance, 12 completion, 12 reconciliation; two of them the fallback's) | round chain stopped by the spiral detector; the last reconciliation (`fbe71bec0`) and performance pass (`c85bc8c6c`) ended at P3 | 1 P3 not filed: a save that deletes an old backup sums its header twice | scope: kernel-code-quality
 
 ---
 
@@ -622,7 +643,8 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
   - P1, round pass at `e5a67614c`, `src/kernel/registry_hive_files.c:1131-1133`
   - Recommendation: Validate the embedded header of a partial journal before declaring it replaceable, even without a usable backup. Test an installed newest partial entry beside restored main and an older complete journal.
   - Since `hive_set_writable` (section 10), any journal a save writes over has its hive's header read first; this item owes the test of this layout
-- [ ] A base page an earlier build's entry needs that fails at a start is not in the two-start note
+- [ ] Required late read failures bypass the two-start recovery policy
+  - A base page an earlier build's entry needs that fails at a start is not in the two-start note
   - P2, round pass at `e5a67614c`; `hive_keep_unread` runs before `hive_set_reach` finds the page. Section 11's materialize step is a save's and does not close it: a held start never saves
 - [ ] The first cluster taken from a FAT sector the cache does not hold reads that sector twice, not four times (`fat32_alloc_cluster`)
   - P3, performance pass of section 10 at `885732c3f`
