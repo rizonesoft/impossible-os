@@ -1214,6 +1214,8 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Performance pass at `04e7aae0c`: another file's owed long name costs a write no directory walk (`FAT32: an owed name costs no directory walk`)
 - [x] Performance pass: an ordinary flush stops retrying told and reclaim-only sectors at the first that fails again (`FAT32: failing sectors cost a flush one write`)
 - [x] Performance pass: a repair finds what is above a directory in logarithmic steps, however deep the tree (`FAT32: a deep tree's ancestors are found`)
+  - Whatever cluster numbers a damaged tree gives: the lookup is a tree by the number's bits, at most 28 deep.
+- [x] Performance pass at `a67d56ad1`: a name that crosses into another cluster is found through the FAT chain, not by a walk
 - [x] Performance pass: a retry's own reading is used, slots of one sector share one, and an overwrite asks for the name once (`FAT32: an overwrite asks for the name once`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.

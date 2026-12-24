@@ -981,43 +981,66 @@ int fat32_dir_own_loc(struct fat32_volume *vol, const struct fat32_file *f, stru
     return dirent_is_file((const uint8_t *)&loc->de, 0, f) ? 0 : -1;
 }
 
-/* Finds the long-name run of the entry at `loc`, which has the short name `sfn`, from the slots
- * before it. 0 when those of this cluster do not tell: the run goes on in the one before, or is
- * not whole. The directory is then walked. */
-static int dir_run_before(struct fat32_volume *vol, const uint8_t sfn[11], struct fat32_dirent_loc *loc)
+/* The cluster before `cluster` in the directory, from its FAT chain; 0 when it is the first, or
+ * the chain does not tell. */
+static uint32_t dir_cluster_before(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t cluster)
 {
-    const uint32_t base = cluster_to_sector(vol, loc->cluster);
+    uint32_t left = FAT32_DIR_INDEX_NAMES / (vol->bpb.sectors_per_cluster * 16u);
+    uint32_t at = dir_cluster, next;
+
+    for (; at != cluster && left != 0; left--) {
+        if (fat32_next_cluster_checked(vol, at, &next) != 0 || next < 2 || next >= FAT32_EOC)
+            return 0;
+        if (next == cluster)
+            return at;
+        at = next;
+    }
+    return 0;
+}
+
+/* Finds the long-name run of the entry at `loc`, which has the short name `sfn`, from the slots
+ * before it. 0 when they do not tell, as a run that is not whole; the directory is then walked. */
+static int dir_run_before(struct fat32_volume *vol, uint32_t dir_cluster, const uint8_t sfn[11],
+                          struct fat32_dirent_loc *loc)
+{
     const uint8_t sum = fat32_lfn_checksum(sfn);
-    uint32_t at = loc->byte_offset, held = at / 512u, n;
+    uint32_t cluster = loc->cluster, at = loc->byte_offset, n;
+    uint32_t held = cluster_to_sector(vol, cluster) + at / 512u;
     uint8_t buf[512];
 
-    if (fat32_read_sector(vol, base + held, buf) != 0 || __builtin_memcmp(&buf[at % 512u], sfn, 11) != 0)
+    loc->run_cluster = cluster;
+    loc->run_offset = at;
+    loc->run_entries = 1u;
+    if (fat32_read_sector(vol, held, buf) != 0 || __builtin_memcmp(&buf[at % 512u], sfn, 11) != 0)
         return 0;
-    for (n = 1; at != 0; n++) {
+    for (n = 1; ; n++) {
         const uint8_t *slot;
+        uint32_t sector;
 
-        at -= 32u;
-        if (at / 512u != held) {
-            held = at / 512u;
-            if (fat32_read_sector(vol, base + held, buf) != 0)
+        if (at == 0) {
+            if (n == 1u && cluster == dir_cluster)
+                return 1;               /* the directory's first entry */
+            cluster = dir_cluster_before(vol, dir_cluster, cluster);
+            if (cluster == 0)
                 return 0;
+            at = vol->bpb.sectors_per_cluster * 512u;
         }
+        at -= 32u;
+        sector = cluster_to_sector(vol, cluster) + at / 512u;
+        if (sector != held && fat32_read_sector(vol, sector, buf) != 0)
+            return 0;
+        held = sector;
         slot = &buf[at % 512u];
         if (slot[0] == 0xE5 || slot[11] != FAT32_ATTR_LFN || slot[13] != sum ||
-            (uint32_t)(slot[0] & ~LFN_LAST_ENTRY) != n) {
-            loc->run_cluster = loc->cluster;
-            loc->run_offset = loc->byte_offset;
-            loc->run_entries = 1u;
+            (uint32_t)(slot[0] & ~LFN_LAST_ENTRY) != n)
             return n == 1u;
-        }
         if (slot[0] & LFN_LAST_ENTRY) {
-            loc->run_cluster = loc->cluster;
+            loc->run_cluster = cluster;
             loc->run_offset = at;
             loc->run_entries = n + 1u;
             return 1;
         }
     }
-    return 0;
 }
 
 int fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32_t sector,
@@ -1034,7 +1057,7 @@ int fat32_name_still_owed(struct fat32_volume *vol, uint32_t dir_cluster, uint32
      * whether it is this file's. */
     at.cluster = from_data / vol->bpb.sectors_per_cluster + 2u;
     at.byte_offset = from_data % vol->bpb.sectors_per_cluster * 512u + offset;
-    if (dir_run_before(vol, sfn, &at))
+    if (dir_run_before(vol, dir_cluster, sfn, &at))
         return fat32_dir_run_still_owed(vol, &at);
     return dir_lookup(vol, dir_cluster, (const char *)0, &at, &own) != 1 || fat32_dir_run_still_owed(vol, &own);
 }
@@ -1177,20 +1200,20 @@ int fat32_dir_run_still_owed(struct fat32_volume *vol, const struct fat32_dirent
 {
     uint32_t cluster = loc->run_cluster;
     uint32_t byte = loc->run_offset;
-    uint32_t left = loc->run_entries - 1u;
+    uint32_t left = loc->run_entries;   /* its slots and, right after them, its short entry */
 
-    while (left != 0) {
+    for (;;) {
         const uint32_t room = (512u - byte % 512u) / 32u, n = left < room ? left : room;
 
         if (scache_entries_still_owed(vol, cluster_to_sector(vol, cluster) + byte / 512u, byte % 512u, n))
             return 1;
         left -= n;
+        if (left == 0)
+            return 0;
         byte += (n - 1u) * 32u;
         if (dir_cursor_next(vol, &cluster, &byte) != 0)
             return 1;
     }
-    return scache_entries_still_owed(vol, cluster_to_sector(vol, loc->cluster) + loc->byte_offset / 512u,
-                                     loc->byte_offset % 512u, 1u);
 }
 
 int fat32_dir_drop_long_name(struct fat32_volume *vol,
@@ -2523,6 +2546,8 @@ int fat32_own_entry(struct fat32_volume *vol, struct fat32_file *f, uint8_t *buf
                     uint32_t *sector_out, uint32_t *off_out)
 {
     if (own_place(vol, f, sector_out, off_out)) {
+        /* From the device although the cache may have it: a file whose entry can no longer be
+         * reached must not grow. */
         if (fat32_read_dir_sectors(vol, *sector_out, 1, buf) != 0)
             return -1;
         if (dirent_is_file(buf, *off_out, f))

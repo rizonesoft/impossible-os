@@ -246,8 +246,9 @@ struct fsck_dir {
     uint32_t parent;    /* its place in the list; the root's is its own */
     uint32_t jump;      /* the place of one further up; the root's is its own */
     uint32_t depth;     /* the root's is 0 */
-    uint32_t bucket;    /* 1 + the place last entered whose cluster hashes to this place */
-    uint32_t next;      /* 1 + the one entered before it with the same hash; 0 = none */
+    uint32_t below[2];  /* a tree by the bits of `cluster`, lowest first, to find a place: under
+                         * each one, where the next bit is 0 and where it is 1; 0 = none. No
+                         * numbers a damaged disk gives make it deeper than a number has bits. */
 };
 
 struct fsck_dirq {
@@ -266,24 +267,28 @@ static void dirq_release(struct fsck_dirq *q)
     q->count = q->cap = q->pages = 0;
 }
 
-static uint32_t *dirq_bucket(const struct fsck_dirq *q, uint32_t cluster)
+/* The place of `cluster` in a list that is not empty, or DIRQ_NONE and in `link` where a new one
+ * goes. */
+#define DIRQ_NONE   (~0u)
+static uint32_t dirq_find(const struct fsck_dirq *q, uint32_t cluster, uint32_t **link)
 {
-    return &q->items[(cluster * 2654435761u) % q->cap].bucket;
-}
+    uint32_t at = 0, bits = cluster;
 
-static void dirq_index(struct fsck_dirq *q, uint32_t place)
-{
-    uint32_t *bucket = dirq_bucket(q, q->items[place].cluster);
-
-    q->items[place].next = *bucket;
-    *bucket = place + 1u;
+    while (q->items[at].cluster != cluster) {
+        *link = &q->items[at].below[bits & 1u];
+        if (**link == 0)
+            return DIRQ_NONE;
+        at = **link;
+        bits >>= 1;
+    }
+    return at;
 }
 
 /* 0, or -1 when the list cannot grow (the caller marks the walk failed). */
 static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
 {
     struct fsck_dir *d;
-    uint32_t parent, up, i;
+    uint32_t parent, up, *link;
 
     if (q->count == q->cap) {
         uint32_t pages = q->pages ? q->pages * 2u : 1u, count = q->count;
@@ -291,7 +296,6 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
 
         if (!grown)
             return -1;
-        __builtin_memset(grown, 0, pages * 4096u);
         if (count)
             __builtin_memcpy(grown, q->items, count * sizeof(*grown));
         dirq_release(q);
@@ -299,15 +303,14 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
         q->pages = pages;
         q->cap = pages * (4096u / sizeof(*grown));
         q->count = count;
-        for (i = 0; i < count; i++)
-            grown[i].bucket = 0;
-        for (i = 0; i < count; i++)
-            dirq_index(q, i);
     }
     d = &q->items[q->count];
     parent = q->at;
     d->cluster = cluster;
     d->parent = parent;
+    d->below[0] = d->below[1] = 0;
+    if (q->count != 0 && dirq_find(q, cluster, &link) == DIRQ_NONE)
+        *link = q->count;
     if (parent == q->count) {           /* the root */
         d->jump = parent;
         d->depth = 0;
@@ -319,7 +322,7 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
         d->jump = q->items[parent].depth - q->items[up].depth ==
                   q->items[up].depth - q->items[q->items[up].jump].depth ? q->items[up].jump : parent;
     }
-    dirq_index(q, q->count++);
+    q->count++;
     return 0;
 }
 
@@ -327,13 +330,10 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
  * Its ".." entries are not asked: a damaged one would name any directory. */
 static int dirq_above(const struct fsck_dirq *q, uint32_t cluster)
 {
-    uint32_t at = q->at, place = *dirq_bucket(q, cluster);
+    uint32_t at = q->at, *link, place = dirq_find(q, cluster, &link);
 
-    while (place != 0 && q->items[place - 1u].cluster != cluster)
-        place = q->items[place - 1u].next;
-    if (place == 0)
+    if (place == DIRQ_NONE)
         return 0;
-    place--;
     while (at > place)
         at = q->items[at].jump >= place ? q->items[at].jump : q->items[at].parent;
     return at == place;

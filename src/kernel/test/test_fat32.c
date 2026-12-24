@@ -9393,28 +9393,45 @@ static void test_fat32_failing_sectors_cost_a_flush_one_write(void)
     fx_close(&fx);
 }
 
-/* While a file's long name is owed, another file whose name has the same checksum, at the end of a
- * large directory, finds its own slots beside its entry and does not read the directory. Slots of
- * one sector are compared with one reading of it. */
-static void test_fat32_owed_name_costs_no_directory_walk(void)
+/* `count` files of one entry each in the directory. */
+static void fx_fill_dir_at(struct fx_volume *fx, uint32_t dir, uint32_t count)
 {
-    struct fx_volume fx;
-    struct fat32_dirent_loc at;
-    struct fat32_file f, other;
-    uint8_t buf[512];
     uint32_t i;
 
-    TEST_KLOG_SUPPRESS("fat32");
-    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
-    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
-    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a name in two sectors of one cluster");
-    for (i = 0; i < 150u; i++) {
+    for (i = 0; i < count; i++) {
         char name[] = "F000";
 
         name[1] = (char)('0' + i / 100u);
         name[2] = (char)('0' + i / 10u % 10u);
         name[3] = (char)('0' + i % 10u);
-        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, name), 0, "a large directory");
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx->vol, dir, name), 0, "a large directory");
+    }
+}
+
+/* While a file's long name is owed, another file whose name has the same checksum, at the end of a
+ * large directory, finds its own slots beside its entry and does not read the directory, also when
+ * a cluster begins between them. The entries of one sector are compared with one reading of it. */
+static void test_fat32_owed_name_costs_no_directory_walk(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc at, far[2];
+    struct fat32_file f, other;
+    uint8_t buf[512];
+    uint32_t i, sub[2];
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open_sized(&fx, 16384u, 8u), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fx_split_name(&fx, &at), 0, "a name in two sectors of one cluster");
+    fx_fill_dir_at(&fx, FX_ROOT_CLUSTER, 150u);
+    for (i = 0; i < 2u; i++) {          /* a long name over the edge, and a short one after it */
+        fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, i ? "SUB1" : "SUB0");
+        sub[i] = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, i ? "SUB1" : "SUB0");
+        fx_fill_dir_at(&fx, sub[i], 253u + i);
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, sub[i], i ? "1Y.TXT" : "Long name.txt"), 0, "the last file");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, sub[i], i ? "1Y.TXT" : "Long name.txt", &far[i]), 1, "found");
+        TEST_ASSERT(far[i].byte_offset == 0 && far[i].cluster != sub[i] && far[i].run_entries == 2u - i,
+                    "its entry begins a cluster");
     }
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "1Y.TXT"), 0, "a file of the same checksum");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on the device");
@@ -9428,6 +9445,12 @@ static void test_fat32_owed_name_costs_no_directory_walk(void)
     fx.watch_sectors = 0;
     TEST_ASSERT_EQ(fat32_file_ops.close(&other.node), 0, "the other file closes");
     TEST_ASSERT(fx.watch_sectors <= 8u, "after a few sectors");
+    for (i = 0; i < 2u; i++) {
+        fx.watch_sectors = 0;
+        TEST_ASSERT_EQ(fat32_name_still_owed(fx.vol, sub[i], cluster_to_sector(fx.vol, far[i].cluster), 0u,
+                                             far[i].de.name), 0, "nor is a name at the edge of a cluster owed");
+        TEST_ASSERT(fx.watch_sectors <= 4u, "after a few sectors too");
+    }
     TEST_ASSERT_EQ(fat32_file_ops.close(&f.node), -1, "the first one's close reports its name");
     fx.fault_lba = FX_NO_FAULT;
     fx.fail_read_lba = FX_NO_FAULT;
@@ -9450,7 +9473,7 @@ static void test_fat32_owed_name_costs_no_directory_walk(void)
     TEST_ASSERT_EQ(scache_flush(fx.vol), -1, "that is owed");
     fx.watch_calls = 0;
     TEST_ASSERT_EQ(fat32_dir_run_still_owed(fx.vol, &at), 0, "the name is whole");
-    TEST_ASSERT(fx.watch_calls <= 2u, "from one look at its slots and one at its entry");
+    TEST_ASSERT_EQ(fx.watch_calls, 1u, "from one look at its slots and its entry");
     fx_close(&fx);
 }
 
