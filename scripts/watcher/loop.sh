@@ -12,6 +12,9 @@ while true; do
   # It writes its own alerts, before it remembers where it stopped.
   timeout --foreground 1500 nice -n 19 python3 "$HERE/../item_fates.py" --since-last --state "$D" >/dev/null 2>>"$D/record.err" \
     || echo "$(date -Is) ALERT item fates did not finish; the same commits are read again next time (record.err)" >> "$D/alerts.log"
+  # What GitHub and the build queue say: a main no build has passed, a line that stands still.
+  timeout 300 python3 "$HERE/record.py" --family 2>>"$D/record.err" \
+    | while IFS= read -r a; do printf '%s %s\n' "$(date -Is)" "$a" >> "$D/alerts.log"; done
   # What fills drive C. Each alert is written as it is found, so a pass that is cut off keeps what it saw.
   # No --foreground here: the limit has to end the du of that moment too.
   timeout 1500 nice -n 19 python3 "$HERE/record.py" --disk 2>>"$D/record.err" \

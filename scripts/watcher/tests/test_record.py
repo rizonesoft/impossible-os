@@ -19,6 +19,64 @@ import on_call  # noqa: E402
 import record  # noqa: E402
 
 
+def runs(*rows):
+    """gh's list, newest first, from "start end conclusion" rows of 2026-12-23 in UTC."""
+    out = []
+    for i, row in enumerate(rows):
+        start, end, conclusion = row.split()
+        out.append({"createdAt": f"2026-12-23T{start}:00Z", "updatedAt": f"2026-12-23T{end}:00Z",
+                    "conclusion": "" if conclusion == "running" else conclusion, "headSha": f"{i:08x}"})
+    return out
+
+
+class GreenMain(unittest.TestCase):
+    """The SDK's builds of 2026-12-23: nothing passed after 08:42, and no alert said so."""
+
+    SDK = ("11:51 14:12 failure", "11:43 11:51 cancelled", "11:23 12:45 failure", "10:31 11:23 cancelled", "10:23 10:31 cancelled",
+           "10:07 10:23 cancelled", "10:06 10:07 cancelled", "09:37 11:28 failure", "09:29 09:37 cancelled", "09:26 09:29 cancelled",
+           "08:45 09:26 cancelled", "08:42 08:45 cancelled", "08:25 09:57 failure", "07:30 08:42 success", "05:47 07:11 failure")
+
+    def at(self, clock):
+        return record.epoch(f"2026-12-23T{clock}:00Z")
+
+    def test_the_day_nobody_saw(self):
+        self.assertEqual(record.green_alerts("SDK", runs(*self.SDK), self.at("14:45")), [
+            "ALERT no green main: SDK has had no passing build for 6 h (the last was 0000000d): 13 since, "
+            "9 cancelled, 4 failed, 0 running or waiting"])
+        self.assertEqual(record.green_alerts("SDK", runs(*self.SDK), self.at("11:41")), [])
+
+    def test_a_quiet_main_is_no_fault(self):
+        self.assertEqual(record.green_alerts("Fonts", runs("01:00 02:00 success"), self.at("23:00")), [])
+        self.assertEqual(record.green_alerts("Fonts", runs("22:30 22:30 running", "01:00 02:00 success"), self.at("23:00")), [])
+        self.assertEqual(record.green_alerts("Fonts", runs("03:00 03:01 skipped", "01:00 02:00 success"), self.at("23:00")), [])
+
+    def test_a_main_that_never_passed(self):
+        self.assertEqual(record.green_alerts("New", runs("09:00 09:00 running", "05:00 05:10 failure"), self.at("09:10")), [
+            "ALERT no green main: New has had no passing build for 4 h (none among the last 2): 2 since, "
+            "0 cancelled, 1 failed, 1 running or waiting"])
+
+    def test_a_line_that_stands_still(self):
+        status = {"slots": [{"holder": {"repo": "/x/Fonts", "running_s": 600}}, {"holder": None}],
+                  "waiters": [{"repo": "/x/SDK", "waited_s": 60}, {"repo": "/x/Heliograph", "waited_s": 5400}]}
+        self.assertEqual(record.queue_alerts(status), [
+            "ALERT build queue: 2 job(s) wait, the longest 90 min (Heliograph); slots held by Fonts 10 min"])
+        status["waiters"].pop()
+        self.assertEqual(record.queue_alerts(status) + record.queue_alerts({}), [])
+
+    def test_an_unread_repository_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "SDK"
+            self.assertEqual(record.repo_alerts(repo, 0, ask=lambda *a, **k: None), [])      # nothing builds there
+            (repo / ".github/workflows").mkdir(parents=True)
+            (repo / ".github/workflows/build.yml").touch()
+            self.assertEqual(record.repo_alerts(repo, 0, ask=lambda *a, **k: None),
+                             ["ALERT builds of SDK could not be read from GitHub"])
+
+    def test_the_recorder_asks_at_every_pass(self):
+        loop = (Path(record.__file__).parent / "loop.sh").read_text(encoding="utf-8")
+        self.assertRegex(loop, r"(?m)^  timeout 300 .*record\.py\" --family")
+
+
 class Unpushed(unittest.TestCase):
     """Commits only this machine holds are named, however new a rebase made them look."""
 

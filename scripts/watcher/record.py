@@ -6,7 +6,9 @@ a timeout; one that fails or times out records an empty value and raises no aler
 """
 from __future__ import annotations
 
+import calendar
 import collections
+import concurrent.futures
 import json
 import os
 import random
@@ -426,6 +428,88 @@ def unpushed_alerts(family: Path, now: int) -> list[str]:
     return alerts
 
 
+# A main that no build has passed holds up every project that waits for it. 2026-12-23: the SDK's main had no green build
+# from 10:42 to 22:02; most builds were cancelled by the next push, and nothing said so until 21:40.
+GREEN_S = 3 * 3600
+GREEN_RUNS = 60                                      # how far back a passing build is looked for
+BUILD_WORKFLOWS = ("build.yml", "tests.yml", "pack.yml")    # the first of these that a repository has proves its main
+QUEUE_S = 90 * 60
+
+
+def epoch(stamp: str) -> int:
+    return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def green_alerts(name: str, runs: list[dict], now: int) -> list[str]:
+    """ALERT when no build of main passed for GREEN_S while there was something to build. RUNS is what gh lists for
+    main, newest first. A quiet main is no fault: the clock starts at the first push after the last build that passed,
+    and not before that build ended."""
+    since, green = [], None
+    for r in runs:
+        if r.get("conclusion") == "success":
+            green = r
+            break
+        if r.get("conclusion") not in ("skipped", "neutral"):
+            since.append(r)
+    if not since:
+        return []
+    start = max(epoch(since[-1]["createdAt"]), epoch(green["updatedAt"]) if green else 0)
+    if now - start < GREEN_S:
+        return []
+    ends = [r.get("conclusion") or "running" for r in since]
+    cancelled = ends.count("cancelled")
+    running = ends.count("running")
+    last = f"the last was {green['headSha'][:8]}" if green else f"none among the last {len(runs)}"
+    return [f"ALERT no green main: {name} has had no passing build for {(now - start) // 3600} h ({last}): {len(since)} since, "
+            f"{cancelled} cancelled, {len(since) - cancelled - running} failed, {running} running or waiting"]
+
+
+def queue_alerts(status: dict) -> list[str]:
+    """ALERT when a job has waited QUEUE_S for a build slot (2026-12-24: 19 jobs in line, the first for 83 minutes)."""
+    line = status.get("waiters") or []
+    longest = max(line, key=lambda w: w.get("waited_s") or 0, default={})
+    if (longest.get("waited_s") or 0) < QUEUE_S:
+        return []
+    held = [Path((s["holder"].get("repo") or "?")).name + f" {(s['holder'].get('running_s') or 0) // 60:.0f} min"
+            for s in status.get("slots") or [] if s.get("holder")]
+    return [f"ALERT build queue: {len(line)} job(s) wait, the longest {longest['waited_s'] // 60:.0f} min "
+            f"({Path(longest.get('repo') or '?').name}); slots held by {', '.join(held) or 'nobody'}"]
+
+
+def ask_json(*cmd: str, cwd: Path | None = None, timeout: int = 40):
+    """What CMD printed as JSON, or None when it failed or printed something else."""
+    try:
+        r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=timeout)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def repo_alerts(repo: Path, now: int, ask=ask_json) -> list[str]:
+    """What GitHub says about the main of one checkout; nothing for a repository that builds nothing."""
+    flow = next((w for w in BUILD_WORKFLOWS if (repo / ".github/workflows" / w).is_file()), None)
+    if not flow:
+        return []
+    runs = ask("gh", "run", "list", "--workflow", flow, "--branch", "main", "--limit", str(GREEN_RUNS),
+               "--json", "createdAt,updatedAt,conclusion,headSha", cwd=repo)
+    if runs is None:
+        return [f"ALERT builds of {repo.name} could not be read from GitHub"]
+    return green_alerts(repo.name, runs, now)
+
+
+def family() -> int:
+    """Its own step of loop.sh: it asks GitHub about every checkout, so it must not take the recorder's time."""
+    now = int(time.time())
+    repos = sorted(p.parent for p in ROOT.parent.glob("*/.git") if p.is_dir())
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for alerts in pool.map(lambda r: repo_alerts(r, now), repos):
+            for a in alerts:
+                print(a, flush=True)
+    for a in queue_alerts(ask_json("bosun", "status", "--json") or {}):
+        print(a, flush=True)
+    return 0
+
+
 # Every session's scratch folder is on drive C, inside the WSL disk, which never gives space back by itself. 2026-12-23:
 # two live sessions held 51 GB of finished worktrees and builds there, and the operator saw drive C at 92% first.
 SCRATCH = Path("/tmp") / f"claude-{os.getuid()}" / "s"
@@ -563,4 +647,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(disk() if sys.argv[1:] == ["--disk"] else main())
+    sys.exit({"--disk": disk, "--family": family}.get("".join(sys.argv[1:]), main)())
