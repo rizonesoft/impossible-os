@@ -323,7 +323,7 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
     if (fix)
         vol->fat_gen++;     /* a repair may rewrite the first FAT */
     run = fat_size > 1u ? (uint8_t *)pmm_alloc_run(2u * run_max / PROVED_PART) : (uint8_t *)0;
-    while (fat_size > 1u && !run && run_max > PROVED_PART) {
+    while (fat_size > 1u && !run && run_max > PROVED_PART / 2u) {   /* down to one page, half for each copy */
         run_max /= 2u;
         run = (uint8_t *)pmm_alloc_run(2u * run_max / PROVED_PART);
     }

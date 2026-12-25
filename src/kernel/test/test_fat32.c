@@ -9617,6 +9617,11 @@ static void test_fat32_compare_with_less_memory(void)
     fx.watch_calls = 0;
     TEST_ASSERT_EQ(fat32_compare_repair_fats(fx.vol, 0), 0, "the copies are equal");
     TEST_ASSERT_EQ(fx.watch_calls, 2u * FX_FAT_SECTORS / 8u, "a page of each at a time from two");
+    pmm_alloc_fail_runs_set(task_current(), 2u);
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_compare_repair_fats(fx.vol, 0), 0, "the copies are equal");
+    TEST_ASSERT_EQ(fx.watch_calls, 2u * FX_FAT_SECTORS / 4u, "and half a page of each from one");
+    pmm_alloc_fail_runs_set(task_current(), 3u);
     if (buf) {
         fx.watch_calls = 0;
         TEST_ASSERT_EQ(fat32_read_proved(fx.vol, FX_RESERVED, FX_FAT_SECTORS, buf), 0, "a run is read");
