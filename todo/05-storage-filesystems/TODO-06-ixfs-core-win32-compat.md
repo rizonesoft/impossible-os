@@ -265,6 +265,22 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] A version 2 checksum table that cannot be read was still asked for to its end
   - P2, performance pass at `22abbf527`: 18,944 requests for the table of a 32 GiB volume, though no part of a version 2 table can be kept
   - Now: in version 2 a request that gives nothing ends its turn and a block with its four reads spent ends the load, after four requests (`IXFS: a version 2 table stops at its first unreadable block`).
+- [x] A version 2 load looked at the table from its first block again in every turn
+  - P3, performance pass at `afc8b8d0f`; now each turn goes on from the first block that did not come yet.
+
+- [x] A false match during replay loses a committed overwrite
+  - P1, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_journal.c:471-491`
+  - Now: a commit counts as finished when two reads in a row say so of every block; with one block not in place all are written without another look (`IXFS: one right read of a block is no proof to a replay`).
+- [x] Recovery still writes unused superblock sectors
+  - P1, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_journal.c:488-491`
+  - Now: the superblock is written as it is read, by the sectors it fills, in a commit and in a replay (`IXFS: a bad sector behind a record` commits and replays with one).
+- [x] One missing table block suppresses stale-read detection elsewhere
+  - P1, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_core.c:576-592`
+  - Now: with a block of the table lost, each of the others has to come the same twice in a row, in both readers (`IXFS: a table with a lost block keeps no older one`).
+  - Limit: beside a lost block in the same four, a block has too few reads left to settle a disagreement, and keeps the later copy.
+- [x] Failed retries can publish a partially overwritten version 2 cache block
+  - P2, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_core.c:71-81`
+  - Now: a read whose last request failed is an error (`IXFS: a failed read leaves no block`). The sweep of single wrong reads has five kinds of them in six states, and compares the whole disk.
 
 ---
 

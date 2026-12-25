@@ -64,13 +64,14 @@ static int ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, uint64_t len,
 /* Every read of the volume's own structures. A read can fail, go wrong or give what stood there
  * before, once, with the disk sound; so at most TRIES reads are made, until PROOF takes one (1; 0 =
  * read again, -1 = no read of it can be proved; no PROOF takes the first). 0 when one was taken, 1
- * when the bytes came and none was, -1 when the device never gave them. */
+ * when the last one brought bytes and none was, -1 when it did not: BUF then holds no read whole. */
 int ixfs_read_proved(struct ixfs_volume *vol, uint32_t block, uint64_t len, void *buf, ixfs_proof_fn proof, void *arg,
                      uint32_t tries)
 {
     int rc = -1, taken = 0;
 
     while (tries-- != 0 && taken >= 0) {
+        rc = -1;
         if (ixfs_disk_read(vol, block, len, buf) != 0)
             continue;
         taken = proof ? proof(vol, block, buf, arg) : 1;
@@ -488,16 +489,17 @@ uint32_t ixfs_checksum_table_crc(const struct ixfs_volume *vol)
 struct ixfs_table_load {
     uint8_t *run;               /* IXFS_IO_BLOCKS blocks, then the three arrays */
     uint8_t *asked;             /* requests that took the block in, IXFS_READS_MAX at most */
-    uint8_t *whole;             /* it came, and met its own sum */
+    uint8_t *whole;             /* it came and met its own sum: the reads in a row that gave the same */
     uint8_t *failed;            /* requests for it that gave nothing, since it last came whole */
-    int      older;             /* all are whole and one is an older one: nothing says which */
+    uint32_t need;              /* so many of them settle a block */
+    uint32_t first;             /* in an older version, the blocks before this one are whole */
 };
 
 /* How many blocks a request for block BI may take in, 0 when it is not read: it is whole, or was asked for
  * often enough. After a request that gave nothing the runs get shorter, so a bad sector costs its own block. */
 static uint32_t ixfs_table_span(const struct ixfs_table_load *t, uint32_t bi)
 {
-    if (t->asked[bi] >= IXFS_READS_MAX || (t->whole[bi] && !t->older))
+    if (t->asked[bi] >= IXFS_READS_MAX || t->whole[bi] >= t->need)
         return 0;
     return IXFS_IO_BLOCKS >> (2u * (t->failed[bi] < 2u ? t->failed[bi] : 2u));
 }
@@ -510,7 +512,7 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
     const uint32_t blocks = vol->sb.s_checksum_blocks, per = ixfs_csums_per_block(&vol->sb);
     uint32_t bi, n, i, requests = 0;
 
-    for (bi = 0; bi < blocks; bi += n) {
+    for (bi = t->first; bi < blocks; bi += n) {
         const uint32_t span = ixfs_table_span(t, bi);
 
         for (n = 0; n < span && bi + n < blocks && ixfs_table_span(t, bi + n) == span; n++)
@@ -531,15 +533,18 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
             uint32_t *entries = (uint32_t *)(t->run + (uint64_t)i * IXFS_BLOCK_SIZE);
             const uint64_t base = (uint64_t)(bi + i) * per;
             const uint64_t left = base < vol->checksum_count ? vol->checksum_count - base : 0;
+            uint8_t same = 0;
 
             if (vol->sb.s_version >= 3u) {
                 const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
 
                 if (ixfs_checksum_block_crc(entries, bi + i) != stored)
                     continue;
+                if (vol->checksum_crc[bi + i] == stored)
+                    same = t->whole[bi + i];
                 vol->checksum_crc[bi + i] = stored;
             }
-            t->whole[bi + i] = 1;
+            t->whole[bi + i] = (uint8_t)(same + 1u);
             t->failed[bi + i] = 0;
             __builtin_memcpy(vol->checksum_table + base, entries, (left < per ? left : per) * sizeof(uint32_t));
         }
@@ -550,7 +555,8 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
 /* Read the table in turns until its blocks make the one the superblock names:
  * a block that meets its own sum may be an older one, read wrong once, so then
  * all with reads left are asked for again, and each stays as it was last read
- * whole. -1 when a block of it cannot be read or, in version 3, does not pass
+ * whole. With a block lost there is no such total to meet, so each of the
+ * others has to come the same twice in a row. -1 when a block of it cannot be read or, in version 3, does not pass
  * its own check, or the table stays another one: the entries are then no proof
  * of anything. */
 int ixfs_checksum_load(struct ixfs_volume *vol)
@@ -560,7 +566,7 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
     const int own = vol->sb.s_version >= 3u;
     struct ixfs_table_load t = {0};
     uint32_t bi, requests;
-    int whole;
+    int whole, met;
 
     if (vol->sb.s_checksum_start == 0 || ixfs_checksum_alloc(vol) != 0)
         return -1;
@@ -573,22 +579,31 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
     t.whole = t.asked + blocks;
     t.failed = t.whole + blocks;
     __builtin_memset(t.asked, 0, (uint64_t)blocks * 3u);
+    t.need = 1u;
     do {
+        int lost = 0;
+
         requests = ixfs_table_turn(vol, &t);
-        for (bi = 0; bi < blocks && t.whole[bi]; bi++)
-            ;
-        whole = bi == blocks;
-        t.older = whole && own && ixfs_checksum_table_crc(vol) != vol->sb.s_table_crc;
-        if (!whole && !own && t.asked[bi] >= IXFS_READS_MAX)
+        whole = 1;
+        for (bi = t.first; bi < blocks && (own || whole); bi++) {
+            if (t.whole[bi])
+                continue;
+            whole = 0;
+            lost |= t.asked[bi] >= IXFS_READS_MAX;
+            t.first = own ? 0u : bi;
+        }
+        met = whole && (!own || ixfs_checksum_table_crc(vol) == vol->sb.s_table_crc);
+        if (lost && !own)
             break;
-    } while (requests != 0 && (!whole || t.older));
+        t.need = whole ? IXFS_READS_MAX + 1u : lost ? 2u : 1u;
+    } while (requests != 0 && !met);
     ixfs_table_free(t.run, bytes);
-    if (whole && !t.older)
+    if (met)
         return 0;
     klog(LOG_ERROR, "ixfs", "the checksum table cannot be read or is damaged");
     /* Version 3 keeps the sound part of a damaged table. A lost entry is 0,
      * which no block matches: what cannot be checked is not read. */
-    if (!own || t.older)
+    if (!own || whole)
         ixfs_checksum_free(vol);
     return -1;
 }

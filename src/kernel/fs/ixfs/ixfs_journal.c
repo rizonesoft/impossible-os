@@ -219,7 +219,8 @@ static uint32_t ixfs_area_start(const struct ixfs_volume *vol, uint32_t seq)
     return ixfs_journal_area(&vol->sb, seq);
 }
 
-/* Write `n` blocks from `block` on, in turns a driver takes. */
+/* Write `n` blocks from `block` on, in turns a driver takes. Of the superblock's block, the sectors it
+ * fills, as they are read: a bad one behind them stops no commit and no replay. */
 int ixfs_run_write(struct ixfs_volume *vol, uint32_t block, uint32_t n, const uint8_t *buf)
 {
     const uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
@@ -227,9 +228,10 @@ int ixfs_run_write(struct ixfs_volume *vol, uint32_t block, uint32_t n, const ui
     if (spb == 0 || vol->read_only)
         return -1;
     while (n != 0) {
-        const uint32_t k = n < IXFS_IO_BLOCKS ? n : IXFS_IO_BLOCKS;
+        const uint32_t k = block == 0 ? 1u : n < IXFS_IO_BLOCKS ? n : IXFS_IO_BLOCKS;
+        const uint32_t sectors = block == 0 ? (IXFS_HEAD_SIZE * spb + IXFS_BLOCK_SIZE - 1u) / IXFS_BLOCK_SIZE : k * spb;
 
-        if (blkdev_write(vol->dev, (uint64_t)block * spb, k * spb, buf) != 0)
+        if (blkdev_write(vol->dev, (uint64_t)block * spb, sectors, buf) != 0)
             return -1;
         block += k;
         n -= k;
@@ -460,43 +462,56 @@ static int ixfs_load_transaction(struct ixfs_volume *vol, struct ixfs_journal_re
                             IXFS_READS_MAX) == 0 ? 0 : -1;
 }
 
+struct ixfs_same {
+    const uint8_t *want;
+    int            sure, seen;
+};
+
 static int ixfs_proof_same(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
 {
+    struct ixfs_same *s = (struct ixfs_same *)arg;
+
     (void)vol;
-    return __builtin_memcmp(buf, arg, block == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE) == 0;
+    if (__builtin_memcmp(buf, s->want, block == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE) == 0)
+        return ++s->seen == 2;
+    s->seen = 0;
+    return s->sure ? 0 : -1;
 }
 
-/* Block `t` on the disk is `b`; of the superblock's block, what it holds. Asked again when it does not
- * look so and `sure` is wanted: a finished transaction would pass for an owed one. */
+/* Block `t` on the disk is `b`; of the superblock's block, what it holds. Two reads in a row have to say
+ * so: one wrong read that did would lose the block. Asked again when it does not look so and `sure` is
+ * wanted: a finished transaction would pass for an owed one. */
 static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_t *buf, int sure)
 {
-    return ixfs_read_proved(vol, t, t == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, ixfs_proof_same, b,
-                            sure ? IXFS_READS_MAX : 1u) == 0;
+    struct ixfs_same s = { b, sure, 0 };
+
+    return ixfs_read_proved(vol, t, t == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, ixfs_proof_same, &s,
+                            sure ? IXFS_READS_MAX : 2u) == 0;
 }
 
-/* Write each block of the loaded transaction that is not in its place. One written again for a wrong
- * read costs a write; only the answer without `replay` has to be sure. */
+/* Finish the loaded transaction. One block that is not in its place shows that it is owed, and then all of
+ * them are written: no read of a place decides about that place. The comparison before it cannot go: the
+ * superblock may reach its place before the others, so its number does not say that they are there, and a
+ * mount that always wrote them would write to a volume that owes nothing, and lose it over a sector that
+ * still reads but takes no write. */
 static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_t *buf, int replay)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
-    uint32_t i, wrote = 0;
+    uint32_t i;
 
-    for (i = 0; i < n; i++) {
-        uint8_t *b = mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE;
-        const uint32_t t = d->jd_target[i].jt_block;
-
-        if (ixfs_in_place(vol, t, b, buf, !replay))
-            continue;
-        if (!replay || ixfs_disk_write(vol, t, b) != 0)
-            return IXFS_JR_PENDING;
-        wrote++;
-    }
-    if (wrote == 0)
+    for (i = 0; i < n; i++)
+        if (!ixfs_in_place(vol, d->jd_target[i].jt_block, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, buf, !replay))
+            break;
+    if (i == n)
         return IXFS_JR_CLEAN;
+    if (!replay)
+        return IXFS_JR_PENDING;
+    for (i = 0; i < n; i++)
+        if (ixfs_run_write(vol, d->jd_target[i].jt_block, 1u, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE) != 0)
+            return IXFS_JR_PENDING;
     if (blkdev_sync(vol->dev) != 0)
         return IXFS_JR_PENDING;
-    klog(LOG_INFO, "ixfs", "journal: transaction %u replayed, %u of %u blocks", (uint64_t)d->jd_seq,
-         (uint64_t)wrote, (uint64_t)n);
+    klog(LOG_INFO, "ixfs", "journal: transaction %u replayed, %u blocks", (uint64_t)d->jd_seq, (uint64_t)n);
     return IXFS_JR_REPLAYED;
 }
 

@@ -198,9 +198,10 @@ static int load_last_transaction(ixfs_vol_t *vol)
 /* A load of the checksum table: what is known of each of its blocks. */
 struct table_load {
     uint32_t *own;              /* each block's sum */
-    uint8_t  *asked, *whole;    /* requests that took it in, READS_MAX at most; it came and met its sum */
+    uint8_t  *asked, *whole;    /* requests that took it in, READS_MAX at most; reads in a row that gave
+                                 * the same and met its sum */
     uint8_t  *failed;           /* requests for it that gave nothing, since it last came whole */
-    int       older;            /* all are whole and one is an older one: nothing says which */
+    uint32_t  need;             /* so many of them settle a block */
 };
 
 /* Take block BI of the table from ENTRIES when it meets its own sum. */
@@ -211,8 +212,8 @@ static void table_take(ixfs_vol_t *vol, struct table_load *t, uint32_t bi, uint3
     entries[IXFS_CSUMS_PER_BLOCK] = bi;
     if (crc32c(entries, IXFS_BLOCK_SIZE) != stored)
         return;
+    t->whole[bi] = (uint8_t)((t->own[bi] == stored ? t->whole[bi] : 0) + 1);
     t->own[bi] = stored;
-    t->whole[bi] = 1;
     t->failed[bi] = 0;
     memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, entries, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
 }
@@ -220,7 +221,7 @@ static void table_take(ixfs_vol_t *vol, struct table_load *t, uint32_t bi, uint3
 /* As the kernel's ixfs_table_span and ixfs_table_turn; what was asked for before is asked of the device. */
 static uint32_t table_span(const struct table_load *t, uint32_t bi)
 {
-    if (t->asked[bi] >= READS_MAX || (t->whole[bi] && !t->older))
+    if (t->asked[bi] >= READS_MAX || t->whole[bi] >= t->need)
         return 0;
     return RUN_BLOCKS >> (2 * (t->failed[bi] < 2 ? t->failed[bi] : 2));
 }
@@ -261,7 +262,7 @@ static int load_checksums(ixfs_vol_t *vol)
     struct table_load t = { .own = calloc(blocks, sizeof(uint32_t)), .asked = calloc(blocks, 1),
                             .whole = calloc(blocks, 1), .failed = calloc(blocks, 1) };
     uint32_t *run = malloc(RUN_BLOCKS * IXFS_BLOCK_SIZE);
-    int rc = -1, requests;
+    int rc = -1, requests, met;
 
     vol->sums = calloc((size_t)blocks * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
     if (t.own && t.asked && t.whole && t.failed && run && vol->sums) {
@@ -274,13 +275,19 @@ static int load_checksums(ixfs_vol_t *vol)
             memcpy(run, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
             table_take(vol, &t, bi, run);
         }
+        t.need = 1;
         do {
+            int lost = 0;
+
             requests = table_turn(vol, &t, run);
-            rc = memchr(t.whole, 0, blocks) ? -1 : 0;
-            t.older = rc == 0 && crc32c(t.own, blocks * (uint32_t)sizeof(uint32_t)) != vol->sb.s_table_crc;
-        } while (requests != 0 && (rc != 0 || t.older));
-        if (t.older)
-            rc = 1;
+            for (uint32_t i = 0; i < blocks; i++)
+                lost |= !t.whole[i] && t.asked[i] >= READS_MAX;
+            rc = memchr(t.whole, 0, blocks) ? -1 : 1;
+            met = rc == 1 && crc32c(t.own, blocks * (uint32_t)sizeof(uint32_t)) == vol->sb.s_table_crc;
+            t.need = rc == 1 ? READS_MAX + 1u : lost ? 2u : 1u;
+        } while (requests != 0 && !met);
+        if (met)
+            rc = 0;
     }
     free(t.own);
     free(t.asked);

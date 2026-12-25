@@ -29,7 +29,7 @@ VERSION, INODE_START, DATA_START = 1, 9, 11
 # A device whose first read of the block at $STALE gives what it held before: zeros. The system's cache keeps such a
 # read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache;
 # with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails. Read number
-# $WRONG goes wrong once, by $HOW: "eio", "zeros", or a file with what the device held before; a cached one stays so.
+# $WRONG goes wrong once, by $HOW: "eio", "half" (that, after half of it is given), "zeros", or a file with what the device held before; a cached one stays so.
 # Each read at $AT writes "at"; the first $BAD of them fail, and those after the first $GOOD.
 STALE = """
 #define _GNU_SOURCE
@@ -80,7 +80,8 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
             const char *how = getenv("HOW");
             int old;
 
-            if (strcmp(how, "eio") == 0) {
+            if (strcmp(how, "eio") == 0 || strcmp(how, "half") == 0) {
+                memset((char *)buf + got / 2, 0, how[0] == 'h' ? (size_t)(got - got / 2) : 0);
                 errno = EIO;
                 return -1;
             }
@@ -234,7 +235,8 @@ class HostReader(unittest.TestCase):
 
     def test_a_block_with_no_known_sum_is_not_read(self):
         """The table's first block is damaged, so nothing could prove what it covers: two reads each of the superblock
-        and both records, one of the whole table and three more of that block, and none after them."""
+        and both records, one of the whole table, three more of that block, one more of the block beside it (which has to
+        come the same twice, since the superblock now vouches for neither), and none after them."""
         path, image = self.tmp / "image", bytearray(self.fresh)
         image[self.sb[TABLE] * BLOCK] ^= 1
         path.write_bytes(image)
@@ -244,7 +246,7 @@ class HostReader(unittest.TestCase):
             self.assertNotIn("before.txt", r.stdout)
             if "wrong\n" not in r.stderr:
                 break
-        self.assertEqual(number - 1, 6 + 4)
+        self.assertEqual(number - 1, 6 + 5)
 
     def test_no_table_block_is_asked_for_a_fifth_time(self):
         """Every table block is whole and they do not make the superblock's table, so the table is read again. A block
@@ -280,12 +282,34 @@ class HostReader(unittest.TestCase):
         self.assertEqual(r.stderr.count("at\n"), 4)
         self.assertNotIn("older copy", r.stderr)
 
+    def test_an_older_table_block_is_found_beside_a_lost_one(self):
+        """The second block is damaged, so the superblock vouches for none of them; any one read gives an older copy of
+        the first, or fails."""
+        path, was, image = self.tmp / "image", self.tmp / "was", bytearray(self.fresh)
+        first = self.sb[TABLE] * BLOCK
+        image[first + BLOCK] ^= 1
+        path.write_bytes(image)
+        entries = [e ^ 1 if e else 0 for e in struct.unpack_from(f"<{PER_TABLE}I", image, first)]
+        struct.pack_into(f"<{PER_TABLE + 1}I", image, first, *entries,
+                         crc32c(struct.pack(f"<{PER_TABLE + 1}I", *entries, 0)))
+        was.write_bytes(image)
+        for how in (str(was), "eio", "half", "zeros"):
+            for number in itertools.count(1):
+                r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                                   env={**os.environ, "WRONG": str(number), "HOW": how, "NO_DIRECT": "1"})
+                if "wrong\n" not in r.stderr:
+                    break
+                with self.subTest(how=how, number=number):
+                    self.assertIn("before.txt", r.stdout)
+            self.assertGreater(number, 10)
+
     def test_any_one_read_may_go_wrong(self):
         """Each read the reader makes in turn: one added later that is not made again fails here."""
         path, before = self.tmp / "image", self.tmp / "before"
         path.write_bytes(self.committed())
         before.write_bytes(self.fresh)
-        for how, more in itertools.product(("eio", "zeros", str(before)), ({}, {"NO_DIRECT": "1"})):
+        for how, more in itertools.product(("eio", "half", "zeros", str(before)),
+                                          ({}, {"NO_DIRECT": "1"}, {"DIRECT_EIO": "512+512"})):
             for number in itertools.count(1):
                 r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
                                    env={**os.environ, "WRONG": str(number), "HOW": how, **more})
