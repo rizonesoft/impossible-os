@@ -72,7 +72,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  23   | A FAT32 node found by lookup stays that file until the VFS claims it                  | §17                                                |  [ ]   |
 | 💎  |  24   | FAT32 rename recovery when an entry write does not land                               | §17                                                |  [x]   |
 | 💎  |  25   | FAT32 long names in every script                                                      | §24                                                |  [x]   |
-| 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [/]   |
+| 💎  |  26   | One rule at the FAT32 sector cache for a write that fails                             | §24                                                |  [x]   |
 | 💎  |  27   | Names and paths as long as Windows allows                                             | §25                                                |  [ ]   |
 | 💎  |  28   | The FAT32 in-use mark is on the device before the first change                        | §26                                                |  [ ]   |
 
@@ -853,6 +853,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - P3, performance pass 6 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/ixfs/ixfs_ops.c`: the lookup rereads the block the build just read, and holds its own buffer while the build takes another
 - [ ] A FAT scan with one sector left in its pass asks for no run of memory (`fat32_fat_scan_entry`; P3 of section 26's performance pass at `d9a1bbc51`)
   - The number of sectors is cut to what is left before the 16 pages are asked for; test: the last of three sectors is read with no run allocated
+- [ ] A shutdown that has a repair to ask for syncs the device once (`fat32_mark_clean`; P3 of section 26's performance pass at `b38c54b2f`)
+  - The sync before the clean marker runs also when `needs_repair` already withholds the marker; do it only where one can be written, and keep the one after the repair mark
 - [ ] A replace stores the removal of the source's name with one device sync, not two (`fat32_write.c`; P3 of the same pass)
   - The clean-up of its long name is told that the removal is stored; where the first sync was skipped it still makes its own
 - [ ] Creating a file reads the same large directory three times
@@ -1237,6 +1239,14 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Performance passes at `2fbae7884` and `779259e64`: a long name over three clusters finds both clusters before its entry in one walk
   - More than four such files written in turn is the item "Five alternating files can force a complete directory FAT walk on every write" of section 23.
 - [x] Performance pass: a retry's own reading is used, slots of one sector share one, and an overwrite asks for the name once (`FAT32: an overwrite asks for the name once`)
+- [x] A partial alias-rename rollback can fail an unrelated file's close
+  - Closed: the rename stores what it could put back before it returns (`FAT32: a long name put back in part fails no other file`; completion pass at `71f7818d3`)
+- [x] The set_basic remount checkpoint does not establish the documented restoration guarantee
+  - Closed: the fault table reads the entry on the disk of an immediate power cut (same pass); a change reported as failed may be there whole when the disk kept it and could not be read back, as the storage page now says
+- [x] An unrelated pending cluster free forces repair after a successful replacement
+  - Closed: a replace asks for no repair over a FAT write that is owed; the volume's flush stores it, and no clean marker goes down before (`FAT32: an owed free asks for no repair after an overwrite`; completion pass at `88d103e2a`)
+- [x] A recovered overwrite can mark the volume clean before its free is durable
+  - Closed: a shutdown syncs the device before it writes the clean marker (`FAT32: the clean marker is stored after an owed free`; reconciliation pass at `6022e3c50`)
 
 **Test checkpoint:** the fault table passes whole, and fails with the cache rule reverted; the failing-directory-sector and repair tests of section 24 pass, changed only where they expected a write that landed whole to count as failed.
 
@@ -1248,17 +1258,10 @@ Section 24 compares a directory sector with the device after a failed write, so 
 > - Downstream effects: a write that landed whole though reported failed now counts as done, so section 24's tests of it also fail the read-back.
 > - Canonical doc: [`docs/storage/fat32-vfs.md`](../../docs/storage/fat32-vfs.md), Failed writes.
 > - Scope boundary: the in-use mark is section 28; lost chains are recovered by 02-kernel-core/TODO-12 section 45; a torn 32-byte entry that nothing repairs before a power cut is outside the model.
-
-- [x] A partial alias-rename rollback can fail an unrelated file's close
-  - Closed: the rename stores what it could put back before it returns (`FAT32: a long name put back in part fails no other file`; completion pass at `71f7818d3`)
-- [x] The set_basic remount checkpoint does not establish the documented restoration guarantee
-  - Closed: the fault table reads the entry on the disk of an immediate power cut (same pass); a change reported as failed may be there whole when the disk kept it and could not be read back, as the storage page now says
-
-- [x] An unrelated pending cluster free forces repair after a successful replacement
-  - Closed: a replace asks for no repair over a FAT write that is owed; the volume's flush stores it, and no clean marker goes down before (`FAT32: an owed free asks for no repair after an overwrite`; completion pass at `88d103e2a`)
-
-- [x] A recovered overwrite can mark the volume clean before its free is durable
-  - Closed: a shutdown syncs the device before it writes the clean marker (`FAT32: the clean marker is stored after an owed free`; reconciliation pass at `6022e3c50`)
+> **Verified:** 2026-12-25 | commit `b38c54b2f` | 87/87 items | build OK | tests 121885 kernel PASS, CI parity 121854 PASS | boot matrix 52/53 legs PASS, `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run (03-memory-concurrency/TODO-03 section 3)
+> **Fallback review:** gemini-4-neon-high read the plan on `f4f945315`: the provider refused it by its content rules; every later plan is Astra's.
+> **Fallback review:** gemini-4-neon-high read the round on `8a0785ed1`: the provider refused it by its content rules; every other round is Astra's.
+> **Quality reviewed:** 2026-12-25 | Astra, 42 passes with a verdict (14 plan, 6 round, 16 performance, 4 completion, 2 reconciliation; two of them the fallback's) | round chain stopped by the spiral detector; the last performance pass ended at P3 and the last reconciliation with no finding, both on `b38c54b2f` | 3 P3 open in section 23, 2 P2 of rare double faults open in section 28 | scope: kernel-code-quality
 
 ---
 

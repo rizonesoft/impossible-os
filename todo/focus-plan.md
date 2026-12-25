@@ -83,7 +83,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                              | none  |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes | none  |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    87 |
+| [x]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    87 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     8 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |    11 |
 
@@ -149,7 +149,7 @@ The rest of what the relocation work uncovered in the native services: signature
 | :--: | ------------- | -------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services           | none  |     6 |
 | [/]  | `D05 T02 §8`  | NTFS damage, growth and recovery                                     | none  |    27 |
-| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it | none  |    13 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it | none  |    14 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors            | none  |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters        | none  |    14 |
 | [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                            | none  |    12 |
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=46e7a14a864c958bc52753ad4d93f6ab595d36b21f301c205d4e9c514ba919cd -->
+<!-- track: end sha256=e2bfe697439df8202f9714b48abdc72a5f20384346e63d931554bed6ea55703f -->
