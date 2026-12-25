@@ -447,7 +447,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                                                                 | none       |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes                                    | none       |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                                                               | none       |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    74 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails                                            | none       |    75 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change                                       | none       |     5 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                                                    | none       |    11 |
 | [ ]  | `D11 T15 §24` | Copy Lists Take Everything a Source Needs                                                            | none       |     7 |

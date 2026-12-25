@@ -1223,6 +1223,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - The chain is walked once: the cluster before is remembered and used while its link still says so (`FAT32: the cluster before a name is remembered`).
 - [x] Performance pass at `a14ea18a1`: a repair finds the first name of a cluster in at most 28 steps (`FAT32: fsck finds two names in a large directory`)
 - [x] Performance pass: a name and its entry in one owed sector are compared with one reading of it
+- [x] Performance pass at `8170ac7c5`: with memory in small pieces the FAT copies are compared in smaller requests, not by the sector (`FAT32: the FAT copies are compared with less memory`)
 - [x] Performance passes at `2fbae7884` and `779259e64`: a long name over three clusters finds both clusters before its entry in one walk
   - More than four such files written in turn is the item "Five alternating files can force a complete directory FAT walk on every write" of section 23.
 - [x] Performance pass: a retry's own reading is used, slots of one sector share one, and an overwrite asks for the name once (`FAT32: an overwrite asks for the name once`)

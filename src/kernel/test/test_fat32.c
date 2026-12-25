@@ -9596,6 +9596,38 @@ static void test_fat32_fsck_two_names_in_a_large_directory(void)
     fx_close(&fx);
 }
 
+/* With free memory only in small pieces the copies of the FAT are compared in smaller requests,
+ * not a sector at a time; and so is a run that is read twice. */
+static void test_fat32_compare_with_less_memory(void)
+{
+    struct fx_volume fx;
+    uint8_t *buf;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    buf = (uint8_t *)pmm_alloc_run(FX_FAT_SECTORS / 8u);
+    TEST_ASSERT(buf != (uint8_t *)0, "a buffer");
+    pmm_alloc_fail_runs_set(task_current(), 9u);
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_compare_repair_fats(fx.vol, 0), 0, "the copies are equal");
+    TEST_ASSERT_EQ(fx.watch_calls, 2u, "in one request for each copy from eight pages");
+    pmm_alloc_fail_runs_set(task_current(), 3u);
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_compare_repair_fats(fx.vol, 0), 0, "the copies are equal");
+    TEST_ASSERT_EQ(fx.watch_calls, 2u * FX_FAT_SECTORS / 8u, "a page of each at a time from two");
+    if (buf) {
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(fat32_read_proved(fx.vol, FX_RESERVED, FX_FAT_SECTORS, buf), 0, "a run is read");
+        TEST_ASSERT_EQ(fx.watch_calls, FX_FAT_SECTORS / 16u, "two pages at a time");
+    }
+    pmm_alloc_fail_runs_clear();
+    if (buf)
+        pmm_free_run(buf, FX_FAT_SECTORS / 8u);
+    fx_close(&fx);
+}
+
 /* An overwrite asks once whether the file's name is on the device. */
 static void test_fat32_overwrite_asks_for_the_name_once(void)
 {
@@ -16866,6 +16898,8 @@ void test_register_fat32(void)
                             test_fat32_cluster_before_a_name_is_remembered, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck finds two names in a large directory",
                             test_fat32_fsck_two_names_in_a_large_directory, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the FAT copies are compared with less memory",
+                            test_fat32_compare_with_less_memory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an online repair sees no hidden name",
                             test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",

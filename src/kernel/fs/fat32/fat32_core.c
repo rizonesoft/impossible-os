@@ -83,7 +83,7 @@ void fat32_read_dirty_marker(struct fat32_volume *vol)
 #define PROVED_READS_MAX 4u      /* one that went wrong costs at most two more than the two always made */
 
 #define PROVED_RUN       128u    /* sectors compared at a time: the largest cluster, so a folder's is one request */
-#define PROVED_PART      8u      /* or a page's, when the memory for more is not there */
+#define PROVED_PART      8u      /* or half of that, and so on down to a page's, as memory allows */
 
 /* Read `n` sectors into `buf` until it and `other`, as large, hold what two reads in a row gave. */
 static int read_proved_part(const struct fat32_volume *vol, uint32_t sector, uint32_t n, uint8_t *buf,
@@ -112,10 +112,16 @@ int fat32_read_proved(const struct fat32_volume *vol, uint32_t sector, uint32_t 
     uint32_t step = count < PROVED_RUN ? count : PROVED_RUN;
     uint32_t pages = step > PROVED_PART ? (step + PROVED_PART - 1u) / PROVED_PART : 0u;
     uint8_t *run = pages ? (uint8_t *)pmm_alloc_run(pages) : (uint8_t *)0;
-    uint8_t *more = run;
+    uint8_t *more;
     uint32_t done, n;
     int rc = 0;
 
+    while (!run && pages > 1u) {
+        pages = (pages + 1u) / 2u;
+        step = pages * PROVED_PART;
+        run = (uint8_t *)pmm_alloc_run(pages);
+    }
+    more = run;
     if (!run) {
         more = count > 1u ? (uint8_t *)kmalloc(PROVED_PART * 512u) : (uint8_t *)0;
         step = more ? PROVED_PART : 1u;         /* without that either, a sector at a time */
@@ -296,7 +302,7 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
  * instead of going through the rest. */
 int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 {
-    const uint32_t pages = 2u * PROVED_RUN / PROVED_PART;
+    uint32_t run_max = PROVED_RUN;      /* sectors of each copy compared at a time */
     int fix = (flags & FAT32_CMP_FIX) != 0;
     uint32_t fat_size = vol->bpb.fat_size_sectors;
     uint32_t fat1_base = vol->bpb.first_fat_sector;
@@ -316,12 +322,16 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
         return -1;
     if (fix)
         vol->fat_gen++;     /* a repair may rewrite the first FAT */
-    run = fat_size > 1u ? (uint8_t *)pmm_alloc_run(pages) : (uint8_t *)0;
+    run = fat_size > 1u ? (uint8_t *)pmm_alloc_run(2u * run_max / PROVED_PART) : (uint8_t *)0;
+    while (fat_size > 1u && !run && run_max > PROVED_PART) {
+        run_max /= 2u;
+        run = (uint8_t *)pmm_alloc_run(2u * run_max / PROVED_PART);
+    }
     buf1 = run ? run : one[0];
-    buf2 = run ? run + PROVED_RUN * 512u : one[1];
+    buf2 = run ? run + run_max * 512u : one[1];
 
     for (s = 0; s < fat_size; s += n) {
-        n = !run || s < alone ? 1u : fat_size - s < PROVED_RUN ? fat_size - s : PROVED_RUN;
+        n = !run || s < alone ? 1u : fat_size - s < run_max ? fat_size - s : run_max;
 
         /* One wrong read is no mismatch, nor does it hide one, and a repair writes the whole of
          * one copy over the other: both are read until two reads agree. */
@@ -364,7 +374,7 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
             break;
     }
     if (run)
-        pmm_free_run(run, pages);
+        pmm_free_run(run, 2u * run_max / PROVED_PART);
 
     if (mismatch_count > 0) {
         klog(LOG_WARN, "fat32",
