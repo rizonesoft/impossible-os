@@ -6,12 +6,15 @@ refused as `git commit --no-verify (or -n)`, because shlex treats an unquoted
 newline as whitespace.
 """
 import pathlib
+import resource
 import sys
+import time
 
 import pytest
 
 HOOKS = pathlib.Path(__file__).resolve().parents[3] / ".claude/hooks"
 sys.path.insert(0, str(HOOKS))
+import _bash_lexer as lexer  # noqa: E402
 import section_commit_gate as gate  # noqa: E402
 
 gate._ensure_crc()
@@ -65,6 +68,13 @@ REFUSED = (
 # The best of several runs: a timing ratio of single runs reads a busy host (the pack runs suites side by
 # side) as superlinear growth; the minimum is what the code costs.
 REPEATS = 9
+
+
+def _work():
+    """Processor seconds of this thread and of the children it waited for. The limits below are on the gate's own
+    work: the wall clock counts every other job of a busy host too, and refused a push at load 22 (2026-12-25)."""
+    kids = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.thread_time() + kids.ru_utime + kids.ru_stime
 
 def test_other_commands_lend_no_flag():
     for cmd in CLEAN:
@@ -400,15 +410,13 @@ def _oracle(tmp_path, subprocess):
 
 def test_many_substitutions_stay_linear():
     """Performance review: sibling substitutions copied the whole token list each time."""
-    import time
-
     def best(k):
         cmd = "git commit -m \"" + "$(:) " * k + "\" -n"
         times = []
         for _ in range(REPEATS):
-            t = time.perf_counter()
+            t = _work()
             assert gate._bash_is_git_commit(cmd) == (True, True)
-            times.append(time.perf_counter() - t)
+            times.append(_work() - t)
         return min(times)
 
     small, big = best(4000), best(32000)
@@ -421,16 +429,14 @@ def test_nested_substitutions_stay_polynomial():
     twelve deep with 10 KB of text: over 11 s), and where a shell's script was re-read
     with every deeper one (`eval "$(...)"` twelve deep: 2.5 s), and where a close-finder
     read a `${a[...]}` subscript (eight deep with 60 KB: 12 s)."""
-    import time
-
     def took(wrap, depth):
         cmd = "echo git commit " + "x" * 4000  # past the nesting limit this reads as a commit
         for _ in range(depth):
             cmd = wrap.format(cmd)
         gate._sub_script_tokens.cache_clear()
-        t = time.thread_time()  # its own work: on a loaded host the wall clock counts other processes too
+        t = _work()
         assert gate._bash_is_git_commit(cmd) == (False, False), wrap
-        return time.thread_time() - t
+        return _work() - t
 
     for wrap in ('echo "a[$({})]"', 'echo @("$({})")', 'eval "$({})"', 'bash -c "$({})"',
                  'echo ${{a["$({})"]}}'):
@@ -441,15 +447,13 @@ def test_nested_substitutions_stay_polynomial():
 def test_unclosed_arithmetic_openers_stay_linear():
     """Performance passes: each `((` rescanned the rest of the script, unclosed (9 s at
     9000) or closed by `) )` and so read as subshells (8.5 s at 5500)."""
-    import time
-
     def best(k):
         cmd = "(( " * k + "true # git status"
         times = []
         for _ in range(REPEATS):
-            t = time.perf_counter()
+            t = _work()
             assert gate._bash_is_git_commit(cmd) == (False, False)
-            times.append(time.perf_counter() - t)
+            times.append(_work() - t)
         return min(times)
 
     small, big = best(1000), best(8000)
@@ -459,9 +463,9 @@ def test_unclosed_arithmetic_openers_stay_linear():
         cmd = "(( " * k + "git commit -m x; " + ") " * (2 * k)
         times = []
         for _ in range(REPEATS):
-            t = time.perf_counter()
+            t = _work()
             assert gate._bash_is_git_commit(cmd) == (True, False)
-            times.append(time.perf_counter() - t)
+            times.append(_work() - t)
         return min(times)
 
     small, big = balanced(500), balanced(4000)
@@ -471,15 +475,13 @@ def test_unclosed_arithmetic_openers_stay_linear():
 def test_long_reserved_leader_prefixes_stay_linear():
     """Performance passes: each leading `!`, each assignment and each wrapper flag was
     dropped by copying or shifting the rest of the command (14 s at 160000-320000)."""
-    import time
-
     def best(k):
         cmd = "! " * k + "git status"
         times = []
         for _ in range(REPEATS):
-            t = time.perf_counter()
+            t = _work()
             assert gate._bash_is_git_commit(cmd) == (False, False)
-            times.append(time.perf_counter() - t)
+            times.append(_work() - t)
         return min(times)
 
     small, big = best(5000), best(40000)
@@ -489,9 +491,9 @@ def test_long_reserved_leader_prefixes_stay_linear():
         cmd = head + "X=1 " * k + "git status"
         times = []
         for _ in range(REPEATS):
-            t = time.perf_counter()
+            t = _work()
             assert gate._bash_is_git_commit(cmd) == (False, False)
-            times.append(time.perf_counter() - t)
+            times.append(_work() - t)
         return min(times)
 
     for head in ("env ", ""):
@@ -515,11 +517,12 @@ def test_malformed_bodies_without_a_commit_spawn_no_syntax_check():
 
 def test_nested_eval_rereading_is_bounded():
     """Performance pass: each `eval` re-read its whole payload (10 s at 160 levels)."""
-    import time
-    t = time.perf_counter()
+    t = _work()
     assert gate._bash_is_git_commit("eval " * 160 + "echo git " + "x" * 200000) == (False, False)
-    took = time.perf_counter() - t
+    took = _work() - t
     assert took < 3, took
+    read = lexer._REREAD_BUDGET - lexer._REREAD_LEFT  # 160 levels are cheap to read today, so the time alone shows nothing
+    assert read < 2_500_000, read  # the budget and one payload; 32 million without it
     deep = "eval " * 160 + "git commit -n -m y " + "x" * 200000
     assert gate._bash_is_git_commit(deep) == (True, True), "past the budget a commit is refused"
     assert gate._bash_is_git_commit("eval eval eval \"'git commit -n'\"") == (True, True)
@@ -530,13 +533,12 @@ def test_nested_eval_rereading_is_bounded():
 def test_nested_eval_substitutions_share_the_budget():
     """Performance pass: substitution bodies were re-read outside the budget, and each
     eval restarted their depth (11 s at 24 levels of `eval "$(...)"`)."""
-    import time
     cmd = "echo git commit " + "x" * 120000
     for _ in range(24):
         cmd = 'eval "$(' + cmd + ')"'
-    t = time.perf_counter()
+    t = _work()
     assert gate._bash_is_git_commit(cmd)[0], "past the budget a possible commit is refused"
-    took = time.perf_counter() - t
+    took = _work() - t
     assert took < 3, took
     assert gate._bash_is_git_commit('eval "$(echo hi)"\ngit status') == (False, False)
 
@@ -544,11 +546,10 @@ def test_nested_eval_substitutions_share_the_budget():
 def test_syntax_checks_per_reading_are_bounded():
     """Performance pass: each distinct malformed body naming a commit ran bash -n (10.5 s
     at 6000). Past the budget the rest is read conservatively: refused."""
-    import time
     cmd = ";".join(f"bash -c '# git commit {n}\n'\"'\"" for n in range(6000))
-    t = time.perf_counter()
+    t = _work()
     gate._bash_is_git_commit(cmd)
-    took = time.perf_counter() - t
+    took = _work() - t
     assert took < 3, took
     # bash rejects from line 2, so the quoted commit never runs: only a check says so.
     assert gate._bash_is_git_commit("echo hi\n'git commit -n") == (False, False), \
@@ -557,15 +558,13 @@ def test_syntax_checks_per_reading_are_bounded():
 
 def test_continued_heredoc_lines_stay_linear():
     """Performance review: each continued heredoc line re-copied the whole logical line."""
-    import time
-
     def best(k):
         cmd = "cat <<EOF\n" + "abcdefghijklmnopqrstuvwxyz012\\\n" * k + "\nEOF\ngit commit -n -m x"
         times = []
         for _ in range(REPEATS):
-            t = time.perf_counter()
+            t = _work()
             assert gate._bash_is_git_commit(cmd) == (True, True)
-            times.append(time.perf_counter() - t)
+            times.append(_work() - t)
         return min(times)
 
     small, big = best(5000), best(40000)
