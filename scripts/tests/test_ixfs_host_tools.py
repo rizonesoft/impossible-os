@@ -27,7 +27,8 @@ VERSION, DATA_START = 1, 11
 
 
 # A device whose first read of the block at $STALE gives what it held before: zeros. The system's cache keeps such a
-# read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache.
+# read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache;
+# with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails.
 STALE = """
 #define _GNU_SOURCE
 #include <errno.h>
@@ -41,11 +42,17 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
     static int done;
     const char *at = getenv("STALE");
     const off_t from = at ? (off_t)atoll(at) : -1;
+    const char *unit = getenv("SECTOR"), *bad = getenv("DIRECT_EIO");
     const int direct = (fcntl(fd, F_GETFL) & O_DIRECT) != 0, none = getenv("NO_DIRECT") != NULL;
+    long long start = 0, size = 0;
     ssize_t got;
 
-    if (direct && (none || (getenv("DIRECT_EIO") && at && pos < from + 4096 && from < pos + (off_t)len))) {
-        errno = none ? EINVAL : EIO;
+    if (direct && (none || (unit && (pos % atoi(unit) || len % (size_t)atoi(unit))))) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (direct && bad && sscanf(bad, "%lld+%lld", &start, &size) == 2 && pos < start + size && start < pos + (off_t)len) {
+        errno = EIO;
         return -1;
     }
     got = pread(fd, buf, len, pos);
@@ -162,27 +169,38 @@ class HostReader(unittest.TestCase):
         self.assertNotIn("before.txt", out)
         self.assertEqual(err, "")
 
+    def gpt(self):
+        """What stands before a partition that starts inside a page, at sector 2049."""
+        head = bytearray(2049 * 512)
+        struct.pack_into("<Q64xQII", head, 512, 0x5452415020494645, 2, 1, 128)
+        struct.pack_into("<Q24xQQ", head, 1024, 1, 2049, 2049 + len(self.fresh) // 512 - 1)
+        return bytes(head)
+
     def test_one_stale_read_hides_no_commit(self):
         first = self.sb[JOURNAL_START] * BLOCK
-        gpt = bytearray(2049 * 512)                     # a partition that starts inside a page
-        struct.pack_into("<Q64xQII", gpt, 512, 0x5452415020494645, 2, 1, 128)
-        struct.pack_into("<Q24xQQ", gpt, 1024, 1, 2049, 2049 + len(self.fresh) // 512 - 1)
-        for part, head in (("0", b""), ("1", bytes(gpt))):
+        for part, head in (("0", b""), ("1", self.gpt())):
             path = self.tmp / "image"
             path.write_bytes(head + self.committed())
             for block, more in itertools.product((0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK),
-                                                 ({}, {"NO_DIRECT": "1"})):
+                                                 ({}, {"NO_DIRECT": "1"}, {"SECTOR": "4096"})):
                 with self.subTest(part=part, block=block, more=more):
                     r = subprocess.run([self.tmp / "read-stale", path, part], capture_output=True, text=True,
                                        timeout=8, env={**os.environ, "STALE": str(len(head) + block), **more})
                     self.assertEqual((r.returncode, r.stderr), (0, "stale\n"))
                     self.assertIn("after.txt", r.stdout)
 
+    def test_a_bad_sector_before_the_partition_is_not_read(self):
+        path = self.tmp / "image"
+        path.write_bytes(self.gpt() + self.committed())
+        r = subprocess.run([self.tmp / "read-stale", path, "1"], capture_output=True, text=True, timeout=8,
+                           env={**os.environ, "DIRECT_EIO": f"{2048 * 512}+512"})
+        self.assertEqual((r.returncode, "after.txt" in r.stdout, r.stderr), (0, True, ""))
+
     def test_a_failed_direct_read_is_not_asked_of_the_cache(self):
         path = self.tmp / "image"
         path.write_bytes(self.committed())
         r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
-                           env={**os.environ, "STALE": "0", "DIRECT_EIO": "1"})
+                           env={**os.environ, "STALE": "0", "DIRECT_EIO": "0+4096"})
         self.assertEqual((r.returncode, "before.txt" in r.stdout, "stale" in r.stderr), (1, False, False))
 
     def test_no_direct_handle_is_a_failure_unless_there_are_no_direct_reads(self):

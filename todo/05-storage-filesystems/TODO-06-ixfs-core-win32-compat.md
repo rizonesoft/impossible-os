@@ -156,7 +156,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`). Those reads go past the host's cache since the reconciliation on aecc9e068, below.
 - [x] [plan-delivery] An unverifiable root listing can still mount as C:
   - P2, completion pass at `34624b1e5`, `src/kernel/fs/ixfs/ixfs_format.c:510-524`
-  - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot fails there, and the loader takes the other slot once this one's tries are used up. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
+  - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot fails there, and once this one's tries are used up the loader takes the other slot, if that one can still boot. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
 - [x] [plan-delivery] The host interoperability checkpoint uses a synthetic transaction
   - P3, completion pass at `34624b1e5`, `scripts/tests/test_ixfs_host_tools.py:69-97`
   - Fixed: every healthy smoke boot has the host reader read `C:` as the kernel left it, and a boot that shuts down has to leave a commit it finds (`host_reader_check` in `scripts/test-smoke.sh`).
@@ -211,13 +211,20 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Fixed: the block of the root's first names lies in the data area. The test gives the block map the very bytes of the root's entry.
 - [x] The completion record promises immediate A/B fallback
   - P3, reconciliation pass at `19c359521`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:159`
-  - Fixed: the record and the comment on `ixfs_mount_system` say that the boot fails and the loader goes back once the slot's tries are used up.
+  - Fixed: the record and the comment on `ixfs_mount_system` say that the boot fails and, once the slot's tries are used up, the loader takes the other slot if that one can still boot.
 
 - [x] Next-boot rollback is still incorrectly guaranteed
   - P3, reconciliation pass at `fa0e87d8a`, `src/kernel/fs/ixfs/ixfs_format.c:542-545`
   - Fixed: the record, the comments and the log line of `mount_active_ixfs` name the slot's tries.
 - [x] The check of the root reads one block (performance pass on fa0e87d8a)
   - It scanned the whole folder for an entry that has to stand first; the test counts the reads past it.
+
+- [x] Direct reads make a healthy partition depend on adjacent sectors
+  - P2, reconciliation pass at `a21588110`, `tools/ixfs-mount/ixfs-disk.c:193-204`
+  - Fixed: the exact bytes are asked for first, the pages around them only where the device takes nothing smaller (`test_a_bad_sector_before_the_partition_is_not_read`).
+- [x] The rollback correction leaves conflicting recovery guarantees
+  - P3, reconciliation pass at `a21588110`, `src/kernel/fs/partition.c:834-838`
+  - Fixed: the comments, the log line and the record all say that the other slot is taken once the tries are used up, if it can still boot.
 
 ---
 

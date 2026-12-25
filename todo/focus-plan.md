@@ -76,7 +76,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none  |     5 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |    72 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |    74 |
 | [ ]  | `D05 T06 §16` | File Data Moves in Runs                                           | none  |     7 |
 | [ ]  | `D00 T02 §10` | CLAUDE.md and the Run's Skills Keep the Rules, History Moves      | none  |     7 |
 | [ ]  | `D00 T12 §17` | A Completion Review Compares With the Strongest Competitor        | none  |     5 |
@@ -530,4 +530,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=bef15d112591b9c731d16d00e303488d99d9bde1d0a8e27689b697ede811d237 -->
+<!-- track: end sha256=63d7e0529f81de614d391570195eca685ce6ebb7340b58c85da534066339511b -->

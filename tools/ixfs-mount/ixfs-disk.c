@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 #define SECTOR_SIZE 512
-#define DIRECT_ALIGN 4096        /* of the place, the length and the memory of a direct read */
+#define DIRECT_ALIGN 4096        /* what every device takes as the place, length and memory of a direct read */
 #define DIRECT_MAX (2 * DIRECT_ALIGN)   /* a block that starts inside a page */
 
 /* --- GPT structures --- */
@@ -189,18 +189,25 @@ int disk_read(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
 
 int disk_read_device(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
 {
+    /* The bytes asked for and no more, so a bad sector beside them is not read; the pages around them only where
+     * the device takes nothing smaller. */
+    static const uint64_t units[] = { SECTOR_SIZE, DIRECT_ALIGN };
     _Alignas(DIRECT_ALIGN) uint8_t pages[DIRECT_MAX];
-    const uint64_t at = disk->part_offset + offset, from = at / DIRECT_ALIGN * DIRECT_ALIGN;
-    const uint64_t span = (at + len - from + DIRECT_ALIGN - 1) / DIRECT_ALIGN * DIRECT_ALIGN;
+    const uint64_t at = disk->part_offset + offset;
 
-    if (disk->direct_fd >= 0 && span <= sizeof(pages)) {
-        const ssize_t got = pread(disk->direct_fd, pages, (size_t)span, (off_t)from);
+    for (size_t i = 0; disk->direct_fd >= 0 && i < sizeof(units) / sizeof(units[0]); i++) {
+        const uint64_t from = at / units[i] * units[i];
+        const uint64_t span = (at + len - from + units[i] - 1) / units[i] * units[i];
+        ssize_t got;
 
+        if (span > sizeof(pages))
+            break;
+        got = pread(disk->direct_fd, pages, (size_t)span, (off_t)from);
         if (got > 0 && (uint64_t)got >= at + len - from) {
             memcpy(buf, pages + (at - from), (size_t)len);
             return 0;
         }
-        if (got >= 0 || errno != EINVAL)        /* EINVAL: no direct reads here; anything else is the device's */
+        if (got >= 0 || errno != EINVAL)        /* EINVAL: not in this unit; anything else is the device's */
             return -1;
     }
     return disk_read(disk, offset, len, buf);

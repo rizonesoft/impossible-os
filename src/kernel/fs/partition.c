@@ -833,8 +833,8 @@ static int ab_boot_disk_index(void)
  * cross-slot fallback would boot the metadata-rejected, possibly-exhausted
  * root and defeat rollback). If the selected slot is absent or fails to init,
  * C: is left unmounted (g_ab_slot_mismatch=1): this boot will not reach
- * mark-boot-successful, so the bootloader's tries counter advances and the
- * NEXT boot rolls back. Only a disk with NO slot-tagged IXFS (legacy
+ * mark-boot-successful, so the slot's tries run out and the bootloader takes
+ * the other slot, if that one can still boot. Only a disk with NO slot-tagged IXFS (legacy
  * single-slot / raw volume) keeps the first-IXFS fallback. Success is recorded
  * in g_ab_mounted_slot (>= 0). */
 /* Attempt to mount part_at(idx)'s IXFS as C:. Returns 1 on success (records
@@ -946,7 +946,7 @@ static void mount_active_ixfs(int active_slot)
         g_ab_slot_mismatch = 1;
         klog(LOG_WARN, "blk",
              "A/B: selected slot %d root unavailable/corrupt -- C: not mounted "
-             "(boot will fail; bootloader rolls back when its tries are used up)",
+             "(boot will fail; once its tries are used up the loader looks for another slot)",
              (uint64_t)active_slot);
         return;
     }
