@@ -234,7 +234,7 @@ class HostReader(unittest.TestCase):
 
     def test_a_block_with_no_known_sum_is_not_read(self):
         """The table's first block is damaged, so nothing could prove what it covers: two reads each of the superblock
-        and both records, four of that block and one of each other table block, and none after them."""
+        and both records, one of the whole table and three more of that block, and none after them."""
         path, image = self.tmp / "image", bytearray(self.fresh)
         image[self.sb[TABLE] * BLOCK] ^= 1
         path.write_bytes(image)
@@ -244,7 +244,7 @@ class HostReader(unittest.TestCase):
             self.assertNotIn("before.txt", r.stdout)
             if "wrong\n" not in r.stderr:
                 break
-        self.assertEqual(number - 1, 6 + 4 + self.sb[TABLE + 1] - 1)
+        self.assertEqual(number - 1, 6 + 4)
 
     def test_no_table_block_is_asked_for_a_fifth_time(self):
         """Every table block is whole and they do not make the superblock's table, so the table is read again. A block
@@ -271,10 +271,10 @@ class HostReader(unittest.TestCase):
         struct.pack_into(f"<{PER_TABLE + 1}I", image, second, *entries,
                          crc32c(struct.pack(f"<{PER_TABLE + 1}I", *entries, 1)))
         was.write_bytes(image)
-        # reads that came back before it: two each of the superblock and both records, and the first block's fourth
+        # before the second comes on its own: two reads each of the superblock and both records
         r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
                            env={**os.environ, "AT": str(self.sb[TABLE] * BLOCK), "GOOD": "9", "BAD": "3",
-                                "WRONG": "8", "HOW": str(was), "NO_DIRECT": "1"})
+                                "WRONG": "7", "HOW": str(was), "NO_DIRECT": "1"})
         self.assertIn("before.txt", r.stdout)
         self.assertIn("wrong\n", r.stderr)
         self.assertEqual(r.stderr.count("at\n"), 4)

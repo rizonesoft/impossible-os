@@ -15,7 +15,7 @@
 
 #define SECTOR_SIZE 512
 #define DIRECT_ALIGN 4096        /* what every device takes as the place, length and memory of a direct read */
-#define DIRECT_MAX (2 * DIRECT_ALIGN)   /* a block that starts inside a page */
+#define DIRECT_MAX (DISK_READ_DEVICE_MAX + DIRECT_ALIGN)        /* one that starts inside a page */
 
 /* --- GPT structures --- */
 

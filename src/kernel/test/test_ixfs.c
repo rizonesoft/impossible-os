@@ -4744,6 +4744,74 @@ static void test_ixfs_any_read_may_go_wrong_once(void)
     TEST_ASSERT_EQ(well, 3u * (reads[0] + reads[1] + 2u), "and every one was tried");
 }
 
+/* The first block of every sixteen of the table reads the fourth time only, and takes with it what is asked
+ * for in the same request. */
+static uint32_t s_ixfs_hard_asks[64], s_ixfs_hard_all;
+static int ixfs_mc_read_hard(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    const uint32_t from = (uint32_t)(lba / 8u) - 100u;
+    uint32_t bi, fail = 0;
+
+    s_ixfs_hard_all++;
+    for (bi = from; bi < from + count / 8u && bi < 64u; bi++)
+        fail |= ++s_ixfs_hard_asks[bi] < 4u && bi % 16u == 0;
+    return fail ? -1 : ixfs_mc_read(lba, count, buf, data);
+}
+
+/* One rule for the table: in each turn every block that is wanted and has reads left is asked for once,
+ * those side by side together. */
+static void test_ixfs_checksum_table_turns(void)
+{
+    enum { START = 100, BLOCKS = 64 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(was, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t i, most = 0;
+    int made, loaded = -1, right = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    vol->dev = &d;
+    vol->sb.s_version = 3u;
+    vol->sb.s_total_blocks = BLOCKS * IXFS_CSUMS_PER_BLOCK;
+    vol->sb.s_checksum_start = START;
+    vol->sb.s_checksum_blocks = BLOCKS;
+    made = ixfs_checksum_alloc(vol);
+    if (made == 0) {
+        for (i = 0; i < BLOCKS * IXFS_CSUMS_PER_BLOCK; i++)
+            vol->checksum_table[i] = i * 7u + 1u;
+        for (i = 0; i < BLOCKS; i++)
+            ixfs_checksum_image(vol, i, (uint8_t *)disk + (uint64_t)(START + i) * IXFS_BLOCK_SIZE);
+        vol->sb.s_table_crc = ixfs_checksum_table_crc(vol);
+        __builtin_memcpy(was, (uint8_t *)disk + (START + 5u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+        ((uint32_t *)was)[0] ^= 1u;
+        ((uint32_t *)was)[IXFS_CSUMS_PER_BLOCK] = ixfs_checksum_block_crc((uint32_t *)was, 5u);
+        m.was = (const uint8_t *)was;
+        m.was_lba = (uint64_t)(START + 5u) * 8u;
+        m.was_block = 1;
+        d.read = ixfs_mc_read_hard;
+        s_ixfs_hard_all = 0;
+        __builtin_memset(s_ixfs_hard_asks, 0, sizeof(s_ixfs_hard_asks));
+        loaded = ixfs_checksum_load(vol);
+        for (i = 0; i < BLOCKS; i++)
+            most = s_ixfs_hard_asks[i] > most ? s_ixfs_hard_asks[i] : most;
+        right = loaded == 0 && m.was == (const uint8_t *)0 &&
+                vol->checksum_table[5u * IXFS_CSUMS_PER_BLOCK] == 5u * IXFS_CSUMS_PER_BLOCK * 7u + 1u;
+    }
+    ixfs_checksum_free(vol);
+    TEST_ASSERT_EQ(made, 0, "a table of four groups");
+    TEST_ASSERT_EQ(loaded, 0, "a block of each reads the fourth time only and another came back older once: it loads");
+    TEST_ASSERT(right, "with the entries of the last save");
+    TEST_ASSERT_EQ(most, 4u, "no block is asked for a fifth time");
+    /* For each group: its run, four of four, the four that did not come, the hard one, and the rest again. */
+    TEST_ASSERT_EQ(s_ixfs_hard_all, 4u * (1u + 4u + 4u + 1u + 1u), "in eleven requests a group");
+}
+
 /* However a block fails, it is asked for four times at most, and once where no answer could be proved. */
 static void test_ixfs_a_bad_block_is_asked_for_four_times(void)
 {
@@ -11913,6 +11981,7 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: the mount check says read-only", test_ixfs_mount_check_says_read_only,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: the checksum table is read in turns", test_ixfs_checksum_table_turns, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a bad block is asked for four times",
                             test_ixfs_a_bad_block_is_asked_for_four_times, TEST_CAT_FS);
     test_suite_register_cat("IXFS: any read may go wrong once", test_ixfs_any_read_may_go_wrong_once, TEST_CAT_FS);

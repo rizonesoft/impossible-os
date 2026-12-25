@@ -23,16 +23,20 @@ static int in_partition(const ixfs_disk_ctx_t *disk, uint32_t block)
     return block < disk->part_size / IXFS_BLOCK_SIZE;
 }
 
+#define RUN_BLOCKS 16u  /* one request; the kernel's IXFS_IO_BLOCKS */
+_Static_assert(RUN_BLOCKS * IXFS_BLOCK_SIZE <= DISK_READ_DEVICE_MAX, "a run is one request of the device");
+
 /* LEN bytes from the start of BLOCK, once and no byte beside them, so a bad sector behind a short structure
  * takes nothing away. DEVICE: past the system's cache, which would give the same wrong bytes again. */
 static int read_once(ixfs_disk_ctx_t *disk, uint32_t block, size_t len, void *buf, int device)
 {
-    for (size_t at = 0; at < len; at += IXFS_BLOCK_SIZE, block++) {
-        const size_t n = len - at < IXFS_BLOCK_SIZE ? len - at : IXFS_BLOCK_SIZE;
+    for (size_t at = 0; at < len; at += RUN_BLOCKS * IXFS_BLOCK_SIZE, block += RUN_BLOCKS) {
+        const size_t n = len - at < RUN_BLOCKS * IXFS_BLOCK_SIZE ? len - at : RUN_BLOCKS * IXFS_BLOCK_SIZE;
         const uint64_t from = (uint64_t)block * IXFS_BLOCK_SIZE;
 
-        if (!in_partition(disk, block) || (device ? disk_read_device(disk, from, n, (uint8_t *)buf + at)
-                                                  : disk_read(disk, from, n, (uint8_t *)buf + at)) != 0)
+        if (!in_partition(disk, block + (uint32_t)((n - 1u) / IXFS_BLOCK_SIZE)) ||
+            (device ? disk_read_device(disk, from, n, (uint8_t *)buf + at)
+                    : disk_read(disk, from, n, (uint8_t *)buf + at)) != 0)
             return -1;
     }
     return 0;
@@ -80,10 +84,10 @@ typedef int (*proof_fn)(const ixfs_vol_t *vol, uint32_t block, void *buf, void *
 
 /* Every read of the volume, and the only caller of read_once, as the kernel's ixfs_read_proved: a read can
  * fail, go wrong or give what stood there before, once, with the disk sound. So it is made again, at most
- * TRIES times, until PROOF takes it; each after the first, and with DEVICE that one too, is asked of
+ * READS_MAX times, until PROOF takes it; each after the first, and with DEVICE that one too, is asked of
  * the device. A block the last transaction holds is that copy. */
-static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *buf, int device, int tries,
-                       proof_fn proof, void *arg)
+static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *buf, int device, proof_fn proof,
+                       void *arg)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->txn;
 
@@ -92,7 +96,7 @@ static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *
             memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, len);
             return proof(vol, block, buf, arg) ? 0 : -1;
         }
-    for (int reads = 0; reads < tries; reads++)
+    for (int reads = 0; reads < READS_MAX; reads++)
         if (read_once(vol->disk, block, len, buf, device || reads > 0) == 0 && proof(vol, block, buf, arg))
             return 0;
     return -1;
@@ -113,7 +117,7 @@ int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
 {
     if (block >= vol->sb.s_total_blocks || (vol->sb.s_version >= 3u && block_sum(vol, block) == 0))
         return -1;                      /* no read could prove a block whose sum is not known */
-    return read_proved(vol, block, IXFS_BLOCK_SIZE, buf, 0, READS_MAX, proof_sum, NULL);
+    return read_proved(vol, block, IXFS_BLOCK_SIZE, buf, 0, proof_sum, NULL);
 }
 
 /* Version 3: s_checksum covers all 512 bytes, itself taken as 0. */
@@ -152,7 +156,7 @@ static int read_head(const ixfs_vol_t *vol, uint32_t block, void *buf)
 {
     struct again a = { .have = 0 };
 
-    return read_proved(vol, block, sizeof(a.last), buf, 1, READS_MAX, proof_again, &a);
+    return read_proved(vol, block, sizeof(a.last), buf, 1, proof_again, &a);
 }
 
 static int proof_transaction(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
@@ -180,7 +184,7 @@ static int load_last_transaction(ixfs_vol_t *vol)
     if (!mem)
         return -1;
     if (read_proved(vol, ixfs_journal_area(&vol->sb, last->jr_seq) + 1u,
-                    (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, 0, READS_MAX, proof_transaction,
+                    (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, 0, proof_transaction,
                     &rec[last - rec]) != 0) {
         free(mem);
         return -1;
@@ -191,55 +195,98 @@ static int load_last_transaction(ixfs_vol_t *vol)
     return 0;
 }
 
-/* A block of the table meets its own sum, left in *ARG. */
-static int proof_table(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
+/* A load of the checksum table: what is known of each of its blocks. */
+struct table_load {
+    uint32_t *own;              /* each block's sum */
+    uint8_t  *asked, *whole;    /* requests that took it in, READS_MAX at most; it came and met its sum */
+    uint8_t  *failed;           /* requests for it that gave nothing, since it last came whole */
+    int       older;            /* all are whole and one is an older one: nothing says which */
+};
+
+/* Take block BI of the table from ENTRIES when it meets its own sum. */
+static void table_take(ixfs_vol_t *vol, struct table_load *t, uint32_t bi, uint32_t *entries)
 {
-    uint32_t *entries = buf, *sum = arg;
     const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
 
-    entries[IXFS_CSUMS_PER_BLOCK] = block - vol->sb.s_checksum_start;
-    *sum = crc32c(entries, IXFS_BLOCK_SIZE);
-    return *sum == stored;
+    entries[IXFS_CSUMS_PER_BLOCK] = bi;
+    if (crc32c(entries, IXFS_BLOCK_SIZE) != stored)
+        return;
+    t->own[bi] = stored;
+    t->whole[bi] = 1;
+    t->failed[bi] = 0;
+    memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, entries, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
+}
+
+/* As the kernel's ixfs_table_span and ixfs_table_turn; what was asked for before is asked of the device. */
+static uint32_t table_span(const struct table_load *t, uint32_t bi)
+{
+    if (t->asked[bi] >= READS_MAX || (t->whole[bi] && !t->older))
+        return 0;
+    return RUN_BLOCKS >> (2 * (t->failed[bi] < 2 ? t->failed[bi] : 2));
+}
+
+static int table_turn(ixfs_vol_t *vol, struct table_load *t, uint32_t *run)
+{
+    const uint32_t blocks = vol->sb.s_checksum_blocks;
+    int requests = 0;
+
+    for (uint32_t bi = 0, n; bi < blocks; bi += n ? n : 1u) {
+        const uint32_t span = table_span(t, bi);
+        int device = 0;
+
+        for (n = 0; n < span && bi + n < blocks && table_span(t, bi + n) == span; n++)
+            device |= t->asked[bi + n]++;
+        if (n == 0)
+            continue;
+        requests++;
+        if (read_once(vol->disk, vol->sb.s_checksum_start + bi, (size_t)n * IXFS_BLOCK_SIZE, run, device) != 0) {
+            for (uint32_t i = 0; i < n; i++)
+                t->failed[bi + i]++;
+            continue;
+        }
+        for (uint32_t i = 0; i < n; i++)
+            table_take(vol, t, bi + i, run + (size_t)i * (IXFS_BLOCK_SIZE / sizeof(uint32_t)));
+    }
+    return requests;
 }
 
 /* Load the checksum table, the last transaction's copy where it has one. -1
  * when part of it is damaged: the blocks that part covers then do not read. 1
  * when every part is whole but one is older than the superblock: which one
- * cannot be told, so what reads may be older than what was last saved. It is
- * then read again, each part READS_MAX times at most over the whole load, and
- * one that had them stays as it was last read whole. */
+ * cannot be told, so what reads may be older than what was last saved. */
 static int load_checksums(ixfs_vol_t *vol)
 {
-    const uint32_t n = vol->sb.s_checksum_blocks;
-    uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)];
-    uint32_t *own = calloc(n, sizeof(uint32_t)), sum;
-    uint8_t *asked = calloc(n, 1);
-    int rc = -1, more = 1;
+    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->txn;
+    const uint32_t blocks = vol->sb.s_checksum_blocks;
+    struct table_load t = { .own = calloc(blocks, sizeof(uint32_t)), .asked = calloc(blocks, 1),
+                            .whole = calloc(blocks, 1), .failed = calloc(blocks, 1) };
+    uint32_t *run = malloc(RUN_BLOCKS * IXFS_BLOCK_SIZE);
+    int rc = -1, requests;
 
-    vol->sums = calloc((size_t)n * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
-    if (own && asked && vol->sums)
-        rc = 1;
-    for (int first = 1; rc == 1 && more; first = 0) {
-        rc = more = 0;
-        for (uint32_t bi = 0; bi < n; bi++) {
-            int whole = 0;
+    vol->sums = calloc((size_t)blocks * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
+    if (t.own && t.asked && t.whole && t.failed && run && vol->sums) {
+        for (uint32_t i = 0; i < vol->txn_count; i++) {
+            const uint32_t bi = d->jd_target[i].jt_block - vol->sb.s_checksum_start;
 
-            while (!whole && asked[bi] < READS_MAX)
-                whole = read_proved(vol, vol->sb.s_checksum_start + bi, sizeof(blk), blk, asked[bi]++ > 0, 1,
-                                    proof_table, &sum) == 0;
-            if (whole) {
-                own[bi] = sum;
-                memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, blk, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
-            } else if (first) {
-                rc = -1;
-            }
-            more |= asked[bi] < READS_MAX;
+            if (bi >= blocks)
+                continue;
+            t.asked[bi] = READS_MAX;    /* never from its place */
+            memcpy(run, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+            table_take(vol, &t, bi, run);
         }
-        if (rc == 0 && crc32c(own, n * (uint32_t)sizeof(uint32_t)) != vol->sb.s_table_crc)
+        do {
+            requests = table_turn(vol, &t, run);
+            rc = memchr(t.whole, 0, blocks) ? -1 : 0;
+            t.older = rc == 0 && crc32c(t.own, blocks * (uint32_t)sizeof(uint32_t)) != vol->sb.s_table_crc;
+        } while (requests != 0 && (rc != 0 || t.older));
+        if (t.older)
             rc = 1;
     }
-    free(own);
-    free(asked);
+    free(t.own);
+    free(t.asked);
+    free(t.whole);
+    free(t.failed);
+    free(run);
     return rc;
 }
 
