@@ -141,9 +141,11 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Round 10: one wrong read is no damage to the repair pass, the scrub or a read-only recovery (`IXFS: one wrong read is no damage`)
 - [x] Round 10: a mount check whose repair is not written whole says the volume is read-only (`IXFS: the mount check says read-only`)
 - [x] Round 10: a volume's slot is published by one store with release order and read with acquire order; the unused lock word is gone
-- [x] Round 11 at `3f92a7a0a`: the tables of a volume up to 32 GiB are page runs, not the boot heap's 16 MiB (`IXFS: tables of a large volume`)
+- [x] Checksum, refcount, and bitmap tables use kmalloc, refusing to format or mount healthy 16 to 32 GiB IXFS v3 volumes
+  - Round 11 at `3f92a7a0a`; fixed in `bcb4c3667`: past one page they are page runs, not the boot heap's 16 MiB (`IXFS: tables of a large volume`).
 - [x] Round 11: a full check whose repair missed its places says it failed, and that the volume is read-only (`IXFS: the check repairs or says it failed`)
-- [x] Round 11: a superblock no two reads agree on is not mounted (`IXFS: a superblock that never agrees`)
+- [x] ixfs_read_superblock returns success when ixfs_disk_read_twice never gets two matching reads
+  - Round 11; fixed in `bcb4c3667`: such a superblock is not mounted (`IXFS: a superblock that never agrees`).
 - [x] Round 11: the kernel and the host reader share the rule for which blocks have a checksum (`ixfs_block_has_checksum`)
 - [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
