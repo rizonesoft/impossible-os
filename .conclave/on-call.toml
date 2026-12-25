@@ -280,7 +280,7 @@ enabled = true
 name = "Cursors"
 lane = "impossible/cursors"
 repository = "../Cursors"
-enabled = false
+enabled = true
 
 [[project]]
 name = "Wallpapers"
