@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <unistd.h>
 
 #define SECTOR_SIZE 512
 
@@ -126,7 +127,6 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
         disk = calloc(1, sizeof(ixfs_disk_ctx_t));
         if (!disk) { fclose(fp); return NULL; }
-    (void)setvbuf(fp, NULL, _IONBF, 0);     /* a second read of a block is one of the device */
 
         disk->fp = fp;
         disk->part_offset = 0;
@@ -152,27 +152,42 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
     return disk;
 }
 
+/* pread, not stdio: a buffer of ours would answer a second read of the same bytes. */
+int disk_read(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
+{
+    uint8_t *to = buf;
+
+    offset += disk->part_offset;
+    while (len > 0) {
+        const ssize_t got = pread(fileno(disk->fp), to, (size_t)len, (off_t)offset);
+
+        if (got <= 0)
+            return -1;
+        to += got;
+        offset += (uint64_t)got;
+        len -= (uint64_t)got;
+    }
+    return 0;
+}
+
 int disk_read_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
                       void *buf)
 {
-    uint64_t byte_offset = disk->part_offset + lba * SECTOR_SIZE;
     uint64_t byte_count = (uint64_t)count * SECTOR_SIZE;
 
     if (lba * SECTOR_SIZE + byte_count > disk->part_size)
         return -1;
 
-    if (fseeko(disk->fp, (off_t)byte_offset, SEEK_SET) != 0)
-        return -1;
-
-    if (fread(buf, byte_count, 1, disk->fp) != 1)
-        return -1;
-
-    return 0;
+    return disk_read(disk, lba * SECTOR_SIZE, byte_count, buf);
 }
 
-void disk_forget(ixfs_disk_ctx_t *disk)
+void disk_forget(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len)
 {
-    (void)posix_fadvise(fileno(disk->fp), 0, 0, POSIX_FADV_DONTNEED);
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    const uint64_t from = (disk->part_offset + offset) / page * page;       /* only whole pages are dropped */
+    const uint64_t to = (disk->part_offset + offset + len + page - 1) / page * page;
+
+    (void)posix_fadvise(fileno(disk->fp), (off_t)from, (off_t)(to - from), POSIX_FADV_DONTNEED);
 }
 
 void disk_close(ixfs_disk_ctx_t *disk)

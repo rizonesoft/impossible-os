@@ -25,17 +25,9 @@ static int in_partition(const ixfs_disk_ctx_t *disk, uint32_t block)
 
 int ixfs_disk_read_block(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
 {
-    uint64_t byte_offset = disk->part_offset + (uint64_t)block * IXFS_BLOCK_SIZE;
-
     if (!in_partition(disk, block))
         return -1;
-    if (fseeko(disk->fp, (off_t)byte_offset, SEEK_SET) != 0)
-        return -1;
-
-    if (fread(buf, IXFS_BLOCK_SIZE, 1, disk->fp) != 1)
-        return -1;
-
-    return 0;
+    return disk_read(disk, (uint64_t)block * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, buf);
 }
 
 /* --- Volume operations --- */
@@ -113,7 +105,7 @@ static int read_agreed(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
     int have = 0;
 
     for (int reads = 0; reads < 4; reads++) {
-        disk_forget(disk);
+        disk_forget(disk, (uint64_t)block * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
         if (ixfs_disk_read_block(disk, block, buf) != 0) {
             have = 0;
             continue;

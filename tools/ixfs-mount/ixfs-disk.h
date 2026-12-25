@@ -20,8 +20,11 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index);
 int disk_read_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
                       void *buf);
 
-/* Drop what the system holds of the image, so that the next read is one of the device. */
-void disk_forget(ixfs_disk_ctx_t *disk);
+/* Read `len` bytes at `offset` of the partition; the caller has checked the range. Returns 0 on success. */
+int disk_read(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf);
+
+/* Drop what the system holds of these bytes of the partition, so that their next read is one of the device. */
+void disk_forget(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len);
 
 /* Close the disk context. */
 void disk_close(ixfs_disk_ctx_t *disk);

@@ -24,25 +24,35 @@ TABLE, PER_TABLE = 21, 1023
 VERSION, DATA_START = 1, 11
 
 
-# A device whose first read of the block at $STALE gives what it held before: zeros.
+# A device whose first read of the block at $STALE gives what it held before: zeros. It says so when the block is
+# never read, or when more of the image than a block's pages is dropped from the cache.
 STALE = """
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-__attribute__((unused)) static size_t stale_fread(void *buf, size_t size, size_t n, FILE *fp)
+#include <unistd.h>
+__attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len, off_t pos)
 {
     static int done;
     const char *at = getenv("STALE");
-    const long long pos = (long long)ftello(fp);
-    const size_t got = fread(buf, size, n, fp);
+    const ssize_t got = pread(fd, buf, len, pos);
 
-    if (at && !done && size == 4096 && pos == atoll(at)) {
+    if (at && !done && len == 4096 && pos == (off_t)atoll(at)) {
         done = 1;
-        memset(buf, 0, size * n);
+        memset(buf, 0, len);
+        fputs("stale\\n", stderr);
     }
     return got;
 }
-#define fread stale_fread
+__attribute__((unused)) static int stale_fadvise(int fd, off_t from, off_t len, int advice)
+{
+    if (len <= 0 || len > 4096 + sysconf(_SC_PAGESIZE))
+        fputs("too much dropped\\n", stderr);
+    return posix_fadvise(fd, from, len, advice);
+}
+#define pread stale_pread
+#define posix_fadvise stale_fadvise
 """
 
 
@@ -136,14 +146,18 @@ class HostReader(unittest.TestCase):
 
     def test_one_stale_read_hides_no_commit(self):
         first = self.sb[JOURNAL_START] * BLOCK
-        for block in (0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK):
-            with self.subTest(block=block):
-                path = self.tmp / "image"
-                path.write_bytes(self.committed())
-                r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
-                                   env={**os.environ, "STALE": str(block)})
-                self.assertEqual((r.returncode, r.stderr), (0, ""))
-                self.assertIn("after.txt", r.stdout)
+        gpt = bytearray(2049 * 512)                     # a partition that starts inside a page
+        struct.pack_into("<Q64xQII", gpt, 512, 0x5452415020494645, 2, 1, 128)
+        struct.pack_into("<Q24xQQ", gpt, 1024, 1, 2049, 2049 + len(self.fresh) // 512 - 1)
+        for part, head in (("0", b""), ("1", bytes(gpt))):
+            path = self.tmp / "image"
+            path.write_bytes(head + self.committed())
+            for block in (0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK):
+                with self.subTest(part=part, block=block):
+                    r = subprocess.run([self.tmp / "read-stale", path, part], capture_output=True, text=True,
+                                       timeout=8, env={**os.environ, "STALE": str(len(head) + block)})
+                    self.assertEqual((r.returncode, r.stderr), (0, "stale\n"))
+                    self.assertIn("after.txt", r.stdout)
 
     def test_a_damaged_journal_gives_nothing(self):
         # the record's count, the descriptor, a block it holds, its superblock

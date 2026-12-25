@@ -153,7 +153,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 - [x] [plan-delivery] One stale host read can hide a durable transaction
   - P2, completion pass at `34624b1e5`, `tools/ixfs-mount/ixfs-core.c:116-124`
-  - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`).
+  - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`). Each of those reads drops only the pages of its own block from the cache and passes no buffer of the reader, for an image opened by partition too (performance pass on 8511d570e).
 - [x] [plan-delivery] An unverifiable root listing can still mount as C:
   - P2, completion pass at `34624b1e5`, `src/kernel/fs/ixfs/ixfs_format.c:510-524`
   - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot goes to the other slot. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
@@ -464,6 +464,7 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
 - [ ] `mkfs-ixfs` streams its source files and writes only what it filled of a new image, with the superblock last as today
 - [ ] Smaller costs: the check's per-block counts only over the span the disk keeps, the group scan by words, one checksum for a journaled block
   - And one budget of four reads for a block where retries nest: a journal record can get 16 (`ixfs_journal_recover`).
+  - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 
 **Test checkpoint:** the device requests of a 1 MiB read, a 1 MiB append and a listing of 254 files on a RAM volume are counted and bounded; a cut at each write of the append still mounts as before or after a commit. Test on: QEMU TCG, QEMU KVM, bare metal.
