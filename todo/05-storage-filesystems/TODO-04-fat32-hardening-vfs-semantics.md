@@ -1118,14 +1118,14 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - **Rule.** After a failed write the flush reads the device once, around the cache:
   - The same bytes: the write landed. The slot is clean, a device sync is owed, and the flush does not fail over it.
   - A directory sector that differs only where both sides are dead (or a long-name slot with no file): let go. The slot takes the device's bytes. The flush fails over it only when no flush has yet failed for these bytes: the writer that staged them must know that they are not there, and nobody after it needs to.
-  - Anything else, or a failed read: owed, and asked again at each flush. A volume that is read-only or cannot write its in-use mark stops the flush as today, with no read.
+  - Anything else, or a failed read: owed, and asked again by a flush of everything and by the operation it belongs to; an ordinary flush ends such retries at the first that fails again, and the next starts after it. A volume that is read-only or cannot write its in-use mark stops the flush as today, with no read.
 - **Who hears of it.** A directory sector still owed fails the flush of the operation that wrote it. Later operations on other files are not failed for it, except a rename to a free name: it copies the old entry and may have to stop all writes, so it is refused until nothing is owed. A file whose own entry is owed takes no data and its close fails (`scache_entry_owed`). An explicit volume flush and the clean shutdown fail as long as anything is owed. A FAT or data sector still owed fails every flush: a growth relies on it.
 - **Eviction** frees a slot only when the bytes landed; it never lets a staged entry go behind its writer.
 - **Outcome.** One function flushes an entry change and answers landed, not landed or unknown for the entry's 32 bytes, against the bytes before and after. Landed counts as done. Otherwise the change fails, the cache holds the old bytes and owes them, and each caller keeps what the device may still name:
   - Create, of a file or a directory: not landed frees the new chain. Unknown fails too, but the new entry stays live in the cache and owed, with its chain: the name is taken, a delete works, and no second file can get the name or the clusters.
   - Remove: the chain is freed only on landed. The long-name slots go after that; until then a put-back is one byte and the whole name returns.
   - Replace keeps its order, source first, so a crash never leaves the target name missing. The source's long-name slots stay until the switch landed, so a switch that did not land puts the source back whole and both files, and any open one, are as before. An unknown switch stays owed in the cache under the target name, with the old chain kept and a repair asked for.
-  - Rename to a free name: only when the device may hold both names does the volume take no more writes until repair, as today. That is the one exception to other files going on, because a write through either name could free the data of the other.
+  - Rename to a free name: only when the device may hold both names does the volume take no more writes until repair, as today: a write through either name could free the data of the other. An overwrite nobody can confirm stops it the same way. These two are the exceptions to other files going on; section 28 has the item that lets them go on after the second.
 - **Space.** A chain can be lost space at worst, never have two owners. Recovering lost chains is 02-kernel-core/TODO-12 section 45.
 - **Fault model.** A drive returns a sector as written, as it was, or as a read error. A write reported failed can leave the first part of the sector new and the rest old; the retry overwrites it. A tear falls between 4-byte words, the smallest unit SATA and NVMe transfer, so a FAT link on the disk is the old one or the new one. A tear inside one 32-byte entry that no retry repairs before a power cut is outside the model, but the repair still drops a second name only when both entries, of files or of directories, agree in everything after the name. The name-case byte and the archive bit are left out, because other systems change them in a rename.
 
@@ -1221,6 +1221,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - The chain is walked once: the cluster before is remembered and used while its link still says so (`FAT32: the cluster before a name is remembered`).
 - [x] Performance pass at `a14ea18a1`: a repair finds the first name of a cluster in at most 28 steps (`FAT32: fsck finds two names in a large directory`)
 - [x] Performance pass: a name and its entry in one owed sector are compared with one reading of it
+- [x] Completion pass at `49fb74cd2`: the page, the header and this section say which flush tries what again, and name both faults that stop the volume
 - [x] Completion pass at `efe706377`: a mirror repair whose write lands but reports an error leaves no old copy in the cache (`FAT32: a mirror repair reaches the cache`)
 - [x] Completion pass: after an overwrite nobody can confirm, a directory sector owed from before fails no other file's close (`FAT32: an unverifiable overwrite beside an owed directory`)
 - [x] Completion pass: the storage page says how the FAT is scanned, and this section no longer lists finished passes as pending
@@ -1301,6 +1302,9 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 - [ ] A lookup, a read or a stat that asks for a repair syncs the mark once after it drops the volume lock
 - [ ] Test: from a clean mount, FAT[1] is synced in use before the first other device write; put back only what was synced, mount, and see the repair run
 - [ ] Test: a failed sync refuses the change and writes nothing else, the next one succeeds, and a lookup inside a flush callback neither hangs nor leaves its mark unsynced
+- [ ] After an overwrite nobody can confirm, other files can still be written without a remount
+  - P2, completion pass of section 26 at `49fb74cd2`, `src/kernel/fs/fat32/fat32_dir.c:2693-2701`: the volume turns read-only. Keep the entry and its old chain for the repair, and refuse only changes that depend on them.
+  - Test: the overwrite and its read-back fail, the device recovers, and another file is written, flushed and read back.
 - [ ] Commit: `"fs/fat32: the in-use mark is on the device before the first change"`
 
 **Test checkpoint:** the mark tests pass, and fail with the sync before the first change taken out.

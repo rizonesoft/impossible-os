@@ -408,14 +408,14 @@ void     fat32_label_to_str_cp(const char *label, uint32_t cp, char *out);
 
 /* Sector cache. scache_flush writes every dirty sector and returns 0 when the device has all
  * of them but the directory sectors whose failure was already reported, or that
- * scache_told names: those stay dirty and are tried at each flush. -1 when any other write
- * failed, when a volume takes no writes, and for as long as a FAT sector is owed that holds
- * more than freed clusters (`reclaim`). So 0 orders what the caller wrote since its last
- * flush, and says nothing of older directory changes or of clusters not yet free on disk:
- * a caller that needs the whole volume on the device (a flush the user asked for, the clean
- * marker of a shutdown, a repair, a rename to a free name) uses scache_flush_all.
- * vfs_unmount calls neither. Sectors kept in memory only (scache_keep_in_memory) count in
- * neither. */
+ * scache_told names: those stay dirty, and each flush tries them until one fails again, the
+ * next going on after it. -1 when any other write failed or could not be tried, and for as
+ * long as a FAT sector is owed that holds more than freed clusters (`reclaim`). So 0 orders
+ * what the caller wrote since its last flush, and says nothing of older directory changes or
+ * of clusters not yet free on disk: a caller that needs the whole volume on the device (a
+ * flush the user asked for, the clean marker of a shutdown, a repair, a rename to a free
+ * name) uses scache_flush_all. vfs_unmount calls neither. Sectors kept in memory only
+ * (scache_keep_in_memory) count in neither. */
 int      scache_flush(struct fat32_volume *vol);
 void     scache_keep_in_memory(struct fat32_volume *vol);
 /* As scache_flush, but -1 for as long as anything is owed, whoever was told of it. */
