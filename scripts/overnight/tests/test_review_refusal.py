@@ -120,7 +120,7 @@ def test_another_failure_neither_counts_nor_resets(tmp_path):
 
 
 def test_no_other_end_of_a_pass_opens_the_fallback(tmp_path):
-    ends = {"outage": (1, "[codex] Codex error: stream disconnected\n"), "limit": (1, "You have hit your usage limit.\n"),
+    ends = {"outage": (1, "[codex] Codex error: stream disconnected\n"),
             "time-out": (124, "INCOMPLETE -- the pass ran past its limit\n"), "no verdict": (3, "looks fine\n"),
             "finding": (0, "- [critical] P1 a bug\n- HIGHEST: P1\n")}
     for name, (rc, text) in ends.items():
@@ -163,3 +163,22 @@ def test_only_todays_date_asks_the_first_reviewer_again(tmp_path):
     assert chain.may_start(REVIEW_AFTER_REFUSALS=today.isoformat())
     assert not chain.may_start(REVIEW_AFTER_REFUSALS=(today - datetime.timedelta(days=1)).isoformat())
     assert not chain.may_start(REVIEW_AFTER_REFUSALS="1")
+
+
+def test_only_a_pass_codex_ends_with_its_usage_limit_opens_the_fallback(tmp_path):
+    log, limit = tmp_path / "pass.out", "You've hit your usage limit. Try again at 02:03.\n"
+    for said, opens in ((f"[codex] Codex error: {limit}", True), (f"- Parse error: Codex turn failed: {limit}", True),
+                        ("[codex] Codex error: You have hit your usage limit\n", True), (REFUSED, False), (limit, False),
+                        (f"  Codex error: {limit}", False), ("[codex] Codex error: stream disconnected\n", False)):
+        log.write_text("# Codex\n" + said + "[codex] Turn failed.\n")
+        r = subprocess.run([sys.executable, str(TOOL), "--usage", str(log)], capture_output=True, text=True, timeout=30)
+        assert (r.returncode, [w["why"] for w in json.loads(r.stdout or "[]")]) == ((4, ["usage"]) if opens else (0, [])), said
+
+
+def test_a_receipt_says_why_another_reviewer_read_the_pass():
+    opened = _pin_module().fallback_opened
+    assert opened({"refusals": [{"kind": "round"}, {"kind": "round"}]})
+    assert opened({"refusals": [{"why": "usage"}]})
+    assert not any(opened({"refusals": r}) for r in (None, [], [{"kind": "round"}], "usage", [None, None],
+                                                        [{"why": "outage"}, {"why": "outage"}], [{}, {}],
+                                                        [{"why": "usage"}, None], [{"kind": "round"}] * 3))

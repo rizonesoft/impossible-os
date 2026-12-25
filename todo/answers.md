@@ -1370,3 +1370,10 @@ The operator decided on 2026-12-23 that icons, cursors, wallpapers and sounds ea
 A: (watcher decision, 2026-12-23) The OS takes the files made for it, as the correction 1798054571962587-8acfff asks. One decoder reads them, the SDK's WAV decoder of `10-platform-services/TODO-01` section 3, in place of the second parser that `09-desktop-shell/TODO-02` section 7 planned, and the mixer converts rate and channels. The default is the set Impossible Brand's `defaults.json` names, and until that file has a `sound_set` the one the sounds' own manifest names.
 
 Costs: system sounds wait for the SDK's decoder and the mixer, so their row moved behind both. Reversal: map `masters` in place of `os-format`; nothing else changes, because no section states a rate the code relies on.
+
+## Q188 (00-infrastructure/TODO-12 section 16): who reads a review pass while Codex has no usage left?
+
+Codex runs out between 26 and 27 December 2026 and is back on 30 December. Until now a pass it could not read was an outage: the review was owed, and pushes waited for it.
+
+A: (operator, 2026-12-25) "use agy with Gemini Neon as a reviewer backup", and work never stops for a review.
+A: (run decision, 2026-12-25) The dispatcher asks Codex for every pinned pass. When Codex ends it with its usage limit, the fallback of Q185 reads it in the same dispatch, and the receipt carries `reviewer` and `refusals[0].why` = `usage`. The stored usage figure is not consulted: it stays at zero after a top-up, and Codex also runs on credits. When agy has no usage or gives no verdict, the section is stamped with the missing pass on record, as Q185 says. Every other failure of Codex is still an outage. Reversal: revert one commit.

@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                              | none       |     8 |
-| [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                         | none       |     8 |
+| [ ]  | `D00 T12 §16` | Gemini Reviews What Astra's Provider Refuses                                                         | none       |     9 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                                  | none       |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                          | none       |     6 |
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     5 |

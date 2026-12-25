@@ -355,6 +355,14 @@ if [ -n "$TODO_PATH" ] && [ -n "$SECTION" ]; then
         echo "[$SELF_NAME] BLOCK -- ${REFUSAL_STOP:+the provider refused this section twice in a row, and only a pinned pass goes to the fallback: }${REFUSAL_STOP:-whether the provider refused this section could not be read}" >&2; exit 2
     fi
 fi
+# A pinned pass that Codex ends with its usage limit goes to the fallback in this same dispatch (operator, 2026-12-25).
+# Codex is asked every time, so the first pass after its usage returns is its own again.
+USAGE_OUT="no usage left at Codex"
+no_usage() {   # <log>: what the receipt says of a pass that Codex ended with its usage limit; empty for any other
+    local out rc=0
+    out="$(timeout -k 5 60 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/overnight/review_refusal.py" --usage "$1")" || rc=$?
+    [ "$rc" != "4" ] || printf '%s' "$out"
+}
 # An older kind (re-adversarial, adversarial, ...) is never counted against the cap, so a section already reviewed
 # on the pinned schedule may not run one (2026-12-02: the PE loader core section dispatched a re-adversarial at 53 of 55).
 # Exit 5 from --pass-allowed is that refusal; a section still on the older kinds has no counted pass and keeps them.
@@ -951,6 +959,16 @@ print("true" if d.get("generated_only_dirty") else "false")
     # one only costs the broker, not the pass. The limit: CODEX_REVIEW_MAX_SECS when set (as the broker reads it),
     # else PASS_LIMIT_SECS, six times the longest of 247 checked passes on record (280 s on 2026-11-23).
     run_companion "$(cd "$REVIEWS_DIR" && pwd)" "$LOG_RW"
+    # Codex ended this pass with its usage limit: the fallback reads it now, in the same transcript and receipt.
+    if [ "$PIN_KIND" = "1" ] && [ "$rc" != "0" ] && [ -z "$REFUSALS" ] && REFUSALS="$(no_usage "$LOG_RW")" && [ -n "$REFUSALS" ]; then
+        if FALLBACK_MODEL="$(python3 "$PIN_TOOL" --fallback-model)" && [ -n "$FALLBACK_MODEL" ]; then
+            say "[$SELF_NAME] $USAGE_OUT: $FALLBACK_MODEL reads this pass"
+            EFFORT=""; TIER=""
+            run_companion "$(cd "$REVIEWS_DIR" && pwd)" "$LOG_RW"
+        else
+            REFUSALS=""; FALLBACK_MODEL=""
+        fi
+    fi
     # A turn the provider refused read no verdict: name it and say how to reword, so the same prompt is not sent
     # again (2026-12-17/18: 18 file-system passes refused and re-sent unchanged), or, the second time in a row, to
     # stop. Its receipt keeps the failed rc and says provider_refused.

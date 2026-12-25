@@ -2364,16 +2364,26 @@ def _read_the_candidate(root: Path, kind: str, receipt: dict, current_head: str)
 _FALLBACK_ENDS = ("no usage", "no verdict")
 
 
+def _fallback_opened(root: Path, receipt: dict) -> bool:
+    """review_pin.fallback_opened, the one rule for what may send a pass to another reviewer."""
+    _review_pin_path(root)
+    try:
+        import review_pin
+        return review_pin.fallback_opened(receipt)
+    except Exception:  # noqa: BLE001  fail-direction: an unread rule opens nothing
+        return False
+
+
 def _signed_off(root: Path, todo: str, section: str, kind: str, receipt: dict | None,
                 current_head: str) -> tuple[bool, str]:
     """Whether a pass nobody could review may be missing from this stamp (operator, 2026-12-22).
 
-    The reviewer's provider refused the section twice in a row on one candidate and the fallback, given this
-    candidate, ended without a review. The stamp and todo/answers.md must then both name the pass, the commit and
+    The reviewer's provider refused the section twice in a row on one candidate, or the reviewer had no usage left,
+    and the fallback, given this candidate, ended without a review. The stamp and todo/answers.md must then both name the pass, the commit and
     how the fallback ended. (False, "") when this is not that case, (False, what to write) when it is.
     """
     if (receipt is None or not receipt.get("reviewer") or receipt.get("fallback_end") not in _FALLBACK_ENDS
-            or not isinstance(receipt.get("refusals"), list) or len(receipt["refusals"]) != 2
+            or not _fallback_opened(root, receipt)
             or receipt.get("rc") in (0, None) or not isinstance(receipt.get("head"), str)):
         return (False, "")
     if kind == "plan":                               # it precedes the code, so it is only held to this history

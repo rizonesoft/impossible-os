@@ -710,6 +710,15 @@ def receipt_log(receipt, root=None, prefer=False):
     return resolve_log(raw, bound_root, bound_prefer)
 
 
+def fallback_opened(receipt) -> bool:
+    """Whether the receipt says why another reviewer read this pass: the two refusals of the provider, or a pinned
+    reviewer with no usage left."""
+    why = receipt.get("refusals")
+    if not isinstance(why, list) or not all(isinstance(e, dict) for e in why):
+        return False
+    return [e.get("why") for e in why] == ["usage"] or (len(why) == 2 and all("why" not in e and e.get("kind") for e in why))
+
+
 def receipt_complete(receipt) -> bool:
     """Whether a manifest receipt is a checked, successful pass the commit gate credits: written by the
     dispatcher, checked, exit 0, naming its candidate, and, when the dispatcher publishes <log>.done after
@@ -718,8 +727,8 @@ def receipt_complete(receipt) -> bool:
     if not (receipt.get("route") == "codex-dispatch.sh" and receipt.get("pass_checked") is True
             and receipt.get("rc") == 0 and isinstance(receipt.get("head"), str) and len(receipt["head"]) >= 7):
         return False
-    # A pass another reviewer read counts only with the two refusals that opened it.
-    if receipt.get("reviewer") and not (isinstance(receipt.get("refusals"), list) and len(receipt["refusals"]) == 2):
+    # A pass another reviewer read counts only with what opened it.
+    if receipt.get("reviewer") and not fallback_opened(receipt):
         return False
     root = receipt.get("_manifest_root")
     log = receipt_log(receipt)

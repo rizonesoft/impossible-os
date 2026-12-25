@@ -239,6 +239,7 @@ fs.writeFileSync(process.env.FAKE_PROMPT_OUT + '.argv', JSON.stringify(tail));
 process.stdout.write('[codex] prompt: ' + prompt + '\\n# Codex Adversarial Review\\n\\n');
 process.stdout.write(fs.readFileSync(process.env.FAKE_REVIEW, 'utf8'));
 """
+COMPANION_THAT_REVIEWS = FAKE_COMPANION
 
 
 def _fixture_repo(tmp_path):
@@ -308,20 +309,11 @@ cat "$FAKE_REVIEW"
 
 def _refused_twice(tmp_path, monkeypatch, left="50"):
     """A completion pass refused twice on one candidate, with a fake agy on PATH; the rows of its manifest."""
-    import json
-    import os
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "agy").write_text(FAKE_AGY)
-    (bin_dir / "agy").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_LEFT", left)
-    monkeypatch.setenv("FAKE_AGY_ARGS", str(tmp_path / "agy.txt"))
-    monkeypatch.setitem(globals(), "FAKE_COMPANION", REFUSING)
+    rows = _with_agy(tmp_path, monkeypatch, REFUSING, left)
     first, _ = _dispatch(tmp_path, "completion", "")
     second, _ = _dispatch(tmp_path, "completion", "")
     assert "REFUSED" in first.stdout + first.stderr and "FALLBACK --" in second.stdout + second.stderr
-    return lambda: [r for r in map(json.loads, (tmp_path / "reviews/manifest.jsonl").read_text().splitlines()) if "rc" in r]
+    return rows
 
 
 def test_the_third_pass_after_two_refusals_on_one_candidate_goes_to_the_fallback(tmp_path, monkeypatch):
@@ -349,9 +341,63 @@ def test_a_fallback_that_cannot_review_says_how_it_ended(tmp_path, monkeypatch):
     assert [(r["fallback_end"], r["provider_refused"]) for r in rows()[2:]] == [("no verdict", False), ("no usage", False)]
 
 
+NO_USAGE = ("console.log(\"[codex] Codex error: You've hit your usage limit. Try again at 02:03.\"); "
+            "process.exit(1);")
+
+
+def _with_agy(tmp_path, monkeypatch, companion, left="50"):
+    """A fake agy on PATH beside a companion that answers `companion`; the finished rows of the manifest."""
+    import json
+    import os
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "agy").write_text(FAKE_AGY)
+    (bin_dir / "agy").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_LEFT", left)
+    monkeypatch.setenv("FAKE_AGY_ARGS", str(tmp_path / "agy.txt"))
+    monkeypatch.setitem(globals(), "FAKE_COMPANION", companion)
+    return lambda: [r for r in map(json.loads, (tmp_path / "reviews/manifest.jsonl").read_text().splitlines()) if "rc" in r]
+
+
+def test_a_pass_codex_has_no_usage_for_is_read_by_the_fallback_at_once(tmp_path, monkeypatch):
+    rows = _with_agy(tmp_path, monkeypatch, NO_USAGE)
+    pin = _pin()
+    full = "\n".join(f"LENS {n}: clean" for n in pin["lenses"]["completion"]) + "\nHIGHEST: none\n"
+    done, _ = _dispatch(tmp_path, "completion", full)
+    assert done.returncode == 0, done.stderr
+    assert [(r["rc"], r["reviewer"], [w["why"] for w in r["refusals"]], r["highest"]) for r in rows()] == [
+        (0, pin["fallback"]["model"], ["usage"], "none")]
+    assert "Review it." in (tmp_path / "agy.txt").read_text()
+    # Codex has usage again: it reads the next pass, whatever the fallback read before.
+    monkeypatch.setitem(globals(), "FAKE_COMPANION", COMPANION_THAT_REVIEWS)
+    assert _dispatch(tmp_path, "completion", full)[0].returncode == 0
+    assert "reviewer" not in rows()[-1]
+
+
+def test_a_kind_outside_the_pin_never_reaches_the_fallback(tmp_path, monkeypatch):
+    _with_agy(tmp_path, monkeypatch, NO_USAGE)
+    assert _dispatch(tmp_path, "adversarial", "never asked\n")[0].returncode == 1
+    assert not (tmp_path / "agy.txt").exists()
+
+
+def test_a_verdict_of_codex_that_quotes_the_limit_stands(tmp_path, monkeypatch):
+    rows = _with_agy(tmp_path, monkeypatch, COMPANION_THAT_REVIEWS)
+    full = "\n".join(f"LENS {n}: clean" for n in _pin()["lenses"]["completion"]) + "\nHIGHEST: none\n"
+    quoted = "[codex] Codex error: You've hit your usage limit.\n" + full
+    assert _dispatch(tmp_path, "completion", quoted)[0].returncode == 0
+    assert "reviewer" not in rows()[-1] and not (tmp_path / "agy.txt").exists()
+
+
+def test_no_usage_at_either_reviewer_is_on_the_receipt(tmp_path, monkeypatch):
+    rows = _with_agy(tmp_path, monkeypatch, NO_USAGE, left="0")
+    assert _dispatch(tmp_path, "completion", "never asked\n")[0].returncode == 1
+    assert [(r["fallback_end"], r["provider_refused"], len(r["refusals"])) for r in rows()] == [("no usage", False, 1)]
+
+
 def test_two_passes_that_failed_otherwise_never_reach_the_fallback(tmp_path, monkeypatch):
     import json
-    monkeypatch.setitem(globals(), "FAKE_COMPANION", "console.log('[codex] You have hit your usage limit.'); process.exit(1);")
+    monkeypatch.setitem(globals(), "FAKE_COMPANION", "console.log('[codex] Codex error: stream disconnected'); process.exit(1);")
     for _ in range(3):
         assert _dispatch(tmp_path, "completion", "")[0].returncode == 1
     rows = map(json.loads, (tmp_path / "reviews/manifest.jsonl").read_text().splitlines())

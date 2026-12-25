@@ -685,7 +685,8 @@ In 48 hours of the run, about 21 were spent in review commands, 10 in builds and
 Three sections are built and wait for a review that Astra's provider refuses by its content rules: `02-kernel-core/TODO-35` §10, `05-storage-filesystems/TODO-06` §1 and `05-storage-filesystems/TODO-04` §26. The operator, 2026-12-22: Gemini 4 Neon at high effort reviews this special case when its usage allows, and when neither can, main signs off "without finishing the review and record the reasons in the records". Astra stays the only reviewer everywhere else.
 
 - [x] After two refusals in a row for one section and candidate, `scripts/codex-dispatch.sh` sends the same prompt and lenses to Gemini 4 Neon at high effort through `agy`, read-only, when `scripts/watcher/usage_left.py` shows usage left
-- [x] An outage, a time-out, a usage limit, a missing verdict or an unwelcome finding never opens it; a test plants each one and shows that it stays shut
+- [x] An outage, a time-out, a missing verdict or an unwelcome finding never opens it; a test plants each one and shows that it stays shut
+- [x] A pass that Codex ends with its usage limit is read by the fallback in the same dispatch, and the receipt says so (`todo/answers.md` Q188)
 - [x] The receipt names the reviewer, both refusals and the candidate; the stamp gate accepts it for this case only, and the stamp says the same
 - [x] When Gemini cannot either, the section is stamped without the finished review: the stamp and `todo/answers.md` name the missing passes, the commit and the reason, and the gate checks that they do
 - [x] `CLAUDE.md`, the pin, the STOP row of `.claude/skills/three-pass-review.md` and the text of `review_refusal.py` say so in the same commit

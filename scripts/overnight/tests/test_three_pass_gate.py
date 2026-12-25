@@ -15,6 +15,8 @@ sys.path.insert(0, str(REPO / ".claude/hooks"))
 sys.path.insert(0, str(REPO / "scripts"))  # review_pin, which reads each test repo's own pin
 import section_commit_gate as gate  # noqa: E402
 
+import pytest
+
 TODO = "todo/00-x/TODO-01-x.md"
 BODY = "# X\n\n## 7. Seven\n\n- [x] item\n\n## 8. Eight\n\n- [ ] item\n"
 STAMP = "> **Verified:** 2026-11-11 by the gate test.\n"
@@ -1580,18 +1582,22 @@ def test_a_pass_the_fallback_read_counts_when_the_stamp_names_it(tmp_path):
     assert _judge(root, receipt=read, stamp=STAMP + line, **_good(h)) == (True, "")
     ok, why = _judge(root, receipt=read, **_good(h))
     assert not ok and "Fallback review" in why, why
-    # Without the two refusals that open it, a pass by another reviewer is no pass.
-    ok, why = _judge(root, receipt={"round": _by_fallback(h["final"], refusals=PAIR[:1])}, stamp=STAMP + line, **_good(h))
-    assert not ok and "round has no checked, complete receipt" in why, why
+    empty = {"round": _by_fallback(h["final"], refusals=[{"why": "usage", "from": "the pass", "ts": 1}])}
+    assert _judge(root, receipt=empty, stamp=STAMP + line, **_good(h)) == (True, "")
+    # Without what opens the fallback, a pass by another reviewer is no pass.
+    for nothing in (PAIR[:1], [{}, {}], [{"why": "outage"}]):
+        ok, why = _judge(root, receipt={"round": _by_fallback(h["final"], refusals=nothing)}, stamp=STAMP + line, **_good(h))
+        assert not ok and "round has no checked, complete receipt" in why, why
 
 
-def test_a_pass_nobody_could_review_may_be_missing_only_on_record(tmp_path):
+@pytest.mark.parametrize("opened", [PAIR, [{"why": "usage", "from": "the pass", "ts": 1}]], ids=["refused", "no usage"])
+def test_a_pass_nobody_could_review_may_be_missing_only_on_record(tmp_path, opened):
     root, h = _history(tmp_path)
     head = h["final"][:9]
     line = f"> **Review not finished:** round on `{head}`: no verdict (Q1).\n"
     place = TODO.removeprefix("todo/").removesuffix("-x.md")
     record = {"todo/answers.md": f"# A\n\n## Q1 ({place} section 7): why?\n\nA: the round on `{head}`: no verdict.\n"}
-    failed = {"round": _by_fallback(h["final"], "no verdict")}
+    failed = {"round": _by_fallback(h["final"], "no verdict", refusals=opened)}
     assert _judge(root, receipt=failed, stamp=STAMP + line, also_stage=record, **_good(h)) == (True, "")
     for stamp, staged in ((STAMP, record), (STAMP + line, {}),
                           (STAMP + line, {"todo/answers.md": record["todo/answers.md"].replace("section 7", "section 8")})):

@@ -6,7 +6,8 @@ Codex's content filter ("flagged for possible cybersecurity risk") instead of fi
 same prompt again each time. Such a pass is not counted toward the cap; this names it so the writer rewords. On
 2026-12-21 and 22 one section had seven refusals in a row, each answered with "reword". Two in a row on one candidate
 now send the section's next pinned pass to the pin's fallback reviewer (operator, 2026-12-22; review_fallback.py). An
-outage, a time-out, a usage limit, a missing verdict or a finding is no refusal, so none of them opens it.
+outage, a time-out, a missing verdict or a finding is no refusal, so none of them opens it. A pinned reviewer with no
+usage left opens it at once, for every section and only until its usage is back (operator, 2026-12-25).
 
 Usage: review_refusal.py LOG [--manifest M --todo T --section N --candidate C]
          prints the guidance and exits 0 when LOG is a refused turn, exits 1 otherwise. M holds the section's
@@ -14,6 +15,9 @@ Usage: review_refusal.py LOG [--manifest M --todo T --section N --candidate C]
        review_refusal.py --gate --manifest M --todo T --section N
          exits 0 when the pass goes to the pinned reviewer, 4 when it goes to the fallback, and then prints the
          refusals that say so as JSON.
+       review_refusal.py --usage LOG
+         exits 4 when LOG is a pass that Codex ended with its usage limit, and prints that as JSON. Exits 0 otherwise.
+         Codex itself is always asked: a stored figure would keep it out after a top-up, or while it runs on credits.
 REVIEW_AFTER_REFUSALS=<today, YYYY-MM-DD> on the dispatch sends the pass to the pinned reviewer all the same.
 """
 from __future__ import annotations
@@ -22,7 +26,9 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sys
+import time
 from pathlib import Path
 
 MARKERS = ("flagged for possible cybersecurity risk",)
@@ -42,6 +48,20 @@ FALLBACK = ("FALLBACK -- the reviewer's provider refused this section twice in a
             "the same prompt. If the fallback cannot review it either, the section is stamped with the missing pass on "
             "record (.claude/skills/three-pass-review.md). " + OVERRIDE + "=<today, YYYY-MM-DD> on the dispatch asks "
             "the first reviewer again.")
+
+
+# The two lines the companion starts with Codex's own error. A review that quotes the words starts neither.
+USAGE_LIMIT = re.compile(r"^(?:\[codex\] Codex error|- Parse error: Codex turn failed): "
+                         r"You(?:'ve|\u2019ve| have) hit your usage limit", re.M | re.I)
+
+
+def no_usage(log: str) -> dict | None:
+    """What a pass that Codex ended with its usage limit leaves on the receipt, None for any other end."""
+    try:
+        text = Path(log).read_text(errors="replace")
+    except OSError:
+        return None                                  # fail-direction: an unreadable log names no limit
+    return {"why": "usage", "from": "the pass", "ts": int(time.time())} if USAGE_LIMIT.search(text) else None
 
 
 def refused(text: str) -> bool:
@@ -97,11 +117,19 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="review_refusal.py")
     ap.add_argument("log", nargs="?")
     ap.add_argument("--gate", action="store_true")
+    ap.add_argument("--usage", action="store_true")
     ap.add_argument("--manifest", type=Path)
     ap.add_argument("--todo")
     ap.add_argument("--section", type=int)
     ap.add_argument("--candidate")
     a = ap.parse_args(argv[1:])
+    if a.usage and (a.gate or not a.log):
+        ap.error("--usage takes LOG alone")
+    if a.usage:
+        out = no_usage(a.log)
+        if out:
+            print(json.dumps([out]))
+        return 4 if out else 0
     named = bool(a.manifest and a.todo and a.section is not None)
     if a.gate == bool(a.log) or (a.gate and not named):
         ap.error("give LOG, or --gate with --manifest, --todo and --section")
