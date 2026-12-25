@@ -9610,6 +9610,34 @@ static void test_fat32_fsck_two_names_in_a_large_directory(void)
 
 /* With free memory only in small pieces the copies of the FAT are compared in smaller requests,
  * not a sector at a time; and so is a run that is read twice. */
+/* An allocation goes on from the start of the FAT when it reaches the end: a run that failed near
+ * the end does not make it read all before it a sector at a time. */
+static void test_fat32_scan_wraps_after_failed_run(void)
+{
+    struct fx_volume fx;
+    struct fat32_fat_scan scan = { 0 };
+    uint32_t s, val, bad = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    scache_invalidate(fx.vol);
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
+    fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS - 2u;
+    fx.fail_read_once = 1;
+    fx.watch_calls = 0;
+    for (s = FX_FAT_SECTORS - 4u; s < FX_FAT_SECTORS; s++)
+        bad += fat32_fat_scan_entry(fx.vol, &scan, s * FAT32_ENTRIES_PER_SECTOR, &val) != 0;
+    TEST_ASSERT_EQ(fx.watch_calls, 5u, "two sectors, a run of two that fails, and those two alone");
+    fx.watch_calls = 0;
+    for (s = 0; s < FX_FAT_SECTORS - 4u; s++)
+        bad += fat32_fat_scan_entry(fx.vol, &scan, s * FAT32_ENTRIES_PER_SECTOR, &val) != 0;
+    TEST_ASSERT_EQ(fx.watch_calls, 6u, "from the start again in runs of 1, 1, 2, 4, 8 and 16 sectors");
+    TEST_ASSERT_EQ(bad, 0u, "every entry is read");
+    fat32_fat_scan_end(&scan);
+    fx_close(&fx);
+}
+
 /* A count of the free clusters reads the FAT in runs that double, takes a changed sector from the
  * cache, and makes do with shorter runs. */
 static void test_fat32_whole_fat_in_runs(void)
@@ -17002,6 +17030,8 @@ void test_register_fat32(void)
                             test_fat32_cluster_before_a_name_is_remembered, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck finds two names in a large directory",
                             test_fat32_fsck_two_names_in_a_large_directory, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a FAT scan that starts again reads in runs again",
+                            test_fat32_scan_wraps_after_failed_run, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a count of the free clusters reads the FAT in runs", test_fat32_whole_fat_in_runs,
                             TEST_CAT_FS);
     test_suite_register_cat("FAT32: the FAT copies are compared with less memory",

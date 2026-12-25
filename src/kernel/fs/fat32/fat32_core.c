@@ -1139,6 +1139,8 @@ int fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, 
 
         if (scan->count == 0 || fs != scan->first + scan->count)
             scan->gone = 0;
+        if (fs < scan->first)
+            scan->alone_to = 0;             /* back before the run that failed: its end says nothing here */
         want = scan->gone != 0 && fs >= scan->alone_to ? scan->gone : 1u;
         if (want > 1u && !scan->run && !scan->no_run) {
             scan->pages = PROVED_RUN / PROVED_PART;
