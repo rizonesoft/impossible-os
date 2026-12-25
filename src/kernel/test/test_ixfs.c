@@ -11248,6 +11248,27 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
         m.bad_block = 0;
         whole = ixfs_mount_system(vol, &d);
         TEST_ASSERT_EQ(whole, 0, "which it is with that part of the table back");
+        ixfs_mc_release(vol);
+        {
+            struct ixfs_inode *root = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
+            const struct ixfs_inode sound = *root;
+            int empty, file, none;
+
+            root->i_size = sizeof(struct ixfs_dir_entry);
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            empty = ixfs_mount_system(vol, &d);
+            *root = sound;
+            root->i_mode = (uint16_t)((sound.i_mode & ~IXFS_S_TYPEMASK) | IXFS_S_FILE);
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            file = ixfs_mount_system(vol, &d);
+            root->i_mode = 0;
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            none = ixfs_mount_system(vol, &d);
+            *root = sound;
+            TEST_ASSERT(empty != 0, "a root without its two entries is no system volume");
+            TEST_ASSERT(file != 0, "nor is one whose root is a file");
+            TEST_ASSERT(none != 0, "or a free inode");
+        }
         ext->e_start = was;
         table[1024u + 40u] = 0;
         ixfs_mc_seal(&m, (struct ixfs_volume *)0);

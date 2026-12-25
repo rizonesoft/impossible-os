@@ -70,7 +70,7 @@ All of the following are filed in section 6 of the roadmap, [Resync the Host Par
 
 - **No writes.** A change to a version 3 volume has to go through its journal, with the checksum table and the block counts kept in step, as the kernel does. The tool had a writer for version 2 until 2026-12-23; it kept none of that, nothing makes such volumes any more, and it was removed (`todo/answers.md` Q186).
 - **No Windows version.** The domain index once described a WinFsp driver; none exists.
-- **No test reads the built system image.** `scripts/tests/test_ixfs_host_tools.py` builds the parser and runs it on images from `mkfs-ixfs`; the FUSE front end is not built by any test. See [Host Tools Build](host-tools-build.md#what-is-not-implemented-yet).
+- **The FUSE front end is not built by any test.** The parser is: `scripts/tests/test_ixfs_host_tools.py` runs it on images from `mkfs-ixfs`, and every healthy boot of `scripts/test-smoke.sh` has it read C: as the kernel left it. The superblock and the journal records are read past the host's cache, twice, where the image's file system has direct reads; elsewhere the cache may answer both reads. See [Host Tools Build](host-tools-build.md#what-is-not-implemented-yet).
 
 ## How does it compare with Windows 11 and Linux?
 

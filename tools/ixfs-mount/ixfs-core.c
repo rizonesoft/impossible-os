@@ -105,8 +105,8 @@ static int read_agreed(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
     int have = 0;
 
     for (int reads = 0; reads < 4; reads++) {
-        disk_forget(disk, (uint64_t)block * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
-        if (ixfs_disk_read_block(disk, block, buf) != 0) {
+        if (!in_partition(disk, block) ||
+            disk_read_device(disk, (uint64_t)block * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, buf) != 0) {
             have = 0;
             continue;
         }

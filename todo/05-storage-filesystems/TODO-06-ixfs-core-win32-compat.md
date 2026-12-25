@@ -167,6 +167,19 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - P3, completion pass at `34624b1e5`, `docs/storage/ixfs-core.md:10-12`
   - Fixed: the guide names the transaction's superblock and both formatters' 256 inodes.
 
+- [x] One stale cache fill can still hide a durable commit
+  - P2, reconciliation pass at `aecc9e068`, `tools/ixfs-mount/ixfs-disk.c:184-190`
+  - Fixed: the superblock and journal records are read with direct I/O (`disk_read_device`), so no cache answers the second read. Without direct reads the ordinary read stands, and the guide says so (`test_one_stale_read_hides_no_commit`).
+- [x] A malformed root can still be published as C:
+  - P2, reconciliation pass at `aecc9e068`, `src/kernel/fs/ixfs/ixfs_format.c:552-557`
+  - Fixed: `ixfs_mount_system` takes a volume only when its root is a live directory, has room for its two entries, and its first block of names reads. A root of too small a size, a file and a free inode are each refused by the test.
+- [x] The smoke reader rejects a sound image on its first stale sector read
+  - P3, reconciliation pass at `aecc9e068`, `tools/ixfs-mount/test_ixfs_core.c:45-64`
+  - Fixed: the separate read of sector zero is gone; `ixfs_open` judges the superblock.
+- [x] The host guide still says no test reads the built system image
+  - P3, reconciliation pass at `aecc9e068`, `docs/host-tools/ixfs-mount.md:73`
+  - Fixed: the guide names the smoke check and keeps the FUSE front end as untested.
+
 ---
 
 ## 2. Extended Inode v3

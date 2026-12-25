@@ -42,24 +42,6 @@ int main(int argc, char **argv)
            (unsigned long long)disk->part_offset,
            (unsigned long long)disk->part_size);
 
-    /* Test sector read -- read first sector, verify IXFS magic */
-    {
-        uint8_t sector[512];
-        if (disk_read_sectors(disk, 0, 1, sector) != 0) {
-            fprintf(stderr, "Failed to read sector 0\n");
-            disk_close(disk);
-            return 1;
-        }
-        uint32_t magic = (uint32_t)sector[0] | ((uint32_t)sector[1] << 8) |
-                         ((uint32_t)sector[2] << 16) | ((uint32_t)sector[3] << 24);
-        printf("Sector 0 magic: 0x%08X %s\n", magic,
-               magic == 0x49584653 ? "(IXFS OK)" : "(NOT IXFS!)");
-        if (magic != 0x49584653) {
-            disk_close(disk);
-            return 1;
-        }
-    }
-
     /* Open IXFS volume */
     ixfs_vol_t *vol = ixfs_open(disk);
     if (!vol) {

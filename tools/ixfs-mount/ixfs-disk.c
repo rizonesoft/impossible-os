@@ -4,7 +4,7 @@
  * The image is opened for reading: nothing here can change it.
  * ============================================================================ */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE             /* O_DIRECT */
 #include "ixfs-disk.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #define SECTOR_SIZE 512
+#define DIRECT_ALIGN 4096        /* of the place, the length and the memory of a direct read */
+#define DIRECT_MAX (2 * DIRECT_ALIGN)   /* a block that starts inside a page */
 
 /* --- GPT structures --- */
 
@@ -130,6 +132,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
         disk->fp = fp;
         disk->part_offset = 0;
+        disk->direct_fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         disk->part_size = file_size;
         return disk;
     }
@@ -147,6 +150,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
     disk->fp = fp;
     disk->part_offset = start_lba * SECTOR_SIZE;
+    disk->direct_fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
     disk->part_size = sector_count * SECTOR_SIZE;
 
     return disk;
@@ -170,30 +174,29 @@ int disk_read(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
     return 0;
 }
 
-int disk_read_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
-                      void *buf)
+int disk_read_device(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
 {
-    uint64_t byte_count = (uint64_t)count * SECTOR_SIZE;
+    _Alignas(DIRECT_ALIGN) uint8_t pages[DIRECT_MAX];
+    const uint64_t at = disk->part_offset + offset, from = at / DIRECT_ALIGN * DIRECT_ALIGN;
+    const uint64_t span = (at + len - from + DIRECT_ALIGN - 1) / DIRECT_ALIGN * DIRECT_ALIGN;
 
-    if (lba * SECTOR_SIZE + byte_count > disk->part_size)
-        return -1;
+    if (disk->direct_fd >= 0 && span <= sizeof(pages)) {
+        const ssize_t got = pread(disk->direct_fd, pages, (size_t)span, (off_t)from);
 
-    return disk_read(disk, lba * SECTOR_SIZE, byte_count, buf);
-}
-
-void disk_forget(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len)
-{
-    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
-    const uint64_t from = (disk->part_offset + offset) / page * page;       /* only whole pages are dropped */
-    const uint64_t to = (disk->part_offset + offset + len + page - 1) / page * page;
-
-    (void)posix_fadvise(fileno(disk->fp), (off_t)from, (off_t)(to - from), POSIX_FADV_DONTNEED);
+        if (got > 0 && (uint64_t)got >= at + len - from) {
+            memcpy(buf, pages + (at - from), (size_t)len);
+            return 0;
+        }
+    }
+    return disk_read(disk, offset, len, buf);
 }
 
 void disk_close(ixfs_disk_ctx_t *disk)
 {
     if (!disk)
         return;
+    if (disk->direct_fd >= 0)
+        close(disk->direct_fd);
     if (disk->fp)
         fclose(disk->fp);
     free(disk);

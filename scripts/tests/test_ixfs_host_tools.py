@@ -5,6 +5,7 @@ An image from mkfs-ixfs is given a last transaction whose block never reached
 its place, as a power cut leaves one: the reader shows the volume as that commit
 left it, writes nothing, and takes nothing from a journal that is damaged.
 """
+import itertools
 import os
 import pathlib
 import re
@@ -24,9 +25,11 @@ TABLE, PER_TABLE = 21, 1023
 VERSION, DATA_START = 1, 11
 
 
-# A device whose first read of the block at $STALE gives what it held before: zeros. It says so when the block is
-# never read, or when more of the image than a block's pages is dropped from the cache.
+# A device whose first read of the block at $STALE gives what it held before: zeros. The system's cache keeps such a
+# read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache.
 STALE = """
+#define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,23 +39,26 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
 {
     static int done;
     const char *at = getenv("STALE");
-    const ssize_t got = pread(fd, buf, len, pos);
+    const off_t from = at ? (off_t)atoll(at) : -1;
+    const int direct = (fcntl(fd, F_GETFL) & O_DIRECT) != 0, none = getenv("NO_DIRECT") != NULL;
+    ssize_t got;
 
-    if (at && !done && len == 4096 && pos == (off_t)atoll(at)) {
+    if (direct && none) {
+        errno = EINVAL;
+        return -1;
+    }
+    got = pread(fd, buf, len, pos);
+    if (got > 0 && at && pos < from + 4096 && from < pos + got && (!done || (!direct && !none))) {
+        if (!done)
+            fputs("stale\\n", stderr);
         done = 1;
-        memset(buf, 0, len);
-        fputs("stale\\n", stderr);
+        memset(buf, 0, (size_t)got);
     }
     return got;
 }
-__attribute__((unused)) static int stale_fadvise(int fd, off_t from, off_t len, int advice)
-{
-    if (len <= 0 || len > 4096 + sysconf(_SC_PAGESIZE))
-        fputs("too much dropped\\n", stderr);
-    return posix_fadvise(fd, from, len, advice);
-}
+#undef _GNU_SOURCE
+#undef _POSIX_C_SOURCE
 #define pread stale_pread
-#define posix_fadvise stale_fadvise
 """
 
 
@@ -87,7 +93,7 @@ class HostReader(unittest.TestCase):
         subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "read", mount / "test_ixfs_core.c",
                         mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
         (cls.tmp / "stale.h").write_text(STALE)
-        subprocess.run([*flags, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-include", cls.tmp / "stale.h",
+        subprocess.run([*flags, "-std=c11", "-include", cls.tmp / "stale.h",
                         "-I", ROOT / "include", "-o", cls.tmp / "read-stale", mount / "test_ixfs_core.c",
                         mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
         tree = cls.tmp / "tree"
@@ -152,10 +158,11 @@ class HostReader(unittest.TestCase):
         for part, head in (("0", b""), ("1", bytes(gpt))):
             path = self.tmp / "image"
             path.write_bytes(head + self.committed())
-            for block in (0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK):
-                with self.subTest(part=part, block=block):
+            for block, more in itertools.product((0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK),
+                                                 ({}, {"NO_DIRECT": "1"})):
+                with self.subTest(part=part, block=block, more=more):
                     r = subprocess.run([self.tmp / "read-stale", path, part], capture_output=True, text=True,
-                                       timeout=8, env={**os.environ, "STALE": str(len(head) + block)})
+                                       timeout=8, env={**os.environ, "STALE": str(len(head) + block), **more})
                     self.assertEqual((r.returncode, r.stderr), (0, "stale\n"))
                     self.assertIn("after.txt", r.stdout)
 

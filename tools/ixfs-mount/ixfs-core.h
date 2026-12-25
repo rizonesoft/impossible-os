@@ -13,6 +13,7 @@
 /* Disk context -- abstracts raw sector I/O from a file or device */
 typedef struct ixfs_disk_ctx {
     FILE *fp;                           /* file handle */
+    int direct_fd;                      /* the same for reads past the cache, -1 for none */
     uint64_t part_offset;               /* byte offset to partition start */
     uint64_t part_size;                 /* partition size in bytes */
 } ixfs_disk_ctx_t;
