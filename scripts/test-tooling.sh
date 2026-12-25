@@ -168,6 +168,24 @@ _TT_TRIG_TODO_GRAPH='^(scripts/todo-graph/|scripts/lint/|scripts/lint\.sh$|scrip
 # test_bridge.sh: the bridge and its tests, plus this file.
 _TT_TRIG_LSP_MCP='^(scripts/lsp-mcp/|scripts/machines/|scripts/test-tooling\.sh$)'
 
+# The scanners that lint.sh calls from Check 45 on, copied into a scratch repo $1. Each is a hard
+# ERROR where it is missing, so the names are read from lint.sh: a list kept by hand here missed
+# the one of Check 48 and turned six tests red in CI (2026-12-25).
+tt_copy_late_scanners() {
+    local f
+    mkdir -p "$1/scripts/lint"
+    for f in $(sed -n '/^# Check 45: /,$p' "$REPO_ROOT/scripts/lint.sh" \
+               | grep -oE 'scripts/lint/[A-Za-z0-9_]+\.(py|sh)' | sort -u); do
+        cp "$REPO_ROOT/$f" "$1/$f"
+    done
+    # An inert source in each tree they scan: a checkout without one is a hard ERROR too.
+    mkdir -p "$1/src/kernel/drivers" "$1/src/kernel/fs/fat32" "$1/include/kernel"
+    printf '/* lint fixture */\n' > "$1/src/kernel/lint_fixture.c"
+    printf '/* lint fixture */\n' > "$1/src/kernel/drivers/lint_fixture.c"
+    printf '/* lint fixture */\n' > "$1/src/kernel/fs/fat32/lint_fixture.c"
+    printf '#pragma once\n/* lint fixture */\n' > "$1/include/kernel/lint_fixture.h"
+}
+
 # LINT.SH DOES NOT STAND ALONE. Its Check 10/11 block loads
 # `scripts/todo_fence.py`, which loads `scripts/todo-graph/cache_schema.py`, so a
 # fixture repo that copies ONLY lint.sh gets a hard refusal from the loader.
@@ -195,19 +213,8 @@ tt_install_lint() {                     # $1 = scratch repo root
     # REAL checkout too. Copying it here is what lets the missing-file branch
     # in lint.sh stay a hard ERROR.
     cp "$REPO_ROOT/scripts/lint/check_alias_staleness.py" "$1/scripts/lint/check_alias_staleness.py"
-    # Check 45 the same way: the scanner itself, and an inert src/kernel and
-    # include/kernel for it to scan, since a checkout missing either tree is a
-    # hard ERROR there and lint.sh no longer skips a repo without them.
-    cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$1/scripts/lint/check_pt_cast.py"
-    mkdir -p "$1/src/kernel" "$1/include/kernel"
-    printf '/* lint fixture: a tree for Check 45 to scan */\n' > "$1/src/kernel/lint_fixture.c"
-    printf '#pragma once\n/* lint fixture: a tree for Check 45 to scan */\n' \
-        > "$1/include/kernel/lint_fixture.h"
-    # Check 46 the same way: its scanner and an inert driver tree, which a
-    # checkout without is a hard ERROR there.
-    cp "$REPO_ROOT/scripts/lint/check_dma_cast.py" "$1/scripts/lint/check_dma_cast.py"
-    mkdir -p "$1/src/kernel/drivers"
-    printf '/* lint fixture: a tree for Check 46 to scan */\n' > "$1/src/kernel/drivers/lint_fixture.c"
+    # Checks 45 on the same way: their scanners, and a source tree for each to scan.
+    tt_copy_late_scanners "$1"
     chmod +x "$1/scripts/lint.sh"
 }
 
@@ -14236,13 +14243,8 @@ else
     cp "$REPO_ROOT/scripts/todo-graph/cache_schema.py" "$LINT23_TMP/scripts/todo-graph/cache_schema.py"
     cp "$REPO_ROOT/scripts/lint/check_alias_staleness.py" \
         "$LINT23_TMP/scripts/lint/check_alias_staleness.py"
-    # Check 45 is in the span too: its scanner and an inert tree to scan.
-    cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$LINT23_TMP/scripts/lint/check_pt_cast.py"
-    cp "$REPO_ROOT/scripts/lint/check_dma_cast.py" "$LINT23_TMP/scripts/lint/check_dma_cast.py"
-    mkdir -p "$LINT23_TMP/src/kernel/drivers" "$LINT23_TMP/include/kernel"
-    printf '/* fixture */\n' > "$LINT23_TMP/src/kernel/fixture.c"
-    printf '/* fixture */\n' > "$LINT23_TMP/src/kernel/drivers/fixture.c"
-    printf '#pragma once\n' > "$LINT23_TMP/include/kernel/fixture.h"
+    # Checks 45 on are in the span too.
+    tt_copy_late_scanners "$LINT23_TMP"
     ( cd "$LINT23_TMP" && git init -q . && git config user.email x@x \
         && git config user.name x && git add -A && git commit -q -m x )
     LINT23_OUT="$(bash -c '
@@ -14269,7 +14271,9 @@ fi
 [ "$QUIET" = "0" ] && echo "" && echo -e "${DIM}[lint_pt_cast_scope]${NC}"
 PTC_TMP="$(mktemp -d)"
 PTC_REPO="$PTC_TMP/repo"
-mkdir -p "$PTC_REPO/src/kernel/drivers" "$PTC_REPO/include/kernel"
+# The span below runs on to the last check, so the repo carries every scanner from there on,
+# before its first commit: under the commit gate they read the index.
+tt_copy_late_scanners "$PTC_REPO"
 printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
 printf 'int d;\n' > "$PTC_REPO/src/kernel/drivers/d.c"
 printf '#pragma once\n' > "$PTC_REPO/include/kernel/a.h"
@@ -14279,9 +14283,6 @@ printf '#pragma once\n' > "$PTC_REPO/include/kernel/a.h"
 # flag's forwarding is what is tested, not only the scanner's option.
 PTC_C45="$(sed -n '/^# Check 45: no pointer cast applied straight/,/^# Summary$/p' \
            "$REPO_ROOT/scripts/lint.sh" | sed '$d' | sed '$d')"
-mkdir -p "$PTC_REPO/scripts/lint"
-# The span runs on to Check 46, so the repo carries its scanner too.
-cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$REPO_ROOT/scripts/lint/check_dma_cast.py" "$PTC_REPO/scripts/lint/"
 ptc_gate() {  # $1 = LINT_GATE_SCOPE_STAGED value; prints the block's error count
     LINT_GATE_SCOPE_STAGED="$1" bash -c '
 RED=""; YELLOW=""; NC=""; REPO_ROOT="'"$PTC_REPO"'"; ERRORS=0; WARNINGS=0
