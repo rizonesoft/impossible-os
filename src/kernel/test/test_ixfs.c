@@ -11252,9 +11252,9 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
         {
             struct ixfs_inode *root = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
             const struct ixfs_inode sound = *root;
-            int empty, file, none;
+            int empty, file, none, map, huge;
 
-            root->i_size = sizeof(struct ixfs_dir_entry);
+            root->i_size = 0;
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             empty = ixfs_mount_system(vol, &d);
             *root = sound;
@@ -11265,9 +11265,22 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             none = ixfs_mount_system(vol, &d);
             *root = sound;
-            TEST_ASSERT(empty != 0, "a root without its two entries is no system volume");
+            root->i_extents[0].e_start = ixfs_mc_sb(&m)->s_bitmap_start;
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            map = ixfs_mount_system(vol, &d);
+            *root = sound;
+            root->i_size = 1ull << 40;              /* 2^34 entries: none, cut to 32 bits */
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            huge = ixfs_mount_system(vol, &d);
+            if (huge == 0)
+                huge = ixfs_root_lists(vol) ? 0 : 1;
+            ixfs_mc_release(vol);
+            *root = sound;
+            TEST_ASSERT(empty != 0, "a root without an entry is no system volume");
             TEST_ASSERT(file != 0, "nor is one whose root is a file");
             TEST_ASSERT(none != 0, "or a free inode");
+            TEST_ASSERT(map != 0, "or one whose names are the block map");
+            TEST_ASSERT_EQ(huge, 0, "and a size past 32 bits of entries hides no name");
         }
         ext->e_start = was;
         table[1024u + 40u] = 0;

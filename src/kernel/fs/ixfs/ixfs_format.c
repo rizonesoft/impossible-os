@@ -539,26 +539,16 @@ int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev)
     return 0;
 }
 
-/* The entries every root folder has: itself and its parent. */
-#define IXFS_ROOT_MIN (2u * sizeof(struct ixfs_dir_entry))
-
 /* Mount `dev` as the system's volume. A damaged volume mounts read-only, to be looked at and put right; C: has
- * to give its files as well. A listing and a name are both read from the root folder's first block on and stop at
- * one that does not read, so without that one no file has a name, and the boot takes the other slot instead. */
+ * to give its files as well, so its root folder has to answer for its own first entry, through the scan that finds
+ * every other name. One that does not has no file with a name, and the boot takes the other slot instead. */
 int ixfs_mount_system(struct ixfs_volume *vol, const struct blkdev *dev)
 {
-    const struct ixfs_vnode *root;
-    uint32_t first;
-
     if (ixfs_mount_volume(vol, dev) != 0)
         return -1;
-    root = &vol->vnodes[0];
-    if ((root->inode.i_mode & IXFS_S_TYPEMASK) == IXFS_S_DIR && root->inode.i_size >= IXFS_ROOT_MIN) {
-        first = ixfs_get_block(vol, &root->inode, 0);
-        if (first != 0 && ixfs_read_block(vol, first, vol->blk_buf) == 0)
-            return 0;
-    }
-    klog(LOG_ERROR, "ixfs", "IXFS: the root folder has no names to read: not mounted as the system's volume");
+    if (ixfs_root_lists(vol))
+        return 0;
+    klog(LOG_ERROR, "ixfs", "IXFS: the root folder does not list: not mounted as the system's volume");
     ixfs_volume_drop(vol);
     return -1;
 }

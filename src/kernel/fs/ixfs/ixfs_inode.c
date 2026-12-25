@@ -214,7 +214,7 @@ void ixfs_hash_build(struct ixfs_volume *vol, struct ixfs_vnode *v)
     /* Free old index if any */
     ixfs_hash_free(v);
 
-    total_entries = v->inode.i_size / sizeof(struct ixfs_dir_entry);
+    total_entries = ixfs_dir_entries(&v->inode);
     if (total_entries == 0) return;
 
     /* Allocate hash table */

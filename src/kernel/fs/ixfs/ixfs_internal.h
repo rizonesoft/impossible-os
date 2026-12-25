@@ -421,6 +421,20 @@ static inline uint32_t ixfs_extent_count_clamped(const struct ixfs_inode *inode)
     return ec > IXFS_INLINE_EXTENTS ? IXFS_INLINE_EXTENTS : ec;
 }
 
+#define IXFS_NO_SLOT 0xFFFFFFFFu     /* no entry of a folder has this number */
+
+/* How many entries a folder's size has room for. A damaged size past what a slot can number is held there: cut
+ * to 32 bits it could read as an empty folder, and held it ends at the first block that is not there. */
+static inline uint32_t ixfs_dir_entries(const struct ixfs_inode *dir)
+{
+    const uint64_t entries = dir->i_size / sizeof(struct ixfs_dir_entry);
+
+    return entries < IXFS_NO_SLOT ? (uint32_t)entries : IXFS_NO_SLOT;
+}
+
+/* 1 when the root folder lists: the scan every lookup uses finds the folder's own entry, naming the root. */
+int      ixfs_root_lists(struct ixfs_volume *vol);
+
 uint32_t ixfs_get_block(struct ixfs_volume *vol,
                          const struct ixfs_inode *inode, uint32_t index);
 uint32_t ixfs_add_block_to_extent(struct ixfs_volume *vol,

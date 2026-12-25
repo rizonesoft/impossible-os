@@ -19,7 +19,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index);
 int disk_read(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf);
 
 /* The same, past the system's cache, so that each call is a read of the device. Where the file system of the image
- * has no direct reads it is an ordinary one, and the cache may answer it. */
+ * has no direct reads it is an ordinary one, and the cache may answer it; a direct read that fails is a failure. */
 int disk_read_device(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf);
 
 /* Close the disk context. */

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -111,6 +112,15 @@ static int gpt_find_partition(FILE *fp, int partition_index,
 
 /* --- Public API --- */
 
+/* The image already open, once more for direct reads. Opened by its path, it could be another image by now. */
+static int open_direct(FILE *fp)
+{
+    char path[32];
+
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fileno(fp));
+    return open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+}
+
 ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 {
     FILE *fp;
@@ -132,7 +142,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
         disk->fp = fp;
         disk->part_offset = 0;
-        disk->direct_fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+        disk->direct_fd = open_direct(fp);
         disk->part_size = file_size;
         return disk;
     }
@@ -150,7 +160,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
     disk->fp = fp;
     disk->part_offset = start_lba * SECTOR_SIZE;
-    disk->direct_fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    disk->direct_fd = open_direct(fp);
     disk->part_size = sector_count * SECTOR_SIZE;
 
     return disk;
@@ -187,6 +197,8 @@ int disk_read_device(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void 
             memcpy(buf, pages + (at - from), (size_t)len);
             return 0;
         }
+        if (got >= 0 || errno != EINVAL)        /* EINVAL: no direct reads here; anything else is the device's */
+            return -1;
     }
     return disk_read(disk, offset, len, buf);
 }

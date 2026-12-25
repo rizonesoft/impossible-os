@@ -592,7 +592,7 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
 
     if (!v) return VFS_DIR_ERROR;
 
-    total_entries = v->inode.i_size / sizeof(struct ixfs_dir_entry);
+    total_entries = ixfs_dir_entries(&v->inode);
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) return VFS_DIR_ERROR;
@@ -668,12 +668,10 @@ static struct vfs_node *ixfs_named_node(struct vfs_node *dir, struct ixfs_vnode 
  * -1 for a block that cannot be read or a hole the folder's size covers. *slot
  * is the first free slot, IXFS_NO_SLOT when there is none, or the slot the
  * name was found in, whose block is then in `buf`. */
-#define IXFS_NO_SLOT 0xFFFFFFFFu
-
 static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const char *name,
                           uint8_t *buf, uint32_t *slot)
 {
-    uint32_t total = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
+    uint32_t total = ixfs_dir_entries(&pv->inode);
     uint32_t i;
 
     *slot = IXFS_NO_SLOT;
@@ -697,6 +695,16 @@ static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const 
         }
     }
     return 0;
+}
+
+int ixfs_root_lists(struct ixfs_volume *vol)
+{
+    struct ixfs_vnode *root = &vol->vnodes[0];
+    uint32_t slot;
+
+    return (root->inode.i_mode & IXFS_S_TYPEMASK) == IXFS_S_DIR &&
+           ixfs_name_scan(vol, root, ".", vol->blk_buf, &slot) == 1 &&
+           ((const struct ixfs_dir_entry *)vol->blk_buf)[slot % IXFS_DIRENTS_PER_BLOCK].d_inode == IXFS_ROOT_INODE;
 }
 
 /* ixfs_name_scan's answer, from the folder's index when it has one. Past
@@ -837,7 +845,7 @@ static struct vfs_node *ixfs_create_node(struct vfs_node *parent, const char *na
             *err = -VFS_OPEN_EEXIST;
         goto out;
     }
-    total_entries = (uint32_t)(pv->inode.i_size / sizeof(struct ixfs_dir_entry));
+    total_entries = ixfs_dir_entries(&pv->inode);
 
     /* Reserve first, before anything else is read: a block the folder grows
      * by and a new folder's own block come from the allocator in memory. Then
@@ -982,7 +990,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
     if (!pv || !name || ixfs_dot_name(name)) return -1;
     if (vol->read_only) return -1;
 
-    total_entries = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
+    total_entries = ixfs_dir_entries(&pv->inode);
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) return -1;
@@ -1014,8 +1022,7 @@ static int ixfs_unlink(struct vfs_node *parent, const char *name)
 
             /* If it's a directory, check it's empty first */
             if (target.i_mode & IXFS_S_DIR) {
-                uint32_t d_total = target.i_size
-                                 / sizeof(struct ixfs_dir_entry);
+                uint32_t d_total = ixfs_dir_entries(&target);
                 uint32_t d_real = 0;
                 uint32_t d_idx;
                 uint8_t *dir_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
@@ -1126,7 +1133,7 @@ static int ixfs_rename(struct vfs_node *parent, const char *old_name,
         return -1;
     }
 
-    total_entries = pv->inode.i_size / sizeof(struct ixfs_dir_entry);
+    total_entries = ixfs_dir_entries(&pv->inode);
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
     if (!data_buf) return -1;

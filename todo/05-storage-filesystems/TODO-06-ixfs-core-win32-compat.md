@@ -153,7 +153,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 - [x] [plan-delivery] One stale host read can hide a durable transaction
   - P2, completion pass at `34624b1e5`, `tools/ixfs-mount/ixfs-core.c:116-124`
-  - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`). Each of those reads drops only the pages of its own block from the cache and passes no buffer of the reader, for an image opened by partition too (performance pass on 8511d570e).
+  - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`). Those reads go past the host's cache since the reconciliation on aecc9e068, below.
 - [x] [plan-delivery] An unverifiable root listing can still mount as C:
   - P2, completion pass at `34624b1e5`, `src/kernel/fs/ixfs/ixfs_format.c:510-524`
   - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot goes to the other slot. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
@@ -172,13 +172,29 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Fixed: the superblock and journal records are read with direct I/O (`disk_read_device`), so no cache answers the second read. Without direct reads the ordinary read stands, and the guide says so (`test_one_stale_read_hides_no_commit`).
 - [x] A malformed root can still be published as C:
   - P2, reconciliation pass at `aecc9e068`, `src/kernel/fs/ixfs/ixfs_format.c:552-557`
-  - Fixed: `ixfs_mount_system` takes a volume only when its root is a live directory, has room for its two entries, and its first block of names reads. A root of too small a size, a file and a free inode are each refused by the test.
+  - Fixed: `ixfs_mount_system` takes a volume only when its root is a live directory whose own entry its listing gives; the final form is the item on the metadata block, below.
 - [x] The smoke reader rejects a sound image on its first stale sector read
   - P3, reconciliation pass at `aecc9e068`, `tools/ixfs-mount/test_ixfs_core.c:45-64`
   - Fixed: the separate read of sector zero is gone; `ixfs_open` judges the superblock.
 - [x] The host guide still says no test reads the built system image
   - P3, reconciliation pass at `aecc9e068`, `docs/host-tools/ixfs-mount.md:73`
   - Fixed: the guide names the smoke check and keeps the FUSE front end as untested.
+
+- [x] A metadata block can pass as the root directory listing
+  - P2, reconciliation pass at `649e3cdc0`, `src/kernel/fs/ixfs/ixfs_format.c:556-559`
+  - Fixed as a class: the mount as C: no longer judges the root by its parts. `ixfs_root_lists` runs the scan that finds every other name, and the root's own entry has to come back naming the root.
+- [x] An oversized root passes validation but exposes zero entries
+  - P2, reconciliation pass at `649e3cdc0`, `src/kernel/fs/ixfs/ixfs_format.c:555-559`
+  - Fixed: `ixfs_dir_entries` counts in 64 bits for every reader of a folder, the listing, the lookup, the index and the check that a folder is empty before it is deleted.
+- [x] Direct I/O failures silently downgrade agreeing reads to cached reads
+  - P2, reconciliation pass at `649e3cdc0`, `tools/ixfs-mount/ixfs-disk.c:183-191`
+  - Fixed: only EINVAL, a file system without direct reads, goes to the ordinary read; every other failure is one (`test_a_failed_direct_read_is_not_asked_of_the_cache`).
+- [x] Reopening the image path can combine two different disk images
+  - P2, reconciliation pass at `649e3cdc0`, `tools/ixfs-mount/ixfs-disk.c:151-154`
+  - Fixed: the direct handle is opened from the handle already held (`/proc/self/fd`), never by the path (`test_an_image_replaced_while_it_is_opened_is_read_whole_or_not_at_all`).
+- [x] The completion record still claims cache eviction
+  - P3, reconciliation pass at `649e3cdc0`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:156`
+  - Fixed: that item says what replaced it.
 
 ---
 

@@ -43,8 +43,8 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
     const int direct = (fcntl(fd, F_GETFL) & O_DIRECT) != 0, none = getenv("NO_DIRECT") != NULL;
     ssize_t got;
 
-    if (direct && none) {
-        errno = EINVAL;
+    if (direct && (none || (getenv("DIRECT_EIO") && at && pos < from + 4096 && from < pos + (off_t)len))) {
+        errno = none ? EINVAL : EIO;
         return -1;
     }
     got = pread(fd, buf, len, pos);
@@ -56,6 +56,13 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
     }
     return got;
 }
+__attribute__((unused)) static int stale_open(const char *path, int flags)
+{
+    if (getenv("REPLACE"))
+        rename(getenv("REPLACE"), getenv("IMAGE"));
+    return open(path, flags);
+}
+#define open stale_open
 #undef _GNU_SOURCE
 #undef _POSIX_C_SOURCE
 #define pread stale_pread
@@ -165,6 +172,22 @@ class HostReader(unittest.TestCase):
                                        timeout=8, env={**os.environ, "STALE": str(len(head) + block), **more})
                     self.assertEqual((r.returncode, r.stderr), (0, "stale\n"))
                     self.assertIn("after.txt", r.stdout)
+
+    def test_a_failed_direct_read_is_not_asked_of_the_cache(self):
+        path = self.tmp / "image"
+        path.write_bytes(self.committed())
+        r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                           env={**os.environ, "STALE": "0", "DIRECT_EIO": "1"})
+        self.assertEqual((r.returncode, "before.txt" in r.stdout, "stale" in r.stderr), (1, False, False))
+
+    def test_an_image_replaced_while_it_is_opened_is_read_whole_or_not_at_all(self):
+        path, other = self.tmp / "image", self.tmp / "other"
+        path.write_bytes(self.committed())
+        other.write_bytes(self.fresh)
+        r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                           env={**os.environ, "REPLACE": str(other), "IMAGE": str(path)})
+        self.assertFalse(other.exists())
+        self.assertEqual((r.returncode, "after.txt" in r.stdout), (0, True), r.stderr)
 
     def test_a_damaged_journal_gives_nothing(self):
         # the record's count, the descriptor, a block it holds, its superblock
