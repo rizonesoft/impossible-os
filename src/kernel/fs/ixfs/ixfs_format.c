@@ -358,7 +358,7 @@ int ixfs_init(const struct blkdev *dev)
 {
     struct ixfs_volume *vol = ixfs_free_slot();
 
-    if (!vol || ixfs_mount_volume(vol, dev) != 0)
+    if (!vol || ixfs_mount_system(vol, dev) != 0)
         return -1;
     ixfs_publish(vol);
     return 0;
@@ -537,6 +537,27 @@ int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev)
          (uint64_t)vol->sb.s_version, vol->sb.s_total_blocks * IXFS_BLOCK_SIZE / (1024 * 1024),
          (uint64_t)vol->sb.s_free_blocks, (uint64_t)vol->sb.s_total_blocks, (uint64_t)vol->sb.s_total_inodes);
     return 0;
+}
+
+/* Mount `dev` as the system's volume. A damaged volume mounts read-only, to be looked at and put right; C: has
+ * to give its files as well. A listing and a name are both read from the root folder's first block on and stop at
+ * one that does not read, so without that one no file has a name, and the boot takes the other slot instead. */
+int ixfs_mount_system(struct ixfs_volume *vol, const struct blkdev *dev)
+{
+    const struct ixfs_vnode *root;
+    uint32_t first;
+
+    if (ixfs_mount_volume(vol, dev) != 0)
+        return -1;
+    root = &vol->vnodes[0];
+    if (vol->sb.s_version < 3u || root->inode.i_size == 0)
+        return 0;
+    first = ixfs_get_block(vol, &root->inode, 0);
+    if (first != 0 && ixfs_read_block(vol, first, vol->blk_buf) == 0)
+        return 0;
+    klog(LOG_ERROR, "ixfs", "IXFS: cannot read the root folder's names: not mounted as the system's volume");
+    ixfs_volume_drop(vol);
+    return -1;
 }
 
 struct vfs_fs_driver *ixfs_get_driver(void)

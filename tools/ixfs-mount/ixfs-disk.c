@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 
 #define SECTOR_SIZE 512
 
@@ -125,6 +126,7 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
         disk = calloc(1, sizeof(ixfs_disk_ctx_t));
         if (!disk) { fclose(fp); return NULL; }
+    (void)setvbuf(fp, NULL, _IONBF, 0);     /* a second read of a block is one of the device */
 
         disk->fp = fp;
         disk->part_offset = 0;
@@ -166,6 +168,11 @@ int disk_read_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
         return -1;
 
     return 0;
+}
+
+void disk_forget(ixfs_disk_ctx_t *disk)
+{
+    (void)posix_fadvise(fileno(disk->fp), 0, 0, POSIX_FADV_DONTNEED);
 }
 
 void disk_close(ixfs_disk_ctx_t *disk)

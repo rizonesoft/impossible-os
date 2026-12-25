@@ -127,14 +127,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Round 6: the host reader refuses version 0, a volume longer than its partition, and each layout `ixfs_bitmap_geometry_ok` refuses
 - [x] Round 7: the kernel and the host reader compile one set of rules for a sound layout, journal and transaction (`ixfs_disk.h`), in place of two copies
 - [x] Round 7: a block number on no volume is refused before the cache, whose empty slots bear the same number (`IXFS: a block on no volume is not read`)
-- [x] Round 7: the host tool frees no block for a hole or for bytes kept in an inode, and the longest folder ends (`test_ixfs_host_tools.py`)
-- [x] Round 7: the host tool makes no write after one that failed, and every change then returns failure (`a write that fails is reported and is the last`)
-- [x] Round 8 at `912083d52`: the host tool reports a write that fails part way, and a full volume keeps and reports the bytes that fit (`test_ixfs_host_tools.py`)
-- [x] Round 9 at `889c168eb`: the host tool's create takes its slot, inode and blocks before its first write, so a refusal changes nothing (`test_ixfs_writes.c`)
-- [x] Round 9: a volume whose bitmap did not load takes no change, and a write of an inode there is none of is reported (same test)
-- [x] Round 9: a delete takes the name away before it frees the inode, so a failed write leaves no name on a free inode (`test_ixfs_host_tools.py`)
+- [x] Round 7: a host tool that lists the longest folder comes to its end (`test_ixfs_host_tools.py`)
+- [x] Rounds 7 to 9 on the order and the failures of the host tool's writes: superseded, the tool has no writer any more (`todo/answers.md` Q186)
 - [x] Round 9: tests refuse another block size and a volume with more blocks than a block number reaches
-- [x] Round 8: the host tool refuses each change of a read-only volume, or after an inode it could not read, before it starts
 - [x] Round 8: a block with no checksum entry is neither read nor written on a version 3 volume (`IXFS: a block without a checksum entry is refused`)
 - [x] Round 8: the shared rules refuse another block size, and the check a volume of more blocks than 32 bits count (`ixfs_layout_sound`)
 - [x] Round 9: the superblock and both journal records are used only when two reads agree (`IXFS: an older record hides no commit`)
@@ -155,6 +150,22 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
 **Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data (a rename that replaces is section 12), with the unsynced writes before the cut kept, lost, reordered and torn at a sector. The same cuts are made after a failed and retried write into a journal area, during a recovery and during a mount repair. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it: the one before for every cut before the commit record is written, the one after for every cut past that record's flush, and between the two whichever the disk kept, whichever area is in use. A second overwrite of a new block that fails, with its cache slot evicted first, leaves the first overwrite's bytes after a flush and a remount. A mount after a finished commit replays nothing. One wrong byte in each kind of block fails the read and the next read of it, and what was owed is on the disk. An older copy of a checksum block mounts read-only, and a read error or a damaged record in the journal replays nothing. A version 2 volume mounts read-only, a volume `mkfs-ixfs` made passes the kernel's check, and the host tool reads one the kernel wrote. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+- [x] [plan-delivery] One stale host read can hide a durable transaction
+  - P2, completion pass at `34624b1e5`, `tools/ixfs-mount/ixfs-core.c:116-124`
+  - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`).
+- [x] [plan-delivery] An unverifiable root listing can still mount as C:
+  - P2, completion pass at `34624b1e5`, `src/kernel/fs/ixfs/ixfs_format.c:510-524`
+  - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot goes to the other slot. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
+- [x] [plan-delivery] The host interoperability checkpoint uses a synthetic transaction
+  - P3, completion pass at `34624b1e5`, `scripts/tests/test_ixfs_host_tools.py:69-97`
+  - Fixed: every healthy smoke boot has the host reader read `C:` as the kernel left it, and a boot that shuts down has to leave a commit it finds (`host_reader_check` in `scripts/test-smoke.sh`).
+- [x] [record] Checked host-writer items cite removed behavior and tests
+  - P3, completion pass at `34624b1e5`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:130-137`
+  - Fixed: those six items are one now, and the page says the tool only reads.
+- [x] [record] The filesystem guide describes the obsolete recovery sequence
+  - P3, completion pass at `34624b1e5`, `docs/storage/ixfs-core.md:10-12`
+  - Fixed: the guide names the transaction's superblock and both formatters' 256 inodes.
 
 ---
 

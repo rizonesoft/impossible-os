@@ -20,6 +20,9 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index);
 int disk_read_sectors(ixfs_disk_ctx_t *disk, uint64_t lba, uint32_t count,
                       void *buf);
 
+/* Drop what the system holds of the image, so that the next read is one of the device. */
+void disk_forget(ixfs_disk_ctx_t *disk);
+
 /* Close the disk context. */
 void disk_close(ixfs_disk_ctx_t *disk);
 

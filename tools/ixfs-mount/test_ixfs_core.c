@@ -25,7 +25,7 @@ static int print_entry(const struct ixfs_dir_entry *de,
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s <disk-image> <partition-index> [<file to delete>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <disk-image> <partition-index>\n", argv[0]);
         return 1;
     }
 
@@ -82,6 +82,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    printf("Last commit: %u\n", vol->sb.s_journal_seq);
     printf("\nROOT directory (inode %u):\n", vol->sb.s_root_inode);
     int bad = ixfs_readdir(vol, &root, print_entry, NULL) != 0;
 

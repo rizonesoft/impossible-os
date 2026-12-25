@@ -1,9 +1,9 @@
-<!-- docs: covers=todo/14-host-tools/TODO-02-ixfs-mount.md sources=tools/ixfs-mount,tools/ixfs-mount/mount-ixfs-usb.sh,include/kernel/fs/ixfs_disk.h,tools/make-system-disk.c reviewed=2026-12-23 order=2 -->
+<!-- docs: covers=todo/14-host-tools/TODO-02-ixfs-mount.md sources=tools/ixfs-mount,tools/ixfs-mount/mount-ixfs-usb.sh,include/kernel/fs/ixfs_disk.h,tools/make-system-disk.c reviewed=2026-12-25 order=2 -->
 # IXFS Mount (Linux)
 
 ## What is it?
 
-`ixfs-mount` mounts an IXFS partition from a disk image or a USB drive as an ordinary Linux directory through libfuse3, so a developer can browse and copy Impossible OS files without booting the OS. It is a host tool built by [`tools/build-host.sh`](host-tools-build.md), with a parser of its own over the kernel's on-disk structures. It reads the images the current kernel makes (format version 3) and mounts those read-only; **its write path, for version 2, does not maintain all the metadata the kernel checks**. Read [What is not implemented yet?](#what-is-not-implemented-yet) before mounting anything you care about.
+`ixfs-mount` mounts an IXFS partition from a disk image or a USB drive as an ordinary Linux directory through libfuse3, so a developer can browse and copy Impossible OS files without booting the OS. It is a host tool built by [`tools/build-host.sh`](host-tools-build.md), with a parser of its own over the kernel's on-disk structures. It reads the images the current kernel makes (format version 3) and mounts those read-only; **it only reads, whatever the version**. Read [What is not implemented yet?](#what-is-not-implemented-yet) before mounting anything you care about.
 
 ## How does it work?
 

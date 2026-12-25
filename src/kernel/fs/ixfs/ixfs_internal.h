@@ -390,6 +390,7 @@ static inline int ixfs_dirent_name_ok(const struct ixfs_dir_entry *de)
 /* --- ixfs_format.c: format and mount into a caller's volume --- */
 int ixfs_format_volume(struct ixfs_volume *vol, const struct blkdev *dev, const char *volume_name);
 int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev);
+int ixfs_mount_system(struct ixfs_volume *vol, const struct blkdev *dev);
 
 /* --- ixfs_inode.c: Inode I/O, vnodes, dir hash index --- */
 int  ixfs_read_inode(struct ixfs_volume *vol, uint32_t ino,

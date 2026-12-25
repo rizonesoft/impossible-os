@@ -565,6 +565,31 @@ kernel_reached_checks() {
     echo -e "  ${GREEN}✓${NC} Phase 1 runs high: RIP resolves to boot_phase1 in this build's kernel.debug"
 }
 
+# What the kernel wrote on C: also reads with the host reader (tools/ixfs-mount), its last commit
+# included, which a machine stopped without a shutdown may hold in the journal only.
+host_reader_check() {
+    local part out commits=0
+    grep -qF 'mounted "IXFS" at C:' "$STRIPPED_LOG" || return 0
+    if ! gcc -O2 -std=c11 -D_FILE_OFFSET_BITS=64 -I "$REPO_ROOT/include" -o "$BUILD/ixfs-read" \
+         "$REPO_ROOT"/tools/ixfs-mount/{test_ixfs_core,ixfs-core,ixfs-disk}.c; then
+        echo -e "${RED}SMOKE TEST FAILED: the host IXFS reader does not compile${NC}"; exit 1
+    fi
+    for part in $(sed -n 's/.*blk: Disk 0, Partition \([0-9]*\): IXFS.*/\1/p' "$STRIPPED_LOG" | sort -u); do
+        if ! out=$(timeout 60 "$BUILD/ixfs-read" "$DISK" "$part" 2>&1) || grep -q '^ixfs:' <<< "$out"; then
+            echo -e "${RED}SMOKE TEST FAILED: the host reader cannot read partition $part as the kernel left it${NC}"
+            grep -E '^ixfs:|could not|Failed' <<< "$out" | sed 's/^/    /' | head -5
+            exit 1
+        fi
+        part=$(sed -n 's/^Last commit: //p' <<< "$out")
+        [ "${part:-0}" -le "$commits" ] || commits=$part
+    done
+    # A first boot that is cut off early has changed no file. One that shut down has saved the registry.
+    if [ "$commits" -eq 0 ] && [ "$SHUTDOWN" = "1" ]; then
+        echo -e "${RED}SMOKE TEST FAILED: the host reader found no commit of the kernel's on C:${NC}"; exit 1
+    fi
+    echo -e "  ${GREEN}✓${NC} the host reader reads C: as the kernel left it (commit $commits)"
+}
+
 # The wrong-map transcript: the control build said so, the check refused it, and
 # neither a passed check nor any kernel output follows.
 HW_FAIL_MSG=""
@@ -2938,6 +2963,7 @@ elif [ "$BOOT_PASSED" = true ]; then
     fi
 
     kernel_reached_checks
+    host_reader_check
     echo ""
     echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
     echo -e "${GREEN}  SMOKE TEST PASSED${NC}"

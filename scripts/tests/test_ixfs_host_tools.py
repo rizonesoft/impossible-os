@@ -24,6 +24,28 @@ TABLE, PER_TABLE = 21, 1023
 VERSION, DATA_START = 1, 11
 
 
+# A device whose first read of the block at $STALE gives what it held before: zeros.
+STALE = """
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+__attribute__((unused)) static size_t stale_fread(void *buf, size_t size, size_t n, FILE *fp)
+{
+    static int done;
+    const char *at = getenv("STALE");
+    const long long pos = (long long)ftello(fp);
+    const size_t got = fread(buf, size, n, fp);
+
+    if (at && !done && size == 4096 && pos == atoll(at)) {
+        done = 1;
+        memset(buf, 0, size * n);
+    }
+    return got;
+}
+#define fread stale_fread
+"""
+
+
 def crc32c(data):
     crc = 0xFFFFFFFF
     for byte in data:
@@ -53,6 +75,10 @@ class HostReader(unittest.TestCase):
         flags = ["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-D_FILE_OFFSET_BITS=64"]
         subprocess.run([*flags, "-o", cls.tmp / "mkfs", ROOT / "tools/mkfs-ixfs.c"], check=True, timeout=120)
         subprocess.run([*flags, "-std=c11", "-I", ROOT / "include", "-o", cls.tmp / "read", mount / "test_ixfs_core.c",
+                        mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
+        (cls.tmp / "stale.h").write_text(STALE)
+        subprocess.run([*flags, "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-include", cls.tmp / "stale.h",
+                        "-I", ROOT / "include", "-o", cls.tmp / "read-stale", mount / "test_ixfs_core.c",
                         mount / "ixfs-core.c", mount / "ixfs-disk.c"], check=True, timeout=120)
         tree = cls.tmp / "tree"
         tree.mkdir()
@@ -107,6 +133,17 @@ class HostReader(unittest.TestCase):
         self.assertIn("after.txt", out)
         self.assertNotIn("before.txt", out)
         self.assertEqual(err, "")
+
+    def test_one_stale_read_hides_no_commit(self):
+        first = self.sb[JOURNAL_START] * BLOCK
+        for block in (0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK):
+            with self.subTest(block=block):
+                path = self.tmp / "image"
+                path.write_bytes(self.committed())
+                r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                                   env={**os.environ, "STALE": str(block)})
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn("after.txt", r.stdout)
 
     def test_a_damaged_journal_gives_nothing(self):
         # the record's count, the descriptor, a block it holds, its superblock

@@ -2515,15 +2515,18 @@ static void ixfs_mc_seal(struct ixfs_mc_disk *m, struct ixfs_volume *vol)
 {
     struct ixfs_superblock *sb = (struct ixfs_superblock *)m->data;
     uint32_t *t = (uint32_t *)(m->data + (uint64_t)sb->s_checksum_start * IXFS_BLOCK_SIZE);
-    uint32_t b, crc;
+    uint32_t b, k, crcs[2];
 
-    if (sb->s_checksum_start != 0 && sb->s_checksum_blocks == 1u) {
-        for (b = 1; b < m->blocks && b < IXFS_CSUMS_PER_BLOCK; b++)
-            if (t[b] != 0)
-                t[b] = ixfs_block_checksum(m->data + (uint64_t)b * IXFS_BLOCK_SIZE);
-        crc = ixfs_checksum_block_crc(t, 0);
-        t[IXFS_CSUMS_PER_BLOCK] = crc;
-        sb->s_table_crc = ixfs_crc32c(&crc, sizeof(crc));
+    if (sb->s_checksum_start != 0 && sb->s_checksum_blocks <= 2u) {
+        for (b = 1; b < m->blocks; b++) {
+            uint32_t *e = &t[b / IXFS_CSUMS_PER_BLOCK * 1024u + b % IXFS_CSUMS_PER_BLOCK];
+
+            if (*e != 0)
+                *e = ixfs_block_checksum(m->data + (uint64_t)b * IXFS_BLOCK_SIZE);
+        }
+        for (k = 0; k < sb->s_checksum_blocks; k++)
+            t[k * 1024u + IXFS_CSUMS_PER_BLOCK] = crcs[k] = ixfs_checksum_block_crc(&t[k * 1024u], k);
+        sb->s_table_crc = ixfs_crc32c(crcs, sb->s_checksum_blocks * sizeof(crcs[0]));
     }
     for (b = 0; b < 2u; b++)
         __builtin_memset(m->data + (uint64_t)(sb->s_journal_start + b * (sb->s_journal_blocks / 2u)) *
@@ -11223,6 +11226,33 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
     TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) != 0 && writes == 0u,
                 "is not mounted when nothing vouches for its root folder");
     m.bad_block = ixfs_mc_sb(&m)->s_checksum_start + 1u;
+    {
+        /* The root's names in a block of the table's second part, its inode in the first. */
+        struct ixfs_extent *ext = &ixfs_mc_inode(&m, IXFS_ROOT_INODE)->i_extents[0];
+        const uint32_t was = (uint32_t)ext->e_start, far = IXFS_CSUMS_PER_BLOCK + 40u;
+        uint32_t *table = (uint32_t *)(m.data + (uint64_t)ixfs_mc_sb(&m)->s_checksum_start * IXFS_BLOCK_SIZE);
+        int looked, lost, whole;
+
+        __builtin_memcpy(m.data + (uint64_t)far * IXFS_BLOCK_SIZE, m.data + (uint64_t)was * IXFS_BLOCK_SIZE,
+                         IXFS_BLOCK_SIZE);
+        ext->e_start = far;
+        bitmap_set(m.data + (uint64_t)ixfs_mc_sb(&m)->s_bitmap_start * IXFS_BLOCK_SIZE, far);
+        table[1024u + 40u] = 1u;                      /* the seal gives a block that has one its checksum */
+        ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+        looked = ixfs_mc_mount(vol, &d, &m, &writes);
+        TEST_ASSERT(looked == 0 && vol->read_only, "is mounted read-only when nothing vouches for the names in it");
+        ixfs_mc_release(vol);
+        writes = m.writes;
+        lost = ixfs_mount_system(vol, &d);
+        TEST_ASSERT(lost != 0 && m.writes == writes, "but not as the system's volume");
+        m.bad_block = 0;
+        whole = ixfs_mount_system(vol, &d);
+        TEST_ASSERT_EQ(whole, 0, "which it is with that part of the table back");
+        ext->e_start = was;
+        table[1024u + 40u] = 0;
+        ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+        m.bad_block = ixfs_mc_sb(&m)->s_checksum_start + 1u;
+    }
     TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "mounts when the table's other block is lost");
     m.bad_block = 0;
     vol->in_use = 1;

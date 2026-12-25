@@ -10,6 +10,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "ixfs-core.h"
+#include "ixfs-disk.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -104,6 +105,27 @@ static int sb_sound(const struct ixfs_superblock *sb)
     return crc32c(&s, sizeof(s)) == sb->s_checksum;
 }
 
+/* A block nothing else can vouch for: two reads in a row that agree, of at most four, each asked of
+ * the device again. A read that gives what the block held before would hide the last commit. */
+static int read_agreed(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
+{
+    uint8_t last[IXFS_BLOCK_SIZE];
+    int have = 0;
+
+    for (int reads = 0; reads < 4; reads++) {
+        disk_forget(disk);
+        if (ixfs_disk_read_block(disk, block, buf) != 0) {
+            have = 0;
+            continue;
+        }
+        if (have && memcmp(last, buf, sizeof(last)) == 0)
+            return 0;
+        memcpy(last, buf, sizeof(last));
+        have = 1;
+    }
+    return -1;
+}
+
 /* Load the last recorded transaction, by the kernel's rules (ixfs_disk.h). 0 when there is none or
  * it is loaded, -1 when the journal is damaged: then nothing of it is used. */
 static int load_last_transaction(ixfs_vol_t *vol)
@@ -114,7 +136,7 @@ static int load_last_transaction(ixfs_vol_t *vol)
     uint32_t i, start;
 
     for (i = 0; i < 2u; i++) {
-        if (ixfs_disk_read_block(vol->disk, ixfs_journal_area(&vol->sb, i), blk) != 0)
+        if (read_agreed(vol->disk, ixfs_journal_area(&vol->sb, i), blk) != 0)
             return -1;
         memcpy(&rec[i], blk, sizeof(rec[i]));
     }
@@ -181,7 +203,7 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
     ixfs_vol_t *vol;
     uint8_t block_buf[IXFS_BLOCK_SIZE];
 
-    if (ixfs_disk_read_block(disk, 0, block_buf) != 0) {
+    if (read_agreed(disk, 0, block_buf) != 0) {
         fprintf(stderr, "ixfs: failed to read superblock\n");
         return NULL;
     }
