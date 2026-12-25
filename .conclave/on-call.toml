@@ -274,7 +274,7 @@ enabled = false
 name = "Icons"
 lane = "impossible/icons"
 repository = "../Icons"
-enabled = false
+enabled = true
 
 [[project]]
 name = "Cursors"
