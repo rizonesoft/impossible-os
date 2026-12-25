@@ -30,6 +30,7 @@ VERSION, INODE_START, DATA_START = 1, 9, 11
 # read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache;
 # with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails. Read number
 # $WRONG goes wrong once, by $HOW: "eio", "zeros", or a file with what the device held before; a cached one stays so.
+# Each read at $AT writes "at"; those after the first $GOOD fail.
 STALE = """
 #define _GNU_SOURCE
 #include <errno.h>
@@ -57,6 +58,15 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
         return -1;
     }
     got = pread(fd, buf, len, pos);
+    if (getenv("AT") && pos == atoll(getenv("AT"))) {
+        static int seen;
+
+        fputs("at\\n", stderr);
+        if (++seen > atoi(getenv("GOOD"))) {
+            errno = EIO;
+            return -1;
+        }
+    }
     if (getenv("WRONG")) {
         static int calls;
         static off_t kept = -1;
@@ -235,6 +245,20 @@ class HostReader(unittest.TestCase):
             if "wrong\n" not in r.stderr:
                 break
         self.assertEqual(number - 1, 6 + 4 + self.sb[TABLE + 1] - 1)
+
+    def test_a_table_block_lost_on_a_later_turn_leaves_no_entries(self):
+        """Every table block is whole and they do not make the superblock's table, so the table is read again, and then
+        its first block fails: four reads of it in all, and what the first turn gave proves nothing."""
+        path, image = self.tmp / "image", bytearray(self.fresh)
+        image[:BLOCK] = superblock(image, _26=self.sb[26] ^ 1)
+        path.write_bytes(image)
+        at = self.sb[TABLE] * BLOCK
+        for good, listed in ((9, True), (1, False)):
+            r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                               env={**os.environ, "AT": str(at), "GOOD": str(good), "NO_DIRECT": "1"})
+            with self.subTest(good=good):
+                self.assertEqual(r.stderr.count("at\n"), 4)
+                self.assertEqual("before.txt" in r.stdout, listed)
 
     def test_any_one_read_may_go_wrong(self):
         """Each read the reader makes in turn: one added later that is not made again fails here."""

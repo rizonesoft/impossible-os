@@ -4520,6 +4520,17 @@ static void test_ixfs_small_write_costs_what_it_changes(void)
     TEST_ASSERT(back == IXFS_BLOCK_SIZE && ((uint8_t *)buf)[IXFS_BLOCK_SIZE - 1u] == 0x32u, "and keeps that byte");
 }
 
+/* Requests that take in the watched block fail three times and then read, and so on. */
+static uint32_t s_ixfs_fourth_asks;
+static int ixfs_mc_read_fourth(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    const uint64_t at = (uint64_t)((struct ixfs_mc_disk *)data)->watch * 8u;
+
+    if (lba <= at && at < lba + count && ++s_ixfs_fourth_asks % 4u != 0)
+        return -1;
+    return ixfs_mc_read(lba, count, buf, data);
+}
+
 /* The checksum table is read sixteen blocks to a request; a block of it that comes back wrong once is
  * read again alone, and one that stays wrong is damage after four reads in all. */
 static void test_ixfs_checksum_table_read_in_runs(void)
@@ -4531,7 +4542,7 @@ static void test_ixfs_checksum_table_read_in_runs(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     uint32_t i, sound_asks = 0, again_asks = 0, bad_reads = 0;
-    int made, sound = -1, again = -1, bad = 0, kept = 0;
+    int made, sound = -1, again = -1, bad = 0, kept = 0, older = 0;
 
     __builtin_memset(vol, 0, sizeof(*vol));
     m.data = (uint8_t *)disk;
@@ -4568,6 +4579,11 @@ static void test_ixfs_checksum_table_read_in_runs(void)
         bad_reads = m.watched;
         kept = vol->checksum_table && vol->checksum_table[18u * IXFS_CSUMS_PER_BLOCK] != 0 &&
                vol->checksum_table[17u * IXFS_CSUMS_PER_BLOCK] == 0;
+        ((uint8_t *)disk)[(START + 17u) * IXFS_BLOCK_SIZE + 40u] ^= 1u;
+        vol->sb.s_table_crc ^= 1u;
+        d.read = ixfs_mc_read_fourth;
+        s_ixfs_fourth_asks = 0;
+        older = ixfs_checksum_load(vol);
     }
     ixfs_checksum_free(vol);
     TEST_ASSERT_EQ(made, 0, "a table of twenty blocks");
@@ -4576,6 +4592,8 @@ static void test_ixfs_checksum_table_read_in_runs(void)
     TEST_ASSERT(again == 0 && again_asks == 3u, "a block read wrong once costs one more");
     TEST_ASSERT(bad == -1 && bad_reads == 4u, "one that is damaged is read four times");
     TEST_ASSERT(kept, "and only its own entries are lost");
+    TEST_ASSERT_EQ(older, -1, "a table that is not the superblock's is not used");
+    TEST_ASSERT_EQ(s_ixfs_fourth_asks, 4u, "and a block of it whose reads fail too has four in all");
 }
 
 /* A superblock no two reads agree on is not used, though each of them is whole. */
@@ -4713,18 +4731,6 @@ static void test_ixfs_any_read_may_go_wrong_once(void)
     TEST_ASSERT_EQ(well, 3u * (reads[0] + reads[1] + 2u), "and every one was tried");
 }
 
-/* The superblock's sectors fail three times and then give zeros, and so on. */
-static uint32_t s_ixfs_fourth_asks;
-static int ixfs_mc_read_fourth(uint64_t lba, uint32_t count, void *buf, void *data)
-{
-    if (lba != 0)
-        return ixfs_mc_read(lba, count, buf, data);
-    if (++s_ixfs_fourth_asks % 4u != 0)
-        return -1;
-    __builtin_memset(buf, 0, (uint64_t)count * 512u);
-    return 0;
-}
-
 /* However a block fails, it is asked for four times at most, and once where no answer could be proved. */
 static void test_ixfs_a_bad_block_is_asked_for_four_times(void)
 {
@@ -4761,6 +4767,8 @@ static void test_ixfs_a_bad_block_is_asked_for_four_times(void)
         TEST_ASSERT_EQ(ixfs_disk_read_sound(vol, root, buf), 1, "with no sum nothing can prove them");
         TEST_ASSERT_EQ(m.watched, 1u, "so they are asked for once");
 
+        __builtin_memset(disk, 0, IXFS_HEAD_SIZE);
+        m.watch = 0;
         d.read = ixfs_mc_read_fourth;
         s_ixfs_fourth_asks = 0;
         TEST_ASSERT(ixfs_fsck_volume(vol, 0, &r) != 0 && r.superblock_errors != 0, "the check finds no superblock");
@@ -4772,6 +4780,12 @@ static void test_ixfs_a_bad_block_is_asked_for_four_times(void)
         m.watched = 0;
         TEST_ASSERT(ixfs_checksum_load(vol) != 0, "a table block that never reads fails the load");
         TEST_ASSERT_EQ(m.watched, 4u, "after four requests, the one for the group with them");
+        m.bad_block = 0;
+        m.watch = 0;
+        d.read = ixfs_mc_read_fourth;
+        s_ixfs_fourth_asks = 0;
+        TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) != 0, "a volume with no superblock does not mount");
+        TEST_ASSERT_EQ(s_ixfs_fourth_asks, 4u, "after four requests for it");
     }
     ixfs_mc_release(vol);
 }

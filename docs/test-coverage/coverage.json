@@ -1,6 +1,6 @@
 {
   "total_suites": 4661,
-  "total_assertions": 28693,
+  "total_assertions": 28697,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -61,7 +61,7 @@
     {"file": "test_idt.c", "suites": 4, "assertions": 19},
     {"file": "test_ipc.c", "suites": 9, "assertions": 34},
     {"file": "test_irq_timer.c", "suites": 31, "assertions": 146},
-    {"file": "test_ixfs.c", "suites": 137, "assertions": 1649},
+    {"file": "test_ixfs.c", "suites": 137, "assertions": 1653},
     {"file": "test_ixfs_fsck.c", "suites": 18, "assertions": 29},
     {"file": "test_json_builder.c", "suites": 10, "assertions": 23},
     {"file": "test_kernel_config.c", "suites": 49, "assertions": 309},

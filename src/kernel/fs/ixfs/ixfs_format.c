@@ -364,28 +364,41 @@ int ixfs_init(const struct blkdev *dev)
     return 0;
 }
 
+/* What the superblock's reads gave: the last of them, and whether the one before was the same. */
+struct ixfs_sb_reads {
+    void *last;
+    int   have, agree;
+};
+
+/* Two reads in a row agree and it meets its own checksum. */
+static int ixfs_proof_superblock(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
+{
+    const struct ixfs_superblock *sb = (const struct ixfs_superblock *)buf;
+    struct ixfs_sb_reads *r = (struct ixfs_sb_reads *)arg;
+
+    (void)vol;
+    (void)block;
+    r->agree = r->have && __builtin_memcmp(buf, r->last, IXFS_HEAD_SIZE) == 0;
+    r->have = 1;
+    __builtin_memcpy(r->last, buf, IXFS_HEAD_SIZE);
+    return r->agree && ixfs_superblock_crc(sb) == sb->s_checksum;
+}
+
 static int ixfs_read_superblock(struct ixfs_volume *vol)
 {
-    uint8_t *again = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    uint32_t tries;
-    int rc = -1;
+    struct ixfs_sb_reads r = { kmalloc(IXFS_HEAD_SIZE), 0, 0 };
 
-    if (!again)
+    if (!r.last)
         return -1;
     /* A damaged one that reads the same twice goes on to the checks, which say what is wrong. One that never
      * does is not used: a whole one read once may be an older one. */
-    for (tries = 0; tries < 2u; tries++) {
-        rc = ixfs_disk_read_twice(vol, 0, vol->blk_buf, again);
-        if (rc < 0)
-            break;
-        __builtin_memcpy(&vol->sb, vol->blk_buf, sizeof(vol->sb));
-        if (rc == 0 && ixfs_superblock_crc(&vol->sb) == vol->sb.s_checksum)
-            break;
-    }
-    kfree(again);
-    if (rc > 0)
+    (void)ixfs_read_proved(vol, 0, IXFS_HEAD_SIZE, vol->blk_buf, ixfs_proof_superblock, &r, IXFS_READS_MAX);
+    if (r.agree)
+        __builtin_memcpy(&vol->sb, r.last, sizeof(vol->sb));
+    else if (r.have)
         klog(LOG_ERROR, "ixfs", "IXFS: no two reads of the superblock agree: not mounted");
-    return rc != 0 ? -1 : 0;
+    kfree(r.last);
+    return r.agree ? 0 : -1;
 }
 
 /* The version decides what may be done with the volume. -1: nothing. */
