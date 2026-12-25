@@ -1126,21 +1126,28 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
  * PROVED_RUN), so a short scan reads what it needs and a walk of the whole FAT is few requests.
  * What the cache holds is the answer. Where a run cannot be read, its sectors are read one by
  * one, and a cached one not at all; without memory for a run every sector is. 0, or -1 when it cannot be read.
- * A cursor starts zeroed and ends with fat32_fat_scan_end. */
+ * Each pass begins with fat32_fat_scan_begin, which names its last cluster: nothing behind that
+ * is read, and nothing an earlier pass met counts. The cursor ends with fat32_fat_scan_end. */
+void fat32_fat_scan_begin(struct fat32_fat_scan *scan, uint32_t last)
+{
+    scan->last = last;
+    scan->first = 0;
+    scan->count = 0;
+    scan->gone = 0;
+    scan->alone_to = 0;
+}
+
 int fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, uint32_t cluster,
                          uint32_t *out)
 {
     uint32_t fs = vol->bpb.first_fat_sector + cluster / FAT32_ENTRIES_PER_SECTOR;
 
     if (scan->count == 0 || fs < scan->first || fs - scan->first >= scan->count) {
-        uint32_t left = vol->bpb.first_fat_sector + fat32_last_cluster(vol) / FAT32_ENTRIES_PER_SECTOR
-                      - fs + 1u;
+        uint32_t left = vol->bpb.first_fat_sector + scan->last / FAT32_ENTRIES_PER_SECTOR - fs + 1u;
         uint32_t want;
 
         if (scan->count == 0 || fs != scan->first + scan->count)
             scan->gone = 0;
-        if (fs < scan->first)
-            scan->alone_to = 0;             /* back before the run that failed: its end says nothing here */
         want = scan->gone != 0 && fs >= scan->alone_to ? scan->gone : 1u;
         if (want > 1u && !scan->run && !scan->no_run) {
             scan->pages = PROVED_RUN / PROVED_PART;
@@ -1262,6 +1269,7 @@ uint32_t fat32_count_free_clusters(struct fat32_volume *vol)
 
     max_cluster = fat32_last_cluster(vol) + 1u;   /* one past the last usable cluster */
 
+    fat32_fat_scan_begin(&scan, fat32_last_cluster(vol));
     for (cluster = 2; cluster < max_cluster; cluster++) {
         uint32_t val;
 
@@ -1298,6 +1306,7 @@ static uint32_t alloc_cluster_scan(struct fat32_volume *vol, struct fat32_fat_sc
         uint32_t begin = (pass == 0) ? start : 2;
         uint32_t end   = (pass == 0) ? max_cluster : start;
 
+        fat32_fat_scan_begin(scan, end - 1u);
         for (cluster = begin; cluster < end; cluster++) {
             uint32_t val;
 

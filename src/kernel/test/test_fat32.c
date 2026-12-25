@@ -9616,7 +9616,10 @@ static void test_fat32_scan_wraps_after_failed_run(void)
 {
     struct fx_volume fx;
     struct fat32_fat_scan scan = { 0 };
-    uint32_t s, val, bad = 0;
+    enum { FREE_ONE = (FX_FAT_SECTORS - 6u) * 128u + 5u };
+    uint8_t last[512];
+    uint32_t *disk_fat;
+    uint32_t s, k, val, bad = 0;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
@@ -9626,15 +9629,35 @@ static void test_fat32_scan_wraps_after_failed_run(void)
     fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS - 2u;
     fx.fail_read_once = 1;
     fx.watch_calls = 0;
+    fat32_fat_scan_begin(&scan, fat32_last_cluster(fx.vol));
     for (s = FX_FAT_SECTORS - 4u; s < FX_FAT_SECTORS; s++)
         bad += fat32_fat_scan_entry(fx.vol, &scan, s * FAT32_ENTRIES_PER_SECTOR, &val) != 0;
     TEST_ASSERT_EQ(fx.watch_calls, 5u, "two sectors, a run of two that fails, and those two alone");
     fx.watch_calls = 0;
+    fat32_fat_scan_begin(&scan, (FX_FAT_SECTORS - 4u) * FAT32_ENTRIES_PER_SECTOR - 1u);
     for (s = 0; s < FX_FAT_SECTORS - 4u; s++)
         bad += fat32_fat_scan_entry(fx.vol, &scan, s * FAT32_ENTRIES_PER_SECTOR, &val) != 0;
-    TEST_ASSERT_EQ(fx.watch_calls, 6u, "from the start again in runs of 1, 1, 2, 4, 8 and 16 sectors");
+    TEST_ASSERT_EQ(fx.watch_calls, 6u, "from the start again in runs of 1, 1, 2, 4, 8 and 12 sectors");
     TEST_ASSERT_EQ(bad, 0u, "every entry is read");
     fat32_fat_scan_end(&scan);
+
+    /* An allocation from near the end: a cached sector there that cannot be read is asked of the
+     * device once, not again by the pass over what lies before the hint. */
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (k = 2; k < FX_FAT_SECTORS * FAT32_ENTRIES_PER_SECTOR; k++)
+        disk_fat[k] = 0x0FFFFFFFu;
+    disk_fat[FREE_ONE] = FAT32_FREE;
+    scache_invalidate(fx.vol);
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, FX_RESERVED + FX_FAT_SECTORS - 2u, last), 0, "a sector is cached");
+    fx.fail_read_once = 0;
+    fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS - 2u;
+    fx.watch_lo = fx.fail_read_lba;
+    fx.watch_hi = fx.fail_read_lba + 1u;
+    fx.watch_calls = 0;
+    fx.vol->fsinfo_next_free = (FX_FAT_SECTORS - 4u) * FAT32_ENTRIES_PER_SECTOR;
+    TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), FREE_ONE, "the one free cluster is found before the hint");
+    TEST_ASSERT_EQ(fx.watch_calls, 1u, "and the bad sector behind the hint was asked for once");
+    fx.fail_read_lba = FX_NO_FAULT;
     fx_close(&fx);
 }
 

@@ -942,6 +942,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
      * read-only pass still counts, for the report. */
     if (fix && traversal_failed)
         count_exact = 0;
+    fat32_fat_scan_begin(&scan, max_cluster - 1u);
     for (cluster = 2; cluster < max_cluster && !(fix && traversal_failed); cluster++) {
         uint32_t fat_val;
         /* One checked read per FAT sector, as the free count takes it. */

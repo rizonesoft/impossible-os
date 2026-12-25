@@ -600,13 +600,15 @@ struct fat32_fat_scan {
     uint32_t pages;
     uint32_t first;         /* the FAT sectors held, from this one */
     uint32_t count;
+    uint32_t last;          /* the last cluster of this pass */
     uint32_t gone;          /* sectors gone through without a gap: how far to read ahead */
     uint32_t alone_to;      /* a run that failed ended here: up to it a sector at a time */
     uint8_t  no_run;        /* there was no memory for a run */
     const uint8_t *held;    /* where they are: `run`, or `one` */
     uint8_t  one[512];
 };
-/* The FAT1 entry of `cluster`: 0, or -1 when its sector cannot be read. */
+void     fat32_fat_scan_begin(struct fat32_fat_scan *scan, uint32_t last);
+/* The FAT1 entry of `cluster`, no further than the last of the pass: 0, or -1 when its sector cannot be read. */
 int      fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, uint32_t cluster,
                               uint32_t *out);
 void     fat32_fat_scan_end(struct fat32_fat_scan *scan);

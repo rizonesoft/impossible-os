@@ -1224,6 +1224,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Performance pass at `f0d9e2157`: a walk of the whole FAT reads ahead in growing runs, not two requests a sector (`FAT32: a count of the free clusters reads the FAT in runs`)
 - [x] Performance pass at `0a204eb99`: after a run that failed, the scan reads its sectors one by one, so a bad sector is met at most twice (`FAT32: a count of the free clusters reads the FAT in runs`)
 - [x] Performance pass at `a5de6fe08`: an allocation that goes on from the start of the FAT reads in runs again after a failed run (`FAT32: a FAT scan that starts again reads in runs again`)
+- [x] Performance pass at `df0de35ca`: every pass over the FAT names its last cluster and starts with nothing of the pass before (`FAT32: a FAT scan that starts again reads in runs again`)
 - [x] Completion pass at `49fb74cd2`: the page, the header and this section say which flush tries what again, and name both faults that stop the volume
 - [x] Completion pass at `efe706377`: a mirror repair whose write lands but reports an error leaves no old copy in the cache (`FAT32: a mirror repair reaches the cache`)
 - [x] Completion pass: after an overwrite nobody can confirm, a directory sector owed from before fails no other file's close (`FAT32: an unverifiable overwrite beside an owed directory`)
