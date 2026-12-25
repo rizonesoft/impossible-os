@@ -151,7 +151,7 @@ static int ixfs_format_table(struct ixfs_volume *vol)
     for (i = 0; rc == 0 && i < blocks; i++) {
         ixfs_checksum_image(vol, i, run + (uint64_t)n++ * IXFS_BLOCK_SIZE);
         if (n == IXFS_IO_BLOCKS || i + 1u == blocks) {
-            rc = ixfs_run_io(vol, vol->sb.s_checksum_start + i + 1u - n, n, run, 1);
+            rc = ixfs_run_write(vol, vol->sb.s_checksum_start + i + 1u - n, n, run);
             n = 0;
         }
     }
@@ -641,22 +641,19 @@ int ixfs_scrub_live(struct ixfs_volume *vol, uint32_t *unproven)
  * in one of a few reads: an older whole one can come back once. One the next commit rewrites is left out. */
 static void ixfs_scrub_table(struct ixfs_volume *vol, uint32_t *buf, struct ixfs_scrub_result *res)
 {
-    uint32_t bi, reads, crc = 0;
+    uint32_t bi;
     int bad;
 
     for (bi = 0; vol->sb.s_version >= 3u && bi < vol->sb.s_checksum_blocks; bi++) {
         if (vol->checksum_dirty[bi / 8u] & (1u << (bi % 8u)))
             continue;
-        reads = 0;
-        do
-            bad = ixfs_checksum_block_read(vol, bi, buf, &crc, 0);
-        while (bad == 0 && crc != vol->checksum_crc[bi] && ++reads < IXFS_READS_MAX);
+        bad = ixfs_checksum_block_read(vol, bi, buf, &vol->checksum_crc[bi], 1, IXFS_READS_MAX);
         if (bad < 0) {
             res->unreadable++;
             continue;
         }
         res->checked++;
-        if (bad == 0 && crc == vol->checksum_crc[bi])
+        if (bad == 0)
             continue;
         klog(LOG_WARN, "ixfs", "scrub: checksum table block %u corrupted", (uint64_t)vol->sb.s_checksum_start + bi);
         res->corrupted++;

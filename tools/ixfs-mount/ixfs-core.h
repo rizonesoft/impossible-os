@@ -31,11 +31,6 @@ typedef struct ixfs_vol {
 typedef int (*ixfs_readdir_cb)(const struct ixfs_dir_entry *de,
                                const struct ixfs_inode *inode, void *ctx);
 
-/* --- Disk I/O --- */
-
-/* Read a single IXFS block (4 KiB) from the partition */
-int ixfs_disk_read_block(ixfs_disk_ctx_t *disk, uint32_t block, void *buf);
-
 /* --- Volume operations --- */
 
 /* Open and validate an IXFS volume. Returns NULL on failure. Version 3 opens

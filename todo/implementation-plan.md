@@ -440,8 +440,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     5 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |    78 |
-| [ ]  | `D05 T06 §16` | File Data Moves in Runs                                                                              | none       |     9 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |    81 |
+| [ ]  | `D05 T06 §16` | File Data Moves in Runs                                                                              | none       |     8 |
 | [ ]  | `D00 T02 §10` | CLAUDE.md and the Run's Skills Keep the Rules, History Moves                                         | none       |     7 |
 | [ ]  | `D00 T12 §17` | A Completion Review Compares With the Strongest Competitor                                           | none       |     5 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                                   | none       |     9 |
@@ -2187,7 +2187,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T02 §5`  | Dirty Volume Recovery Wiring                                            | none  |    10 |
 | [ ]  | `D05 T02 §6`  | NTFS Format + Crash + Replay Test                                       | none  |     8 |
 | [/]  | `D05 T02 §7`  | NTFS directory walks that lose blocks, and nodes a handle holds         | none  |     3 |
-| [ ]  | `D05 T03 §1`  | Filesystem Probe Chain + Drive-Letter Assignment                        | none  |     8 |
+| [ ]  | `D05 T03 §1`  | Filesystem Probe Chain + Drive-Letter Assignment                        | none  |     9 |
 | [ ]  | `D05 T03 §2`  | Boot Mount Sequence Rewrite                                             | none  |     8 |
 | [ ]  | `D05 T03 §6`  | Win32 Volume Query APIs                                                 | none  |     6 |
 | [ ]  | `D05 T03 §7`  | Optical Drive Handling                                                  | none  |     7 |

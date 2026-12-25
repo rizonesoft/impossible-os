@@ -23,12 +23,13 @@ BLOCK = 4096
 SB = struct.Struct("<IIIQQIIIIIIII32sIIIIIIIIIIIQI364s")
 JOURNAL_START, JOURNAL_BLOCKS, JOURNAL_SEQ, CHECKSUM, SERIAL = 14, 15, 16, 23, 24
 TABLE, PER_TABLE = 21, 1023
-VERSION, DATA_START = 1, 11
+VERSION, INODE_START, DATA_START = 1, 9, 11
 
 
 # A device whose first read of the block at $STALE gives what it held before: zeros. The system's cache keeps such a
 # read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache;
-# with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails.
+# with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails. Read number
+# $WRONG goes wrong once, by $HOW: "eio", "zeros", or a file with what the device held before; a cached one stays so.
 STALE = """
 #define _GNU_SOURCE
 #include <errno.h>
@@ -56,6 +57,32 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
         return -1;
     }
     got = pread(fd, buf, len, pos);
+    if (getenv("WRONG")) {
+        static int calls;
+        static off_t kept = -1;
+        const int now = ++calls == atoi(getenv("WRONG"));
+
+        if (now) {
+            fputs("wrong\\n", stderr);
+            kept = direct ? -1 : pos;
+        }
+        if (now || (!direct && !none && pos == kept)) {
+            const char *how = getenv("HOW");
+            int old;
+
+            if (strcmp(how, "eio") == 0) {
+                errno = EIO;
+                return -1;
+            }
+            memset(buf, 0, (size_t)got);
+            old = strcmp(how, "zeros") ? open(how, O_RDONLY) : -1;
+            if (old >= 0) {
+                got = pread(old, buf, (size_t)got, pos);
+                close(old);
+            }
+        }
+        return got;
+    }
     if (got > 0 && at && pos < from + 4096 && from < pos + got && (!done || (!direct && !none))) {
         if (!done)
             fputs("stale\\n", stderr);
@@ -181,13 +208,36 @@ class HostReader(unittest.TestCase):
         for part, head in (("0", b""), ("1", self.gpt())):
             path = self.tmp / "image"
             path.write_bytes(head + self.committed())
-            for block, more in itertools.product((0, first, first + self.sb[JOURNAL_BLOCKS] // 2 * BLOCK),
-                                                 ({}, {"NO_DIRECT": "1"}, {"SECTOR": "4096"})):
+            half = self.sb[JOURNAL_BLOCKS] // 2 * BLOCK
+            committed = self.committed()                    # its transaction, and what the transaction leaves out
+            last = next(at for at in (first, first + half) if committed[at:at + 512] != self.fresh[at:at + 512])
+            count = struct.unpack_from("<I", committed, last + BLOCK + 12)[0]
+            blocks = (0, first, first + half, *(last + (i + 1) * BLOCK for i in range(count + 1)),
+                      *((self.sb[TABLE] + i) * BLOCK for i in range(1, self.sb[TABLE + 1])),
+                      self.sb[INODE_START] * BLOCK)
+            for block, more in itertools.product(blocks, ({}, {"NO_DIRECT": "1"}, {"SECTOR": "4096"})):
                 with self.subTest(part=part, block=block, more=more):
                     r = subprocess.run([self.tmp / "read-stale", path, part], capture_output=True, text=True,
                                        timeout=8, env={**os.environ, "STALE": str(len(head) + block), **more})
                     self.assertEqual((r.returncode, r.stderr), (0, "stale\n"))
                     self.assertIn("after.txt", r.stdout)
+
+    def test_any_one_read_may_go_wrong(self):
+        """Each read the reader makes in turn: one added later that is not made again fails here."""
+        path, before = self.tmp / "image", self.tmp / "before"
+        path.write_bytes(self.committed())
+        before.write_bytes(self.fresh)
+        for how, more in itertools.product(("eio", "zeros", str(before)), ({}, {"NO_DIRECT": "1"})):
+            for number in itertools.count(1):
+                r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                                   env={**os.environ, "WRONG": str(number), "HOW": how, **more})
+                if not r.stderr:
+                    break                                   # it makes no read of that number
+                with self.subTest(how=how, more=more, number=number):
+                    self.assertEqual((r.returncode, r.stderr), (0, "wrong\n"))
+                    self.assertIn("after.txt", r.stdout)
+                    self.assertNotIn("before.txt", r.stdout)
+            self.assertGreater(number, 10)
 
     def test_a_bad_sector_before_the_partition_is_not_read(self):
         path = self.tmp / "image"

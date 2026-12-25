@@ -408,12 +408,14 @@ static int fsck_spend(struct fsck_scan *s, uint64_t n)
     return 1;
 }
 
+/* Read a block nothing proves; of the superblock's, the sectors it lies in. */
 static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
 {
     if (fsck_decided(s) || !fsck_spend(s, 1u))
         return -1;
     s->r->reads++;
-    return ixfs_disk_read(s->vol, blk, buf);
+    return ixfs_read_proved(s->vol, blk, blk == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, (ixfs_proof_fn)0, (void *)0,
+                            IXFS_READS_MAX);
 }
 
 /* The same for a block held to its checksum (ixfs_disk_read_sound): 0, 1 or -1. */

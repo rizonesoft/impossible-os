@@ -23,11 +23,19 @@ static int in_partition(const ixfs_disk_ctx_t *disk, uint32_t block)
     return block < disk->part_size / IXFS_BLOCK_SIZE;
 }
 
-int ixfs_disk_read_block(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
+/* LEN bytes from the start of BLOCK, once and no byte beside them, so a bad sector behind a short structure
+ * takes nothing away. DEVICE: past the system's cache, which would give the same wrong bytes again. */
+static int read_once(ixfs_disk_ctx_t *disk, uint32_t block, size_t len, void *buf, int device)
 {
-    if (!in_partition(disk, block))
-        return -1;
-    return disk_read(disk, (uint64_t)block * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, buf);
+    for (size_t at = 0; at < len; at += IXFS_BLOCK_SIZE, block++) {
+        const size_t n = len - at < IXFS_BLOCK_SIZE ? len - at : IXFS_BLOCK_SIZE;
+        const uint64_t from = (uint64_t)block * IXFS_BLOCK_SIZE;
+
+        if (!in_partition(disk, block) || (device ? disk_read_device(disk, from, n, (uint8_t *)buf + at)
+                                                  : disk_read(disk, from, n, (uint8_t *)buf + at)) != 0)
+            return -1;
+    }
+    return 0;
 }
 
 /* --- Volume operations --- */
@@ -68,24 +76,41 @@ static int block_sound(const ixfs_vol_t *vol, uint32_t block, const void *buf)
     return vol->sums[block] == (crc ? crc : 1u);
 }
 
-/* A block as the last transaction leaves it, whatever vouches for it. */
-static int read_current(const ixfs_vol_t *vol, uint32_t block, void *buf)
+#define READS_MAX 4     /* times what fails its own proof is read before it is damage; the kernel's IXFS_READS_MAX */
+
+typedef int (*proof_fn)(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg);
+
+/* Every read of the volume, and the only caller of read_once, as the kernel's ixfs_read_proved: a read can
+ * fail, go wrong or give what stood there before, once, with the disk sound. So it is made again, at most
+ * READS_MAX times, until PROOF takes it; each after the first, and with DEVICE that one too, is asked of
+ * the device. A block the last transaction holds is that copy. */
+static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *buf, int device, proof_fn proof,
+                       void *arg)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->txn;
 
     for (uint32_t i = 0; i < vol->txn_count; i++)
         if (d->jd_target[i].jt_block == block) {
-            memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
-            return 0;
+            memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, len);
+            return proof(vol, block, buf, arg) ? 0 : -1;
         }
-    return ixfs_disk_read_block(vol->disk, block, buf);
+    for (int reads = 0; reads < READS_MAX; reads++)
+        if (read_once(vol->disk, block, len, buf, device || reads > 0) == 0 && proof(vol, block, buf, arg))
+            return 0;
+    return -1;
+}
+
+static int proof_sum(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
+{
+    (void)arg;
+    return vol->sb.s_version < 3u || block_sound(vol, block, buf);      /* an older version has none to meet */
 }
 
 int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
 {
-    if (block >= vol->sb.s_total_blocks || read_current(vol, block, buf) != 0)
+    if (block >= vol->sb.s_total_blocks)
         return -1;
-    return vol->sb.s_version < 3u || block_sound(vol, block, buf) ? 0 : -1;
+    return read_proved(vol, block, IXFS_BLOCK_SIZE, buf, 0, proof_sum, NULL);
 }
 
 /* Version 3: s_checksum covers all 512 bytes, itself taken as 0. */
@@ -97,26 +122,40 @@ static int sb_sound(const struct ixfs_superblock *sb)
     return crc32c(&s, sizeof(s)) == sb->s_checksum;
 }
 
-/* The LEN bytes a block opens with, which nothing else can vouch for: two reads in a row that agree, of
- * at most four, each asked of the device again. A read that gives what the block held before would hide
- * the last commit. The rest of the block is not read: a bad sector there takes nothing away. */
-static int read_agreed(ixfs_disk_ctx_t *disk, uint32_t block, void *buf, size_t len)
-{
-    uint8_t last[IXFS_BLOCK_SIZE];
-    int have = 0;
+/* The read before gave the same. */
+struct again {
+    uint8_t last[512];
+    int     have;
+};
+_Static_assert(sizeof(struct ixfs_superblock) == 512 && sizeof(struct ixfs_journal_record) == 512,
+               "read_head reads all of either");
 
-    for (int reads = 0; reads < 4; reads++) {
-        if (!in_partition(disk, block) ||
-            disk_read_device(disk, (uint64_t)block * IXFS_BLOCK_SIZE, len, buf) != 0) {
-            have = 0;
-            continue;
-        }
-        if (have && memcmp(last, buf, len) == 0)
-            return 0;
-        memcpy(last, buf, len);
-        have = 1;
-    }
-    return -1;
+static int proof_again(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
+{
+    struct again *a = arg;
+
+    (void)vol;
+    (void)block;
+    if (a->have && memcmp(a->last, buf, sizeof(a->last)) == 0)
+        return 1;
+    memcpy(a->last, buf, sizeof(a->last));
+    a->have = 1;
+    return 0;
+}
+
+/* The superblock or a commit record, which nothing else can vouch for: two reads in a row of the device
+ * agree. One that gives what the block held before would hide the last commit. */
+static int read_head(const ixfs_vol_t *vol, uint32_t block, void *buf)
+{
+    struct again a = { .have = 0 };
+
+    return read_proved(vol, block, sizeof(a.last), buf, 1, proof_again, &a);
+}
+
+static int proof_transaction(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
+{
+    (void)block;
+    return ixfs_transaction_sound(&vol->sb, arg, buf, crc32c);
 }
 
 /* Load the last recorded transaction, by the kernel's rules (ixfs_disk.h). 0 when there is none or
@@ -126,10 +165,9 @@ static int load_last_transaction(ixfs_vol_t *vol)
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
     uint8_t *mem;
-    uint32_t i, start;
 
-    for (i = 0; i < 2u; i++)
-        if (read_agreed(vol->disk, ixfs_journal_area(&vol->sb, i), &rec[i], sizeof(rec[i])) != 0)
+    for (uint32_t i = 0; i < 2u; i++)
+        if (read_head(vol, ixfs_journal_area(&vol->sb, i), &rec[i]) != 0)
             return -1;
     if (ixfs_journal_last(&vol->sb, rec, crc32c, &last) != 0)
         return -1;
@@ -138,11 +176,9 @@ static int load_last_transaction(ixfs_vol_t *vol)
     mem = malloc((size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE);
     if (!mem)
         return -1;
-    start = ixfs_journal_area(&vol->sb, last->jr_seq) + 1u;
-    for (i = 0; i <= last->jr_count; i++)
-        if (ixfs_disk_read_block(vol->disk, start + i, mem + (size_t)i * IXFS_BLOCK_SIZE) != 0)
-            break;
-    if (i <= last->jr_count || !ixfs_transaction_sound(&vol->sb, last, mem, crc32c)) {
+    if (read_proved(vol, ixfs_journal_area(&vol->sb, last->jr_seq) + 1u,
+                    (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, 0, proof_transaction,
+                    &rec[last - rec]) != 0) {
         free(mem);
         return -1;
     }
@@ -152,39 +188,51 @@ static int load_last_transaction(ixfs_vol_t *vol)
     return 0;
 }
 
+/* Block BI of the table meets its own sum, left in own[BI]. */
+static int proof_table(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
+{
+    const uint32_t bi = block - vol->sb.s_checksum_start;
+    uint32_t *entries = buf, *own = arg;
+    const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
+
+    entries[IXFS_CSUMS_PER_BLOCK] = bi;
+    own[bi] = crc32c(entries, IXFS_BLOCK_SIZE);
+    return own[bi] == stored;
+}
+
 /* Load the checksum table, the last transaction's copy where it has one. -1
  * when part of it is damaged: the blocks that part covers then do not read. 1
  * when every part is whole but one is older than the superblock: which one
  * cannot be told, so what reads may be older than what was last saved. */
-static int load_checksums(ixfs_vol_t *vol)
+static int load_checksums_once(ixfs_vol_t *vol, uint32_t *own, int device)
 {
     const uint32_t n = vol->sb.s_checksum_blocks;
-    uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)], *own, bi;
+    uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)];
     int rc = 0;
 
-    own = calloc(n, sizeof(uint32_t));
-    vol->sums = calloc((size_t)n * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
-    if (!own || !vol->sums) {
-        free(own);
-        return -1;
-    }
-    for (bi = 0; bi < n; bi++) {
-        uint32_t stored;
-
-        if (read_current(vol, vol->sb.s_checksum_start + bi, blk) != 0) {
-            rc = -1;
-            continue;
-        }
-        stored = blk[IXFS_CSUMS_PER_BLOCK];
-        blk[IXFS_CSUMS_PER_BLOCK] = bi;
-        own[bi] = crc32c(blk, sizeof(blk));
-        if (own[bi] == stored)
+    for (uint32_t bi = 0; bi < n; bi++) {
+        if (read_proved(vol, vol->sb.s_checksum_start + bi, sizeof(blk), blk, device, proof_table, own) == 0)
             memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, blk, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
         else
             rc = -1;
     }
     if (rc == 0 && crc32c(own, n * (uint32_t)sizeof(uint32_t)) != vol->sb.s_table_crc)
         rc = 1;
+    return rc;
+}
+
+static int load_checksums(ixfs_vol_t *vol)
+{
+    const uint32_t n = vol->sb.s_checksum_blocks;
+    uint32_t *own = calloc(n, sizeof(uint32_t));
+    int rc = -1;
+
+    vol->sums = calloc((size_t)n * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
+    if (own && vol->sums) {
+        rc = 1;
+        for (int reads = 0; rc == 1 && reads < READS_MAX; reads++)      /* whole blocks, one of them older */
+            rc = load_checksums_once(vol, own, reads > 0);
+    }
     free(own);
     return rc;
 }
@@ -192,19 +240,16 @@ static int load_checksums(ixfs_vol_t *vol)
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
 {
     ixfs_vol_t *vol;
-    struct ixfs_superblock sb;
-
-    if (read_agreed(disk, 0, &sb, sizeof(sb)) != 0) {
-        fprintf(stderr, "ixfs: failed to read superblock\n");
-        return NULL;
-    }
 
     vol = calloc(1, sizeof(ixfs_vol_t));
     if (!vol)
         return NULL;
-
     vol->disk = disk;
-    vol->sb = sb;
+    if (read_head(vol, 0, &vol->sb) != 0) {
+        fprintf(stderr, "ixfs: failed to read superblock\n");
+        free(vol);
+        return NULL;
+    }
 
     if (vol->sb.s_magic != IXFS_MAGIC) {
         fprintf(stderr, "ixfs: bad magic 0x%08X (expected 0x%08X)\n",

@@ -219,19 +219,17 @@ static uint32_t ixfs_area_start(const struct ixfs_volume *vol, uint32_t seq)
     return ixfs_journal_area(&vol->sb, seq);
 }
 
-/* `n` blocks from `block` on, in turns a driver takes. */
-int ixfs_run_io(struct ixfs_volume *vol, uint32_t block, uint32_t n, uint8_t *buf, int write)
+/* Write `n` blocks from `block` on, in turns a driver takes. */
+int ixfs_run_write(struct ixfs_volume *vol, uint32_t block, uint32_t n, const uint8_t *buf)
 {
     const uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
 
-    if (spb == 0 || (write && vol->read_only))
+    if (spb == 0 || vol->read_only)
         return -1;
     while (n != 0) {
         const uint32_t k = n < IXFS_IO_BLOCKS ? n : IXFS_IO_BLOCKS;
-        const int rc = write ? blkdev_write(vol->dev, (uint64_t)block * spb, k * spb, buf)
-                             : blkdev_read(vol->dev, (uint64_t)block * spb, k * spb, buf);
 
-        if (rc != 0)
+        if (blkdev_write(vol->dev, (uint64_t)block * spb, k * spb, buf) != 0)
             return -1;
         block += k;
         n -= k;
@@ -344,7 +342,7 @@ static int ixfs_write_places(struct ixfs_volume *vol, uint32_t n)
     for (i = 0; i < n; i += k) {
         for (k = 1; i + k < n && d->jd_target[i + k].jt_block == d->jd_target[i].jt_block + k; k++)
             ;
-        if (ixfs_run_io(vol, d->jd_target[i].jt_block, k, ixfs_stage_block(vol, i), 1) != 0)
+        if (ixfs_run_write(vol, d->jd_target[i].jt_block, k, ixfs_stage_block(vol, i)) != 0)
             return -1;
     }
     return 0;
@@ -388,7 +386,7 @@ int ixfs_commit(struct ixfs_volume *vol)
     if (ixfs_cache_flush(vol) != 0)
         return -1;
     n = ixfs_stage(vol, seq, &sb);
-    if (ixfs_run_io(vol, ixfs_area_start(vol, seq) + 1u, n + 1u, j->stage, 1) != 0 || ixfs_sync(vol) != 0)
+    if (ixfs_run_write(vol, ixfs_area_start(vol, seq) + 1u, n + 1u, j->stage) != 0 || ixfs_sync(vol) != 0)
         return -1;
     if (ixfs_write_record(vol, seq, n) != 0 || blkdev_sync(vol->dev) != 0) {
         /* The record may be on the medium or not: which of the two volumes the
@@ -448,23 +446,32 @@ void ixfs_settle(struct ixfs_volume *vol)
 
 /* --- Recovery --- */
 
-/* Read the transaction `r` records and hold every block of it to its CRC. */
-static int ixfs_load_transaction(struct ixfs_volume *vol, const struct ixfs_journal_record *r, uint8_t *mem)
+static int ixfs_proof_transaction(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
 {
-    return ixfs_run_io(vol, ixfs_journal_area(&vol->sb, r->jr_seq) + 1u, r->jr_count + 1u, mem, 0) == 0 &&
-           ixfs_transaction_sound(&vol->sb, r, mem, ixfs_crc32c) ? 0 : -1;
+    (void)block;
+    return ixfs_transaction_sound(&vol->sb, (const struct ixfs_journal_record *)arg, (const uint8_t *)buf, ixfs_crc32c);
 }
 
-/* Block `t` on the disk is `b`. Asked again when it does not look so and `sure` is wanted: one read
- * can go wrong with the disk sound, and a finished transaction would then pass for an owed one. */
-static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, const uint8_t *b, uint8_t *buf, int sure)
+/* Read the transaction `r` records and hold every block of it to its CRC. */
+static int ixfs_load_transaction(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem)
 {
-    uint32_t reads;
+    return ixfs_read_proved(vol, ixfs_journal_area(&vol->sb, r->jr_seq) + 1u,
+                            (uint64_t)(r->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, ixfs_proof_transaction, r,
+                            IXFS_READS_MAX) == 0 ? 0 : -1;
+}
 
-    for (reads = 0; reads < (sure ? IXFS_READS_MAX : 1u); reads++)
-        if (ixfs_disk_read(vol, t, buf) == 0 && __builtin_memcmp(buf, b, IXFS_BLOCK_SIZE) == 0)
-            return 1;
-    return 0;
+static int ixfs_proof_same(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
+{
+    (void)vol;
+    return __builtin_memcmp(buf, arg, block == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE) == 0;
+}
+
+/* Block `t` on the disk is `b`; of the superblock's block, what it holds. Asked again when it does not
+ * look so and `sure` is wanted: a finished transaction would pass for an owed one. */
+static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_t *buf, int sure)
+{
+    return ixfs_read_proved(vol, t, t == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, ixfs_proof_same, b,
+                            sure ? IXFS_READS_MAX : 1u) == 0;
 }
 
 /* Write each block of the loaded transaction that is not in its place. One written again for a wrong
@@ -475,7 +482,7 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
     uint32_t i, wrote = 0;
 
     for (i = 0; i < n; i++) {
-        const uint8_t *b = mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE;
+        uint8_t *b = mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE;
         const uint32_t t = d->jd_target[i].jt_block;
 
         if (ixfs_in_place(vol, t, b, buf, !replay))
@@ -498,7 +505,7 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
  * area the last commit is not in is the only one a later commit wrote over, so
  * the higher number is the last; what the numbers cannot be after any cut is
  * damage, and then nothing is replayed, an older transaction least of all. */
-static int ixfs_recover_once(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
+int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
 {
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
@@ -523,7 +530,7 @@ static int ixfs_recover_once(struct ixfs_volume *vol, int replay, struct ixfs_su
     mem = (uint8_t *)pmm_alloc_run(last->jr_count + 1u);
     if (!mem)
         goto out;
-    if (ixfs_load_transaction(vol, last, mem) == 0)
+    if (ixfs_load_transaction(vol, &rec[last - rec], mem) == 0)
         rc = ixfs_replay(vol, last->jr_count, mem, buf, replay);
     if (sb && (rc == IXFS_JR_CLEAN || rc == IXFS_JR_REPLAYED))
         __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
@@ -533,18 +540,6 @@ out:
         kfree(again);
     if (buf)
         kfree(buf);
-    return rc;
-}
-
-/* A journal that does not prove itself is read again before it is called damaged: one read can go
- * wrong with the disk sound (ixfs_disk_read_sound), and the volume would be read-only for it. */
-int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb)
-{
-    uint32_t reads;
-    int rc = IXFS_JR_REFUSED;
-
-    for (reads = 0; reads < IXFS_READS_MAX && rc == IXFS_JR_REFUSED; reads++)
-        rc = ixfs_recover_once(vol, replay, sb);
     return rc;
 }
 

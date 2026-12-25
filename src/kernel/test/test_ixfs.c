@@ -2257,6 +2257,7 @@ struct ixfs_mc_disk {
     uint8_t   old_sb_turns;      /* just every second read, so no two in a row agree */
     uint32_t  syncs;             /* times the device was asked to write its cache out */
     uint32_t  bad_block;         /* reads of this block fail; 0 = none */
+    uint64_t  bad_lba;           /* reads that take in this sector fail; 0 = none */
     const uint8_t *mark;         /* a hive's dirty mark, and the writes made while it read clean */
     uint32_t  clean_writes;
     uint64_t  zero_lba;          /* the next read of this sector comes back with zero_len bytes zeroed at */
@@ -2277,6 +2278,9 @@ struct ixfs_mc_disk {
                                   * `synced` and the disk differ in those blocks only */
     uint32_t  asks;              /* read requests, and those that take in block `watch` */
     uint32_t  watch, watched;
+    uint32_t  wrong_in;          /* the Nth read from now goes wrong, once; 0 = none */
+    uint32_t  wrong_how;         /* 0 it fails, 1 it gives zeros, 2 it gives what `before` holds there */
+    const uint8_t *before;
     struct ixfs_mc_log *log;     /* the writes that land are kept here, in order; NULL = not wanted */
 };
 
@@ -2366,8 +2370,19 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
         return -1;
     if (m->bad_block != 0 && first <= m->bad_block && m->bad_block <= last)
         return -1;
+    if (m->bad_lba != 0 && lba <= m->bad_lba && m->bad_lba < lba + count)
+        return -1;
     if (m->clear)
         m->clear[0] = '\0';
+    if (m->wrong_in != 0 && --m->wrong_in == 0) {
+        if (m->wrong_how == 0)
+            return -1;
+        if (m->wrong_how == 1u)
+            __builtin_memset(buf, 0, (uint64_t)count * 512u);
+        else
+            __builtin_memcpy(buf, m->before + lba * 512u, (uint64_t)count * 512u);
+        return 0;
+    }
     __builtin_memcpy(buf, m->data + lba * 512u, (uint64_t)count * 512u);
     if (m->old_sb && lba == 0 && (m->old_sb_turns == 0 || (m->old_sb_turns ^= 3u) == 2u))
         __builtin_memcpy(buf, m->old_sb, (count < 8u ? count : 8u) * 512u);
@@ -4594,6 +4609,108 @@ static void test_ixfs_superblock_that_never_agrees(void)
     TEST_ASSERT_EQ(fresh, 0, "a volume");
     TEST_ASSERT(turns != 0, "two whole ones in turn: neither is proved, and it is not mounted");
     TEST_ASSERT_EQ(still, 0, "and it mounts once it reads the same");
+}
+
+/* The superblock and the commit records fill the first sector of their blocks: a bad sector behind one
+ * leaves the volume as it was, writable. */
+static void test_ixfs_bad_sector_behind_a_record(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t writes = 0, i, block, mounted = 0, writable = 0;
+    int fresh;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    fresh = ixfs_mc_fresh(vol, &d, &m, 0);
+    for (i = 0; fresh == 0 && i < 3u; i++) {
+        block = i == 0u ? 0u : ixfs_journal_area(ixfs_mc_sb(&m), i - 1u);
+        m.bad_lba = (uint64_t)block * 8u + 1u;
+        if (ixfs_mc_mount(vol, &d, &m, &writes) == 0) {
+            mounted++;
+            writable += vol->read_only ? 0u : 1u;
+        }
+    }
+    m.bad_lba = 0;
+    ixfs_mc_release(vol);
+    TEST_ASSERT_EQ(fresh, 0, "a volume");
+    TEST_ASSERT_EQ(mounted, 3u, "a bad sector behind the superblock or a commit record: it mounts");
+    TEST_ASSERT_EQ(writable, 3u, "and takes writes");
+}
+
+/* Mount the volume, find the file of the last commit and check the whole of it: 1 when all is well and
+ * the volume takes writes. */
+static int ixfs_mc_whole(struct ixfs_volume *vol, const struct blkdev *d, struct ixfs_mc_disk *m)
+{
+    struct ixfs_fsck_report r;
+    uint32_t writes;
+
+    if (ixfs_mc_mount(vol, d, m, &writes) != 0)
+        return 0;
+    vol->in_use = 1;
+    return ixfs_dir_ops.finddir(ixfs_mc_root(vol), "c") != (struct vfs_node *)0 &&
+           ixfs_fsck_volume(vol, 0, &r) == 0 && !vol->read_only && !vol->j.damaged;
+}
+
+/* Whatever a mount, a lookup and a check read, one read of it may fail, give zeros or give what stood
+ * there before the last commit: every read is tried in turn, so one added later that is not made again
+ * fails here. With the last commit in its place, and with only its record on the disk. */
+static void test_ixfs_any_read_may_go_wrong_once(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t owed, how, n, reads[2] = {0}, well = 0, bad = 0, first = 0;
+    uint64_t j0 = 0, jn = 0;
+    int err = 0, ok;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    ok = ixfs_mc_fresh(vol, &d, &m, 1) == 0;
+    __builtin_memcpy(before, disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    ok = ok && ixfs_mc_mount(vol, &d, &m, &n) == 0 &&
+         ixfs_dir_ops.create_node(ixfs_mc_root(vol), "c", VFS_FILE, &err) && ixfs_commit(vol) == 0;
+    ixfs_mc_release(vol);
+    TEST_ASSERT(ok, "a volume, and one more commit");
+    if (!ok)
+        return;
+    __builtin_memcpy(after, disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    j0 = (uint64_t)ixfs_mc_sb(&m)->s_journal_start * IXFS_BLOCK_SIZE;
+    jn = (uint64_t)ixfs_mc_sb(&m)->s_journal_blocks * IXFS_BLOCK_SIZE;
+    m.before = (const uint8_t *)before;
+    for (owed = 0; owed < 2u; owed++)
+        for (how = 0; how < 3u; how++)
+            for (n = 0; n <= reads[owed]; n++) {        /* 0: no read goes wrong, and they are counted */
+                ixfs_mc_release(vol);
+                __builtin_memcpy(disk, owed ? before : after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+                __builtin_memcpy((uint8_t *)disk + j0, (const uint8_t *)after + j0, jn);
+                m.wrong_in = n;
+                m.wrong_how = how;
+                m.asks = 0;
+                ok = ixfs_mc_whole(vol, &d, &m);
+                if (n == 0)
+                    reads[owed] = m.asks;
+                if (!ok && bad++ == 0)
+                    first = owed * 10000u + how * 1000u + n;
+                well += ok ? 1u : 0u;
+            }
+    m.wrong_in = 0;
+    ixfs_mc_release(vol);
+    TEST_ASSERT(reads[0] > 10u && reads[1] > 10u, "there are reads to go wrong, a commit owed or not");
+    TEST_ASSERT_EQ(first, 0u, "the first that did harm: 10000 with a commit owed, 1000 how, and its number");
+    TEST_ASSERT_EQ(bad, 0u, "one read that goes wrong costs nothing");
+    TEST_ASSERT_EQ(well, 3u * (reads[0] + reads[1] + 2u), "and every one was tried");
 }
 
 static void test_ixfs_one_wrong_read_is_no_damage(void)
@@ -11485,13 +11602,13 @@ static int ixfs_big_read(uint64_t lba, uint32_t count, void *buf, void *data)
     const uint8_t *src = blk == 0 ? m->sb : blk == m->inode_at ? m->inodes :
                          blk == m->listing_at ? m->listing : (const uint8_t *)0;
 
-    if (count != 8u || lba % 8u != 0)
+    if (count == 0 || count > 8u || lba % 8u != 0)
         return -1;
     m->reads++;
     if (src)
-        __builtin_memcpy(buf, src, IXFS_BLOCK_SIZE);
+        __builtin_memcpy(buf, src, (uint64_t)count * 512u);
     else
-        __builtin_memset(buf, 0, IXFS_BLOCK_SIZE);
+        __builtin_memset(buf, 0, (uint64_t)count * 512u);
     return 0;
 }
 
@@ -11701,10 +11818,12 @@ void test_register_ixfs(void)
                             test_ixfs_small_write_costs_what_it_changes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the checksum table is read in runs",
                             test_ixfs_checksum_table_read_in_runs, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a bad sector behind a record", test_ixfs_bad_sector_behind_a_record, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a superblock that never agrees", test_ixfs_superblock_that_never_agrees,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: the mount check says read-only", test_ixfs_mount_check_says_read_only,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: any read may go wrong once", test_ixfs_any_read_may_go_wrong_once, TEST_CAT_FS);
     test_suite_register_cat("IXFS: one wrong read is no damage", test_ixfs_one_wrong_read_is_no_damage, TEST_CAT_FS);
     test_suite_register_cat("IXFS: damage keeps owed writes", test_ixfs_damage_keeps_owed_writes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a scrub of a volume in use flushes first", test_ixfs_scrub_live_flushes_first,

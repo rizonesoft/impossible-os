@@ -36,52 +36,92 @@ static int ixfs_checksum_meets(const struct ixfs_volume *vol, uint32_t block, co
 
 /* --- Raw disk I/O (low-level, used by cache layer only) --- */
 
-/* Read a single IXFS block (IXFS_BLOCK_SIZE bytes) directly from disk, in
- * the device's own sectors: 8 on 512-byte media, 1 on 4 KiB media. */
-int ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, void *buf)
+/* LEN bytes from the start of BLOCK, as the device gives them once: the sectors they lie in and no
+ * other, so a bad one behind a short structure takes nothing away. BUF holds whole sectors. Only
+ * ixfs_read_proved and the read of several table blocks, each proved after it, ask the device. */
+static int ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, uint64_t len, void *buf)
 {
-    uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
+    const uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
+    uint8_t *to = (uint8_t *)buf;
+    uint64_t lba, left;
 
     if (spb == 0)
         return -1;
-    return blkdev_read(vol->dev, (uint64_t)block * spb, spb, buf);
+    lba = (uint64_t)block * spb;
+    left = (len * spb + IXFS_BLOCK_SIZE - 1u) / IXFS_BLOCK_SIZE;
+    while (left != 0) {
+        const uint32_t k = left < IXFS_IO_BLOCKS * spb ? (uint32_t)left : IXFS_IO_BLOCKS * spb;
+
+        if (blkdev_read(vol->dev, lba, k, to) != 0)
+            return -1;
+        lba += k;
+        left -= k;
+        to += (uint64_t)k * (IXFS_BLOCK_SIZE / spb);
+    }
+    return 0;
 }
 
-/* Read a block that has a checksum: 0 when its bytes meet it, 1 when they never did, -1 when it
- * cannot be read. A read can go wrong once with the disk sound, and a volume takes no more changes
- * for damage, so it is read again before it is called that. Bytes that meet the sum are the block's. */
+/* Every read of the volume's own structures. A read can fail, go wrong or give what stood there
+ * before, once, with the disk sound; so at most TRIES reads are made, until PROOF takes one (1; 0 =
+ * read again, -1 = no read of it can be proved; no PROOF takes the first). 0 when one was taken, 1
+ * when the bytes came and none was, -1 when the device never gave them. */
+int ixfs_read_proved(struct ixfs_volume *vol, uint32_t block, uint64_t len, void *buf, ixfs_proof_fn proof, void *arg,
+                     uint32_t tries)
+{
+    int rc = -1, taken = 0;
+
+    while (tries-- != 0 && taken >= 0) {
+        if (ixfs_disk_read(vol, block, len, buf) != 0)
+            continue;
+        taken = proof ? proof(vol, block, buf, arg) : 1;
+        if (taken > 0)
+            return 0;
+        rc = 1;
+    }
+    return rc;
+}
+
+static int ixfs_proof_sum(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
+{
+    (void)arg;
+    if (ixfs_checksum_meets(vol, block, buf))
+        return 1;
+    return vol->checksum_table ? 0 : -1;
+}
+
+/* Read a block that has a checksum, by ixfs_read_proved. */
 int ixfs_disk_read_sound(struct ixfs_volume *vol, uint32_t block, void *buf)
 {
-    uint32_t reads;
-
-    for (reads = 0; reads < IXFS_READS_MAX; reads++) {
-        if (ixfs_disk_read(vol, block, buf) != 0)
-            return -1;
-        if (ixfs_checksum_meets(vol, block, buf))
-            return 0;
-        if (!vol->checksum_table)
-            break;                  /* no read of it can be proved */
-    }
-    return 1;
+    return ixfs_read_proved(vol, block, IXFS_BLOCK_SIZE, buf, ixfs_proof_sum, (void *)0, IXFS_READS_MAX);
 }
 
-/* Read a block no checksum of the volume's table covers, with AGAIN as a second buffer: 0 once two
- * reads in a row gave the same bytes, 1 when none of IXFS_READS_MAX did, -1 when it cannot be read.
- * What such a block says of itself proves it whole, never that it is the newest: an older one passes. */
+/* The read before gave the same. */
+struct ixfs_again {
+    void *last;
+    int   have;
+};
+
+static int ixfs_proof_again(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
+{
+    struct ixfs_again *a = (struct ixfs_again *)arg;
+
+    (void)vol;
+    (void)block;
+    if (a->have && __builtin_memcmp(buf, a->last, IXFS_HEAD_SIZE) == 0)
+        return 1;
+    __builtin_memcpy(a->last, buf, IXFS_HEAD_SIZE);
+    a->have = 1;
+    return 0;
+}
+
+/* Read the superblock or a commit record, which no checksum of the volume's table covers, with AGAIN as
+ * a second buffer: two reads in a row have to give the same, by ixfs_read_proved. What it says of itself
+ * proves it whole, never that it is the newest: an older one passes. */
 int ixfs_disk_read_twice(struct ixfs_volume *vol, uint32_t block, void *buf, void *again)
 {
-    uint32_t reads;
+    struct ixfs_again a = { again, 0 };
 
-    if (ixfs_disk_read(vol, block, buf) != 0)
-        return -1;
-    for (reads = 1; reads < IXFS_READS_MAX; reads++) {
-        if (ixfs_disk_read(vol, block, again) != 0)
-            return -1;
-        if (__builtin_memcmp(buf, again, IXFS_BLOCK_SIZE) == 0)
-            return 0;
-        __builtin_memcpy(buf, again, IXFS_BLOCK_SIZE);
-    }
-    return 1;
+    return ixfs_read_proved(vol, block, IXFS_HEAD_SIZE, buf, ixfs_proof_again, &a, IXFS_READS_MAX);
 }
 
 /* Write a single IXFS block directly to disk, in the device's own sectors. */
@@ -414,22 +454,35 @@ uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi)
     return ixfs_crc32c(entries, IXFS_BLOCK_SIZE);
 }
 
-/* Read block BI of the table, its last entry then spent: 0 when it meets its own sum, 1 when no
- * read did, -1 when it cannot be read (ixfs_disk_read_sound). *CRC gets the sum of the bytes.
- * READS of its IXFS_READS_MAX the caller has already made. */
-int ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc, uint32_t reads)
-{
-    for (; reads < IXFS_READS_MAX; reads++) {
-        uint32_t stored;
+struct ixfs_table_proof {
+    uint32_t  bi;
+    uint32_t *crc;
+    int       same;             /* *crc is given, and it has to be that block */
+};
 
-        if (ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, entries) != 0)
-            return -1;
-        stored = entries[IXFS_CSUMS_PER_BLOCK];
-        *crc = ixfs_checksum_block_crc(entries, bi);
-        if (*crc == stored)
-            return 0;
-    }
-    return 1;
+static int ixfs_proof_table(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
+{
+    const struct ixfs_table_proof *p = (const struct ixfs_table_proof *)arg;
+    uint32_t *entries = (uint32_t *)buf, crc;
+    const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
+
+    (void)vol;
+    (void)block;
+    crc = ixfs_checksum_block_crc(entries, p->bi);
+    if (p->same)
+        return crc == stored && crc == *p->crc;
+    *p->crc = crc;
+    return crc == stored;
+}
+
+/* Read block BI of the table, its last entry then spent, by ixfs_read_proved: it meets its own sum,
+ * and with SAME that sum is *CRC; else *CRC gets the sum of the bytes. */
+int ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc, int same,
+                             uint32_t tries)
+{
+    struct ixfs_table_proof p = { bi, crc, same };
+
+    return ixfs_read_proved(vol, vol->sb.s_checksum_start + bi, IXFS_BLOCK_SIZE, entries, ixfs_proof_table, &p, tries);
 }
 
 /* One CRC over the table blocks' own: what the superblock vouches for. */
@@ -443,7 +496,9 @@ uint32_t ixfs_checksum_table_crc(const struct ixfs_volume *vol)
 static int ixfs_checksum_block_take(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, int got)
 {
     if (vol->sb.s_version < 3u)
-        return got ? 0 : ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, entries);
+        return got ? 0
+                   : ixfs_read_proved(vol, vol->sb.s_checksum_start + bi, IXFS_BLOCK_SIZE, entries, (ixfs_proof_fn)0,
+                                      (void *)0, IXFS_READS_MAX);
     if (got) {
         const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
 
@@ -451,7 +506,8 @@ static int ixfs_checksum_block_take(struct ixfs_volume *vol, uint32_t bi, uint32
         if (vol->checksum_crc[bi] == stored)
             return 0;
     }
-    return ixfs_checksum_block_read(vol, bi, entries, &vol->checksum_crc[bi], got ? 1u : 0u);
+    return ixfs_checksum_block_read(vol, bi, entries, &vol->checksum_crc[bi], 0,
+                                    got ? IXFS_READS_MAX - 1u : IXFS_READS_MAX);
 }
 
 /* Read the table until its blocks make the one the superblock names, at most
@@ -487,7 +543,8 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
             if (n > per)
                 n = per;
             if (at == 0)
-                got = ixfs_run_io(vol, start + bi, more < IXFS_IO_BLOCKS ? more : IXFS_IO_BLOCKS, run, 0) == 0;
+                got = ixfs_disk_read(vol, start + bi, (uint64_t)(more < IXFS_IO_BLOCKS ? more : IXFS_IO_BLOCKS) *
+                                                          IXFS_BLOCK_SIZE, run) == 0;
             if (ixfs_checksum_block_take(vol, bi, entries, got) != 0) {
                 rc = -1;
                 __builtin_memset(vol->checksum_table + base, 0, n * sizeof(uint32_t));

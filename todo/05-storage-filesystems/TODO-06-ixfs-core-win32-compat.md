@@ -235,10 +235,21 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 - [x] A bad padding sector can hide a durable journal commit
   - P2, reconciliation pass at `afe03d40d`, `tools/ixfs-mount/ixfs-core.c:102-115`
-  - Fixed: the superblock and the commit records are read by their own 512 bytes (`test_a_bad_sector_behind_a_record_takes_nothing_away`); the kernel's reads are an item of section 16.
+  - Fixed: the superblock and the commit records are read by their own 512 bytes (`test_a_bad_sector_behind_a_record_takes_nothing_away`).
 - [x] The reconciliation record still claims the mount diagnostic names slot tries
   - P3, reconciliation pass at `afe03d40d`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:216-218`
   - Fixed: that entry says what the code does now.
+
+- [x] An unreadable superblock padding sector prevents boot
+  - P1, reconciliation pass at `baf3392ee`, `src/kernel/fs/ixfs/ixfs_format.c:377-388`
+  - Fixed: the superblock and the commit records are read by the sectors their 512 bytes lie in, by the mount, the replay and the check (`test_ixfs_bad_sector_behind_a_record`).
+- [x] One stale descriptor or payload read still hides a durable commit
+  - P2, reconciliation pass at `baf3392ee`, `tools/ixfs-mount/ixfs-core.c:141-148`
+  - Fixed as a class, since six passes each named the next read: each reader has one function that asks the device for the volume (`ixfs_read_proved` in the kernel, `read_proved` in the host reader). It takes the length of the structure and its proof, and reads again, four times at most, until the proof holds.
+  - Each read of a mount, a lookup and a check in turn fails, gives zeros or gives the disk before the last commit, and nothing is lost (`test_ixfs_any_read_may_go_wrong_once`, `test_any_one_read_may_go_wrong`): a read added without a proof fails there.
+- [x] The new section 16 entry understates the superblock failure
+  - P3, reconciliation pass at `baf3392ee`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:542-543`
+  - Fixed: the kernel reads no more than the 512 bytes either, so that item is gone.
 
 ---
 
@@ -526,7 +537,7 @@ A volume written before the redo journal can hold space nothing owns.
 
 > **User impact:** copying or opening a large file is slower than on Windows or Linux: every 4 KiB is a request of its own, and a scrub stops every other user of the volume until it ends.
 
-The performance pass of section 1 at `c35456bbf` counted these; the journal already writes in runs (`ixfs_run_io`).
+The performance pass of section 1 at `c35456bbf` counted these; the journal already writes in runs (`ixfs_run_write`).
 
 - [ ] A sequential read asks for up to sixteen neighbouring blocks at once, checks each, and copies it straight to the caller (`ixfs_file_read`)
   - A 1 GiB file takes 262,144 requests today and 16,384 then; what the journal holds still comes first, and holes and a read that ends early answer as before.
@@ -536,11 +547,9 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
 - [ ] Listing a folder reads each of its blocks once, not from the first entry again for each index (`ixfs_readdir_into`)
 - [ ] `mkfs-ixfs` streams its source files and writes only what it filled of a new image, with the superblock last as today
 - [ ] Smaller costs: the check's per-block counts only over the span the disk keeps, the group scan by words, one checksum for a journaled block
-  - And one budget of four reads for a block where retries nest: a journal record can get 16 (`ixfs_journal_recover`).
+  - An append of a whole block clears the buffer just before it replaces every byte of it (`src/kernel/fs/ixfs/ixfs_ops.c:253`).
   - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
-- [ ] Mount reads the allocation bitmap in groups through `ixfs_run_io` and clears the checksum table only where a block of it does not load
-- [ ] The kernel reads the superblock and the commit records by their own 512 bytes where the device's sectors allow it
-  - A bad sector in the rest of such a block then no longer makes `C:` read-only; the host reader does this already.
+- [ ] Mount reads the allocation bitmap in groups and clears the checksum table only where a block of it does not load
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 
 **Test checkpoint:** the device requests of a 1 MiB read, a 1 MiB append and a listing of 254 files on a RAM volume are counted and bounded; a cut at each write of the append still mounts as before or after a commit. Test on: QEMU TCG, QEMU KVM, bare metal.

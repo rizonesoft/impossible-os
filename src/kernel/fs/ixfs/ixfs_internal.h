@@ -178,8 +178,15 @@ extern struct ixfs_volume *volumes;
 /* --- ixfs_core.c: String helpers, disk I/O, buffer cache --- */
 void ixfs_strcpy(char *dst, const char *src, uint32_t max);
 int  ixfs_strcmp(const char *a, const char *b);
-int  ixfs_disk_read(struct ixfs_volume *vol, uint32_t block, void *buf);
-#define IXFS_READS_MAX 4u       /* times a block that fails its own proof is read before it is damage */
+/* Reads of the volume's own structures all go through ixfs_read_proved: no other function asks the
+ * device for them, so each has its proof and is asked again when one read goes wrong. */
+#define IXFS_READS_MAX 4u       /* times a structure that fails its own proof is read before it is damage */
+#define IXFS_HEAD_SIZE 512u     /* the superblock and a commit record: what their blocks open with */
+_Static_assert(sizeof(struct ixfs_superblock) == IXFS_HEAD_SIZE && sizeof(struct ixfs_journal_record) == IXFS_HEAD_SIZE,
+               "either is read by its own length");
+typedef int (*ixfs_proof_fn)(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg);
+int  ixfs_read_proved(struct ixfs_volume *vol, uint32_t block, uint64_t len, void *buf, ixfs_proof_fn proof, void *arg,
+                      uint32_t tries);
 int  ixfs_disk_read_sound(struct ixfs_volume *vol, uint32_t block, void *buf);
 int  ixfs_disk_read_twice(struct ixfs_volume *vol, uint32_t block, void *buf, void *again);
 int  ixfs_disk_write(struct ixfs_volume *vol, uint32_t block, const void *buf);
@@ -236,11 +243,11 @@ static inline uint64_t ixfs_csum_blocks(const struct ixfs_superblock *sb)
 uint32_t ixfs_superblock_crc(const struct ixfs_superblock *sb);
 int  ixfs_checksum_load(struct ixfs_volume *vol);
 uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi);
-int      ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc,
-                                  uint32_t reads);
+int      ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc, int same,
+                                  uint32_t tries);
 #define IXFS_IO_BLOCKS 16u          /* 64 KiB: what the smallest driver takes at once */
 /* `n` blocks from `block` on, at most IXFS_IO_BLOCKS to a request, past the cache. */
-int      ixfs_run_io(struct ixfs_volume *vol, uint32_t block, uint32_t n, uint8_t *buf, int write);
+int      ixfs_run_write(struct ixfs_volume *vol, uint32_t block, uint32_t n, const uint8_t *buf);
 int  ixfs_checksum_alloc(struct ixfs_volume *vol);
 void *ixfs_table_alloc(uint64_t bytes);
 void ixfs_table_free(void *table, uint64_t bytes);

@@ -73,6 +73,8 @@ Implement `vfs_probe(blkdev)` as a priority-ordered filesystem probe that auto-a
 - [ ] exFAT probe: if detected, log `[VFS] %c: exFAT detected -- driver not yet loaded (TODO)` and skip (driver comes in a later TODO)
 - [ ] ext4/Btrfs probe: same stub log -- detected but not mounted
 - [ ] Log: `[VFS] Mounted %c: (%s, "%s", %llu GB)` for each successful mount
+- [ ] One read that fails or goes wrong hides no volume: the partition tables, the file system probe and the A/B record are read again before they count as absent
+  - `scan_device_in`, `probe_filesystem_in` and `ab_read_meta_copy_k` (`src/kernel/fs/partition.c`) read once today, so one wrong read of sector 0 leaves C: unmounted. Done when each read of a scan in turn goes wrong, as in `test_ixfs_any_read_may_go_wrong_once`, and every volume is still found.
 - [ ] Commit: `"fs: vfs_probe() -- priority probe chain, drive-letter assignment, Registry population"`
 
 ## 2. Boot Mount Sequence Rewrite
