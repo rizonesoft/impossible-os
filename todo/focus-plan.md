@@ -83,7 +83,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D05 T06 §15` | Space a Crash Leaked                                              | none  |     2 |
 | [ ]  | `D02 T14 §18` | Review follow-up: Hive Recovery Proves Each Copy Before It Writes | none  |    15 |
 | [ ]  | `D05 T06 §3`  | Case-Insensitive Paths                                            | none  |    10 |
-| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    80 |
+| [/]  | `D05 T04 §26` | One rule at the FAT32 sector cache for a write that fails         | none  |    81 |
 | [ ]  | `D05 T04 §28` | The FAT32 in-use mark is on the device before the first change    | none  |     6 |
 | [ ]  | `D00 T06 §64` | The First Release Is Written Down                                 | none  |    11 |
 
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=2debb0de48c05e923af0ad9bbf30ca2167a4d9e05c7eaf7adae88a8efbc10d1e -->
+<!-- track: end sha256=3baa35c1ae2355d7edb458e8db060b0c708e7c46819d3a64fd9328ec7c5b1f3c -->

@@ -1222,6 +1222,7 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] Performance pass at `a14ea18a1`: a repair finds the first name of a cluster in at most 28 steps (`FAT32: fsck finds two names in a large directory`)
 - [x] Performance pass: a name and its entry in one owed sector are compared with one reading of it
 - [x] Performance pass at `f0d9e2157`: a walk of the whole FAT reads ahead in growing runs, not two requests a sector (`FAT32: a count of the free clusters reads the FAT in runs`)
+- [x] Performance pass at `0a204eb99`: after a run that failed, the scan reads its sectors one by one, so a bad sector is met at most twice (`FAT32: a count of the free clusters reads the FAT in runs`)
 - [x] Completion pass at `49fb74cd2`: the page, the header and this section say which flush tries what again, and name both faults that stop the volume
 - [x] Completion pass at `efe706377`: a mirror repair whose write lands but reports an error leaves no old copy in the cache (`FAT32: a mirror repair reaches the cache`)
 - [x] Completion pass: after an overwrite nobody can confirm, a directory sector owed from before fails no other file's close (`FAT32: an unverifiable overwrite beside an owed directory`)

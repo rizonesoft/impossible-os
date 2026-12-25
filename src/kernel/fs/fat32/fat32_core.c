@@ -1124,8 +1124,8 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
  * read from the device once per pass over it (until two reads agree), and the scan reads ahead,
  * as many sectors as it has already gone through without a gap (1, 1, 2, 4 and so on to
  * PROVED_RUN), so a short scan reads what it needs and a walk of the whole FAT is few requests.
- * What the cache holds is the answer. Where a run cannot be read, or has no memory, the sector
- * is read alone, or not at all when it is cached. 0, or -1 when it cannot be read.
+ * What the cache holds is the answer. Where a run cannot be read, its sectors are read one by
+ * one, and a cached one not at all; without memory for a run every sector is. 0, or -1 when it cannot be read.
  * A cursor starts zeroed and ends with fat32_fat_scan_end. */
 int fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, uint32_t cluster,
                          uint32_t *out)
@@ -1139,7 +1139,7 @@ int fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, 
 
         if (scan->count == 0 || fs != scan->first + scan->count)
             scan->gone = 0;
-        want = scan->gone != 0 ? scan->gone : 1u;
+        want = scan->gone != 0 && fs >= scan->alone_to ? scan->gone : 1u;
         if (want > 1u && !scan->run && !scan->no_run) {
             scan->pages = PROVED_RUN / PROVED_PART;
             scan->run = (uint8_t *)pmm_alloc_run(scan->pages);
@@ -1162,8 +1162,10 @@ int fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, 
         } else {
             const scache_entry_t *e = scache_lookup(vol, fs);
 
-            if (want > 1u)
-                scan->gone = 0;         /* near a bad sector: start small again */
+            if (want > 1u) {
+                scan->gone = 0;
+                scan->alone_to = fs + want;     /* a bad sector in there is met once more, not in every run up to it */
+            }
             if (e)
                 memcpy(scan->one, e->data, 512);
             else if (fat32_read_proved(vol, fs, 1u, scan->one) != 0)

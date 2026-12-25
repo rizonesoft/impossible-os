@@ -601,6 +601,7 @@ struct fat32_fat_scan {
     uint32_t first;         /* the FAT sectors held, from this one */
     uint32_t count;
     uint32_t gone;          /* sectors gone through without a gap: how far to read ahead */
+    uint32_t alone_to;      /* a run that failed ended here: up to it a sector at a time */
     uint8_t  no_run;        /* there was no memory for a run */
     const uint8_t *held;    /* where they are: `run`, or `one` */
     uint8_t  one[512];

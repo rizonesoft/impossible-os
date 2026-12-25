@@ -9615,6 +9615,7 @@ static void test_fat32_fsck_two_names_in_a_large_directory(void)
 static void test_fat32_whole_fat_in_runs(void)
 {
     struct fx_volume fx;
+    uint8_t last[512];
     uint32_t real, taken;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
@@ -9638,6 +9639,18 @@ static void test_fat32_whole_fat_in_runs(void)
     TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), real - 2u, "with single pages alone the count is the same");
     pmm_alloc_fail_runs_clear();
     TEST_ASSERT_EQ(fx.watch_calls, 7u, "from runs of at most eight sectors");
+    scache_invalidate(fx.vol);
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, FX_RESERVED + FX_FAT_SECTORS - 1u, last), 0, "the last sector is cached");
+    fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS - 1u;          /* and can no longer be read */
+    fx.watch_lo = fx.fail_read_lba;
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), real - 2u, "the count takes it from the cache");
+    TEST_ASSERT_EQ(fx.watch_calls, 1u, "after one run that held it");
+    scache_invalidate(fx.vol);
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), (uint32_t)FSINFO_UNKNOWN, "uncached, it leaves no count");
+    TEST_ASSERT_EQ(fx.watch_calls, 2u, "after one run and one look at it alone");
+    fx.fail_read_lba = FX_NO_FAULT;
     fx_close(&fx);
 }
 
