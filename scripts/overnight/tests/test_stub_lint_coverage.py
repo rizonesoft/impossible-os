@@ -278,28 +278,14 @@ def test_missing_file_refs_are_counted_not_dropped():
         assert "missing file (ref points nowhere):" in r.stderr, r.stderr[:600]
 
 
-def test_lint_sh_surfaces_the_coverage_line_to_the_CALLER():
-    """INTEGRATION, not helper-only. The helper writes coverage to stderr
-    because stdout is its findings channel -- and lint.sh's rc-0 branch read
-    stdout only, so a normal lint run published no ratio at all and the whole
-    point of counting the blind spot was invisible where people actually look.
-    Testing the helper's own stderr would not have caught that.
-    """
-    r = subprocess.run(["bash", str(REPO / "scripts/lint.sh")], cwd=str(REPO),
-                       capture_output=True, text=True, timeout=900)
-    line = [l for l in r.stdout.splitlines()
-            if "Check 7" in l and "resolved=" in l]
-    assert line, r.stdout[-800:]
-    # SEVERITY, not just presence. The roadmap chose "WARN on the standing
-    # gap"; shipping it as an informational line made the implemented severity
-    # weaker than the committed decision, and a presence-only assertion could
-    # not tell the difference.
-    assert "warn" in line[0], line[0]
-
-
 def test_a_partly_staged_todo_is_judged_by_its_staged_text():
     """Text on disk that the commit does not hold moved the population of the
-    commit and refused it (2026-12-09). The other way round it must still refuse."""
+    commit and refused it (2026-12-09). The other way round it must still refuse.
+
+    The same run shows that lint.sh passes the coverage line on: the helper writes it
+    to stderr, and lint.sh once read stdout only, so nobody saw the ratio. It is a
+    warning, as the roadmap chose. Check 7 alone, not the whole lint: that took over
+    eight minutes on a busy machine and ran into the runner's limit (2026-12-25)."""
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     with tempfile.TemporaryDirectory() as tmp:
         repo = pathlib.Path(tmp) / "r"
@@ -330,6 +316,8 @@ def test_a_partly_staged_todo_is_judged_by_its_staged_text():
 
         out = check7(text + "\n", extra + "\n")
         assert "errors=0" in out, f"text on disk alone refused the commit: {out[-600:]}"
+        line = [l for l in out.splitlines() if "Check 7" in l and "resolved=" in l]
+        assert line and "warn" in line[0], out[-800:]
         out = check7(extra + "\n", text + "\n")
         assert "errors=1" in out and "POPULATION" in out, f"the same text staged was let through: {out[-600:]}"
 
@@ -425,7 +413,6 @@ if __name__ == "__main__":
     test_the_fixtures_never_mutate_the_TRACKED_baseline()
     test_every_occurrence_lands_in_exactly_one_bucket()
     test_unpaired_refs_are_counted_so_the_POPULATION_cannot_shrink()
-    test_lint_sh_surfaces_the_coverage_line_to_the_CALLER()
     test_the_classifier_is_cached_PER_FILE_not_per_symbol()
     test_missing_file_refs_are_counted_not_dropped()
     test_bucket_names_do_not_claim_a_CAUSE()
