@@ -689,6 +689,11 @@ async function control(root) {
     '<span style="position: absolute; inset: 0; background: #ffffff"></span></p>' +
     '<div class="table-wrap" style="width: 300px"><table><tr><td><div style="width: 240px">x</div></td>' +
     '<td><a id="planted-clipok" style="white-space: nowrap" href="#planted-contrast">A link a wide table partly clips</a></td></tr></table></div>' +
+    // The first link leaves the box in the middle of a cell whose next link has one line at each end.
+    '<div class="table-wrap" style="width: 300px"><table><tr><td><div style="width: 700px">' +
+    '<span style="display: inline-block; width: 400px"></span><a href="#planted-contrast">Middle</a><br>' +
+    '<span style="display: inline-block; width: 620px"></span><a id="planted-wrapok" href="#planted-contrast">' +
+    'Wrapped<br>link</a></div></td></tr></table></div>' +
     '<div style="position: fixed; left: 0; top: 0; transform: translateX(-100%)"><a id="planted-offscreen" ' +
     'href="#planted-contrast">A link in a closed drawer that is not inert</a></div>');
   const b = src.replace('<a class="skip-link" href="#content">Skip to content</a>', '')
@@ -774,6 +779,7 @@ async function control(root) {
   // A link a wide table partly clips must scroll into view when focused (the site's
   // own behaviour: browsers leave it mostly hidden, so this fails if that handler goes).
   if (plain.some((f) => /focus-visible: .*#planted-clipok(?![\w-])/.test(f))) missed.push('(a partly clipped table link stayed covered when focused)');
+  if (plain.some((f) => /focus-visible: .*#planted-wrapok(?![\w-])/.test(f))) missed.push('(a wrapped table link stayed out of view when focused)');
   // The bar's colour suits a light page only, so it is correct in the light theme only.
   if (findings.some((f) => /\[desktop light\] focus-visible: .*#planted-baron(?![\w-])/.test(f))) missed.push('(false failure on a correct bar indicator)');
   if (plain.some((f) => /focus-visible: .*#planted-layered(?![\w-])/.test(f))) missed.push('(false failure on a ring over a permanent inset shadow)');

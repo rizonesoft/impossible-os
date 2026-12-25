@@ -272,6 +272,9 @@ nav.toc li a:hover { color: var(--text); text-decoration: none; }
       var to = e.target;
       if (to && to.closest && !to.classList.contains('table-wrap') && to.closest('.table-wrap')) {
         to.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        // A link that wraps in a cell wider than the box can still have every line out of view: show its first.
+        var wrap = to.closest('.table-wrap'), box = wrap.getBoundingClientRect(), line = to.getClientRects()[0];
+        if (line && (line.left < box.left || line.right > box.right)) wrap.scrollLeft += line.left - box.left;
       }
     });
     document.addEventListener('keydown', function (e) {
