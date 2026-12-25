@@ -56,14 +56,14 @@ static uint32_t crc32c(const void *data, uint32_t len)
 /* Version 3: whether a block read from its place is the one last written there.
  * Every block a file, a folder or an inode may be in has a checksum; 0 stands
  * for none, or for one that lies in a damaged part of the table. The superblock,
- * the table and the journal have none: they are read by the code that proves
+ * the table and the journal are not covered: the code that proves them reads
  * them, and nothing else is read from there. */
 static int block_sound(const ixfs_vol_t *vol, uint32_t block, const void *buf)
 {
     const struct ixfs_superblock *sb = &vol->sb;
     uint32_t crc;
 
-    if (!vol->sums || block >= sb->s_total_blocks || block / IXFS_CSUMS_PER_BLOCK >= sb->s_checksum_blocks)
+    if (!vol->sums || !ixfs_block_has_checksum(sb, block) || block / IXFS_CSUMS_PER_BLOCK >= sb->s_checksum_blocks)
         return 0;
     crc = crc32c(buf, IXFS_BLOCK_SIZE);
     return vol->sums[block] == (crc ? crc : 1u);

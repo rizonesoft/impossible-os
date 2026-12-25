@@ -1552,8 +1552,9 @@ int ixfs_fsck_volume(struct ixfs_volume *vol, int fix,
 
     /* ---- Pass 7: the repairs, each of which only adds ---- */
     repair_ok = fix && fsck_gate(&s);
-    if (repair_ok && fsck_mark_and_recount(&s) != 0)
-        repair_failed = 1;
+    /* A commit whose blocks did not all reach their places succeeds and leaves the volume read-only. */
+    if (repair_ok && (fsck_mark_and_recount(&s) != 0 || vol->read_only))
+        repair_failed = report->read_only = 1;
     if (repair_failed)
         klog(LOG_ERROR, "fsck", "IXFS: a repair write failed: the volume is now read-only");
 

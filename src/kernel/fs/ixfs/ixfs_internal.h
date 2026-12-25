@@ -164,6 +164,7 @@ struct ixfs_volume {
     uint32_t                *checksum_table;   /* CRC32C per block */
     uint32_t                 checksum_count;   /* total blocks tracked */
     uint32_t                *checksum_crc;     /* each table block's own CRC32C (version 3) */
+    uint64_t                 checksum_bytes;   /* asked for the three tables together */
     uint8_t                 *checksum_dirty;   /* a bit per table block changed since the last commit */
     uint32_t                 checksum_ndirty;  /* bits set in it */
 };
@@ -237,6 +238,8 @@ int  ixfs_checksum_load(struct ixfs_volume *vol);
 uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi);
 int      ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc);
 int  ixfs_checksum_alloc(struct ixfs_volume *vol);
+void *ixfs_table_alloc(uint64_t bytes);
+void ixfs_table_free(void *table, uint64_t bytes);
 void ixfs_checksum_free(struct ixfs_volume *vol);
 /* Table block `bi` as it goes on the disk, its own CRC taken and noted. */
 void ixfs_checksum_image(struct ixfs_volume *vol, uint32_t bi, uint8_t *buf);

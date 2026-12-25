@@ -10,7 +10,7 @@ int ixfs_refcount_init(struct ixfs_volume *vol)
     uint32_t i;
 
     vol->refcount_bytes = vol->sb.s_total_blocks;
-    vol->refcount_table = (uint8_t *)kmalloc(vol->refcount_bytes);
+    vol->refcount_table = (uint8_t *)ixfs_table_alloc(vol->refcount_bytes);
     if (!vol->refcount_table) return -1;
 
     /* Set refcount = 1 for allocated blocks, 0 for free */
@@ -56,13 +56,13 @@ int ixfs_refcount_load(struct ixfs_volume *vol)
     if (!tmp) return -1;
 
     vol->refcount_bytes = vol->sb.s_total_blocks;
-    vol->refcount_table = (uint8_t *)kmalloc(vol->refcount_bytes);
+    vol->refcount_table = (uint8_t *)ixfs_table_alloc(vol->refcount_bytes);
     if (!vol->refcount_table) { kfree(tmp); return -1; }
 
     for (i = 0; i < IXFS_REFCOUNT_BLOCKS; i++) {
         if (ixfs_read_block(vol, base + i, tmp) != 0) {
             /* No partial table: nothing reads one. */
-            kfree(vol->refcount_table);
+            ixfs_table_free(vol->refcount_table, vol->refcount_bytes);
             vol->refcount_table = (uint8_t *)0;
             vol->refcount_bytes = 0;
             kfree(tmp);

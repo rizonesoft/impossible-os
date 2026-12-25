@@ -350,6 +350,18 @@ static inline int ixfs_layout_sound(const struct ixfs_superblock *sb, uint64_t d
     return 1;
 }
 
+/* 1 when the block has an entry in the checksum table: the superblock carries its own sum, the journal
+ * the sums of what it holds, and the table its own. Version 2 covers file and folder blocks alone. */
+static inline int ixfs_block_has_checksum(const struct ixfs_superblock *sb, uint64_t block)
+{
+    if (block == 0 || block >= sb->s_total_blocks)
+        return 0;
+    if (sb->s_version < 3u)
+        return block >= sb->s_data_start;
+    return !(block >= sb->s_checksum_start && block < (uint64_t)sb->s_checksum_start + sb->s_checksum_blocks) &&
+           !(block >= sb->s_journal_start && block < (uint64_t)sb->s_journal_start + sb->s_journal_blocks);
+}
+
 #define IXFS_REC_BAD  (-1)
 #define IXFS_REC_NONE 0
 #define IXFS_REC_OK   1

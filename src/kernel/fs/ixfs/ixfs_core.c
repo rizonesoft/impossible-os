@@ -4,6 +4,7 @@
 
 #include "ixfs_internal.h"
 #include "kernel/kchecksum.h"
+#include "kernel/mm/pmm.h"
 
 #ifdef KERNEL_TESTS
 uint32_t ixfs_test_now;
@@ -353,14 +354,32 @@ uint32_t ixfs_superblock_crc(const struct ixfs_superblock *sb)
 
 /* --- Per-block checksum table --- */
 
+/* Cleared memory for a table that grows with the volume, or NULL. A volume of 32 GiB has 41 MiB of them
+ * and the heap ends at 16 MiB until the registry is read from that volume: past one page they are page
+ * runs. ixfs_table_free takes the size that was asked for. */
+void *ixfs_table_alloc(uint64_t bytes)
+{
+    void *p = bytes <= PMM_FRAME_SIZE ? kmalloc(bytes) : pmm_alloc_run((bytes + PMM_FRAME_SIZE - 1u) / PMM_FRAME_SIZE);
+
+    if (p)
+        __builtin_memset(p, 0, bytes);
+    return p;
+}
+
+void ixfs_table_free(void *table, uint64_t bytes)
+{
+    if (!table)
+        return;
+    if (bytes <= PMM_FRAME_SIZE)
+        kfree(table);
+    else
+        pmm_free_run(table, (bytes + PMM_FRAME_SIZE - 1u) / PMM_FRAME_SIZE);
+}
+
 void ixfs_checksum_free(struct ixfs_volume *vol)
 {
-    if (vol->checksum_table)
-        kfree(vol->checksum_table);
-    if (vol->checksum_crc)
-        kfree(vol->checksum_crc);
-    if (vol->checksum_dirty)
-        kfree(vol->checksum_dirty);
+    ixfs_table_free(vol->checksum_table, vol->checksum_bytes);
+    vol->checksum_bytes = 0;
     vol->checksum_table = (uint32_t *)0;
     vol->checksum_crc = (uint32_t *)0;
     vol->checksum_dirty = (uint8_t *)0;
@@ -376,16 +395,13 @@ int ixfs_checksum_alloc(struct ixfs_volume *vol)
     ixfs_checksum_free(vol);
     if (total == 0 || blocks == 0)
         return -1;
-    vol->checksum_table = (uint32_t *)kmalloc(total * sizeof(uint32_t));
-    vol->checksum_crc = (uint32_t *)kmalloc(blocks * sizeof(uint32_t));
-    vol->checksum_dirty = (uint8_t *)kmalloc((blocks + 7u) / 8u);
-    if (!vol->checksum_table || !vol->checksum_crc || !vol->checksum_dirty) {
-        ixfs_checksum_free(vol);
+    /* One piece of memory: the entries, each table block's own sum, and the dirty bits. */
+    vol->checksum_bytes = (total + blocks) * sizeof(uint32_t) + (blocks + 7u) / 8u;
+    vol->checksum_table = (uint32_t *)ixfs_table_alloc(vol->checksum_bytes);
+    if (!vol->checksum_table)
         return -1;
-    }
-    __builtin_memset(vol->checksum_table, 0, total * sizeof(uint32_t));
-    __builtin_memset(vol->checksum_crc, 0, blocks * sizeof(uint32_t));
-    __builtin_memset(vol->checksum_dirty, 0, (blocks + 7u) / 8u);
+    vol->checksum_crc = vol->checksum_table + total;
+    vol->checksum_dirty = (uint8_t *)(vol->checksum_crc + blocks);
     vol->checksum_count = (uint32_t)total;
     return 0;
 }
@@ -503,19 +519,9 @@ void ixfs_checksum_set(struct ixfs_volume *vol, uint32_t block, uint32_t crc)
     }
 }
 
-/* 1 when the block has an entry: the superblock carries its own CRC, the
- * journal the CRCs of what it holds, and the table its own. Version 2 covers
- * file and folder blocks alone. */
 int ixfs_checksum_covers(const struct ixfs_volume *vol, uint64_t block)
 {
-    const struct ixfs_superblock *sb = &vol->sb;
-
-    if (block == 0 || block >= sb->s_total_blocks)
-        return 0;
-    if (sb->s_version < 3u)
-        return block >= sb->s_data_start;
-    return !(block >= sb->s_checksum_start && block < (uint64_t)sb->s_checksum_start + sb->s_checksum_blocks) &&
-           !(block >= sb->s_journal_start && block < (uint64_t)sb->s_journal_start + sb->s_journal_blocks);
+    return ixfs_block_has_checksum(&vol->sb, block);
 }
 
 /* Update the checksum for a single block (called on write) */

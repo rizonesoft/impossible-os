@@ -81,10 +81,8 @@ void ixfs_volume_drop(struct ixfs_volume *vol)
 {
     ixfs_journal_detach(vol);
     ixfs_checksum_free(vol);
-    if (vol->block_bitmap)
-        kfree(vol->block_bitmap);
-    if (vol->refcount_table)
-        kfree(vol->refcount_table);
+    ixfs_table_free(vol->block_bitmap, vol->bitmap_bytes);
+    ixfs_table_free(vol->refcount_table, vol->refcount_bytes);
     vol->block_bitmap = (uint8_t *)0;
     vol->refcount_table = (uint8_t *)0;
     vol->refcount_bytes = 0;
@@ -238,10 +236,9 @@ int ixfs_format_volume(struct ixfs_volume *vol, const struct blkdev *dev, const 
     ixfs_strcpy((char *)sb->s_volume_name, volume_name ? volume_name : "IXFS", 32);
 
     vol->bitmap_bytes = (uint32_t)((total + 7u) / 8u);
-    vol->block_bitmap = (uint8_t *)kmalloc(vol->bitmap_bytes);
+    vol->block_bitmap = (uint8_t *)ixfs_table_alloc(vol->bitmap_bytes);
     if (!vol->block_bitmap || ixfs_checksum_alloc(vol) != 0)
         goto fail;
-    __builtin_memset(vol->block_bitmap, 0, vol->bitmap_bytes);
     if (ixfs_format_blocks(vol) != 0)
         goto fail;
     sb->s_table_crc = ixfs_checksum_table_crc(vol);
@@ -361,7 +358,8 @@ static int ixfs_read_superblock(struct ixfs_volume *vol)
 
     if (!again)
         return -1;
-    /* One no read proves is taken as it was last read, and the checks of it say what is wrong. */
+    /* A damaged one that reads the same twice goes on to the checks, which say what is wrong. One that never
+     * does is not used: a whole one read once may be an older one. */
     for (tries = 0; tries < 2u; tries++) {
         rc = ixfs_disk_read_twice(vol, 0, vol->blk_buf, again);
         if (rc < 0)
@@ -371,7 +369,9 @@ static int ixfs_read_superblock(struct ixfs_volume *vol)
             break;
     }
     kfree(again);
-    return rc < 0 ? -1 : 0;
+    if (rc > 0)
+        klog(LOG_ERROR, "ixfs", "IXFS: no two reads of the superblock agree: not mounted");
+    return rc != 0 ? -1 : 0;
 }
 
 /* The version decides what may be done with the volume. -1: nothing. */
@@ -445,7 +445,7 @@ static int ixfs_mount_bitmap(struct ixfs_volume *vol)
     uint32_t i;
 
     vol->bitmap_bytes = (uint32_t)((vol->sb.s_total_blocks + 7u) / 8u);
-    vol->block_bitmap = (uint8_t *)kmalloc(vol->bitmap_bytes);
+    vol->block_bitmap = (uint8_t *)ixfs_table_alloc(vol->bitmap_bytes);
     if (!vol->block_bitmap) {
         klog(LOG_ERROR, "ixfs", "IXFS: cannot allocate bitmap (%u bytes)", (uint64_t)vol->bitmap_bytes);
         return -1;
