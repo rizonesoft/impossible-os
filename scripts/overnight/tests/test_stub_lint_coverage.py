@@ -415,6 +415,7 @@ if __name__ == "__main__":
     test_unpaired_refs_are_counted_so_the_POPULATION_cannot_shrink()
     test_the_classifier_is_cached_PER_FILE_not_per_symbol()
     test_missing_file_refs_are_counted_not_dropped()
+    test_a_partly_staged_todo_is_judged_by_its_staged_text()
     test_bucket_names_do_not_claim_a_CAUSE()
     test_a_capture_file_exclusion_is_accepted_and_a_ghost_still_refused()
     print("PASS: Check 7 coverage counting + regression floor + bucket invariant")
