@@ -97,22 +97,23 @@ static int sb_sound(const struct ixfs_superblock *sb)
     return crc32c(&s, sizeof(s)) == sb->s_checksum;
 }
 
-/* A block nothing else can vouch for: two reads in a row that agree, of at most four, each asked of
- * the device again. A read that gives what the block held before would hide the last commit. */
-static int read_agreed(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
+/* The LEN bytes a block opens with, which nothing else can vouch for: two reads in a row that agree, of
+ * at most four, each asked of the device again. A read that gives what the block held before would hide
+ * the last commit. The rest of the block is not read: a bad sector there takes nothing away. */
+static int read_agreed(ixfs_disk_ctx_t *disk, uint32_t block, void *buf, size_t len)
 {
     uint8_t last[IXFS_BLOCK_SIZE];
     int have = 0;
 
     for (int reads = 0; reads < 4; reads++) {
         if (!in_partition(disk, block) ||
-            disk_read_device(disk, (uint64_t)block * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, buf) != 0) {
+            disk_read_device(disk, (uint64_t)block * IXFS_BLOCK_SIZE, len, buf) != 0) {
             have = 0;
             continue;
         }
-        if (have && memcmp(last, buf, sizeof(last)) == 0)
+        if (have && memcmp(last, buf, len) == 0)
             return 0;
-        memcpy(last, buf, sizeof(last));
+        memcpy(last, buf, len);
         have = 1;
     }
     return -1;
@@ -124,14 +125,12 @@ static int load_last_transaction(ixfs_vol_t *vol)
 {
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
-    uint8_t blk[IXFS_BLOCK_SIZE], *mem;
+    uint8_t *mem;
     uint32_t i, start;
 
-    for (i = 0; i < 2u; i++) {
-        if (read_agreed(vol->disk, ixfs_journal_area(&vol->sb, i), blk) != 0)
+    for (i = 0; i < 2u; i++)
+        if (read_agreed(vol->disk, ixfs_journal_area(&vol->sb, i), &rec[i], sizeof(rec[i])) != 0)
             return -1;
-        memcpy(&rec[i], blk, sizeof(rec[i]));
-    }
     if (ixfs_journal_last(&vol->sb, rec, crc32c, &last) != 0)
         return -1;
     if (!last)
@@ -193,9 +192,9 @@ static int load_checksums(ixfs_vol_t *vol)
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
 {
     ixfs_vol_t *vol;
-    uint8_t block_buf[IXFS_BLOCK_SIZE];
+    struct ixfs_superblock sb;
 
-    if (read_agreed(disk, 0, block_buf) != 0) {
+    if (read_agreed(disk, 0, &sb, sizeof(sb)) != 0) {
         fprintf(stderr, "ixfs: failed to read superblock\n");
         return NULL;
     }
@@ -205,7 +204,7 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         return NULL;
 
     vol->disk = disk;
-    memcpy(&vol->sb, block_buf, sizeof(struct ixfs_superblock));
+    vol->sb = sb;
 
     if (vol->sb.s_magic != IXFS_MAGIC) {
         fprintf(stderr, "ixfs: bad magic 0x%08X (expected 0x%08X)\n",

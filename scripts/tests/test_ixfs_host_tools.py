@@ -198,6 +198,16 @@ class HostReader(unittest.TestCase):
                                    env={**os.environ, "SECTOR": str(unit), "DIRECT_EIO": f"{2048 * 512}+512"})
                 self.assertEqual((r.returncode, "after.txt" in r.stdout, r.stderr), (0, True, ""))
 
+    def test_a_bad_sector_behind_a_record_takes_nothing_away(self):
+        path = self.tmp / "image"
+        path.write_bytes(self.committed())
+        first = self.sb[JOURNAL_START]
+        for block in (0, first, first + self.sb[JOURNAL_BLOCKS] // 2):
+            with self.subTest(block=block):
+                r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                                   env={**os.environ, "DIRECT_EIO": f"{block * BLOCK + 512}+512"})
+                self.assertEqual((r.returncode, "after.txt" in r.stdout, r.stderr), (0, True, ""))
+
     def test_a_failed_direct_read_is_not_asked_of_the_cache(self):
         path = self.tmp / "image"
         path.write_bytes(self.committed())
