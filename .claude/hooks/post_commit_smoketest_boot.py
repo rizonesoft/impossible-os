@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 # PostToolUse Bash hook: when the just-completed Bash invocation
-# created a `git commit` that touched any boot-path file, run the
-# end-to-end boot smoke test (scripts/test-smoke.sh) and report
-# the result via systemMessage.
+# created a `git commit` that touched any boot-path file, say via
+# systemMessage whether a passed boot smoke test covers what was
+# committed, and name the command when none does.
+#
+# It never runs scripts/test-smoke.sh itself. That starts with a clean
+# build, and the 60 s this hook had for both ended it part way: on
+# 2026-12-25 it left build/ empty, and the push after it was refused
+# because the static analysis found no build. The run also went past the
+# queue every heavy job takes its turn in.
 #
 # Extracted from .claude/settings.json inline-Python (TODO-08
 # section 7). M1 design-review fix: detection no longer relies on
@@ -43,9 +49,7 @@ import _postcommit_lock as pclock  # noqa: E402
 # So the trigger is the whole product surface: any path that verify_tier.py
 # classifies as product or boot (sources, headers, user code, the build and its
 # scripts, shipped resources, and every path no rule names). The cost argument
-# for an allowlist does not survive measurement either: a smoke run boots in
-# ~2.7s on KVM against a 30s budget, which is nothing next to the section that
-# produced the commit. The paths and the boot-path list live in verify_tier.py,
+# for an allowlist is gone too: this hook reads a receipt and starts nothing. The paths and the boot-path list live in verify_tier.py,
 # the one list the integrator, the commit gate and the section manifest read.
 # Docs, todo/ and the machinery (tooling) do not boot anything.
 
@@ -162,17 +166,15 @@ def _changed_paths(root: str, parent: str | None = None) -> list[str] | None:
 
 
 _RECEIPT_LOOKUP_CAP_SECS = 8.0
-_SMOKE_FALLBACK_RESERVE_SECS = 35.0
 # `pclock.run_with_group_timeout` can spend up to 10s in `_kill_and_reap` after the lookup timeout
-# expires; reserve that teardown allowance up front so a stalled lookup + reaping can never eat
-# into `_SMOKE_FALLBACK_RESERVE_SECS`.
+# expires; that teardown allowance is taken off the shared deadline up front.
 _RECEIPT_REAP_ALLOWANCE_SECS = 10.0
 
 
 def _receipt_lookup_budget() -> float:
     """Bounded wall-clock budget for the post-commit smoke-receipt lookup so a stalled git or
-    toolchain probe (plus group reaping) never starves the fallback `test-smoke.sh` run. When the
-    remaining shared deadline is at or below reserve + reap allowance, returns 0.0 to skip lookup."""
+    toolchain probe (plus group reaping) ends inside the shared deadline. When what remains of it is
+    at or below the reap allowance, returns 0.0 to skip the lookup."""
     raw_deadline = os.environ.get("IMPOSSIBLE_POSTCOMMIT_DEADLINE", "").strip()
     if not raw_deadline:
         return _RECEIPT_LOOKUP_CAP_SECS
@@ -180,7 +182,7 @@ def _receipt_lookup_budget() -> float:
         left = float(raw_deadline) - time.time()
     except ValueError:
         return _RECEIPT_LOOKUP_CAP_SECS
-    usable = left - _SMOKE_FALLBACK_RESERVE_SECS - _RECEIPT_REAP_ALLOWANCE_SECS
+    usable = left - _RECEIPT_REAP_ALLOWANCE_SECS
     if usable <= 0.0:
         return 0.0
     return min(_RECEIPT_LOOKUP_CAP_SECS, usable)
@@ -206,8 +208,7 @@ def _try_smoke_receipt(root: Path) -> str | None:
     """Under the post-commit lock, check whether the current smoke receipt already covers this
     tree with the same content binding as step 16 (no unstaged smoke inputs + valid smoke receipt).
     Runs the entire lookup (module loading, git, Make, and receipt/image reads) inside a
-    group-bounded subprocess so any stalled I/O is killed and reaped within `budget`, preserving
-    the fallback smoke reserve."""
+    group-bounded subprocess so any stalled I/O is killed and reaped within `budget`."""
     budget = _receipt_lookup_budget()
     if budget <= 0.0:
         return None
@@ -265,51 +266,10 @@ def _for_tree(root: str) -> int:
             }))
             return 0
 
-        try:
-            result = pclock.run_with_group_timeout(
-                ["bash", root + "/scripts/test-smoke.sh"],
-                60,
-                env={**os.environ, "TIMEOUT_SEC": "30"},
-            )
-        except subprocess.TimeoutExpired as exc:
-            # Process group already SIGKILL'd + reaped by
-            # run_with_group_timeout before this except branch
-            # runs, so the lock can release safely without
-            # leaving QEMU descendants stomping build/.
-            if exc.timeout is not None and exc.timeout <= 0:
-                status_msg = (
-                    "[smoketest-boot] SKIPPED (shared deadline exhausted)"
-                    " -- rerun bash scripts/test-smoke.sh manually"
-                )
-            else:
-                secs = max(1, round(float(exc.timeout))) if exc.timeout else 60
-                status_msg = (
-                    f"[smoketest-boot] TIMED OUT after {secs}s"
-                    " -- rerun bash scripts/test-smoke.sh manually"
-                )
-            print(json.dumps({
-                "systemMessage": skip_prefix + status_msg,
-                "continue": True,
-            }))
-            return 0
-
-    out = result.stdout or ""
-    if result.returncode == 0 and "SMOKE TEST PASSED" in out:
-        accel = "KVM" if "KVM acceleration enabled" in out else "TCG"
         print(json.dumps({
             "systemMessage": (skip_prefix
-                              + "[smoketest-boot] SMOKE TEST PASSED "
-                              "-- boot reached user shell ("
-                              + accel + ")"),
-        }))
-    else:
-        missing = [l.strip() for l in out.splitlines() if "MISSING:" in l]
-        msg = missing[-1] if missing else "see build/smoke-test.stripped.log"
-        print(json.dumps({
-            "systemMessage": (skip_prefix
-                              + "[smoketest-boot] SMOKE TEST FAILED -- "
-                              + msg[:200]),
-            "continue": True,
+                              + "[smoketest-boot] BOOT CHECK OWED -- no passed smoke test covers these sources; "
+                              "run it before the push: bosun run -- bash scripts/test-smoke.sh"),
         }))
     return 0
 

@@ -277,15 +277,15 @@ def test_post_commit_smoketest_boot_reuses_receipt_and_bounds_stalled_lookup(tmp
     out1 = capsys.readouterr().out
     assert "SMOKE RECEIPT HIT" in out1 and smoke_runs == []
 
-    # 2) Unstaged smoke input -> falls through to test-smoke.sh.
+    # 2) Unstaged smoke input -> says the boot check is owed, and starts nothing.
     (repo / "src" / "a.c").write_text("int a(void) { return 2; }\n", encoding="utf-8")
     assert pcsb._for_tree(str(repo)) == 0
     out2 = capsys.readouterr().out
-    assert "SMOKE TEST PASSED" in out2 and len(smoke_runs) == 1
+    assert "BOOT CHECK OWED" in out2 and "bosun run -- bash scripts/test-smoke.sh" in out2 and smoke_runs == []
     (repo / "src" / "a.c").write_text("int a(void) { return 1; }\n", encoding="utf-8")
 
     # 3) Genuinely delayed lookup (real sleeping subprocess) is killed & reaped within budget,
-    #    and fallback test-smoke.sh still runs promptly.
+    #    and the answer still comes promptly.
     monkeypatch.setattr(pcsb, "_RECEIPT_LOOKUP_CAP_SECS", 0.25)
 
     def _slow_lookup_then_smoke(argv, timeout_sec, env=None):
@@ -299,7 +299,7 @@ def test_post_commit_smoketest_boot_reuses_receipt_and_bounds_stalled_lookup(tmp
     assert pcsb._for_tree(str(repo)) == 0
     elapsed = time.monotonic() - t0
     out3 = capsys.readouterr().out
-    assert "SMOKE TEST PASSED" in out3 and len(smoke_runs) == 2 and elapsed < 2.0
+    assert "BOOT CHECK OWED" in out3 and smoke_runs == [] and elapsed < 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -626,18 +626,18 @@ def test_cancellation_with_descendant_keeps_lock_until_reaped(tmp_path: Path):
     )
 
 
-def test_post_commit_reserve_skips_lookup_when_low_and_real_delay_falls_back(tmp_path: Path, monkeypatch, capsys):
+def test_post_commit_lookup_ends_inside_the_shared_deadline(tmp_path: Path, monkeypatch, capsys):
     repo = _init_git_repo(tmp_path)
     spec = importlib.util.spec_from_file_location("pcsb_s23_res", HOOKS / "post_commit_smoketest_boot.py")
     pcsb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pcsb)
 
-    # When <= 45s remain (35s fallback reserve + 10s reap allowance), lookup budget is 0.0.
-    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 40.0))
+    # When no more than the 10s reap allowance remains, lookup budget is 0.0.
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 9.0))
     assert pcsb._receipt_lookup_budget() == 0.0
 
-    # When 50s remain, lookup budget is bounded to 5s (leaving 35s reserve + 10s reap allowance).
-    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 50.0))
+    # When 15s remain, lookup budget is bounded to 5s.
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", str(time.time() + 15.0))
     b = pcsb._receipt_lookup_budget()
     assert 0.0 < b <= 5.5
 
@@ -1089,7 +1089,7 @@ def test_post_commit_receipt_budget_reserves_reap_allowance(monkeypatch: pytest.
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", f"{time.time() + 40.0:.3f}")
+    monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", f"{time.time() + 9.0:.3f}")
     assert mod._receipt_lookup_budget() == 0.0
 
     monkeypatch.setenv("IMPOSSIBLE_POSTCOMMIT_DEADLINE", f"{time.time() + 60.0:.3f}")
