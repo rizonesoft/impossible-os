@@ -243,8 +243,7 @@ static inline uint64_t ixfs_csum_blocks(const struct ixfs_superblock *sb)
 uint32_t ixfs_superblock_crc(const struct ixfs_superblock *sb);
 int  ixfs_checksum_load(struct ixfs_volume *vol);
 uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi);
-int      ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc, int same,
-                                  uint32_t tries);
+int      ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries);
 #define IXFS_IO_BLOCKS 16u          /* 64 KiB: what the smallest driver takes at once */
 /* `n` blocks from `block` on, at most IXFS_IO_BLOCKS to a request, past the cache. */
 int      ixfs_run_write(struct ixfs_volume *vol, uint32_t block, uint32_t n, const uint8_t *buf);

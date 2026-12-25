@@ -255,7 +255,10 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Fixed: a block whose sum is lost is asked for once by the kernel and not at all by the host reader, the check judges the superblock inside its four reads, a failed group read counts as one of a table block's four, and a scrub uses the verdict of the read (`test_ixfs_a_bad_block_is_asked_for_four_times`, `test_a_block_with_no_known_sum_is_not_read`).
 - [x] A checksum table that did not make the superblock's was read again with a new allowance for each block, and the host reader kept the entries of an earlier turn for a block it then lost
   - P2 twice, performance pass at `087db7214`
-  - Fixed: a block's requests are counted over all turns, in both readers, four at most; the superblock's two rounds of four became one; a lost block's entries are zeroed (`test_a_table_block_lost_on_a_later_turn_leaves_no_entries`, and the counts in `test_ixfs_a_bad_block_is_asked_for_four_times` and the table's own test).
+  - Fixed: a block's requests are counted over all turns, in both readers, four at most; the superblock's two rounds of four became one (`test_no_table_block_is_asked_for_a_fifth_time`, `test_ixfs_a_bad_block_is_asked_for_four_times`).
+- [x] The count was one for the whole table, so one block that read only the fourth time left no second read for another that came back older: the table, and with it the system volume, was not used
+  - P1, performance pass at `d6008aa42`
+  - Fixed by replacing the retry code: each block has its own count, raised where it is asked for, and stays as it was last read whole once the four are spent; the superblock's sum over all blocks decides (`IXFS: the checksum table is read in runs`, `test_each_table_block_has_its_own_four_reads`).
 
 ---
 

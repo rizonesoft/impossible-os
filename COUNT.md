@@ -15,18 +15,18 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     526206 |
-| **Headers** (`.h`)    |     395 |      96533 |
+| **C sources** (`.c`)  |     544 |     526228 |
+| **Headers** (`.h`)    |     395 |      96532 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **624334** |
+| **Subtotal**          | **951** | **624355** |
 
 ## Host Tools
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     6454 |
+| **C sources** (`.c`) |     28 |     6446 |
 | **Headers** (`.h`)   |      4 |      369 |
-| **Subtotal**         | **32** | **6823** |
+| **Subtotal**         | **32** | **6815** |
 
 ## Build System & Scripts
 
@@ -35,34 +35,34 @@
 | **Shell scripts** (`.sh`)         |     149 |     115347 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7506 |
-| **Python** (`.py`)                |     480 |     238440 |
+| **Python** (`.py`)                |     480 |     238460 |
 | **JavaScript** (`.js`)            |       6 |       2185 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **751** | **370464** |
+| **Subtotal**                      | **751** | **370484** |
 
 ## Documentation & Project Metadata
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     733 |     196392 |
+| **Markdown** (`.md`)        |     733 |     196395 |
 | **JSON** (`.json`)          |      95 |      32341 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2487 |
 | **HTML** (`.html`)          |      22 |       3594 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **871** | **235418** |
+| **Subtotal**                | **871** | **235421** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1734** | **1001621** |
-| **Supporting text + metadata**                       |  **871** |  **235418** |
-| **Written here**                                     | **2605** | **1237039** |
+| **Core code + tooling**                              | **1734** | **1001654** |
+| **Supporting text + metadata**                       |  **871** |  **235421** |
+| **Written here**                                     | **2605** | **1237075** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3220** | **1727559** |
+| **All lines in tree**                                | **3220** | **1727595** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,727,559 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,727,595 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 24 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,001,621 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,001,654 lines
 > written here imply **124 developers** working for **9 month(s), 24 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-25 20:21 · commit `88ee974bc`*
+*Last updated: 2026-12-25 20:43 · commit `be26c1f79`*

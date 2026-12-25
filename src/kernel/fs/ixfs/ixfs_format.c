@@ -660,7 +660,7 @@ static void ixfs_scrub_table(struct ixfs_volume *vol, uint32_t *buf, struct ixfs
     for (bi = 0; vol->sb.s_version >= 3u && bi < vol->sb.s_checksum_blocks; bi++) {
         if (vol->checksum_dirty[bi / 8u] & (1u << (bi % 8u)))
             continue;
-        bad = ixfs_checksum_block_read(vol, bi, buf, &vol->checksum_crc[bi], 1, IXFS_READS_MAX);
+        bad = ixfs_checksum_block_read(vol, bi, buf);
         if (bad < 0) {
             res->unreadable++;
             continue;

@@ -30,7 +30,7 @@ VERSION, INODE_START, DATA_START = 1, 9, 11
 # read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache;
 # with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails. Read number
 # $WRONG goes wrong once, by $HOW: "eio", "zeros", or a file with what the device held before; a cached one stays so.
-# Each read at $AT writes "at"; those after the first $GOOD fail.
+# Each read at $AT writes "at"; the first $BAD of them fail, and those after the first $GOOD.
 STALE = """
 #define _GNU_SOURCE
 #include <errno.h>
@@ -62,7 +62,7 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
         static int seen;
 
         fputs("at\\n", stderr);
-        if (++seen > atoi(getenv("GOOD"))) {
+        if (++seen > atoi(getenv("GOOD")) || (getenv("BAD") && seen <= atoi(getenv("BAD")))) {
             errno = EIO;
             return -1;
         }
@@ -246,19 +246,39 @@ class HostReader(unittest.TestCase):
                 break
         self.assertEqual(number - 1, 6 + 4 + self.sb[TABLE + 1] - 1)
 
-    def test_a_table_block_lost_on_a_later_turn_leaves_no_entries(self):
-        """Every table block is whole and they do not make the superblock's table, so the table is read again, and then
-        its first block fails: four reads of it in all, and what the first turn gave proves nothing."""
+    def test_no_table_block_is_asked_for_a_fifth_time(self):
+        """Every table block is whole and they do not make the superblock's table, so the table is read again. A block
+        that then fails stays as it was read, and the table is said to be an older one."""
         path, image = self.tmp / "image", bytearray(self.fresh)
         image[:BLOCK] = superblock(image, _26=self.sb[26] ^ 1)
         path.write_bytes(image)
         at = self.sb[TABLE] * BLOCK
-        for good, listed in ((9, True), (1, False)):
+        for good in (9, 1):
             r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
                                env={**os.environ, "AT": str(at), "GOOD": str(good), "NO_DIRECT": "1"})
             with self.subTest(good=good):
                 self.assertEqual(r.stderr.count("at\n"), 4)
-                self.assertEqual("before.txt" in r.stdout, listed)
+                self.assertIn("before.txt", r.stdout)
+                self.assertIn("older copy", r.stderr)
+
+    def test_each_table_block_has_its_own_four_reads(self):
+        """The first block reads only the fourth time, and the second gives an older copy once."""
+        path, was, image = self.tmp / "image", self.tmp / "was", bytearray(self.fresh)
+        path.write_bytes(image)
+        second = (self.sb[TABLE] + 1) * BLOCK
+        entries = list(struct.unpack_from(f"<{PER_TABLE}I", image, second))
+        entries[0] ^= 1
+        struct.pack_into(f"<{PER_TABLE + 1}I", image, second, *entries,
+                         crc32c(struct.pack(f"<{PER_TABLE + 1}I", *entries, 1)))
+        was.write_bytes(image)
+        # reads that came back before it: two each of the superblock and both records, and the first block's fourth
+        r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                           env={**os.environ, "AT": str(self.sb[TABLE] * BLOCK), "GOOD": "9", "BAD": "3",
+                                "WRONG": "8", "HOW": str(was), "NO_DIRECT": "1"})
+        self.assertIn("before.txt", r.stdout)
+        self.assertIn("wrong\n", r.stderr)
+        self.assertEqual(r.stderr.count("at\n"), 4)
+        self.assertNotIn("older copy", r.stderr)
 
     def test_any_one_read_may_go_wrong(self):
         """Each read the reader makes in turn: one added later that is not made again fails here."""

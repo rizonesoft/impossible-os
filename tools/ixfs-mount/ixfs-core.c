@@ -191,63 +191,55 @@ static int load_last_transaction(ixfs_vol_t *vol)
     return 0;
 }
 
-/* Block BI of the table meets its own sum, left in own[BI]. */
+/* A block of the table meets its own sum, left in *ARG. */
 static int proof_table(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
 {
-    const uint32_t bi = block - vol->sb.s_checksum_start;
-    uint32_t *entries = buf, *own = arg;
+    uint32_t *entries = buf, *sum = arg;
     const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
 
-    entries[IXFS_CSUMS_PER_BLOCK] = bi;
-    own[bi] = crc32c(entries, IXFS_BLOCK_SIZE);
-    return own[bi] == stored;
+    entries[IXFS_CSUMS_PER_BLOCK] = block - vol->sb.s_checksum_start;
+    *sum = crc32c(entries, IXFS_BLOCK_SIZE);
+    return *sum == stored;
 }
 
 /* Load the checksum table, the last transaction's copy where it has one. -1
  * when part of it is damaged: the blocks that part covers then do not read. 1
  * when every part is whole but one is older than the superblock: which one
- * cannot be told, so what reads may be older than what was last saved. */
-static int load_checksums_once(ixfs_vol_t *vol, uint32_t *own, int left, int *most)
-{
-    const uint32_t n = vol->sb.s_checksum_blocks;
-    uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)];
-    int rc = 0;
-
-    for (uint32_t bi = 0; bi < n; bi++) {
-        uint32_t *sums = vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK;
-        int used = 0, bad = 1;
-
-        for (; bad && used < left; used++)
-            bad = read_proved(vol, vol->sb.s_checksum_start + bi, sizeof(blk), blk, left < READS_MAX || used > 0, 1,
-                              proof_table, own);
-        if (used > *most)
-            *most = used;
-        if (bad) {
-            memset(sums, 0, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));   /* not what an earlier turn left there */
-            rc = -1;
-        } else {
-            memcpy(sums, blk, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
-        }
-    }
-    if (rc == 0 && crc32c(own, n * (uint32_t)sizeof(uint32_t)) != vol->sb.s_table_crc)
-        rc = 1;
-    return rc;
-}
-
+ * cannot be told, so what reads may be older than what was last saved. It is
+ * then read again, each part READS_MAX times at most over the whole load, and
+ * one that had them stays as it was last read whole. */
 static int load_checksums(ixfs_vol_t *vol)
 {
     const uint32_t n = vol->sb.s_checksum_blocks;
-    uint32_t *own = calloc(n, sizeof(uint32_t));
-    int rc = -1;
+    uint32_t blk[IXFS_BLOCK_SIZE / sizeof(uint32_t)];
+    uint32_t *own = calloc(n, sizeof(uint32_t)), sum;
+    uint8_t *asked = calloc(n, 1);
+    int rc = -1, more = 1;
 
     vol->sums = calloc((size_t)n * IXFS_CSUMS_PER_BLOCK, sizeof(uint32_t));
-    if (own && vol->sums) {
+    if (own && asked && vol->sums)
         rc = 1;
-        /* Again while every block is whole and one is older, no block more than READS_MAX times in all. */
-        for (int left = READS_MAX, most = 1; rc == 1 && left > 0; left -= most, most = 1)
-            rc = load_checksums_once(vol, own, left, &most);
+    for (int first = 1; rc == 1 && more; first = 0) {
+        rc = more = 0;
+        for (uint32_t bi = 0; bi < n; bi++) {
+            int whole = 0;
+
+            while (!whole && asked[bi] < READS_MAX)
+                whole = read_proved(vol, vol->sb.s_checksum_start + bi, sizeof(blk), blk, asked[bi]++ > 0, 1,
+                                    proof_table, &sum) == 0;
+            if (whole) {
+                own[bi] = sum;
+                memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, blk, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
+            } else if (first) {
+                rc = -1;
+            }
+            more |= asked[bi] < READS_MAX;
+        }
+        if (rc == 0 && crc32c(own, n * (uint32_t)sizeof(uint32_t)) != vol->sb.s_table_crc)
+            rc = 1;
     }
     free(own);
+    free(asked);
     return rc;
 }
 

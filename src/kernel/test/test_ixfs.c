@@ -4538,11 +4538,12 @@ static void test_ixfs_checksum_table_read_in_runs(void)
     enum { BLOCKS = 20, START = 5 };
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
     TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(was, IXFS_BLOCK_SIZE);
     struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
-    uint32_t i, sound_asks = 0, again_asks = 0, bad_reads = 0;
-    int made, sound = -1, again = -1, bad = 0, kept = 0, older = 0;
+    uint32_t i, sound_asks = 0, again_asks = 0, bad_reads = 0, mixed_asks = 0;
+    int made, sound = -1, again = -1, bad = 0, kept = 0, older = 0, mixed = -1, taken = 0;
 
     __builtin_memset(vol, 0, sizeof(*vol));
     m.data = (uint8_t *)disk;
@@ -4580,8 +4581,18 @@ static void test_ixfs_checksum_table_read_in_runs(void)
         kept = vol->checksum_table && vol->checksum_table[18u * IXFS_CSUMS_PER_BLOCK] != 0 &&
                vol->checksum_table[17u * IXFS_CSUMS_PER_BLOCK] == 0;
         ((uint8_t *)disk)[(START + 17u) * IXFS_BLOCK_SIZE + 40u] ^= 1u;
-        vol->sb.s_table_crc ^= 1u;
+        __builtin_memcpy(was, (uint8_t *)disk + (START + 3u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
+        ((uint32_t *)was)[0] ^= 1u;
+        ((uint32_t *)was)[IXFS_CSUMS_PER_BLOCK] = ixfs_checksum_block_crc((uint32_t *)was, 3u);
+        m.was = (const uint8_t *)was;
+        m.was_lba = (uint64_t)(START + 3u) * 8u;
+        m.was_block = 1;
         d.read = ixfs_mc_read_fourth;
+        s_ixfs_fourth_asks = 0;
+        mixed = ixfs_checksum_load(vol);
+        mixed_asks = s_ixfs_fourth_asks;
+        taken = m.was == (const uint8_t *)0;
+        vol->sb.s_table_crc ^= 1u;
         s_ixfs_fourth_asks = 0;
         older = ixfs_checksum_load(vol);
     }
@@ -4592,6 +4603,8 @@ static void test_ixfs_checksum_table_read_in_runs(void)
     TEST_ASSERT(again == 0 && again_asks == 3u, "a block read wrong once costs one more");
     TEST_ASSERT(bad == -1 && bad_reads == 4u, "one that is damaged is read four times");
     TEST_ASSERT(kept, "and only its own entries are lost");
+    TEST_ASSERT(mixed == 0 && taken, "one block read older once and another only the fourth time: the table loads");
+    TEST_ASSERT_EQ(mixed_asks, 4u, "with no fifth request for that one");
     TEST_ASSERT_EQ(older, -1, "a table that is not the superblock's is not used");
     TEST_ASSERT_EQ(s_ixfs_fourth_asks, 4u, "and a block of it whose reads fail too has four in all");
 }
