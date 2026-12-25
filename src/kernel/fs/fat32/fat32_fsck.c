@@ -918,9 +918,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     int repair_failed = 0;
     uint32_t free_counted = 0;   /* free entries after this pass */
     int count_exact = 1;
-    uint8_t snap[512];
-    uint32_t snap_sector = 0;
-    int have_snap = 0;
+    struct fat32_fat_scan scan = { 0 };
     cross_links = walk_directory(vol, visited, vol->bpb.root_cluster,
                                  max_cluster, fix, &traversal_failed,
                                  &repair_failed);
@@ -947,7 +945,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     for (cluster = 2; cluster < max_cluster && !(fix && traversal_failed); cluster++) {
         uint32_t fat_val;
         /* One checked read per FAT sector, as the free count takes it. */
-        if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have_snap, &fat_val) != 0) {
+        if (fat32_fat_scan_entry(vol, &scan, cluster, &fat_val) != 0) {
             /* Unknown, so never freed; the walk result is not trustworthy.
              * The rest of the sector is skipped: it would fail the same way. */
             traversal_failed = 1;
@@ -966,6 +964,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
             lost_clusters++;   /* reported, never freed */
         }
     }
+    fat32_fat_scan_end(&scan);
     /* A lost chain is left allocated: it may be the only copy of a file's
      * data (a torn entry write leaves the old chain named by nothing), and
      * freeing it would hand that data to the next file. Space stays lost

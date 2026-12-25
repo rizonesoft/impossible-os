@@ -39,7 +39,7 @@ ALLOWED = {
         "scache_evict", "scache_write_back", "scache_flush_watch", "scache_invalidate",
         "scache_after_failure", "scache_entries_still_owed",
         # a sector that is not in the cache, by two reads that agree
-        "fat32_fat_entry_snap",
+        "fat32_fat_scan_entry",
         # the marker's sector, written before anything else is
         "fat32_set_dirty_marker",
         # compares the two copies as the disk has them, after a flush
@@ -52,7 +52,7 @@ ALLOWED = {
 }
 
 # These only look at the disk: any other direct call in them is a finding too.
-PROVED_READ_ONLY = {"fat32_compare_repair_fats", "fat32_fat_entry_snap", "scache_entries_still_owed",
+PROVED_READ_ONLY = {"fat32_compare_repair_fats", "fat32_fat_scan_entry", "scache_entries_still_owed",
                     "dir_name_owed"}
 
 

@@ -1120,31 +1120,71 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
 
 /* ---- Full FAT scan for free cluster count ---- */
 
-/* The FAT1 entry of `cluster` from a snapshot of its FAT sector in `snap`,
- * read until two reads agree, and only when `*have` is clear or the cluster's sector is not the
- * one `*snap_sector` names. A scan therefore reads each FAT sector that once, whatever the sector
- * cache does: entry by entry, a sector that cannot be cached (a failed read,
- * a failed eviction) was paid for 128 times. 0, or -1 when it cannot be read. */
-int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
-                         uint32_t *snap_sector, int *have, uint32_t *out)
+/* The FAT1 entry of `cluster` for a scan that goes through the FAT in order. A FAT sector is
+ * read from the device once per pass over it (until two reads agree), and the scan reads ahead,
+ * as many sectors as it has already gone through without a gap (1, 1, 2, 4 and so on to
+ * PROVED_RUN), so a short scan reads what it needs and a walk of the whole FAT is few requests.
+ * What the cache holds is the answer. Where a run cannot be read, or has no memory, the sector
+ * is read alone, or not at all when it is cached. 0, or -1 when it cannot be read.
+ * A cursor starts zeroed and ends with fat32_fat_scan_end. */
+int fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, uint32_t cluster,
+                         uint32_t *out)
 {
-    uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u;
+    uint32_t fs = vol->bpb.first_fat_sector + cluster / FAT32_ENTRIES_PER_SECTOR;
 
-    if (!*have || fs != *snap_sector) {
-        const scache_entry_t *e = scache_lookup(vol, fs);
+    if (scan->count == 0 || fs < scan->first || fs - scan->first >= scan->count) {
+        uint32_t left = vol->bpb.first_fat_sector + fat32_last_cluster(vol) / FAT32_ENTRIES_PER_SECTOR
+                      - fs + 1u;
+        uint32_t want;
 
-        *have = 0;
-        /* What the cache holds is the answer whatever the device gives, so it is not asked: a file
-         * that grows takes its clusters one by one from the same sector of the FAT. */
-        if (e)
-            memcpy(snap, e->data, 512);
-        else if (fat32_read_proved(vol, fs, 1u, snap) != 0)
-            return -1;
-        *snap_sector = fs;
-        *have = 1;
+        if (scan->count == 0 || fs != scan->first + scan->count)
+            scan->gone = 0;
+        want = scan->gone != 0 ? scan->gone : 1u;
+        if (want > 1u && !scan->run && !scan->no_run) {
+            scan->pages = PROVED_RUN / PROVED_PART;
+            scan->run = (uint8_t *)pmm_alloc_run(scan->pages);
+            while (!scan->run && scan->pages > 1u) {
+                scan->pages /= 2u;
+                scan->run = (uint8_t *)pmm_alloc_run(scan->pages);
+            }
+            scan->no_run = !scan->run;
+        }
+        if (!scan->run)
+            want = 1u;
+        else if (want > scan->pages * PROVED_PART)
+            want = scan->pages * PROVED_PART;
+        if (want > left)
+            want = left;
+        scan->first = fs;
+        scan->count = 0;
+        if (want > 1u && fat32_read_dir_sectors(vol, fs, want, scan->run) == 0) {
+            scan->held = scan->run;
+        } else {
+            const scache_entry_t *e = scache_lookup(vol, fs);
+
+            if (want > 1u)
+                scan->gone = 0;         /* near a bad sector: start small again */
+            if (e)
+                memcpy(scan->one, e->data, 512);
+            else if (fat32_read_proved(vol, fs, 1u, scan->one) != 0)
+                return -1;
+            scan->held = scan->one;
+            want = 1u;
+        }
+        scan->count = want;
+        scan->gone += want;
     }
-    *out = *(const uint32_t *)&snap[(cluster * 4u) % 512u] & 0x0FFFFFFF;
+    *out = ((const uint32_t *)(scan->held + (fs - scan->first) * 512u))[cluster % FAT32_ENTRIES_PER_SECTOR]
+         & 0x0FFFFFFF;
     return 0;
+}
+
+void fat32_fat_scan_end(struct fat32_fat_scan *scan)
+{
+    if (scan->run)
+        pmm_free_run(scan->run, scan->pages);
+    scan->run = (uint8_t *)0;
+    scan->count = 0;
 }
 
 /* ---- The rename record (struct fat32_rename_record) ---- */
@@ -1214,35 +1254,33 @@ uint32_t fat32_count_free_clusters(struct fat32_volume *vol)
     uint32_t max_cluster;
     uint32_t cluster;
     uint32_t free_count = 0;
-    uint8_t snap[512];
-    uint32_t snap_sector = 0;
-    int have = 0;
+    struct fat32_fat_scan scan = { 0 };
 
     max_cluster = fat32_last_cluster(vol) + 1u;   /* one past the last usable cluster */
 
     for (cluster = 2; cluster < max_cluster; cluster++) {
         uint32_t val;
 
-        if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have, &val) != 0)
-            return FSINFO_UNKNOWN;
+        if (fat32_fat_scan_entry(vol, &scan, cluster, &val) != 0) {
+            free_count = FSINFO_UNKNOWN;
+            break;
+        }
         if (val == FAT32_FREE)
             free_count++;
     }
 
+    fat32_fat_scan_end(&scan);
     return free_count;
 }
 
 /* ---- Free cluster allocation ---- */
 
-uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
+static uint32_t alloc_cluster_scan(struct fat32_volume *vol, struct fat32_fat_scan *scan)
 {
     uint32_t max_cluster;
     uint32_t start;
     uint32_t cluster;
     int pass;
-    uint8_t snap[512];
-    uint32_t snap_sector = 0;
-    int have = 0;
 
     max_cluster = fat32_last_cluster(vol) + 1u;   /* one past the last usable cluster */
 
@@ -1262,7 +1300,7 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
             /* Each FAT sector is read once, and one that cannot be read ends
              * the allocation: entry by entry, one bad or uncacheable sector
              * cost 128 device reads (and failed write-backs) under the lock. */
-            if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have, &val) != 0)
+            if (fat32_fat_scan_entry(vol, scan, cluster, &val) != 0)
                 return 0;
             if (val == FAT32_FREE) {
                 int rc;
@@ -1300,6 +1338,15 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
     }
 
     return 0;
+}
+
+uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
+{
+    struct fat32_fat_scan scan = { 0 };
+    uint32_t cluster = alloc_cluster_scan(vol, &scan);
+
+    fat32_fat_scan_end(&scan);
+    return cluster;
 }
 
 /* Free the chain from `cluster`. The walk is bounded like every chain walk

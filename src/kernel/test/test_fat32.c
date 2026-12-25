@@ -9610,6 +9610,37 @@ static void test_fat32_fsck_two_names_in_a_large_directory(void)
 
 /* With free memory only in small pieces the copies of the FAT are compared in smaller requests,
  * not a sector at a time; and so is a run that is read twice. */
+/* A count of the free clusters reads the FAT in runs that double, takes a changed sector from the
+ * cache, and makes do with shorter runs. */
+static void test_fat32_whole_fat_in_runs(void)
+{
+    struct fx_volume fx;
+    uint32_t real, taken;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
+    real = fat32_count_free_clusters(fx.vol);
+    scache_invalidate(fx.vol);
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), real, "the free clusters are counted");
+    TEST_ASSERT_EQ(fx.watch_calls, 6u, "from runs of 1, 1, 2, 4, 8 and 16 sectors");
+    taken = fat32_alloc_cluster(fx.vol);
+    TEST_ASSERT(taken != 0, "a cluster is taken, in the cache alone");
+    fx.vol->fsinfo_next_free = 3000u;               /* and one whose sector is in the middle of a run */
+    TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 3000u, "and another far from it");
+    TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), real - 2u, "and both are counted as the cache has them");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "both are stored");
+    scache_invalidate(fx.vol);
+    pmm_alloc_fail_runs_set(task_current(), 2u);
+    fx.watch_calls = 0;
+    TEST_ASSERT_EQ(fat32_count_free_clusters(fx.vol), real - 2u, "with single pages alone the count is the same");
+    pmm_alloc_fail_runs_clear();
+    TEST_ASSERT_EQ(fx.watch_calls, 7u, "from runs of at most eight sectors");
+    fx_close(&fx);
+}
+
 static void test_fat32_compare_with_less_memory(void)
 {
     struct fx_volume fx;
@@ -10226,8 +10257,8 @@ static void test_fat32_fsck_self_linked_directory_scan_bounded(void)
     fx_close(&fx);
 }
 
-/* fsck's lost-cluster pass reads an unreadable FAT sector once, not once for
- * each of its 128 entries. */
+/* fsck's lost-cluster pass reads an unreadable FAT sector once in a run and once alone, not
+ * once for each of its 128 entries. */
 static void test_fat32_fsck_unreadable_fat_sector_read_once(void)
 {
     struct fx_volume fx;
@@ -10241,10 +10272,10 @@ static void test_fat32_fsck_unreadable_fat_sector_read_once(void)
     fx.fail_read_lba = lba;
     fx.watch_lo = lba;
     fx.watch_hi = lba + 1u;
-    fx.watch_sectors = 0;
+    fx.watch_calls = 0;
     TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the unreadable sector fails the pass");
     fx.fail_read_lba = FX_NO_FAULT;
-    TEST_ASSERT(fx.watch_sectors <= 2u, "after reading it once");
+    TEST_ASSERT_EQ(fx.watch_calls, 2u, "after reading it once in a run and once alone");
     TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, (uint32_t)FSINFO_UNKNOWN, "and the count is unknown");
     fx_close(&fx);
 }
@@ -16958,6 +16989,8 @@ void test_register_fat32(void)
                             test_fat32_cluster_before_a_name_is_remembered, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck finds two names in a large directory",
                             test_fat32_fsck_two_names_in_a_large_directory, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a count of the free clusters reads the FAT in runs", test_fat32_whole_fat_in_runs,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: the FAT copies are compared with less memory",
                             test_fat32_compare_with_less_memory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an unverifiable overwrite beside an owed directory",

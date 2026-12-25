@@ -594,10 +594,21 @@ int      fat32_fsinfo_flush(struct fat32_volume *vol);
  * none, which a sector that reads and is no FSInfo settles for good; -1 when it cannot
  * be read. */
 int      fat32_fsinfo_read(struct fat32_volume *vol, uint8_t *buf, uint32_t *count, uint32_t *next);
-/* The FAT1 entry of `cluster` from a one-sector snapshot (`snap`, 512 bytes)
- * read once per FAT sector; 0, or -1 when that sector cannot be read. */
-int      fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
-                              uint32_t *snap_sector, int *have, uint32_t *out);
+/* A pass over the FAT in order: it reads ahead as far as it has already come. */
+struct fat32_fat_scan {
+    uint8_t *run;           /* `pages` pages, or none: then a sector at a time through `one` */
+    uint32_t pages;
+    uint32_t first;         /* the FAT sectors held, from this one */
+    uint32_t count;
+    uint32_t gone;          /* sectors gone through without a gap: how far to read ahead */
+    uint8_t  no_run;        /* there was no memory for a run */
+    const uint8_t *held;    /* where they are: `run`, or `one` */
+    uint8_t  one[512];
+};
+/* The FAT1 entry of `cluster`: 0, or -1 when its sector cannot be read. */
+int      fat32_fat_scan_entry(struct fat32_volume *vol, struct fat32_fat_scan *scan, uint32_t cluster,
+                              uint32_t *out);
+void     fat32_fat_scan_end(struct fat32_fat_scan *scan);
 uint32_t fat32_count_free_clusters(struct fat32_volume *vol);
 void     fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t counted);
 int      fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster);
