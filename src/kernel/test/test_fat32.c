@@ -101,7 +101,8 @@ struct fx_volume {
     uint32_t             synced_fat1[2];    /* FAT[1] of each copy as the last good sync left it */
     int                  clean_during_sync; /* an unmount marks the volume clean while a sync runs */
     int                  look_unmarked;     /* and that lookup's in-use marker meets a read error */
-    struct vfs_node *look_during_sync;  /* the next sync looks ROOTDIR up in this root first */
+    uint32_t             look_skip;         /* after this many syncs, */
+    struct vfs_node *look_during_sync;  /* the next one looks ROOTDIR up in this root first */
     int                  lock_watch;        /* count device I/O done outside the volume lock */
     uint32_t             io_irqs_off;       /* device I/O with interrupts off */
     uint32_t             io_unlocked;       /* device I/O without the volume lock held */
@@ -255,7 +256,9 @@ static int fx_flush(void *data)
     }
     if (fx->synced)
         memcpy(fx->synced, fx->disk, (size_t)fx->sectors * 512u);
-    if (fx->look_during_sync) {
+    if (fx->look_during_sync && fx->look_skip != 0) {
+        fx->look_skip--;
+    } else if (fx->look_during_sync) {
         struct vfs_node *root = fx->look_during_sync;
 
         fx->look_during_sync = (struct vfs_node *)0;
@@ -9924,6 +9927,61 @@ static void test_fat32_replace_beside_an_owed_free(void)
     }
 }
 
+/* A free the device refused is stored at the shutdown. A power cut there keeps the disk of the last
+ * sync and any one write since: no disk with a clean marker still has the cluster taken. */
+static void test_fat32_clean_marker_after_an_owed_free(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *mine;
+    const uint32_t *fat;
+    uint32_t at, was, clean = 0, writes = 1u;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    for (at = 0; at < writes; at++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_root_dir(&fx, &root);
+        fx.vol->fsinfo_next_free = 5u * FAT32_ENTRIES_PER_SECTOR + 1u;
+        mine = fx_populated(&fx, &root, "MINE.TXT", 0u);
+        TEST_ASSERT(mine != NULL, "a file in FAT sector 5");
+        was = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "MINE.TXT");
+        TEST_ASSERT_EQ(was / FAT32_ENTRIES_PER_SECTOR, 5u, "as said");
+        TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "on the device");
+        fx.fail_write_lba = FX_RESERVED + 5u;
+        if (mine)
+            TEST_ASSERT_EQ(mine->ops->replace(mine, 0u), 0, "it is overwritten");
+        TEST_ASSERT_EQ(fat32_flush_disk(fx.vol), -1, "and its free is owed");
+        fx.fail_write_lba = FX_NO_FAULT;
+
+        fx.synced = (uint8_t *)pmm_alloc_run(fx.disk_pages);
+        fx.early = (uint8_t *)pmm_alloc_run(fx.disk_pages);
+        TEST_ASSERT(fx.synced != NULL && fx.early != NULL, "two more disks");
+        if (fx.synced && fx.early) {
+            memcpy(fx.synced, fx.disk, FX_SECTORS * 512u);
+            memcpy(fx.early, fx.disk, FX_SECTORS * 512u);
+            writes = fx.writes;
+            fx.early_at = writes + at;
+            TEST_ASSERT_EQ(fat32_mark_clean(fx.vol), 0, "the volume is marked clean");
+            TEST_ASSERT_EQ(fat32_flush_disk(fx.vol), 0, "and stored");
+            writes = fx.writes - writes;
+            fat = (const uint32_t *)(fx.early + FX_RESERVED * 512u);
+            if (fat[1] & 0x08000000u) {
+                clean++;
+                TEST_ASSERT_EQ(fat[was] & 0x0FFFFFFFu, 0u, "a clean disk has the cluster free");
+            }
+        }
+        if (fx.synced)
+            pmm_free_run(fx.synced, fx.disk_pages);
+        if (fx.early)
+            pmm_free_run(fx.early, fx.disk_pages);
+        fx.synced = NULL;
+        fx.early = NULL;
+        fx_close(&fx);
+    }
+    TEST_ASSERT(clean != 0u, "one of the writes is the marker");
+}
+
 /* A deleted file's clusters cannot be marked free: that is owed to the volume, not to the other
  * files, which close; its flush reports it. A write that needs the same sector does fail. */
 static void test_fat32_owed_free_fails_no_other_close(void)
@@ -12168,9 +12226,10 @@ static void test_fat32_refusal_reaches_the_next_mount(void)
             TEST_ASSERT_EQ(fat32_mark_clean(vol), 0, "the clean mark is staged");
         fx.synced_fat1[0] = fx.synced_fat1[1] = 0x0FFFFFFFu;
         fx.look_unmarked = when == UNMARKED;
-        if (when == SYNCING || when == UNMARKED)
+        if (when == SYNCING || when == UNMARKED) {
             fx.look_during_sync = root;
-        else {
+            fx.look_skip = 1u;      /* the sync before the marker holds the volume's lock: no lookup runs */
+        } else {
             if (when == UNMARKED_FIRST) {       /* the marker's first read fails, once */
                 fx.fail_read_lba = FX_RESERVED;
                 fx.fail_read_once = 1;
@@ -17193,6 +17252,8 @@ void test_register_fat32(void)
                             test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an owed free asks for no repair after an overwrite",
                             test_fat32_replace_beside_an_owed_free, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the clean marker is stored after an owed free",
+                            test_fat32_clean_marker_after_an_owed_free, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",

@@ -2306,10 +2306,11 @@ int fat32_mark_clean(struct fat32_volume *vol)
      * so no replace starts between the flush and the seal. A failed FSInfo
      * hint does not hold back the cache: the directories and the FAT in it
      * are what a later mount cannot rebuild, and this is shutdown's only
-     * write-back of a volume it leaves dirty. */
+     * write-back of a volume it leaves dirty. The device makes all of it durable
+     * before it is given the marker: its own cache may store the marker first. */
     int info_rc = fat32_fsinfo_flush(vol);
     int cache_rc = scache_flush_all(vol);
-    int flushed = info_rc == 0 && cache_rc == 0;
+    int flushed = info_rc == 0 && cache_rc == 0 && fat32_device_order(vol) == 0;
 
     vol->sealed = 1;   /* no replace starts after this, until fat32_mark_dirty */
     if (!flushed)

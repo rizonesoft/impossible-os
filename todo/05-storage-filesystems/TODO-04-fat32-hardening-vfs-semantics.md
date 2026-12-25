@@ -1257,6 +1257,9 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] An unrelated pending cluster free forces repair after a successful replacement
   - Closed: a replace asks for no repair over a FAT write that is owed; the volume's flush stores it, and no clean marker goes down before (`FAT32: an owed free asks for no repair after an overwrite`; completion pass at `88d103e2a`)
 
+- [x] A recovered overwrite can mark the volume clean before its free is durable
+  - Closed: a shutdown syncs the device before it writes the clean marker (`FAT32: the clean marker is stored after an owed free`; reconciliation pass at `6022e3c50`)
+
 ---
 
 ## 27. Names and paths as long as Windows allows
@@ -1318,6 +1321,12 @@ The VFS holds a name in 256 bytes and a path in 512. Windows allows 255 UTF-16 u
 - [ ] A lookup, a read or a stat that asks for a repair syncs the mark once after it drops the volume lock
 - [ ] Test: from a clean mount, FAT[1] is synced in use before the first other device write; put back only what was synced, mount, and see the repair run
 - [ ] Test: a failed sync refuses the change and writes nothing else, the next one succeeds, and a lookup inside a flush callback neither hangs nor leaves its mark unsynced
+- [ ] An unreadable allocation rollback still blocks unrelated closes (P2, section 26's reconciliation at `6022e3c50`)
+  - A FAT sector that held only frees is used for an allocation, and neither its write nor its read-back works; the allocation is undone, but the sector stays the writer's, so every close reports it (`fat32_core.c`, `scache_write_back`)
+  - Test: `test_fat32_owed_free_fails_no_other_close` with reads and writes of the sector failing: another file closes
+- [ ] Failed publication cleanup can pass a long-name write failure to another file (P2, same pass)
+  - `fat32_dir_discard_entries` returns without a flush when the short entry cannot be hidden, with the first long-name slot live in the cache; the next close reports it
+  - Test: a create split over two clusters with two free cache slots, the second sector unreadable and the first refused: another file closes
 - [ ] After an overwrite nobody can confirm, other files can still be written without a remount
   - P2, completion pass of section 26 at `49fb74cd2`, `src/kernel/fs/fat32/fat32_dir.c:2693-2701`: the volume turns read-only. Keep the entry and its old chain for the repair, and refuse only changes that depend on them.
   - Test: the overwrite and its read-back fail, the device recovers, and another file is written, flushed and read back.
