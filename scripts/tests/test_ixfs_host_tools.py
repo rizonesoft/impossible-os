@@ -5,6 +5,7 @@ An image from mkfs-ixfs is given a last transaction whose block never reached
 its place, as a power cut leaves one: the reader shows the volume as that commit
 left it, writes nothing, and takes nothing from a journal that is damaged.
 """
+import errno
 import itertools
 import os
 import pathlib
@@ -60,6 +61,10 @@ __attribute__((unused)) static int stale_open(const char *path, int flags)
 {
     if (getenv("REPLACE"))
         rename(getenv("REPLACE"), getenv("IMAGE"));
+    if (getenv("OPEN_ERRNO")) {
+        errno = atoi(getenv("OPEN_ERRNO"));
+        return -1;
+    }
     return open(path, flags);
 }
 #define open stale_open
@@ -179,6 +184,14 @@ class HostReader(unittest.TestCase):
         r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
                            env={**os.environ, "STALE": "0", "DIRECT_EIO": "1"})
         self.assertEqual((r.returncode, "before.txt" in r.stdout, "stale" in r.stderr), (1, False, False))
+
+    def test_no_direct_handle_is_a_failure_unless_there_are_no_direct_reads(self):
+        path = self.tmp / "image"
+        path.write_bytes(self.committed())
+        for error, rc in ((errno.EMFILE, 1), (errno.EINVAL, 0)):
+            r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                               env={**os.environ, "OPEN_ERRNO": str(error)})
+            self.assertEqual((r.returncode, "after.txt" in r.stdout), (rc, rc == 0), r.stderr)
 
     def test_an_image_replaced_while_it_is_opened_is_read_whole_or_not_at_all(self):
         path, other = self.tmp / "image", self.tmp / "other"

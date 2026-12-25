@@ -112,13 +112,19 @@ static int gpt_find_partition(FILE *fp, int partition_index,
 
 /* --- Public API --- */
 
-/* The image already open, once more for direct reads. Opened by its path, it could be another image by now. */
-static int open_direct(FILE *fp)
+/* The image already open, once more for direct reads: opened by its path, it could be another image by now.
+ * -1 in direct_fd when its file system has none (EINVAL). Any other failure leaves the image closed. */
+static ixfs_disk_ctx_t *with_direct(ixfs_disk_ctx_t *disk)
 {
     char path[32];
 
-    snprintf(path, sizeof(path), "/proc/self/fd/%d", fileno(fp));
-    return open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fileno(disk->fp));
+    disk->direct_fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (disk->direct_fd >= 0 || errno == EINVAL)
+        return disk;
+    perror("disk: cannot open the image for direct reads");
+    disk_close(disk);
+    return NULL;
 }
 
 ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
@@ -142,9 +148,8 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
         disk->fp = fp;
         disk->part_offset = 0;
-        disk->direct_fd = open_direct(fp);
         disk->part_size = file_size;
-        return disk;
+        return with_direct(disk);
     }
 
     if (gpt_find_partition(fp, partition_index, &start_lba, &sector_count) != 0) {
@@ -160,10 +165,8 @@ ixfs_disk_ctx_t *disk_open(const char *path, int partition_index)
 
     disk->fp = fp;
     disk->part_offset = start_lba * SECTOR_SIZE;
-    disk->direct_fd = open_direct(fp);
     disk->part_size = sector_count * SECTOR_SIZE;
-
-    return disk;
+    return with_direct(disk);
 }
 
 /* pread, not stdio: a buffer of ours would answer a second read of the same bytes. */

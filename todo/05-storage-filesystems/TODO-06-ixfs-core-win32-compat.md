@@ -196,6 +196,16 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - P3, reconciliation pass at `649e3cdc0`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:156`
   - Fixed: that item says what replaced it.
 
+- [x] A later self-entry can validate a metadata-backed root
+  - P2, reconciliation pass at `58d2e4d84`, `src/kernel/fs/ixfs/ixfs_ops.c:705-707`
+  - Fixed: the root's own entry has to be the folder's first, where both formatters write it.
+- [x] A root shortened to its self-entry now passes system mounting
+  - P2, reconciliation pass at `58d2e4d84`, `src/kernel/fs/ixfs/ixfs_ops.c:705-707`
+  - Fixed: the root has room for itself and its parent; the one-entry case is back in the test beside the empty one.
+- [x] Failure to open the direct handle silently disables independent reads
+  - P2, reconciliation pass at `58d2e4d84`, `tools/ixfs-mount/ixfs-disk.c:115-121`
+  - Fixed: only EINVAL, a file system without direct reads, leaves the image open without that handle (`test_no_direct_handle_is_a_failure_unless_there_are_no_direct_reads`).
+
 ---
 
 ## 2. Extended Inode v3

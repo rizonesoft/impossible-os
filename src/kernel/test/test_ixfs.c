@@ -11252,11 +11252,14 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
         {
             struct ixfs_inode *root = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
             const struct ixfs_inode sound = *root;
-            int empty, file, none, map, huge;
+            int empty, one, file, none, map, later, huge;
 
             root->i_size = 0;
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             empty = ixfs_mount_system(vol, &d);
+            root->i_size = sizeof(struct ixfs_dir_entry);
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            one = ixfs_mount_system(vol, &d);
             *root = sound;
             root->i_mode = (uint16_t)((sound.i_mode & ~IXFS_S_TYPEMASK) | IXFS_S_FILE);
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
@@ -11268,6 +11271,13 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             root->i_extents[0].e_start = ixfs_mc_sb(&m)->s_bitmap_start;
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             map = ixfs_mount_system(vol, &d);
+            root->i_extents[0].e_count = 1;
+            root->i_extents[1] = sound.i_extents[0];        /* the names, behind a block that holds none */
+            root->i_extents[1].e_count = 1;
+            root->i_extent_count = 2;
+            root->i_size = 2u * IXFS_BLOCK_SIZE;
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            later = ixfs_mount_system(vol, &d);
             *root = sound;
             root->i_size = 1ull << 40;              /* 2^34 entries: none, cut to 32 bits */
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
@@ -11277,9 +11287,11 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             ixfs_mc_release(vol);
             *root = sound;
             TEST_ASSERT(empty != 0, "a root without an entry is no system volume");
+            TEST_ASSERT(one != 0, "nor one with room for itself alone");
             TEST_ASSERT(file != 0, "nor is one whose root is a file");
             TEST_ASSERT(none != 0, "or a free inode");
             TEST_ASSERT(map != 0, "or one whose names are the block map");
+            TEST_ASSERT(later != 0, "or one whose names begin in a later block");
             TEST_ASSERT_EQ(huge, 0, "and a size past 32 bits of entries hides no name");
         }
         ext->e_start = was;
