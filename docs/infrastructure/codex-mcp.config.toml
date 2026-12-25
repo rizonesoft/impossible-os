@@ -34,9 +34,10 @@ command = "python3"
 args = ["scripts/todo-graph/mcp_server.py"]
 cwd = "/home/derickpayne/impossible/OS"
 # Codex CLI default timeouts are non-obvious; explicit values keep
-# both clients aligned. 10 s startup is generous (the todo-graph
-# server reads + parses the entire todo/ tree at boot, ~50 ms today).
-startup_timeout_sec = 10
+# both clients aligned. The server is ready in well under a second on
+# a quiet PC, and with a load of 31 on 6 cores it took more than 10 s,
+# so three Codex reviews in a row did not start (2026-12-25).
+startup_timeout_sec = 45
 # 60 s per tool call covers the slow-path graph queries (full
 # dependency walk across all 86 TODO files); fast-path queries
 # return in single-digit ms.
@@ -53,10 +54,10 @@ args = [
     "--warm-start-mode=background",
 ]
 cwd = "/home/derickpayne/impossible/OS"
-# 10 s startup matches the bridge's --warm-start-mode=background
-# path: srv.run() answers initialize within milliseconds; warm-start
+# 45 s for the same reason as above. With --warm-start-mode=background
+# srv.run() answers initialize within milliseconds; warm-start
 # runs in a daemon thread and does not block the launcher handshake.
-startup_timeout_sec = 10
+startup_timeout_sec = 45
 # 60 s per tool covers the slow-path LSP queries (cold-cache
 # workspace_symbol on a kernel tree can take 20+ s when the index
 # is still building).
