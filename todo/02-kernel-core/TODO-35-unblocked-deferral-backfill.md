@@ -650,6 +650,9 @@ Section 10 (The Cost of Saving and Loading a Hive) stopped its review chain (the
   - P3, performance pass of section 10 at `885732c3f`
 - [ ] A version 1 or 2 IXFS volume, which has no checksum for its inode table, uses a table block only when two reads agree (`ixfs_checksum_meets`)
   - P2, reconciliation of section 10 at `df81762b4`; such a volume mounts read-only, and one stale inode sector makes its hive look empty for a boot
+- [ ] Tests fail when a save skips its check of a second journal, or the read back of its own file
+  - `hive_save_once` with the result of `hive_set_twin` ignored, and `hive_write_new` with the comparison of what it read back left out: each passed the whole FS suite on 2026-12-25.
+  - Done when each of the two faults, put in alone, fails a test for that reason.
 
 ---
 

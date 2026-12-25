@@ -703,12 +703,14 @@ Three sections are built and wait for a review that Astra's provider refuses by 
 
 > **Spawned-by:** root
 
-> **Requested-by:** cadence/oliver-grant 1798118739439586-3aa8f4
+> **Requested-by:** cadence/oliver-grant 1798118739439586-3aa8f4, 1798186386356709-b26892
 
 `scripts/review_pin.py` tells the reviewer to use the pinned lenses only, and the completion pass has `plan-delivery` and `record`, so no pass asks whether the section beats what people use today.
 
 - [ ] The completion pass gets the lens `excellence`, with a COMPETITOR line that names the product compared and that the dispatcher checks, as in Conclave SDK `19a48176`
   - A shortfall is a P3 unless the section's own promise fails, so the lens alone holds no stamp
+  - The line names product and version; for the kernel, Linux or Windows with the figure compared. `COMPETITOR: none, <why>` answers for a section no user or other program meets
+- [ ] The newest stamped section carries the line, and Oliver Grant is told (`helio answer 1798186386356709-b26892`)
 - [ ] The plan pass asks for the same comparison with Windows 11, macOS and Linux, before the code
 - [ ] Tests that failed first: a completion without the line is incomplete, and the older passes stay valid
 - [ ] Commit: `"mechanics: a completion review names the strongest competitor"`
