@@ -1634,7 +1634,7 @@ class ReleaseDocs(unittest.TestCase):
     for an invented owner (the drift check's owner scan would rightly flag one)."""
 
     TEMPLATE = ('<link rel="canonical" href="%CANONICAL%"><link rel="icon" href="%SITE_ROOT%icon.png">'
-                '<a class="edit" href="%EDIT%">edit</a><a class="home" href="%ROOT%">docs</a>%BODY%')
+                '<span class="edit">%EDIT%</span><a class="home" href="%ROOT%">docs</a>%BODY%')
 
     def setUp(self):
         self.saved = (B.REPO, B.ROOT, B.SOURCE, B._FILESET, B._DIRSET, B.ANCHOR_CACHE,
@@ -1829,6 +1829,11 @@ class ReleaseDocs(unittest.TestCase):
         self.assertIn('href="https://@GH@/oldo/impossible-os/blob/main/src/x.c#L1"', page)   # left as written
         self.assertIn('click b href &quot;https://@GH@/o/impossible-os/blob/main/src/x.c&quot;', page)
         self.assertIn('/blob/main/todo/01-x/TODO-01-a.md', self.fold(files["docs/coverage.html"].decode("utf-8")))
+        # Every source link names a file of the repository; a page the generator writes has none.
+        for name, data in files.items():
+            if name.endswith(".html"):
+                for source in re.findall(r"/n/impossible-os/blob/main/([^\"#&]+)", self.fold(data.decode("utf-8"))):
+                    self.assertTrue((self.root / source).is_file(), f"{name} links to {source}")
 
     def test_the_sister_sites_stand_in_every_navigation(self):
         for page, start, end in (("index.html", '<ul class="nav-links"', "</ul>"),
@@ -3334,7 +3339,7 @@ class SitePolish(unittest.TestCase):
         page = B.Page(src=Path("docs/k/x.md"), rel="k/x.md", url="k/x.html", title="X %ROOT%",
                       body="<p>see %EDIT% and %UPDATED%</p>", summary="word " * 40)
         tpl = ("<title>%TITLE%</title><meta content=\"%DESCRIPTION%\"><link href=\"%CANONICAL%\">"
-               "%BODY%<footer>%UPDATED%<a href=\"%EDIT%\"></a></footer>%NOT_A_KEY%")
+               "%BODY%<footer>%UPDATED%%EDIT%</footer>%NOT_A_KEY%")
         out = B.render_page(tpl, facts, {}, page, "2026-09-28")
         self.assertIn("<title>X %ROOT%</title>", out)
         self.assertIn("<p>see %EDIT% and %UPDATED%</p>", out)          # body text is never rescanned

@@ -1642,6 +1642,13 @@ def description(facts: dict, page: Page) -> str:
     return text
 
 
+def edit_link(facts: dict, page: Page) -> str:
+    """The link to the page's source. A page the generator writes itself (coverage, search) has no file to edit."""
+    if not page.src.is_file():
+        return "Written by the site generator"
+    return f'<a href="{facts["repo_url"]}/blob/{LINK_REF}/docs/{page.rel}">Edit this page on GitHub</a>'
+
+
 def render_page(tpl: str, facts: dict, pages: dict[str, Page], page: Page, updated: str = "") -> str:
     root = depth_prefix(page.url)
     stamp = (f'<span>Last updated <time datetime="{updated}">{updated}</time></span>' if updated else "")
@@ -1655,7 +1662,7 @@ def render_page(tpl: str, facts: dict, pages: dict[str, Page], page: Page, updat
         "TOC": toc_html(page),
         "BODY": page.body,
         "UPDATED": stamp,
-        "EDIT": f"{facts['repo_url']}/blob/{LINK_REF}/docs/{page.rel}",
+        "EDIT": edit_link(facts, page),
         # The version picker (scripts/site/releases.py writes docs/versions.json):
         # which version this page belongs to, and its path inside that version.
         "DOCS_VERSION": html.escape(RELEASE or "main"),
