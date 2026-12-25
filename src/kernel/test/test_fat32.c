@@ -9219,7 +9219,7 @@ static void test_fat32_wrong_read_hides_no_mismatch(void)
 
 /* The cache holds the second copy of a FAT sector as it was before a repair. A change of a neighbour
  * after the repair writes that sector whole, and does not bring the old bytes back. */
-static void test_fat32_mirror_repair_reaches_the_cache(void)
+static void fx_mirror_repair_reaches_the_cache(int fails_first)
 {
     struct fx_volume fx;
     struct fat32_file root;
@@ -9240,12 +9240,24 @@ static void test_fat32_mirror_repair_reaches_the_cache(void)
     fx_cold(&fx);
     TEST_ASSERT_EQ(fat32_read_sector(fx.vol, FX_RESERVED + FX_FAT_SECTORS, fx.vol->sector_buf), 0,
                    "the old second copy is in the cache");
+    if (fails_first) {
+        fx.landed_fail_lba = FX_RESERVED + FX_FAT_SECTORS;
+        TEST_ASSERT(fat32_run_fsck(fx.vol, 1) != 0, "a repair whose write lands but reports an error");
+        fx.landed_fail_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(memcmp(fat1, fat2, FX_FAT_SECTORS * 512u), 0, "leaves nothing to write to the next");
+    }
     TEST_ASSERT_EQ(fat32_run_fsck(fx.vol, 1), 0, "a repair settles it");
     TEST_ASSERT_EQ(memcmp(fat1, fat2, FX_FAT_SECTORS * 512u), 0, "on the disk");
     TEST_ASSERT(fx_populated(&fx, &root, "NEXT.TXT", 0u) != NULL, "a neighbour changes");
     TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "and is handed over");
     TEST_ASSERT_EQ(memcmp(fat1, fat2, FX_FAT_SECTORS * 512u), 0, "both copies still agree");
     fx_close(&fx);
+}
+
+static void test_fat32_mirror_repair_reaches_the_cache(void)
+{
+    fx_mirror_repair_reaches_the_cache(0);
+    fx_mirror_repair_reaches_the_cache(1);
 }
 
 /* A rename could not take the old name away, and hides it in the cache. An online repair would not
@@ -9842,6 +9854,49 @@ static void test_fat32_unverifiable_overwrite_after_an_owed_one(void)
     TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "stops the volume until a repair");
     TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "with nothing left to write");
     TEST_ASSERT_EQ(other->ops->close(other), 0, "the other file still closes");
+    fx_close(&fx);
+}
+
+/* The same with a sector of another directory still owed, whose writer has been told: it fails no
+ * other file's close, before the volume stops or after, and a flush of everything reports it. */
+static void test_fat32_unverifiable_overwrite_beside_an_owed_directory(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root, f;
+    struct vfs_node *other;
+    uint8_t buf[512];
+    uint32_t old = 0, owed;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_root_dir(&fx, &root);
+    TEST_ASSERT(fx_populated(&fx, &root, "FILE.TXT", 0u) != NULL, "a file with data");
+    other = fx_populated(&fx, &root, "OTHER.TXT", 0u);
+    TEST_ASSERT(other != NULL, "and another");
+    if (!other) { fx_close(&fx); return; }
+    fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "nothing is owed");
+    owed = cluster_to_sector(fx.vol, fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB"));
+    TEST_ASSERT_EQ(fat32_read_sector(fx.vol, owed, buf), 0, "the other directory");
+    memcpy(&buf[64], "NEW     TXT", 11);
+    buf[64 + 11] = FAT32_ATTR_ARCHIVE;
+    fx.fail_write_lba = owed;
+    TEST_ASSERT_EQ(fat32_write_dir_sector(fx.vol, owed, buf), 0, "gets a name");
+    TEST_ASSERT(scache_flush(fx.vol) != 0, "that does not land, and its writer hears of it");
+    TEST_ASSERT_EQ(other->ops->close(other), 0, "a file closes");
+    fx_file_from_entry(&fx, "FILE.TXT", &f);
+    fx.fault_from = 0u;
+    fx.fault_to = ~0u;
+    fx.fault_reads = 1;
+    fx.fault_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    TEST_ASSERT_EQ(fat32_replace_entry(fx.vol, &f, 0u, 0, &old), -1, "an overwrite nobody can confirm");
+    fx.fault_reads = 0;
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fault_lba = FX_NO_FAULT;
+    TEST_ASSERT(fx.vol->read_only && fx.vol->needs_repair, "stops the volume until a repair");
+    TEST_ASSERT_EQ(other->ops->close(other), 0, "the file still closes");
+    TEST_ASSERT(scache_flush_all(fx.vol) != 0, "and a flush of everything reports the name");
     fx_close(&fx);
 }
 
@@ -16905,6 +16960,8 @@ void test_register_fat32(void)
                             test_fat32_fsck_two_names_in_a_large_directory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: the FAT copies are compared with less memory",
                             test_fat32_compare_with_less_memory, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an unverifiable overwrite beside an owed directory",
+                            test_fat32_unverifiable_overwrite_beside_an_owed_directory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an online repair sees no hidden name",
                             test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",

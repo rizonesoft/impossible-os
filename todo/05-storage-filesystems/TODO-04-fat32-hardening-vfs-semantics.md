@@ -1106,8 +1106,6 @@ Long names hold UTF-16 on the disk and the kernel's paths are UTF-8, but the FAT
 
 **Release:** 1
 
-Still to run (2026-12-23): the round over the fixes of round 12, performance, completion, then the stamp. Every finding of the rounds before is fixed.
-
 > **Spawned-by:** §24 (review)
 
 > **User impact:** on a disk with a failing directory sector, a combination of faults no call site thought of can still make saving or closing an unrelated file fail until the volume is mounted again.
@@ -1223,6 +1221,9 @@ Section 24 compares a directory sector with the device after a failed write, so 
   - The chain is walked once: the cluster before is remembered and used while its link still says so (`FAT32: the cluster before a name is remembered`).
 - [x] Performance pass at `a14ea18a1`: a repair finds the first name of a cluster in at most 28 steps (`FAT32: fsck finds two names in a large directory`)
 - [x] Performance pass: a name and its entry in one owed sector are compared with one reading of it
+- [x] Completion pass at `efe706377`: a mirror repair whose write lands but reports an error leaves no old copy in the cache (`FAT32: a mirror repair reaches the cache`)
+- [x] Completion pass: after an overwrite nobody can confirm, a directory sector owed from before fails no other file's close (`FAT32: an unverifiable overwrite beside an owed directory`)
+- [x] Completion pass: the storage page says how the FAT is scanned, and this section no longer lists finished passes as pending
 - [x] Performance pass at `8170ac7c5`: with memory in small pieces the FAT copies are compared in smaller requests, not by the sector (`FAT32: the FAT copies are compared with less memory`)
 - [x] Performance passes at `2fbae7884` and `779259e64`: a long name over three clusters finds both clusters before its entry in one walk
   - More than four such files written in turn is the item "Five alternating files can force a complete directory FAT walk on every write" of section 23.

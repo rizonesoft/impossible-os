@@ -614,8 +614,12 @@ static int scache_write_back(struct fat32_volume *vol, int all, struct scache_wa
             e->dirty = 0;
             continue;
         }
-        if (scache_write_blocked(vol))
-            return -1;
+        if (scache_write_blocked(vol)) {
+            if (!spare)
+                return -1;
+            gave_up = 1;        /* no other can be written either, and these fail nobody's flush */
+            continue;
+        }
         left = scache_after_failure(vol, e, 1, disk, &seen);
         if (left == SCACHE_LANDED)
             continue;
@@ -887,8 +891,15 @@ int fat32_write_dir_sector(struct fat32_volume *vol, uint32_t sector, const void
 int fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
                                uint32_t count, const void *buf)
 {
-    if (fat32_dev_write(vol, sector, count, buf) != 0)
+    int i;
+
+    if (fat32_dev_write(vol, sector, count, buf) != 0) {
+        /* Some of it may have landed: a clean copy in the cache is what the device held before. */
+        for (i = 0; i < SCACHE_SLOTS; i++)
+            if (vol->cache[i].valid && !vol->cache[i].dirty && vol->cache[i].sector - sector < count)
+                vol->cache[i].valid = 0;
         return -1;
+    }
     fat32_sectors_written(vol, sector, count, buf);
     return 0;
 }
