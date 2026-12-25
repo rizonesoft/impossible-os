@@ -432,8 +432,8 @@ static inline uint32_t ixfs_dir_entries(const struct ixfs_inode *dir)
     return entries < IXFS_NO_SLOT ? (uint32_t)entries : IXFS_NO_SLOT;
 }
 
-/* 1 when the root folder lists: the scan every lookup uses finds the folder's own entry in its place, the first,
- * naming the root. */
+/* 1 when the root folder has names to give: a live directory with room for the two entries every folder has, whose
+ * first block is in the data area, reads, and opens with the root's own entry. One block is read. */
 int      ixfs_root_lists(struct ixfs_volume *vol);
 
 uint32_t ixfs_get_block(struct ixfs_volume *vol,

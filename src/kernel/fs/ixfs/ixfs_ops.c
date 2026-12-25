@@ -699,14 +699,15 @@ static int ixfs_name_scan(struct ixfs_volume *vol, struct ixfs_vnode *pv, const 
 
 int ixfs_root_lists(struct ixfs_volume *vol)
 {
-    struct ixfs_vnode *root = &vol->vnodes[0];
-    uint32_t slot;
+    const struct ixfs_inode *root = &vol->vnodes[0].inode;
+    const struct ixfs_dir_entry *self = (const struct ixfs_dir_entry *)vol->blk_buf;
+    uint32_t block;
 
-    return (root->inode.i_mode & IXFS_S_TYPEMASK) == IXFS_S_DIR &&
-           ixfs_dir_entries(&root->inode) >= 2u &&              /* itself and its parent */
-           ixfs_get_block(vol, &root->inode, 0) >= vol->sb.s_data_start &&          /* no map or table */
-           ixfs_name_scan(vol, root, ".", vol->blk_buf, &slot) == 1 && slot == 0u &&
-           ((const struct ixfs_dir_entry *)vol->blk_buf)[0].d_inode == IXFS_ROOT_INODE;
+    if ((root->i_mode & IXFS_S_TYPEMASK) != IXFS_S_DIR || ixfs_dir_entries(root) < 2u)      /* itself, its parent */
+        return 0;
+    block = ixfs_get_block(vol, root, 0);
+    return block >= vol->sb.s_data_start && ixfs_read_block(vol, block, vol->blk_buf) == 0 &&
+           self->d_inode == IXFS_ROOT_INODE && ixfs_dirent_name_ok(self) && ixfs_strcmp(self->d_name, ".");
 }
 
 /* ixfs_name_scan's answer, from the folder's index when it has one. Past

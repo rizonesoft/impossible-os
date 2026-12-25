@@ -13,7 +13,7 @@ Volume management decides which filesystem sits on each partition and which driv
 
 **Letter rules.** `partition_mount_filesystems()` applies them in order:
 
-- `C:` is the IXFS root of the active A/B slot. If the slot's root cannot be mounted, or the boot disk is ambiguous (duplicate GUIDs or several A/B disks), `C:` is left unmounted on purpose and the bootloader rolls back next boot ([A/B Boot and Rollback](../boot/ab-boot-rollback.md)).
+- `C:` is the IXFS root of the active A/B slot. If the slot's root cannot be mounted, or the boot disk is ambiguous (duplicate GUIDs or several A/B disks), `C:` is left unmounted on purpose and the bootloader rolls back when its tries are used up ([A/B Boot and Rollback](../boot/ab-boot-rollback.md)).
 - The EFI System Partition, the recovery partition and the other A/B slot get no letter.
 - A FAT32 partition whose GPT name is `BlackBox` becomes `X:` ([BlackBox Service Partition](../boot/blackbox-service-partition.md)).
 - Every other FAT32 or NTFS partition takes the next letter from `D:`, skipping `X:`, in scan order.

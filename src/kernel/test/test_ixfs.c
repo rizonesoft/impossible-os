@@ -11252,7 +11252,8 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
         {
             struct ixfs_inode *root = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
             const struct ixfs_inode sound = *root;
-            int empty, one, file, none, map, later, huge;
+            int empty, one, file, none, map, later, huge, unnamed;
+            uint32_t past;
             uint8_t bits[sizeof(struct ixfs_dir_entry)], *map_block;
 
             root->i_size = 0;
@@ -11284,6 +11285,17 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             later = ixfs_mount_system(vol, &d);
             *root = sound;
+            ixfs_mc_dirent(&m, 0)->d_name[0] = 'x';
+            root->i_size = 8u * IXFS_BLOCK_SIZE;
+            root->i_extents[0].e_count = 8;
+            ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+            m.watch = (uint32_t)root->i_extents[0].e_start + 1u;
+            m.watched = 0;
+            unnamed = ixfs_mount_system(vol, &d);
+            past = m.watched;
+            m.watch = 0;
+            ixfs_mc_dirent(&m, 0)->d_name[0] = '.';
+            *root = sound;
             root->i_size = 1ull << 40;              /* 2^34 entries: none, cut to 32 bits */
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             huge = ixfs_mount_system(vol, &d);
@@ -11297,6 +11309,8 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             TEST_ASSERT(none != 0, "or a free inode");
             TEST_ASSERT(map != 0, "or one whose names are the block map");
             TEST_ASSERT(later != 0, "or one whose names begin in a later block");
+            TEST_ASSERT(unnamed != 0, "or one that does not open with its own entry");
+            TEST_ASSERT_EQ(past, 0u, "which one block of it says");
             TEST_ASSERT_EQ(huge, 0, "and a size past 32 bits of entries hides no name");
         }
         ext->e_start = was;

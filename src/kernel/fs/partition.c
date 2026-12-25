@@ -935,8 +935,8 @@ static void mount_active_ixfs(int active_slot)
          * fallback -- the bootloader already rejected the alternatives. If the
          * selected slot is absent, its root failed to probe as IXFS, or
          * ixfs_init fails, leave C: unmounted: this boot will not reach
-         * mark-boot-successful, so the bootloader's tries counter advances and
-         * the NEXT boot rolls back. */
+         * mark-boot-successful, so the slot's tries run out and the bootloader
+         * takes the other slot, if that one can still boot. */
         if (target >= 0 && try_mount_ixfs_as_c(target)) {
             g_ab_slot_mismatch = 0;
             klog(LOG_INFO, "blk", "A/B: mounted slot %d as C:",
@@ -946,7 +946,7 @@ static void mount_active_ixfs(int active_slot)
         g_ab_slot_mismatch = 1;
         klog(LOG_WARN, "blk",
              "A/B: selected slot %d root unavailable/corrupt -- C: not mounted "
-             "(boot will fail; bootloader rolls back next boot)",
+             "(boot will fail; bootloader rolls back when its tries are used up)",
              (uint64_t)active_slot);
         return;
     }
