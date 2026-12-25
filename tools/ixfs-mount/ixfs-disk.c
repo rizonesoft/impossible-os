@@ -189,15 +189,14 @@ int disk_read(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
 
 int disk_read_device(ixfs_disk_ctx_t *disk, uint64_t offset, uint64_t len, void *buf)
 {
-    /* The bytes asked for and no more, so a bad sector beside them is not read; the pages around them only where
-     * the device takes nothing smaller. */
-    static const uint64_t units[] = { SECTOR_SIZE, DIRECT_ALIGN };
+    /* The bytes asked for and no more, so a bad sector beside them is not read; more around them only as far as the
+     * device's own unit asks. */
     _Alignas(DIRECT_ALIGN) uint8_t pages[DIRECT_MAX];
     const uint64_t at = disk->part_offset + offset;
 
-    for (size_t i = 0; disk->direct_fd >= 0 && i < sizeof(units) / sizeof(units[0]); i++) {
-        const uint64_t from = at / units[i] * units[i];
-        const uint64_t span = (at + len - from + units[i] - 1) / units[i] * units[i];
+    for (uint64_t unit = SECTOR_SIZE; disk->direct_fd >= 0 && unit <= DIRECT_ALIGN; unit *= 2) {
+        const uint64_t from = at / unit * unit;
+        const uint64_t span = (at + len - from + unit - 1) / unit * unit;
         ssize_t got;
 
         if (span > sizeof(pages))

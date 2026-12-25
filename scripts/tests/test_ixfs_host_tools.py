@@ -169,11 +169,11 @@ class HostReader(unittest.TestCase):
         self.assertNotIn("before.txt", out)
         self.assertEqual(err, "")
 
-    def gpt(self):
-        """What stands before a partition that starts inside a page, at sector 2049."""
-        head = bytearray(2049 * 512)
+    def gpt(self, start=2049):
+        """What stands before a partition that starts inside a page."""
+        head = bytearray(start * 512)
         struct.pack_into("<Q64xQII", head, 512, 0x5452415020494645, 2, 1, 128)
-        struct.pack_into("<Q24xQQ", head, 1024, 1, 2049, 2049 + len(self.fresh) // 512 - 1)
+        struct.pack_into("<Q24xQQ", head, 1024, 1, start, start + len(self.fresh) // 512 - 1)
         return bytes(head)
 
     def test_one_stale_read_hides_no_commit(self):
@@ -191,10 +191,12 @@ class HostReader(unittest.TestCase):
 
     def test_a_bad_sector_before_the_partition_is_not_read(self):
         path = self.tmp / "image"
-        path.write_bytes(self.gpt() + self.committed())
-        r = subprocess.run([self.tmp / "read-stale", path, "1"], capture_output=True, text=True, timeout=8,
-                           env={**os.environ, "DIRECT_EIO": f"{2048 * 512}+512"})
-        self.assertEqual((r.returncode, "after.txt" in r.stdout, r.stderr), (0, True, ""))
+        for start, unit in ((2049, 512), (2051, 1024), (2053, 2048)):
+            with self.subTest(start=start, unit=unit):
+                path.write_bytes(self.gpt(start) + self.committed())
+                r = subprocess.run([self.tmp / "read-stale", path, "1"], capture_output=True, text=True, timeout=8,
+                                   env={**os.environ, "SECTOR": str(unit), "DIRECT_EIO": f"{2048 * 512}+512"})
+                self.assertEqual((r.returncode, "after.txt" in r.stdout, r.stderr), (0, True, ""))
 
     def test_a_failed_direct_read_is_not_asked_of_the_cache(self):
         path = self.tmp / "image"

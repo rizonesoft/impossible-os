@@ -15,18 +15,18 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     525930 |
+| **C sources** (`.c`)  |     544 |     525929 |
 | **Headers** (`.h`)    |     395 |      96526 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **624051** |
+| **Subtotal**          | **951** | **624050** |
 
 ## Host Tools
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     6397 |
+| **C sources** (`.c`) |     28 |     6396 |
 | **Headers** (`.h`)   |      4 |      374 |
-| **Subtotal**         | **32** | **6771** |
+| **Subtotal**         | **32** | **6770** |
 
 ## Build System & Scripts
 
@@ -35,34 +35,34 @@
 | **Shell scripts** (`.sh`)         |     149 |     115347 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7506 |
-| **Python** (`.py`)                |     480 |     238340 |
+| **Python** (`.py`)                |     480 |     238342 |
 | **JavaScript** (`.js`)            |       6 |       2179 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **751** | **370358** |
+| **Subtotal**                      | **751** | **370360** |
 
 ## Documentation & Project Metadata
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     733 |     196358 |
+| **Markdown** (`.md`)        |     733 |     196365 |
 | **JSON** (`.json`)          |      95 |      32341 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2487 |
 | **HTML** (`.html`)          |      22 |       3591 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **871** | **235381** |
+| **Subtotal**                | **871** | **235388** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1734** | **1001180** |
-| **Supporting text + metadata**                       |  **871** |  **235381** |
-| **Written here**                                     | **2605** | **1236561** |
+| **Supporting text + metadata**                       |  **871** |  **235388** |
+| **Written here**                                     | **2605** | **1236568** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490520 |
-| **All lines in tree**                                | **3220** | **1727081** |
+| **All lines in tree**                                | **3220** | **1727088** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,727,081 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,727,088 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 24 day(s) |
 
@@ -88,4 +88,4 @@
 
 ---
 
-*Last updated: 2026-12-25 17:48 · commit `d739f2cdc`*
+*Last updated: 2026-12-25 18:12 · commit `a6b0975f3`*

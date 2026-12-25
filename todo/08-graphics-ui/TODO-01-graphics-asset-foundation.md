@@ -480,7 +480,7 @@ The art of the OS comes from five public repositories, each pinned by its own co
 > **Spawned-by:** root
 > **Requested-by:** the operator, 2026-12-23 (through Cadence, Heliograph 1798054262561268-418286)
 > **Requested-by:** impossible/brand 1798117756944752-914f89 (this section stamped, so Impossible Brand can remove its old copies; send them a request then)
-> **Requested-by:** impossible/cursors 1798201656151384-3ebd45 (Impossible Cursors 1.0.0, commit `98771f3a8b590d72e40cef7613d96557132cffec`: the first pin of `impossible-cursors` is this release or a later one)
+> **Requested-by:** impossible/cursors 1798208262966080-207343 (Impossible Cursors 1.1.0, commit `079a56772399fa1ae690a72c9c1463f80b48c17e`: the first pin of `impossible-cursors` is this release or a later one; it takes the place of 1.0.0, 1798201656151384-3ebd45)
 
 **Design:** [`icons.md#what-happens-when-an-icon-is-missing`](../../docs/design/icons.md#what-happens-when-an-icon-is-missing), [`icons.md#adding-or-changing-an-icon`](../../docs/design/icons.md#adding-or-changing-an-icon)
 

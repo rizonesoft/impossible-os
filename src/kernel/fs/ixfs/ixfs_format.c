@@ -541,8 +541,7 @@ int ixfs_mount_volume(struct ixfs_volume *vol, const struct blkdev *dev)
 
 /* Mount `dev` as the system's volume. A damaged volume mounts read-only, to be looked at and put right; C: has
  * to give its files as well, so its root folder has to open with its own entry. One that does not leaves C:
- * unmounted: the boot does not succeed, and once the slot's tries are used up the loader takes the other slot if
- * that one can still boot. */
+ * unmounted: the boot does not succeed, and the loader's own rules choose the slot of the next one. */
 int ixfs_mount_system(struct ixfs_volume *vol, const struct blkdev *dev)
 {
     if (ixfs_mount_volume(vol, dev) != 0)
