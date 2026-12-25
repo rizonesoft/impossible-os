@@ -65,15 +65,13 @@ static uint32_t crc32c(const void *data, uint32_t len)
  * for none, or for one that lies in a damaged part of the table. The superblock,
  * the table and the journal are not covered: the code that proves them reads
  * them, and nothing else is read from there. */
-static int block_sound(const ixfs_vol_t *vol, uint32_t block, const void *buf)
+static uint32_t block_sum(const ixfs_vol_t *vol, uint32_t block)
 {
     const struct ixfs_superblock *sb = &vol->sb;
-    uint32_t crc;
 
     if (!vol->sums || !ixfs_block_has_checksum(sb, block) || block / IXFS_CSUMS_PER_BLOCK >= sb->s_checksum_blocks)
         return 0;
-    crc = crc32c(buf, IXFS_BLOCK_SIZE);
-    return vol->sums[block] == (crc ? crc : 1u);
+    return vol->sums[block];
 }
 
 #define READS_MAX 4     /* times what fails its own proof is read before it is damage; the kernel's IXFS_READS_MAX */
@@ -102,14 +100,19 @@ static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *
 
 static int proof_sum(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
 {
+    uint32_t crc;
+
     (void)arg;
-    return vol->sb.s_version < 3u || block_sound(vol, block, buf);      /* an older version has none to meet */
+    if (vol->sb.s_version < 3u)
+        return 1;                       /* an older version has none to meet */
+    crc = crc32c(buf, IXFS_BLOCK_SIZE);
+    return block_sum(vol, block) == (crc ? crc : 1u);
 }
 
 int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
 {
-    if (block >= vol->sb.s_total_blocks)
-        return -1;
+    if (block >= vol->sb.s_total_blocks || (vol->sb.s_version >= 3u && block_sum(vol, block) == 0))
+        return -1;                      /* no read could prove a block whose sum is not known */
     return read_proved(vol, block, IXFS_BLOCK_SIZE, buf, 0, proof_sum, NULL);
 }
 

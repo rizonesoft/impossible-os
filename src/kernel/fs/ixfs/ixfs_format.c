@@ -689,7 +689,8 @@ int ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixf
     ixfs_scrub_table(vol, (uint32_t *)buf, res);
     for (i = 1; i < vol->sb.s_total_blocks; i++) {
         int owned = in_use && (in_use[i / 8u] & (1u << (i % 8u)));
-        uint32_t stored, computed;
+        uint32_t stored;
+        int bad;
 
         if (!ixfs_checksum_covers(vol, i))
             continue;
@@ -697,7 +698,8 @@ int ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixf
             continue;
 
         /* Read directly from disk (bypass cache for integrity) */
-        if (ixfs_disk_read_sound(vol, (uint32_t)i, buf) < 0) {
+        bad = ixfs_disk_read_sound(vol, (uint32_t)i, buf);
+        if (bad < 0) {
             res->unreadable++;
             continue;
         }
@@ -707,10 +709,9 @@ int ixfs_scrub_blocks(struct ixfs_volume *vol, const uint8_t *in_use, struct ixf
                 res->unverified++;
             continue;
         }
-        computed = ixfs_block_checksum(buf);
-        if (computed != stored) {
+        if (bad) {
             klog(LOG_WARN, "ixfs", "scrub: block %u corrupted (stored=0x%x, computed=0x%x)",
-                   i, (uint64_t)stored, (uint64_t)computed);
+                   i, (uint64_t)stored, (uint64_t)ixfs_block_checksum(buf));
             res->corrupted++;
         }
         res->checked++;

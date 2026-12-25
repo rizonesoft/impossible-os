@@ -4713,6 +4713,69 @@ static void test_ixfs_any_read_may_go_wrong_once(void)
     TEST_ASSERT_EQ(well, 3u * (reads[0] + reads[1] + 2u), "and every one was tried");
 }
 
+/* The superblock's sectors fail three times and then give zeros, and so on. */
+static uint32_t s_ixfs_fourth_asks;
+static int ixfs_mc_read_fourth(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    if (lba != 0)
+        return ixfs_mc_read(lba, count, buf, data);
+    if (++s_ixfs_fourth_asks % 4u != 0)
+        return -1;
+    __builtin_memset(buf, 0, (uint64_t)count * 512u);
+    return 0;
+}
+
+/* However a block fails, it is asked for four times at most, and once where no answer could be proved. */
+static void test_ixfs_a_bad_block_is_asked_for_four_times(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct ixfs_fsck_report r;
+    struct blkdev d;
+    uint32_t writes, root;
+    int ok;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    ok = ixfs_mc_fresh(vol, &d, &m, 1) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0;
+    TEST_ASSERT(ok, "a volume");
+    if (ok) {
+        TEST_KLOG_SUPPRESS("ixfs");
+        TEST_KLOG_SUPPRESS("fsck");
+        vol->in_use = 1;
+        root = m.watch = ixfs_mc_root_block(&m);
+        m.watched = 0;
+        TEST_ASSERT_EQ(ixfs_disk_read_sound(vol, root, buf), 0, "the root's names read");
+        TEST_ASSERT_EQ(m.watched, 1u, "in one request");
+        vol->checksum_table[root] ^= 1u;
+        m.watched = 0;
+        TEST_ASSERT_EQ(ixfs_disk_read_sound(vol, root, buf), 1, "against another sum they do not");
+        TEST_ASSERT_EQ(m.watched, 4u, "and are asked for four times");
+        vol->checksum_table[root] = 0;
+        m.watched = 0;
+        TEST_ASSERT_EQ(ixfs_disk_read_sound(vol, root, buf), 1, "with no sum nothing can prove them");
+        TEST_ASSERT_EQ(m.watched, 1u, "so they are asked for once");
+
+        d.read = ixfs_mc_read_fourth;
+        s_ixfs_fourth_asks = 0;
+        TEST_ASSERT(ixfs_fsck_volume(vol, 0, &r) != 0 && r.superblock_errors != 0, "the check finds no superblock");
+        TEST_ASSERT_EQ(s_ixfs_fourth_asks, 8u, "after four requests, and four more to see the last commit in place");
+        d.read = ixfs_mc_read;
+
+        m.bad_block = (uint32_t)vol->sb.s_checksum_start;
+        m.watch = m.bad_block;
+        m.watched = 0;
+        TEST_ASSERT(ixfs_checksum_load(vol) != 0, "a table block that never reads fails the load");
+        TEST_ASSERT_EQ(m.watched, 4u, "after four requests, the one for the group with them");
+    }
+    ixfs_mc_release(vol);
+}
+
 static void test_ixfs_one_wrong_read_is_no_damage(void)
 {
     static const char *const what[] = { "the superblock", "the last commit", "the checksum table", "the bitmap",
@@ -11823,6 +11886,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: the mount check says read-only", test_ixfs_mount_check_says_read_only,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a bad block is asked for four times",
+                            test_ixfs_a_bad_block_is_asked_for_four_times, TEST_CAT_FS);
     test_suite_register_cat("IXFS: any read may go wrong once", test_ixfs_any_read_may_go_wrong_once, TEST_CAT_FS);
     test_suite_register_cat("IXFS: one wrong read is no damage", test_ixfs_one_wrong_read_is_no_damage, TEST_CAT_FS);
     test_suite_register_cat("IXFS: damage keeps owed writes", test_ixfs_damage_keeps_owed_writes, TEST_CAT_FS);

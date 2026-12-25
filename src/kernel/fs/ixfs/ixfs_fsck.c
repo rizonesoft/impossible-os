@@ -409,13 +409,17 @@ static int fsck_spend(struct fsck_scan *s, uint64_t n)
 }
 
 /* Read a block nothing proves; of the superblock's, the sectors it lies in. */
-static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
+static int fsck_read_proved(struct fsck_scan *s, uint32_t blk, void *buf, ixfs_proof_fn proof, void *arg)
 {
     if (fsck_decided(s) || !fsck_spend(s, 1u))
         return -1;
     s->r->reads++;
-    return ixfs_read_proved(s->vol, blk, blk == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, (ixfs_proof_fn)0, (void *)0,
-                            IXFS_READS_MAX);
+    return ixfs_read_proved(s->vol, blk, blk == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, proof, arg, IXFS_READS_MAX);
+}
+
+static int fsck_read(struct fsck_scan *s, uint32_t blk, void *buf)
+{
+    return fsck_read_proved(s, blk, buf, (ixfs_proof_fn)0, (void *)0);
 }
 
 /* The same for a block held to its checksum (ixfs_disk_read_sound): 0, 1 or -1. */
@@ -497,19 +501,21 @@ static int fsck_superblock_errors(const struct ixfs_volume *vol, const uint8_t *
 /* The superblock and the layout it declares. Every count the scan sizes a
  * buffer from or indexes with is bounded here, before anything is allocated.
  * Returns -1 (structural corruption: nothing may be scanned or repaired). */
+static int fsck_proof_superblock(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
+{
+    (void)block;
+    *(int *)arg = fsck_superblock_errors(vol, (const uint8_t *)buf);
+    return *(int *)arg == 0;
+}
+
 static int fsck_geometry(struct fsck_scan *s)
 {
     struct ixfs_volume *vol = s->vol;
     struct ixfs_fsck_report *r = s->r;
     int sb_errs = ixfs_fsck_check_superblock(&vol->sb), disk_errs = 1;
-    uint32_t reads;
 
     /* Damage is what every read shows: one can go wrong with the disk sound. */
-    for (reads = 0; reads < IXFS_READS_MAX && disk_errs != 0; reads++) {
-        if (fsck_read(s, 0, s->buf) != 0)
-            break;
-        disk_errs = fsck_superblock_errors(vol, s->buf);
-    }
+    (void)fsck_read_proved(s, 0, s->buf, fsck_proof_superblock, &disk_errs);
     sb_errs += disk_errs;
     r->superblock_errors = (uint32_t)sb_errs;
 

@@ -86,7 +86,7 @@ static int ixfs_proof_sum(struct ixfs_volume *vol, uint32_t block, void *buf, vo
     (void)arg;
     if (ixfs_checksum_meets(vol, block, buf))
         return 1;
-    return vol->checksum_table ? 0 : -1;
+    return vol->checksum_table && vol->checksum_table[block] != 0 ? 0 : -1;  /* 0: its table block is lost */
 }
 
 /* Read a block that has a checksum, by ixfs_read_proved. */
@@ -498,7 +498,7 @@ static int ixfs_checksum_block_take(struct ixfs_volume *vol, uint32_t bi, uint32
     if (vol->sb.s_version < 3u)
         return got ? 0
                    : ixfs_read_proved(vol, vol->sb.s_checksum_start + bi, IXFS_BLOCK_SIZE, entries, (ixfs_proof_fn)0,
-                                      (void *)0, IXFS_READS_MAX);
+                                      (void *)0, IXFS_READS_MAX - 1u);
     if (got) {
         const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
 
@@ -506,8 +506,7 @@ static int ixfs_checksum_block_take(struct ixfs_volume *vol, uint32_t bi, uint32
         if (vol->checksum_crc[bi] == stored)
             return 0;
     }
-    return ixfs_checksum_block_read(vol, bi, entries, &vol->checksum_crc[bi], 0,
-                                    got ? IXFS_READS_MAX - 1u : IXFS_READS_MAX);
+    return ixfs_checksum_block_read(vol, bi, entries, &vol->checksum_crc[bi], 0, IXFS_READS_MAX - 1u);
 }
 
 /* Read the table until its blocks make the one the superblock names, at most

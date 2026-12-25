@@ -222,6 +222,20 @@ class HostReader(unittest.TestCase):
                     self.assertEqual((r.returncode, r.stderr), (0, "stale\n"))
                     self.assertIn("after.txt", r.stdout)
 
+    def test_a_block_with_no_known_sum_is_not_read(self):
+        """The table's first block is damaged, so nothing could prove what it covers: two reads each of the superblock
+        and both records, four of that block and one of each other table block, and none after them."""
+        path, image = self.tmp / "image", bytearray(self.fresh)
+        image[self.sb[TABLE] * BLOCK] ^= 1
+        path.write_bytes(image)
+        for number in itertools.count(1):
+            r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                               env={**os.environ, "WRONG": str(number), "HOW": str(path), "NO_DIRECT": "1"})
+            self.assertNotIn("before.txt", r.stdout)
+            if "wrong\n" not in r.stderr:
+                break
+        self.assertEqual(number - 1, 6 + 4 + self.sb[TABLE + 1] - 1)
+
     def test_any_one_read_may_go_wrong(self):
         """Each read the reader makes in turn: one added later that is not made again fails here."""
         path, before = self.tmp / "image", self.tmp / "before"

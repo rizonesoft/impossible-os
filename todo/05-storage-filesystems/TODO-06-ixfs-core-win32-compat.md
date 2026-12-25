@@ -250,6 +250,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] The new section 16 entry understates the superblock failure
   - P3, reconciliation pass at `baf3392ee`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:542-543`
   - Fixed: the kernel reads no more than the 512 bytes either, so that item is gone.
+- [x] A block no read can prove was read four times, one check could ask for the superblock sixteen times, a table block five times, and a scrub summed each block twice
+  - P2 twice and P3 twice, performance pass at `da5e2c8d3`
+  - Fixed: a block whose sum is lost is asked for once by the kernel and not at all by the host reader, the check judges the superblock inside its four reads, a failed group read counts as one of a table block's four, and a scrub uses the verdict of the read (`test_ixfs_a_bad_block_is_asked_for_four_times`, `test_a_block_with_no_known_sum_is_not_read`).
 
 ---
 
