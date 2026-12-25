@@ -21,6 +21,7 @@ A request that is still open or taken is followed whatever its age; --since leav
 """
 import argparse
 import datetime
+import functools
 import json
 import os
 import pathlib
@@ -35,21 +36,26 @@ import todo_fence  # noqa: E402
 BASE = pathlib.Path(os.environ.get("REQUEST_LEDGER_BASE") or ROOT.parent)
 START = "2026-12-16"                                   # the rule that a large request becomes a row began here
 OPEN_H, TAKEN_H, ADOPT_H, FINDING_H, BEGUN_H = 1, 24, 72, 24, 3              # one hour unread: on 2026-12-18 one waited nearly three unnoticed
-ID = re.compile(r"\b\d{16}-[0-9a-f]{6}\b")
+# An id is the time in microseconds, so it opens with 1 until 2033. A pattern that opens with a plain character is found
+# many times faster than one that opens with a boundary, and this one reads every roadmap of every project.
+ID = re.compile(r"1(?<!\w1)\d{15}-[0-9a-f]{6}\b")
 
 
 def when(stamp):
     return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
+@functools.lru_cache(maxsize=None)                      # a check asks for each post three times, and a store file never changes
 def head(path):
     """The `key: value` lines of one store file, to its first empty line."""
     out = {}
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not line:
-            break
-        key, _, value = line.partition(": ")
-        out[key.rstrip(":")] = value.strip()
+    with path.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            line = line.rstrip("\n")
+            if not line:
+                break
+            key, _, value = line.partition(": ")
+            out[key.rstrip(":")] = value.strip()
     return out
 
 
@@ -135,27 +141,44 @@ def ticked(text, section):
     return bool(row and row[1] == "x")
 
 
-def mentions(repo):
-    """message id -> [(file, section number, whether its row is ticked)] over a checkout's roadmap."""
+def mentions(repo, wanted=None):
+    """message id -> [(file, section number, whether its row is ticked)] over a checkout's roadmap, for the ids in WANTED
+    (None: every one). A file that names none of them is not split into sections: over 49 checkouts that was most of a
+    check's time, and on a busy PC the check ran past the recorder's limit (2026-12-25)."""
     out = {}
     for path in sorted(repo.glob("todo/*/TODO-*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
-        if not ID.search(text):
+        named = set(ID.findall(text))
+        if not (named if wanted is None else named & wanted):
             continue
+        rows = "\n".join(line for line in text.splitlines() if line.startswith("|"))
         # The shared splitter decides what a section is, and leaves out an example in a code fence.
         for section, _, lines in todo_fence.section_blocks(text, unmasked=True):
-            for ident in ID.findall("\n".join(lines)):
-                out.setdefault(ident, []).append((path.relative_to(repo).as_posix(), section, ticked(text, section)))
+            idents = [i for i in ID.findall("\n".join(lines)) if wanted is None or i in wanted]
+            done = bool(idents) and ticked(rows, section)
+            for ident in idents:
+                out.setdefault(ident, []).append((path.relative_to(repo).as_posix(), section, done))
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def history(repo, tip):
+    """Every commit of TIP, read once; empty when the checkout does not have it."""
+    return frozenset(git(repo, "rev-list", tip, "--").stdout.split())
+
+
 def has(repo, commit, tip):
+    if len(commit) == 40:
+        return commit in history(repo, tip)
     return git(repo, "merge-base", "--is-ancestor", commit, tip).returncode == 0
 
 
 def ledger(base, since, store=None):
+    head.cache_clear()                                 # each ledger reads the disk as it stands
+    history.cache_clear()
     reqs, lanes = requests(store or base / "Heliograph-signals/messages", since), checkouts(base)
-    notes = {lane: mentions(repo) for lane, repo in lanes.items() if repo.is_dir()}
+    wanted = {r["id"] for r in reqs}
+    notes = {lane: mentions(repo, wanted) for lane, repo in lanes.items() if repo.is_dir()}
     for r in reqs:
         owner = lanes.get(r["to"])
         rows = notes.get(r["to"], {}).get(r["id"], [])

@@ -245,3 +245,19 @@ def test_a_requested_section_left_for_newer_ones_is_named(world):
     assert roadmap(" ", "") == []
     assert roadmap(" ", "2026-12-17T06:00Z") == []
     assert roadmap(" ", "2026-12-17T10:00Z", "**Parked 2026-12-17:** waits") == []
+
+
+def test_a_roadmap_file_that_names_no_followed_request_is_not_taken_apart(world, monkeypatch):
+    """Taking 49 roadmaps apart was most of a check's time, and on a busy PC the check ran out of it (2026-12-25)."""
+    world.step("taken", "13:00")
+    world.row("SDK", " ")
+    other = "1797000000000009-abcdef"
+    (world.base / "SDK/todo/01-x/TODO-02-z.md").write_text(f"## 1. Else\n\n> **Requested-by:** x {other}\n")
+    split, seen = rl.todo_fence.section_blocks, []
+    monkeypatch.setattr(rl.todo_fence, "section_blocks", lambda text, **kw: seen.append(text) or split(text, **kw))
+    assert world.stage() == "planned"
+    assert len(seen) == 1 and ID in seen[0]
+
+
+def test_an_id_is_found_at_a_line_start_and_never_inside_a_longer_number():
+    assert rl.ID.findall(f"{ID}\n({ID}) 9{ID} x{ID} {ID}0") == [ID, ID]
