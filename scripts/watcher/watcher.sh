@@ -57,10 +57,12 @@ case "${1:-}" in
     [ "$up" -eq 124 ] && { echo "tmux did not answer within 10 s; $SESSION not started (status shows it later)" >&2; exit 1; }
     if [ "$up" -ne 0 ]; then
       # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
+      # Only the project's own MCP servers: the operator's connectors cost about 45,000 tokens and it uses none of them.
+      # An option must follow --mcp-config, which takes a list.
       # HELIO_AS: it works in the primary checkout, whose helio.conf names the run's lane, so without its own address every
       # message it sent was signed impossible/main and the answers went to the run (operator, 2026-12-18).
       P=$(Tb new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$ROOT" -e HELIO_AS=impossible/watcher \
-        "claude --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'" \
+        "claude --settings '{\"disableClaudeAiConnectors\":true}' --strict-mcp-config --mcp-config .mcp.json --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'" \
         \; set-environment -t "=$SESSION" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}')
       [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made, or tmux did not answer (it may already exist: status shows it); not started" >&2; exit 1; }
       # Recorded by the same tmux command that made the session, so there is no window for an unrecorded writer;

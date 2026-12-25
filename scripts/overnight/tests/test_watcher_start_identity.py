@@ -1,5 +1,6 @@
 """`watcher.sh start` gives the watcher its own Heliograph address. It works in the primary checkout, whose helio.conf
 names the run's lane: until 2026-12-18 its messages were signed impossible/main and their answers went to the run."""
+import json
 import os
 import pathlib
 import shlex
@@ -28,3 +29,10 @@ esac
     made = shlex.split((tmp_path / "made").read_text())
     command = next(i for i, a in enumerate(made) if a.startswith("claude "))
     assert "HELIO_AS=impossible/watcher" in [made[i + 1] for i, a in enumerate(made[:command]) if a == "-e"], made
+    # The project's own MCP servers only: the operator's connectors cost about 45,000 tokens in every context.
+    args = shlex.split(made[command])
+    assert json.loads(args[args.index("--settings") + 1]) == {"disableClaudeAiConnectors": True}
+    assert "--strict-mcp-config" in args
+    servers = args.index("--mcp-config")
+    assert args[servers + 1] == ".mcp.json" and args[servers + 2].startswith("--")   # it takes a list
+    assert args[-1] == "/loop /watch-lanes"

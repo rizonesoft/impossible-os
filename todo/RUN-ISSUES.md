@@ -8,6 +8,8 @@ Scheduled work is not kept here. On 2026-11-11 nine items moved to `00-infrastru
 
 ### Attended only: these edit the frozen launch files, which the run never touches
 
+- [ ] The run starts with the operator's own connectors, about 45,000 tokens it never uses
+  - In the claude branch of `run_launch` (`scripts/overnight/run-common.sh`) add, before `--dangerously-skip-permissions`: `--settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config --mcp-config .mcp.json`. Another option must follow `--mcp-config`, which takes a list. Artifacts and memory stay (cadence/oliver-grant 1798177173431914-ce31a6, checked there on Claude Code 2.1.358). Takes effect at the next start.
 - [ ] The run transcript grows about 50 MB a day and a restart resumes the same session id
   - `run_launch` in `scripts/overnight/run-common.sh` falls back to a fresh session only when the transcript file is missing. Done when a failed resume, or a transcript over a set size, starts a fresh session from the cursor.
 - [ ] Nothing restarts the heartbeat if it dies, and a busy session that ships nothing is never nudged

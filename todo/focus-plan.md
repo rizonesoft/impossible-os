@@ -77,6 +77,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
 | [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |    48 |
+| [ ]  | `D00 T02 §10` | CLAUDE.md and the Run's Skills Keep the Rules, History Moves      | none  |     7 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                | none  |     9 |
 | [ ]  | `D05 T06 §13` | Extents Past the Inode                                            | none  |     2 |
 | [ ]  | `D05 T06 §14` | Block Reference Counts and Snapshots                              | none  |     2 |
@@ -183,7 +184,6 @@ Two sections the old `0x800000` ceiling held back. Build them fresh from their s
 | [ ]  | `D00 T06 §63` | Finished Kernel Code That Nothing Switches On Is Found and Scheduled | none  |     5 |
 | [ ]  | `D00 T06 §62` | Every Deferred Item Found Without an Owner Gets One, or Is Done      | none  |     5 |
 | [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                              | none  |    11 |
-| [ ]  | `D00 T02 §10` | CLAUDE.md Under 50 KB                                                | none  |     5 |
 
 ## 7. The Windows 11 desktop base
 
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=e2bfe697439df8202f9714b48abdc72a5f20384346e63d931554bed6ea55703f -->
+<!-- track: end sha256=c40475e05d6f1c36e8ae253e70dbdd7566c64efde677094d0b652a0a2502147e -->

@@ -65,18 +65,18 @@ title: "TODO-02 -- AI Development System"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                      | Depends On | Status |
-| --- | :---: | ------------------------------------------------ | ---------- | :----: |
-| 💎  |   1   | Canonical ownership and source-of-truth map      | --         |  [x]   |
-| 💎  |   2   | Skill lifecycle, templates, and catalog rules    | §1         |  [x]   |
-| 💎  |   3   | Hook routing and policy contract                 | §1         |  [x]   |
-| 💎  |   4   | External-reviewer contract (Codex, Copilot)      | §1-§3      |  [x]   |
-| 💎  |   5   | MCP, permissions, and extension boundary         | §1, §3, §4 |  [x]   |
-| 💎  |   6   | `AGENTS.md` cross-tool pointer file              | §1, §4     |  [x]   |
-| 💎  |   7   | AI-assist commit disclosure policy               | §1         |  [x]   |
-| ⭐  |   8   | Autonomous-agent boundary policy                 | §4, §5     |  [x]   |
-| ⭐  |   9   | AI workflow regression suite                     | §1-§8      |  [x]   |
-| ⭐  |  10   | CLAUDE.md under 50 KB: rules stay, history moves | --         |  [ ]   |
+| ⭐  | Order | Deliverable                                                      | Depends On | Status |
+| --- | :---: | ---------------------------------------------------------------- | ---------- | :----: |
+| 💎  |   1   | Canonical ownership and source-of-truth map                      | --         |  [x]   |
+| 💎  |   2   | Skill lifecycle, templates, and catalog rules                    | §1         |  [x]   |
+| 💎  |   3   | Hook routing and policy contract                                 | §1         |  [x]   |
+| 💎  |   4   | External-reviewer contract (Codex, Copilot)                      | §1-§3      |  [x]   |
+| 💎  |   5   | MCP, permissions, and extension boundary                         | §1, §3, §4 |  [x]   |
+| 💎  |   6   | `AGENTS.md` cross-tool pointer file                              | §1, §4     |  [x]   |
+| 💎  |   7   | AI-assist commit disclosure policy                               | §1         |  [x]   |
+| ⭐  |   8   | Autonomous-agent boundary policy                                 | §4, §5     |  [x]   |
+| ⭐  |   9   | AI workflow regression suite                                     | §1-§8      |  [x]   |
+| ⭐  |  10   | CLAUDE.md and the three big skills keep the rules; history moves | --         |  [ ]   |
 
 > 💎 = parity work: mature engineering repos document ownership, automation rules, and policy boundaries.
 > ⭐ = exclusive work: Impossible OS can treat its AI workflow as a first-class subsystem with regression checks, not as untracked prompt folklore.
@@ -358,7 +358,7 @@ This is the refinement step: test the workflow itself.
 > **Verified:** 2026-04-19 | commit `3c348e47` | 5/5 items | build N/A (host-side tooling) | 12 check groups; 72 checks PASS, 0 FAIL
 > **Quality reviewed:** 2026-04-19 | Codex 2x (adversarial, quality) | 2H+4M+2L fixed, 0 open | scope: N/A (host-side bash regression pack)
 
-## 10. CLAUDE.md Under 50 KB
+## 10. CLAUDE.md and the Run's Skills Keep the Rules, History Moves
 
 **Release:** later
 
@@ -366,13 +366,19 @@ This is the refinement step: test the workflow itself.
 
 > **Requested-by:** the operator, 2026-12-23: "Do a full audit of the Impossible OS todo system, todo plan file, todo focus plan, mechanics, mechanisms, and systems and make sure they are optimal"
 
+> **Requested-by:** cadence/oliver-grant 1798177173431914-ce31a6, 2026-12-25: at most 180,000 tokens right after a compaction, no rule left out
+
+After a compaction the run stands at 290,000 of its 365,000 tokens, so it compacts about 42 times a day and forgets something each time. `CLAUDE.md` is about 31,000 of them and the skills `overnight-sequencer`, `implement-todo-section` and `review-todo-section` about 38,000.
+
 `CLAUDE.md` is 120 KB. Every session reads it, and so do the seven agents whose verdicts rest on it. Much of it is history: measurements, dates and incidents that explain a rule.
 
 - [ ] Move history, measurements and incidents to the docs page that owns each subject; the rule stays in one or two sentences with a link
+- [ ] The three skills keep each step and its rule; incidents, measurements and rare cases move to their `references/` files, read by the step that needs them
 - [ ] No rule is lost: list every rule before and after, and have the reviewer compare the two lists
-- [ ] The skills and scripts that quote or parse a heading of `CLAUDE.md` still find it (`scripts/test-ai-system.sh`)
-- [ ] Lint refuses `CLAUDE.md` over 50 KB, and names the largest section
-- [ ] Commit: `"docs: CLAUDE.md keeps the rules and links to the history"`
+- [ ] The skills and scripts that quote or parse a heading of `CLAUDE.md` still find it (`scripts/test-ai-system.sh`, `.claude/hooks/skill_step_map.py`)
+- [ ] Lint refuses `CLAUDE.md` over 50 KB or one of the three skills over its limit, and names the largest section
+- [ ] The first call after a compaction reads and writes at most 180,000 tokens together; answer cadence/oliver-grant with the figure
+- [ ] Commit: `"docs: CLAUDE.md and the run's skills keep the rules and link to the history"`
 
 **Test checkpoint:** `wc -c CLAUDE.md` is under 50,000, the rule lists match, and a fixture over the limit is refused.
 
