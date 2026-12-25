@@ -156,7 +156,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Fixed: the superblock and both journal records count once two reads of the device in a row agree (`test_one_stale_read_hides_no_commit`). Those reads go past the host's cache since the reconciliation on aecc9e068, below.
 - [x] [plan-delivery] An unverifiable root listing can still mount as C:
   - P2, completion pass at `34624b1e5`, `src/kernel/fs/ixfs/ixfs_format.c:510-524`
-  - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot goes to the other slot. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
+  - Fixed: a volume whose root folder's first block of names does not read is not taken as `C:` (`ixfs_mount_system`), so an A/B boot fails there and the loader goes back to the other slot on the next one. It still mounts read-only to be looked at, and one that loses a later block keeps the names before it (`IXFS: a table not loaded whole leaves fsck incomplete`).
 - [x] [plan-delivery] The host interoperability checkpoint uses a synthetic transaction
   - P3, completion pass at `34624b1e5`, `scripts/tests/test_ixfs_host_tools.py:69-97`
   - Fixed: every healthy smoke boot has the host reader read `C:` as the kernel left it, and a boot that shuts down has to leave a commit it finds (`host_reader_check` in `scripts/test-smoke.sh`).
@@ -205,6 +205,13 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Failure to open the direct handle silently disables independent reads
   - P2, reconciliation pass at `58d2e4d84`, `tools/ixfs-mount/ixfs-disk.c:115-121`
   - Fixed: only EINVAL, a file system without direct reads, leaves the image open without that handle (`test_no_direct_handle_is_a_failure_unless_there_are_no_direct_reads`).
+
+- [x] A bitmap matching the self-entry still passes root validation
+  - P2, reconciliation pass at `19c359521`, `src/kernel/fs/ixfs/ixfs_ops.c:705-708`
+  - Fixed: the block of the root's first names lies in the data area. The test gives the block map the very bytes of the root's entry.
+- [x] The completion record promises immediate A/B fallback
+  - P3, reconciliation pass at `19c359521`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:159`
+  - Fixed: the record and the comment on `ixfs_mount_system` say that this boot fails and the next one goes back.
 
 ---
 

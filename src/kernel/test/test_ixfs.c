@@ -11253,6 +11253,7 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             struct ixfs_inode *root = ixfs_mc_inode(&m, IXFS_ROOT_INODE);
             const struct ixfs_inode sound = *root;
             int empty, one, file, none, map, later, huge;
+            uint8_t bits[sizeof(struct ixfs_dir_entry)], *map_block;
 
             root->i_size = 0;
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
@@ -11268,9 +11269,13 @@ static void test_ixfs_fsck_partial_table_is_incomplete(void)
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             none = ixfs_mount_system(vol, &d);
             *root = sound;
+            map_block = m.data + (uint64_t)ixfs_mc_sb(&m)->s_bitmap_start * IXFS_BLOCK_SIZE;
+            __builtin_memcpy(bits, map_block, sizeof(bits));
+            __builtin_memcpy(map_block, ixfs_mc_dirent(&m, 0), sizeof(bits));    /* its bits spell the root's entry */
             root->i_extents[0].e_start = ixfs_mc_sb(&m)->s_bitmap_start;
             ixfs_mc_seal(&m, (struct ixfs_volume *)0);
             map = ixfs_mount_system(vol, &d);
+            __builtin_memcpy(map_block, bits, sizeof(bits));
             root->i_extents[0].e_count = 1;
             root->i_extents[1] = sound.i_extents[0];        /* the names, behind a block that holds none */
             root->i_extents[1].e_count = 1;

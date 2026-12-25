@@ -704,6 +704,7 @@ int ixfs_root_lists(struct ixfs_volume *vol)
 
     return (root->inode.i_mode & IXFS_S_TYPEMASK) == IXFS_S_DIR &&
            ixfs_dir_entries(&root->inode) >= 2u &&              /* itself and its parent */
+           ixfs_get_block(vol, &root->inode, 0) >= vol->sb.s_data_start &&          /* no map or table */
            ixfs_name_scan(vol, root, ".", vol->blk_buf, &slot) == 1 && slot == 0u &&
            ((const struct ixfs_dir_entry *)vol->blk_buf)[0].d_inode == IXFS_ROOT_INODE;
 }
