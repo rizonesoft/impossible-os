@@ -54,6 +54,7 @@ BOOT_PATHS = (
     "scripts/lib/boot-conf-lock.sh", "scripts/uki-pack.sh", "scripts/stage-esp-loader.sh",
     "scripts/sign-efi.sh", "scripts/secure-boot/", "scripts/extract-shim-ca.sh",
     "tools/BOOTX64", "tools/uefi-varstore/", "tools/boot-header-tests/",
+    "tools/ixfs-mount",                      # the smoke test builds it and reads C: with it
 )
 # The never-narrow set (operator, 2026-12-05, todo/answers.md Q115): product code where a missed defect costs most
 # (kernel and boot, memory management, storage and filesystems, security and crypto, SMP, the graphics drivers under
