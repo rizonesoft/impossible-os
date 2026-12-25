@@ -851,6 +851,10 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - P3, round 4 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/vfs.c:1103`; no hive path ends in a separator
 - [ ] A name found through an index that stops at a bad block is read once, and building a folder's index needs one block buffer, not two
   - P3, performance pass 6 of 02-kernel-core/TODO-14 §17, `src/kernel/fs/ixfs/ixfs_ops.c`: the lookup rereads the block the build just read, and holds its own buffer while the build takes another
+- [ ] A FAT scan with one sector left in its pass asks for no run of memory (`fat32_fat_scan_entry`; P3 of section 26's performance pass at `d9a1bbc51`)
+  - The number of sectors is cut to what is left before the 16 pages are asked for; test: the last of three sectors is read with no run allocated
+- [ ] A replace stores the removal of the source's name with one device sync, not two (`fat32_write.c`; P3 of the same pass)
+  - The clean-up of its long name is told that the removal is stored; where the first sync was skipped it still makes its own
 - [ ] Creating a file reads the same large directory three times
   - The lookup, the short-name claims (`fat32_generate_sfn`) and the free slots (`fat32_find_free_dir_slots`) each walk it. One validated walk collects all three.
   - Done when creating an absent name in a full 2 MiB directory reads each of its sectors in one walk, counted by a test. From the performance pass of section 26.

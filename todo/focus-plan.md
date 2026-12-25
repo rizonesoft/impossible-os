@@ -149,7 +149,7 @@ The rest of what the relocation work uncovered in the native services: signature
 | :--: | ------------- | -------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D02 T12 §53` | Review follow-up 5: Native signatures of the file services           | none  |     6 |
 | [/]  | `D05 T02 §8`  | NTFS damage, growth and recovery                                     | none  |    27 |
-| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it | none  |    11 |
+| [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it | none  |    13 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors            | none  |     8 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters        | none  |    14 |
 | [ ]  | `D05 T04 §27` | Names and paths as long as Windows allows                            | none  |    12 |
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=d2baca8a3f0fd85f6aa5cae7cde387edaab589c6db4e492d63b7c1a9db0ece53 -->
+<!-- track: end sha256=efae7646d1ace5f92681c5452d0893fed377a6ab010c7b8722a58cc7542e436c -->
