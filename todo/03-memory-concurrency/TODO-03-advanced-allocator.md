@@ -893,6 +893,9 @@ Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Reg
 - [ ] Early production growth reports remain pending after queue creation
   - P2, round pass at `ea7110283`, `src/kernel/main/boot_desktop.c:170-177`
   - Recommendation: Have the owning main lane publish sys_wq with release semantics and flush the production reporter immediately after successful creation. Verify delivery without additional growth.
+- [ ] The timed-wait test tells a late wake from a host that gave the guest no time
+  - `test_pressure_blocking_alloc_and_psi` (`src/kernel/test/test_pressure.c`): both 48 ms bounds on the 40 ms wait fail when the host is busy and pass when it is not.
+  - Done when the time the guest did not run is measured and left out, a wake one 64 Hz tick late still fails, and the idle CPU is still idle during the wait.
 
 ---
 

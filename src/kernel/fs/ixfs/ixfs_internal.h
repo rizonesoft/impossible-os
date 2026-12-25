@@ -452,9 +452,17 @@ static inline void ixfs_vol_unlock(struct ixfs_volume *vol)
     mutex_unlock(&vol->vol_mutex);
 }
 
+#ifdef KERNEL_TESTS
+extern uint32_t ixfs_test_now;      /* what ixfs_now gives; 0 = the clock */
+#endif
+
 /* The time a file's stamps record: Unix seconds, as the VFS and the NT layer read them. */
 static inline uint32_t ixfs_now(void)
 {
+#ifdef KERNEL_TESTS
+    if (ixfs_test_now != 0)
+        return ixfs_test_now;
+#endif
     const uint64_t t = filetime_to_unix_seconds(KeQuerySystemTime());
 
     return t > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)t;

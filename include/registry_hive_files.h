@@ -132,6 +132,8 @@ void registry_test_hive_new_no_memory(void);
 /* Of the reads of a hive file from now, the NTH gives a wrong byte at AT, or its last when it is
  * shorter; 0 for none. How many were left to go: 0 when the one set before happened. */
 uint32_t registry_test_hive_misread(uint32_t nth, uint32_t at);
+/* The time every save writes into its hive; 0 = the clock. */
+void registry_test_hive_time(uint64_t t);
 /* The read registry_test_hive_misread names gives, for its first 512 bytes, the SECTOR here and no
  * wrong byte: what the disk held before. NULL to end that. */
 void registry_test_hive_misread_as(const uint8_t *sector);

@@ -3947,6 +3947,13 @@ uint32_t registry_test_unlocked_reads(void)
 {
     return __atomic_exchange_n(&s_unlocked_reads, 0u, __ATOMIC_SEQ_CST);
 }
+
+static uint64_t s_test_hive_time;
+
+void registry_test_hive_time(uint64_t t)
+{
+    s_test_hive_time = t;
+}
 #endif
 
 /* The tree at ROOT as a hive file, into IMG: 0, or -1 with nothing to free.
@@ -4015,7 +4022,11 @@ static int hive_snapshot(const reg_key_t *root, const char *filepath, hive_image
     hdr = hive_image_header(img);
     hdr->magic        = HIVE_MAGIC;
     hdr->version      = HIVE_VERSION;
+#ifdef KERNEL_TESTS
+    hdr->timestamp    = s_test_hive_time ? s_test_hive_time : uptime_ns();
+#else
     hdr->timestamp    = uptime_ns();
+#endif
     hdr->total_keys   = ser.keys;
     hdr->total_values = ser.values;
     hdr->data_offset  = HIVE_HEADER_SIZE;

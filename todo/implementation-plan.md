@@ -671,7 +671,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                                  | none       |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                                | none       |    10 |
 | [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression                          | none       |    59 |
-| [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression        | none       |     3 |
+| [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression        | none       |     4 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                                         | none       |    10 |
 | [ ]  | `D03 T03 §18` | Per-Processor Free-Page Caches                                                                       | none       |     5 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                              | none       |     8 |

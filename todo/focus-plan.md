@@ -383,7 +383,7 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                         | none  |    10 |
 | [x]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                           | none  |    35 |
 | [ ]  | `D03 T03 §16` | Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression                   | none  |    59 |
-| [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |     3 |
+| [ ]  | `D03 T03 §17` | Review follow-up: Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Regression | none  |     4 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                                  | none  |    10 |
 | [ ]  | `D03 T03 §18` | Per-Processor Free-Page Caches                                                                | none  |     5 |
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                       | none  |     8 |
@@ -528,4 +528,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=c40475e05d6f1c36e8ae253e70dbdd7566c64efde677094d0b652a0a2502147e -->
+<!-- track: end sha256=52a2a0416ea20b56ccae48a1b81325656800a855955d59ef3d1eabee609027ae -->

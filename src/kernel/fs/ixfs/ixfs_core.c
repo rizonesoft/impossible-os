@@ -5,6 +5,10 @@
 #include "ixfs_internal.h"
 #include "kernel/kchecksum.h"
 
+#ifdef KERNEL_TESTS
+uint32_t ixfs_test_now;
+#endif
+
 /* --- Internal: string helpers --- */
 
 void ixfs_strcpy(char *dst, const char *src, uint32_t max)
