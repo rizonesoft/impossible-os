@@ -140,6 +140,25 @@ static int ixfs_layout(struct ixfs_superblock *sb, uint64_t total)
     return 1;
 }
 
+/* The whole checksum table to the disk, neighbours together. */
+static int ixfs_format_table(struct ixfs_volume *vol)
+{
+    const uint32_t blocks = vol->sb.s_checksum_blocks;
+    uint8_t *run = (uint8_t *)ixfs_table_alloc(IXFS_IO_BLOCKS * IXFS_BLOCK_SIZE);
+    uint32_t i, n = 0;
+    int rc = run ? 0 : -1;
+
+    for (i = 0; rc == 0 && i < blocks; i++) {
+        ixfs_checksum_image(vol, i, run + (uint64_t)n++ * IXFS_BLOCK_SIZE);
+        if (n == IXFS_IO_BLOCKS || i + 1u == blocks) {
+            rc = ixfs_run_io(vol, vol->sb.s_checksum_start + i + 1u - n, n, run, 1);
+            n = 0;
+        }
+    }
+    ixfs_table_free(run, IXFS_IO_BLOCKS * IXFS_BLOCK_SIZE);
+    return rc;
+}
+
 /* Everything but the superblock, through the cache: a crash before the last
  * step leaves a device no mount takes for a volume. */
 static int ixfs_format_blocks(struct ixfs_volume *vol)
@@ -189,12 +208,7 @@ static int ixfs_format_blocks(struct ixfs_volume *vol)
     if (ixfs_write_block(vol, sb->s_data_start, vol->blk_buf) != 0)
         return -1;
 
-    for (i = 0; i < sb->s_checksum_blocks; i++) {
-        ixfs_checksum_image(vol, i, vol->blk_buf);
-        if (ixfs_disk_write(vol, sb->s_checksum_start + i, vol->blk_buf) != 0)
-            return -1;
-    }
-    return ixfs_cache_flush(vol) == 0 && blkdev_sync(vol->dev) == 0 ? 0 : -1;
+    return ixfs_format_table(vol) == 0 && ixfs_cache_flush(vol) == 0 && blkdev_sync(vol->dev) == 0 ? 0 : -1;
 }
 
 /* Format `dev` as IXFS, building the volume in `vol`, which is not
@@ -621,7 +635,7 @@ static void ixfs_scrub_table(struct ixfs_volume *vol, uint32_t *buf, struct ixfs
             continue;
         reads = 0;
         do
-            bad = ixfs_checksum_block_read(vol, bi, buf, &crc);
+            bad = ixfs_checksum_block_read(vol, bi, buf, &crc, 0);
         while (bad == 0 && crc != vol->checksum_crc[bi] && ++reads < IXFS_READS_MAX);
         if (bad < 0) {
             res->unreadable++;

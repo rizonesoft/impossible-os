@@ -199,10 +199,12 @@ static int bitmap_test(uint32_t block)
 
 static uint32_t alloc_block(void)
 {
+    static uint32_t next;       /* no block is ever freed: none below it is free */
     uint32_t i;
-    for (i = g_sb.s_data_start; i < (uint32_t)g_sb.s_total_blocks; i++) {
+    for (i = next > g_sb.s_data_start ? next : g_sb.s_data_start; i < (uint32_t)g_sb.s_total_blocks; i++) {
         if (!bitmap_test(i)) {
             bitmap_set(i);
+            next = i + 1;
             g_sb.s_free_blocks--;
             return i;
         }

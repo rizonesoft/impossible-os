@@ -21,8 +21,6 @@
 #include "kernel/sched/event.h"
 #include "kernel/sched/sched.h"
 
-#define IXFS_IO_BLOCKS 16u          /* 64 KiB: what the smallest driver takes at once */
-
 /* --- Slots --- */
 
 static uint8_t *ixfs_slot_data(const struct ixfs_volume *vol, uint32_t i)
@@ -222,7 +220,7 @@ static uint32_t ixfs_area_start(const struct ixfs_volume *vol, uint32_t seq)
 }
 
 /* `n` blocks from `block` on, in turns a driver takes. */
-static int ixfs_run_io(struct ixfs_volume *vol, uint32_t block, uint32_t n, uint8_t *buf, int write)
+int ixfs_run_io(struct ixfs_volume *vol, uint32_t block, uint32_t n, uint8_t *buf, int write)
 {
     const uint32_t spb = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
 
@@ -281,7 +279,7 @@ static uint32_t ixfs_count_owed(const struct ixfs_volume *vol)
 static uint32_t ixfs_stage(struct ixfs_volume *vol, uint32_t seq, struct ixfs_superblock *sb)
 {
     struct ixfs_journal_desc *d = (struct ixfs_journal_desc *)vol->j.stage;
-    uint32_t i, n = 0;
+    uint32_t i, left, n = 0;
     uint8_t *b;
 
     __builtin_memset(d, 0, sizeof(*d));
@@ -299,9 +297,10 @@ static uint32_t ixfs_stage(struct ixfs_volume *vol, uint32_t seq, struct ixfs_su
         ixfs_checksum_update(vol, vol->sb.s_bitmap_start + i, b);
         ixfs_stage_done(vol, &n, vol->sb.s_bitmap_start + i);
     }
-    for (i = 0; vol->checksum_ndirty != 0 && i < vol->sb.s_checksum_blocks; i++) {
+    for (i = 0, left = vol->checksum_ndirty; left != 0 && i < vol->sb.s_checksum_blocks; i++) {
         if (!((vol->checksum_dirty[i / 8u] >> (i % 8u)) & 1u))
             continue;
+        left--;
         ixfs_checksum_image(vol, i, ixfs_stage_block(vol, n));
         ixfs_stage_done(vol, &n, vol->sb.s_checksum_start + i);
     }
@@ -403,7 +402,9 @@ int ixfs_commit(struct ixfs_volume *vol)
     j->seq = seq;
     vol->sb = sb;
     vol->sb_written = sb;
-    __builtin_memcpy(j->committed, vol->block_bitmap, vol->bitmap_bytes);
+    for (i = 0; i < vol->sb.s_bitmap_blocks; i++)
+        if ((vol->bitmap_dirty[i / 32u] >> (i % 32u)) & 1u)
+            ixfs_bitmap_image(vol, i, j->committed + (uint64_t)i * IXFS_BLOCK_SIZE);
     __builtin_memset(vol->bitmap_dirty, 0, sizeof(vol->bitmap_dirty));
     __builtin_memset(vol->checksum_dirty, 0, (vol->sb.s_checksum_blocks + 7u) / 8u);
     vol->checksum_ndirty = 0;

@@ -39,17 +39,23 @@ int ixfs_disk_read_block(ixfs_disk_ctx_t *disk, uint32_t block, void *buf)
 
 /* --- Volume operations --- */
 
-/* CRC32C (Castagnoli), as the kernel's ixfs_crc32c. */
+/* CRC32C (Castagnoli), as the kernel's ixfs_crc32c. ixfs_open() fills the table with its
+ * first sum, before a mount has a second thread. */
 static uint32_t crc32c(const void *data, uint32_t len)
 {
+    static uint32_t table[256];
     const uint8_t *p = data;
     uint32_t crc = 0xFFFFFFFFu;
 
-    while (len--) {
-        crc ^= *p++;
+    for (uint32_t i = 0; table[255] == 0 && i < 256; i++) {
+        uint32_t c = i;
+
         for (int k = 0; k < 8; k++)
-            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
+            c = (c >> 1) ^ (0x82F63B78u & (0u - (c & 1u)));
+        table[i] = c;
     }
+    while (len--)
+        crc = (crc >> 8) ^ table[(crc ^ *p++) & 0xFFu];
     return ~crc;
 }
 
@@ -312,7 +318,7 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
         const struct ixfs_dir_entry *de;
 
         disk_block = ixfs_extent_lookup(dir_inode, blk_idx);
-        if (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0) {
+        if (blk_off == 0 && (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0)) {
             rc = -1;
             i = last_of_block(i);
             continue;
@@ -362,7 +368,7 @@ uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
         const struct ixfs_dir_entry *de;
 
         disk_block = ixfs_extent_lookup(dir_inode, blk_idx);
-        if (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0)
+        if (blk_off == 0 && (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0))
             return IXFS_LOOKUP_ERROR;
 
         de = (const struct ixfs_dir_entry *)(block_buf + blk_off);

@@ -165,6 +165,7 @@ static int ixfs_fuse_open(const char *path, struct fuse_file_info *fi)
     if (ixfs_read_inode(g_vol, ino, &inode) != 0)
         return -EIO;
 
+    fi->fh = ino;       /* nothing here changes the volume: a read needs no second walk of the path */
     return (fi->flags & O_ACCMODE) == O_RDONLY ? 0 : -EROFS;
 }
 
@@ -172,16 +173,11 @@ static int ixfs_fuse_read(const char *path, char *buf, size_t size,
                           off_t offset, struct fuse_file_info *fi)
 {
     struct ixfs_inode inode;
-    uint32_t ino;
     int64_t n;
 
-    (void)fi;
+    (void)path;
 
-    ino = resolve_path(path);
-    if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
-        return ino == 0 ? -ENOENT : -EIO;
-
-    if (ixfs_read_inode(g_vol, ino, &inode) != 0)
+    if (ixfs_read_inode(g_vol, (uint32_t)fi->fh, &inode) != 0)
         return -EIO;
 
     n = ixfs_read_data(g_vol, &inode, (uint64_t)offset, buf, (uint64_t)size);

@@ -259,8 +259,9 @@ static int ixfs_write_part(struct vfs_node *node, uint32_t offset,
             disk_block = ixfs_cow_block(vol, &v->inode, blk_index, disk_block);
             if (disk_block == 0)
                 break;
-            /* Read existing block for partial writes */
-            if (ixfs_read_block(vol, disk_block, data_buf) != 0)
+            /* What the write leaves of the block stays: one it replaces whole is not read. */
+            if ((blk_offset != 0 || size - bytes_written < IXFS_BLOCK_SIZE) &&
+                ixfs_read_block(vol, disk_block, data_buf) != 0)
                 break;
         }
 
@@ -324,12 +325,14 @@ static int ixfs_file_write(struct vfs_node *node, uint32_t offset, uint32_t size
         return -1;                      /* past the last 32-bit offset it would start over at 0 */
     while (done < size) {               /* a write of no byte changes neither EOF nor times */
         const uint32_t at = offset + done;
-        uint32_t n = part * IXFS_BLOCK_SIZE - at % IXFS_BLOCK_SIZE;
+        uint32_t n = part * IXFS_BLOCK_SIZE - at % IXFS_BLOCK_SIZE, blocks;
         int rc;
 
         if (n > size - done)
             n = size - done;
-        if (ixfs_op_begin(vol, part + 2u, part + 2u) != 0)
+        /* The blocks it touches, the inode, and one a file grows out of or whose end it clears. */
+        blocks = (at % IXFS_BLOCK_SIZE + n + IXFS_BLOCK_SIZE - 1u) / IXFS_BLOCK_SIZE + 2u;
+        if (ixfs_op_begin(vol, blocks, blocks) != 0)
             return done ? (int)done : -1;
         rc = ixfs_write_part(node, at, n, size - done - n, buffer + done);
         if (ixfs_op_end(vol, rc > 0) != 0)

@@ -415,12 +415,11 @@ uint32_t ixfs_checksum_block_crc(uint32_t *entries, uint32_t bi)
 }
 
 /* Read block BI of the table, its last entry then spent: 0 when it meets its own sum, 1 when no
- * read did, -1 when it cannot be read (ixfs_disk_read_sound). *CRC gets the sum of the bytes. */
-int ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc)
+ * read did, -1 when it cannot be read (ixfs_disk_read_sound). *CRC gets the sum of the bytes.
+ * READS of its IXFS_READS_MAX the caller has already made. */
+int ixfs_checksum_block_read(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, uint32_t *crc, uint32_t reads)
 {
-    uint32_t reads;
-
-    for (reads = 0; reads < IXFS_READS_MAX; reads++) {
+    for (; reads < IXFS_READS_MAX; reads++) {
         uint32_t stored;
 
         if (ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, entries) != 0)
@@ -439,6 +438,22 @@ uint32_t ixfs_checksum_table_crc(const struct ixfs_volume *vol)
     return ixfs_crc32c(vol->checksum_crc, vol->sb.s_checksum_blocks * (uint32_t)sizeof(uint32_t));
 }
 
+/* Block BI of the table, as a read of several gave it in ENTRIES (`got`), else read now. As
+ * ixfs_checksum_block_read; an older version has no sum of its own to meet. */
+static int ixfs_checksum_block_take(struct ixfs_volume *vol, uint32_t bi, uint32_t *entries, int got)
+{
+    if (vol->sb.s_version < 3u)
+        return got ? 0 : ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, entries);
+    if (got) {
+        const uint32_t stored = entries[IXFS_CSUMS_PER_BLOCK];
+
+        vol->checksum_crc[bi] = ixfs_checksum_block_crc(entries, bi);
+        if (vol->checksum_crc[bi] == stored)
+            return 0;
+    }
+    return ixfs_checksum_block_read(vol, bi, entries, &vol->checksum_crc[bi], got ? 1u : 0u);
+}
+
 /* Read the table until its blocks make the one the superblock names, at most
  * IXFS_READS_MAX times: a block that meets its own sum may be an older one, read
  * wrong once. -1 when a block of it cannot be read or, in version 3, does not
@@ -448,14 +463,14 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
 {
     const uint32_t start = vol->sb.s_checksum_start, per = ixfs_csums_per_block(&vol->sb);
     const int own = vol->sb.s_version >= 3u;
-    uint32_t *entries;
+    uint8_t *run;
     uint32_t bi, reads = 0;
-    int rc, stale, bad;
+    int rc, stale, got = 0;
 
     if (start == 0 || ixfs_checksum_alloc(vol) != 0)
         return -1;
-    entries = (uint32_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!entries) {
+    run = (uint8_t *)ixfs_table_alloc(IXFS_IO_BLOCKS * IXFS_BLOCK_SIZE);
+    if (!run) {
         ixfs_checksum_free(vol);
         return -1;
     }
@@ -465,13 +480,15 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
          * which no block matches: what cannot be checked is not read. */
         for (bi = 0; bi < vol->sb.s_checksum_blocks && (rc == 0 || own); bi++) {
             const uint64_t base = (uint64_t)bi * per;
+            const uint32_t at = bi % IXFS_IO_BLOCKS, more = vol->sb.s_checksum_blocks - bi;
+            uint32_t *entries = (uint32_t *)(run + (uint64_t)at * IXFS_BLOCK_SIZE);
             uint64_t n = base < vol->checksum_count ? vol->checksum_count - base : 0;
 
             if (n > per)
                 n = per;
-            bad = own ? ixfs_checksum_block_read(vol, bi, entries, &vol->checksum_crc[bi])
-                      : ixfs_disk_read(vol, start + bi, entries);
-            if (bad != 0) {
+            if (at == 0)
+                got = ixfs_run_io(vol, start + bi, more < IXFS_IO_BLOCKS ? more : IXFS_IO_BLOCKS, run, 0) == 0;
+            if (ixfs_checksum_block_take(vol, bi, entries, got) != 0) {
                 rc = -1;
                 __builtin_memset(vol->checksum_table + base, 0, n * sizeof(uint32_t));
                 continue;
@@ -481,7 +498,7 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
         /* Every block is sound and the whole is another table: one is an older one, and nothing says which. */
         stale = rc == 0 && own && ixfs_checksum_table_crc(vol) != vol->sb.s_table_crc;
     } while (stale && ++reads < IXFS_READS_MAX);
-    kfree(entries);
+    ixfs_table_free(run, IXFS_IO_BLOCKS * IXFS_BLOCK_SIZE);
     if (stale)
         rc = -1;
     if (rc != 0) {

@@ -56,6 +56,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | ⭐  |  13   | §13 Extents past the inode -- a file grows past four runs                              | §1                                                             |  [ ]   |
 | ⭐  |  14   | §14 Block reference counts and snapshots                                               | §1                                                             |  [ ]   |
 | ⭐  |  15   | §15 Space a crash leaked is given back                                                 | §1                                                             |  [ ]   |
+| ⭐  |  16   | §16 File data moves in runs: one request for sixteen blocks, and a scrub that lets others in| §1                                                             |  [ ]   |
 
 > §2 (v3 inode), §3 (case-insensitive paths in-filesystem), §9 (object IDs), and §10 (v3 format tool) are `⭐` exclusive: no Linux native filesystem offers an in-kernel, casefold-at-lookup, Win32-compatible ADS+SD+EA+ObjectID-aware filesystem that is also the system volume. NTFS on Windows comes closest, but is closed-source and not redesignable. IXFS v3 is purpose-built for the Win32 semantic surface.
 
@@ -147,6 +148,10 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] ixfs_read_superblock returns success when ixfs_disk_read_twice never gets two matching reads
   - Round 11; fixed in `bcb4c3667`: such a superblock is not mounted (`IXFS: a superblock that never agrees`).
 - [x] Round 11: the kernel and the host reader share the rule for which blocks have a checksum (`ixfs_block_has_checksum`)
+- [x] Performance pass at `c35456bbf`: a write reserves room for the blocks it touches, and reads no block it replaces whole (`IXFS: a small write costs what it changes`)
+- [x] Performance pass: a commit copies only the bitmap blocks that changed, and stops at the last changed table block
+- [x] Performance pass: the checksum table is read and formatted sixteen blocks to a request (`IXFS: the checksum table is read in runs`)
+- [x] Performance pass: the host reader sums by table, reads a folder block once, and a mounted file is found once, at its open; `mkfs-ixfs` does not search again for its next free block
 - [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
 **Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data (a rename that replaces is section 12), with the unsynced writes before the cut kept, lost, reordered and torn at a sector. The same cuts are made after a failed and retried write into a journal area, during a recovery and during a mount repair. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it: the one before for every cut before the commit record is written, the one after for every cut past that record's flush, and between the two whichever the disk kept, whichever area is in use. A second overwrite of a new block that fails, with its cache slot evicted first, leaves the first overwrite's bytes after a flush and a remount. A mount after a finished commit replays nothing. One wrong byte in each kind of block fails the read and the next read of it, and what was owed is on the disk. An older copy of a checksum block mounts read-only, and a read error or a damaged record in the journal replays nothing. A version 2 volume mounts read-only, a volume `mkfs-ixfs` made passes the kernel's check, and the host tool reads one the kernel wrote. Test on: QEMU TCG, QEMU KVM, bare metal.
@@ -426,6 +431,31 @@ A volume written before the redo journal can hold space nothing owns.
 - [ ] Commit: `"ixfs: recovery gives back space nothing owns"`
 
 **Test checkpoint:** a volume with each kind of leak is repaired, its free counts match its bitmap, and the found folder holds every inode that had data. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 16. File Data Moves in Runs
+
+**Release:** 1
+
+> **Spawned-by:** §1 (review)
+
+> **User impact:** copying or opening a large file is slower than on Windows or Linux: every 4 KiB is a request of its own, and a scrub stops every other user of the volume until it ends.
+
+The performance pass of section 1 at `c35456bbf` counted these; the journal already writes in runs (`ixfs_run_io`).
+
+- [ ] A sequential read asks for up to sixteen neighbouring blocks at once, checks each, and copies it straight to the caller (`ixfs_file_read`)
+  - A 1 GiB file takes 262,144 requests today and 16,384 then; what the journal holds still comes first, and holes and a read that ends early answer as before.
+- [ ] New data leaves the cache in runs of neighbouring blocks, at an eviction and at a commit (`ixfs_cache_flush`)
+  - A run that fails stays owed, and data still reaches the disk before the journal names it.
+- [ ] A live scrub reads runs of blocks in use and lets other callers in between them (`ixfs_scrub_live`)
+- [ ] Listing a folder reads each of its blocks once, not from the first entry again for each index (`ixfs_readdir_into`)
+- [ ] `mkfs-ixfs` streams its source files and writes only what it filled of a new image, with the superblock last as today
+- [ ] Smaller costs: the check's per-block counts only over the span the disk keeps, the group scan by words, one checksum for a journaled block
+  - And one budget of four reads for a block where retries nest: a journal record can get 16 (`ixfs_journal_recover`).
+- [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
+
+**Test checkpoint:** the device requests of a 1 MiB read, a 1 MiB append and a listing of 254 files on a RAM volume are counted and bounded; a cut at each write of the append still mounts as before or after a commit. Test on: QEMU TCG, QEMU KVM, bare metal.
 
 ---
 

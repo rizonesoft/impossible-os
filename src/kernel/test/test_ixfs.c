@@ -2275,6 +2275,8 @@ struct ixfs_mc_disk {
     uint64_t  tear_from, tear_to; /* the next write in these sectors fails with its first half landed; once */
     uint64_t *changed;           /* a bit for each block written, IXFS_MC_SET words; NULL = not wanted. With it,
                                   * `synced` and the disk differ in those blocks only */
+    uint32_t  asks;              /* read requests, and those that take in block `watch` */
+    uint32_t  watch, watched;
     struct ixfs_mc_log *log;     /* the writes that land are kept here, in order; NULL = not wanted */
 };
 
@@ -2358,6 +2360,8 @@ static int ixfs_mc_read(uint64_t lba, uint32_t count, void *buf, void *data)
     struct ixfs_mc_disk *m = (struct ixfs_mc_disk *)data;
     uint64_t first = lba / 8u, last = (lba + count - 1u) / 8u;
 
+    m->asks++;
+    m->watched += first <= m->watch && m->watch <= last;
     if (lba + count > (uint64_t)m->blocks * 8u)
         return -1;
     if (m->bad_block != 0 && first <= m->bad_block && m->bad_block <= last)
@@ -4426,6 +4430,134 @@ static void test_ixfs_tables_of_a_large_volume(void)
     TEST_ASSERT_EQ(asked, 0u, "nothing is asked of the heap");
     TEST_ASSERT(sums == 0 && counts == 0, "and the tables are there");
     TEST_ASSERT_EQ(bad, 0u, "each apart from the others");
+}
+
+static void ixfs_mc_evict(struct ixfs_volume *vol, uint32_t block);
+
+/* A write asks for the room its blocks need: twelve of one byte, each in another block, fit one
+ * transaction of a small volume. A block replaced whole is not read first, and after a commit the
+ * journal's copy of the bitmap is the one in memory. */
+static void test_ixfs_small_write_costs_what_it_changes(void)
+{
+    enum { BLOCKS = 12 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(buf, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    struct vfs_node *f;
+    uint32_t writes = 0, i, small = 0, syncs, whole_reads, part_reads;
+    int fresh, err = 0, bitmap, whole, part, back;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    fresh = ixfs_mc_fresh(vol, &d, &m, 0);
+    if (fresh == 0)
+        fresh = ixfs_mc_mount(vol, &d, &m, &writes);
+    TEST_ASSERT_EQ(fresh, 0, "a volume");
+    if (fresh != 0) {
+        ixfs_mc_release(vol);
+        return;
+    }
+    __builtin_memset((void *)buf, 0x31, IXFS_BLOCK_SIZE);
+    f = ixfs_dir_ops.create_node(ixfs_mc_root(vol), "f", VFS_FILE, &err);
+    for (i = 0; f && i < BLOCKS; i++)
+        small += (uint32_t)(f->ops->write(f, i * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, (uint8_t *)buf) == IXFS_BLOCK_SIZE);
+    TEST_ASSERT_EQ(small, BLOCKS, "a file of twelve blocks");
+    TEST_ASSERT_EQ(ixfs_commit(vol), 0, "committed");
+    bitmap = __builtin_memcmp(vol->j.committed, vol->block_bitmap, vol->bitmap_bytes);
+    TEST_ASSERT_EQ(bitmap, 0, "the journal's bitmap follows the commit");
+    if (small != BLOCKS) {
+        ixfs_mc_release(vol);
+        return;
+    }
+    syncs = m.syncs;
+    for (i = 0, small = 0; i < BLOCKS; i++)
+        small += (uint32_t)(f->ops->write(f, i * IXFS_BLOCK_SIZE + 7u, 1u, (uint8_t *)"x") == 1);
+    syncs = m.syncs - syncs;
+    m.watch = ixfs_get_block(vol, &((struct ixfs_vnode *)f->fs_data)->inode, 3u);
+    err = ixfs_commit(vol);
+
+    ixfs_mc_evict(vol, m.watch);
+    m.watched = 0;
+    __builtin_memset((void *)buf, 0x32, IXFS_BLOCK_SIZE);
+    whole = f->ops->write(f, 3u * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, (uint8_t *)buf);
+    whole_reads = m.watched;
+    if (ixfs_commit(vol) != 0)
+        err = -1;
+    ixfs_mc_evict(vol, m.watch);
+    m.watched = 0;
+    part = f->ops->write(f, 3u * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE - 1u, (uint8_t *)disk);
+    part_reads = m.watched;
+    back = f->ops->read(f, 3u * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, (uint8_t *)buf);
+    ixfs_mc_release(vol);
+    TEST_ASSERT_EQ(small, BLOCKS, "twelve writes of a byte");
+    TEST_ASSERT_EQ(syncs, 0u, "need no commit between them");
+    TEST_ASSERT_EQ(err, 0, "each commit lands");
+    TEST_ASSERT(whole == IXFS_BLOCK_SIZE && whole_reads == 0u, "a block replaced whole is not read");
+    TEST_ASSERT(part == IXFS_BLOCK_SIZE - 1 && part_reads == 1u, "one replaced but for a byte is");
+    TEST_ASSERT(back == IXFS_BLOCK_SIZE && ((uint8_t *)buf)[IXFS_BLOCK_SIZE - 1u] == 0x32u, "and keeps that byte");
+}
+
+/* The checksum table is read sixteen blocks to a request; a block of it that comes back wrong once is
+ * read again alone, and one that stays wrong is damage after four reads in all. */
+static void test_ixfs_checksum_table_read_in_runs(void)
+{
+    enum { BLOCKS = 20, START = 5 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t i, sound_asks = 0, again_asks = 0, bad_reads = 0;
+    int made, sound = -1, again = -1, bad = 0, kept = 0;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    vol->dev = &d;
+    vol->sb.s_version = 3u;
+    vol->sb.s_total_blocks = BLOCKS * IXFS_CSUMS_PER_BLOCK;
+    vol->sb.s_checksum_start = START;
+    vol->sb.s_checksum_blocks = BLOCKS;
+    TEST_KLOG_SUPPRESS("ixfs");
+    made = ixfs_checksum_alloc(vol);
+    if (made == 0) {
+        for (i = 0; i < BLOCKS * IXFS_CSUMS_PER_BLOCK; i++)
+            vol->checksum_table[i] = i * 7u + 1u;
+        for (i = 0; i < BLOCKS; i++)
+            ixfs_checksum_image(vol, i, (uint8_t *)disk + (uint64_t)(START + i) * IXFS_BLOCK_SIZE);
+        vol->sb.s_table_crc = ixfs_checksum_table_crc(vol);
+        m.asks = 0;
+        sound = ixfs_checksum_load(vol);
+        sound_asks = m.asks;
+        for (i = 0; sound == 0 && i < BLOCKS * IXFS_CSUMS_PER_BLOCK; i++)
+            sound = vol->checksum_table[i] == i * 7u + 1u ? 0 : 1;
+        m.zero_lba = (uint64_t)(START + 17u) * 8u;
+        m.zero_at = 40u;
+        m.zero_len = 4u;
+        m.asks = 0;
+        again = ixfs_checksum_load(vol);
+        again_asks = m.asks;
+        ((uint8_t *)disk)[(START + 17u) * IXFS_BLOCK_SIZE + 40u] ^= 1u;
+        m.watch = START + 17u;
+        m.watched = 0;
+        bad = ixfs_checksum_load(vol);
+        bad_reads = m.watched;
+        kept = vol->checksum_table && vol->checksum_table[18u * IXFS_CSUMS_PER_BLOCK] != 0 &&
+               vol->checksum_table[17u * IXFS_CSUMS_PER_BLOCK] == 0;
+    }
+    ixfs_checksum_free(vol);
+    TEST_ASSERT_EQ(made, 0, "a table of twenty blocks");
+    TEST_ASSERT_EQ(sound, 0, "every entry comes back");
+    TEST_ASSERT_EQ(sound_asks, 2u, "in two requests");
+    TEST_ASSERT(again == 0 && again_asks == 3u, "a block read wrong once costs one more");
+    TEST_ASSERT(bad == -1 && bad_reads == 4u, "one that is damaged is read four times");
+    TEST_ASSERT(kept, "and only its own entries are lost");
 }
 
 /* A superblock no two reads agree on is not used, though each of them is whole. */
@@ -11470,6 +11602,10 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: the check repairs or says it failed", test_ixfs_check_repairs_or_says_it_failed,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: tables of a large volume", test_ixfs_tables_of_a_large_volume, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a small write costs what it changes",
+                            test_ixfs_small_write_costs_what_it_changes, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: the checksum table is read in runs",
+                            test_ixfs_checksum_table_read_in_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a superblock that never agrees", test_ixfs_superblock_that_never_agrees,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: the mount check says read-only", test_ixfs_mount_check_says_read_only,
