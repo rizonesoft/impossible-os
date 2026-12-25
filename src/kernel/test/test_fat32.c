@@ -9879,6 +9879,51 @@ static void test_fat32_replace_asks_no_repair_for_others(void)
     fx_close(&fx);
 }
 
+/* The same beside a FAT sector the device refuses, and over the overwrite's own: a free that is
+ * owed is stored by the volume's flush, and leaves nothing for a repair. */
+static void test_fat32_replace_beside_an_owed_free(void)
+{
+    static const uint8_t one[512];
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct fat32_dirent_loc at;
+    struct vfs_node *gone, *mine;
+    uint32_t own, was;
+
+    TEST_KLOG_SUPPRESS("fat32");
+    for (own = 0; own < 2u; own++) {
+        TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+        if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+        fx_root_dir(&fx, &root);
+        fx.vol->fsinfo_next_free = 3u * FAT32_ENTRIES_PER_SECTOR + 1u;
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "GONE.TXT"), 0, "a file in FAT sector 3");
+        fx.vol->fsinfo_next_free = 5u * FAT32_ENTRIES_PER_SECTOR + 1u;
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "MINE.TXT"), 0, "one in FAT sector 5");
+        gone = fat32_dir_ops.finddir(&root.node, "GONE.TXT");
+        mine = fat32_dir_ops.finddir(&root.node, "MINE.TXT");
+        TEST_ASSERT(gone != NULL && mine != NULL, "both open");
+        if (!gone || !mine) { fx_close(&fx); return; }
+        TEST_ASSERT_EQ(fat32_file_ops.write(gone, 0, sizeof(one), one), (int)sizeof(one), "of one cluster");
+        TEST_ASSERT_EQ(fat32_file_ops.write(mine, 0, sizeof(one), one), (int)sizeof(one), "each");
+        TEST_ASSERT_EQ(scache_flush_all(fx.vol), 0, "on the device");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "MINE.TXT", &at), 1, "found");
+        was = fx_first_cluster(&at);
+        TEST_ASSERT_EQ(was / FAT32_ENTRIES_PER_SECTOR, 5u, "as said");
+
+        fx.fail_write_lba = FX_RESERVED + (own ? 5u : 3u);
+        if (!own)
+            (void)fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "GONE.TXT");
+        TEST_ASSERT_EQ(mine->ops->replace(mine, 0u), 0, "the other is overwritten");
+        TEST_ASSERT_EQ(fat32_flush_disk(fx.vol), -1, "a free is owed");
+        fx.fail_write_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fat32_flush_disk(fx.vol), 0, "a device that is well takes it");
+        TEST_ASSERT_EQ(((uint32_t *)(fx.disk + FX_RESERVED * 512u))[was] & 0x0FFFFFFFu, 0u, "the cluster is free");
+        TEST_ASSERT(!fx.vol->needs_repair, "and nothing is left for a repair");
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "as a check finds");
+        fx_close(&fx);
+    }
+}
+
 /* A deleted file's clusters cannot be marked free: that is owed to the volume, not to the other
  * files, which close; its flush reports it. A write that needs the same sector does fail. */
 static void test_fat32_owed_free_fails_no_other_close(void)
@@ -13272,8 +13317,8 @@ static void test_fat32_replace_refused_when_sealed(void)
 
 /* The window between publishing the empty entry and settling its old chain:
  * an unmount that marks the volume clean while the replace waits on its sync
- * leaves no clean marker, and a free whose FAT write-back fails marks the
- * volume for repair. */
+ * leaves no clean marker, and neither does one while a free the device refused
+ * is owed; once it is stored the volume is clean. */
 static void test_fat32_replace_reclaim_window(void)
 {
     uint32_t leg;
@@ -13302,8 +13347,12 @@ static void test_fat32_replace_reclaim_window(void)
             } else {
                 fx.fail_write_lba = fx.vol->bpb.first_fat_sector + fc * 4u / 512u;
                 TEST_ASSERT_EQ(n->ops->replace(n, FAT32_ATTR_HIDDEN), 0, "a replace whose free fails to write back");
+                TEST_ASSERT(fat32_mark_clean(fx.vol) != 0, "leaves no clean marker while the free is owed");
+                TEST_ASSERT((fat1[1] & 0x08000000u) == 0, "nor one on the disk");
                 fx.fail_write_lba = FX_NO_FAULT;
-                TEST_ASSERT(fx.vol->needs_repair, "marks the volume for repair");
+                fat32_mark_dirty(fx.vol);
+                TEST_ASSERT_EQ(fat32_mark_clean(fx.vol), 0, "a device that is well takes both");
+                TEST_ASSERT_EQ(fat1[fc] & 0x0FFFFFFFu, 0u, "the free first");
             }
             TEST_ASSERT_EQ(fx.vol->reclaims_pending, 0u, "and settles its count");
         }
@@ -17142,6 +17191,8 @@ void test_register_fat32(void)
                             test_fat32_unverifiable_overwrite_beside_an_owed_directory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an online repair sees no hidden name",
                             test_fat32_online_repair_sees_no_hidden_name, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an owed free asks for no repair after an overwrite",
+                            test_fat32_replace_beside_an_owed_free, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a replace asks no repair for others",
                             test_fat32_replace_asks_no_repair_for_others, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a rename taken back unproved stops changes",

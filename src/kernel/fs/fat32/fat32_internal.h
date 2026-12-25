@@ -433,8 +433,6 @@ void     scache_told(struct fat32_volume *vol, uint32_t sector);
 /* 1 when the cache holds a change of `sector` that the device is not known to have. Bytes put
  * back to what the device holds are none. */
 int      scache_sector_owed(struct fat32_volume *vol, uint32_t sector);
-/* 1 when a FAT sector is not yet written. */
-int      scache_fat_owed(const struct fat32_volume *vol);
 /* 1 when a directory sector not known to be on the device has a live long-name slot with the
  * checksum `sum`. The slot may be another file's, or may be on the device: a filter, which costs
  * no device I/O. */

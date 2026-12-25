@@ -1254,6 +1254,9 @@ Section 24 compares a directory sector with the device after a failed write, so 
 - [x] The set_basic remount checkpoint does not establish the documented restoration guarantee
   - Closed: the fault table reads the entry on the disk of an immediate power cut (same pass); a change reported as failed may be there whole when the disk kept it and could not be read back, as the storage page now says
 
+- [x] An unrelated pending cluster free forces repair after a successful replacement
+  - Closed: a replace asks for no repair over a FAT write that is owed; the volume's flush stores it, and no clean marker goes down before (`FAT32: an owed free asks for no repair after an overwrite`; completion pass at `88d103e2a`)
+
 ---
 
 ## 27. Names and paths as long as Windows allows

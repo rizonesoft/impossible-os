@@ -1546,13 +1546,10 @@ static int fat32_vfs_replace(struct vfs_node *node, uint32_t attributes)
     }
     if (fat32_lock(vol) != 0)
         return 0;   /* the chain stays allocated: lost space for repair, never reused */
+    /* It asks for a repair itself where it cannot free the chain. A free the device still owes is
+     * the volume's debt, as a delete's is: no clean marker goes down before it is stored. */
     fat32_free_chain(vol, old_chain);
     (void)scache_flush(vol);
-    if (scache_fat_owed(vol)) {     /* a directory sector owed is another change's */
-        fat32_ask_repair(vol);
-        klog(LOG_WARN, "fat32", "replace: freeing the chain at cluster %u did not reach the device",
-             (uint64_t)old_chain);
-    }
     vol->reclaims_pending--;
     fat32_unlock(vol);
     return 0;

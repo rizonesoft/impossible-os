@@ -684,16 +684,6 @@ int scache_sector_owed(struct fat32_volume *vol, uint32_t sector)
     return e->dirty == SCACHE_MEMORY_ONLY || scache_after_failure(vol, e, 0, disk, &seen) != SCACHE_LANDED;
 }
 
-int scache_fat_owed(const struct fat32_volume *vol)
-{
-    int i;
-
-    for (i = 0; i < SCACHE_SLOTS; i++)
-        if (vol->cache[i].valid && vol->cache[i].dirty && scache_is_fat(vol, &vol->cache[i]))
-            return 1;
-    return 0;
-}
-
 void scache_keep_sector_in_memory(struct fat32_volume *vol, uint32_t sector)
 {
     scache_entry_t *e = scache_lookup(vol, sector);
