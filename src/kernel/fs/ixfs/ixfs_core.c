@@ -503,7 +503,8 @@ static uint32_t ixfs_table_span(const struct ixfs_table_load *t, uint32_t bi)
 }
 
 /* One turn: every block that is wanted and has reads left is asked for once, those side by side together.
- * An older version has no sum of its own to meet. Returns the requests made. */
+ * An older version has no sum of its own to meet, and no part of its table can be kept: a request that gave
+ * nothing ends its turn, so no more is read before that block is settled. Returns the requests made. */
 static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load *t)
 {
     const uint32_t blocks = vol->sb.s_checksum_blocks, per = ixfs_csums_per_block(&vol->sb);
@@ -522,6 +523,8 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
         if (ixfs_disk_read(vol, vol->sb.s_checksum_start + bi, (uint64_t)n * IXFS_BLOCK_SIZE, t->run) != 0) {
             for (i = 0; i < n; i++)
                 t->failed[bi + i]++;
+            if (vol->sb.s_version < 3u)
+                break;
             continue;
         }
         for (i = 0; i < n; i++) {
@@ -576,6 +579,8 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
             ;
         whole = bi == blocks;
         t.older = whole && own && ixfs_checksum_table_crc(vol) != vol->sb.s_table_crc;
+        if (!whole && !own && t.asked[bi] >= IXFS_READS_MAX)
+            break;
     } while (requests != 0 && (!whole || t.older));
     ixfs_table_free(t.run, bytes);
     if (whole && !t.older)

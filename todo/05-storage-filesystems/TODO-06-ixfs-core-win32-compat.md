@@ -259,6 +259,12 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] The count was one for the whole table, so one block that read only the fourth time left no second read for another that came back older: the table, and with it the system volume, was not used
   - P1, performance pass at `d6008aa42`
   - Fixed by replacing the retry code: each block has its own count, raised where it is asked for, and stays as it was last read whole once the four are spent; the superblock's sum over all blocks decides (`IXFS: the checksum table is read in runs`, `test_each_table_block_has_its_own_four_reads`).
+- [x] A block with its four reads spent made the next turn read each of its fifteen neighbours alone
+  - P2, performance pass at `cb3a7bb2d`; the fourth pass in a row with a finding in the retry code, so the code was reduced to one rule
+  - Now: in each turn every block that is wanted and has reads left is asked for once, those side by side in one request, in both readers. After a request that gave nothing the runs get shorter (16, 4, 1), so a bad sector costs its own block (`IXFS: the checksum table is read in turns` counts 11 requests a group for mixed failures over four).
+- [x] A version 2 checksum table that cannot be read was still asked for to its end
+  - P2, performance pass at `22abbf527`: 18,944 requests for the table of a 32 GiB volume, though no part of a version 2 table can be kept
+  - Now: in version 2 a request that gives nothing ends its turn and a block with its four reads spent ends the load, after four requests (`IXFS: a version 2 table stops at its first unreadable block`).
 
 ---
 

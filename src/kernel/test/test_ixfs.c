@@ -4812,6 +4812,55 @@ static void test_ixfs_checksum_table_turns(void)
     TEST_ASSERT_EQ(s_ixfs_hard_all, 4u * (1u + 4u + 4u + 1u + 1u), "in eleven requests a group");
 }
 
+static int ixfs_mc_read_none(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    (void)lba;
+    (void)count;
+    (void)buf;
+    (void)data;
+    s_ixfs_hard_all++;
+    return -1;
+}
+
+/* No part of a version 2 table can be kept, so the first block that cannot be read ends its load. */
+static void test_ixfs_checksum_table_v2_stops(void)
+{
+    enum { START = 100, BLOCKS = 64 };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t none, hard;
+    int lost, loaded;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    vol->dev = &d;
+    vol->sb.s_version = 2u;
+    vol->sb.s_total_blocks = BLOCKS * IXFS_CSUMS_PER_BLOCK_V2;
+    vol->sb.s_checksum_start = START;
+    vol->sb.s_checksum_blocks = BLOCKS;
+    d.read = ixfs_mc_read_none;
+    s_ixfs_hard_all = 0;
+    TEST_KLOG_EXPECT("ixfs", "the checksum table cannot be read or is damaged");
+    lost = ixfs_checksum_load(vol);
+    none = s_ixfs_hard_all;
+    d.read = ixfs_mc_read_hard;
+    s_ixfs_hard_all = 0;
+    __builtin_memset(s_ixfs_hard_asks, 0, sizeof(s_ixfs_hard_asks));
+    loaded = ixfs_checksum_load(vol);
+    hard = s_ixfs_hard_all;
+    ixfs_checksum_free(vol);
+    TEST_ASSERT_EQ(lost, -1, "a version 2 table that cannot be read is not loaded");
+    TEST_ASSERT_EQ(none, 4u, "after the four reads of its first block");
+    TEST_ASSERT_EQ(loaded, 0, "one whose blocks read the fourth time is");
+    /* For each group: its run, four, one, the hard one, the three beside it and the other twelve. */
+    TEST_ASSERT_EQ(hard, 4u * (1u + 1u + 1u + 1u + 3u + 3u), "in ten requests a group");
+}
+
 /* However a block fails, it is asked for four times at most, and once where no answer could be proved. */
 static void test_ixfs_a_bad_block_is_asked_for_four_times(void)
 {
@@ -11982,6 +12031,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: the mount check says read-only", test_ixfs_mount_check_says_read_only,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: the checksum table is read in turns", test_ixfs_checksum_table_turns, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a version 2 table stops at its first unreadable block",
+                            test_ixfs_checksum_table_v2_stops, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a bad block is asked for four times",
                             test_ixfs_a_bad_block_is_asked_for_four_times, TEST_CAT_FS);
     test_suite_register_cat("IXFS: any read may go wrong once", test_ixfs_any_read_may_go_wrong_once, TEST_CAT_FS);
