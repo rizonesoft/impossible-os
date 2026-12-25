@@ -1255,10 +1255,12 @@ int fat32_dir_drop_long_name(struct fat32_volume *vol,
     if (dir_mark_run_deleted(vol, loc) != 0 || scache_flush(vol) != 0) {
         /* Some of that may have landed: the slots go back on the device now. A flush that
          * fails again leaves them in the cache for the next one; until it, a power loss
-         * could leave the file whole under its 8.3 name alone. */
+         * could leave the file whole under its 8.3 name alone. Also when only some of them could
+         * be put back: a failure is this rename's to report, not the next caller's. */
         int back = dir_mark_run_live(vol, loc);
+        int stored = scache_flush(vol);
 
-        if (back != 0 || scache_flush(vol) != 0)
+        if (back != 0 || stored != 0)
             klog(LOG_WARN, "fat32", "rename: long name not confirmed put back; the next flush retries");
         rc = -1;
     }

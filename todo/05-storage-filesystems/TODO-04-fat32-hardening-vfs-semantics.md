@@ -1249,6 +1249,11 @@ Section 24 compares a directory sector with the device after a failed write, so 
 > - Canonical doc: [`docs/storage/fat32-vfs.md`](../../docs/storage/fat32-vfs.md), Failed writes.
 > - Scope boundary: the in-use mark is section 28; lost chains are recovered by 02-kernel-core/TODO-12 section 45; a torn 32-byte entry that nothing repairs before a power cut is outside the model.
 
+- [x] A partial alias-rename rollback can fail an unrelated file's close
+  - Closed: the rename stores what it could put back before it returns (`FAT32: a long name put back in part fails no other file`; completion pass at `71f7818d3`)
+- [x] The set_basic remount checkpoint does not establish the documented restoration guarantee
+  - Closed: the fault table reads the entry on the disk of an immediate power cut (same pass); a change reported as failed may be there whole when the disk kept it and could not be read back, as the storage page now says
+
 ---
 
 ## 27. Names and paths as long as Windows allows
