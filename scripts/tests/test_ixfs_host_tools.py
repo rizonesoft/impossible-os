@@ -180,12 +180,15 @@ class HostReader(unittest.TestCase):
         self.assertEqual(r.returncode, rc, r.stderr)
         return r.stdout, r.stderr
 
-    def committed(self, seq=1, spoil=None):
-        """The fresh image with transaction `seq` recorded and nothing in its place."""
+    def committed(self, seq=1, spoil=None, name_in_it=b"after.txt\0", sealed=False):
+        """The fresh image with transaction `seq` recorded and nothing in its place. A `sealed` listing ends in its
+        own CRC32C, so every such listing has one and the same sum."""
         image = bytearray(self.fresh)
         name = image.index(b"before.txt", self.sb[DATA_START] * BLOCK)
         block = name // BLOCK
-        listing = image[block * BLOCK:(block + 1) * BLOCK].replace(b"before.txt", b"after.txt\0")
+        listing = image[block * BLOCK:(block + 1) * BLOCK].replace(b"before.txt", name_in_it)
+        if sealed:
+            listing = listing[:-4] + struct.pack("<I", crc32c(listing[:-4]))
         table = list(struct.unpack_from(f"<{PER_TABLE}I", image, self.sb[TABLE] * BLOCK))
         table[block] = crc32c(listing)
         own = crc32c(struct.pack(f"<{PER_TABLE + 1}I", *table, 0))
@@ -217,6 +220,25 @@ class HostReader(unittest.TestCase):
         self.assertIn("after.txt", out)
         self.assertNotIn("before.txt", out)
         self.assertEqual(err, "")
+
+    def test_one_old_read_of_the_journal_is_told_by_a_second(self):
+        now = self.committed(sealed=True)
+        was = self.committed(sealed=True, name_in_it=b"stale.txt\0")
+        differ = [i for i in range(0, len(now), BLOCK) if now[i:i + BLOCK] != was[i:i + BLOCK]]
+        self.assertEqual(len(differ), 1, "the two journals differ in the listing alone, and every sum is met")
+        image, old = self.tmp / "image", self.tmp / "was"
+        image.write_bytes(now)
+        old.write_bytes(was)
+        for number in range(1, 40):
+            with self.subTest(number=number):
+                r = subprocess.run([self.tmp / "read-stale", image, "0"], capture_output=True, text=True, timeout=8,
+                                   env={**os.environ, "WRONG": str(number), "HOW": str(old), "NO_DIRECT": "1"})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("after.txt", r.stdout)
+                self.assertNotIn("stale.txt", r.stdout)
+            if "wrong" not in r.stderr:
+                break
+        self.assertGreater(number, 5)
 
     def gpt(self, start=2049):
         """What stands before a partition that starts inside a page."""

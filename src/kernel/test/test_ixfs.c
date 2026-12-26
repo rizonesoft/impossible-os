@@ -5130,6 +5130,64 @@ static void test_ixfs_one_bad_block(void)
     TEST_ASSERT(refused >= 12u && refused < 40u, "and only what stands on the disk once stops a mount");
 }
 
+/* A page that ends in its own CRC32C has the same sum as every other such page, so one read of the journal that
+ * gives what stood there before meets the sums. It is never written over the page. */
+static void test_ixfs_old_journal_read_replays_nothing(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(old, IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(new, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    struct vfs_node *f;
+    uint32_t *o = (uint32_t *)old, *n = (uint32_t *)new;
+    uint32_t b, at = 0, place = 0, writes = 0, j0, jn;
+    int err = 0;
+
+    __builtin_memset(vol_mem, 0, sizeof(struct ixfs_volume));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_KLOG_SUPPRESS("ixfs");
+    __builtin_memset(o, 'O', IXFS_BLOCK_SIZE);
+    __builtin_memset(n, 'N', IXFS_BLOCK_SIZE);
+    o[IXFS_BLOCK_SIZE / 4u - 1u] = ixfs_crc32c(o, IXFS_BLOCK_SIZE - 4u);
+    n[IXFS_BLOCK_SIZE / 4u - 1u] = ixfs_crc32c(n, IXFS_BLOCK_SIZE - 4u);
+    TEST_ASSERT_EQ(ixfs_block_checksum(o), ixfs_block_checksum(n), "two pages with one sum");
+    TEST_ASSERT_EQ(ixfs_mc_fresh(vol, &d, &m, 1), 0, "a volume");
+    ixfs_mc_seal(&m, (struct ixfs_volume *)0);
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "mounts");
+    f = ixfs_dir_ops.create_node(ixfs_mc_root(vol), "page", VFS_FILE, &err);
+    TEST_ASSERT(f && f->ops->write(f, 0, IXFS_BLOCK_SIZE, (uint8_t *)o) == (int)IXFS_BLOCK_SIZE &&
+                    ixfs_commit(vol) == 0 &&
+                    f->ops->write(f, 0, IXFS_BLOCK_SIZE, (uint8_t *)n) == (int)IXFS_BLOCK_SIZE &&
+                    ixfs_commit(vol) == 0,
+                "a page is written, and written again");
+    j0 = ixfs_mc_sb(&m)->s_journal_start;
+    jn = ixfs_mc_sb(&m)->s_journal_blocks;
+    ixfs_mc_release(vol);
+    for (b = 0; b < m.blocks; b++)
+        if (__builtin_memcmp(m.data + (uint64_t)b * IXFS_BLOCK_SIZE, n, IXFS_BLOCK_SIZE) == 0) {
+            if (b >= j0 && b < j0 + jn)
+                at = b;
+            else
+                place = b;
+        }
+    TEST_ASSERT(at != 0 && place != 0, "it is in the journal and in its place");
+    if (at == 0 || place == 0)
+        return;
+    m.was = (const uint8_t *)o;
+    m.was_lba = (uint64_t)at * 8u;
+    m.was_block = 1;
+    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "a mount whose first read of it in the journal is old");
+    TEST_ASSERT(m.was == (const uint8_t *)0, "which was given");
+    TEST_ASSERT_EQ(__builtin_memcmp(m.data + (uint64_t)place * IXFS_BLOCK_SIZE, n, IXFS_BLOCK_SIZE), 0,
+                   "leaves the new page in its place");
+    ixfs_mc_release(vol);
+}
+
 /* The superblock is written only when the device has every other block of the transaction for good, by a commit
  * and by a replay, so its number proves that they are in their places. */
 static void test_ixfs_superblock_goes_last(void)
@@ -12603,6 +12661,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: the checksum table is read in runs",
                             test_ixfs_checksum_table_read_in_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: one bad block costs no commit", test_ixfs_one_bad_block, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: an old read of the journal replays nothing",
+                            test_ixfs_old_journal_read_replays_nothing, TEST_CAT_FS);
     test_suite_register_cat("IXFS: the superblock goes to its place last", test_ixfs_superblock_goes_last, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a damaged journal is judged in few requests",
                             test_ixfs_damaged_journal_is_judged_once, TEST_CAT_FS);

@@ -440,8 +440,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     5 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |   107 |
-| [ ]  | `D05 T06 §16` | File Data Moves in Runs                                                                              | none       |    10 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |   108 |
+| [ ]  | `D05 T06 §16` | File Data Moves in Runs                                                                              | none       |    11 |
 | [ ]  | `D00 T02 §10` | CLAUDE.md and the Run's Skills Keep the Rules, History Moves                                         | none       |     7 |
 | [ ]  | `D00 T12 §17` | A Completion Review Compares With the Strongest Competitor                                           | none       |     5 |
 | [ ]  | `D05 T06 §12` | IXFS Volume Basics                                                                                   | none       |     9 |
@@ -2239,7 +2239,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T07 §5`  | Reflink Instant Copy                                                    | none  |     6 |
 | [ ]  | `D05 T07 §6`  | Online Defragmentation                                                  | none  |     7 |
 | [ ]  | `D05 T07 §7`  | Online Volume Resize                                                    | none  |     6 |
-| [ ]  | `D05 T07 §8`  | Self-Healing Metadata                                                   | none  |     8 |
+| [ ]  | `D05 T07 §8`  | Self-Healing Metadata                                                   | none  |     9 |
 | [ ]  | `D05 T07 §9`  | Automatic Scheduled Snapshots                                           | none  |     6 |
 | [ ]  | `D05 T07 §10` | Per-File AES-256-XTS Encryption                                         | none  |     9 |
 | [ ]  | `D05 T07 §11` | USN Change Journal                                                      | none  |     6 |

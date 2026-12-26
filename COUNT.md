@@ -15,18 +15,18 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     527019 |
+| **C sources** (`.c`)  |     544 |     527120 |
 | **Headers** (`.h`)    |     395 |      96566 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **625180** |
+| **Subtotal**          | **951** | **625281** |
 
 ## Host Tools
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     6536 |
+| **C sources** (`.c`) |     28 |     6560 |
 | **Headers** (`.h`)   |      4 |      371 |
-| **Subtotal**         | **32** | **6907** |
+| **Subtotal**         | **32** | **6931** |
 
 ## Build System & Scripts
 
@@ -35,12 +35,12 @@
 | **Shell scripts** (`.sh`)         |     149 |     115347 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7506 |
-| **Python** (`.py`)                |     480 |     238647 |
+| **Python** (`.py`)                |     480 |     238669 |
 | **JavaScript** (`.js`)            |       6 |       2185 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **751** | **370671** |
+| **Subtotal**                      | **751** | **370693** |
 
 ## Documentation & Project Metadata
 
@@ -81,7 +81,7 @@
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 24 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,002,758 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,002,905 lines
 > written here imply **124 developers** working for **9 month(s), 24 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*

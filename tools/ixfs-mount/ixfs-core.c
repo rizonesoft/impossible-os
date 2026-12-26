@@ -164,10 +164,27 @@ static int read_head(const ixfs_vol_t *vol, uint32_t block, void *buf)
     return read_proved(vol, block, sizeof(a.last), buf, 1, proof_again, &a);
 }
 
+/* A transaction as the journal records it, that the read before gave too, every byte: any two blocks that end in
+ * their own CRC32C have the same sum, so the sums alone do not tell a read of what the journal held before. */
+struct txn_read {
+    const struct ixfs_journal_record *rec;
+    uint8_t                          *held;
+    int                               have;
+};
+
 static int proof_transaction(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
 {
+    struct txn_read *t = arg;
+    const size_t len = (size_t)(t->rec->jr_count + 1u) * IXFS_BLOCK_SIZE;
+
     (void)block;
-    return ixfs_transaction_sound(&vol->sb, arg, buf, crc32c);
+    if (!ixfs_transaction_sound(&vol->sb, t->rec, buf, crc32c))
+        return 0;
+    if (t->have && memcmp(t->held, buf, len) == 0)
+        return 1;
+    memcpy(t->held, buf, len);
+    t->have = 1;
+    return 0;
 }
 
 /* Whether a commit may be in the damaged journal alone. REC is the record of the waiting area, or null. */
@@ -190,7 +207,10 @@ static int load_last_transaction(ixfs_vol_t *vol)
     const uint32_t first = ixfs_waiting_area(&vol->sb);
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
+    struct txn_read t = {0};
+    size_t len;
     uint8_t *mem;
+    int rc;
 
     for (uint32_t i = 0; i < 2u; i++)       /* the area a commit may wait in first: its record decides */
         if (read_head(vol, ixfs_journal_area(&vol->sb, first ^ i), &rec[first ^ i]) != 0)
@@ -199,14 +219,18 @@ static int load_last_transaction(ixfs_vol_t *vol)
         return commit_waits(vol, &rec[first]) ? -1 : 1;
     if (!last)
         return 0;
-    mem = malloc((size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE);
-    if (!mem)
-        return -1;
-    if (read_proved(vol, ixfs_journal_area(&vol->sb, last->jr_seq) + 1u,
-                    (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, 0, proof_transaction,
-                    &rec[last - rec]) != 0) {
+    len = (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE;
+    mem = malloc(len);
+    t.held = malloc(len);
+    rc = !mem || !t.held ? -1 : 0;
+    t.rec = last;
+    if (rc == 0 && read_proved(vol, ixfs_journal_area(&vol->sb, last->jr_seq) + 1u, len, mem, 1, proof_transaction,
+                               &t) != 0)
+        rc = commit_waits(vol, &rec[first]) ? -1 : 1;
+    free(t.held);
+    if (rc != 0) {
         free(mem);
-        return commit_waits(vol, &rec[first]) ? -1 : 1;
+        return rc;
     }
     vol->txn = mem;
     vol->txn_count = last->jr_count;

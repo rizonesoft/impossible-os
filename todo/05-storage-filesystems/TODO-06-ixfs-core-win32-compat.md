@@ -316,6 +316,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 - [x] The superblock is written only after a flush of the rest of its commit, so its number proves the commit is in place (reconciliation pass at `780df4916`, P2; `IXFS: the superblock goes to its place last`)
 - [x] The model says what a refused mount may have written: nothing over the journal, at most the finished last commit otherwise (reconciliation pass at `780df4916`, P2)
+- [x] A replay writes only a transaction that two reads in a row gave alike, and the host reader uses no other (reconciliation pass at `226fb505d`, ended by the provider's filter before a verdict)
+  - Any two blocks that end in their own CRC32C have one and the same IXFS checksum, so a single read of what the journal held before met the sums, and the replay wrote it over the newer page
+  - Tests: `IXFS: an old read of the journal replays nothing`, `test_one_old_read_of_the_journal_is_told_by_a_second`
 - [x] Rejected: a commit record that reads as zeros every time (same pass, P1). It is wrong content twice from one place, outside Q189, and the disk of a power cut before that record looks the same
 
 ---
@@ -617,6 +620,7 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
   - An append of a whole block clears the buffer just before it replaces every byte of it (`src/kernel/fs/ixfs/ixfs_ops.c:253`).
   - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
 - [ ] Mount reads the allocation bitmap in groups and clears the checksum table only where a block of it does not load
+- [ ] A mount whose superblock is one commit behind the journal goes to the replay without comparing every block first (`ixfs_replay`; performance pass of section 1 at `226fb505d`, P3)
 - [ ] A journal read whose last request fails asks only for that run again, not for the whole transaction (`ixfs_load_transaction`; performance pass of section 1 at `780df4916`, P3)
 - [ ] A mount that asks whether the last transaction is in its place reads neighbouring blocks together (`ixfs_replay`; performance pass of section 1 at `b77e98b26`, P3)
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
