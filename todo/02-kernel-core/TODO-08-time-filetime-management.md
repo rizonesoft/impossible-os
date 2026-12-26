@@ -921,6 +921,15 @@ Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a cou
   - P2, plan pass at `28f23b3d4`, `src/kernel/smp/smp.c:450-455`
   - Fixed: a refused TSC has no rate for a wait, the one measured against the tick included, and `smp_init()` does not measure it. A wait takes the signed time since its start, so a counter that steps back ends neither a processor wait nor an interrupts-off sleep early. A boot with the TSC refused from the start brings both processors up
 
+- [x] TPM retains a refused TSC rate across clock replacement
+  - P2, plan pass at `bcfd4b346`, `src/kernel/tpm_transport.c:284-312`
+  - Recommendation: Make individual and cumulative TPM deadlines honor permanent refusal both when armed and when checked, including restored cleanup deadlines. Test a transport initialized with a valid rate followed by refusal and a forward jump during a later command.
+  - Fixed: every TPM deadline, a wait's own, the budget of a sequence and one saved for its cleanup, is armed and read in one place each, and none counts once the TSC is refused; the iteration limits beside them end the waits. The test refuses the TSC after the transport took its rate and lets it jump
+- [x] A backward PM timer satisfies the AP startup minimum delay immediately
+  - P2, plan pass at `bcfd4b346`, `src/kernel/timer.c:176-184`
+  - Recommendation: Reject ambiguous backward PM deltas before crediting elapsed time and restart the minimum delay on a usable alternative. Exercise a 20 us backward step and a legitimate wrap through the actual processor-startup delay selection path.
+  - Fixed: a wait reads the PM timer every microsecond or so, so a step of more than half its range is one back and proves no time (`timer_pm_step()`), in the startup delays and in the interrupts-off sleep. The test steps back 20 us in a 200 us delay, and wraps
+
 ---
 
 ## 24. Review follow-up: Every Processor Starts

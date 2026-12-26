@@ -112,15 +112,12 @@ static void sleep_ms_polled(uint32_t ms)
         /* Each delta spans less than one wrap (4.69 s for a 24-bit counter):
          * the loop reads it every microsecond or so. */
         uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
-        uint32_t last = acpi_pmtimer_read_value() & mask;
-        uint64_t elapsed = 0;
+        timer_step_t s = { 0, 0, 0, 0 };
+        uint64_t elapsed = timer_pm_step(&s, acpi_pmtimer_read_value(), mask);
         uint64_t cap = (uint64_t)ms * SLEEP_POLL_PM_READS_PER_MS;
 
         while (elapsed < span && cap--) {
-            uint32_t now = acpi_pmtimer_read_value() & mask;
-
-            elapsed += mono_pmtmr_delta_ns(last, now, mask);
-            last = now;
+            elapsed += timer_pm_step(&s, acpi_pmtimer_read_value(), mask);
             __asm__ volatile("pause");
         }
         return;
@@ -173,15 +170,21 @@ static uint64_t stall_step_hpet(timer_step_t *s)
     return d;
 }
 
+/* A wait reads the counter every microsecond or so, and half its range is 2.3 s
+ * or more: a larger step is one back, which proves nothing, and not a wrap. */
+uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask)
+{
+    uint32_t last = (uint32_t)s->last;
+    int forward = s->primed && ((raw - last) & mask) <= mask / 2u;
+
+    s->last = raw & mask;
+    s->primed = 1;
+    return forward ? mono_pmtmr_delta_ns(last, raw & mask, mask) : 0;
+}
+
 static uint64_t stall_step_pm(timer_step_t *s)
 {
-    uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
-    uint32_t now = acpi_pmtimer_read_value() & mask;
-    uint64_t d = s->primed ? mono_pmtmr_delta_ns((uint32_t)s->last, now, mask) : 0;
-
-    s->last = now;
-    s->primed = 1;
-    return d;
+    return timer_pm_step(s, acpi_pmtimer_read_value(), acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu);
 }
 
 /* The counter itself and never mono_ns(), whose value another CPU's reading

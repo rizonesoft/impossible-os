@@ -11,6 +11,7 @@
 #include "kernel/entropy.h"
 #include "kernel/tpm.h"
 #include "kernel/tpm_transport.h"
+#include "kernel/time/mono_clock.h"
 #include "libc/string.h"
 
 /* ---- Fake TIS register file ----
@@ -1035,6 +1036,18 @@ static void test_wait_survives_a_dead_tsc(void)
     TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 50999u, "one that stands still, by the count");
     TEST_ASSERT(tpm_t_test_wait_looks(1u, look_swinging_tsc, 200000u) <= 51001u,
                 "and one that swings between two values too");
+    {
+        int was = mono_clock_source_stopped(MONO_SRC_TSC);
+
+        /* Refused after the transport took its rate: a jump of it ends nothing. */
+        mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
+        TEST_ASSERT(tpm_t_test_late_budget_spent(), "a budget past its deadline is spent");
+        mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+        s_look_step = 1000000000u;
+        TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 50000u, "a refused TSC that jumps ends no wait");
+        TEST_ASSERT(!tpm_t_test_late_budget_spent(), "nor a budget armed before");
+        mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
+    }
 }
 
 void test_register_tpm_transport(void)

@@ -84,6 +84,8 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
  * (exposed for its test). */
 int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us);
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
+/* The step of a PM timer that reads `raw` (exposed for its test). */
+uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask);
 
 /* Reads in a row that prove nothing and so mean the counter has stopped. A
  * running one moves on every read or nearly so: the slowest, the PM timer,

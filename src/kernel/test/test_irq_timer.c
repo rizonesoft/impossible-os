@@ -487,6 +487,30 @@ static void test_timer_stall_ignores_another_cpus_tsc(void)
     TEST_ASSERT(s.revoked, "and says the counter was given up");
 }
 
+static uint32_t s_pm_raw, s_pm_reads;
+static uint64_t pm_step_back_once(timer_step_t *s)
+{
+    /* One count a read, and 20 us back at the tenth. */
+    s_pm_raw = (s_pm_reads++ == 9u) ? s_pm_raw - 72u : s_pm_raw + 1u;
+    s->revoked = 0;
+    return timer_pm_step(s, s_pm_raw, 0x00FFFFFFu);
+}
+
+static void test_pm_step(void)
+{
+    timer_step_t s = { 0, 0, 0, 0 };
+
+    TEST_ASSERT_EQ(timer_pm_step(&s, 0x00FFFFFEu, 0x00FFFFFFu), 0ull, "the first read proves nothing");
+    TEST_ASSERT_EQ(timer_pm_step(&s, 1u, 0x00FFFFFFu), 838ull, "a wrap is three counts of 279 ns");
+    TEST_ASSERT_EQ(timer_pm_step(&s, 0x00FFFFBAu, 0x00FFFFFFu), 0ull, "20 us back is no 4.69 s forward");
+    TEST_ASSERT_EQ(timer_pm_step(&s, 0x00FFFFBBu, 0x00FFFFFFu), 279ull, "and the count goes on from there");
+    s_pm_raw = 0x00001000u;
+    s_pm_reads = 0;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(pm_step_back_once, 200u, 64u), 0ull,
+                   "a startup delay is measured");
+    TEST_ASSERT(s_pm_reads >= 700u, "and lasts its 200 us across the step back");
+}
+
 static void test_uptime_ns_monotonic(void)
 {
     uint64_t a = uptime_ns();
@@ -1255,6 +1279,7 @@ void test_register_irq_timer(void)
     test_suite_register_cat("Timer: the clock starts running", test_mono_clock_starts_running, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
+    test_suite_register_cat("Timer: a PM timer that steps back proves no time", test_pm_step, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep ends when its counter stops",
         test_sleep_poll_span_is_bounded, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep reads the PM timer before the loader TSC",

@@ -17,6 +17,7 @@
 #include "kernel/klog.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/time/mono_clock.h"  /* mono_clock_source_stopped */
 #include "kernel/timer.h"        /* COUNTER_STILL_READS */
 
 /* ---- PTP TIS/FIFO interface (TCG PC Client Platform TPM Profile) ---- */
@@ -281,15 +282,31 @@ static int      s_seq_closing;
  * sentence a maintainer would rely on to conclude the unlocked reads in
  * tpm_t_wait_tick are safe -- and it had stopped being true. */
 
+/* The clock may refuse the TSC long after the transport took its rate. Every
+ * deadline is armed by tpm_t_rate() and read by tpm_t_deadline_over(), so from
+ * then on none counts, one armed or saved before the refusal included, and the
+ * iteration limits armed beside them end the waits. */
+static uint64_t tpm_t_rate(void)
+{
+    return mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : s_tsc_per_ms;
+}
+
+static int tpm_t_deadline_over(uint64_t deadline)
+{
+    return deadline != 0 && !mono_clock_source_stopped(MONO_SRC_TSC) && tpm_t_rdtsc() >= deadline;
+}
+
 static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
 {
+    uint64_t rate = tpm_t_rate();
+
     w->deadline = 0;
     w->iters_left = s_fast_timeouts ? TPM_T_FAST_TEST_ITERS
                                     : (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS;
     w->still = 0;
     w->last = tpm_t_rdtsc();
-    if (!s_fast_timeouts && s_tsc_per_ms)
-        w->deadline = w->last + (uint64_t)ms * s_tsc_per_ms;
+    if (!s_fast_timeouts && rate)
+        w->deadline = w->last + (uint64_t)ms * rate;
 }
 
 /* One look at the wait's own limit, with the TSC at `now`: 1 while it may go
@@ -298,6 +315,8 @@ static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
  * caller that moved to a CPU whose TSC lags is still owed its time. */
 static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
 {
+    if (w->deadline && mono_clock_source_stopped(MONO_SRC_TSC))
+        w->deadline = 0;
     if (w->deadline) {
         if (now >= w->deadline)
             return 0;
@@ -336,7 +355,7 @@ static int tpm_t_wait_tick(struct tpm_t_wait *w)
             return 0;
         }
         s_budget_iters--;
-        if (s_budget_deadline && tpm_t_rdtsc() >= s_budget_deadline) {
+        if (tpm_t_deadline_over(s_budget_deadline)) {
             s_budget_expired = 1;
             return 0;
         }
@@ -969,10 +988,12 @@ static int tpm_t_submit_txn(const uint8_t *cmd, uint32_t cmd_len,
  * gate (the teardown path swaps it in and back out under the gate). */
 static void tpm_t_budget_arm(uint32_t ms)
 {
+    uint64_t rate = tpm_t_rate();
+
     s_budget_active = 1;
     s_budget_expired = 0;
-    if (s_tsc_per_ms) {
-        s_budget_deadline = tpm_t_rdtsc() + (uint64_t)ms * s_tsc_per_ms;
+    if (rate) {
+        s_budget_deadline = tpm_t_rdtsc() + (uint64_t)ms * rate;
         /* A BACKSTOP, not a second budget -- and the reason it exists is thread
          * migration.
          *
@@ -1031,9 +1052,7 @@ static int tpm_t_budget_spent(void)
      * anything. This is a pure query, so it never decrements. */
     if (s_budget_iters == 0u)
         return 1;
-    if (s_budget_deadline)
-        return (tpm_t_rdtsc() >= s_budget_deadline) ? 1 : 0;
-    return 0;
+    return tpm_t_deadline_over(s_budget_deadline);
 }
 
 static int tpm_t_seq_begin(uint32_t budget_ms)
@@ -1739,6 +1758,24 @@ uint32_t tpm_t_test_wait_looks(uint32_t ms, uint64_t (*now)(void), uint32_t most
     while (n < most && tpm_t_wait_look(&w, now()))
         n++;
     return n;
+}
+
+/* Is a budget whose deadline has passed, with looks left, spent? */
+int tpm_t_test_late_budget_spent(void)
+{
+    uint64_t deadline = s_budget_deadline, iters = s_budget_iters;
+    int active = s_budget_active, expired = s_budget_expired, spent;
+
+    s_budget_deadline = 1u;
+    s_budget_iters = 10u;
+    s_budget_active = 1;
+    s_budget_expired = 0;
+    spent = tpm_t_budget_spent();
+    s_budget_deadline = deadline;
+    s_budget_iters = iters;
+    s_budget_active = active;
+    s_budget_expired = expired;
+    return spent;
 }
 
 struct tpm_t_test_state tpm_t_test_install(const struct tpm_t_io *io,
