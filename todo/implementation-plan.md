@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1132 of 3104 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. **The first release:** 928 of its 930 sections left, 2 done and 50 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1132 of 3105 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. **The first release:** 929 of its 931 sections left, 2 done and 50 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2734,6 +2734,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T01 §9`  | Volume Control Popup                                                                                                   | none  |     6 |
 | [ ]  | `D10 T08 §12` | Shell & Icon API (`shell32.dll`)                                                                                       | none  |     3 |
 | [ ]  | `D10 T13 §15` | 7 more Windows function(s) of tier 2                                                                                   | none  |    10 |
+| [ ]  | `D10 T13 §26` | 1 more Windows function(s) of tier 2                                                                                   | none  |     4 |
 | [ ]  | `D10 T13 §3`  | Tier 2 Functions: Documents                                                                                            | none  |     6 |
 | [ ]  | `D10 T02 §8`  | Import Paint                                                                                                           | none  |     5 |
 | [ ]  | `D10 T02 §1`  | Canvas & Viewport                                                                                                      | none  |     2 |

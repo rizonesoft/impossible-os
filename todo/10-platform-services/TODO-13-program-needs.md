@@ -34,7 +34,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 | --- | :---: | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | :----: |
 | 💎  |   1   | §1 Tier 0 functions: console                             | §20, §18, §11, §10, `TODO-07` §7 (PE programs run), `TODO-08` §2, §5, §6, §7                    |  [ ]   |
 | 💎  |   2   | §2 Tier 1 functions: window                              | §25, §22, §21, §19, §17, §16, §14, §13, §1, `TODO-08` §10, §11, `08-graphics-ui/TODO-14` §5, §6 |  [ ]   |
-| 💎  |   3   | §3 Tier 2 functions: documents                           | §15, §2, `TODO-08` §12, `09-desktop-shell/TODO-01` §3                                           |  [ ]   |
+| 💎  |   3   | §3 Tier 2 functions: documents                           | §26, §15, §2, `TODO-08` §12, `09-desktop-shell/TODO-01` §3                                      |  [ ]   |
 | 💎  |   4   | §4 Tier 3 functions: media                               | §23, §1, `TODO-01` §1, §2                                                                       |  [ ]   |
 | 💎  |   5   | §5 Tier 4 functions: network                             | §1, `07-networking/TODO-01` §3, `07-networking/TODO-02` §5, §8                                  |  [ ]   |
 | 💎  |   6   | §6 Tier 5 functions: desktop                             | §2, `08-graphics-ui/TODO-09` §5, `08-graphics-ui/TODO-08` §8                                    |  [ ]   |
@@ -57,6 +57,7 @@ title: "TODO-13 -- What Programs Need of This OS"
 | 💎  |  23   | §23 3 more Windows function(s) of tier 3                 | §1, `TODO-01` §1, §2                                                                            |  [ ]   |
 | 💎  |  24   | §24 A processor renderer behind Direct3D 11              | §1, §2                                                                                          |  [ ]   |
 | 💎  |  25   | §25 1 more Windows function(s) of tier 1                 | §1, `08-graphics-ui/TODO-14` §5, §6                                                             |  [ ]   |
+| 💎  |  26   | §26 1 more Windows function(s) of tier 2                 | §1, `08-graphics-ui/TODO-14` §5, §6                                                             |  [ ]   |
 
 ---
 
@@ -531,6 +532,21 @@ The `methods` record of the GPU tier lists COM interface methods by interface: d
 - [ ] `UpdateWindow` of `user32.dll` acts as on Windows, whichever section builds it
 - [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
 - [ ] Commit: `"needs: impossible-sdk-tier-1-updatewindow"`
+
+## 26. 1 more Windows function(s) of tier 2
+
+> **Spawned-by:** root
+
+**Design:** n/a -- declared by a program; the session that builds it names its design
+
+**Release:** 1
+
+**Need:** impossible-sdk-tier-2-getclipboardsequencenumber
+
+- [ ] Name what it stands on (a driver, a protocol, an engine, a file system) and the section that builds that; add it to this row's dependencies, and file a section where there is none
+- [ ] `GetClipboardSequenceNumber` of `user32.dll` acts as on Windows, whichever section builds it
+- [ ] Show it on this OS and on Windows with impossible-sdk's own test, and compare
+- [ ] Commit: `"needs: impossible-sdk-tier-2-getclipboardsequencenumber"`
 
 ---
 
