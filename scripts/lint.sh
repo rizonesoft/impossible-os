@@ -1430,7 +1430,8 @@ RUNNER_ROSTER = {"checks-runner.md", "git-historian.md", "gh-query-runner.md"}
 # silently inherits the session model (Opus). Opus is roster-gated like the
 # runner class: kernel-quality-auditor stays on Opus by operator decision
 # (2026-09-29), and any other agent moving up is a deliberate roster edit.
-MODEL_ALIASES = {"sonnet", "opus", "haiku", "inherit"}
+# Haiku is not an alias here: the operator rules it out (2026-12-26).
+MODEL_ALIASES = {"sonnet", "opus", "inherit"}
 # Every agent runs at medium by operator decision (2026-11-06). A missing line
 # silently inherits the session's effort, so absence is refused like a wrong value.
 AGENT_EFFORT = "medium"
@@ -1445,9 +1446,9 @@ for path in sorted(glob.glob(os.path.join(root, ".claude/agents/*.md"))):
     mln = text[:mm.start()].count('\n') + 1 if mm else 1
     model = mm.group(1).strip('"\'') if mm else ""
     if not mm:
-        viol.append((rel, 1, "no `model:` line (the agent would inherit the session model, usually Opus); pin an alias: sonnet, opus, haiku"))
+        viol.append((rel, 1, "no `model:` line (the agent would inherit the session model, usually Opus); pin an alias: sonnet, opus"))
     elif model not in MODEL_ALIASES:
-        viol.append((rel, mln, f"`model: {model}` is not an alias; use one of sonnet, opus, haiku, inherit so the agent follows the newest release"))
+        viol.append((rel, mln, f"`model: {model}` is not an alias; use one of sonnet, opus, inherit so the agent follows the newest release"))
     elif model == "opus" and base not in OPUS_ROSTER:
         viol.append((rel, mln, "`model: opus` but not in Check 14 OPUS_ROSTER (moving an agent to Opus is a deliberate roster edit in scripts/lint.sh)"))
     if base in OPUS_ROSTER and model != "opus":

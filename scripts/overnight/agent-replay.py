@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent model replay: may this agent move to a cheaper model without losing quality?
 
-Decided 2026-09-28: an agent's model pin changes (Opus -> Sonnet, Sonnet -> Haiku 5.5+)
+Decided 2026-09-28: an agent's model pin changes (Opus -> Sonnet)
 only after a REPLAY on archived inputs with known answers shows no loss against the
 current model. This is that replay.
 

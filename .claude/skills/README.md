@@ -94,4 +94,4 @@ Subagents in [`../agents/`](../agents/) that the skills above delegate work to. 
 | [todo-validation-mapper](../agents/todo-validation-mapper.md) | sonnet | `validate-todo-file` / `todo-pipeline` legwork + ad-hoc TODO structure checks |
 | [checks-runner](../agents/checks-runner.md) | sonnet (runner) | only a verbatim run `run-artifact.sh` cannot bound; builds, suites and smoke runs go through `scripts/overnight/run-artifact.sh` |
 | [git-historian](../agents/git-historian.md) | sonnet (runner) | `debug-session` + `diagnose-serial-log` regression pass |
-| [gh-query-runner](../agents/gh-query-runner.md) | haiku (runner) | `--log-failed` slices of a CI run already red; CI status is a direct `gh run list --json` query |
+| [gh-query-runner](../agents/gh-query-runner.md) | sonnet (runner) | `--log-failed` slices of a CI run already red; CI status is a direct `gh run list --json` query |
