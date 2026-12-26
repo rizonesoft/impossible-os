@@ -344,6 +344,22 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Now: `ixfs_open` reads the root folder's inode and refuses a volume without it.
   - P3 of the performance pass at `7d6347d88`, also settled: a finished transaction is read once, not twice, before it is dropped.
 
+- [x] One stale directory read can permanently undo a committed rename
+  - P1, reconciliation pass at `451d25952`, `src/kernel/fs/ixfs/ixfs_core.c:284-305`
+  - Now: a block with the checksum of every block that ends in its own CRC32C is read until two reads agree, in the kernel and in the host reader (`IXFS: an old read of a sealed block`). File data read in runs waits for the new checksum in TODO-07 section 8.
+- [x] Rejected: Replay accepts a transaction that contradicts its own checksum table
+  - P1, reconciliation pass at `451d25952`, `include/kernel/fs/ixfs_disk.h:484-497`
+  - No power cut, disk fault or kernel writer makes one, so it is outside Q189. Whoever makes such an image can put the same bytes in their place with matching sums. A refusal here would only add a way to lose a good volume.
+- [x] Host root validation can accept a different directory as the volume root
+  - P2, reconciliation pass at `451d25952`, `tools/ixfs-mount/ixfs-core.c:418-423`
+  - Now: `ixfs_open` takes inode 1 alone, as the kernel does (`test_an_inode_no_kernel_writes_is_not_read`).
+- [x] A damaged extent map still produces a successful zero-filled read
+  - P2, reconciliation pass at `451d25952`, `tools/ixfs-mount/ixfs-core.c:606-613`
+  - Now: `ixfs_read_inode` refuses an inode the kernel's check would call damaged (`inode_sound`).
+- [x] FUSE silently resolves long paths to a different file
+  - P2, reconciliation pass at `451d25952`, `tools/ixfs-mount/ixfs-fuse-linux.c:50-54`
+  - Now: `ixfs_resolve` walks the path whole, whatever its length (`test_a_path_of_any_length_names_its_own_file`).
+
 ---
 
 ## 2. Extended Inode v3
@@ -644,6 +660,7 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
   - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
 - [ ] Mount reads the allocation bitmap in groups and clears the checksum table only where a block of it does not load
 - [ ] A commit counts and visits changed bitmap blocks by word, not block by block three times (`ixfs_count_owed`, `ixfs_stage`, `ixfs_commit`; performance pass of section 1 at `2b1b4e41f`, P3)
+- [ ] The FUSE mount keeps the inode of an open file and does not read and check its block again for every read (`ixfs_fuse_read`)
 - [ ] A journal read whose last request fails asks only for that run again, not for the whole transaction (`ixfs_load_transaction`; performance pass of section 1 at `780df4916`, P3)
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 

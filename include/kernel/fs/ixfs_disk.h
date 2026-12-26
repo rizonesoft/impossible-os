@@ -362,6 +362,10 @@ static inline int ixfs_block_has_checksum(const struct ixfs_superblock *sb, uint
            !(block >= sb->s_journal_start && block < (uint64_t)sb->s_journal_start + sb->s_journal_blocks);
 }
 
+/* The checksum of every block that ends in the CRC32C of what is before it, whatever that is: it tells no
+ * two of them apart, so such a block is read until two reads end in the same word. */
+#define IXFS_SUM_OF_SEALED 0x48674BC7u
+
 #define IXFS_REC_BAD  (-1)
 #define IXFS_REC_NONE 0
 #define IXFS_REC_OK   1

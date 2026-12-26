@@ -226,6 +226,14 @@ class HostReader(unittest.TestCase):
         was = self.committed(sealed=True, name_in_it=b"stale.txt\0")
         differ = [i for i in range(0, len(now), BLOCK) if now[i:i + BLOCK] != was[i:i + BLOCK]]
         self.assertEqual(len(differ), 1, "the two journals differ in the listing alone, and every sum is met")
+        self.old_read_is_told(now, was, 5)
+
+    def test_one_old_read_of_a_folder_is_told_by_a_second(self):
+        """The same two commits in their places: the folder blocks have one checksum, and only a second read tells."""
+        self.old_read_is_told(self.placed(self.committed(sealed=True)),
+                              self.placed(self.committed(sealed=True, name_in_it=b"stale.txt\0")), 5)
+
+    def old_read_is_told(self, now, was, least):
         image, old = self.tmp / "image", self.tmp / "was"
         image.write_bytes(now)
         old.write_bytes(was)
@@ -238,7 +246,7 @@ class HostReader(unittest.TestCase):
                 self.assertNotIn("stale.txt", r.stdout)
             if "wrong" not in r.stderr:
                 break
-        self.assertGreater(number, 5)
+        self.assertGreater(number, least)
 
     def gpt(self, start=2049):
         """What stands before a partition that starts inside a page."""
@@ -431,6 +439,30 @@ class HostReader(unittest.TestCase):
                 if block != root:
                     self.assertIn("the root folder cannot be read: the volume is not opened", r.stderr)
 
+    def test_a_path_of_any_length_names_its_own_file(self):
+        """Two paths with their first 1,023 bytes in common."""
+        tree, path = self.tmp / "deep", self.tmp / "deep.img"
+        folder = "/".join(c * 250 for c in "abcd")
+        (tree / folder).mkdir(parents=True)
+        (tree / folder / ("e" * 18)).write_bytes(b"1" * 10)
+        (tree / folder / ("e" * 19)).write_bytes(b"2" * 20)
+        self.assertEqual(len(f"/{folder}/" + "e" * 18), 1023)
+        subprocess.run([self.tmp / "mkfs", "-o", path, "-s", "8M", "--populate", tree],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL)
+        for n, says in ((18, 10), (19, 20)):
+            r = subprocess.run([self.tmp / "read", path, "0", f"/{folder}/" + "e" * n],
+                               capture_output=True, text=True, timeout=8)
+            self.assertIn("e" * n + f": read {says}\n", r.stdout, r.stderr)
+
+    def test_an_inode_no_kernel_writes_is_not_read(self):
+        """The root the superblock names, and a map of fewer blocks than the file says it has: both would read as
+        something else, another folder and zeros."""
+        inodes = self.sb[INODE_START]
+        _, err = self.read(superblock(self.fresh, _12=2) + self.fresh[BLOCK:], rc=1)
+        self.assertIn("root folder cannot be read", err)
+        _, err = self.read(self.sealed(inodes, 128 + 16, struct.pack("<I", 2)), rc=1)
+        self.assertIn("root folder cannot be read", err)
+
     def test_a_read_gives_all_it_was_asked_for_or_fails(self):
         """FUSE fills what a short read leaves with zeros, so a bad block in the middle of a request fails all of it."""
         tree, path = self.tmp / "three", self.tmp / "three.img"
@@ -580,6 +612,8 @@ class HostReader(unittest.TestCase):
             f.write(struct.pack("<Q", 1 << 40))
             f.seek(root + 32)
             f.write(struct.pack("<QI", 0, blocks))
+            f.seek(root + 16)
+            f.write(struct.pack("<I", blocks))
             f.truncate(blocks * BLOCK)
         r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout)
@@ -699,10 +733,11 @@ class HostReader(unittest.TestCase):
         for what, (block, at, data) in cases.items():
             with self.subTest(what=what):
                 _, err = self.read(self.sealed(block, at, data), rc=1)
-                self.assertIn("could not be read", err)
+                self.assertRegex(err, "could not be read|root folder cannot be read")
         # an extent that starts just below 2^64 and would come round to the listing
         node = bytearray(self.fresh[inodes * BLOCK + root:inodes * BLOCK + root + 44])
         struct.pack_into("<Q", node, 8, (listing + 2) * BLOCK)
+        struct.pack_into("<I", node, 16, listing + 2)
         struct.pack_into("<QI", node, 32, (1 << 64) - 1, listing + 2)
         out, err = self.read(self.sealed(inodes, root, bytes(node)), rc=1)
         self.assertIn("could not be read", err)

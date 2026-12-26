@@ -5317,6 +5317,48 @@ static void test_ixfs_damaged_journal_is_judged_once(void)
     ixfs_mc_release(f.vol);
 }
 
+/* Two folder blocks that each end in their own CRC32C have one checksum, so it does not tell an old read of one from
+ * the new one: a second read that agrees does, and an old folder is not written back over the new one. */
+static void test_ixfs_old_read_of_a_sealed_block(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(first, IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(second, IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(got, IXFS_BLOCK_SIZE);
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    uint32_t *page[2] = { (uint32_t *)first, (uint32_t *)second };
+    const uint32_t end = IXFS_BLOCK_SIZE / 4u - 1u;
+    struct ixfs_mc_disk m = {0};
+    struct blkdev d;
+    uint32_t block, k;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    m.data = (uint8_t *)disk;
+    m.blocks = IXFS_HV_BLOCKS;
+    d = ixfs_mc_dev(&m);
+    TEST_ASSERT_EQ(ixfs_format_volume(vol, &d, "SEAL"), 0, "a volume");
+    block = ixfs_mc_root_block(&m);
+    for (k = 0; k < 2u; k++) {
+        TEST_ASSERT_EQ(ixfs_read_block(vol, block, page[k]), 0, "its root folder");
+        page[k][end - 1u] = k + 1u;
+        page[k][end] = kcrc32c(page[k], IXFS_BLOCK_SIZE - 4u);
+        TEST_ASSERT(ixfs_write_block(vol, block, page[k]) == 0 && ixfs_commit(vol) == 0, "is written, sealed");
+        TEST_ASSERT_EQ(vol->checksum_table[block], IXFS_SUM_OF_SEALED, "and has the one checksum");
+    }
+    for (k = 0; k < 2u; k++) {
+        ixfs_mc_evict(vol, block);
+        m.was = (const uint8_t *)first;
+        m.was_lba = (uint64_t)block * 8u;
+        m.was_block = 1;
+        TEST_ASSERT_EQ(k ? ixfs_disk_read_sound(vol, block, got) : ixfs_read_block(vol, block, got), 0, "it reads");
+        TEST_ASSERT(m.was == (const uint8_t *)0, "after an old read was given");
+        TEST_ASSERT_EQ(__builtin_memcmp(got, second, IXFS_BLOCK_SIZE), 0, "and it is the new one");
+    }
+    TEST_ASSERT_EQ(vol->j.damaged, 0u, "nothing is damaged");
+    ixfs_mc_release(vol);
+}
+
 /* A disk that held something else is formatted with an empty journal: with the record of the area the next commit
  * takes unreadable, its descriptor says that none waits there, before the first commit and after it. And only the
  * descriptor of the commit before the last says so later: one that is damaged or gone does not. */
@@ -12745,6 +12787,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: the checksum table is read in runs",
                             test_ixfs_checksum_table_read_in_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: one bad block costs no commit", test_ixfs_one_bad_block, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: an old read of a sealed block", test_ixfs_old_read_of_a_sealed_block,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: a format empties the journal", test_ixfs_format_empties_the_journal,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: an old read of the journal replays nothing",

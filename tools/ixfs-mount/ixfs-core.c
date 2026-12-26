@@ -94,7 +94,7 @@ static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *
     for (uint32_t i = 0; i < vol->txn_count; i++)
         if (d->jd_target[i].jt_block == block) {
             memcpy(buf, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, len);
-            return proof(vol, block, buf, arg) ? 0 : -1;
+            return proof(vol, block, buf, arg) || proof(vol, block, buf, arg) ? 0 : -1;     /* two reads gave it */
         }
     for (int reads = 0; reads < READS_MAX; reads++)
         if (read_once(vol->disk, block, len, buf, device || reads > 0) == 0 && proof(vol, block, buf, arg))
@@ -102,22 +102,39 @@ static int read_proved(const ixfs_vol_t *vol, uint32_t block, size_t len, void *
     return -1;
 }
 
+/* The last word of a read that met IXFS_SUM_OF_SEALED. */
+struct seal {
+    uint32_t word;
+    int      have;
+};
+
 static int proof_sum(const ixfs_vol_t *vol, uint32_t block, void *buf, void *arg)
 {
-    uint32_t crc;
+    struct seal *s = arg;
+    uint32_t crc, word;
+    int same;
 
-    (void)arg;
     if (vol->sb.s_version < 3u)
         return 1;                       /* an older version has none to meet */
     crc = crc32c(buf, IXFS_BLOCK_SIZE);
-    return block_sum(vol, block) == (crc ? crc : 1u);
+    if (block_sum(vol, block) != (crc ? crc : 1u))
+        return 0;
+    if (crc != IXFS_SUM_OF_SEALED)
+        return 1;
+    memcpy(&word, (const uint8_t *)buf + IXFS_BLOCK_SIZE - sizeof(word), sizeof(word));
+    same = s->have && s->word == word;
+    s->word = word;
+    s->have = 1;
+    return same;
 }
 
 int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
 {
+    struct seal s = { .have = 0 };
+
     if (block >= vol->sb.s_total_blocks || (vol->sb.s_version >= 3u && block_sum(vol, block) == 0))
         return -1;                      /* no read could prove a block whose sum is not known */
-    return read_proved(vol, block, IXFS_BLOCK_SIZE, buf, 0, proof_sum, NULL);
+    return read_proved(vol, block, IXFS_BLOCK_SIZE, buf, 0, proof_sum, &s);
 }
 
 /* Version 3: s_checksum covers all 512 bytes, itself taken as 0. */
@@ -415,7 +432,8 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
             fprintf(stderr, "ixfs: the checksum table is damaged: what it covers cannot be read\n");
         }
     }
-    if (ixfs_read_inode(vol, vol->sb.s_root_inode, &root) != 0 || !(root.i_mode & IXFS_S_DIR)) {
+    if (vol->sb.s_root_inode != IXFS_ROOT_INODE || ixfs_read_inode(vol, IXFS_ROOT_INODE, &root) != 0 ||
+        (root.i_mode & IXFS_S_TYPEMASK) != IXFS_S_DIR) {
         fprintf(stderr, "ixfs: the root folder cannot be read: the volume is not opened\n");
         ixfs_close(vol);
         return NULL;
@@ -469,6 +487,25 @@ static int name_ends(const struct ixfs_dir_entry *de)
     return memchr(de->d_name, 0, IXFS_MAX_NAME) != NULL;
 }
 
+/* Whether an inode is one the kernel writes, by its check's rule (fsck_inode_shape): inline bytes own no block, and
+ * an extent map covers exactly i_blocks. What another map leaves out would read as zeros. */
+static int inode_sound(const struct ixfs_inode *in)
+{
+    const uint16_t type = in->i_mode & IXFS_S_TYPEMASK;
+    uint64_t span = 0;
+
+    if ((type != IXFS_S_FILE && type != IXFS_S_DIR) || (in->i_extent_flags & IXFS_EXTENT_OVERFLOW) ||
+        in->i_extent_block != 0)
+        return 0;
+    if (in->i_extent_flags & IXFS_INLINE)
+        return type == IXFS_S_FILE && in->i_size <= IXFS_INLINE_MAX && in->i_extent_count == 0 && in->i_blocks == 0;
+    if (in->i_extent_count != ixfs_extents_of(in))
+        return 0;
+    for (uint32_t i = 0; i < in->i_extent_count; i++)
+        span += in->i_extents[i].e_count;
+    return span == in->i_blocks;
+}
+
 int ixfs_read_inode(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode)
 {
     uint32_t inodes_per_block = IXFS_BLOCK_SIZE / sizeof(struct ixfs_inode);
@@ -480,7 +517,7 @@ int ixfs_read_inode(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode)
         return -1;
 
     memcpy(inode, block_buf + offset, sizeof(struct ixfs_inode));
-    return 0;
+    return inode_sound(inode) ? 0 : -1;
 }
 
 uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint64_t file_block)
@@ -568,6 +605,29 @@ uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
     return cut ? IXFS_LOOKUP_ERROR : 0;     /* not found, or not where it can be seen */
 }
 
+uint32_t ixfs_resolve(ixfs_vol_t *vol, const char *path)
+{
+    uint32_t ino = IXFS_ROOT_INODE;
+
+    for (path += strspn(path, "/"); *path; path += strspn(path, "/")) {
+        const size_t len = strcspn(path, "/");
+        struct ixfs_inode dir;
+        char name[IXFS_MAX_NAME];
+
+        if (ixfs_read_inode(vol, ino, &dir) != 0)
+            return IXFS_LOOKUP_ERROR;
+        if (len >= sizeof(name) || (dir.i_mode & IXFS_S_TYPEMASK) != IXFS_S_DIR)
+            return 0;
+        memcpy(name, path, len);
+        name[len] = '\0';
+        ino = ixfs_lookup(vol, &dir, name);
+        if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
+            return ino;
+        path += len;
+    }
+    return ino;
+}
+
 /* --- File data --- */
 
 int64_t ixfs_read_data(ixfs_vol_t *vol, const struct ixfs_inode *inode,
@@ -586,8 +646,6 @@ int64_t ixfs_read_data(ixfs_vol_t *vol, const struct ixfs_inode *inode,
 
     /* Handle inline files (data stored directly in extent area) */
     if (inode->i_extent_flags & IXFS_INLINE) {
-        if (inode->i_size > IXFS_INLINE_MAX)
-            return -1;
         memcpy(dst, (const uint8_t *)inode->i_extents + offset, len);
         return (int64_t)len;
     }

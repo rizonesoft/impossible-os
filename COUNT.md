@@ -15,18 +15,18 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     527179 |
-| **Headers** (`.h`)    |     395 |      96567 |
+| **C sources** (`.c`)  |     544 |     527242 |
+| **Headers** (`.h`)    |     395 |      96571 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **625341** |
+| **Subtotal**          | **951** | **625408** |
 
 ## Host Tools
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     6580 |
-| **Headers** (`.h`)   |      4 |      372 |
-| **Subtotal**         | **32** | **6952** |
+| **C sources** (`.c`) |     28 |     6596 |
+| **Headers** (`.h`)   |      4 |      375 |
+| **Subtotal**         | **32** | **6971** |
 
 ## Build System & Scripts
 
@@ -35,12 +35,12 @@
 | **Shell scripts** (`.sh`)         |     149 |     115347 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7506 |
-| **Python** (`.py`)                |     480 |     238691 |
+| **Python** (`.py`)                |     480 |     238726 |
 | **JavaScript** (`.js`)            |       6 |       2185 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **751** | **370715** |
+| **Subtotal**                      | **751** | **370750** |
 
 ## Documentation & Project Metadata
 
@@ -81,7 +81,7 @@
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 24 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,003,008 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,003,129 lines
 > written here imply **124 developers** working for **9 month(s), 24 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*

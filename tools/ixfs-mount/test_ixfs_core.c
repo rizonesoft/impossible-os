@@ -25,7 +25,7 @@ static int print_entry(const struct ixfs_dir_entry *de,
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s <disk-image> <partition-index> [file in the root, read in one request]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <disk-image> <partition-index> [path of a file, read in one request]\n", argv[0]);
         return 1;
     }
 
@@ -88,14 +88,14 @@ int main(int argc, char **argv)
 
     if (argc > 3) {
         struct ixfs_inode file;
-        const uint32_t at = ixfs_lookup(vol, &root, argv[3]);
+        const uint32_t at = ixfs_resolve(vol, argv[3]);
         uint8_t *data = NULL;
         int64_t got = -1;
 
         if (at != 0 && at != IXFS_LOOKUP_ERROR && ixfs_read_inode(vol, at, &file) == 0 &&
             (data = malloc((size_t)file.i_size + 1u)) != NULL)
             got = ixfs_read_data(vol, &file, 0, data, file.i_size);
-        printf("%s: read %lld\n", argv[3], (long long)got);
+        printf("%s: read %lld\n", strrchr(argv[3], '/') ? strrchr(argv[3], '/') + 1 : argv[3], (long long)got);
         bad |= got < 0;
         free(data);
     }

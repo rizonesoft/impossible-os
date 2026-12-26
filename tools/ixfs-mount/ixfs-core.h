@@ -66,6 +66,9 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
 uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
                      const char *name);
 
+/* The inode a path such as "/Impossible/Fonts" names, of any length, with the results of ixfs_lookup. */
+uint32_t ixfs_resolve(ixfs_vol_t *vol, const char *path);
+
 /* --- File data --- */
 
 /* Read file data at offset into buf. Returns the bytes read, fewer than len only at the end of the file, or -1 when

@@ -27,48 +27,6 @@
 /* Global volume -- single-mount, single-volume */
 static ixfs_vol_t *g_vol;
 
-/* --- Path resolution --- */
-
-/* Resolve a FUSE path (e.g. "/Impossible/Fonts") to an inode number.
- * Returns 0 when nothing has that name, IXFS_LOOKUP_ERROR when a folder on
- * the way could not be read. */
-static uint32_t resolve_path(const char *path)
-{
-    struct ixfs_inode inode;
-    uint32_t ino;
-    char buf[1024];
-    char *tok, *save;
-
-    if (strcmp(path, "/") == 0)
-        return g_vol->sb.s_root_inode;
-
-    /* Start from root */
-    ino = g_vol->sb.s_root_inode;
-    if (ixfs_read_inode(g_vol, ino, &inode) != 0)
-        return IXFS_LOOKUP_ERROR;
-
-    /* Walk path components */
-    strncpy(buf, path, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
-
-    tok = strtok_r(buf, "/", &save);
-    while (tok) {
-        if (!(inode.i_mode & IXFS_S_DIR))
-            return 0;  /* not a directory */
-
-        ino = ixfs_lookup(g_vol, &inode, tok);
-        if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
-            return ino;
-
-        if (ixfs_read_inode(g_vol, ino, &inode) != 0)
-            return IXFS_LOOKUP_ERROR;
-
-        tok = strtok_r(NULL, "/", &save);
-    }
-
-    return ino;
-}
-
 /* --- FUSE callbacks --- */
 
 static int ixfs_fuse_getattr(const char *path, struct stat *st,
@@ -80,7 +38,7 @@ static int ixfs_fuse_getattr(const char *path, struct stat *st,
     (void)fi;
     memset(st, 0, sizeof(*st));
 
-    ino = resolve_path(path);
+    ino = ixfs_resolve(g_vol, path);
     if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
         return ino == 0 ? -ENOENT : -EIO;
 
@@ -135,7 +93,7 @@ static int ixfs_fuse_readdir(const char *path, void *buf,
     (void)fi;
     (void)flags;
 
-    ino = resolve_path(path);
+    ino = ixfs_resolve(g_vol, path);
     if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
         return ino == 0 ? -ENOENT : -EIO;
 
@@ -158,7 +116,7 @@ static int ixfs_fuse_open(const char *path, struct fuse_file_info *fi)
     struct ixfs_inode inode;
     uint32_t ino;
 
-    ino = resolve_path(path);
+    ino = ixfs_resolve(g_vol, path);
     if (ino == 0 || ino == IXFS_LOOKUP_ERROR)
         return ino == 0 ? -ENOENT : -EIO;
 

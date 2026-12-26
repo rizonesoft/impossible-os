@@ -82,20 +82,39 @@ int ixfs_read_proved(struct ixfs_volume *vol, uint32_t block, uint64_t len, void
     return rc;
 }
 
-/* ARG, when given, counts the reads that brought the whole block and not what its checksum says. */
+/* What the reads of one block have shown so far. */
+struct ixfs_sum_reads {
+    uint32_t wrong;                 /* those that brought the whole block and not what its checksum says */
+    uint32_t seal;                  /* the last word of one that met IXFS_SUM_OF_SEALED, */
+    int      sealed;                /* when there was one */
+};
+
 static int ixfs_proof_sum(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
 {
-    if (ixfs_checksum_meets(vol, block, buf))
-        return 1;
-    if (arg)
-        ++*(uint32_t *)arg;
+    struct ixfs_sum_reads *r = (struct ixfs_sum_reads *)arg;
+
+    if (ixfs_checksum_meets(vol, block, buf)) {
+        uint32_t seal;
+        int same;
+
+        if (vol->sb.s_version < 3u || !vol->checksum_table || vol->checksum_table[block] != IXFS_SUM_OF_SEALED)
+            return 1;
+        seal = ((const uint32_t *)buf)[IXFS_BLOCK_SIZE / 4u - 1u];
+        same = r->sealed && r->seal == seal;
+        r->seal = seal;
+        r->sealed = 1;
+        return same;
+    }
+    r->wrong++;
     return vol->checksum_table && vol->checksum_table[block] != 0 ? 0 : -1;  /* 0: its table block is lost */
 }
 
 /* Read a block that has a checksum, by ixfs_read_proved. */
 int ixfs_disk_read_sound(struct ixfs_volume *vol, uint32_t block, void *buf)
 {
-    return ixfs_read_proved(vol, block, IXFS_BLOCK_SIZE, buf, ixfs_proof_sum, (void *)0, IXFS_READS_MAX);
+    struct ixfs_sum_reads r = {0};
+
+    return ixfs_read_proved(vol, block, IXFS_BLOCK_SIZE, buf, ixfs_proof_sum, &r, IXFS_READS_MAX);
 }
 
 /* The read before gave the same. */
@@ -235,7 +254,7 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
     struct ixfs_cache_entry *ce;
     const uint8_t *held;
     uint32_t i;
-    uint32_t wrong = 0;
+    struct ixfs_sum_reads r = {0};
     int bad;
 
 #ifdef KERNEL_TESTS
@@ -282,10 +301,10 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
      * those bytes would serve them as that block. The new name goes on only
      * after the whole block arrived. */
     ce->block = 0xFFFFFFFF;
-    bad = ixfs_read_proved(vol, block, IXFS_BLOCK_SIZE, ce->data, ixfs_proof_sum, &wrong, IXFS_READS_MAX);
+    bad = ixfs_read_proved(vol, block, IXFS_BLOCK_SIZE, ce->data, ixfs_proof_sum, &r, IXFS_READS_MAX);
     if (bad < 0) {
         /* A last read that failed does not take back what the ones before it showed. */
-        if (wrong != 0 && vol->sb.s_version >= 3u) {
+        if (r.wrong != 0 && vol->sb.s_version >= 3u) {
             klog(LOG_WARN, "ixfs", "block %u does not meet its checksum, and then could not be read", (uint64_t)block);
             vol->j.damaged = 1;
         }
@@ -296,7 +315,7 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
      * more changes once what it owes is committed (ixfs_settle). A version 2
      * volume, whose checksums a crash could leave behind its data, is only
      * read, with the warning. */
-    if (bad && ixfs_checksum_verify(vol, block, ce->data) != 0 && vol->sb.s_version >= 3u) {
+    if (bad && (ixfs_checksum_verify(vol, block, ce->data) != 0 || r.sealed) && vol->sb.s_version >= 3u) {
         vol->j.damaged = 1;
         return -1;
     }
