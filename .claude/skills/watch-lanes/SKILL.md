@@ -18,6 +18,7 @@ The watcher keeps the runner on `main` productive, and the sessions of the SDK, 
 | Signal | Act |
 |---|---|
 | A review chain whose findings land in code an earlier fix added (CLAUDE.md, convergent review) | Steer the writer: replace the mechanism (all-or-nothing rule, or a Spawned-by follow-up), stop patching cases. |
+| The third finding of one class in a section's review chain (another disk fault, another race, another malformed input) | Steer the writer to write down what the code must survive and what is outside, in the section and its docs page, test that list, and name it in the review prompts. A finding inside it is still fixed; one outside it is answered with the list. On 2026-12-26 this was asked of the IXFS journal only after 40 passes. |
 | The same command or commit subject repeating | Steer with the evidence and the way out. |
 | The run idle with ready work, or the same pane line for 2 h+ | Steer it to the next row (`python3 scripts/todo-plan.py --next 5`): the focus plan first, then the main plan. |
 | `ALERT stalled?` (a session busy with no commit for 6 h) or `ALERT held?` (at rest 6 h, its ready rows need something its runner lacks, such as an SDK control or a display session) | Act the same check: steer a stalled session to the mechanism that keeps it from committing; for held rows, get them a session that has what they need, or file an owner item that says why none can. Every check reads each listed session's last commit and screen; the recorder raises both. |
