@@ -283,7 +283,8 @@ STUCK_INTEGRATING_SECONDS = 4 * 3600
 def judge_alerts(spend_path: Path, now: float) -> list[str]:
     """ALERT when the mechanics judge cannot answer: a paid call's pending marker older than 20 minutes, longer than any call takes (the judge then
     refuses every paid call; 2026-12-12 22:06 to 2026-12-14 19:30 it did, unseen, because a judge failure falls back
-    quietly), an active spend switch, or a ledger that cannot be read. No ledger means no judge and no alert."""
+    quietly), an active switch, or a ledger that cannot be read. No ledger means no judge and no alert. A switch of kind
+    "spend" is the monthly limit at work: the judge answers from the subscription and returns to the API by itself."""
     import datetime
     try:
         data = json.loads(spend_path.read_text(encoding="utf-8"))
@@ -303,7 +304,7 @@ def judge_alerts(spend_path: Path, now: float) -> list[str]:
             out.append(f"ALERT mechanics judge stuck: pending {pend.get('use')} call since {pend.get('at')} "
                        f"({pend.get('reason', 'no reason')}); every paid call is refused until judge.py --reset-pending")
     sw = data.get("switch") if isinstance(data, dict) else None
-    if isinstance(sw, dict):
+    if isinstance(sw, dict) and sw.get("kind") != "spend":
         out.append(f"ALERT mechanics judge switch active since {sw.get('at')}: {sw.get('reason')}")
     return out
 

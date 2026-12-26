@@ -649,4 +649,14 @@ class JudgeAlertTest(unittest.TestCase):
             p.write_text("{")
             self.assertIn("unreadable", record.judge_alerts(p, 1797267600.0)[0])
 
-
+    def test_only_the_monthly_limit_switch_is_silent(self):
+        """The limit moves the judge to the subscription and ends with the month; any other switch is a fault."""
+        import tempfile
+        stuck = {"at": "2026-12-12T22:06:45Z", "use": "loop-detect"}
+        with tempfile.TemporaryDirectory() as d:
+            for kind, alerts in (("spend", 0), ("balance", 1), (None, 1)):
+                sw = {"at": "2026-12-25T21:45:52Z", "kind": kind, "reason": "recorded spend reached $80"}
+                p = self._ledger(d, switch=sw)
+                self.assertEqual(len(record.judge_alerts(p, 1797267600.0)), alerts, kind)
+                p = self._ledger(d, switch=sw, pending=stuck)
+                self.assertIn("stuck", record.judge_alerts(p, 1797267600.0)[0], kind)
