@@ -212,9 +212,13 @@ static void table_take(ixfs_vol_t *vol, struct table_load *t, uint32_t bi, uint3
     entries[IXFS_CSUMS_PER_BLOCK] = bi;
     if (crc32c(entries, IXFS_BLOCK_SIZE) != stored)
         return;
-    t->whole[bi] = (uint8_t)((t->own[bi] == stored ? t->whole[bi] : 0) + 1);
-    t->own[bi] = stored;
     t->failed[bi] = 0;
+    if (t->whole[bi] && t->own[bi] == stored) {     /* the entries are there */
+        t->whole[bi]++;
+        return;
+    }
+    t->whole[bi] = 1;
+    t->own[bi] = stored;
     memcpy(vol->sums + (size_t)bi * IXFS_CSUMS_PER_BLOCK, entries, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
 }
 

@@ -335,16 +335,16 @@ static int ixfs_write_record(struct ixfs_volume *vol, uint32_t seq, uint32_t n)
                         vol->blk_buf);
 }
 
-/* The staged blocks to their places, neighbours together. */
-static int ixfs_write_places(struct ixfs_volume *vol, uint32_t n)
+/* The `n` blocks of the transaction in `mem` to their places, neighbours together. */
+static int ixfs_write_places(struct ixfs_volume *vol, uint32_t n, const uint8_t *mem)
 {
-    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)vol->j.stage;
+    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
     uint32_t i, k;
 
     for (i = 0; i < n; i += k) {
         for (k = 1; i + k < n && d->jd_target[i + k].jt_block == d->jd_target[i].jt_block + k; k++)
             ;
-        if (ixfs_run_write(vol, d->jd_target[i].jt_block, k, ixfs_stage_block(vol, i)) != 0)
+        if (ixfs_run_write(vol, d->jd_target[i].jt_block, k, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE) != 0)
             return -1;
     }
     return 0;
@@ -410,7 +410,7 @@ int ixfs_commit(struct ixfs_volume *vol)
     vol->checksum_ndirty = 0;
     ixfs_groups_settle(vol);
 
-    if (ixfs_write_places(vol, n) != 0) {
+    if (ixfs_write_places(vol, n, vol->j.stage) != 0) {
         /* Nothing is lost: the journal holds it, memory still reads it, and
          * the next mount writes it. Until then the tables in memory are newer
          * than the disk's, and no scan can hold one to the other. */
@@ -464,7 +464,7 @@ static int ixfs_load_transaction(struct ixfs_volume *vol, struct ixfs_journal_re
 
 struct ixfs_same {
     const uint8_t *want;
-    int            sure, seen;
+    int            seen;
 };
 
 static int ixfs_proof_same(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
@@ -475,18 +475,18 @@ static int ixfs_proof_same(struct ixfs_volume *vol, uint32_t block, void *buf, v
     if (__builtin_memcmp(buf, s->want, block == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE) == 0)
         return ++s->seen == 2;
     s->seen = 0;
-    return s->sure ? 0 : -1;
+    return 0;
 }
 
 /* Block `t` on the disk is `b`; of the superblock's block, what it holds. Two reads in a row have to say
- * so: one wrong read that did would lose the block. Asked again when it does not look so and `sure` is
- * wanted: a finished transaction would pass for an owed one. */
-static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_t *buf, int sure)
+ * so: one wrong read that did would lose the block. Asked again when it does not look so: a finished
+ * transaction would pass for an owed one, and be written again. */
+static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_t *buf)
 {
-    struct ixfs_same s = { b, sure, 0 };
+    struct ixfs_same s = { b, 0 };
 
     return ixfs_read_proved(vol, t, t == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, ixfs_proof_same, &s,
-                            sure ? IXFS_READS_MAX : 2u) == 0;
+                            IXFS_READS_MAX) == 0;
 }
 
 /* Finish the loaded transaction. One block that is not in its place shows that it is owed, and then all of
@@ -500,16 +500,11 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
     uint32_t i;
 
     for (i = 0; i < n; i++)
-        if (!ixfs_in_place(vol, d->jd_target[i].jt_block, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, buf, !replay))
+        if (!ixfs_in_place(vol, d->jd_target[i].jt_block, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, buf))
             break;
     if (i == n)
         return IXFS_JR_CLEAN;
-    if (!replay)
-        return IXFS_JR_PENDING;
-    for (i = 0; i < n; i++)
-        if (ixfs_run_write(vol, d->jd_target[i].jt_block, 1u, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE) != 0)
-            return IXFS_JR_PENDING;
-    if (blkdev_sync(vol->dev) != 0)
+    if (!replay || ixfs_write_places(vol, n, mem) != 0 || blkdev_sync(vol->dev) != 0)
         return IXFS_JR_PENDING;
     klog(LOG_INFO, "ixfs", "journal: transaction %u replayed, %u blocks", (uint64_t)d->jd_seq, (uint64_t)n);
     return IXFS_JR_REPLAYED;

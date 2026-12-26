@@ -546,7 +546,8 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
             }
             t->whole[bi + i] = (uint8_t)(same + 1u);
             t->failed[bi + i] = 0;
-            __builtin_memcpy(vol->checksum_table + base, entries, (left < per ? left : per) * sizeof(uint32_t));
+            if (same == 0)      /* else the entries are there */
+                __builtin_memcpy(vol->checksum_table + base, entries, (left < per ? left : per) * sizeof(uint32_t));
         }
     }
     return requests;
@@ -556,9 +557,9 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
  * a block that meets its own sum may be an older one, read wrong once, so then
  * all with reads left are asked for again, and each stays as it was last read
  * whole. With a block lost there is no such total to meet, so each of the
- * others has to come the same twice in a row. -1 when a block of it cannot be read or, in version 3, does not pass
- * its own check, or the table stays another one: the entries are then no proof
- * of anything. */
+ * others has to come the same twice in a row. -1 when a block of it cannot be
+ * read or, in version 3, does not pass its own check, or the table stays
+ * another one: the entries are then no proof of anything. */
 int ixfs_checksum_load(struct ixfs_volume *vol)
 {
     const uint32_t blocks = vol->sb.s_checksum_blocks;

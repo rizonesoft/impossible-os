@@ -281,6 +281,11 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Failed retries can publish a partially overwritten version 2 cache block
   - P2, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_core.c:71-81`
   - Now: a read whose last request failed is an error (`IXFS: a failed read leaves no block`). The sweep of single wrong reads has five kinds of them in six states, and compares the whole disk.
+- [x] One failed read at a mount wrote a finished commit again
+  - P2, performance pass at `bec8a5895`: the decision had two reads, both of which had to agree
+  - Now: it has four, and the sweep of wrong reads holds that a commit in its place is not written again.
+- [x] A replay wrote neighbouring blocks one by one, and a table block read twice was copied twice
+  - P3, the same pass; a replay now uses the writer of the commit, and the test compares the two counts.
 
 ---
 

@@ -4656,6 +4656,7 @@ static void test_ixfs_replay_one_read_is_no_proof(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     uint32_t writes = 0, i, n = 0, lost = 0, mounted = 0;
+    uint32_t places = 0, again = 0;
     int made, all = 0;
     TEST_SCRATCH_KBUF(old, IXFS_BLOCK_SIZE);
 
@@ -4665,7 +4666,12 @@ static void test_ixfs_replay_one_read_is_no_proof(void)
     d = ixfs_mc_dev(&m);
     made = ixfs_mc_fresh(vol, &d, &m, 0) == 0 && ixfs_mc_mount(vol, &d, &m, &writes) == 0;
     __builtin_memcpy(old, disk, IXFS_BLOCK_SIZE);
-    made = made && ixfs_mc_new(vol, "n", VFS_FILE, 1) == 0 && ixfs_commit(vol) == 0;
+    made = made && ixfs_mc_new(vol, "n", VFS_FILE, 1) == 0;
+    for (i = 0; made && i < 3u; i++)        /* three free blocks side by side */
+        made = ixfs_write_block(vol, IXFS_HV_BLOCKS - 4u + i, old) == 0;
+    m.writes = 0;
+    made = made && ixfs_commit(vol) == 0;
+    places = m.writes - 2u;     /* without the transaction and its record */
     if (made) {
         i = ixfs_journal_area(ixfs_mc_sb(&m), ixfs_mc_sb(&m)->s_journal_seq) + 1u;
         __builtin_memcpy(txn, m.data + (uint64_t)i * IXFS_BLOCK_SIZE, 16u * IXFS_BLOCK_SIZE);
@@ -4690,14 +4696,18 @@ static void test_ixfs_replay_one_read_is_no_proof(void)
         __builtin_memset(m.data + (uint64_t)desc->jd_target[0].jt_block * IXFS_BLOCK_SIZE, 0x63, IXFS_BLOCK_SIZE);
         __builtin_memcpy(disk, old, IXFS_BLOCK_SIZE);
         m.old_sb = copy;
+        m.writes = 0;
         all = desc->jd_count == n + 1u && ixfs_mc_mount(vol, &d, &m, &writes) == 0 &&
               __builtin_memcmp(disk, copy, IXFS_HEAD_SIZE) == 0;
         m.old_sb = (const uint8_t *)0;
+        again = m.writes;
     }
     ixfs_mc_release(vol);
     TEST_ASSERT(made && n >= 3u, "a commit of several blocks");
     TEST_ASSERT_EQ(mounted, n, "each in turn not in its place, and read right once: it mounts");
     TEST_ASSERT_EQ(lost, 0u, "with the block written there");
+    TEST_ASSERT(n < 15u && places < n + 1u, "the commit wrote neighbours together");
+    TEST_ASSERT_EQ(again, places, "and so does the replay");
     TEST_ASSERT(all, "with one block owed all are written, whatever the reads of the others say");
 }
 
@@ -4859,7 +4869,8 @@ static int ixfs_mc_whole(struct ixfs_volume *vol, const struct blkdev *d, struct
  * given, or give zeros, what stood there before the last commit or what that commit puts there: every read
  * is tried in turn, so one added later that is not made again fails here. With the last commit in its place,
  * with only its record on the disk, and with every second block of it placed; and each of those with a bad
- * sector behind the superblock too. After it the disk is as the commit leaves it, to the byte. */
+ * sector behind the superblock too. After it the disk is as the commit leaves it, to the byte, and a commit
+ * that was in its place is not written again. */
 static void test_ixfs_any_read_may_go_wrong_once(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -4903,7 +4914,8 @@ static void test_ixfs_any_read_may_go_wrong_once(void)
                 m.before = (const uint8_t *)(how == 3u ? after : before);
                 m.wrong_how = how == 3u ? 2u : how == 4u ? 3u : how;
                 m.asks = 0;
-                ok = ixfs_mc_whole(vol, &d, &m) &&
+                m.writes = 0;
+                ok = ixfs_mc_whole(vol, &d, &m) && (owed == 0 || m.writes != 0) && (owed != 0 || m.writes == 0) &&
                      __builtin_memcmp(disk, after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE) == 0;
                 if (n == 0)
                     reads[state] = m.asks;
