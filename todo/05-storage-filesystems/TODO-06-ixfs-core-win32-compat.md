@@ -336,6 +336,14 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Section 1 Approach text and rejection bullet in TODO-06 contradict the newest repairs
   - P3, reconciliation pass at `2b1b4e41f`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:97-99`
 
+- [x] FUSE can return zero-filled data after a failed block read
+  - P1, reconciliation pass at `7d6347d88`, `tools/ixfs-mount/ixfs-fuse-linux.c:183-187`
+  - Now: `ixfs_read_data` gives all it was asked for or fails (`test_a_read_gives_all_it_was_asked_for_or_fails`).
+- [x] The production host mount accepts an unreadable root inode
+  - P2, reconciliation pass at `7d6347d88`, `tools/ixfs-mount/ixfs-core.c:395-414`
+  - Now: `ixfs_open` reads the root folder's inode and refuses a volume without it.
+  - P3 of the performance pass at `7d6347d88`, also settled: a finished transaction is read once, not twice, before it is dropped.
+
 ---
 
 ## 2. Extended Inode v3

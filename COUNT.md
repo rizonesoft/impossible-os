@@ -24,9 +24,9 @@
 
 |                      |  Files |    Lines |
 | -------------------- | -----: | -------: |
-| **C sources** (`.c`) |     28 |     6560 |
-| **Headers** (`.h`)   |      4 |      371 |
-| **Subtotal**         | **32** | **6931** |
+| **C sources** (`.c`) |     28 |     6580 |
+| **Headers** (`.h`)   |      4 |      372 |
+| **Subtotal**         | **32** | **6952** |
 
 ## Build System & Scripts
 
@@ -35,12 +35,12 @@
 | **Shell scripts** (`.sh`)         |     149 |     115347 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7506 |
-| **Python** (`.py`)                |     480 |     238674 |
+| **Python** (`.py`)                |     480 |     238691 |
 | **JavaScript** (`.js`)            |       6 |       2185 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2454 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **751** | **370698** |
+| **Subtotal**                      | **751** | **370715** |
 
 ## Documentation & Project Metadata
 
@@ -81,7 +81,7 @@
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 24 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,002,970 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,003,008 lines
 > written here imply **124 developers** working for **9 month(s), 24 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*

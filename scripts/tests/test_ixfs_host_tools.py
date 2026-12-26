@@ -428,6 +428,23 @@ class HostReader(unittest.TestCase):
             with self.subTest(placed=block):    # the journal has a copy, and does not hide it
                 _, r = self.judged(path, EIO=f"{block * BLOCK}+{BLOCK}")
                 self.assertTrue(r.returncode or r.stderr)
+                if block != root:
+                    self.assertIn("the root folder cannot be read: the volume is not opened", r.stderr)
+
+    def test_a_read_gives_all_it_was_asked_for_or_fails(self):
+        """FUSE fills what a short read leaves with zeros, so a bad block in the middle of a request fails all of it."""
+        tree, path = self.tmp / "three", self.tmp / "three.img"
+        tree.mkdir()
+        (tree / "long.txt").write_bytes(b"a" * BLOCK + b"b" * BLOCK + b"c" * 100)
+        subprocess.run([self.tmp / "mkfs", "-o", path, "-s", "8M", "--populate", tree],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL)
+        second = path.read_bytes().index(b"b" * BLOCK)
+        for eio, rc, says in ("0+0", 0, 2 * BLOCK + 100), (f"{second}+{BLOCK}", 1, -1):
+            with self.subTest(eio=eio):
+                r = subprocess.run([self.tmp / "read-stale", path, "0", "long.txt"], capture_output=True, text=True,
+                                   timeout=8, env={**os.environ, "NO_DIRECT": "1", "EIO": eio})
+                self.assertEqual(r.returncode, rc, r.stderr)
+                self.assertIn(f"long.txt: read {says}\n", r.stdout)
 
     def test_two_faults_at_once_are_said_or_cost_nothing(self):
         """Two reads that go wrong, or one and a block that never reads. A place that gives the same wrong content twice

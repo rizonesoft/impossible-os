@@ -35,7 +35,7 @@ typedef int (*ixfs_readdir_cb)(const struct ixfs_dir_entry *de,
 
 /* Open and validate an IXFS volume. Returns NULL on failure. Version 3 opens
  * read-only, as its last commit left it: while the last transaction is
- * not in its places, its blocks are read from the journal. */
+ * not in its places, its blocks are read from the journal. The root folder reads. */
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk);
 
 /* Close a volume (frees the vol struct, does NOT close the disk ctx) */
@@ -68,7 +68,8 @@ uint32_t ixfs_lookup(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
 
 /* --- File data --- */
 
-/* Read file data at offset into buf. Returns bytes read or -1 on error. */
+/* Read file data at offset into buf. Returns the bytes read, fewer than len only at the end of the file, or -1 when
+ * any of them does not read: FUSE fills what a short read leaves with zeros. */
 int64_t ixfs_read_data(ixfs_vol_t *vol, const struct ixfs_inode *inode,
                        uint64_t offset, void *buf, uint64_t len);
 

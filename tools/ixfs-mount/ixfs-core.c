@@ -164,8 +164,9 @@ static int read_head(const ixfs_vol_t *vol, uint32_t block, void *buf)
     return read_proved(vol, block, sizeof(a.last), buf, 1, proof_again, &a);
 }
 
-/* A transaction as the journal records it, that the read before gave too, every byte: any two blocks that end in
- * their own CRC32C have the same sum, so the sums alone do not tell a read of what the journal held before. */
+/* A transaction as the journal records it. With HELD, for one that is used, the read before gave the same, every
+ * byte: any two blocks that end in their own CRC32C have the same sum, so the sums alone do not tell a read of what
+ * the journal held before. */
 struct txn_read {
     const struct ixfs_journal_record *rec;
     uint8_t                          *held;
@@ -180,7 +181,7 @@ static int proof_transaction(const ixfs_vol_t *vol, uint32_t block, void *buf, v
     (void)block;
     if (!ixfs_transaction_sound(&vol->sb, t->rec, buf, crc32c))
         return 0;
-    if (t->have && memcmp(t->held, buf, len) == 0)
+    if (!t->held || (t->have && memcmp(t->held, buf, len) == 0))
         return 1;
     memcpy(t->held, buf, len);
     t->have = 1;
@@ -210,7 +211,7 @@ static int load_last_transaction(ixfs_vol_t *vol)
     struct txn_read t = {0};
     size_t len;
     uint8_t *mem;
-    int rc;
+    int owed, rc;
 
     for (uint32_t i = 0; i < 2u; i++)       /* the area a commit may wait in first: its record decides */
         if (read_head(vol, ixfs_journal_area(&vol->sb, first ^ i), &rec[first ^ i]) != 0)
@@ -220,15 +221,16 @@ static int load_last_transaction(ixfs_vol_t *vol)
     if (!last)
         return 0;
     len = (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE;
+    owed = last->jr_seq != vol->sb.s_journal_seq;
     mem = malloc(len);
-    t.held = malloc(len);
-    rc = !mem || !t.held ? -1 : 0;
+    t.held = owed ? malloc(len) : NULL;
+    rc = !mem || (owed && !t.held) ? -1 : 0;
     t.rec = last;
     if (rc == 0 && read_proved(vol, ixfs_journal_area(&vol->sb, last->jr_seq) + 1u, len, mem, 1, proof_transaction,
                                &t) != 0)
         rc = commit_waits(vol, &rec[first]) ? -1 : 1;
     free(t.held);
-    if (rc != 0 || last->jr_seq == vol->sb.s_journal_seq) {
+    if (rc != 0 || !owed) {
         free(mem);
         return rc;
     }
@@ -353,6 +355,7 @@ static int load_checksums(ixfs_vol_t *vol)
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
 {
     ixfs_vol_t *vol;
+    struct ixfs_inode root;
 
     vol = calloc(1, sizeof(ixfs_vol_t));
     if (!vol)
@@ -411,6 +414,11 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         default:
             fprintf(stderr, "ixfs: the checksum table is damaged: what it covers cannot be read\n");
         }
+    }
+    if (ixfs_read_inode(vol, vol->sb.s_root_inode, &root) != 0 || !(root.i_mode & IXFS_S_DIR)) {
+        fprintf(stderr, "ixfs: the root folder cannot be read: the volume is not opened\n");
+        ixfs_close(vol);
+        return NULL;
     }
     return vol;
 }
@@ -578,10 +586,8 @@ int64_t ixfs_read_data(ixfs_vol_t *vol, const struct ixfs_inode *inode,
 
     /* Handle inline files (data stored directly in extent area) */
     if (inode->i_extent_flags & IXFS_INLINE) {
-        if (offset >= IXFS_INLINE_MAX)
-            return 0;
-        if (len > IXFS_INLINE_MAX - offset)
-            len = IXFS_INLINE_MAX - offset;
+        if (inode->i_size > IXFS_INLINE_MAX)
+            return -1;
         memcpy(dst, (const uint8_t *)inode->i_extents + offset, len);
         return (int64_t)len;
     }
@@ -603,7 +609,7 @@ int64_t ixfs_read_data(ixfs_vol_t *vol, const struct ixfs_inode *inode,
             memset(dst, 0, chunk);
         } else {
             if (ixfs_read_block(vol, disk_block, block_buf) != 0)
-                return (total_read > 0) ? (int64_t)total_read : -1;
+                return -1;
             memcpy(dst, block_buf + blk_off, chunk);
         }
 
