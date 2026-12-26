@@ -181,7 +181,7 @@ uint64_t smp_ticks(uint32_t us);
 uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz);
 
 /* A wait for another CPU or its interrupt controller, usable with interrupts
- * off. It is over after `us` microseconds of the TSC, or once that has not moved
+ * off. It is over after `us` microseconds of the TSC, or once that has not got further
  * for SMP_WAIT_STILL_PER_US looks in a row for each of them: nothing else runs on
  * this CPU then to notice that the counter has stopped. A look costs a fenced
  * TSC read and the caller's pause, 10 to 60 ns, so a wait on a stopped counter is

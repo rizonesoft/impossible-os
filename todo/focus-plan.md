@@ -124,7 +124,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [/]  | `D03 T06 §17` | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue                         | none  |     9 |
 | [ ]  | `D03 T06 §18` | Review follow-up: Cancellation-Safe Last-Handle Close and Process Termination Lifecycle  | none  |    16 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                   | none  |     6 |
-| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                               | none  |    27 |
+| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                               | none  |    31 |
 | [ ]  | `D02 T08 §25` | One TSC Rate From Two Boot Snapshots                                                     | none  |     5 |
 | [ ]  | `D02 T08 §26` | Review follow-up: Accurate Timer Calibration                                             | none  |     3 |
 | [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                               | none  |     5 |
@@ -211,7 +211,7 @@ The shell modelled on Windows 11 (Q122). Its art comes from five repositories, e
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                           | operator   |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                            | none       |     4 |
 | [ ]  | `D08 T01 §12` | Art Import Kind, Five Sources                                                       | none       |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    13 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    14 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                   | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Pinned Art                                       | none       |    12 |
 | [ ]  | `D08 T01 §23` | The Sound Sets in the Image                                                         | none       |     5 |
@@ -353,7 +353,7 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 | [ ]  | `D08 T12 §5`  | Timezone Database                                        | none  |     8 |
 | [ ]  | `D08 T12 §3`  | Taskbar Clock                                            | none  |     9 |
 | [ ]  | `D09 T09 §1`  | Core Layout                                              | none  |    12 |
-| [ ]  | `D09 T09 §2`  | Sidebar                                                  | none  |     6 |
+| [ ]  | `D09 T09 §2`  | Sidebar                                                  | none  |     7 |
 | [ ]  | `D09 T09 §3`  | View Modes                                               | none  |     9 |
 | [ ]  | `D09 T09 §9`  | Fonts Folder                                             | none  |     6 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                | none  |     6 |
@@ -533,4 +533,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=6a705f61c8ec0b5ad82fcd1c2e6029fecdc5475b8ae561b0177b189ef7d85f04 -->
+<!-- track: end sha256=a6a7bbc415bbb0e3aa272ab8a06d132089ba8319dc6c6acd5516094c9ef478e1 -->

@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1133 of 3109 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. **The first release:** 932 of its 935 sections left, 3 done and 50 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1133 of 3110 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. **The first release:** 932 of its 935 sections left, 3 done and 50 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -118,6 +118,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T03 §12` | Assert or Fix the 55 Test-Phase [FAIL] Lines                                                                          | none        |     5 |
 | [x]  | `D00 T03 §13` | Expect or Attribute Kernel Errors per User-Mode Binary                                                                | none        |     8 |
 | [ ]  | `D00 T03 §14` | Run Every New Regression Test Red First                                                                               | none        |     5 |
+| [ ]  | `D00 T03 §15` | A User-Mode Test Is Stopped for Silence, Not for Slowness                                                             | none        |     5 |
 | [x]  | `D00 T04 §1`  | User-Mode Test Assertion Macro                                                                                        | none        |     6 |
 | [x]  | `D00 T04 §2`  | Userland syscall.h Parity with Kernel INT 0x80 ABI                                                                    | none        |     6 |
 | [x]  | `D00 T04 §3`  | Kernel Test Launcher                                                                                                  | none        |     9 |
@@ -472,7 +473,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D03 T06 §17` | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue                                     | none       |     9 |
 | [ ]  | `D03 T06 §18` | Review follow-up: Cancellation-Safe Last-Handle Close and Process Termination Lifecycle              | none       |    16 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                               | none       |     6 |
-| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                                           | none       |    27 |
+| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                                           | none       |    31 |
 | [ ]  | `D02 T08 §25` | One TSC Rate From Two Boot Snapshots                                                                 | none       |     5 |
 | [ ]  | `D02 T08 §26` | Review follow-up: Accurate Timer Calibration                                                         | none       |     3 |
 | [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                                           | none       |     5 |
@@ -529,7 +530,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                                            | operator   |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                                             | none       |     4 |
 | [ ]  | `D08 T01 §12` | Art Import Kind, Five Sources                                                                        | none       |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                                        | none       |    13 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                                        | none       |    14 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                                    | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Pinned Art                                                        | none       |    12 |
 | [ ]  | `D08 T01 §23` | The Sound Sets in the Image                                                                          | none       |     5 |
@@ -651,7 +652,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T12 §5`  | Timezone Database                                                                                    | none       |     8 |
 | [ ]  | `D08 T12 §3`  | Taskbar Clock                                                                                        | none       |     9 |
 | [ ]  | `D09 T09 §1`  | Core Layout                                                                                          | none       |    12 |
-| [ ]  | `D09 T09 §2`  | Sidebar                                                                                              | none       |     6 |
+| [ ]  | `D09 T09 §2`  | Sidebar                                                                                              | none       |     7 |
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                           | none       |     9 |
 | [ ]  | `D09 T09 §9`  | Fonts Folder                                                                                         | none       |     6 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                            | none       |     6 |
@@ -1997,7 +1998,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T07 §3`  | Live Interrupt Counter                                         | none  |     7 |
 | [ ]  | `D04 T07 §4`  | Driver Health Registry                                         | none  |     7 |
 | [ ]  | `D04 T07 §5`  | `/sys/devices` + `/sys/interrupts` VFS Files                   | none  |     7 |
-| [ ]  | `D04 T07 §7`  | Device Manager GUI                                             | none  |     8 |
+| [ ]  | `D04 T07 §7`  | Device Manager GUI                                             | none  |     9 |
 | [ ]  | `D04 T07 §9`  | `SetupDiGetClassDevs` / `SetupDiEnumDeviceInfo` Win32 API      | none  |     6 |
 | [ ]  | `D04 T07 §10` | Driver Unload / Reload                                         | none  |     7 |
 | [ ]  | `D04 T08 §4`  | HPET Timer Driver                                              | none  |     8 |
@@ -2052,7 +2053,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T16 §6`  | BLE -- Bluetooth Low Energy                                    | none  |     9 |
 | [ ]  | `D04 T16 §7`  | RFCOMM & Serial Port Profile (SPP)                             | none  |     8 |
 | [ ]  | `D04 T16 §8`  | A2DP + SBC Encoder + AVRCP                                     | none  |     8 |
-| [ ]  | `D04 T16 §9`  | Bluetooth Manager + Pairing UI + `bluetooth.cpl`               | none  |     9 |
+| [ ]  | `D04 T16 §9`  | Bluetooth Manager + Pairing UI + `bluetooth.cpl`               | none  |    10 |
 | [ ]  | `D04 T16 §10` | `btctl` Shell Command                                          | none  |    11 |
 | [ ]  | `D04 T17 §2`  | VBE/GOP Fallback Display Device                                | none  |     5 |
 | [ ]  | `D04 T17 §3`  | Bochs/BGA Display Module                                       | none  |     8 |
@@ -2366,7 +2367,7 @@ The window manager, the compositor, the input system and the control library are
 | [/]  | `D06 T06 §3` | Dynamic Icons from Desktop Directory                   | none  |     3 |
 | [/]  | `D06 T06 §4` | Icon Interaction (Select, Drag, Rename)                | none  |     4 |
 | [ ]  | `D06 T06 §5` | Shortcut (.lnk) File Support                           | none  |     6 |
-| [ ]  | `D06 T06 §6` | File Type Icon Association                             | none  |     7 |
+| [ ]  | `D06 T06 §6` | File Type Icon Association                             | none  |     8 |
 
 ### Phase 7 -- Networking
 
@@ -2672,7 +2673,7 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T04 §7`  | Built-In Scheduled Tasks                      | none  |     9 |
 | [ ]  | `D09 T04 §8`  | `at` Shell Command                            | none  |     7 |
 | [ ]  | `D09 T09 §4`  | File Operations                               | none  |    11 |
-| [ ]  | `D09 T09 §5`  | Context Menus                                 | none  |    11 |
+| [ ]  | `D09 T09 §5`  | Context Menus                                 | none  |    12 |
 | [ ]  | `D09 T09 §7`  | Drag and Drop                                 | none  |     8 |
 | [ ]  | `D09 T09 §10` | Install Fonts by Right-Click and Drop         | none  |     3 |
 | [ ]  | `D09 T09 §8`  | Advanced Features                             | none  |     9 |

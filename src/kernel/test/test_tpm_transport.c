@@ -1011,6 +1011,32 @@ static void test_tpm_t_restore_full_state(void)
     tpm_t_test_restore(base);
 }
 
+static uint64_t s_look_tsc, s_look_step;
+static uint64_t look_tsc(void)
+{
+    s_look_tsc += s_look_step;
+    return s_look_tsc;
+}
+
+static uint64_t look_swinging_tsc(void)
+{
+    s_look_tsc = s_look_tsc == 10u ? 20u : 10u;
+    return s_look_tsc;
+}
+
+/* A TSC that stops after the transport came up is refused by nobody, so the
+ * wait itself has to notice. 50000 looks are the budget for 1 ms without one. */
+static void test_wait_survives_a_dead_tsc(void)
+{
+    s_look_tsc = 10u;
+    s_look_step = 1000u;
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 998u, "a running TSC ends it by time");
+    s_look_step = 0;
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 50999u, "one that stands still, by the count");
+    TEST_ASSERT(tpm_t_test_wait_looks(1u, look_swinging_tsc, 200000u) <= 51001u,
+                "and one that swings between two values too");
+}
+
 void test_register_tpm_transport(void)
 {
     test_suite_register_cat("tpm: transport marshaling",
@@ -1025,6 +1051,7 @@ void test_register_tpm_transport(void)
         test_tpm2_submit_fake, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm: GetRandom marshal + parse",
         test_tpm2_get_random, TEST_CAT_SECURITY);
+    test_suite_register_cat("tpm: a wait outlives no dead TSC", test_wait_survives_a_dead_tsc, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm: PCR_Read marshal + parse",
         test_tpm2_pcr_read, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm: RNG entropy collection (fake TIS)",

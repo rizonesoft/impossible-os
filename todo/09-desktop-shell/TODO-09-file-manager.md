@@ -112,6 +112,8 @@ The navigation pane of `docs/design/shell.md#file-explorer`: one flat list -- De
 - [ ] Folder entries in design order (Desktop, Downloads, Documents, Pictures, Music, Videos) with `folder_*` icons; separator; This PC; drives; Network
   - Network lists discovered machines and their shares -> XREF: `07-networking/TODO-08-ssh-ftp-clients.md` §10 (Network Browsing and SMB Client)
 - [ ] Drive enumeration: `for c in 'A'..'Z'`: `vfs_find_mount(c)` → if mounted: add drive entry with free space
+- [ ] A memory card shows `device_memory_card`, not the icon of a removable drive
+  - **Requested-by:** impossible/icons 1798302788435867-a42fda
 - [ ] `vfs_get_free_space(path, free_bytes_out)` new VFS helper function (reads IXFS/FAT32 metadata)
 - [ ] Active item highlight: compare row path to `g_current_path`; draw 3 px accent left bar
 - [ ] Commit: `"filemgr: navigation pane -- design-order folders, This PC, drives, Network, accent selection bar"`
@@ -181,6 +183,9 @@ Right-click file → Open/Open With/Cut/Copy/Delete/Rename/Properties. Right-cli
 - [ ] `void filemgr_show_file_context_menu(int entry_idx, int mx, int my)` -- `context_menu_show()` with file entries
 - [ ] `void filemgr_show_folder_context_menu(int entry_idx, int mx, int my)` -- file entries + "Open in New Window"
 - [ ] `void filemgr_show_empty_context_menu(int mx, int my)` -- New/View/Sort/Paste/Select All
+- [ ] A folder's Properties can give it another icon, as Customise does on Windows: projects, games, code, archives, shared or favourites, or its usual one again
+  - **Requested-by:** impossible/icons 1798302788435867-a42fda (`folder_projects`, `folder_games`, `folder_code`, `folder_archives`, `folder_shared`, `folder_favorites`)
+  - The choice is kept in the folder's `desktop.ini`; a folder that others may open shows `folder_shared` by itself unless one is chosen
 - [ ] `void filemgr_show_properties(int entry_idx)` -- dialog per `docs/design/controls.md#dialog` (card, radius 8, smoke scrim, 80 px footer with OK/Cancel/Apply); icon + name + stats table + permissions
 - [ ] Menus use the `shell.md#context-menus` geometry (256 px, 32 px items, 16 px glyphs, shortcut hints) and end with "Show more options" (Shift+F10)
   - the Windows 11 compact icon row (Cut, Copy, Rename, Share, Delete; Paste when applicable) sits at the top of file and folder menus per `docs/design/shell.md#context-menus` (40 px row of 32 px icon-only subtle buttons with tooltips)

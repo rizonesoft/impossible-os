@@ -1001,12 +1001,13 @@ int smbios_init(void)
          s_info.bios_date[0] ? s_info.bios_date : "Unknown");
 
     if (s_info.cpu_max_speed_mhz > 0) {
+        /* klog reads every number as 64 bits (klog.h). */
         klog(LOG_INFO, "SMBIOS", "CPU: %s, %u cores / %u threads, %u MHz",
              s_info.cpu_manufacturer[0] ?
                  s_info.cpu_manufacturer : "Unknown",
-             (uint32_t)s_info.cpu_core_count,
-             (uint32_t)s_info.cpu_thread_count,
-             (uint32_t)s_info.cpu_max_speed_mhz);
+             (uint64_t)s_info.cpu_core_count,
+             (uint64_t)s_info.cpu_thread_count,
+             (uint64_t)s_info.cpu_max_speed_mhz);
     }
 
     if (s_info.ram_total_mb > 0) {
@@ -1014,14 +1015,14 @@ int smbios_init(void)
             klog(LOG_INFO, "SMBIOS", "RAM: %u GB %s @ %u MHz (%u DIMMs)",
                  s_info.ram_total_mb / 1024,
                  mem_type_name(s_info.ram_type),
-                 (uint32_t)s_info.ram_speed_mhz,
-                 (uint32_t)s_info.ram_dimm_count);
+                 (uint64_t)s_info.ram_speed_mhz,
+                 (uint64_t)s_info.ram_dimm_count);
         } else {
             klog(LOG_INFO, "SMBIOS", "RAM: %u MB %s @ %u MHz (%u DIMMs)",
                  s_info.ram_total_mb,
                  mem_type_name(s_info.ram_type),
-                 (uint32_t)s_info.ram_speed_mhz,
-                 (uint32_t)s_info.ram_dimm_count);
+                 (uint64_t)s_info.ram_speed_mhz,
+                 (uint64_t)s_info.ram_dimm_count);
         }
     }
 

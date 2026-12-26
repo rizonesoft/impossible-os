@@ -872,7 +872,7 @@ boot_rate_add(struct boot_rate_run *run, unsigned long long hz)
     return sorted[BOOT_RATE_AGREE - 1u] - low <= low / BOOT_RATE_SPREAD_DIV ? sorted[BOOT_RATE_AGREE / 2u] : 0ULL;
 }
 
-/* PM-timer ticks a window spans (2 ms), and the TSC ticks one may take before
+/* PM-timer ticks a window spans at least (2 ms), and the TSC ticks one may take before
  * the timer is taken as stopped (10 ms at 10 GHz, 1 s at the slowest plausible
  * 100 MHz). */
 #define BOOT_TSC_PM_WINDOW_TICKS 7159u
@@ -924,8 +924,13 @@ boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
                 break;                      /* paused mid-sample: take another */
             }
             if (ticks >= BOOT_TSC_PM_WINDOW_TICKS) {
-                unsigned long long hz =
-                    boot_rate_add(&run, boot_tsc_hz_from_pm_sample(t0a, t0b, ta, tb, ticks));
+                unsigned long long hz = boot_tsc_hz_from_pm_sample(t0a, t0b, ta, tb, ticks);
+                /* A read that takes 4 us or more (a hypervisor's timer, most of all on a busy
+                 * host) leaves 2 ms too short for its ends: this window goes on until it is
+                 * long enough for them, up to the budget. */
+                if (hz == 0ULL)
+                    continue;
+                hz = boot_rate_add(&run, hz);
                 if (hz != 0ULL)
                     return hz;
                 break;                      /* not agreed yet: take another window */
@@ -936,7 +941,7 @@ boot_tsc_calibrate_pm_run(boot_pm_read_fn pm_read, boot_tsc_read_fn tsc_read,
 }
 
 /* The UEFI Stall fallback for the loader TSC estimate, used when there is no
- * PM timer port. Stall guarantees only a MINIMUM delay (UEFI 2.10 section
+ * PM timer port, or its windows agree on nothing. Stall guarantees only a MINIMUM delay (UEFI 2.10 section
  * 7.5.2), so an overrun makes a 1 ms window read high; windows that overran
  * unevenly do not agree (boot_rate_add), and a Stall that overruns by the same
  * amount every time is not told from a faster TSC. Returns the rate in Hz, or 0

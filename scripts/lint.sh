@@ -3489,6 +3489,33 @@ else
 fi
 
 # ============================================================================
+# Check 49: a kernel loop that waits by a raw counter goes through smp_wait_t
+# ============================================================================
+# A counter that stops or swings never reaches a deadline, so a loop with its own arithmetic can
+# hang a boot. The script names the loops that may read one and why. Under the commit gate it
+# reads the index (--staged). Skip via SKIP_LINT_COUNTER_WAIT=1.
+if [ "${SKIP_LINT_COUNTER_WAIT:-0}" = "1" ]; then
+    echo -e "${YELLOW}warn${NC}: Check 49 (counter waits) skipped via SKIP_LINT_COUNTER_WAIT=1"
+    WARNINGS=$((WARNINGS + 1))
+elif ! python3 "$REPO_ROOT/scripts/lint/check_counter_wait.py" --selftest; then
+    echo -e "${RED}error${NC}: Check 49 (counter waits) -- the selftest failed; the detector cannot be trusted"
+    ERRORS=$((ERRORS + 1))
+else
+    CWT_RC=0; CWT_SCOPE=()
+    [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && CWT_SCOPE=(--staged)
+    CWT_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_counter_wait.py" "${CWT_SCOPE[@]}" "$REPO_ROOT" 2>&1) || CWT_RC=$?
+    if [ "$CWT_RC" -eq 1 ] && [ -n "$CWT_OUT" ]; then
+        printf '%s\n' "$CWT_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 49 (counter waits) -- wait by smp_wait_begin() and smp_wait_over(), or name the loop with its own bound in ALLOWED"
+        ERRORS=$((ERRORS + 1))
+    elif [ "$CWT_RC" -ne 0 ]; then
+        printf '%s\n' "$CWT_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 49 (counter waits) -- the scan failed (rc=$CWT_RC); no verdict"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

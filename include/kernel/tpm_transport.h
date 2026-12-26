@@ -362,6 +362,9 @@ void tpm_t_test_last_seq(uint32_t *out_work_ms, uint64_t *out_generation);
  * teardown instead of re-installing with forced (NONE, 0) args. */
 void tpm_t_test_restore(struct tpm_t_test_state st);
 
+/* How many looks a wait of `ms` at a 1 GHz counter lasts, at most `most`. */
+uint32_t tpm_t_test_wait_looks(uint32_t ms, uint64_t (*now)(void), uint32_t most);
+
 /* Opaque view of the live sequence budget (kernel unit tests only), so the
  * cleanup-reserve invariants are OBSERVABLE rather than asserted indirectly.
  * They could not be tested through behavior alone: proving "extend, do not

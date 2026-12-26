@@ -240,6 +240,9 @@ Implement `bt_manager.c` as the central Bluetooth state controller. Handle SSP J
 - [ ] Bluetooth state in quick settings: `bt_manager_get_state()` drives the Bluetooth toggle tile of the quick settings flyout (`08-graphics-ui/TODO-09 §8`, `docs/design/shell.md#quick-settings`)
   - Label `Off / Ready / <DeviceName>`; right-click the tile → `Open bluetooth.cpl`; no standalone tray icon
 - [ ] `bluetooth.cpl` applet: sections: **Scan** (5 s inquiry, results list: name + type icon + RSSI), **Pair** button → SSP flow, **Connected devices** list with disconnect/forget, **Settings**: discoverable toggle, auto-connect, adapter name
+- [ ] The type icon of a device follows its class: phone, tablet, laptop, headphones, microphone, gamepad, television or watch, and the Bluetooth sign for any other
+  - **Requested-by:** impossible/icons 1798302788435867-a42fda (`device_*`); a phone's own storage shows `device_phone_storage` where it is listed
+  - These pass the 64 icons that `irespack` and the loader allow: raise both, and the contract, in the same commit
 - [ ] Boot log: `[BT-MGR] Bluetooth ready, %u paired devices loaded from Registry`
 - [ ] Bluetooth power state honours airplane mode: `bt_set_enabled()` is driven by the radio coordinator -> XREF: `04-drivers-hardware/TODO-15-wifi-drivers.md` §11 (Airplane Mode Radio Coordinator)
 - [ ] Commit: `"desktop: BT manager -- SSP pairing, link key Registry, auto-reconnect, bluetooth.cpl applet"`

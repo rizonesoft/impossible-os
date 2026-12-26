@@ -17,6 +17,7 @@
 #include "kernel/klog.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/timer.h"        /* COUNTER_STILL_READS */
 
 /* ---- PTP TIS/FIFO interface (TCG PC Client Platform TPM Profile) ---- */
 
@@ -224,7 +225,9 @@ static inline uint64_t tpm_t_rdtsc(void)
 
 struct tpm_t_wait {
     uint64_t deadline;   /* TSC deadline (0 = iteration mode) */
-    uint64_t iters_left; /* iteration budget when no TSC frequency */
+    uint64_t iters_left; /* iteration budget when no TSC keeps the time */
+    uint64_t last;       /* the furthest the TSC got */
+    uint32_t still;      /* looks in a row at which it got no further */
 };
 
 /* Cumulative budget shared by every wait inside one bounded sequence
@@ -280,16 +283,37 @@ static int      s_seq_closing;
 
 static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
 {
-    if (s_fast_timeouts) {
+    w->deadline = 0;
+    w->iters_left = s_fast_timeouts ? TPM_T_FAST_TEST_ITERS
+                                    : (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS;
+    w->still = 0;
+    w->last = tpm_t_rdtsc();
+    if (!s_fast_timeouts && s_tsc_per_ms)
+        w->deadline = w->last + (uint64_t)ms * s_tsc_per_ms;
+}
+
+/* One look at the wait's own limit, with the TSC at `now`: 1 while it may go
+ * on. A TSC that gets no further for COUNTER_STILL_READS looks keeps no time,
+ * and the iteration budget takes over. That is not the end of the wait: a
+ * caller that moved to a CPU whose TSC lags is still owed its time. */
+static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
+{
+    if (w->deadline) {
+        if (now >= w->deadline)
+            return 0;
+        if (now > w->last) {
+            w->last = now;
+            w->still = 0;
+            return 1;
+        }
+        if (++w->still < COUNTER_STILL_READS)
+            return 1;
         w->deadline = 0;
-        w->iters_left = TPM_T_FAST_TEST_ITERS;
-    } else if (s_tsc_per_ms) {
-        w->deadline = tpm_t_rdtsc() + (uint64_t)ms * s_tsc_per_ms;
-        w->iters_left = 0;
-    } else {
-        w->deadline = 0;
-        w->iters_left = (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS;
     }
+    if (w->iters_left == 0)
+        return 0;
+    w->iters_left--;
+    return 1;
 }
 
 /* Returns 1 while the wait may continue, 0 on expiry. The cumulative
@@ -317,12 +341,7 @@ static int tpm_t_wait_tick(struct tpm_t_wait *w)
             return 0;
         }
     }
-    if (w->deadline)
-        return tpm_t_rdtsc() < w->deadline;
-    if (w->iters_left == 0)
-        return 0;
-    w->iters_left--;
-    return 1;
+    return tpm_t_wait_look(w, tpm_t_rdtsc());
 }
 
 /* Poll an 8-bit register until (value & mask) == want. 0 ok, -1 timeout. */
@@ -875,9 +894,8 @@ static int tpm_t_quiesce(void)
      * exists precisely because it is gone), which also means the migration
      * backstop -- s_budget_iters, only consulted when s_budget_active -- does
      * NOT cover this wait either. tpm_t_wait_begin's TSC-deadline mode is a
-     * raw cross-CPU comparison with no protection of its own, so a migration
-     * during THIS specific poll could stretch it unboundedly, exactly the
-     * hazard the cumulative backstop exists to bound elsewhere. Forcing the
+     * raw cross-CPU comparison, so a migration during THIS specific poll could
+     * stretch it by as much as the two TSCs differ. Forcing the
      * no-frequency (CPU-local iteration) path for the duration of this one
      * poll gives it the same migration-immune property without re-enabling
      * the cumulative budget the abort is specifically exempt from. */
@@ -1371,12 +1389,7 @@ int tpm2_submit(const uint8_t *cmd, uint32_t cmd_len,
 static int tpm_t_wait_tick_nobudget(struct tpm_t_wait *w)
 {
     __asm__ volatile ("pause");
-    if (w->deadline)
-        return tpm_t_rdtsc() < w->deadline;
-    if (w->iters_left == 0)
-        return 0;
-    w->iters_left--;
-    return 1;
+    return tpm_t_wait_look(w, tpm_t_rdtsc());
 }
 
 int tpm2_submit_waiting(const uint8_t *cmd, uint32_t cmd_len,
@@ -1716,6 +1729,17 @@ void tpm_transport_init(void)
  * so the release map carries none of these state-mutating symbols even
  * though this TU (production TPM transport code) stays in the link. */
 #ifdef KERNEL_TESTS
+
+uint32_t tpm_t_test_wait_looks(uint32_t ms, uint64_t (*now)(void), uint32_t most)
+{
+    struct tpm_t_wait w = { now() + (uint64_t)ms * 1000000u,
+                            (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS, now(), 0 };
+    uint32_t n = 0;
+
+    while (n < most && tpm_t_wait_look(&w, now()))
+        n++;
+    return n;
+}
 
 struct tpm_t_test_state tpm_t_test_install(const struct tpm_t_io *io,
                                            int iface, int fast)

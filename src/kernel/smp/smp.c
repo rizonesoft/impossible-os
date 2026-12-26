@@ -502,7 +502,9 @@ int smp_wait_over(smp_wait_t *w)
         w->still = w->still_max;
         return 1;
     }
-    if (now != w->last) {
+    /* Only a counter that gets further is running: one that jumps between two
+     * values changes at every look and would never end the wait. */
+    if (now - w->start > w->last - w->start) {
         w->last = now;
         w->still = 0;
         return 0;

@@ -69,6 +69,7 @@ title: "TODO-03 -- Kernel Test Harness"
 | 💎  |  12   |   §12   | Assert or fix the 55 test-phase [FAIL] lines             | §5           |  [x]   |
 | 💎  |  13   |   §13   | Expect or attribute kernel errors per user-mode binary   | §12          |  [x]   |
 |     |  14   |   §14   | Red-first control for every staged regression test       | --           |  [ ]   |
+|     |  15   |   §15   | A user-mode test is stopped for silence, not slowness    | --           |  [ ]   |
 
 > 💎 = parity work -- Linux kernel self-test framework has `lib/fault-inject.c` (multi-allocator fault injection), `kunit_add_action` (test-scoped cleanup registry), `kcsan`/`kasan` fences, `kunit_kzalloc()` scratch helpers, and `kmemleak` leak detection. This TODO brings the same floor to the Impossible OS kernel test runner without requiring the Driver Verifier / WDK workflow Windows leans on.
 > **Order vs section-number:** Implementation Order is execution sequence; section numbers (§N) preserve file stability. §7 (action registry) ships at Order 2 because §3, §5, and §8 all consume it.
@@ -547,6 +548,29 @@ The native file services round 1 shipped an append test that opened the file at 
 - [ ] A fixture repository under `scripts/tests/` proves both verdicts: a test that guards its hunk, and one that passes with the hunk reverted
 
 **Test checkpoint:** run on this section's own fixture, the script names the test that cannot fail and exits 1; on the guarded fixture it exits 0 and prints the `Red-first:` block.
+
+---
+
+## 15. A User-Mode Test Is Stopped for Silence, Not for Slowness
+
+**Release:** later
+
+> **Spawned-by:** root
+
+The launcher ends a user-mode test 10 s after its start. On 2026-12-26 it ended `test_fileio.exe` on a host at load 24 after 539 lines, of which no two were more than 0.4 s apart: each goes out over an emulated serial port, and the program was almost done. The same image passed four minutes later. Such a failure says how busy the PC is, and costs a run of the whole suite.
+
+**Files:** `src/kernel/test/test_usermode.c`, `src/kernel/test/test_usermode_launcher.c`
+
+- [ ] The limit counts from the last thing the program wrote, so a program that stays silent for 10 s is stopped and one that goes on is not
+  - `u_bounded_wait()` takes the time of the last captured write from its `ops`; the watchdog on the raw counter moves with it, and keeps being the later of the two
+- [ ] A total limit of six times that ends a program that writes for ever, below the bound the host puts on the whole boot
+- [ ] The failure says which of the two it was: silent for 10 s, or still writing after 60 s
+- [ ] Unit tests with the fake clock: a program that writes every 9 s for 50 s passes, one that stops writing ends 10 s after its last line, one that never stops ends at the total
+- [ ] Commit: `"test: a user-mode test is stopped for silence, not for slowness"`
+
+**Test checkpoint:** the wait tests pass, and with the last-write time removed the first of them fails. Test on: QEMU TCG and KVM.
+
+---
 
 ## OS Comparison
 

@@ -149,6 +149,13 @@ static uint64_t wait_stopping_tsc(void)
     return s_wait_tsc;
 }
 
+/* Changes at every read and gets nowhere. */
+static uint64_t wait_swinging_tsc(void)
+{
+    s_wait_tsc = s_wait_tsc == 10u ? 20u : 10u;
+    return s_wait_tsc;
+}
+
 static uint32_t wait_looks(smp_wait_t *w)
 {
     uint32_t n = 1;
@@ -174,6 +181,9 @@ static void test_cross_cpu_wait_always_ends(void)
     TEST_ASSERT(smp_wait_over(&w), "and it stays over");
     s_wait_step = 1u;
     TEST_ASSERT_EQ(wait_looks(&w), 1u, "also when the counter runs again");
+    s_wait_tsc = 10u;
+    w = (smp_wait_t){ wait_swinging_tsc, 10u, 100u, 10u, 0, 50u };
+    TEST_ASSERT_EQ(wait_looks(&w), 51u, "one that swings between two values ends it after the limit too");
     smp_wait_begin(&w, 2000u);
     TEST_ASSERT_EQ(w.budget, smp_ticks(2000u), "a wait lasts the time asked");
     TEST_ASSERT_EQ(w.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");

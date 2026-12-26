@@ -171,6 +171,8 @@ Build the Device Manager window: a tree view of PCI devices grouped by class, wi
 
 - [ ] Tree structure by PCI class: `Storage (0x01)`, `Network (0x02)`, `Display (0x03)`, `Multimedia (0x04)`, `Bridge (0x06)`, `Input (0x09)`, `USB Controller (0x0C)`, `Other`; use class code from `pci_device_entry_t.class`
 - [ ] Each leaf node: icon (class-specific), `DeviceName (VendorName)`, health badge: `✅ OK` / `⚠️ Warning` / `❌ Error` / `❔ Unknown`
+- [ ] Monitors, batteries, routers and media servers show their own icon in the tree (`device_monitor`, `device_battery`, `device_router`, `device_media_server`)
+  - **Requested-by:** impossible/icons 1798302788435867-a42fda
 - [ ] Detail panel (right-click → Properties, or single-click): `BDF`, `Vendor ID : Device ID`, `Vendor Name`, `Device Name`, `Driver`, `Health`, `IRQ vector`, `IRQ rate (Hz)`, `BAR[0..5]` addresses; update rate fields every 1 s
 - [ ] Auto-refresh: `wm_set_timer(window, DEVMGR_TIMER_ID, 1000)`; in `WM_TIMER` handler, re-read `irq_rate_cache[]` for all displayed devices; repaint rate column only (dirty-region optimization)
 - [ ] Right-click context menu per device: `Properties`, `Disable` (stub), `Unload Driver` (§10), `Reload Driver` (§10)

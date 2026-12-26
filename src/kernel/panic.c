@@ -593,29 +593,20 @@ static void __attribute__((noreturn)) panic_machine_reset(void)
 }
 
 /* One second of the restart countdown without interrupts or the scheduler
- * clock: TSC-paced when the TSC was calibrated at boot, else an iteration
+ * clock: TSC-paced when the TSC's rate is known, else an iteration
  * bound (`pause` costs roughly 10-150 cycles, so this is about 0.1-1.5 s on a
- * 1-4 GHz part: imprecise, but always finite). A TSC that has stopped ends the
- * second too: a look at it takes 10 ns or more, so a second is never cut short. */
+ * 1-4 GHz part: imprecise, but always finite). */
 #define PANIC_FALLBACK_PAUSES_PER_SECOND  10000000u
-#define PANIC_TSC_LOOKS_PER_SECOND        (1000000u * SMP_WAIT_STILL_PER_US)
 
 static void panic_wait_one_second(void)
 {
-    uint64_t hz = boot_timing_tsc_freq();
-    uint32_t lo, hi;
-    uint64_t start, now;
+    smp_wait_t w;
     uint32_t n;
 
-    if (hz) {
-        __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-        start = ((uint64_t)hi << 32) | lo;
-        n = 0;
-        do {
+    if (smp_ticks(1u) != 0) {
+        smp_wait_begin(&w, 1000000u);
+        while (!smp_wait_over(&w))
             __asm__ volatile ("pause" ::: "memory");
-            __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-            now = ((uint64_t)hi << 32) | lo;
-        } while (now - start < hz && ++n < PANIC_TSC_LOOKS_PER_SECOND);
         return;
     }
     for (n = 0; n < PANIC_FALLBACK_PAUSES_PER_SECOND; n++)

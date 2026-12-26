@@ -2500,6 +2500,14 @@ static void test_tsc_pm_timer_calibration(void)
         }
     }
 
+    /* A read of 10 us, as a hypervisor on a busy host takes: 2 ms are too short to be sure of the
+     * ends, so the windows go on until they are long enough. Every KVM boot used to refuse them
+     * all and take the rate from Stall, up to 3.3 percent high. */
+    mock_pm_init(&env);
+    env.tsc_step = 20000ULL;
+    hz = boot_tsc_calibrate_pm_run(mock_pm_read, mock_pm_tsc, &env, 24u);
+    TEST_ASSERT(hz >= 1995000000ULL && hz <= 2005000000ULL, "a slow PM timer still measures the rate");
+
     /* A stopped timer is abandoned on the TSC budget, not after millions of reads. */
     mock_pm_init(&env);
     env.stopped = 1;
