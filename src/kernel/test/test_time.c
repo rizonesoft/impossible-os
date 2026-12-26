@@ -570,8 +570,11 @@ static void test_mono_stopped_clock_is_replaced(void)
     TEST_ASSERT_EQ(mono_clock_source_id(), first, "and the test leaves the clock as it was");
 }
 
+static uint32_t s_dead_reads;
+
 static uint32_t dead_counter(void)
 {
+    s_dead_reads++;
     return 7u;
 }
 
@@ -579,14 +582,23 @@ static uint32_t dead_counter(void)
  * only when the clock starts. */
 static void test_mono_dead_counter_not_waited_on(void)
 {
-    int had = mono_clock_source_stopped(MONO_SRC_PMTMR), found;
+    int had = mono_clock_source_stopped(MONO_SRC_PMTMR), found, synced;
+    uint32_t reads;
 
     mono_clock_test_mark_stopped(MONO_SRC_PMTMR, 0);
     mono_clock_check_counter(MONO_SRC_PMTMR, dead_counter);
     found = mono_clock_source_stopped(MONO_SRC_PMTMR);
+    reads = s_dead_reads;
+    mono_clock_check_counter(MONO_SRC_PMTMR, dead_counter);
+    TEST_ASSERT_EQ(s_dead_reads, reads, "a refused counter is not read again");
     TEST_ASSERT(sleep_poll_counter_now() != SLEEP_POLL_PM, "no wait reads a dead PM timer");
     mono_clock_test_mark_stopped(MONO_SRC_PMTMR, had);
     TEST_ASSERT_EQ(found, 1, "a counter that stands still is marked");
+    had = mono_clock_source_stopped(MONO_SRC_HPET);
+    mono_clock_test_mark_stopped(MONO_SRC_HPET, 1);
+    synced = mono_clock_hpet_sync();
+    mono_clock_test_mark_stopped(MONO_SRC_HPET, had);
+    TEST_ASSERT_EQ(synced, 0, "the tick leaves a refused HPET alone");
     mono_clock_refuse(MONO_SRC_NONE);
     TEST_ASSERT_EQ(mono_clock_source_stopped(MONO_SRC_NONE), 0, "a reference that is no clock refuses none");
 }

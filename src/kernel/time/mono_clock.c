@@ -220,6 +220,19 @@ uint32_t mono_clock_pick(void)
     return MONO_SRC_NONE;
 }
 
+static uint32_t mono_tsc_low(void)
+{
+    return (uint32_t)mono_tsc_raw();
+}
+
+int mono_clock_hpet_sync(void)
+{
+    if (mono_clock_source_stopped(MONO_SRC_HPET))
+        return 0;
+    hpet_sync();
+    return 1;
+}
+
 static uint32_t mono_hpet_low(void)
 {
     return (uint32_t)hpet_read_counter();
@@ -227,12 +240,13 @@ static uint32_t mono_hpet_low(void)
 
 void mono_clock_check_counter(uint32_t src, uint32_t (*read)(void))
 {
-    if (!counter_advances(read))
+    if (!mono_clock_source_stopped(src) && !counter_advances(read))
         mono_clock_refuse(src);
 }
 
 void mono_clock_check_counters(void)
 {
+    mono_clock_check_counter(MONO_SRC_TSC, mono_tsc_low);
     if (hpet_available())
         mono_clock_check_counter(MONO_SRC_HPET, mono_hpet_low);
     if (acpi_get_pmtimer_port() != 0)
@@ -577,7 +591,7 @@ void mono_clock_pmtmr_advance(void)
     if (src == MONO_SRC_HPET || ++s_skip < PMTMR_ADVANCE_TICKS)
         return;
     s_skip = 0;
-    hpet_sync();
+    (void)mono_clock_hpet_sync();
     if (src != MONO_SRC_PMTMR)
         return;
     mono_pmtmr_bank();
@@ -592,7 +606,7 @@ void mono_clock_pmtmr_sync(void)
      * delta and loses no wraps; the mono-wide floor blocks any backward step for
      * a pathological longer quiesce. No-op unless PMTMR is the active source or
      * the HPET counts 32 bits. */
-    hpet_sync();
+    (void)mono_clock_hpet_sync();
     if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) != MONO_SRC_PMTMR)
         return;
     mono_pmtmr_bank();

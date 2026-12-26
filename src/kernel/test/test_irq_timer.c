@@ -659,6 +659,7 @@ struct cal_sim {
     uint64_t now, start;
     uint64_t lapic_hz, ref_hz, ref_mask, tsc_hz;
     uint64_t read_ns;
+    uint32_t ref_regs;                      /* registers one read of the reference takes */
     uint64_t slow_ns, slow_until;           /* a read takes slow_ns until then */
     uint64_t pause_ns;                      /* the host takes the CPU so long ... */
     uint32_t pause_at, pause_n;             /* ... at this read of the first n readings */
@@ -692,9 +693,8 @@ static void sim_step(struct cal_sim *s)
         s->ref_lost   += s->ref_slip_ns;
         if (s->slip_kind == SIM_STOP)
             s->now += s->lapic_slip_ns + s->ref_slip_ns;
-        if (s->slip_kind == SIM_FREEZE) {
+        if (s->slip_kind == SIM_FREEZE)
             s->freeze_end = s->now + s->lapic_slip_ns + s->ref_slip_ns;
-        }
     }
 }
 
@@ -736,12 +736,17 @@ static uint32_t sim_count(void *ctx)
 static uint64_t sim_ref(void *ctx)
 {
     struct cal_sim *s = ctx;
-    uint64_t ns, lost;
+    uint64_t ns, lost, more;
 
+    /* The PM timer is read three times for its median, the PIT is latched and
+     * read in two halves: the value is of the middle one. */
     sim_step(s);
+    more = (s->ref_regs - 1u) / 2u * (s->now < s->slow_until ? s->slow_ns : s->read_ns);
+    s->now += more;
     lost = sim_lost(s, s->ref_lost, s->ref_slip_ns);
     ns = (s->dead_ns && s->now > s->dead_ns ? s->dead_ns : s->now) - (s->pit ? s->start : 0);
     ns = ns > lost ? ns - lost : 0;
+    s->now += more;
     return (ns / 1000u * s->ref_hz / 1000000u) & s->ref_mask;
 }
 
@@ -799,6 +804,7 @@ static struct cal_sim sim_machine(uint32_t m)
     struct cal_sim s = {
         .lapic_hz = lapic_mhz[m / SIM_REFS] * 1000000ull, .read_ns = 10000u, .now = 1000000000u,
         .tsc_hz = refs[r].tsc_hz, .ref_hz = refs[r].hz, .ref_mask = refs[r].mask, .pit = refs[r].pit,
+        .ref_regs = refs[r].hz == PMTMR_FREQ_HZ || refs[r].pit ? 3u : 1u,
     };
 
     return s;
@@ -868,11 +874,12 @@ static void test_lapic_calibration_survives(void)
 }
 
 /* Row 3: the reference stands still, from the start or at any later time. One
- * that dies in the last gap of the last reading has given a right rate. */
+ * that dies in the last of the five readings may still give the rate, which is
+ * right by the other four. */
 static void test_lapic_calibration_dead_reference(void)
 {
     uint32_t m, i;
-    int none = 1, late = 1, cheap = 1, froze = 1;
+    int none = 1, late = 1, cheap = 1, froze = 1, slow = 1;
 
     for (m = 0; m < SIM_REFS * SIM_LAPICS; m++) {
         struct cal_sim s = sim_machine(m);
@@ -891,9 +898,9 @@ static void test_lapic_calibration_dead_reference(void)
             if (s.dead)
                 none &= rate == 0u;
             else
-                late &= dead + 20000u >= begun + took && rate >= s.lapic_hz / 1000u * 99u / 100u &&
+                late &= s.readings == 5u && rate >= s.lapic_hz / 1000u * 99u / 100u &&
                         rate <= s.lapic_hz / 1000u * 101u / 100u;
-            cheap &= s.now <= dead + 25000000u;
+            cheap &= s.now <= dead + 12500000u * (1u + s.ref_regs);
         }
         s = sim_machine(m);
         s.slip_kind = SIM_FREEZE;
@@ -901,17 +908,23 @@ static void test_lapic_calibration_dead_reference(void)
         s.slip_in = 2u;
         s.ref_slip_ns = 300000000u;
         froze &= sim_rate(&s) == 0u && s.dead;
+        /* Slow enough for the PM timer to wrap within the thousand, for all the TSC shows. */
+        s = sim_machine(m);
+        s.read_ns = 35000u;
+        s.dead_ns = begun;
+        slow &= sim_rate(&s) == 0u && s.dead;
     }
     TEST_ASSERT(none, "a reference that stands still gives no rate and is reported");
-    TEST_ASSERT(late, "unless it died in the last gap, and the rate is right");
-    TEST_ASSERT(cheap, "it costs 25 ms with registers that take 10 us");
+    TEST_ASSERT(late, "unless it died in the fifth reading, and the rate is right");
+    TEST_ASSERT(cheap, "it costs 25 ms with registers that take 10 us, 50 where a read takes three");
+    TEST_ASSERT(slow, "slow registers do not hide it");
     TEST_ASSERT(froze, "one that holds its value for a thousand reads is as good as dead");
 }
 
 /* Rows 4 to 6: a wrap inside a reading, slow registers, an unusable reference. */
 static void test_lapic_calibration_limits(void)
 {
-    static const uint32_t slow_us[] = { 71u, 75u, 100u, 1000u };
+    static const uint32_t slow_us[] = { 40u, 75u, 100u, 1000u };
     struct cal_sim s;
     uint32_t m, i;
     int none = 1, wrap = 1, slow = 1, slower = 1, late = 1;
@@ -924,7 +937,7 @@ static void test_lapic_calibration_limits(void)
     TEST_ASSERT(wrap, "a wrap anywhere in a reading is counted through");
     for (m = 0; m < SIM_REFS * SIM_LAPICS; m++) {
         s = sim_machine(m);
-        s.read_ns = 70000u;
+        s.read_ns = s.ref_regs == 1u ? 70000u : 35000u;
         slow &= sim_rate_right(&s);
         for (i = 0; i < 4u; i++) {
             uint32_t rate;
@@ -932,7 +945,7 @@ static void test_lapic_calibration_limits(void)
             s = sim_machine(m);
             s.read_ns = slow_us[i] * 1000u;
             rate = sim_rate(&s);
-            slower &= !s.dead && s.now - 1000000000u <= 16u * (20000000u + 6u * s.read_ns) &&
+            slower &= !s.dead && s.now - 1000000000u <= 16u * (20000000u + 16u * s.read_ns) &&
                       (rate == 0u || (rate >= s.lapic_hz / 1000u * 99u / 100u &&
                                       rate <= s.lapic_hz / 1000u * 101u / 100u));
             none &= i < 2u || rate == 0u;
@@ -942,11 +955,11 @@ static void test_lapic_calibration_limits(void)
         s.slow_until = s.now + 60000000u;
         late &= sim_rate_right(&s);
     }
-    TEST_ASSERT(slow, "registers of 70 us give the rate");
+    TEST_ASSERT(slow, "registers of 70 us give the rate, of 35 us where a read takes three");
     s = sim_machine(5u);
     s.read_ns = 100u;
     TEST_ASSERT(sim_rate_right(&s) && s.readings == 5u, "as do some faster than the reference counts");
-    TEST_ASSERT(slower, "slower ones give a right rate or none, in sixteen readings of 20 ms and six reads");
+    TEST_ASSERT(slower, "slower ones give a right rate or none, in sixteen readings of 20 ms and 16 registers");
     TEST_ASSERT(none, "those of 100 us and up give none");
     TEST_ASSERT(late, "a host that is slow for 60 ms delays the rate only");
     s = sim_machine(3u);

@@ -36,6 +36,9 @@ void mono_clock_refuse(uint32_t src);
 void mono_clock_check_counters(void);
 void mono_clock_check_counter(uint32_t src, uint32_t (*read)(void));
 
+/* Keep the wraps of a 32-bit HPET counted. A refused one is not read: 0 then. */
+int mono_clock_hpet_sync(void);
+
 /* Read current monotonic time in nanoseconds since boot.
  * Never wraps for ~584 years. */
 uint64_t mono_ns(void);

@@ -605,13 +605,14 @@ static int cal_try_cpuid_15h(void)
  * timer five times its rate (2026-12-26).
  *
  * The TSC only has to run within its bounds: at its slowest it still shows that
- * the reference may have wrapped, and such a reading is void.
+ * the reference may have wrapped, and such a reading is void. `still` counts
+ * equal reads on into the next one, or slow registers would hide a dead reference.
  * Returns 0 for a void reading, -1 for a reference that stands still. */
-static int cal_read_once(const struct lapic_cal_source *src, uint32_t *rate)
+static int cal_read_once(const struct lapic_cal_source *src, uint32_t *still, uint32_t *rate)
 {
-    uint64_t mask = src->ref_mask, wrap_ms = mask / src->ref_hz * 1000u;
+    uint64_t mask = src->ref_mask, wrap_ms = mask / (src->ref_hz / 1000u);
     uint64_t r0a, r0b, ra, rb, passed, gap0, gap, mid2, hz;
-    uint32_t c0, c, still = 0;
+    uint32_t c0, c;
 
     if (src->wrapped || wrap_ms > CAL_VOID_MS)
         wrap_ms = CAL_VOID_MS;
@@ -623,8 +624,8 @@ static int cal_read_once(const struct lapic_cal_source *src, uint32_t *rate)
         ra = rb;
         c  = src->count(src->ctx);
         rb = src->ref(src->ctx);
-        still = rb == ra ? still + 1u : 0;
-        if (still >= COUNTER_STILL_READS)
+        *still = rb == ra ? *still + 1u : 0;
+        if (*still >= COUNTER_STILL_READS)
             return -1;
         if (src->cycles(src->ctx) / (CAL_TSC_HZ_MIN / 1000u) >= wrap_ms)
             return 0;
@@ -653,14 +654,14 @@ static int cal_read_once(const struct lapic_cal_source *src, uint32_t *rate)
 
 uint32_t lapic_cal_rate(struct lapic_cal_source *src)
 {
-    uint32_t sorted[CAL_READINGS], n = 0, try, i;
+    uint32_t sorted[CAL_READINGS], n = 0, still = 0, try, i;
 
     src->dead = 0;
     if (src->ref_hz < CAL_REF_HZ_MIN || src->ref_hz > CAL_REF_HZ_MAX)
         return 0;
     for (try = 0; try < CAL_TRIES && n < CAL_READINGS; try++) {
         uint32_t rate = 0;
-        int got = src->restart(src->ctx) ? cal_read_once(src, &rate) : -1;
+        int got = src->restart(src->ctx) ? cal_read_once(src, &still, &rate) : -1;
 
         if (got < 0) {
             src->dead = 1;
