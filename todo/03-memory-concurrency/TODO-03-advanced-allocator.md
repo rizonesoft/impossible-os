@@ -895,6 +895,7 @@ Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Reg
   - Recommendation: Have the owning main lane publish sys_wq with release semantics and flush the production reporter immediately after successful creation. Verify delivery without additional growth.
 - [ ] The timed-wait test tells a late wake from a host that gave the guest no time
   - `test_pressure_blocking_alloc_and_psi` (`src/kernel/test/test_pressure.c`): both 48 ms bounds on the 40 ms wait fail when the host is busy and pass when it is not.
+  - Seen in CI parity on 24, 25 and 26 December. On the 26th it failed one gate run and refused two of four tries of one push, at load 8 to 15, with a kernel that was green on GitHub.
   - Done when the time the guest did not run is measured and left out, a wake one 64 Hz tick late still fails, and the idle CPU is still idle during the wait.
 
 ---

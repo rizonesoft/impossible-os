@@ -67,3 +67,4 @@
 - 2026-12-14: run_phase_guard SEQ-TEARDOWN matches process-ending words anywhere in Bash text, heredoc commit messages and gotcha lines included -> write such text with the Write tool and pass the file
 - 2026-12-14: test.sh rewrites docs/test-coverage/, so a review dispatched while a suite runs comes back INCOMPLETE (candidate moved) -> run reviews and suites one after the other, never side by side.
 - 2026-12-16: `ap_bringup: TSC rate from the tick` failed once in a full suite run while the host was loaded (ten readings, none within 5%) -> rerun; a second failure on an idle host is a defect in the test or the tick, to be fixed (expires 2027-01-16)
+- 2026-12-26: a fresh run session starts from .claude/overnight/handover-2026-12-26/NEXT-SESSION.md (on this machine only) -> read it before the first section: order of work, open requests, unlanded drafts (expires 2027-01-09)
