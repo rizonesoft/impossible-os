@@ -57,6 +57,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | ⭐  |  14   | §14 Block reference counts and snapshots                                               | §1                                                             |  [ ]   |
 | ⭐  |  15   | §15 Space a crash leaked is given back                                                 | §1                                                             |  [ ]   |
 | ⭐  |  16   | §16 File data moves in runs: one request for sixteen blocks, and a scrub that lets others in| §1                                                             |  [ ]   |
+| 💎 | 17 | §17 Review follow-up: Crash Safety: the Redo Journal and Metadata Checksums -- 8 left at the review cap | §1 | [ ] |
 
 > §2 (v3 inode), §3 (case-insensitive paths in-filesystem), §9 (object IDs), and §10 (v3 format tool) are `⭐` exclusive: no Linux native filesystem offers an in-kernel, casefold-at-lookup, Win32-compatible ADS+SD+EA+ObjectID-aware filesystem that is also the system volume. NTFS on Windows comes closest, but is closed-source and not redesignable. IXFS v3 is purpose-built for the Win32 semantic surface.
 
@@ -665,6 +666,48 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 
 **Test checkpoint:** the device requests of a 1 MiB read, a 1 MiB append and a listing of 254 files on a RAM volume are counted and bounded; a cut at each write of the append still mounts as before or after a commit. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+---
+
+## 17. Review follow-up: Crash Safety: the Redo Journal and Metadata Checksums
+
+> **Spawned-by:** section 1 (review)
+
+**Release:** 1
+
+> **User impact:** Checksum, refcount, and bitmap tables use kmalloc, refusing to format or mount healthy 16 to 32 GiB IXFS v3 volumes, and the other findings below, stay in the shipped code until this section lands.
+
+Section 1 (Crash Safety: the Redo Journal and Metadata Checksums) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Checksum, refcount, and bitmap tables use kmalloc, refusing to format or mount healthy 16 to 32 GiB IXFS v3 volumes
+  - P1, round pass at `3f92a7a0a`, `src/kernel/fs/ixfs/ixfs_core.c:372-390`
+  - Built since, in section 1: `ixfs_table_alloc` takes whole frames. A round confirms it, then it is ticked.
+- [ ] ixfs_fsck_volume reports repaired (rc 0) and read_only 0 when ixfs_commit fails writing repair blocks in place
+  - P2, round pass at `3f92a7a0a`, `src/kernel/fs/ixfs/ixfs_fsck.c:1552-1598`
+  - Built since, in section 1: the report says `repair_failed` and `read_only`. A round confirms it, then it is ticked.
+- [ ] ixfs_read_superblock returns success when ixfs_disk_read_twice never gets two matching reads
+  - P2, round pass at `3f92a7a0a`, `src/kernel/fs/ixfs/ixfs_format.c:366-384`
+  - Built since, in section 1: a superblock without two agreeing reads fails the mount. A round confirms it, then it is ticked.
+- [ ] A directory hole forces a scan of every logical block
+  - P2, performance pass at `d1145ca43`, `tools/ixfs-mount/ixfs-core.c:537-547`
+  - Built since, in section 1: a listing ends at a hole (`test_the_longest_folder_ends`). A round confirms it, then it is ticked.
+  - Recommendation: Skip the entire remaining hole extent while retaining the error verdict and continuing with subsequent readable extents. Extend test_the_longest_folder_ends to bound the number of extent visits.
+- [ ] One stale directory read still permanently undoes a committed rename
+  - P1, reconciliation pass at `d1145ca43`, `src/kernel/fs/ixfs/ixfs_core.c:96-106`
+  - It takes one old read and two contents with one CRC32C. Chance gives that once in 2^32, but data that is followed by its own CRC32C anywhere in a block gives it every time.
+  - Cure: a block checksum that is no CRC32C alone, as a new format version with the change of old volumes, built with [the item for file data](TODO-07-ixfs-advanced-enterprise.md#8-self-healing-metadata) and not one more case in `ixfs_proof_sum`.
+- [ ] Host extent validation accepts metadata as file contents
+  - P2, reconciliation pass at `d1145ca43`, `tools/ixfs-mount/ixfs-core.c:492-506`
+  - Built since, in section 1: a run outside the data area is refused (`test_no_file_is_made_of_the_volumes_own_blocks`). A round confirms it, then it is ticked.
+  - Recommendation: Pass the volume geometry into inode_sound and reject every non-hole extent outside the data region using overflow-safe bounds. Test mappings into the bitmap and inode table as well as runs crossing the volume end.
+- [ ] A truncated root inode silently hides the entire volume
+  - P2, reconciliation pass at `d1145ca43`, `tools/ixfs-mount/ixfs-core.c:435-441`
+  - Built since, in section 1: the root has two entries or more and opens with its own (`root_lists`). A round confirms it, then it is ticked.
+  - Recommendation: Validate the root's minimum listing size and entry alignment before publishing it. Verify the first listing identifies inode 1 as its own directory, and add a regression for a populated root whose recorded size becomes zero.
+- [ ] The formatter silently aliases distinct host filenames
+  - P2, reconciliation pass at `d1145ca43`, `tools/mkfs-ixfs.c:462-470`
+  - Built since, in section 1: `mkfs-ixfs` refuses such a name and makes no image (`test_mkfs_makes_no_two_names_one`). A round confirms it, then it is ticked.
+  - Recommendation: Reject unrepresentable filename components and duplicate names under IXFS case folding during population, before writing the image. Cover two 252-byte siblings with a shared 251-byte prefix and verify that the existing output remains intact on refusal.
 
 ---
 

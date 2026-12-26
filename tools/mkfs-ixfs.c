@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
@@ -278,6 +279,10 @@ static void dir_add_entry(uint32_t parent_ino, const char *name,
     uint8_t *data;
     uint32_t total_slots = 0;
 
+    if (strlen(name) >= IXFS_MAX_NAME) {
+        fprintf(stderr, "mkfs-ixfs: the name '%s' is longer than the %d bytes IXFS holds\n", name, IXFS_MAX_NAME - 1);
+        exit(1);
+    }
     if (parent->i_extent_count == 0 || parent->i_extents[0].e_count == 0) {
         /* Allocate first directory data block */
         uint32_t blk = alloc_block();
@@ -309,6 +314,10 @@ static void dir_add_entry(uint32_t parent_ino, const char *name,
                     parent->i_size = (uint64_t)(total_slots + slot_in_blk + 1) *
                                      sizeof(struct ixfs_dir_entry);
                     return;
+                }
+                if (strcasecmp(de->d_name, name) == 0) {        /* IXFS tells no case apart, as the kernel */
+                    fprintf(stderr, "mkfs-ixfs: '%s' and '%s' are one name in one folder\n", de->d_name, name);
+                    exit(1);
                 }
             }
             total_slots += (uint32_t)DIRENTS_PER_BLOCK;

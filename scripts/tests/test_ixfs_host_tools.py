@@ -462,6 +462,36 @@ class HostReader(unittest.TestCase):
         self.assertIn("root folder cannot be read", err)
         _, err = self.read(self.sealed(inodes, 128 + 16, struct.pack("<I", 2)), rc=1)
         self.assertIn("root folder cannot be read", err)
+        # a root cut to nothing, or to one entry, and one whose first entry is another's
+        for block, at, data in ((inodes, 128 + 8, bytes(8)), (inodes, 128 + 8, struct.pack("<Q", 256)),
+                                (self.sb[DATA_START], 0, struct.pack("<I", 2))):
+            _, err = self.read(self.sealed(block, at, data), rc=1)
+            self.assertIn("root folder cannot be read", err)
+
+    def test_no_file_is_made_of_the_volumes_own_blocks(self):
+        """A run in the bitmap, in the inode table or past the end, each under a checksum that is right."""
+        tree, path = self.tmp / "own", self.tmp / "own.img"
+        tree.mkdir()
+        (tree / "f").write_bytes(b"x" * BLOCK)
+        subprocess.run([self.tmp / "mkfs", "-o", path, "-s", "8M", "--populate", tree],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL)
+        image = path.read_bytes()
+        table = image[self.sb[INODE_START] * BLOCK:][:BLOCK]
+        ino = next(i for i in range(2, BLOCK // 128) if struct.unpack_from("<Q", table, i * 128 + 8)[0] == BLOCK)
+        for start, count, reads in ((None, 1, True), (self.sb[7], 1, False), (self.sb[INODE_START], 1, False),
+                                    (self.sb[3] - 1, 2, False), (1 << 33, 1, False)):
+            node = bytearray(table[ino * 128:][:128])
+            if start is not None:
+                struct.pack_into("<I", node, 16, count)
+                struct.pack_into("<QI", node, 32, start, count)
+            fresh, self.fresh = self.fresh, image
+            try:
+                path.write_bytes(self.sealed(self.sb[INODE_START], ino * 128, bytes(node)))
+            finally:
+                self.fresh = fresh
+            r = subprocess.run([self.tmp / "read", path, "0", "/f"], capture_output=True, text=True, timeout=8)
+            with self.subTest(start=start):
+                self.assertEqual(f"f: read {BLOCK}\n" in r.stdout, reads, r.stdout + r.stderr)
 
     def test_a_read_gives_all_it_was_asked_for_or_fails(self):
         """FUSE fills what a short read leaves with zeros, so a bad block in the middle of a request fails all of it."""
@@ -593,7 +623,8 @@ class HostReader(unittest.TestCase):
         return image
 
     def test_the_longest_folder_ends(self):
-        """2^32 slots less one block, all in a hole: the reader says it cannot be read, and stops."""
+        """2^32 slots less one block, all but the first in a hole: the reader says it cannot be read, and stops there,
+        not after a look at each of the 2^28 blocks."""
         blocks, root = 1 << 28, self.sb[9] * BLOCK + 128
         bitmap, table = blocks // (BLOCK * 8), blocks // 1024
         shift = bitmap + table
@@ -611,12 +642,17 @@ class HostReader(unittest.TestCase):
             f.seek(root + 8)
             f.write(struct.pack("<Q", 1 << 40))
             f.seek(root + 32)
-            f.write(struct.pack("<QI", 0, blocks))
+            f.write(struct.pack("<QIQI", self.sb[DATA_START] + shift, 1, 0, blocks - 1))
+            f.write(bytes(80 - 32 - 24) + b"\2")
+            f.seek((self.sb[DATA_START] + shift) * BLOCK)
+            f.write(self.fresh[self.sb[DATA_START] * BLOCK:][:BLOCK])
             f.seek(root + 16)
             f.write(struct.pack("<I", blocks))
             f.truncate(blocks * BLOCK)
+        began = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
         r = subprocess.run([self.tmp / "read", path, "0"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - began, 0.2)
         self.assertIn("could not be read", r.stderr)
 
     def test_a_damaged_block_is_not_read(self):
@@ -740,7 +776,7 @@ class HostReader(unittest.TestCase):
         struct.pack_into("<I", node, 16, listing + 2)
         struct.pack_into("<QI", node, 32, (1 << 64) - 1, listing + 2)
         out, err = self.read(self.sealed(inodes, root, bytes(node)), rc=1)
-        self.assertIn("could not be read", err)
+        self.assertIn("root folder cannot be read", err)
         self.assertNotIn("before.txt", out)
 
     def mkfs(self, *args, **kw):
@@ -760,6 +796,21 @@ class HostReader(unittest.TestCase):
         r = self.mkfs("-o", path, "-s", "8M", "--offset", str(BLOCK))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(path.stat().st_size, BLOCK + (8 << 20))
+
+    def test_mkfs_makes_no_two_names_one(self):
+        """Names IXFS cannot hold or tell apart: no image is made, and the one that was there stays."""
+        for n, names in enumerate((("n" * 252,), ("n" * 251 + "a", "n" * 251 + "b"), ("Readme", "README"))):
+            with self.subTest(names=[name[-8:] for name in names]):
+                tree, path = self.tmp / f"names{n}", self.tmp / f"names{n}.img"
+                tree.mkdir()
+                for name in names:
+                    (tree / name).write_bytes(b"x")
+                path.write_bytes(b"as it was")
+                r = subprocess.run([self.tmp / "mkfs", "-o", path, "-s", "8M", "--populate", tree],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertRegex(r.stderr, "longer than the 251 bytes|are one name")
+                self.assertEqual(path.read_bytes(), b"as it was")
 
     def test_mkfs_takes_no_offset_it_misreads(self):
         path = self.tmp / "disk"

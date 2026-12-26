@@ -221,6 +221,7 @@ Write backup superblock at last volume block on every flush. On mount, if primar
 - [ ] A volume whose bitmap cannot be read mounts read-only, since reading files needs none (`ixfs_init`)
 - [ ] A block checksum that tells apart two blocks which each end in their own CRC32C: today they have one sum, so one old read of such a file block is given to the program as good (`ixfs_block_checksum`)
   - The journal's replay does not depend on it since [section 1 of IXFS core](TODO-06-ixfs-core-win32-compat.md#1-crash-safety-the-redo-journal-and-metadata-checksums): two reads have to agree there.
+  - Any data followed by its own CRC32C inside a block has this, metadata too; [the review follow-up of IXFS core](TODO-06-ixfs-core-win32-compat.md#17-review-follow-up-crash-safety-the-redo-journal-and-metadata-checksums) builds the new sum for metadata, so do both as one format change.
 - [ ] Self-heal event counter: `vol->self_heal_count++`; persisted in superblock reserved field; shown in health dashboard (§14)
 - [ ] Extend `ixfs_format()` (v3): write backup superblock at last block on initial format
 - [ ] Disk Manager: health panel shows `Self-heals: %u (last: %s)` from event log

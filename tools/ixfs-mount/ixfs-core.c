@@ -369,6 +369,21 @@ static int load_checksums(ixfs_vol_t *vol)
     return rc;
 }
 
+/* Whether the root is a folder that opens with its own entry, the kernel's rule for C: (ixfs_root_lists). One that is
+ * cut to nothing would show an empty volume where the files still are. A block of it that does not read fails the
+ * listing, which gives the names behind it, so it does not keep the volume shut. */
+static int root_lists(ixfs_vol_t *vol, const struct ixfs_inode *root)
+{
+    uint8_t block[IXFS_BLOCK_SIZE];
+    const struct ixfs_dir_entry *self = (const struct ixfs_dir_entry *)block;
+    const uint32_t first = ixfs_extent_lookup(root, 0);
+
+    if ((root->i_mode & IXFS_S_TYPEMASK) != IXFS_S_DIR || root->i_size / sizeof(*self) < 2u || first == 0)
+        return 0;
+    return ixfs_read_block(vol, first, block) != 0 ||
+           (self->d_inode == IXFS_ROOT_INODE && self->d_name[0] == '.' && self->d_name[1] == '\0');
+}
+
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
 {
     ixfs_vol_t *vol;
@@ -433,7 +448,7 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         }
     }
     if (vol->sb.s_root_inode != IXFS_ROOT_INODE || ixfs_read_inode(vol, IXFS_ROOT_INODE, &root) != 0 ||
-        (root.i_mode & IXFS_S_TYPEMASK) != IXFS_S_DIR) {
+        !root_lists(vol, &root)) {
         fprintf(stderr, "ixfs: the root folder cannot be read: the volume is not opened\n");
         ixfs_close(vol);
         return NULL;
@@ -487,9 +502,10 @@ static int name_ends(const struct ixfs_dir_entry *de)
     return memchr(de->d_name, 0, IXFS_MAX_NAME) != NULL;
 }
 
-/* Whether an inode is one the kernel writes, by its check's rule (fsck_inode_shape): inline bytes own no block, and
- * an extent map covers exactly i_blocks. What another map leaves out would read as zeros. */
-static int inode_sound(const struct ixfs_inode *in)
+/* Whether an inode is one the kernel writes, by its check's rules (fsck_inode_shape and its walk of the extents):
+ * inline bytes own no block, and an extent map covers exactly i_blocks, each run a hole or in the data area. What
+ * another map leaves out would read as zeros, and what it takes from the volume's own blocks as the file. */
+static int inode_sound(const ixfs_vol_t *vol, const struct ixfs_inode *in)
 {
     const uint16_t type = in->i_mode & IXFS_S_TYPEMASK;
     uint64_t span = 0;
@@ -501,8 +517,14 @@ static int inode_sound(const struct ixfs_inode *in)
         return type == IXFS_S_FILE && in->i_size <= IXFS_INLINE_MAX && in->i_extent_count == 0 && in->i_blocks == 0;
     if (in->i_extent_count != ixfs_extents_of(in))
         return 0;
-    for (uint32_t i = 0; i < in->i_extent_count; i++)
-        span += in->i_extents[i].e_count;
+    for (uint32_t i = 0; i < in->i_extent_count; i++) {
+        const uint64_t start = in->i_extents[i].e_start, n = in->i_extents[i].e_count;
+
+        if (start != 0 && (start < vol->sb.s_data_start || start >= vol->sb.s_total_blocks ||
+                           n > vol->sb.s_total_blocks - start))
+            return 0;
+        span += n;
+    }
     return span == in->i_blocks;
 }
 
@@ -517,7 +539,7 @@ int ixfs_read_inode(ixfs_vol_t *vol, uint32_t ino, struct ixfs_inode *inode)
         return -1;
 
     memcpy(inode, block_buf + offset, sizeof(struct ixfs_inode));
-    return inode_sound(inode) ? 0 : -1;
+    return inode_sound(vol, inode) ? 0 : -1;
 }
 
 uint32_t ixfs_extent_lookup(const struct ixfs_inode *inode, uint64_t file_block)
@@ -541,7 +563,9 @@ int ixfs_readdir(ixfs_vol_t *vol, const struct ixfs_inode *dir_inode,
         const struct ixfs_dir_entry *de;
 
         disk_block = ixfs_extent_lookup(dir_inode, blk_idx);
-        if (blk_off == 0 && (disk_block == 0 || ixfs_read_block(vol, disk_block, block_buf) != 0)) {
+        if (disk_block == 0)
+            return -1;                  /* no folder has a hole: the listing ends here, as the kernel's does */
+        if (blk_off == 0 && ixfs_read_block(vol, disk_block, block_buf) != 0) {
             rc = -1;
             i = last_of_block(i);
             continue;
