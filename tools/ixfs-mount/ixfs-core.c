@@ -200,6 +200,17 @@ static int load_last_transaction(ixfs_vol_t *vol)
     return 0;
 }
 
+/* ixfs_commit_waits, of the disk. */
+static int commit_waits(const ixfs_vol_t *vol)
+{
+    const uint32_t at = ixfs_journal_area(&vol->sb, vol->sb.s_journal_seq + 1u);
+    struct ixfs_journal_record rec;
+    struct ixfs_journal_desc desc = {0};
+    const int r = read_head(vol, at, &rec), d = read_head(vol, at + 1u, &desc);
+
+    return ixfs_commit_waits(&vol->sb, r == 0 ? &rec : NULL, d == 0 ? &desc : NULL, crc32c);
+}
+
 /* A load of the checksum table: what is known of each of its blocks. */
 struct table_load {
     uint32_t *own;              /* each block's sum */
@@ -297,7 +308,7 @@ static int load_checksums(ixfs_vol_t *vol)
             t.need = rc == 1 ? READS_MAX + 1u : lost ? 2u : 1u;
         } while (requests != 0 && !met);
         for (uint32_t i = 0; !met && i < blocks; i++)
-            if (t.whole[i] < 2) {       /* read whole once, and then not again: as the kernel, it is lost */
+            if (t.whole[i] == 1) {      /* read whole once, and then not again: as the kernel, it is lost */
                 memset(vol->sums + (size_t)i * IXFS_CSUMS_PER_BLOCK, 0, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
                 rc = -1;
             }
@@ -347,10 +358,17 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         return NULL;
     }
     if (vol->sb.s_version >= 3u) {
-        const int journal = load_last_transaction(vol), sums = load_checksums(vol);
+        const int journal = load_last_transaction(vol);
+        int sums;
 
+        if (journal != 0 && commit_waits(vol)) {
+            fprintf(stderr, "ixfs: the journal is damaged, and a commit may be in it alone: the volume is not read\n");
+            ixfs_close(vol);
+            return NULL;
+        }
+        sums = load_checksums(vol);
         if (journal != 0)
-            fprintf(stderr, "ixfs: the journal is damaged: reading the disk without its last transaction\n");
+            fprintf(stderr, "ixfs: the journal is damaged: no commit waits in it, and the disk is read as it is\n");
         if (journal != 0 && sums != 0) {    /* blocks of two transactions, and nothing tells them apart */
             fprintf(stderr, "ixfs: and so is the checksum table: the volume cannot be read\n");
             ixfs_close(vol);

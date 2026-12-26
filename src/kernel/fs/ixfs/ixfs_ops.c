@@ -490,8 +490,7 @@ static int ixfs_volume_info(struct vfs_node *n, struct vfs_volume_info *out, uin
         uint32_t per_blk = IXFS_DEV_SECTORS_PER_BLK(vol->dev);
         uint64_t free_blocks;
 
-        /* A superblock whose checksum failed at mount has no sizes to give. */
-        if (vol->sb_damaged || per_blk == 0 || ixfs_groups_free(vol, &free_blocks) != 0)
+        if (per_blk == 0 || ixfs_groups_free(vol, &free_blocks) != 0)
             return -1;
         out->total_units = vol->sb.s_total_blocks;
         /* What the allocator can hand out: it takes a block only while both

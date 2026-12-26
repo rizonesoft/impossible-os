@@ -130,7 +130,6 @@ struct ixfs_volume {
     struct ixfs_snapshot_entry snapshots[IXFS_MAX_SNAPSHOTS];
 
     /* Volume state */
-    uint8_t                  sb_damaged;       /* superblock checksum failed at mount */
     uint8_t                  journal_refused;  /* the last transaction may be half in its places */
     uint8_t                  read_only;        /* 1 = no write is taken */
     uint8_t                  tables_incomplete; /* a declared refcount, snapshot or checksum
@@ -278,7 +277,6 @@ int      ixfs_owes_writes(const struct ixfs_volume *vol);
 void     ixfs_bitmap_image(const struct ixfs_volume *vol, uint32_t bi, uint8_t *buf);
 void     ixfs_groups_settle(struct ixfs_volume *vol);
 void     ixfs_volume_drop(struct ixfs_volume *vol);
-void     ixfs_mount_superblock(struct ixfs_volume *vol);
 void     ixfs_mount_checksums(struct ixfs_volume *vol);
 
 /* --- ixfs_journal.c: the redo journal --- */
@@ -286,8 +284,9 @@ void     ixfs_mount_checksums(struct ixfs_volume *vol);
 /* What the journal says at mount. */
 #define IXFS_JR_CLEAN     0    /* nothing to replay */
 #define IXFS_JR_REPLAYED  1    /* the last transaction's blocks were written to their places */
-#define IXFS_JR_REFUSED   (-1) /* damaged or unreadable: nothing was written, only read the volume */
+#define IXFS_JR_REFUSED   (-1) /* damaged, with no commit waiting in it: nothing was written, only read the volume */
 #define IXFS_JR_PENDING   (-2) /* blocks to replay that could not be written: not to be mounted */
+#define IXFS_JR_WAITS     (-3) /* damaged, and a commit may be in it alone: nothing was written, not to be mounted */
 /* `sb`, or NULL, gets the last transaction's superblock when all of its blocks are in place. */
 int  ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superblock *sb);
 int  ixfs_journal_attach(struct ixfs_volume *vol);

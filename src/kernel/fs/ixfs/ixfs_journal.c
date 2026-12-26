@@ -510,6 +510,16 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
     return IXFS_JR_REPLAYED;
 }
 
+/* ixfs_commit_waits, of the disk. */
+static int ixfs_journal_waits(struct ixfs_volume *vol, uint8_t *rec, uint8_t *desc, uint8_t *again)
+{
+    const uint32_t at = ixfs_journal_area(&vol->sb, vol->sb.s_journal_seq + 1u);
+    const int r = ixfs_disk_read_twice(vol, at, rec, again), d = ixfs_disk_read_twice(vol, at + 1u, desc, again);
+
+    return ixfs_commit_waits(&vol->sb, r == 0 ? (const struct ixfs_journal_record *)rec : 0,
+                             d == 0 ? (const struct ixfs_journal_desc *)desc : 0, ixfs_crc32c);
+}
+
 /* Find the last commit and finish it (with `replay`; without, only say whether
  * it is finished). vol->sb is the superblock on the disk, its CRC checked. The
  * area the last commit is not in is the only one a later commit wrote over, so
@@ -521,10 +531,11 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     const struct ixfs_journal_record *last;
     uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *again = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *mem;
     uint32_t area;
-    int rc = IXFS_JR_REFUSED;
+    int rc = IXFS_JR_WAITS;
 
     if (!buf || !again)
         goto out;
+    rc = IXFS_JR_REFUSED;
     for (area = 0; area < 2u; area++) {
         /* A record read once as it was two commits ago would hide the last commit. */
         if (ixfs_disk_read_twice(vol, ixfs_journal_area(&vol->sb, area), buf, again) != 0)
@@ -546,6 +557,8 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
         __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
     pmm_free_run(mem, last->jr_count + 1u);
 out:
+    if (rc == IXFS_JR_REFUSED && ixfs_journal_waits(vol, buf, (uint8_t *)rec, again))
+        rc = IXFS_JR_WAITS;
     if (again)
         kfree(again);
     if (buf)

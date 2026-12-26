@@ -418,6 +418,28 @@ static inline int ixfs_journal_last(const struct ixfs_superblock *sb, const stru
     return 0;
 }
 
+/* Of a journal whose last transaction cannot be used: whether a commit may be in it that is not in its place.
+ * A commit's superblock goes to its place last and carries its number, so only a higher one can wait, in the
+ * area of the number after sb's. REC and DESC are that area's record and the start of its descriptor, null when
+ * they do not read. The descriptor is on the disk before the record is written, so an older one says that no
+ * newer record ever was; so does an empty record in an area no commit was in yet (each has one from commit 2
+ * on). What cannot be told counts as waiting. */
+static inline int ixfs_commit_waits(const struct ixfs_superblock *sb, const struct ixfs_journal_record *rec,
+                                    const struct ixfs_journal_desc *desc, ixfs_crc_fn crc)
+{
+    const int state = rec ? ixfs_record_state(sb, rec, (sb->s_journal_seq + 1u) & 1u, crc) : IXFS_REC_BAD;
+
+    if (state == IXFS_REC_OK)
+        return rec->jr_seq > sb->s_journal_seq;
+    if (state == IXFS_REC_NONE && sb->s_journal_seq < 2u)
+        return 0;
+    if (!desc)
+        return 1;
+    if (desc->jd_magic == IXFS_JOURNAL_DESC_MAGIC)
+        return desc->jd_serial == sb->s_serial && desc->jd_seq > sb->s_journal_seq;
+    return (desc->jd_magic | desc->jd_serial | desc->jd_seq | desc->jd_count) != 0;
+}
+
 /* The superblock in image is this volume's after transaction seq: only what a commit changes may
  * differ, and its own sum holds. */
 static inline int ixfs_sb_follows(const struct ixfs_superblock *was, const uint8_t *image, uint32_t seq,

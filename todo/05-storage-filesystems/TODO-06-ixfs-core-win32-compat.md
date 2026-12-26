@@ -84,13 +84,13 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - **Two journal areas in turn.** Transaction `n` uses area `n & 1`: a commit record in one 512-byte sector, a descriptor (volume serial, number, each target and its CRC32C), then the whole blocks. The order is new data, descriptor and blocks, device flush, commit record, device flush, blocks in place. The superblock is in every transaction.
 - **An area's size** is every bitmap block of the volume, their checksum block, and 64 more (16 on a volume under 32 MiB). No single operation needs more, and neither does a mount repair that touches every group.
 - **Recovery** runs before the bitmap is read, and never guesses. A sector is written whole or not at all, so a commit record that fails its checksum is damage and not a cut. The higher of the two numbers is the last commit, because the area it is not in is the only one ever written over. Its descriptor and blocks must all agree, and are written where they differ.
-- **When recovery refuses.** A read error in either area, a damaged record, a damaged last transaction, or a superblock with a higher number than both: nothing is replayed, and the volume mounts read-only when its own superblock is sound. The older transaction is never used instead.
+- **When recovery refuses.** A read error in either area, a damaged record, a damaged last transaction, or a superblock with a higher number than both: nothing is replayed or written. The mount is refused when a commit may be in the journal alone (Q189), and is read-only when none waits there (`ixfs_commit_waits`). The older transaction is never used instead.
 - **Failures.** A write that fails before the commit record leaves everything owed, for the next try. A device flush that fails makes the volume read-only: the device may have dropped earlier writes, and a later flush that works says nothing about those. A failure of the commit record or its flush makes the volume read-only. A failure in place after the commit makes it read-only too, with nothing lost: the journal holds it.
 - **Room.** A commit runs before an operation that might not fit, before one that needs blocks the last commit still calls used, at a flush, at shutdown, and about every 5 seconds. Every write is split into parts that fit, new data and overwrites alike; each part is whole or absent after a crash.
 - **Mount repairs commit first.** The bitmap rule holds only when the committed bitmap covers every block a file owns, so what the mount check marks used is committed before the volume is writable; if that fails it stays read-only.
 - **Checksums.** Every block but the superblock, the journal and the checksum table has an entry. A table block holds 1,023 entries and its own CRC32C, seeded with its number. The superblock holds one CRC32C over all the table blocks' own, so an older copy of a table block is caught at mount, which is then read-only. Its own covers all 512 bytes.
 - **A failed check** (a mismatch or a missing entry) fails the read. The running transaction is committed when the operation ends, then the volume is read-only.
-- **The superblock cannot tear:** its 512 bytes are one sector. A damaged one is refused as today; the copy that repairs it is [TODO-07 section 8](TODO-07-ixfs-advanced-enterprise.md#8-self-healing-metadata).
+- **The superblock cannot tear:** its 512 bytes are one sector. A damaged one is not mounted; the copy that repairs it is [TODO-07 section 8](TODO-07-ixfs-advanced-enterprise.md#8-self-healing-metadata).
 - **The volume lock refuses its own holder,** as FAT32's does (`fat32_lock`). A log line written under it can drain the disk log back into the same volume; today `mutex_lock` returns, the inner operation runs inside the outer one, and its unlock releases the outer's lock. Refused, the log keeps its cursor and writes the lines at the next flush.
 - **Shutdown** commits and closes the volume to writes under one hold of its lock, so no write is acknowledged after the last commit.
 
@@ -302,6 +302,15 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - P2, reconciliation pass at `b77e98b26`, `tools/ixfs-mount/ixfs-core.c:325-339`
   - Now: the host reader holds the superblock of every version to its checksum (`test_a_damaged_version_hides_no_commit`).
 - [x] The fault model is written down and tested over both readers (`IXFS: one bad block costs no commit`, `IXFS: two faults at once break no promise`)
+
+- [x] An unreadable or damaged journal block for an unplaced commit still mounts the pre-commit volume instead of refusing
+  - P2, reconciliation pass at `3678338e5`, `src/kernel/fs/ixfs/ixfs_format.c:450-467`
+- [x] A damaged superblock in the kernel still mounts C: without its journal and, on a version bit flip, disables v3 checksums
+  - P2, reconciliation pass at `3678338e5`, `src/kernel/fs/ixfs/ixfs_format.c:292-301`
+- [x] The new one-bad-block tests mask the unplaced-commit journal refusal defect on both readers
+  - P3, reconciliation pass at `3678338e5`, `src/kernel/test/test_ixfs.c:5020-5135`
+- [x] Fault-model documentation and TODO record contradict earlier paragraphs in the same files
+  - P3, reconciliation pass at `3678338e5`, `docs/storage/ixfs-core.md:11-26`
 
 ---
 

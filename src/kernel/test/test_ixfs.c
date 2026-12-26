@@ -1688,34 +1688,6 @@ static void test_ixfs_checksum_set_unchanged_stays_clean(void)
     TEST_ASSERT(table[3] == 0x1234u && dirty[0] == 1u, "a changed entry marks its table block");
 }
 
-/* A superblock whose checksum is wrong mounts read-only and gives no sizes;
- * its identity is still answered. */
-static void test_ixfs_damaged_superblock_has_no_sizes(void)
-{
-    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
-    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
-    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
-    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
-    uint64_t no_bad_block = 0xFFFFFFFFu;
-    uint8_t bm[32];
-    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &no_bad_block);
-    struct vfs_volume_info info;
-
-    ixfs_t_writable(vol, &d, bm, v);
-    v->node.ops = &ixfs_dir_ops;
-    vol->sb.s_free_blocks = 192u;
-    __builtin_memset(&info, 0, sizeof(info));
-    TEST_ASSERT_EQ(ixfs_dir_ops.volume_info(&v->node, &info, VFS_VOLINFO_SIZE), 0,
-                   "a sound volume gives its sizes");
-
-    vol->sb.s_checksum = 0;
-    vol->sb.s_checksum = ixfs_superblock_crc(&vol->sb) ^ 0x5A5A5A5Au;
-    ixfs_mount_superblock(vol);
-    TEST_ASSERT(vol->read_only == 1u && vol->sb_damaged == 1u, "a wrong superblock checksum mounts read-only");
-    TEST_ASSERT_EQ(ixfs_dir_ops.volume_info(&v->node, &info, VFS_VOLINFO_SIZE), -1, "and gives no sizes");
-    TEST_ASSERT_EQ(ixfs_dir_ops.volume_info(&v->node, &info, 0u), 0, "but still its name and serial");
-}
-
 /* Notes how many blocks s_fb_vol had read when the first block-sized buffer
  * was freed. Another CPU's free can only make the figure smaller. */
 static const struct ixfs_volume *s_fb_vol;
@@ -3526,12 +3498,13 @@ static void test_ixfs_mount_check_clean(void)
                 "writable, unwritten, with the same count");
 
     /* Every formatter and flush writes the superblock's checksum: a volume
-     * without one has lost it, and is only read. */
+     * without one has lost it, and is not mounted. */
     ixfs_mc_sb(&m)->s_checksum = 0;
     m.hand = 0;
-    TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, "a volume with no superblock checksum mounts");
+    TEST_KLOG_EXPECT("ixfs", "superblock checksum mismatch");
+    TEST_ASSERT(ixfs_mc_mount(vol, &d, &m, &writes) != 0 && writes == 0u,
+                "a volume with no superblock checksum is refused, with nothing written");
     m.hand = 1;
-    TEST_ASSERT(vol->read_only == 1u && vol->sb_damaged == 1u && writes == 0u, "read-only, with nothing written");
 
     /* 64 blocks hold 256 inodes: the inode count is bounded by the table. */
     m.blocks = 64u;
@@ -5023,9 +4996,11 @@ static int ixfs_faults_begin(struct ixfs_faults *f)
     f->m.blocks = IXFS_HV_BLOCKS;
     f->d = ixfs_mc_dev(&f->m);
     ok = ixfs_mc_fresh(f->vol, &f->d, &f->m, 1) == 0;
-    __builtin_memcpy(f->before, f->disk, all);
+    ixfs_mc_seal(&f->m, (struct ixfs_volume *)0);       /* the fresh volume is trimmed by hand */
     ok = ok && ixfs_mc_mount(f->vol, &f->d, &f->m, &n) == 0 &&
-         ixfs_dir_ops.create_node(ixfs_mc_root(f->vol), "c", VFS_FILE, &err) && ixfs_commit(f->vol) == 0;
+         ixfs_dir_ops.create_node(ixfs_mc_root(f->vol), "y", VFS_FILE, &err) && ixfs_commit(f->vol) == 0;
+    __builtin_memcpy(f->before, f->disk, all);
+    ok = ok && ixfs_dir_ops.create_node(ixfs_mc_root(f->vol), "c", VFS_FILE, &err) && ixfs_commit(f->vol) == 0;
     ixfs_mc_release(f->vol);
     __builtin_memcpy(f->after, f->disk, all);
     f->j0 = ixfs_mc_sb(&f->m)->s_journal_start;
@@ -5049,6 +5024,7 @@ static void ixfs_faults_reset(struct ixfs_faults *f)
     for (b = 0; b < IXFS_HV_BLOCKS; b++)
         __builtin_memcpy(f->disk + (uint64_t)b * IXFS_BLOCK_SIZE, ixfs_faults_was(f, b), IXFS_BLOCK_SIZE);
     f->m.bad_first = 0;
+    f->m.writes = 0;
     f->m.bad_block = f->m.wrong_in = f->m.then_in = f->m.asks = 0;
     f->m.wrong_at[0] = ~0ull;
     f->m.wrong_at[1] = ~0ull - 1u;
@@ -5091,7 +5067,7 @@ static int ixfs_faults_run(struct ixfs_faults *f)
 /* One block that never reads again, each in turn. It costs what stands in it and no more: the volume mounts, with
  * its last commit, and takes no more changes. What a volume holds once and cannot start without is the
  * exception, and then the mount is refused with the commit left where it is: the superblock, the bitmap,
- * the root's inode and that block's checksums, and the journal while it holds what is not in its place. */
+ * the root's inode, that block's checksums, and the journal of a commit that is not in its place. */
 static void test_ixfs_one_bad_block(void)
 {
     TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
@@ -5100,7 +5076,7 @@ static void test_ixfs_one_bad_block(void)
     TEST_SCRATCH_KBUF(after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
     struct ixfs_faults f = { .vol = (struct ixfs_volume *)vol_mem, .disk = (uint8_t *)disk,
                              .before = (uint8_t *)before, .after = (uint8_t *)after };
-    uint32_t b, root = 0, once, never = 0, refused = 0, first = 0, lost = 0;
+    uint32_t b, root = 0, once, area, len, waits, never = 0, refused = 0, first = 0, lost = 0, held = 0;
     const struct ixfs_superblock *sb;
     int ok;
 
@@ -5117,9 +5093,18 @@ static void test_ixfs_one_bad_block(void)
             f.m.bad_first = b == 0;
             f.m.bad_block = b;
             sb = (const struct ixfs_superblock *)after;
-            once = b == 0 || b == sb->s_bitmap_start || b == sb->s_checksum_start || b == sb->s_inode_start ||
-                   (f.owed != 0 && b >= f.j0 && b < f.j0 + f.jn);
+            once = b == 0 || b == sb->s_bitmap_start || b == sb->s_checksum_start || b == sb->s_inode_start;
+            area = ixfs_journal_area(sb, sb->s_journal_seq);
+            len = ((const struct ixfs_journal_record *)(after + (uint64_t)area * IXFS_BLOCK_SIZE))->jr_count + 2u;
+            /* The other area's record too: without it nothing says which commit is the last. */
+            waits = f.owed != 0 && ((b >= area && b < area + len) ||
+                                    b == ixfs_journal_area(sb, sb->s_journal_seq + 1u));
+            once = once || waits;
             ok = ixfs_faults_run(&f);
+            if (f.owed == 1u && waits) {
+                ok = ok && !f.mounted && f.m.writes == 0u;      /* the commit is there alone */
+                held++;
+            }
             never += ok ? 0u : 1u;
             refused += f.mounted ? 0u : 1u;
             lost += f.mounted && !f.found && b != root;
@@ -5131,7 +5116,43 @@ static void test_ixfs_one_bad_block(void)
     TEST_ASSERT_EQ(first, 0u, "the first that did harm: 1000 the state, and its block and one");
     TEST_ASSERT_EQ(never, 0u, "nothing good is written over, and no volume without its commit calls itself well");
     TEST_ASSERT_EQ(lost, 0u, "a volume that mounts has its last commit");
+    TEST_ASSERT(held > 3u, "and one whose journal alone holds it, and does not read, is refused and not written");
     TEST_ASSERT(refused >= 12u && refused < 40u, "and only what stands on the disk once stops a mount");
+}
+
+/* One wrong bit anywhere in the superblock, its version and its label included: it is not mounted, by a check that
+ * wrote nothing, so no commit is hidden behind a version without a journal. */
+static void test_ixfs_damaged_superblock_is_refused(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_faults f = { .vol = (struct ixfs_volume *)vol_mem, .disk = (uint8_t *)disk,
+                             .before = (uint8_t *)before, .after = (uint8_t *)after };
+    uint32_t at, writes, taken = 0, first = 0;
+    int ok;
+
+    __builtin_memset(vol_mem, 0, sizeof(struct ixfs_volume));
+    TEST_KLOG_SUPPRESS("ixfs");
+    ok = ixfs_faults_begin(&f);
+    TEST_ASSERT(ok, "a volume, and one more commit");
+    if (!ok)
+        return;
+    f.owed = 1u;
+    ixfs_faults_reset(&f);
+    TEST_ASSERT(ixfs_mc_mount(f.vol, &f.d, &f.m, &writes) == 0 && f.vol->read_only == 0, "undamaged, it mounts");
+    for (at = 0; at < IXFS_HEAD_SIZE; at++) {
+        ixfs_faults_reset(&f);
+        f.disk[at] ^= 1u;
+        if (ixfs_mc_mount(f.vol, &f.d, &f.m, &writes) != 0 && writes == 0u)
+            continue;
+        if (taken++ == 0)
+            first = at + 1u;
+    }
+    ixfs_faults_reset(&f);
+    TEST_ASSERT_EQ(first, 0u, "the first byte, and one, whose damage mounts or writes");
+    TEST_ASSERT_EQ(taken, 0u, "and so many of them");
 }
 
 /* Two faults at once, each pair a mount can meet in one of the states: two reads that go wrong, or one and a
@@ -11434,10 +11455,10 @@ static void test_ixfs_gate_denies_unproven_evidence(void)
             t[rb] = ixfs_crc32c(m.data + (uint64_t)rb * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
         }
         m.hand = kind != 6u && kind != 7u;      /* those two are damage to the seal itself */
-        TEST_ASSERT_EQ(ixfs_mc_mount(vol, &d, &m, &writes), 0, what[kind]);
+        TEST_ASSERT((ixfs_mc_mount(vol, &d, &m, &writes) != 0) == (m.hand == 0), what[kind]);
+        TEST_ASSERT((m.hand == 0 || vol->read_only == 1u) && writes == 0u && !ixfs_mc_marked(&m, rb),
+                    "is refused or mounts read-only, writing nothing");
         m.hand = 1;
-        TEST_ASSERT(vol->read_only == 1u && writes == 0u && !ixfs_mc_marked(&m, rb),
-                    "mounts read-only, writing nothing");
         m.bad_block = 0;
         ixfs_mc_release(vol);
     }
@@ -12655,8 +12676,8 @@ void test_register_ixfs(void)
                             test_ixfs_extent_full_cancels_reservation, TEST_CAT_FS);
     test_suite_register_cat("IXFS: an unchanged checksum entry leaves its table block clean",
                             test_ixfs_checksum_set_unchanged_stays_clean, TEST_CAT_FS);
-    test_suite_register_cat("IXFS: a damaged superblock mounts read-only with no sizes",
-                            test_ixfs_damaged_superblock_has_no_sizes, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a damaged superblock is not mounted", test_ixfs_damaged_superblock_is_refused,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: a folder hash index covers every entry or none",
                             test_ixfs_hash_index_covers_every_entry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,

@@ -94,7 +94,6 @@ static void ixfs_volume_reset(struct ixfs_volume *vol, const struct blkdev *dev)
     ixfs_volume_drop(vol);
     vol->dev = dev;
     vol->read_only = 0;
-    vol->sb_damaged = 0;
     vol->journal_refused = 0;
     vol->tables_incomplete = 0;
     vol->writes_lost = 0;
@@ -285,20 +284,19 @@ int ixfs_bitmap_geometry_ok(const struct ixfs_superblock *sb, const struct blkde
     return ixfs_layout_sound(sb, spb ? dev->sector_count / spb : 0);
 }
 
-/* A superblock whose stored checksum is wrong is not trusted: the volume is
- * only read, so no commit writes a fresh checksum over the damage, its journal
- * is left alone, and it gives no sizes. Every formatter and commit writes the
- * checksum, so a zero is one that was lost. */
-void ixfs_mount_superblock(struct ixfs_volume *vol)
+/* A superblock that does not meet its checksum says nothing: not the version, which decides whether there
+ * are a journal and checksums at all, nor where they are. So it is not mounted (-1), as the host reader has it,
+ * and a boot takes the other slot. Every formatter and commit writes the checksum, so a zero is one that was
+ * lost. */
+static int ixfs_mount_superblock(const struct ixfs_volume *vol)
 {
     const uint32_t computed = ixfs_superblock_crc(&vol->sb);
 
     if (computed == vol->sb.s_checksum)
-        return;
-    klog(LOG_WARN, "ixfs", "superblock checksum mismatch (stored=0x%x, computed=0x%x), mounted read-only",
+        return 0;
+    klog(LOG_ERROR, "ixfs", "IXFS: superblock checksum mismatch (stored=0x%x, computed=0x%x): not mounted",
          (uint64_t)vol->sb.s_checksum, (uint64_t)computed);
-    vol->sb_damaged = 1;
-    vol->read_only = 1;
+    return -1;
 }
 
 /* A checksum table that is missing, cannot be read whole or fails its own
@@ -309,7 +307,7 @@ void ixfs_mount_checksums(struct ixfs_volume *vol)
 {
     if (vol->sb.s_checksum_start != 0 && vol->sb.s_checksum_blocks != 0 && ixfs_checksum_load(vol) == 0)
         return;
-    if (vol->sb.s_version >= 3u && (vol->journal_refused || vol->sb_damaged))
+    if (vol->sb.s_version >= 3u && vol->journal_refused)
         ixfs_checksum_free(vol);
     vol->tables_incomplete = 1;
     if (!vol->read_only) {
@@ -437,8 +435,7 @@ static int ixfs_mount_identity(struct ixfs_volume *vol)
              (uint64_t)vol->sb.s_bitmap_blocks);
         return -1;
     }
-    ixfs_mount_superblock(vol);
-    return 0;
+    return ixfs_mount_superblock(vol);
 }
 
 /* Finish or refuse the last transaction before anything else is read, since
@@ -454,10 +451,14 @@ static int ixfs_mount_journal(struct ixfs_volume *vol)
     case IXFS_JR_REPLAYED:
         return 0;
     case IXFS_JR_REFUSED:
-        klog(LOG_WARN, "ixfs", "IXFS: journal damaged or unreadable, volume mounted read-only");
+        klog(LOG_WARN, "ixfs", "IXFS: journal damaged or unreadable, with no commit waiting in it: mounted read-only");
         vol->read_only = 1;
         vol->journal_refused = 1;
         return 0;
+    case IXFS_JR_WAITS:
+        klog(LOG_ERROR, "ixfs", "IXFS: %s may hold a commit in a journal that is damaged or does not read: not mounted",
+             vol->dev->name);
+        return -1;
     default:
         klog(LOG_ERROR, "ixfs", "IXFS: %s holds changes that cannot be written to their places, not mounted",
              vol->dev->name);
@@ -500,7 +501,7 @@ static int ixfs_mount_steps(struct ixfs_volume *vol)
 
     if (ixfs_mount_identity(vol) != 0)
         return -1;
-    if (vol->sb.s_version >= 3u && !vol->sb_damaged && ixfs_mount_journal(vol) != 0)
+    if (vol->sb.s_version >= 3u && ixfs_mount_journal(vol) != 0)
         return -1;
     /* A device without a write path mounts read-only whatever the format. */
     if (!blkdev_writable(vol->dev)) {

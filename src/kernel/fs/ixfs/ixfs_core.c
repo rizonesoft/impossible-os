@@ -612,7 +612,7 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
         const uint64_t base = (uint64_t)bi * IXFS_CSUMS_PER_BLOCK;
         const uint64_t left = base < vol->checksum_count ? vol->checksum_count - base : 0;
 
-        if (t.whole[bi] >= 2u)
+        if (t.whole[bi] != 1u)      /* never whole: nothing was taken from it */
             continue;
         whole = 0;
         __builtin_memset(vol->checksum_table + base, 0,

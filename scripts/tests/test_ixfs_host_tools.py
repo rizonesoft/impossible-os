@@ -376,23 +376,30 @@ class HostReader(unittest.TestCase):
         well = r.returncode == 0 and "after.txt" in r.stdout and "before.txt" not in r.stdout
         self.assertTrue(well or said, (r.returncode, r.stdout))
         self.assertIn(r.returncode, (0, 1))
-        return r.returncode == 0 and "after.txt" in r.stdout, places
+        return r.returncode == 0 and "after.txt" in r.stdout, r
 
     def test_one_bad_block_costs_what_stands_in_it(self):
         """Each block in turn never reads. What a volume holds once and cannot start without ends the read with a message:
-        the superblock, the journal of a commit that is not in its place, the root's inode and that block's checksums."""
+        the superblock, the root's inode, that block's checksums, and the journal of a commit that is not in its place."""
         path, image = self.tmp / "image", self.committed()
         path.write_bytes(image)
         root = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK) // BLOCK
         journal = range(self.sb[JOURNAL_START], self.sb[JOURNAL_START] + self.sb[JOURNAL_BLOCKS])
-        ended = 0
+        ended = waits = 0
         for block in range(root + 4):
             with self.subTest(block=block):
-                shown, _ = self.judged(path, EIO=f"{block * BLOCK}+{BLOCK}")
+                shown, r = self.judged(path, EIO=f"{block * BLOCK}+{BLOCK}")
                 ended += not shown
                 if block not in (0, self.sb[TABLE], self.sb[INODE_START], root, *journal):
                     self.assertTrue(shown)
+                if block == 0:
+                    self.assertEqual((r.returncode, ".txt" in r.stdout), (1, False))
+                if block in journal and not shown:
+                    waits += 1
+                    self.assertEqual((r.returncode, ".txt" in r.stdout), (1, False))
+                    self.assertIn("a commit may be in it alone", r.stderr)
         self.assertGreater(ended, 3)
+        self.assertEqual(waits, 6)      # both records, the descriptor and three blocks
         self.assertEqual(path.read_bytes(), bytes(image))
 
     def test_two_faults_at_once_are_said_or_cost_nothing(self):
@@ -465,18 +472,35 @@ class HostReader(unittest.TestCase):
         self.assertFalse(other.exists())
         self.assertEqual((r.returncode, "after.txt" in r.stdout), (0, True), r.stderr)
 
-    def test_a_damaged_journal_gives_nothing(self):
+    def placed(self, image):
+        """IMAGE with its commit in its place."""
+        at = (self.sb[JOURNAL_START] + self.sb[JOURNAL_BLOCKS] // 2 + 1) * BLOCK
+        for i in range(struct.unpack_from("<I", image, at + 12)[0]):
+            to = struct.unpack_from("<I", image, at + 32 + 8 * i)[0] * BLOCK
+            image[to:to + BLOCK] = image[at + (i + 1) * BLOCK:at + (i + 2) * BLOCK]
+        return image
+
+    def test_a_damaged_journal_with_no_commit_waiting_is_said(self):
+        for spoil in (12, BLOCK + 8, 2 * BLOCK + 900):
+            with self.subTest(spoil=spoil):
+                image = self.placed(self.committed())
+                image[(self.sb[JOURNAL_START] + self.sb[JOURNAL_BLOCKS] // 2) * BLOCK + spoil] ^= 1
+                out, err = self.read(image)
+                self.assertIn("after.txt", out)
+                self.assertIn("no commit waits in it", err)
+
+    def test_a_commit_in_a_damaged_journal_alone_is_not_passed_over(self):
         # the record's count, the descriptor, a block it holds, its superblock
         for spoil in (12, BLOCK + 8, 2 * BLOCK + 900, 4 * BLOCK + 60):
             with self.subTest(spoil=spoil):
-                out, err = self.read(self.committed(spoil=spoil))
-                self.assertIn("before.txt", out)
-                self.assertIn("journal is damaged", err)
+                out, err = self.read(self.committed(spoil=spoil), rc=1)
+                self.assertNotIn(".txt", out)
+                self.assertIn("a commit may be in it alone", err)
 
     def test_a_number_no_crash_leaves_is_damage(self):
-        out, err = self.read(self.committed(seq=3))
-        self.assertIn("before.txt", out)
-        self.assertIn("journal is damaged", err)
+        out, err = self.read(self.committed(seq=3), rc=1)
+        self.assertNotIn(".txt", out)
+        self.assertIn("a commit may be in it alone", err)
 
     def test_version_2_is_read(self):
         out, err = self.read(self.version_2())
@@ -590,8 +614,9 @@ class HostReader(unittest.TestCase):
 
     def test_a_damaged_journal_over_an_older_table_opens_nothing(self):
         # blocks of two transactions may be in their places, and nothing tells which
-        image = self.committed(spoil=12)
-        image[:BLOCK] = superblock(image, _26=self.sb[26] ^ 1)
+        image = self.placed(self.committed())
+        image[(self.sb[JOURNAL_START] + self.sb[JOURNAL_BLOCKS] // 2) * BLOCK + 12] ^= 1
+        image[:BLOCK] = superblock(image, _16=1, _26=self.sb[26] ^ 1)
         self.assertIn("the volume cannot be read", self.refused(image))
 
     def sealed(self, block, at, data):

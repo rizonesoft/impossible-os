@@ -1404,7 +1404,7 @@ static void fsck_check_journal(struct fsck_scan *s)
     if (s->vol->sb.s_version < 3u)
         return;
     state = ixfs_journal_recover(s->vol, 0, (struct ixfs_superblock *)0);
-    if (state == IXFS_JR_REFUSED)
+    if (state == IXFS_JR_REFUSED || state == IXFS_JR_WAITS)
         s->r->journal_errors++;
     else if (state != IXFS_JR_CLEAN)
         s->r->incomplete = 1;
