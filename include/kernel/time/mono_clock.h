@@ -22,6 +22,10 @@
  * measurement, and LAPIC calibration are complete (Phase 1). */
 void mono_clock_init(void);
 
+/* The best source that works now: TSC, HPET, PM timer, then the timer tick,
+ * whichever timer that is. */
+uint32_t mono_clock_pick(void);
+
 /* Read current monotonic time in nanoseconds since boot.
  * Never wraps for ~584 years. */
 uint64_t mono_ns(void);

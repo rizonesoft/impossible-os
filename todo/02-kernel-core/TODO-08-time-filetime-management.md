@@ -787,11 +787,11 @@ The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-
 - [x] A missing TSC rate makes reference wraps indistinguishable from short samples
   - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:774-775`
   - Recommendation: Require an independent bound on elapsed time before accepting a wrapping reference, including when the loader rate is zero. Reject ambiguous samples and exercise repeated full-wrap pauses with no loader rate.
-  - Fixed: the PIT reports its own wrap by its output bit; for a longer reference the TSC bounds the time, at the slowest rate the loader may give when it gave none. Tests: a pause of one wrap at every read, three wraps in a row.
+  - Fixed: the PIT reports its own wrap by its output bit; for a longer reference the TSC bounds the time at 100 MHz, the slowest it can run, whatever the loader says. Tests: a pause of one wrap at every read, three wraps in a row.
 - [x] The tightest rejected sample can still have an arbitrarily large endpoint error
   - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:775-778`
   - Recommendation: Make endpoint uncertainty a hard acceptance bound. Return no rate when the required good samples cannot be collected, then try the next reference. Test all 16 attempts with loose endpoints and assert that no rejected rate is published.
-  - Fixed: the end gap is a hard bound of 16/1024. A loose reading only lengthens the next one, and with no three good readings the next reference runs.
+  - Fixed: the end gap is a hard bound of 16/1024. After eight readings without a rate they get longer, and with no three good readings the next reference runs.
 - [x] The last-resort TSC measurement inherits systematic loader error
   - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:781`
   - Recommendation: Define which loader rate sources and TSC stability guarantees qualify for LAPIC calibration. Carry or obtain that qualification at the fallback boundary and test a plausible but systematically inflated loader rate. Explicitly define the degraded boot outcome when no trustworthy rate remains.
@@ -800,13 +800,20 @@ The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-
   - P3, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:784`
   - Recommendation: Specify a ten-boot KVM check that requires a valid independent PM measurement on every counted boot and compares the logged rates against 1%. Keep the broader regression tolerance separate if needed.
   - Done 2026-12-26 on KVM at load 8 to 16: ten boots, each with its own PM timer measurement, 0.02% to 0.37% apart. The suite's own check is 3%.
+- [x] Round on `2c2ddc612`: the calibrator trusts nothing but the TSC's range
+  - A window that had grown could lose a healthy PM timer, an inflated loader rate hid wraps, and a slow dead counter cost 320 ms. The TSC now only has to run between 100 MHz and 10 GHz, and a dead reference costs one reading.
+  - Three readings have to agree within 0.8%, not 3%: two that were 2.5% low won the vote.
+  - A pause before the first reference read no longer passes for a dead reference (found by the widened sweep).
+- [x] Round on `2c2ddc612`: a machine without the better clocks keeps its time
+  - With the PIT as the tick and no counter, the clock had no source and waits never ended; the tick count is now picked (`mono_clock_pick()`), and a dead HPET or PM timer is marked stopped for every wait.
+  - The HPET gives IRQ 0 back before anything can refuse it, and a PIT that stands still is not taken as the tick.
 
 > **Test runner:** `bash scripts/test.sh SUITE=x86`: the `irq_timer` calibration suites pass on KVM and TCG. `LAPIC rate holds` compares the hardware on KVM only: on TCG the PIT ticks, and it skips.
 
 > **Notes:**
 > - Shipped: one measurement, `lapic_cal_rate()`, for the HPET, the PM timer, the PIT and the TSC, tested over a simulated clock.
 > - The HPET driver starts in Phase 1, as a counter only: legacy routing left on by firmware would take IRQ 0 from the PIT.
-> - `counter_advances()` keeps a dead HPET or PM timer out of the calibration and the clock.
+> - `counter_advances()` keeps a dead HPET, PM timer or PIT out of the calibration, the clock and the tick.
 > - With the better ones switched off in turn, the PM timer and the PIT measured a KVM boot within 0.2%; the TSC, the last resort, within 1.1%.
 > - Docs: [Interrupt Architecture and Timers](../../docs/boot/interrupt-timer-architecture.md).
 > - Scope: the TSC's own rate is section 25's.

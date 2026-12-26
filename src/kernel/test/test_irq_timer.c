@@ -656,13 +656,14 @@ static void test_lapic_calibration_state(void)
  * list. The PM timer and the HPET run on past the restart, the PIT begins there. */
 struct cal_sim {
     uint64_t now, start;
-    uint64_t lapic_hz, ref_hz, ref_mask;
+    uint64_t lapic_hz, ref_hz, ref_mask, tsc_hz;
     uint64_t pause_ns, read_ns;
+    uint64_t slow_ns, slow_until;           /* a read takes slow_ns until then */
+    uint64_t dead_ns;                       /* the reference stands still from then on */
+    uint64_t stall_ns;                      /* the LAPIC timer halts so long in the first two readings */
     uint32_t reads, pause_at[3];
     int      pit;                           /* knows its own wrap */
-    uint64_t stall_ns;                      /* the LAPIC timer halts so long in the first two readings */
-    int      blind;                         /* the TSC's rate is unknown */
-    uint64_t dead_ns;                       /* the reference stands still from then on */
+    int      stuck;                         /* cannot be restarted */
 };
 
 #define SIM_PIT_WRAP_NS  54925401u
@@ -671,18 +672,19 @@ static void sim_step(struct cal_sim *s)
 {
     uint32_t i;
 
-    s->now += s->read_ns;
+    s->now += s->now < s->slow_until ? s->slow_ns : s->read_ns;
     s->reads++;
     for (i = 0; i < 3u; i++)
         if (s->pause_at[i] == s->reads)
             s->now += s->pause_ns;
 }
 
-static void sim_restart(void *ctx)
+static int sim_restart(void *ctx)
 {
     struct cal_sim *s = ctx;
 
     s->start = s->now;
+    return !s->stuck;
 }
 
 static uint32_t sim_count(void *ctx)
@@ -701,20 +703,20 @@ static uint32_t sim_count(void *ctx)
 static uint64_t sim_ref(void *ctx)
 {
     struct cal_sim *s = ctx;
-    uint64_t us;
+    uint64_t ns;
 
     sim_step(s);
-    us = s->pit ? s->now - s->start : s->now;
-    us = (s->dead_ns && us > s->dead_ns ? s->dead_ns : us) / 1000u;
-    return (us * s->ref_hz / 1000000u) & s->ref_mask;
+    ns = s->pit ? s->now - s->start : s->now;
+    if (s->dead_ns && ns > s->dead_ns)
+        ns = s->dead_ns;
+    return (ns / 1000u * s->ref_hz / 1000000u) & s->ref_mask;
 }
 
-/* The TSC of the simulated machine runs at 4 GHz. */
 static uint64_t sim_cycles(void *ctx)
 {
     struct cal_sim *s = ctx;
 
-    return (s->now - s->start) * 4u;
+    return (s->now - s->start) / 1000u * (s->tsc_hz / 1000000u);
 }
 
 static int sim_wrapped(void *ctx)
@@ -724,25 +726,22 @@ static int sim_wrapped(void *ctx)
     return s->now - s->start >= SIM_PIT_WRAP_NS;
 }
 
-/* The rate `s` is measured at, and the reads that took. */
-static uint32_t sim_rate(struct cal_sim s, uint32_t *reads)
+/* The rate `s` is measured at. `s` is left as the measurement ended. */
+static uint32_t sim_rate(struct cal_sim *s)
 {
     struct lapic_cal_source src = {
         .restart = sim_restart, .count = sim_count, .ref = sim_ref, .cycles = sim_cycles,
-        .wrapped = s.pit ? sim_wrapped : (int (*)(void *))0,
-        .ctx = &s, .ref_hz = s.ref_hz, .ref_mask = s.ref_mask,
-        .cyc_min = s.blind ? 100000u : 4000000u, .cyc_max = s.blind ? 10000000u : 4000000u,
+        .wrapped = s->pit ? sim_wrapped : (int (*)(void *))0,
+        .ctx = s, .ref_hz = s->ref_hz, .ref_mask = s->ref_mask,
     };
-    uint32_t rate = lapic_cal_rate(&src);
 
-    if (reads)
-        *reads = s.reads;
-    return rate;
+    return lapic_cal_rate(&src);
 }
 
-static int sim_rate_right(const struct cal_sim *s, uint32_t *reads)
+/* Within 0.8%, the bound of one reading. */
+static int sim_rate_right(struct cal_sim *s)
 {
-    uint64_t want = s->lapic_hz / 1000u, got = sim_rate(*s, reads);
+    uint64_t want = s->lapic_hz / 1000u, got = sim_rate(s);
 
     return got >= want - want / 125u && got <= want + want / 125u;
 }
@@ -751,40 +750,43 @@ static int sim_rate_right(const struct cal_sim *s, uint32_t *reads)
  * for and wherever: a boot on a busy host read it as five times too fast. */
 static void test_lapic_calibration_survives_pauses(void)
 {
-    static const struct { uint64_t hz, mask; int pit; } refs[] = {
-        { 100000000u, ~0ull, 0 }, { 100000000u, 0xFFFFFFFFull, 0 },
-        { PMTMR_FREQ_HZ, PMTMR_24BIT_MASK, 0 }, { 1193182u, 0xFFFFu, 1 },
-        { 25000000u, ~0ull >> 2, 0 }, { 2500000000u, ~0ull >> 2, 0 },
+    /* The last two are the TSC itself, a quarter of it, at the ends of its range. */
+    static const struct { uint64_t hz, mask, tsc_hz; int pit; } refs[] = {
+        { 100000000u, ~0ull, 4000000000u, 0 }, { 100000000u, 0xFFFFFFFFull, 2000000000u, 0 },
+        { PMTMR_FREQ_HZ, PMTMR_24BIT_MASK, 100000000u, 0 }, { PMTMR_FREQ_HZ, PMTMR_24BIT_MASK, 10000000000u, 0 },
+        { PMTMR_FREQ_HZ, 0xFFFFFFFFull, 5000000000u, 0 }, { 1193182u, 0xFFFFu, 4000000000u, 1 },
+        { 25000000u, ~0ull >> 2, 100000000u, 0 }, { 2500000000u, ~0ull >> 2, 10000000000u, 0 },
     };
     /* 55 ms is a wrap of the PIT, 4688 ms one of the 24-bit PM timer and
-     * 42950 ms one of a 32-bit HPET. The last two references are a TSC. */
+     * 42950 ms one of a 32-bit HPET. A LAPIC timer at 25 MHz outlasts them all. */
     static const uint32_t pauses_ms[] = { 1u, 21u, 55u, 200u, 4688u, 42950u };
-    uint32_t r, p, k, reads, slow;
+    static const uint32_t lapic_mhz[] = { 1000u, 100u, 25u };
+    uint32_t r, p, k, l;
     int steady = 1, held = 1;
 
-    for (r = 0; r < 6u; r++) {
-        for (slow = 0; slow < 2u; slow++) {
-            struct cal_sim s = {
-                .lapic_hz = slow ? 100000000u : 1000000000u, .read_ns = 5000u,
+    for (r = 0; r < 8u; r++) {
+        for (l = 0; l < 3u; l++) {
+            const struct cal_sim base = {
+                .lapic_hz = lapic_mhz[l] * 1000000ull, .read_ns = 5000u, .tsc_hz = refs[r].tsc_hz,
                 .ref_hz = refs[r].hz, .ref_mask = refs[r].mask, .pit = refs[r].pit,
             };
+            struct cal_sim s = base;
             uint32_t one;
 
-            steady &= sim_rate_right(&s, &reads);
-            one = reads / 3u;
+            steady &= sim_rate_right(&s);
+            one = s.reads / 3u;
             for (p = 0; p < 6u; p++) {
-                s.pause_ns = pauses_ms[p] * 1000000ull;
                 /* At each of a reading's first and last reads and at eight between,
-                 * in all three readings alike, with and without a rate of the TSC. */
-                for (k = 0; k < 56u; k++) {
-                    uint32_t step = k / 2u;
-                    uint32_t at = step < 10u ? step + 1u : step < 18u ? one * (step - 9u) / 9u : one + step - 23u;
+                 * in all three readings alike. */
+                for (k = 0; k < 28u; k++) {
+                    uint32_t at = k < 10u ? k + 1u : k < 18u ? one * (k - 9u) / 9u : one + k - 23u;
 
+                    s = base;
+                    s.pause_ns = pauses_ms[p] * 1000000ull;
                     s.pause_at[0] = at;
                     s.pause_at[1] = at + one;
                     s.pause_at[2] = at + 2u * one;
-                    s.blind = k & 1u;
-                    held &= sim_rate_right(&s, (uint32_t *)0);
+                    held &= sim_rate_right(&s);
                 }
             }
         }
@@ -796,59 +798,85 @@ static void test_lapic_calibration_survives_pauses(void)
 static void test_lapic_calibration_refuses(void)
 {
     const struct cal_sim pm = {
-        .lapic_hz = 100000000u, .read_ns = 5000u, .ref_hz = PMTMR_FREQ_HZ, .ref_mask = PMTMR_24BIT_MASK, .blind = 1,
+        .lapic_hz = 100000000u, .read_ns = 5000u, .tsc_hz = 5000000000u,
+        .ref_hz = PMTMR_FREQ_HZ, .ref_mask = PMTMR_24BIT_MASK,
     };
-    const struct cal_sim hpet = { .lapic_hz = 1000000000u, .read_ns = 1000u, .ref_hz = 100000000u, .ref_mask = ~0ull };
+    const struct cal_sim hpet = {
+        .lapic_hz = 1000000000u, .read_ns = 1000u, .tsc_hz = 4000000000u, .ref_hz = 100000000u, .ref_mask = ~0ull,
+    };
     struct cal_sim s = pm;
-    uint32_t reads, wrap_reads, rate;
+    uint32_t reads;
 
+    s.tsc_hz = 100000000u;
     s.pause_ns = 4800000000ull;
     s.pause_at[0] = 4u;
     s.pause_at[1] = 10u;
     s.pause_at[2] = 16u;
-    TEST_ASSERT(sim_rate_right(&s, (uint32_t *)0), "three wraps in a row are seen without a rate of the TSC");
+    TEST_ASSERT(sim_rate_right(&s), "three wraps in a row are seen by the slowest TSC");
     /* The reference reads as it did at the start, one wrap later. */
     s = pm;
     s.read_ns = 1000u;
     s.pause_ns = 4683966000ull;
     s.pause_at[0] = 3004u;
-    TEST_ASSERT(sim_rate_right(&s, (uint32_t *)0), "a pause of exactly one wrap is no stopped reference");
+    TEST_ASSERT(sim_rate_right(&s), "a pause of exactly one wrap is no broken reference");
     /* The PM timer wraps 2 ms into the first reading. */
     s = pm;
-    TEST_ASSERT(sim_rate_right(&s, &reads), "the PM timer gives the rate");
+    TEST_ASSERT(sim_rate_right(&s), "the PM timer gives the rate");
+    reads = s.reads;
+    s = pm;
     s.now = (PMTMR_24BIT_MASK + 1u) * 1000000000ull / PMTMR_FREQ_HZ - 2000000u;
-    TEST_ASSERT(sim_rate_right(&s, &wrap_reads), "and across its wrap");
-    TEST_ASSERT(wrap_reads <= reads + 9u, "with no reading taken again");
+    TEST_ASSERT(sim_rate_right(&s), "and across its wrap");
+    TEST_ASSERT(s.reads <= reads + 9u, "with no reading taken again");
+    s = pm;
+    s.slow_ns = 400000u;
+    s.slow_until = 60000000u;
+    TEST_ASSERT(sim_rate_right(&s), "a host that is slow for ten readings delays the rate only");
 
     s = hpet;
     s.stall_ns = 500000u;
-    TEST_ASSERT(sim_rate_right(&s, (uint32_t *)0), "two low readings neither win nor spoil the good ones after them");
+    TEST_ASSERT(sim_rate_right(&s), "two low readings neither win nor spoil the good ones after them");
+    s = hpet;
+    s.stall_ns = 125000u;
+    TEST_ASSERT(sim_rate_right(&s), "nor do two that are 2.5% low");
     s = hpet;
     s.read_ns = 60000u;
-    TEST_ASSERT(sim_rate_right(&s, (uint32_t *)0), "slow registers get a longer reading");
+    TEST_ASSERT(sim_rate_right(&s), "slow registers get a longer reading");
+    s = hpet;
     s.read_ns = 1000000u;
-    TEST_ASSERT_EQ(sim_rate(s, (uint32_t *)0), 0u, "loose ends in every reading give no rate");
+    TEST_ASSERT_EQ(sim_rate(&s), 0u, "loose ends in every reading give no rate");
+    /* 0.8% of a reading is 78 us. */
     s = hpet;
-    s.read_ns = 100u;
-    s.pause_ns = 82000u;
+    TEST_ASSERT(sim_rate_right(&s), "the HPET gives the rate");
+    reads = s.reads;
+    s = hpet;
+    s.pause_ns = 70000u;
     s.pause_at[0] = 3u;
-    s.pause_at[1] = 49185u;
-    s.pause_at[2] = 98367u;
-    rate = sim_rate(s, (uint32_t *)0);
-    TEST_ASSERT(rate >= 992188u && rate <= 1007812u, "a gap over the bound is not rounded under it");
-
+    TEST_ASSERT(sim_rate_right(&s) && s.reads <= reads, "a gap within the bound is kept");
     s = hpet;
+    s.pause_ns = 84000u;
+    s.pause_at[0] = 3u;
+    TEST_ASSERT(sim_rate_right(&s) && s.reads > reads + reads / 4u, "one over it has the reading taken again");
+
+    /* The registers of a broken timer may be slow as well. */
+    s = hpet;
+    s.read_ns = 10000u;
     s.dead_ns = 1u;
-    TEST_ASSERT_EQ(sim_rate(s, &reads), 0u, "a reference that stands still gives no rate");
-    TEST_ASSERT(reads < 4000u, "and says so soon");
+    TEST_ASSERT_EQ(sim_rate(&s), 0u, "a reference that stands still gives no rate");
+    TEST_ASSERT(s.now < 30000000u, "and costs 30 ms at most");
+    s = hpet;
+    s.read_ns = 10000u;
     s.dead_ns = 1000000u;
-    TEST_ASSERT_EQ(sim_rate(s, &reads), 0u, "nor does one that stops on the way");
-    TEST_ASSERT(reads < 8000u, "and that is seen as soon");
+    TEST_ASSERT_EQ(sim_rate(&s), 0u, "nor does one that stops on the way");
+    TEST_ASSERT(s.now < 30000000u, "at the same cost");
+    s = hpet;
+    s.stuck = 1;
+    TEST_ASSERT(sim_rate(&s) == 0u && s.reads == 0u, "one that cannot be restarted is not read");
     s = hpet;
     s.ref_hz = 0;
-    TEST_ASSERT_EQ(sim_rate(s, (uint32_t *)0), 0u, "a reference without a rate is refused");
+    TEST_ASSERT_EQ(sim_rate(&s), 0u, "a reference without a rate is refused");
+    s = hpet;
     s.ref_hz = 100u;
-    TEST_ASSERT_EQ(sim_rate(s, (uint32_t *)0), 0u, "and one too slow for a reading");
+    TEST_ASSERT_EQ(sim_rate(&s), 0u, "and one too slow for a reading");
 }
 
 /* Firmware may hand over an HPET that has IRQ 0 and 8, and comparators on. */

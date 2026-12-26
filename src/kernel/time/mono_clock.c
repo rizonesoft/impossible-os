@@ -38,6 +38,7 @@ struct mono_desc {
 };
 static struct mono_desc s_desc[MONO_SRC_PMTMR + 1];
 static uint8_t  s_src_avail[MONO_SRC_PMTMR + 1];   /* 1 if entry initialized */
+static uint8_t  s_src_stopped[MONO_SRC_PMTMR + 1]; /* 1 once it was seen to stand still */
 static uint32_t s_active_src = MONO_SRC_NONE;      /* atomic active index */
 
 /* PMTMR 64-bit epoch (wrap extension); see mono_clock_pmtmr_advance() below.
@@ -204,6 +205,21 @@ uint64_t mono_tsc_hz(void)
     return s_desc[MONO_SRC_TSC].freq_hz;
 }
 
+static int mono_source_usable(uint32_t src);
+
+uint32_t mono_clock_pick(void)
+{
+    static const uint32_t k_priority[] = {
+        MONO_SRC_TSC, MONO_SRC_HPET, MONO_SRC_PMTMR, MONO_SRC_LAPIC
+    };
+    uint32_t i;
+
+    for (i = 0; i < sizeof(k_priority) / sizeof(k_priority[0]); i++)
+        if (mono_source_usable(k_priority[i]))
+            return k_priority[i];
+    return MONO_SRC_NONE;
+}
+
 static uint32_t mono_hpet_low(void)
 {
     return (uint32_t)hpet_read_counter();
@@ -211,19 +227,14 @@ static uint32_t mono_hpet_low(void)
 
 void mono_clock_init(void)
 {
-    static const uint32_t k_priority[] = {
-        MONO_SRC_TSC, MONO_SRC_HPET, MONO_SRC_PMTMR, MONO_SRC_LAPIC
-    };
-    uint32_t chosen = MONO_SRC_NONE;
-    uint32_t i;
+    extern uint32_t system_get_freq(void);
+    uint32_t tick_hz = system_get_freq();
+    uint32_t chosen;
 
     /* Seed the tick-fallback epoch with the live tick frequency: the
      * fallback reader uses ONLY snapshot state (an epoch paired with a
      * live frequency sample would race a resolution change) */
-    {
-        extern uint32_t system_get_freq(void);
-        mono_clock_tick_rebase(system_get_freq());
-    }
+    mono_clock_tick_rebase(tick_hz);
 
     /* Probe EVERY source and record its immutable descriptor, so the watchdog
      * has a ready-qualified demotion target -- the active source is selected by
@@ -236,9 +247,8 @@ void mono_clock_init(void)
             mono_desc_set(MONO_SRC_TSC, freq, 1000000000ULL, freq);
     }
 
-    /* HPET main counter. Looked at again, as is the PM timer: one that stopped
-     * since its driver started would stop the time. */
-    if (hpet_available() && counter_advances(mono_hpet_low)) {
+    /* HPET main counter. */
+    if (hpet_available()) {
         uint64_t freq = hpet_frequency_hz();
         if (freq > 0)
             mono_desc_set(MONO_SRC_HPET, freq, 1000000000ULL, freq);
@@ -251,7 +261,7 @@ void mono_clock_init(void)
      * fully initialize the epoch snapshot under the seqlock + a release fence
      * BEFORE s_active_src is published below, so a concurrent ISR/AP reader
      * never observes a BSS-zero epoch. */
-    if (acpi_get_pmtimer_port() != 0 && counter_advances(acpi_pmtimer_read_value)) {
+    if (acpi_get_pmtimer_port() != 0) {
         extern uint64_t uptime_ns(void);
         uint64_t base_ns = uptime_ns();
         uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : PMTMR_24BIT_MASK;
@@ -272,14 +282,14 @@ void mono_clock_init(void)
                           1000000ULL, (uint64_t)ticks_per_ms);
     }
 
-    /* Select the highest-priority source that qualifies. */
-    for (i = 0; i < sizeof(k_priority) / sizeof(k_priority[0]); i++) {
-        if (mono_source_qualify(k_priority[i])) {
-            chosen = k_priority[i];
-            break;
-        }
-    }
+    /* One that stopped since its driver started would stop the time, and every
+     * wait that reads it. */
+    if (hpet_available() && !counter_advances(mono_hpet_low))
+        __atomic_store_n(&s_src_stopped[MONO_SRC_HPET], 1u, __ATOMIC_RELEASE);
+    if (acpi_get_pmtimer_port() != 0 && !counter_advances(acpi_pmtimer_read_value))
+        __atomic_store_n(&s_src_stopped[MONO_SRC_PMTMR], 1u, __ATOMIC_RELEASE);
 
+    chosen = mono_clock_pick();
     if (chosen == MONO_SRC_NONE) {
         klog(LOG_WARN, "time", "Monotonic clock: no source available");
         return;
@@ -321,8 +331,8 @@ void mono_clock_init(void)
              s_pmtmr_mask == 0xFFFFFFFFu ? "32-bit" : "24-bit");
         break;
     case MONO_SRC_LAPIC:
-        klog(LOG_INFO, "time", "Monotonic clock: LAPIC (%u ticks/ms)",
-             (uint64_t)s_desc[MONO_SRC_LAPIC].den);
+        klog(LOG_INFO, "time", "Monotonic clock: the timer tick (%u Hz)",
+             (uint64_t)tick_hz);
         break;
     default:
         break;
@@ -474,7 +484,6 @@ void mono_clock_tick_rebase(uint32_t new_freq_hz)
  * Boot qualification judges a source once, by its rate. A source found
  * standing still later is marked here and not used again this boot, by the
  * clock or by a wait that reads the counter itself. */
-static uint8_t s_src_stopped[MONO_SRC_PMTMR + 1];
 
 int mono_clock_source_stopped(uint32_t src)
 {

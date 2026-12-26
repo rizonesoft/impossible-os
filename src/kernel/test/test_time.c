@@ -570,6 +570,30 @@ static void test_mono_stopped_clock_is_replaced(void)
     TEST_ASSERT_EQ(mono_clock_source_id(), first, "and the test leaves the clock as it was");
 }
 
+/* A counter found dead before the clock starts is never picked, and with all of
+ * them dead the timer tick is the clock, also where that tick is the PIT's. */
+static void test_mono_pick_skips_dead_counters(void)
+{
+    uint32_t src, picked_dead = 0, last;
+    int had[MONO_SRC_PMTMR + 1];
+
+    TEST_ASSERT(mono_clock_pick() != MONO_SRC_NONE, "a running machine has a clock to pick");
+    for (src = MONO_SRC_NONE + 1u; src <= MONO_SRC_PMTMR; src++)
+        had[src] = mono_clock_source_stopped(src);
+    for (src = MONO_SRC_NONE + 1u; src <= MONO_SRC_PMTMR; src++) {
+        if (src == MONO_SRC_LAPIC)
+            continue;
+        mono_clock_test_mark_stopped(src, 1);
+        picked_dead += mono_clock_pick() == src;
+    }
+    last = mono_clock_pick();
+    for (src = MONO_SRC_NONE + 1u; src <= MONO_SRC_PMTMR; src++)
+        if (src != MONO_SRC_LAPIC)
+            mono_clock_test_mark_stopped(src, had[src]);
+    TEST_ASSERT_EQ(picked_dead, 0u, "a dead counter is not picked");
+    TEST_ASSERT_EQ(last, MONO_SRC_LAPIC, "with every counter dead the timer tick is the clock");
+}
+
 /* Clocksource watchdog drift classify: mono_drift_ppm() computes the absolute
  * ppm deviation between a reference-clock delta and the active-source delta over
  * the same window. The watchdog demotes when this exceeds MONO_DRIFT_UNSTABLE_PPM.
@@ -961,6 +985,8 @@ void test_register_time(void)
                             test_set_system_time_invalidates_ntp, TEST_CAT_SCHED);
     test_suite_register_cat("time: a clock that stops is replaced",
                             test_mono_stopped_clock_is_replaced, TEST_CAT_SCHED);
+    test_suite_register_cat("time: a dead counter is not the clock",
+                            test_mono_pick_skips_dead_counters, TEST_CAT_SCHED);
     test_suite_register_cat("time: clocksource watchdog drift ppm classify",
                             test_mono_drift_ppm, TEST_CAT_SCHED);
     test_suite_register_cat("time: NTP wall-floor clamp + generation gate",

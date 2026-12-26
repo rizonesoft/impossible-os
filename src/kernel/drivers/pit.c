@@ -42,6 +42,14 @@ static inline void outb(uint16_t port, uint8_t val)
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
+static inline uint8_t inb(uint16_t port)
+{
+    uint8_t val;
+
+    __asm__ volatile ("inb %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
 /* Global tick counter (volatile -- modified in interrupt context) */
 static volatile uint64_t tick_count = 0;
 
@@ -149,6 +157,15 @@ void pit_init(void)
 
     klog(LOG_INFO, "timer", "PIT timer: %u Hz (divisor %u)",
            (uint64_t)pit_actual_freq, (uint64_t)pit_divisor);
+}
+
+uint32_t pit_read_count(void)
+{
+    uint32_t lo;
+
+    outb(PIT_CMD, 0x00);                    /* latch channel 0 */
+    lo = inb(PIT_CHANNEL0);
+    return lo | ((uint32_t)inb(PIT_CHANNEL0) << 8);
 }
 
 uint64_t pit_get_ticks(void)

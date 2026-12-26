@@ -153,13 +153,12 @@ void lapic_timer_calibrate(void);
 int lapic_timer_calibrate_tsc(void);
 
 /* What a LAPIC rate is measured with. `restart` starts the LAPIC timer from
- * 0xFFFFFFFF, `count` reads it counting down, and `ref` reads a counter that
- * counts up at `ref_hz` within `ref_mask`. `cycles` are those of the TSC since the
- * restart, which runs at `cyc_min` to `cyc_max` of them per ms: it bounds a reading
- * and tells a wrap of the reference. `wrapped` is for a reference too short for
- * that, which knows itself that it wrapped since the restart. */
+ * 0xFFFFFFFF, 0 = it could not. `count` reads it counting down, and `ref` reads
+ * a counter that counts up at `ref_hz` within `ref_mask`. `cycles` are those of
+ * the TSC since the restart; its rate need not be known. `wrapped` is for a
+ * reference too short for the TSC to tell its wrap, which knows it itself. */
 struct lapic_cal_source {
-    void     (*restart)(void *ctx);
+    int      (*restart)(void *ctx);
     uint32_t (*count)(void *ctx);
     uint64_t (*ref)(void *ctx);
     uint64_t (*cycles)(void *ctx);
@@ -167,7 +166,6 @@ struct lapic_cal_source {
     void      *ctx;
     uint64_t   ref_hz;
     uint64_t   ref_mask;
-    uint64_t   cyc_min, cyc_max;
 };
 
 /* LAPIC timer counts per ms: the median of three tight readings in a row that agree,
@@ -176,7 +174,7 @@ uint32_t lapic_cal_rate(const struct lapic_cal_source *src);
 
 /* Start the LAPIC timer in periodic mode at the given frequency (Hz)
  * on LAPIC_TIMER_VECTOR. Uses the calibrated frequency from
- * lapic_timer_calibrate(), or a hardcoded fallback. */
+ * lapic_timer_calibrate(). */
 void lapic_timer_init(uint32_t hz);
 
 /* Reprogram the BSP heartbeat rate (KeSetTimerResolution path).

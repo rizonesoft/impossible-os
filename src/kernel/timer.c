@@ -625,7 +625,7 @@ void timer_hal_init(void)
     } else if (lapic_available()) {
         /* Real HW, Hyper-V, VMware, VBox, KVM: LAPIC is the best timer.
          * The calibration waterfall finds the freq without assuming PIT. */
-        lapic_timer_calibrate();   /* waterfall: MSR → CPUID → HPET → PM → PIT */
+        lapic_timer_calibrate();   /* waterfall: MSR, CPUID, HPET, PM timer, PIT */
 
         if (!lapic_timer_calibrated()) {
             /* All calibration tiers failed: the hardcoded estimate must
@@ -635,11 +635,15 @@ void timer_hal_init(void)
                 klog(LOG_WARN, "timer",
                      "UTS: LAPIC calibration failed -- falling back to PIT");
                 pit_init();
-                g_system_timer = &pit_driver;
-                klog(LOG_INFO, "timer",
-                     "UTS: %s selected (calibration-fallback)",
-                     g_system_timer->name);
-                return;
+                if (counter_advances(pit_read_count)) {
+                    g_system_timer = &pit_driver;
+                    klog(LOG_INFO, "timer",
+                         "UTS: %s selected (calibration-fallback)",
+                         g_system_timer->name);
+                    return;
+                }
+                /* ACPI promises one that chipsets can gate off. */
+                klog(LOG_WARN, "timer", "UTS: the PIT stands still, not used");
             }
             /* A tick that may run slow boots; the halt is for no rate at all. */
             if (!lapic_timer_calibrate_tsc())

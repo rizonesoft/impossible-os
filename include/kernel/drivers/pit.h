@@ -23,6 +23,9 @@ typedef struct timer_driver timer_driver_t;
 /* Initialize PIT channel 0 at the target frequency */
 void pit_init(void);
 
+/* The count of channel 0. It is for a PIT that no tick needs yet. */
+uint32_t pit_read_count(void);
+
 /* Returns 1 when the platform declares a legacy 8254 PIT: no ACPI at all
  * (legacy PC assumed), or PCAT_COMPAT=1 and not hardware-reduced.
  * Touching ports 0x40-0x43 when this returns 0 reads garbage. */

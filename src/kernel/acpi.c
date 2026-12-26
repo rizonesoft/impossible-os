@@ -2702,7 +2702,9 @@ uint64_t acpi_get_hpet_base(void)
 
     data = (const uint8_t *)hpet_hdr;
 
-    /* Base address is at offset 44 (GAS.address field), unaligned. */
+    /* The address is of memory (GAS.address_space_id 0), at offset 44, unaligned. */
+    if (data[40] != 0)
+        return 0;
     for (uint32_t b = 0; b < 8; b++)
         base |= (uint64_t)data[44 + b] << (8u * b);
     return base;

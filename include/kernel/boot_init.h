@@ -214,6 +214,8 @@ struct kernel_subsys_state {
 #define POST16_IDT_OK           0x1011
 #define POST16_ACPI             0x1020
 #define POST16_ACPI_OK          0x1021
+#define POST16_HPET             0x1022
+#define POST16_HPET_OK          0x1023
 #define POST16_LAPIC            0x1030
 #define POST16_LAPIC_OK         0x1031
 #define POST16_IOAPIC           0x1034

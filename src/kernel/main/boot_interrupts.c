@@ -324,8 +324,11 @@ void boot_phase1(void)
             acpi_rc == 0 ? BOOT_LOAD_LOADED : BOOT_LOAD_FAILED);
         /* The LAPIC timer is measured with the HPET and the clock may run on
          * it. After a refused table there is no address to trust. */
-        if (acpi_rc == 0)
+        if (acpi_rc == 0) {
+            POST16(POST16_HPET);
             hpet_init();
+            POST16(POST16_HPET_OK);
+        }
         /* Arm the ACPI WDAT hardware watchdog now that ACPI is parsed; no-op
          * (HW_WD_NONE) when no usable WDAT exists, e.g. QEMU. */
         hw_watchdog_init();

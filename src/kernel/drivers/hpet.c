@@ -108,6 +108,9 @@ int hpet_init(void)
         }
     }
 
+    /* Before anything can refuse it: the PIT needs its IRQ 0 either way. */
+    hpet_counter_only(s_base);
+
     /* Read capabilities: upper 32 bits = period in femtoseconds */
     cap = hpet_rd64(HPET_CAP_REG);
     period = (uint32_t)(cap >> 32);
@@ -123,7 +126,6 @@ int hpet_init(void)
     s_freq_hz = 1000000000000000ULL / s_period_fs;
 
     /* Enable the main counter */
-    hpet_counter_only(s_base);
     hpet_wr32(HPET_CFG_REG, hpet_rd32(HPET_CFG_REG) | HPET_ENABLE_CNF);
 
     if (!counter_advances(hpet_raw32)) {
@@ -147,9 +149,8 @@ int hpet_init(void)
 /* ---- API ----------------------------------------------------------------- */
 
 int hpet_available(void)
-{  /* INTENTIONAL-STUB: trivial accessor for s_available, a real module-level
-   flag set by hpet_init() from actual hardware detection (line 102) and
-   cleared on absence/failure (line 51) -- not a placeholder return */
+{  /* INTENTIONAL-STUB: the accessor of the flag that hpet_init() sets once the
+    * counter works, not a placeholder return */
     return s_available;
 }
 
