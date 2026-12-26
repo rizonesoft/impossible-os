@@ -58,33 +58,34 @@ title: "TODO-08 -- Time & FILETIME Management"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                      | Depends On          | Status |
-| --- | :---: | -------------------------------------------------------------------------------- | ------------------- | :----: |
-| 💎  |   1   | `FILETIME` type, epoch constants, and conversion math                            | --                  |  [x]   |
-| 💎  |   2   | Monotonic nanosecond clock source selection                                      | §1                  |  [x]   |
-| 💎  |   3   | Invariant TSC detection and per-CPU offset calibration                           | §2                  |  [/]   |
-| 💎  |   4   | HPET standalone driver                                                           | --                  |  [x]   |
-| 💎  |   5   | Wall clock init from UEFI GetTime / RTC                                          | §1, §2              |  [x]   |
-| 💎  |   6   | Kernel time service (`KeQuerySystemTime`, `KeSetSystemTime`)                     | §5                  |  [x]   |
-| 💎  |   7   | Interrupt time and unbiased interrupt time APIs                                  | §2, §6              |  [x]   |
-| 💎  |   8   | Timer resolution management (`NtSetTimerResolution`)                             | §6, TODO-12 §5      |  [x]   |
-| 💎  |   9   | `NtQuerySystemTime` / `NtSetSystemTime` / `NtQueryPerformanceCounter`            | §6, TODO-12 §5      |  [x]   |
-| 💎  |  10   | Precise system time (`KeQuerySystemTimePrecise`)                                 | §6, §2              |  [x]   |
-| 💎  |  11   | Timezone bias and DST management                                                 | §6                  |  [x]   |
-| 💎  |  12   | KUSER_SHARED_DATA time field updates from timer ISR                              | §6, §7, TODO-11 §11 |  [/]   |
-| 💎  |  13   | Filesystem timestamp encoding (FAT32 + NTFS)                                     | §6, §11             |  [x]   |
-| 💎  |  14   | Suspend/hibernate time bias tracking                                             | §7, TODO-26 §3,§4   |  [/]   |
-| 💎  |  15   | Leap second policy                                                               | §1                  |  [x]   |
-| ⭐  |  16   | Coarse time fast path (lock-free cached time)                                    | §6                  |  [x]   |
-| ⭐  |  17   | NTP clock adjustment hooks                                                       | §6                  |  [/]   |
-| 💎  |  18   | Clocksource quality watchdog (drift demotion)                                    | §2, §3              |  [ ]   |
-| 💎  |  19   | NTP continuous wall-time discipline                                              | §17, §18            |  [x]   |
-| 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)                          | §5, §11             |  [ ]   |
-| 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                 | §5                  |  [ ]   |
-| 💎  |  22   | Every processor starts when the loader measured no TSC rate                      | §2                  |  [x]   |
-| ⭐  |  23   | Accurate timer calibration: the LAPIC timer, measured over the time that passed  | §2, §4, §22         |  [/]   |
-| 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped | §22                 |  [x]   |
-| ⭐  |  25   | Accurate timer calibration: one TSC rate from two boot snapshots                 | §23                 |  [ ]   |
+| ⭐  | Order | Deliverable                                                                          | Depends On          | Status |
+| --- | :---: | ------------------------------------------------------------------------------------ | ------------------- | :----: |
+| 💎  |   1   | `FILETIME` type, epoch constants, and conversion math                                | --                  |  [x]   |
+| 💎  |   2   | Monotonic nanosecond clock source selection                                          | §1                  |  [x]   |
+| 💎  |   3   | Invariant TSC detection and per-CPU offset calibration                               | §2                  |  [/]   |
+| 💎  |   4   | HPET standalone driver                                                               | --                  |  [x]   |
+| 💎  |   5   | Wall clock init from UEFI GetTime / RTC                                              | §1, §2              |  [x]   |
+| 💎  |   6   | Kernel time service (`KeQuerySystemTime`, `KeSetSystemTime`)                         | §5                  |  [x]   |
+| 💎  |   7   | Interrupt time and unbiased interrupt time APIs                                      | §2, §6              |  [x]   |
+| 💎  |   8   | Timer resolution management (`NtSetTimerResolution`)                                 | §6, TODO-12 §5      |  [x]   |
+| 💎  |   9   | `NtQuerySystemTime` / `NtSetSystemTime` / `NtQueryPerformanceCounter`                | §6, TODO-12 §5      |  [x]   |
+| 💎  |  10   | Precise system time (`KeQuerySystemTimePrecise`)                                     | §6, §2              |  [x]   |
+| 💎  |  11   | Timezone bias and DST management                                                     | §6                  |  [x]   |
+| 💎  |  12   | KUSER_SHARED_DATA time field updates from timer ISR                                  | §6, §7, TODO-11 §11 |  [/]   |
+| 💎  |  13   | Filesystem timestamp encoding (FAT32 + NTFS)                                         | §6, §11             |  [x]   |
+| 💎  |  14   | Suspend/hibernate time bias tracking                                                 | §7, TODO-26 §3,§4   |  [/]   |
+| 💎  |  15   | Leap second policy                                                                   | §1                  |  [x]   |
+| ⭐  |  16   | Coarse time fast path (lock-free cached time)                                        | §6                  |  [x]   |
+| ⭐  |  17   | NTP clock adjustment hooks                                                           | §6                  |  [/]   |
+| 💎  |  18   | Clocksource quality watchdog (drift demotion)                                        | §2, §3              |  [ ]   |
+| 💎  |  19   | NTP continuous wall-time discipline                                                  | §17, §18            |  [x]   |
+| 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)                              | §5, §11             |  [ ]   |
+| 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                     | §5                  |  [ ]   |
+| 💎  |  22   | Every processor starts when the loader measured no TSC rate                          | §2                  |  [x]   |
+| ⭐  |  23   | Accurate timer calibration: the LAPIC timer, measured over the time that passed      | §2, §4, §22         |  [/]   |
+| 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped     | §22                 |  [x]   |
+| ⭐  |  25   | Accurate timer calibration: one TSC rate from two boot snapshots                     | §23                 |  [ ]   |
+| ⭐  |  26   | Review follow-up: Accurate Timer Calibration -- 3 left when its review chain stopped | §23                 |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -770,16 +771,16 @@ The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-
 
 The measurement survives these faults, and `irq_timer: calibration` runs the whole table over eight references and three LAPIC rates:
 
-| #   | Fault                                                           | How long, how many                                                                           | Outcome                                                                 |
-| --- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| 1   | The host takes the CPU                                          | 1 ms to 43 s (each reference's wrap included), at any read, in up to 11 of 16 readings       | Right within 1%                                                         |
-| 2   | One counter stands still or jumps                               | 20 us to 300 ms, the LAPIC timer or the reference, in any 2 of 5 readings, a pause beside it | Right within 1%                                                         |
-| 3   | The reference dies                                              | From the start or at any later time, for good                                                | No rate within 25 ms, and no user of the clock reads it again this boot |
-| 4   | The reference wraps                                             | Anywhere in a reading                                                                        | Right within 1%                                                         |
-| 5   | Registers are slow                                              | Up to 70 us a read                                                                           | Right within 1%; slower gives no rate, within 350 ms                    |
-| 6   | The reference has no usable rate, or the LAPIC timer cannot run | Always                                                                                       | No rate; the next reference runs                                        |
+| #   | Fault                                                                                                 | How long, how many                                                                                                                                      | Outcome                                                                                                                                                                                                            |
+| --- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | The host takes the CPU                                                                                | 1 ms to 43 s (each reference's wrap included), at any read, in up to 11 of 16 readings                                                                  | Right within 1%                                                                                                                                                                                                    |
+| 2   | One counter loses time: the machine stops and it does not count, it steps back, or it holds its value | 20 us to 300 ms, the LAPIC timer or the reference, in any 2 of 5 readings, a pause beside it; a reference holds its value for under 1000 reads in a row | Right within 1%                                                                                                                                                                                                    |
+| 3   | The reference holds its value for 1000 reads in a row, for good or not                                | From the start or at any later time                                                                                                                     | No rate, within 25 ms at 10 us a read, and no user of the clock reads it again this boot. One that dies in the last gap of the last reading has given a right rate, and the check after the calibration refuses it |
+| 4   | The reference wraps                                                                                   | Anywhere in a reading                                                                                                                                   | Right within 1%                                                                                                                                                                                                    |
+| 5   | Registers are slow                                                                                    | Up to 70 us a read                                                                                                                                      | Right within 1%; slower ones give a right rate or none, within 16 readings of 20 ms and six reads                                                                                                                  |
+| 6   | The reference has no usable rate, or the LAPIC timer stands still                                     | Always                                                                                                                                                  | No rate, one that CPUID or a hypervisor names included; the next source runs, down to the PIT                                                                                                                      |
 
-Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a counter that runs steadily at another rate than firmware names (the suite compares the HPET with the PM timer); registers that are slow on a reference that is also dead cost more time, never a wrong rate.
+Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a counter that runs steadily at another rate than firmware names (the suite compares the HPET with the PM timer); the time that slow registers add on a reference that is also dead. A clock that once held its value for 1000 reads is refused for good on purpose: nothing tells it from a dead one, and a clock that stops keeps no time.
 
 **Files:** `src/kernel/acpi.c`, `src/kernel/cpuid_platform.c`, `src/kernel/drivers/hpet.c`, `src/kernel/drivers/lapic.c`, `src/kernel/main/boot_interrupts.c`, `src/kernel/main/boot_storage.c`, `src/kernel/time/mono_clock.c`, `src/kernel/timer.c`
 
@@ -843,6 +844,23 @@ Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a cou
 > - Docs: [Interrupt Architecture and Timers](../../docs/boot/interrupt-timer-architecture.md).
 > - Scope: the TSC's own rate is section 25's.
 
+- [x] Tier 1 accepts a LAPIC timer that cannot count
+  - P1, plan pass at `1358ee917`, `src/kernel/drivers/lapic.c:819-825`
+  - Recommendation: Require bounded evidence that the LAPIC countdown advances before accepting any advertised frequency. Exercise the complete selection path with a valid advertised rate, frozen countdown and working PIT.
+  - Fixed: a rate from CPUID or a hypervisor counts only for a timer seen to run. Boots with such a rate took it with a running timer and went on to the HPET with a stuck one.
+- [x] A permitted temporary stall permanently disqualifies a healthy reference
+  - P2, plan pass at `1358ee917`, `src/kernel/drivers/lapic.c:622-630`
+  - Recommendation: Reconcile the conflicting recovery and permanent-refusal guarantees. Separate immediate fallback from permanent disqualification, and simulate a frozen counter across successive reads while the other clocks continue advancing.
+  - Fixed: rows 2 and 3 of the table now part at 1000 equal reads, and the permanent refusal is stated as a choice. The simulator holds a counter still while the others run on.
+- [x] A reference dying at the fifth closing sample escapes refusal
+  - P2, plan pass at `1358ee917`, `src/kernel/drivers/lapic.c:625-637`
+  - Recommendation: Define the precise liveness observation boundary and require progress after the final accepted endpoint before publishing. Add a death sweep through the last reading and specify how subsequent clock users handle failures after publication.
+  - Fixed: row 3 states it: the rate is right, and the check after the calibration refuses the clock. The sweep covers the last 200 us in steps of one read.
+- [x] Slow-register rejection neither enforces 70 us nor bounds total latency
+  - P2, plan pass at `1358ee917`, `src/kernel/drivers/lapic.c:636-639`
+  - Recommendation: Specify and enforce a cumulative calibration budget with a bounded register-access assumption. Decide whether 70 us is a hard refusal threshold or a guaranteed success threshold, then test 71 us, 75 us and 1 ms reads against the resulting contract.
+  - Fixed: 70 us is what is promised to work; slower registers give a right rate or none, and the time has a formula. Tested at 71, 75, 100 and 1000 us.
+
 ---
 
 ## 24. Review follow-up: Every Processor Starts
@@ -894,6 +912,31 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 - [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
 
 **Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
+
+---
+
+## 26. Review follow-up: Accurate Timer Calibration
+
+> **Spawned-by:** section 23 (review)
+
+**Release:** 1
+
+> **User impact:** HPET discovery writes through an unverified firmware address, and the other findings below, stay in the shipped code until this section lands.
+
+Section 23 (Accurate Timer Calibration) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] HPET discovery writes through an unverified firmware address
+  - P1, round pass at `90a675a62`, `src/kernel/drivers/hpet.c:99-117`
+  - Recommendation: Reject addresses overlapping known RAM or other owned regions and validate HPET identity against the ACPI block ID before any register write. Preserve routing cleanup for an identified HPET with an invalid period. Test both cases.
+  - Fixed: done in section 23: an address in memory, or a device without a revision, is refused before the first write. The block ID of the ACPI table is not compared, since Linux does not compare it either.
+- [x] A counting PIT can still have no interrupt route
+  - P1, round pass at `90a675a62`, `src/kernel/timer.c:634-643`
+  - Recommendation: Establish a working PIC-to-LAPIC ExtINT route when IOAPIC initialization fails, or reject that PIT route and continue to the TSC calibration. Exercise a counting PIT with LINT0 masked and an unavailable IOAPIC.
+  - Fixed: done in section 23: LINT0 lets the 8259 through when the IOAPIC does not work. A boot without the IOAPIC hung before and passes its suite now.
+- [x] Two PIT selection paths bypass the new movement check
+  - P1, round pass at `90a675a62`, `src/kernel/timer.c:619-624`
+  - Recommendation: Use one PIT qualification and selection function on every branch. Require counter movement and usable IRQ routing before publishing the driver, then use an available alternative or fail explicitly.
+  - Fixed: done in section 23: one function takes the PIT on all three paths, and only when its count moves.
 
 ---
 

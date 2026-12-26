@@ -791,6 +791,23 @@ static int cal_try_pmtimer(void)
     return 1;
 }
 
+static uint32_t cal_lapic_read(void)
+{
+    return lapic_read(LAPIC_REG_TIMER_CCR);
+}
+
+static int cal_lapic_counts(void)
+{
+    int ok;
+
+    (void)cal_lapic_restart((void *)0);
+    ok = counter_advances(cal_lapic_read);
+    lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
+    if (!ok)
+        klog(LOG_WARN, "lapic", "Tier 1: the LAPIC timer stands still, its rate is not used");
+    return ok;
+}
+
 /* Forward declaration -- defined below after PIT I/O helpers */
 static int cal_try_pit(void);
 
@@ -816,8 +833,8 @@ void lapic_timer_calibrate(void)
     if (!lapic_base)
         return;
 
-    /* Tier 1: Instant frequency from MSR/CPUID */
-    if (cal_try_hyperv_msr() || cal_try_vmware_cpuid() || cal_try_cpuid_15h()) {
+    /* Tier 1: Instant frequency from MSR/CPUID, for a timer that is seen to run */
+    if ((cal_try_hyperv_msr() || cal_try_vmware_cpuid() || cal_try_cpuid_15h()) && cal_lapic_counts()) {
         klog(LOG_INFO, "lapic",
              "Calibration: Tier 1 succeeded -- no PIT/HPET needed");
         cal_succeeded = 1;
