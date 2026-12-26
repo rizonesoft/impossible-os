@@ -1377,3 +1377,9 @@ Codex runs out between 26 and 27 December 2026 and is back on 30 December. Until
 
 A: (operator, 2026-12-25) "use agy with Gemini Neon as a reviewer backup", and work never stops for a review.
 A: (run decision, 2026-12-25) The dispatcher asks Codex for every pinned pass. When Codex ends it with its usage limit, the fallback of Q185 reads it in the same dispatch, and the receipt carries `reviewer` and `refusals[0].why` = `usage`. The stored usage figure is not consulted: it stays at zero after a top-up, and Codex also runs on credits. When agy has no usage or gives no verdict, the section is stamped with the missing pass on record, as Q185 says. Every other failure of Codex is still an outage. Reversal: revert one commit.
+
+## Q189 (05-storage-filesystems/TODO-06 section 1): which disk faults must IXFS survive, and which may end in a refusal?
+
+Forty review passes had no written answer, so each could combine one more pair of faults.
+
+A: (run decision, 2026-12-26) After a power cut at any write: one read that goes wrong costs nothing; one block that never reads costs what stands in it, and refuses the mount only when the disk holds that once and a mount needs it (superblock, bitmap, root inode, its checksums, the journal of an unfinished commit). Two or more faults may refuse the mount or leave it read-only with a message, but never write over good data, never drop a commit in silence, never report success. The same wrong content twice in a row from one place, and a flush the device did not do, are outside. Tested over both readers. Reversal: change the text here, in `docs/storage/ixfs-core.md` and the expectations of two kernel and two host tests; no format change.

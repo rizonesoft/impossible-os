@@ -82,11 +82,13 @@ int ixfs_read_proved(struct ixfs_volume *vol, uint32_t block, uint64_t len, void
     return rc;
 }
 
+/* ARG, when given, counts the reads that brought the whole block and not what its checksum says. */
 static int ixfs_proof_sum(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
 {
-    (void)arg;
     if (ixfs_checksum_meets(vol, block, buf))
         return 1;
+    if (arg)
+        ++*(uint32_t *)arg;
     return vol->checksum_table && vol->checksum_table[block] != 0 ? 0 : -1;  /* 0: its table block is lost */
 }
 
@@ -233,6 +235,7 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
     struct ixfs_cache_entry *ce;
     const uint8_t *held;
     uint32_t i;
+    uint32_t wrong = 0;
     int bad;
 
 #ifdef KERNEL_TESTS
@@ -279,9 +282,15 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
      * those bytes would serve them as that block. The new name goes on only
      * after the whole block arrived. */
     ce->block = 0xFFFFFFFF;
-    bad = ixfs_disk_read_sound(vol, block, ce->data);
-    if (bad < 0)
+    bad = ixfs_read_proved(vol, block, IXFS_BLOCK_SIZE, ce->data, ixfs_proof_sum, &wrong, IXFS_READS_MAX);
+    if (bad < 0) {
+        /* A last read that failed does not take back what the ones before it showed. */
+        if (wrong != 0 && vol->sb.s_version >= 3u) {
+            klog(LOG_WARN, "ixfs", "block %u does not meet its checksum, and then could not be read", (uint64_t)block);
+            vol->j.damaged = 1;
+        }
         return -1;
+    }
 
     /* Wrong data is no data: the caller gets an error and the volume takes no
      * more changes once what it owes is committed (ixfs_settle). A version 2
@@ -557,7 +566,8 @@ static uint32_t ixfs_table_turn(struct ixfs_volume *vol, struct ixfs_table_load 
  * a block that meets its own sum may be an older one, read wrong once, so then
  * all with reads left are asked for again, and each stays as it was last read
  * whole. With a block lost there is no such total to meet, so each of the
- * others has to come the same twice in a row. -1 when a block of it cannot be
+ * others has to come the same twice in a row, and one that did not is lost too:
+ * the one whole read of it may have been the wrong one. -1 when a block of it cannot be
  * read or, in version 3, does not pass its own check, or the table stays
  * another one: the entries are then no proof of anything. */
 int ixfs_checksum_load(struct ixfs_volume *vol)
@@ -598,6 +608,16 @@ int ixfs_checksum_load(struct ixfs_volume *vol)
             break;
         t.need = whole ? IXFS_READS_MAX + 1u : lost ? 2u : 1u;
     } while (requests != 0 && !met);
+    for (bi = 0; own && !met && bi < blocks; bi++) {
+        const uint64_t base = (uint64_t)bi * IXFS_CSUMS_PER_BLOCK;
+        const uint64_t left = base < vol->checksum_count ? vol->checksum_count - base : 0;
+
+        if (t.whole[bi] >= 2u)
+            continue;
+        whole = 0;
+        __builtin_memset(vol->checksum_table + base, 0,
+                         (left < IXFS_CSUMS_PER_BLOCK ? left : IXFS_CSUMS_PER_BLOCK) * sizeof(uint32_t));
+    }
     ixfs_table_free(t.run, bytes);
     if (met)
         return 0;

@@ -216,6 +216,9 @@ Write backup superblock at last volume block on every flush. On mount, if primar
 
 - [ ] `ixfs_flush_superblock(vol)`: write primary (block 0); compute CRC32C; write backup (last block); journal both writes in one transaction
 - [ ] Mount sequence extension in `ixfs_init()`: on primary CRC fail → read backup; if backup valid → write back to block 0 + log self-heal event; if both fail → return -EIO with log
+- [ ] The block bitmap, the root's inode block and that block's checksums have a second copy each, so one bad block there does not refuse the mount
+  - Why: the fault model of [section 1 of IXFS core](TODO-06-ixfs-core-win32-compat.md#1-crash-safety-the-redo-journal-and-metadata-checksums).
+- [ ] A volume whose bitmap cannot be read mounts read-only, since reading files needs none (`ixfs_init`)
 - [ ] Self-heal event counter: `vol->self_heal_count++`; persisted in superblock reserved field; shown in health dashboard (§14)
 - [ ] Extend `ixfs_format()` (v3): write backup superblock at last block on initial format
 - [ ] Disk Manager: health panel shows `Self-heals: %u (last: %s)` from event log

@@ -440,13 +440,14 @@ static inline int ixfs_sb_follows(const struct ixfs_superblock *was, const uint8
 }
 
 /* The transaction r records, read whole into mem (its descriptor, then its blocks), is what was
- * written: every block meets its sum, none goes into the journal, and the superblock is the last. */
+ * written: every block meets its sum, none goes into the journal, no place is named twice, and the
+ * superblock is the last. */
 static inline int ixfs_transaction_sound(const struct ixfs_superblock *sb, const struct ixfs_journal_record *r,
                                          const uint8_t *mem, ixfs_crc_fn crc)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
     const uint64_t j0 = sb->s_journal_start, j1 = j0 + sb->s_journal_blocks;
-    uint32_t i;
+    uint32_t i, k;
 
     if (crc(mem, IXFS_BLOCK_SIZE) != r->jr_desc_crc || d->jd_magic != IXFS_JOURNAL_DESC_MAGIC ||
         d->jd_serial != r->jr_serial || d->jd_seq != r->jr_seq || d->jd_count != r->jr_count)
@@ -457,6 +458,9 @@ static inline int ixfs_transaction_sound(const struct ixfs_superblock *sb, const
         if ((t == 0) != (i + 1u == r->jr_count) || t >= sb->s_total_blocks || (t >= j0 && t < j1) ||
             crc(mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE) != d->jd_target[i].jt_crc)
             return 0;
+        for (k = 0; k < i; k++)
+            if (d->jd_target[k].jt_block == t)
+                return 0;
     }
     return ixfs_sb_follows(sb, mem + (uint64_t)r->jr_count * IXFS_BLOCK_SIZE, r->jr_seq, crc);
 }

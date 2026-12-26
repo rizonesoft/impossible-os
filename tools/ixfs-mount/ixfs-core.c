@@ -121,9 +121,14 @@ int ixfs_read_block(const ixfs_vol_t *vol, uint32_t block, void *buf)
 }
 
 /* Version 3: s_checksum covers all 512 bytes, itself taken as 0. */
+/* Before version 3 the sum covers the fields up to the snapshot's (ixfs_superblock_crc). A version 3
+ * whose version is damaged fails it, and is not read as an older one, without its journal. */
 static int sb_sound(const struct ixfs_superblock *sb)
 {
     struct ixfs_superblock s = *sb;
+
+    if (sb->s_version < 3u)
+        return crc32c(sb, offsetof(struct ixfs_superblock, s_snapshot_start)) == sb->s_checksum;
 
     s.s_checksum = 0;
     return crc32c(&s, sizeof(s)) == sb->s_checksum;
@@ -278,6 +283,7 @@ static int load_checksums(ixfs_vol_t *vol)
             t.asked[bi] = READS_MAX;    /* never from its place */
             memcpy(run, vol->txn + (size_t)(i + 1u) * IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE);
             table_take(vol, &t, bi, run);
+            t.whole[bi] = t.whole[bi] ? READS_MAX : 0;      /* the journal vouches for it */
         }
         t.need = 1;
         do {
@@ -290,6 +296,11 @@ static int load_checksums(ixfs_vol_t *vol)
             met = rc == 1 && crc32c(t.own, blocks * (uint32_t)sizeof(uint32_t)) == vol->sb.s_table_crc;
             t.need = rc == 1 ? READS_MAX + 1u : lost ? 2u : 1u;
         } while (requests != 0 && !met);
+        for (uint32_t i = 0; !met && i < blocks; i++)
+            if (t.whole[i] < 2) {       /* read whole once, and then not again: as the kernel, it is lost */
+                memset(vol->sums + (size_t)i * IXFS_CSUMS_PER_BLOCK, 0, IXFS_CSUMS_PER_BLOCK * sizeof(uint32_t));
+                rc = -1;
+            }
         if (met)
             rc = 0;
     }
@@ -329,7 +340,7 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         return NULL;
     }
 
-    if ((vol->sb.s_version >= 3u && !sb_sound(&vol->sb)) ||
+    if (!sb_sound(&vol->sb) ||
         !ixfs_layout_sound(&vol->sb, disk->part_size / IXFS_BLOCK_SIZE)) {
         fprintf(stderr, "ixfs: the superblock is damaged: nothing says where the files are\n");
         free(vol);

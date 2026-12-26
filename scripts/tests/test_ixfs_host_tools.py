@@ -6,6 +6,7 @@ its place, as a power cut leaves one: the reader shows the volume as that commit
 left it, writes nothing, and takes nothing from a journal that is damaged.
 """
 import errno
+import concurrent.futures
 import itertools
 import os
 import pathlib
@@ -30,6 +31,8 @@ VERSION, INODE_START, DATA_START = 1, 9, 11
 # read, so each buffered read of that block gives them again. With $NO_DIRECT there are no direct reads and no cache;
 # with $SECTOR they come in that unit only. A direct read that touches $DIRECT_EIO (start+length) fails. Read number
 # $WRONG goes wrong once, by $HOW: "eio", "half" (that, after half of it is given), "zeros", or a file with what the device held before; a cached one stays so.
+# With $THEN another read, of a later number, goes wrong too, by $THEN_HOW, and both say where. Every read that touches
+# $EIO (start+length) fails.
 # Each read at $AT writes "at"; the first $BAD of them fail, and those after the first $GOOD.
 STALE = """
 #define _GNU_SOURCE
@@ -57,6 +60,11 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
         errno = EIO;
         return -1;
     }
+    if (getenv("EIO") && sscanf(getenv("EIO"), "%lld+%lld", &start, &size) == 2 && pos < start + size &&
+        start < pos + (off_t)len) {
+        errno = EIO;
+        return -1;
+    }
     got = pread(fd, buf, len, pos);
     if (getenv("AT") && pos == atoll(getenv("AT"))) {
         static int seen;
@@ -70,14 +78,17 @@ __attribute__((unused)) static ssize_t stale_pread(int fd, void *buf, size_t len
     if (getenv("WRONG")) {
         static int calls;
         static off_t kept = -1;
-        const int now = ++calls == atoi(getenv("WRONG"));
+        const int then = getenv("THEN") && calls + 1 == atoi(getenv("THEN"));
+        const int now = ++calls == atoi(getenv("WRONG")) || then;
 
         if (now) {
             fputs("wrong\\n", stderr);
+            if (getenv("THEN"))
+                fprintf(stderr, "place %lld\\n", (long long)pos);
             kept = direct ? -1 : pos;
         }
         if (now || (!direct && !none && pos == kept)) {
-            const char *how = getenv("HOW");
+            const char *how = getenv(then ? "THEN_HOW" : "HOW");
             int old;
 
             if (strcmp(how, "eio") == 0 || strcmp(how, "half") == 0) {
@@ -249,8 +260,8 @@ class HostReader(unittest.TestCase):
         self.assertEqual(number - 1, 6 + 5)
 
     def test_no_table_block_is_asked_for_a_fifth_time(self):
-        """Every table block is whole and they do not make the superblock's table, so the table is read again. A block
-        that then fails stays as it was read, and the table is said to be an older one."""
+        """Every table block is whole and they do not make the superblock's table, so the table is read again. One that
+        comes the same each time leaves an older table, and one that came once and then fails is lost."""
         path, image = self.tmp / "image", bytearray(self.fresh)
         image[:BLOCK] = superblock(image, _26=self.sb[26] ^ 1)
         path.write_bytes(image)
@@ -260,8 +271,8 @@ class HostReader(unittest.TestCase):
                                env={**os.environ, "AT": str(at), "GOOD": str(good), "NO_DIRECT": "1"})
             with self.subTest(good=good):
                 self.assertEqual(r.stderr.count("at\n"), 4)
-                self.assertIn("before.txt", r.stdout)
-                self.assertIn("older copy", r.stderr)
+                self.assertEqual("before.txt" in r.stdout, good == 9)
+                self.assertIn("older copy" if good == 9 else "the checksum table is damaged", r.stderr)
 
     def test_each_table_block_has_its_own_four_reads(self):
         """The first block reads only the fourth time, and the second gives an older copy once."""
@@ -303,6 +314,41 @@ class HostReader(unittest.TestCase):
                     self.assertIn("before.txt", r.stdout)
             self.assertGreater(number, 10)
 
+    def test_a_table_block_read_whole_once_is_lost(self):
+        """The second block is damaged on the disk, and one read of it gives an older copy that meets its own sum."""
+        path, was, image = self.tmp / "image", self.tmp / "was", bytearray(self.fresh)
+        second = (self.sb[TABLE] + 1) * BLOCK
+        entries = [123, *struct.unpack_from(f"<{PER_TABLE - 1}I", image, second + 4)]
+        struct.pack_into(f"<{PER_TABLE + 1}I", image, second, *entries,
+                         crc32c(struct.pack(f"<{PER_TABLE + 1}I", *entries, 1)))
+        was.write_bytes(image)
+        image[second] ^= 1
+        path.write_bytes(image)
+        for number in itertools.count(1):
+            r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                               env={**os.environ, "WRONG": str(number), "HOW": str(was), "NO_DIRECT": "1"})
+            if "wrong\n" not in r.stderr:
+                break
+            with self.subTest(number=number):
+                self.assertIn("before.txt", r.stdout)
+                self.assertIn("the checksum table is damaged", r.stderr)
+        self.assertGreater(number, 10)
+
+    def test_a_damaged_version_hides_no_commit(self):
+        """Version 3 with a bit lost is 2 or 1, whose journal nobody reads. The volume has a size whose layout holds in
+        every version."""
+        subprocess.run([self.tmp / "mkfs", "-o", self.tmp / "nine", "-s", "9M", "--populate", self.tmp / "tree"],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL)
+        self.fresh = (self.tmp / "nine").read_bytes()
+        self.sb = SB.unpack_from(self.fresh)
+        self.assertIn("after.txt", self.read(self.committed())[0])
+        for version in (1, 2):
+            image = bytearray(self.committed())
+            self.assertEqual(struct.unpack_from("<I", image, 4)[0], 3)
+            struct.pack_into("<I", image, 4, version)
+            with self.subTest(version=version):
+                self.assertIn("the superblock is damaged", self.refused(image))
+
     def test_any_one_read_may_go_wrong(self):
         """Each read the reader makes in turn: one added later that is not made again fails here."""
         path, before = self.tmp / "image", self.tmp / "before"
@@ -320,6 +366,61 @@ class HostReader(unittest.TestCase):
                     self.assertIn("after.txt", r.stdout)
                     self.assertNotIn("before.txt", r.stdout)
             self.assertGreater(number, 10)
+
+    def judged(self, path, **env):
+        """The image is as it was, and a reader that shows a volume without its last commit says that it is damaged."""
+        r = subprocess.run([self.tmp / "read-stale", path, "0"], capture_output=True, text=True, timeout=8,
+                           env={**os.environ, "NO_DIRECT": "1", **{k: str(v) for k, v in env.items()}})
+        places = [line for line in r.stderr.splitlines() if line.startswith("place ")]
+        said = [line for line in r.stderr.splitlines() if line != "wrong" and line not in places]
+        well = r.returncode == 0 and "after.txt" in r.stdout and "before.txt" not in r.stdout
+        self.assertTrue(well or said, (r.returncode, r.stdout))
+        self.assertIn(r.returncode, (0, 1))
+        return r.returncode == 0 and "after.txt" in r.stdout, places
+
+    def test_one_bad_block_costs_what_stands_in_it(self):
+        """Each block in turn never reads. What a volume holds once and cannot start without ends the read with a message:
+        the superblock, the journal of a commit that is not in its place, the root's inode and that block's checksums."""
+        path, image = self.tmp / "image", self.committed()
+        path.write_bytes(image)
+        root = self.fresh.index(b"before.txt", self.sb[DATA_START] * BLOCK) // BLOCK
+        journal = range(self.sb[JOURNAL_START], self.sb[JOURNAL_START] + self.sb[JOURNAL_BLOCKS])
+        ended = 0
+        for block in range(root + 4):
+            with self.subTest(block=block):
+                shown, _ = self.judged(path, EIO=f"{block * BLOCK}+{BLOCK}")
+                ended += not shown
+                if block not in (0, self.sb[TABLE], self.sb[INODE_START], root, *journal):
+                    self.assertTrue(shown)
+        self.assertGreater(ended, 3)
+        self.assertEqual(path.read_bytes(), bytes(image))
+
+    def test_two_faults_at_once_are_said_or_cost_nothing(self):
+        """Two reads that go wrong, or one and a block that never reads. A place that gives the same wrong content twice
+        in a row is not judged: nothing on the disk tells that from the truth."""
+        path, before, image = self.tmp / "image", self.tmp / "before", self.committed()
+        path.write_bytes(image)
+        before.write_bytes(self.fresh)
+        hows = ("eio", "half", "zeros", str(before))
+        jobs, first = [], self.sb[JOURNAL_START]
+        bad = (0, first, first + 1, first + 2, first + self.sb[JOURNAL_BLOCKS] // 2, first + self.sb[JOURNAL_BLOCKS] // 2 + 1,
+               self.sb[TABLE], self.sb[TABLE] + 1, self.sb[INODE_START])
+        for number in range(1, 40):
+            for block in bad:
+                jobs.append({"WRONG": number, "HOW": hows[(number + block) % 4], "EIO": f"{block * BLOCK}+{BLOCK}"})
+            for later in range(number + 1, 40, 2):
+                jobs.append({"WRONG": number, "HOW": hows[(number + later) % 4], "THEN": later,
+                             "THEN_HOW": hows[(number // 4 + later) % 4]})
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for job, done in [(job, pool.submit(self.judged, path, **job)) for job in jobs]:
+                with self.subTest(**job):
+                    try:
+                        done.result()
+                    except AssertionError as wrong:
+                        content = {"zeros", str(before)}
+                        if not (job.get("THEN") == job["WRONG"] + 1 and {job["HOW"], job["THEN_HOW"]} <= content):
+                            raise AssertionError(f"{job}: {wrong}") from wrong
+        self.assertEqual(path.read_bytes(), bytes(image))
 
     def test_a_bad_sector_before_the_partition_is_not_read(self):
         path = self.tmp / "image"

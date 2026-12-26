@@ -74,6 +74,8 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 > **Split (2026-12-22, Q172):** this was Subsystem Verification, 14 items over four subsystems. The volume basics are [section 12](#12-ixfs-volume-basics), the extent engine [section 13](#13-extents-past-the-inode), snapshots and reference counts [section 14](#14-block-reference-counts-and-snapshots), and the space a crash leaked [section 15](#15-space-a-crash-leaked).
 
+**Fault model (Q189):** after a power cut at any write, one read that goes wrong costs nothing, and one block that never reads costs what stands in it: a mount is refused only when that is something the disk holds once. Two or more faults may end in a refusal or a read-only volume with a message, but never write over good data, drop a commit in silence or report success. The full text is in [IXFS Core](../../docs/storage/ixfs-core.md).
+
 **Approach:** the design is Q172: every changed metadata block, bitmap block, checksum block and the superblock go whole into one transaction, committed before any of them reaches its place; recovery replays whole transactions only; every read into the cache is checked. Its mechanics are Q183:
 
 - **One running transaction for each volume.** An operation changes memory only and joins the running transaction when it ends, under the volume lock, so a commit never holds half an operation. What it changes is its own until then: on success its blocks replace the transaction's copies, on a failure they are dropped and the transaction holds what it held before, an earlier operation's write to the same block included.
@@ -277,7 +279,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] One missing table block suppresses stale-read detection elsewhere
   - P1, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_core.c:576-592`
   - Now: with a block of the table lost, each of the others has to come the same twice in a row, in both readers (`IXFS: a table with a lost block keeps no older one`).
-  - Limit: beside a lost block in the same four, a block has too few reads left to settle a disagreement, and keeps the later copy.
+  - Limit: beside a lost block in the same four, a block has too few reads left to settle a disagreement, and is lost too.
 - [x] Failed retries can publish a partially overwritten version 2 cache block
   - P2, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_core.c:71-81`
   - Now: a read whose last request failed is an error (`IXFS: a failed read leaves no block`). The sweep of single wrong reads has five kinds of them in six states, and compares the whole disk.
@@ -286,6 +288,20 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - Now: it has four, and the sweep of wrong reads holds that a commit in its place is not written again.
 - [x] A replay wrote neighbouring blocks one by one, and a table block read twice was copied twice
   - P3, the same pass; a replay now uses the writer of the commit, and the test compares the two counts.
+
+- [x] One stale read of a damaged table block can prevent boot
+  - P1, reconciliation pass at `b77e98b26`, `src/kernel/fs/ixfs/ixfs_core.c:587-608`
+  - Now: when the table does not make its total, a block that did not come the same twice in a row is lost alone, in both readers (`IXFS: a table with a lost block keeps no older one`).
+- [x] Conflicting journal targets overwrite the same block and report successful recovery
+  - P1, reconciliation pass at `b77e98b26`, `include/kernel/fs/ixfs_disk.h:454-461`
+  - Now: `ixfs_transaction_sound`, which both readers use, refuses a transaction that names a place twice.
+- [x] A final I/O error erases earlier checksum failures and leaves the volume writable
+  - P2, reconciliation pass at `b77e98b26`, `src/kernel/fs/ixfs/ixfs_core.c:73-82`
+  - Now: the reads that came whole and wrong are counted apart from the last result (`IXFS: a failed read hides no damage`).
+- [x] A damaged version field silently hides a committed rename in the host reader
+  - P2, reconciliation pass at `b77e98b26`, `tools/ixfs-mount/ixfs-core.c:325-339`
+  - Now: the host reader holds the superblock of every version to its checksum (`test_a_damaged_version_hides_no_commit`).
+- [x] The fault model is written down and tested over both readers (`IXFS: one bad block costs no commit`, `IXFS: two faults at once break no promise`)
 
 ---
 
@@ -586,6 +602,7 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
   - An append of a whole block clears the buffer just before it replaces every byte of it (`src/kernel/fs/ixfs/ixfs_ops.c:253`).
   - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
 - [ ] Mount reads the allocation bitmap in groups and clears the checksum table only where a block of it does not load
+- [ ] A mount that asks whether the last transaction is in its place reads neighbouring blocks together (`ixfs_replay`; performance pass of section 1 at `b77e98b26`, P3)
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 
 **Test checkpoint:** the device requests of a 1 MiB read, a 1 MiB append and a listing of 254 files on a RAM volume are counted and bounded; a cut at each write of the append still mounts as before or after a commit. Test on: QEMU TCG, QEMU KVM, bare metal.
