@@ -3178,8 +3178,14 @@ _Static_assert((uint64_t)UTEST_SKIP_RECORD_BUDGET *
 
 /* Length of a string literal, NUL excluded. */
 #define UTEST_LIT(s) ((uint32_t)(sizeof(s) - 1u))
-#define UTEST_MAX2(a, b) ((a) > (b) ? (a) : (b))
-#define UTEST_MIN2(a, b) ((a) < (b) ? (a) : (b))
+/* A union is as wide as its widest member. Each argument is written once: a
+ * ?: writes it twice, so the nested maxima below doubled at every level, and
+ * preprocessing this file took a gigabyte and minutes of CPU. */
+#define UTEST_MAX2(a, b) ((uint32_t)sizeof(union { char a_[(a)]; char b_[(b)]; }))
+/* The same, for two values within a record line. */
+#define UTEST_MIN2(a, b)                                                   \
+    (UTEST_RECORD_LINE_MAX - UTEST_MAX2(UTEST_RECORD_LINE_MAX - (a),       \
+                                        UTEST_RECORD_LINE_MAX - (b)))
 
 /* Decimal widths. Each is pinned to the cap the VALUE carries, not to the
  * width of its C type, and each cap is asserted so a future retune that

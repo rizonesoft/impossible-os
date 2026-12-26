@@ -11,6 +11,7 @@
 #include "kernel/test/test.h"
 #include "kernel/acpi.h"
 #include "kernel/irq.h"
+#include "kernel/klog.h"
 #include "kernel/smp.h"
 #include "kernel/timer.h"
 #include "kernel/sched/spinlock.h"
@@ -22,6 +23,7 @@
 #include "kernel/vectors.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/drivers/pit.h"
+#include "boot/boot_recovery_helpers.h"   /* boot_pm_ticks */
 
 /* ---- MADT consolidated info (S1) ---------------------------------------- */
 
@@ -649,6 +651,69 @@ static void test_lapic_calibration_state(void)
     }
 }
 
+/* The most TSC cycles a sample may span: over 8 ms up to 12 GHz, and under the
+ * 4.6 s in which a 24-bit PM timer wraps from 22 MHz up. */
+#define LAPIC_SAMPLE_CYCLES  100000000ull
+
+/* LAPIC timer counts per ms, by the PM timer over 6 ms of one tick period, or 0
+ * when the period ended or the host paused. Over 8 ms a whole period of a 100 Hz
+ * tick could hide in it. No tick is waited for, so a late one cannot move the
+ * result. */
+static uint32_t lapic_counts_by_pm(uint32_t bits)
+{
+    static spinlock_t irqs_off = SPINLOCK_INIT;
+    uint64_t flags, t0a, t0b, t1a, t1b, ticks, start = mono_tsc_raw();
+    uint32_t c0, c1, p0;
+
+    spin_lock_irqsave(&irqs_off, &flags);
+    t0a = mono_tsc_raw();
+    c0 = lapic_read(LAPIC_REG_TIMER_CCR);
+    p0 = acpi_pmtimer_read_value();
+    t0b = mono_tsc_raw();
+    do {
+        t1a = mono_tsc_raw();
+        c1 = lapic_read(LAPIC_REG_TIMER_CCR);
+        ticks = boot_pm_ticks(p0, acpi_pmtimer_read_value(), bits);
+        t1b = mono_tsc_raw();
+    } while (ticks < BOOT_PM_TIMER_HZ * 6u / 1000u && c1 <= c0 && t1b - start < SMP_TICK_BUDGET);
+    spin_unlock_irqrestore(&irqs_off, flags);
+
+    if (t1b - t0a >= LAPIC_SAMPLE_CYCLES ||
+        c1 >= c0 || ticks < BOOT_PM_TIMER_HZ * 6u / 1000u || ticks > BOOT_PM_TIMER_HZ * 8u / 1000u ||
+        (t0b - t0a) + (t1b - t1a) > (t1b - t0a) / 64u)
+        return 0;
+    return (uint32_t)((uint64_t)(c0 - c1) * BOOT_PM_TIMER_HZ / (ticks * 1000u));
+}
+
+/* The timer the tick runs on keeps the rate the boot measured for it. */
+static void test_lapic_rate_holds(void)
+{
+    uint32_t want = lapic_timer_ticks_per_ms(), got = 0, i;
+    uint64_t period_hz;
+
+    if (!g_system_timer || !g_system_timer->name || g_system_timer->name[0] != 'L' ||
+        acpi_get_pmtimer_port() == 0 || system_get_freq() > 100u) {
+        TEST_SKIP("needs the LAPIC tick at 100 Hz or less and a PM timer");
+        return;
+    }
+    for (i = 0; i < 100u && got == 0; i++) {
+        got = lapic_counts_by_pm(acpi_pmtimer_is_32bit() ? 32u : 24u);
+        if (got == 0)
+            sleep_ms(1);                    /* on to another part of the period */
+    }
+    if (got == 0) {
+        TEST_SKIP("the host paused in every reading");
+        return;
+    }
+    klog(LOG_INFO, "TEST", "LAPIC timer: %u counts/ms at boot, %u by the PM timer", (uint64_t)want, (uint64_t)got);
+    TEST_ASSERT(got >= want - want / 20u && got <= want + want / 20u,
+                "the LAPIC timer runs within 5% of the rate measured at boot");
+    /* And the tick is as many of those counts as its rate asks for. */
+    period_hz = (uint64_t)got * 1000u / (lapic_read(LAPIC_REG_TIMER_ICR) | 1u);
+    TEST_ASSERT(period_hz * 20u >= system_get_freq() * 19ull && period_hz * 20u <= system_get_freq() * 21ull,
+                "the programmed tick period is the reported rate's within 5%");
+}
+
 static volatile uint32_t s_slow_in, s_slow_out;
 static volatile uint32_t s_slow_go;
 static volatile int s_slow_rc;
@@ -765,6 +830,7 @@ void test_register_irq_timer(void)
         test_mono_lapic_scaling, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: one-shot delegation",
         test_oneshot_delegation, TEST_CAT_BOOT);
+    test_suite_register_cat("irq_timer: LAPIC rate holds", test_lapic_rate_holds, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: LAPIC calibration state",
         test_lapic_calibration_state, TEST_CAT_BOOT);
 }

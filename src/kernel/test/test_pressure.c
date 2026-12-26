@@ -43,6 +43,17 @@ static void test_storm_wq_cb(void *arg)
     __atomic_store_n(&s_storm_wq_ran, 1u, __ATOMIC_RELEASE);
 }
 
+/* The most tick time (mono_clock_test_tick_ns) a 40 ms wait may take. It ends at
+ * the first tick that leaves less than one 64 Hz period, so within one period of
+ * the running tick after 24.4 ms; one 64 Hz period later is over the bound at
+ * every steady rate. The last millisecond is for the tick a resolution change
+ * cuts short: a late wake hides in it only when the change comes 8.75 to 9.4 ms
+ * into the wait. */
+static uint64_t wait_40ms_tick_ns(uint32_t hz)
+{
+    return 40000000ull - 1000000000ull / 64u + 1000000000ull / hz + 1000000ull;
+}
+
 /* Independent elapsed-time counter: uses calibrated TSC when available
  * (independent of LAPIC tick-epoch and PMTMR wrap-extension). When TSC is not
  * qualified on this host, reports unavailable via out_independent=0 and falls
@@ -918,11 +929,21 @@ static void test_pressure_blocking_alloc_and_psi(void)
         if (rtid >= 0)
             __atomic_store_n(&s_res_go, 1, __ATOMIC_RELEASE);
         int ind_ok = 0;
+        uint64_t tick0, tick1;
+        uint32_t tick_hz;
+
+        /* From a tick on: the ticks counted below are then whole periods. */
+        tick0 = system_get_ticks();
+        while (system_get_ticks() == tick0)
+            __asm__ volatile("pause");
+        tick0 = mono_clock_test_tick_ns();
         t0 = mono_ns();
         ind0 = test_independent_ns(&ind_ok);
         frame = pmm_alloc_frame_wait(40u);
         ind1 = test_independent_ns((int *)0);
         t1 = mono_ns();
+        tick1 = mono_clock_test_tick_ns();
+        tick_hz = system_get_freq();
         pmm_alloc_fail_countdown_clear();
         pmm_alloc_fail_max_injections_clear();
 
@@ -950,11 +971,13 @@ static void test_pressure_blocking_alloc_and_psi(void)
                  "pressure: 2000->64 Hz slowdown skipped (timer backend refused 2000 Hz, actual=%u)",
                  (uint64_t)actual_res);
         }
-        TEST_ASSERT((t1 - t0) <= 48000000ULL,
-                    "40 ms blocked wait across 2000->64 Hz slowdown finished within tight bound");
+        /* A busy host delivers ticks late, and no kernel wakes on a tick it has
+         * not had: the wait is judged by the time its ticks stand for. */
+        TEST_ASSERT((tick1 - tick0) <= wait_40ms_tick_ns(tick_hz),
+                    "40 ms blocked wait across 2000->64 Hz slowdown did not wake a 64 Hz period late");
         if (ind_ok) {
-            TEST_ASSERT((ind1 - ind0) <= 48000000ULL,
-                        "40 ms blocked wait elapsed within tight bound on independent TSC");
+            TEST_ASSERT((ind1 - ind0) <= (t1 - t0) + 1000000ULL,
+                        "the clock lost no time across the slowdown, by the independent TSC");
         } else {
             klog(LOG_INFO, "TEST",
                  "pressure: independent TSC check unavailable on active src=%s",

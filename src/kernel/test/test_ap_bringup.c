@@ -15,6 +15,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/smp.h"
+#include "kernel/timer.h"
 #include "kernel/boot_timing.h"
 #include "kernel/gdt.h"
 #include "kernel/time/mono_clock.h"   /* MONO_TSC_HZ_MIN/MAX */
@@ -22,6 +23,7 @@
 #include "kernel/acpi.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/vmm.h"
+#include "boot/boot_recovery_helpers.h"   /* the loader's own PM-timer arithmetic */
 
 static void rec_set(struct ap_rec *r, uint32_t apic, uint32_t state)
 {
@@ -198,11 +200,55 @@ static void test_pick_tsc_hz(void)
 }
 
 /* A machine whose loader gave no rate: five ticks' cycles times the tick rate. */
+/* A clock that moves with the tick: 20,000,000 cycles for each, and one for each
+ * look. What a measurement by it returns is known, whatever the host does,
+ * unless two ticks came between two looks (`s_tick_jump`). */
+#define TICK_CLOCK_PERIOD  20000000ull
+
+static uint64_t s_tick_seen;
+static uint32_t s_tick_looks, s_tick_jump;
+
+static uint64_t tick_clock(void)
+{
+    uint64_t t = system_get_ticks();
+
+    if (t != s_tick_seen) {
+        s_tick_jump |= s_tick_seen != 0 && t - s_tick_seen > 1u;
+        s_tick_seen = t;
+        s_tick_looks = 0;
+    }
+    return t * TICK_CLOCK_PERIOD + ++s_tick_looks;
+}
+
+static void test_tick_rate_exact(void)
+{
+    uint32_t i, high = 0, hz = system_get_freq();
+    uint64_t want = smp_tick_rate(SMP_TICK_SPAN * TICK_CLOCK_PERIOD, hz), got;
+
+    for (i = 0; i < 10u; i++) {
+        s_tick_seen = 0;
+        s_tick_jump = 0;
+        got = smp_measure_tick_rate(tick_clock, SMP_TICK_BUDGET);
+        TEST_ASSERT(got >= want - want / 1000u, "five ticks are never measured as fewer");
+        if (got <= want + want / 1000u)
+            return;
+        /* A host pause just after a tick was counted hides one more tick from
+         * both looks, so one high reading proves nothing. */
+        if (!s_tick_jump)
+            high++;
+    }
+    if (high < 5u) {
+        TEST_SKIP("ticks came in pairs in most readings");
+        return;
+    }
+    TEST_ASSERT(0, "five ticks are measured as five, within 0.1%");
+}
+
 static void test_tick_rate(void)
 {
     const uint64_t p = 20000000ull;                 /* one 10 ms tick at 2 GHz */
     uint64_t loader = boot_timing_tsc_freq(), measured;
-    uint32_t i, stopped = 0;
+    uint32_t i, bits = acpi_pmtimer_is_32bit() ? 32u : 24u;
 
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2502500100ull, "on time: a quarter high");
     /* Four periods of a PIT at 1193182 / 11931 Hz, which reports 100. */
@@ -226,24 +272,39 @@ static void test_tick_rate(void)
         TEST_SKIP("no loader rate to compare with");
         return;
     }
-    /* Never low. A late tick or a paused host moves it: ten readings to come
-     * within 5% of the loader's rate and its quarter. */
-    for (i = 0; i < 10u; i++) {
-        measured = smp_measure_tick_rate(mono_tsc_raw, SMP_TICK_BUDGET);
-        if (measured == MONO_TSC_HZ_MAX) {
-            stopped++;
-            continue;
-        }
-        TEST_ASSERT(measured >= loader - loader / 20u, "the measured rate never cuts a wait short");
-        measured = measured / SMP_TICK_SPAN * (SMP_TICK_SPAN - 1u);
-        if (measured >= loader - loader / 20u && measured <= loader + loader / 20u)
-            break;
-    }
-    if (i == 10u && stopped != 0) {
-        TEST_SKIP("the tick or the TSC stopped while it was measured");
+    /* Never low, and high only by the time that passed. A busy host delivers a
+     * tick up to several periods late, so a reading is judged by the PM timer's
+     * count of the whole call, never by what five ticks should have taken. The
+     * loader's rate is held to the same clock, by the 1/32 it was agreed to. */
+    if (acpi_get_pmtimer_port() == 0) {
+        TEST_SKIP("no PM timer to compare with");
         return;
     }
-    TEST_ASSERT(i < 10u, "measured against the tick within 5% of the loader's rate");
+    for (i = 0; i < 10u; i++) {
+        uint64_t t0a = mono_tsc_raw(), t0b, t1a, t1b, ticks, pm_hz, most;
+        uint32_t p0 = acpi_pmtimer_read_value(), p1;
+
+        t0b = mono_tsc_raw();
+        measured = smp_measure_tick_rate(mono_tsc_raw, SMP_TICK_BUDGET);
+        t1a = mono_tsc_raw();
+        p1 = acpi_pmtimer_read_value();
+        t1b = mono_tsc_raw();
+        if (measured == MONO_TSC_HZ_MAX)
+            continue;                       /* the tick or the TSC stopped */
+        TEST_ASSERT(measured >= loader - loader / 20u, "the measured rate never cuts a wait short");
+        ticks = boot_pm_ticks(p0, p1, bits);
+        pm_hz = boot_tsc_hz_from_pm_sample(t0a, t0b, t1a, t1b, ticks);
+        if (pm_hz == 0)
+            continue;                       /* the host paused while a clock was read */
+        TEST_ASSERT(pm_hz >= loader - loader / BOOT_RATE_SPREAD_DIV &&
+                    pm_hz <= loader + loader / BOOT_RATE_SPREAD_DIV,
+                    "the loader's rate is the PM timer's within 1/32");
+        /* All the call's cycles over the periods the function counts. */
+        most = smp_tick_rate(t1b - t0a, system_get_freq());
+        TEST_ASSERT(measured <= most, "a reading counts no more cycles than the call took");
+        return;
+    }
+    TEST_SKIP("the host paused in every reading");
 }
 
 static void test_tss_selector(void)
@@ -577,6 +638,7 @@ void test_register_ap_bringup(void)
                             TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: us-to-TSC rounding", test_us_to_tsc, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: one TSC rate for every wait", test_pick_tsc_hz, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: tick measurement is exact", test_tick_rate_exact, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: TSC rate from the tick", test_tick_rate, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: per-CPU TSS selector", test_tss_selector, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live per-CPU TSS + IST", test_live_per_cpu_tss, TEST_CAT_X86);

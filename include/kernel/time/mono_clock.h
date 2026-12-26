@@ -187,6 +187,9 @@ uint32_t mono_clock_test_freeze(void);
 void mono_clock_test_mark_stopped(uint32_t src, int stopped);
 void mono_clock_test_thaw(uint32_t src);
 uint64_t mono_clock_test_start_gap(void);
+/* The time the delivered ticks stand for, each at the rate it ran at. A tick
+ * that arrives late counts one period, whatever the real clocks say. */
+uint64_t mono_clock_test_tick_ns(void);
 #endif
 
 /* Demote the active monotonic source from from_src to to_src at runtime (the

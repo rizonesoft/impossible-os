@@ -666,6 +666,14 @@ uint64_t mono_ns(void)
     return mono_floor(cand);
 }
 
+#ifdef KERNEL_TESTS
+/* The time the delivered ticks stand for, each at the rate it ran at. */
+uint64_t mono_clock_test_tick_ns(void)
+{
+    return mono_raw_ns(MONO_SRC_LAPIC);
+}
+#endif
+
 uint64_t mono_ns_coarse(void)
 {
     /* Cheap monotonic read for the scheduler / uptime hot path. For PMTMR the

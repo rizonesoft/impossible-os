@@ -779,7 +779,9 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
   - Seen 2026-12-22 on a busy host: one boot calibrated to 1070 MHz where others gave 1001 and 1004, its tick ran about 7% slow, and `ap_bringup: TSC rate from the tick` failed
   - Seen in the boot matrix on a busy host (2026-12-26): `map:late-ap` read 120 ms and `map:abandon-ap` 130 ms for 150 polls of 1 ms, where 140 is the least; other boots of the same image read 160 to 230 ms.
   - A stalled host only makes that window longer, so one of the two rates was wrong. Done when the matrix keeps both legs green on a busy host with the bound as it is, and the boot log prints both rates.
-  - `ap_bringup: TSC rate from the tick` (`src/kernel/test/test_ap_bringup.c:246`) refused two of four tries of one push the same day, at load 8 to 15. All ten of its readings missed the 5%, so suspect the rate measured at boot, not the bound.
+  - `ap_bringup: TSC rate from the tick` refused two of four pushes that day, but not for this: under TCG the loader's rate was within 0.06% of the PM timer's, and the host delivered ticks late. The test now judges a reading by the PM timer.
+  - Under KVM the rate itself was wrong (2026-12-26, load 20): one boot took 5261 MHz for a 1000 MHz timer, its tick ran five times slow and `pressure_timer_res` failed. `cal_try_hpet()` divides by the 10 ms it asked for, not the time that passed.
+  - A draft that divides by the time that passed, keeps the median of three and has a simulated-clock test is in `.claude/state/lapic-calibration-2026-12-26.patch`; it gave 1000 MHz on both busy boots tried.
 - [ ] Use a rate the hypervisor or CPUID declares only where it is exact: check the leaf exists, never mix up TSC and LAPIC rates, and drop the approximate CPUID `0x16` guess
   - Order: hypervisor, then the two snapshots, then CPUID `0x15`, then the loader; log any two that differ by more than 0.1%
 - [ ] Before halting for want of a LAPIC rate, measure it against the TSC; keep the PIT fallback as it is

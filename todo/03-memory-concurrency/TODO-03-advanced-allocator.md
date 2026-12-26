@@ -893,10 +893,12 @@ Section 16 (Growable Heap Follow-up: SMP Publisher Race, PMM Bound, Boot-Cap Reg
 - [ ] Early production growth reports remain pending after queue creation
   - P2, round pass at `ea7110283`, `src/kernel/main/boot_desktop.c:170-177`
   - Recommendation: Have the owning main lane publish sys_wq with release semantics and flush the production reporter immediately after successful creation. Verify delivery without additional growth.
-- [ ] The timed-wait test tells a late wake from a host that gave the guest no time
+- [x] The timed-wait test tells a late wake from a host that gave the guest no time
   - `test_pressure_blocking_alloc_and_psi` (`src/kernel/test/test_pressure.c`): both 48 ms bounds on the 40 ms wait fail when the host is busy and pass when it is not.
   - Seen in CI parity on 24, 25 and 26 December. On the 26th it failed one gate run and refused two of four tries of one push, at load 8 to 15, with a kernel that was green on GitHub.
   - Done when the time the guest did not run is measured and left out, a wake one 64 Hz tick late still fails, and the idle CPU is still idle during the wait.
+  - Done 2026-12-26: the wait is judged by the time its delivered ticks stand for. A deadline one 64 Hz period late fails on TCG and KVM; the suite passes at load 20 and with the guest at nice 19.
+  - Limit: ticks the kernel itself holds back (interrupts off for long) look the same from inside the guest and are not judged here. A timer that runs slow is: `irq_timer: LAPIC rate holds` compares it with the PM timer.
 
 ---
 
