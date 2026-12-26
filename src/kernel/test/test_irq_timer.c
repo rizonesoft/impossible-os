@@ -667,6 +667,8 @@ struct cal_sim {
     uint32_t slip_at, slip_in;              /* ... at this read of the readings in the bit mask */
     int      slip_kind;                     /* SIM_STOP, SIM_BACK or SIM_FREEZE */
     uint64_t freeze_end;
+    uint32_t hold_at, hold_n;               /* n reads of the reference from this one on give one value */
+    uint64_t held;
     uint64_t dead_ns;                       /* the reference stands still from then on */
     uint64_t lapic_lost, ref_lost;
     uint32_t reads, readings, in_reading;
@@ -747,7 +749,13 @@ static uint64_t sim_ref(void *ctx)
     ns = (s->dead_ns && s->now > s->dead_ns ? s->dead_ns : s->now) - (s->pit ? s->start : 0);
     ns = ns > lost ? ns - lost : 0;
     s->now += more;
-    return (ns / 1000u * s->ref_hz / 1000000u) & s->ref_mask;
+    ns = (ns / 1000u * s->ref_hz / 1000000u) & s->ref_mask;
+    if (s->hold_n && s->reads >= s->hold_at && s->reads < s->hold_at + 2u * s->hold_n) {
+        if (s->reads < s->hold_at + 2u && s->held == 0)
+            s->held = ns | 1ull << 63;
+        return s->held & s->ref_mask & ~(1ull << 63);
+    }
+    return ns;
 }
 
 static uint64_t sim_cycles(void *ctx)
@@ -879,7 +887,7 @@ static void test_lapic_calibration_survives(void)
 static void test_lapic_calibration_dead_reference(void)
 {
     uint32_t m, i;
-    int none = 1, late = 1, cheap = 1, froze = 1, slow = 1;
+    int none = 1, late = 1, cheap = 1, froze = 1, slow = 1, held = 1;
 
     for (m = 0; m < SIM_REFS * SIM_LAPICS; m++) {
         struct cal_sim s = sim_machine(m);
@@ -908,6 +916,19 @@ static void test_lapic_calibration_dead_reference(void)
         s.slip_in = 2u;
         s.ref_slip_ns = 300000000u;
         froze &= sim_rate(&s) == 0u && s.dead;
+        /* A thousand equal reads and no more, from the first on or later. */
+        for (i = 0; i < 3u; i++) {
+            const uint32_t from[] = { 1u, 3u, 101u };       /* reads of the reference are the odd ones */
+
+            s = sim_machine(m);
+            s.hold_at = from[i];
+            s.hold_n = 1000u;
+            froze &= sim_rate(&s) == 0u && s.dead;
+            s = sim_machine(m);
+            s.hold_at = from[i];
+            s.hold_n = 990u;
+            held &= sim_rate_right(&s) && !s.dead;
+        }
         /* Slow enough for the PM timer to wrap within the thousand, for all the TSC shows. */
         s = sim_machine(m);
         s.read_ns = 35000u;
@@ -919,6 +940,7 @@ static void test_lapic_calibration_dead_reference(void)
     TEST_ASSERT(cheap, "it costs 25 ms with registers that take 10 us, 50 where a read takes three");
     TEST_ASSERT(slow, "slow registers do not hide it");
     TEST_ASSERT(froze, "one that holds its value for a thousand reads is as good as dead");
+    TEST_ASSERT(held, "one that does for 990 is not");
 }
 
 /* Rows 4 to 6: a wrap inside a reading, slow registers, an unusable reference. */
@@ -955,6 +977,12 @@ static void test_lapic_calibration_limits(void)
         s.slow_until = s.now + 60000000u;
         late &= sim_rate_right(&s);
     }
+    /* The fastest 32-bit reference that the row promises, for all a 10 GHz TSC shows. */
+    s = sim_machine(1u);
+    s.ref_hz = 2000000000u;
+    s.tsc_hz = 10000000000u;
+    s.read_ns = 70000u;
+    slow &= sim_rate_right(&s);
     TEST_ASSERT(slow, "registers of 70 us give the rate, of 35 us where a read takes three");
     s = sim_machine(5u);
     s.read_ns = 100u;

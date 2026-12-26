@@ -599,16 +599,33 @@ static int cal_try_cpuid_15h(void)
 #include "kernel/boot_init.h"
 #include "kernel/drivers/hpet.h"
 
+/* The reference's last value and how many reads in a row gave it, through every
+ * reading of one calibration: slow registers would hide a dead one otherwise. */
+struct cal_seen {
+    uint64_t last;
+    uint32_t same;
+    int      dead;
+};
+
+static uint64_t cal_ref(const struct lapic_cal_source *src, struct cal_seen *seen)
+{
+    uint64_t now = src->ref(src->ctx);
+
+    seen->same = now == seen->last ? seen->same + 1u : 1u;
+    seen->last = now;
+    seen->dead |= seen->same >= COUNTER_STILL_READS;
+    return now;
+}
+
 /* One reading of the LAPIC timer against a reference counter. Every read of the
  * LAPIC lies between two of the reference, so a pause of the host widens a
  * reading and never falsifies it: dividing by the time asked for once gave a
  * timer five times its rate (2026-12-26).
  *
  * The TSC only has to run within its bounds: at its slowest it still shows that
- * the reference may have wrapped, and such a reading is void. `still` counts
- * equal reads on into the next one, or slow registers would hide a dead reference.
+ * the reference may have wrapped, and such a reading is void.
  * Returns 0 for a void reading, -1 for a reference that stands still. */
-static int cal_read_once(const struct lapic_cal_source *src, uint32_t *still, uint32_t *rate)
+static int cal_read_once(const struct lapic_cal_source *src, struct cal_seen *seen, uint32_t *rate)
 {
     uint64_t mask = src->ref_mask, wrap_ms = mask / (src->ref_hz / 1000u);
     uint64_t r0a, r0b, ra, rb, passed, gap0, gap, mid2, hz;
@@ -616,16 +633,15 @@ static int cal_read_once(const struct lapic_cal_source *src, uint32_t *still, ui
 
     if (src->wrapped || wrap_ms > CAL_VOID_MS)
         wrap_ms = CAL_VOID_MS;
-    r0a = src->ref(src->ctx);
+    r0a = cal_ref(src, seen);
     c0  = src->count(src->ctx);
-    r0b = rb = src->ref(src->ctx);
+    r0b = rb = cal_ref(src, seen);
     gap0 = (r0b - r0a) & mask;
     for (;;) {
         ra = rb;
         c  = src->count(src->ctx);
-        rb = src->ref(src->ctx);
-        *still = rb == ra ? *still + 1u : 0;
-        if (*still >= COUNTER_STILL_READS)
+        rb = cal_ref(src, seen);
+        if (seen->dead)
             return -1;
         if (src->cycles(src->ctx) / (CAL_TSC_HZ_MIN / 1000u) >= wrap_ms)
             return 0;
@@ -654,14 +670,15 @@ static int cal_read_once(const struct lapic_cal_source *src, uint32_t *still, ui
 
 uint32_t lapic_cal_rate(struct lapic_cal_source *src)
 {
-    uint32_t sorted[CAL_READINGS], n = 0, still = 0, try, i;
+    uint32_t sorted[CAL_READINGS], n = 0, try, i;
+    struct cal_seen seen = { 0, 0, 0 };
 
     src->dead = 0;
     if (src->ref_hz < CAL_REF_HZ_MIN || src->ref_hz > CAL_REF_HZ_MAX)
         return 0;
     for (try = 0; try < CAL_TRIES && n < CAL_READINGS; try++) {
         uint32_t rate = 0;
-        int got = src->restart(src->ctx) ? cal_read_once(src, &still, &rate) : -1;
+        int got = src->restart(src->ctx) ? cal_read_once(src, &seen, &rate) : -1;
 
         if (got < 0) {
             src->dead = 1;

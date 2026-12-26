@@ -267,6 +267,8 @@ void mono_clock_init(void)
      * live frequency sample would race a resolution change) */
     mono_clock_tick_rebase(tick_hz);
 
+    mono_clock_check_counters();
+
     /* Probe EVERY source and record its immutable descriptor, so the watchdog
      * has a ready-qualified demotion target -- the active source is selected by
      * priority + qualification afterward, not by first-hit-and-return. */
@@ -292,7 +294,7 @@ void mono_clock_init(void)
      * fully initialize the epoch snapshot under the seqlock + a release fence
      * BEFORE s_active_src is published below, so a concurrent ISR/AP reader
      * never observes a BSS-zero epoch. */
-    if (acpi_get_pmtimer_port() != 0) {
+    if (acpi_get_pmtimer_port() != 0 && !mono_clock_source_stopped(MONO_SRC_PMTMR)) {
         uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : PMTMR_24BIT_MASK;
         seqlock_write_lock(&s_pmtmr_lock);
         s_pmtmr_mask     = mask;
@@ -310,7 +312,6 @@ void mono_clock_init(void)
                           1000000ULL, (uint64_t)ticks_per_ms);
     }
 
-    mono_clock_check_counters();
     chosen = mono_clock_pick();
     if (chosen == MONO_SRC_NONE) {
         klog(LOG_WARN, "time", "Monotonic clock: no source available");
