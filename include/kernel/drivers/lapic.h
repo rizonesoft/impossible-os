@@ -139,12 +139,40 @@ int lapic_send_sipi(uint8_t target_apic_id, uint8_t vector_page, struct smp_wait
 /* Calibrate the LAPIC timer via a 3-tier waterfall:
  *   Tier 1: MSR/CPUID (instant, no PIT) -- Hyper-V MSR, VMware/KVM
  *           CPUID 0x40000010, Intel CPUID 0x15 core-crystal rate
- *   Tier 2: HPET / ACPI PM Timer measurement (10ms window, no PIT)
- *   Tier 3: PIT channel 2 (10ms, only if PCAT_COMPAT && !HW_REDUCED)
+ *   Tier 2: HPET / ACPI PM Timer measurement (three 5 ms readings, no PIT)
+ *   Tier 3: PIT channel 2 (three 5 ms readings, only if PCAT_COMPAT && !HW_REDUCED)
  * Every tier's value passes a plausibility range check before success.
  * On total failure ticks_per_ms stays 0 and the timer HAL halts or
  * falls back to the PIT -- no guessed frequency ever drives the tick. */
 void lapic_timer_calibrate(void);
+
+/* The last resort of a machine that would halt for want of a tick: measure
+ * against the TSC, at the rate the loader gave it. Returns 1 with a rate. A
+ * loader that had no PM timer took its rate from UEFI Stall, which may run
+ * long, so the tick may run slow by as much. */
+int lapic_timer_calibrate_tsc(void);
+
+/* What a LAPIC rate is measured with. `restart` starts the LAPIC timer from
+ * 0xFFFFFFFF, `count` reads it counting down, and `ref` reads a counter that
+ * counts up at `ref_hz` within `ref_mask`. `cycles` are those of the TSC since the
+ * restart, which runs at `cyc_min` to `cyc_max` of them per ms: it bounds a reading
+ * and tells a wrap of the reference. `wrapped` is for a reference too short for
+ * that, which knows itself that it wrapped since the restart. */
+struct lapic_cal_source {
+    void     (*restart)(void *ctx);
+    uint32_t (*count)(void *ctx);
+    uint64_t (*ref)(void *ctx);
+    uint64_t (*cycles)(void *ctx);
+    int      (*wrapped)(void *ctx);
+    void      *ctx;
+    uint64_t   ref_hz;
+    uint64_t   ref_mask;
+    uint64_t   cyc_min, cyc_max;
+};
+
+/* LAPIC timer counts per ms: the median of three tight readings in a row that agree,
+ * 0 = no rate. A pause of the host only has a reading taken again. */
+uint32_t lapic_cal_rate(const struct lapic_cal_source *src);
 
 /* Start the LAPIC timer in periodic mode at the given frequency (Hz)
  * on LAPIC_TIMER_VECTOR. Uses the calibrated frequency from

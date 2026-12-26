@@ -1281,7 +1281,7 @@ Expose per-thread scheduler metrics as a readable VFS file -- class, priority, v
 
 **Release:** 1
 
-Calibration itself is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration); this section turns its rates into the scheduler tick. Fall back to the Hyper-V synthetic timer on Gen 2 VMs where HPET is absent.
+Calibration itself is owned by `02-kernel-core/TODO-08` sections 23 (the LAPIC timer) and 25 (the TSC); this section turns its rates into the scheduler tick. Fall back to the Hyper-V synthetic timer on Gen 2 VMs where HPET is absent.
 
 **Files:** `src/kernel/drivers/lapic.c`, `include/kernel/drivers/lapic.h`, `src/kernel/sched/sched.c`
 

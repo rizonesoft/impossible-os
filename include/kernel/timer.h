@@ -190,3 +190,8 @@ int timer_set_tick_hz(uint32_t new_hz);
  * calibrates the LAPIC timer via 3-tier waterfall, and assigns g_system_timer.
  * Must be called AFTER lapic_init()/ioapic_init() and BEFORE boot_splash_init(). */
 void timer_hal_init(void);
+
+/* 1 when a hardware counter moves within COUNTER_STILL_READS reads. The slowest,
+ * the PM timer, moves in every read; firmware can still name one that is off. */
+#define COUNTER_STILL_READS 1000u
+int counter_advances(uint32_t (*read)(void));

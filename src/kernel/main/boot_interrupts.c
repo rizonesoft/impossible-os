@@ -62,6 +62,7 @@ uint64_t boot_test_fb_refusal_digest;
 #include "kernel/acpi.h"
 #include "kernel/drivers/lapic.h"
 #include "kernel/drivers/ioapic.h"
+#include "kernel/drivers/hpet.h"
 #include "kernel/boot_splash.h"
 #include "kernel/boot_init.h"
 #include "kernel/boot_load_status.h"
@@ -321,6 +322,10 @@ void boot_phase1(void)
          * power gating downstream). */
         kernel_subsystem_apply_load_state(SUBSYS_ACPI,
             acpi_rc == 0 ? BOOT_LOAD_LOADED : BOOT_LOAD_FAILED);
+        /* The LAPIC timer is measured with the HPET and the clock may run on
+         * it. After a refused table there is no address to trust. */
+        if (acpi_rc == 0)
+            hpet_init();
         /* Arm the ACPI WDAT hardware watchdog now that ACPI is parsed; no-op
          * (HW_WD_NONE) when no usable WDAT exists, e.g. QEMU. */
         hw_watchdog_init();

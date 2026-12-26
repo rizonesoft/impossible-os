@@ -459,7 +459,7 @@ Smoke (KVM, 2026-05-03) shows a consistent ~1s gap between `sched: Task N ("cmd.
 
 **Release:** later
 
-> Calibration is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration). Build only what it does not cover; never a second calibration.
+> Calibration is owned by `02-kernel-core/TODO-08` sections 23 (the LAPIC timer) and 25 (the TSC). Build only what it does not cover; never a second calibration.
 
 Smoke logs across boots show TSC frequency reported as 7056 MHz, 4939 MHz, 5000 MHz on the same physical i5-11600K host. Hyper-V re-derives the TSC scale on each VM start; Linux 6.x logs a single canonical value because it pins TSC freq from CPUID 0x15/0x16 once at boot. Impossible OS uses `lapic: Tier 1: Hyper-V MSR 0x40000023` which returns the runtime-current scale, not a CPUID-pinned value. Downstream consumers (sys_uptime, KUSD QpcFreq, perf counters) cache whatever they got first; if a future TSC-freq refresh pulls a different value mid-boot, time-since-boot would jump.
 
@@ -471,7 +471,7 @@ Smoke logs across boots show TSC frequency reported as 7056 MHz, 4939 MHz, 5000 
 - [ ] Add a one-time post-init self-check: re-read MSR 0x40000023 and compare against the latched value; if it drifted by > 1%, log LOG_WARN with both values for triage.
   -
   - Final validation only across real hypervisor restarts and bare-metal Intel.
-- [ ] CPUID 0x15/0x16 fallback: when the hypervisor MSR is absent (bare metal Intel Tier 1), pin to CPUID 0x15 ratio + 0x16 base which Linux trusts as authoritative.
+- [ ] CPUID 0x15/0x16 fallback: when the hypervisor MSR is absent (bare metal Intel Tier 1), take the rate from CPUID 0x15 where the crystal rate is given; leaf 0x16 is only near it and is not used (`02-kernel-core/TODO-08` section 25).
   -
   - Final validation only across real hypervisor restarts and bare-metal Intel.
 - [ ] Boot-health.json (§2) records the latched TSC freq + the source (Hyper-V MSR / CPUID 0x15 / PIT / HPET) so operator triage can spot when a hypervisor reset confused the calibration.

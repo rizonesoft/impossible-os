@@ -259,8 +259,9 @@ int platform_has_apic_freq_msr(void)
         cpuid(0x00, &eax, &ebx, &ecx, &edx);
         if (eax >= 0x15) {
             cpuid(0x15, &eax, &ebx, &ecx, &edx);
-            /* If EAX and EBX are non-zero, crystal clock ratio is available */
-            if (eax != 0 && ebx != 0)
+            /* The APIC timer runs at the crystal rate in ECX, which some
+             * CPUs leave 0. Same rule as cal_try_cpuid_15h(). */
+            if (eax != 0 && ebx != 0 && ecx != 0)
                 return 1;
         }
         return 0;

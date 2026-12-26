@@ -443,6 +443,7 @@ Allocate virtually contiguous memory from scattered physical frames. For large k
   - 2026-12-21: the boot matrix leg `map:tcg-96M` failed its wallpaper decode (3601 frames in one run) when the test kernel grew 14 frames; the second time this leg broke this way (Q85)
   - Last green matrix `80687e3db`, first red `27d025982` (both 2026-12-21; the registry recovery commits between them); done when `map:tcg-96M` passes again
   - 2026-12-22: it still fails, with 36 MiB free but no run of 3601 frames; the IXFS journal holds about 136 frames more from the mount on
+  - 2026-12-26: it fails on every run, at `1c5786a78` too: `[FAIL] IMG: PMM alloc failed for 14745601 bytes (3601 frames)`, then `wallpaper: failed to decode`
   - Test: with free memory split so that no run of 1 MiB is left, a large wallpaper decodes and the accessibility tree starts, and both give every frame back
 - [ ] Commit: `"mm: vmalloc -- virtual contiguous allocator, scattered PMM frames"`
 

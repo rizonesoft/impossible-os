@@ -82,8 +82,9 @@ title: "TODO-08 -- Time & FILETIME Management"
 | 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)                          | §5, §11             |  [ ]   |
 | 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                 | §5                  |  [ ]   |
 | 💎  |  22   | Every processor starts when the loader measured no TSC rate                      | §2                  |  [x]   |
-| ⭐  |  23   | Accurate timer calibration: two boot snapshots, one published rate               | §2, §4, §22         |  [ ]   |
+| ⭐  |  23   | Accurate timer calibration: the LAPIC timer, measured over the time that passed  | §2, §4, §22         |  [/]   |
 | 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped | §22                 |  [x]   |
+| ⭐  |  25   | Accurate timer calibration: one TSC rate from two boot snapshots                 | §23                 |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -763,32 +764,52 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 > **Spawned-by:** root
 
-> **User impact:** The clock is right on every machine, a busy or paused virtual machine cannot skew it, and it costs no boot time (operator, 2026-12-10).
+> **User impact:** The tick runs at its right speed on every machine, and a busy or paused virtual machine cannot skew it.
 
-The one owner of timer calibration. Today one sample is divided by a nominal 10 ms, so a paused virtual machine skews the tick; one host reported 4939, 5000 and 7056 MHz on three boots (`01-boot-platform/TODO-29` section 16). An earlier repair inside another section added case after case until it could halt the boot, so this one removes cases instead.
+The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-boot-snapshots), which has the TSC. This section has the LAPIC timer, which drives the tick, and the reference clocks it is measured with. One sample used to be divided by a nominal 10 ms, so a paused virtual machine skewed the tick; one host reported 4939, 5000 and 7056 MHz on three boots (`01-boot-platform/TODO-29` section 16). An earlier repair inside another section added case after case until it could halt the boot, so this one removes cases instead.
 
-The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the reference clock together once early in boot and once at the end of Phase 2. The boot work in between, 300 ms or more, is the measuring time. Windows waits for its calibration and Linux corrects its clock a second after boot; this does neither, and the published rate never changes afterwards.
+**Files:** `src/kernel/acpi.c`, `src/kernel/cpuid_platform.c`, `src/kernel/drivers/hpet.c`, `src/kernel/drivers/lapic.c`, `src/kernel/main/boot_interrupts.c`, `src/kernel/main/boot_storage.c`, `src/kernel/time/mono_clock.c`, `src/kernel/timer.c`
 
-**Files:** `src/kernel/drivers/hpet.c`, `src/kernel/drivers/lapic.c`, `src/kernel/acpi.c`, `src/kernel/time/mono_clock.c`, `src/kernel/boot_timing.c`
-
-- [ ] Start HPET right after `acpi_init()` in Phase 1 and use that one driver everywhere; remove the private mapping in `cal_try_hpet()`, which leaks
+- [x] Start HPET right after `acpi_init()` in Phase 1 and use that one driver everywhere; remove the private mapping in `cal_try_hpet()`, which leaks
   - Refuse an HPET or PM timer that does not advance, and mask by its real width (32-bit HPET, 24-bit PM timer)
-- [ ] Measure the TSC from the two snapshots and publish it once, before `mono_clock_init()`; every user of the rate reads that one value
-  - A snapshot whose reads are not tight is taken again; under 200 ms between them waits for the rest; longer than 2 s uses HPET, or the last snapshot that cannot have wrapped
-- [ ] Measure the LAPIC timer over the time that really passed; take a sample again when its two ends are not tight, and keep the median of three
+- [x] Measure the LAPIC timer over the time that really passed; take a sample again when its two ends are not tight, and keep the median of three that agree
   - Seen 2026-12-22 on a busy host: one boot calibrated to 1070 MHz where others gave 1001 and 1004, its tick ran about 7% slow, and `ap_bringup: TSC rate from the tick` failed
-  - Seen in the boot matrix on a busy host (2026-12-26): `map:late-ap` read 120 ms and `map:abandon-ap` 130 ms for 150 polls of 1 ms, where 140 is the least; other boots of the same image read 160 to 230 ms.
-  - A stalled host only makes that window longer, so one of the two rates was wrong. Done when the matrix keeps both legs green on a busy host with the bound as it is, and the boot log prints both rates.
   - `ap_bringup: TSC rate from the tick` refused two of four pushes that day, but not for this: under TCG the loader's rate was within 0.06% of the PM timer's, and the host delivered ticks late. The test now judges a reading by the PM timer.
   - Under KVM the rate itself was wrong (2026-12-26, load 20): one boot took 5261 MHz for a 1000 MHz timer, its tick ran five times slow and `pressure_timer_res` failed. `cal_try_hpet()` divides by the 10 ms it asked for, not the time that passed.
-  - A draft that divides by the time that passed, keeps the median of three and has a simulated-clock test is in `.claude/state/lapic-calibration-2026-12-26.patch`; it gave 1000 MHz on both busy boots tried.
-- [ ] Use a rate the hypervisor or CPUID declares only where it is exact: check the leaf exists, never mix up TSC and LAPIC rates, and drop the approximate CPUID `0x16` guess
-  - Order: hypervisor, then the two snapshots, then CPUID `0x15`, then the loader; log any two that differ by more than 0.1%
-- [ ] Before halting for want of a LAPIC rate, measure it against the TSC; keep the PIT fallback as it is
-- [ ] `smp_init()` takes its rate from the same snapshots, and `smp_measure_tick_rate()` goes: ticks a hypervisor replays after a pause read it low -> XREF: section 24
-- [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
+- [x] Take the LAPIC rate from CPUID only where it is exact: leaf `0x15` with its crystal rate given, on bare metal; drop the approximate leaf `0x16` guess
+  - `platform_has_apic_freq_msr()` follows the same rule
+  - A hypervisor's LAPIC timer has a rate of its own (KVM: 1 GHz), so the crystal rate a guest reads in leaf `0x15` is not its timer's
+- [x] Before halting for want of a LAPIC rate, measure it against the TSC; keep the PIT fallback as it is
+- [x] Commit: `"time: the LAPIC timer is measured over the time that passed"`
 
-**Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
+**Test checkpoint:** Unit tests over a simulated clock cover a pause at any read, the wraps of all three references and a stopped one. On KVM with a busy host, ten boots calibrate within 1% of the PM timer's rate.
+
+- [x] A missing TSC rate makes reference wraps indistinguishable from short samples
+  - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:774-775`
+  - Recommendation: Require an independent bound on elapsed time before accepting a wrapping reference, including when the loader rate is zero. Reject ambiguous samples and exercise repeated full-wrap pauses with no loader rate.
+  - Fixed: the PIT reports its own wrap by its output bit; for a longer reference the TSC bounds the time, at the slowest rate the loader may give when it gave none. Tests: a pause of one wrap at every read, three wraps in a row.
+- [x] The tightest rejected sample can still have an arbitrarily large endpoint error
+  - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:775-778`
+  - Recommendation: Make endpoint uncertainty a hard acceptance bound. Return no rate when the required good samples cannot be collected, then try the next reference. Test all 16 attempts with loose endpoints and assert that no rejected rate is published.
+  - Fixed: the end gap is a hard bound of 16/1024. A loose reading only lengthens the next one, and with no three good readings the next reference runs.
+- [x] The last-resort TSC measurement inherits systematic loader error
+  - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:781`
+  - Recommendation: Define which loader rate sources and TSC stability guarantees qualify for LAPIC calibration. Carry or obtain that qualification at the fallback boundary and test a plausible but systematically inflated loader rate. Explicitly define the degraded boot outcome when no trustworthy rate remains.
+  - Decided: the boot goes on with a warning that names the rate and says the tick may run slow, since the other outcome is a halt. The rate must lie in the 100 MHz to 10 GHz the loader promises. Reversal: one call in `timer_hal_init()`.
+- [x] The proposed regression threshold does not establish the section's 1% checkpoint
+  - P3, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:784`
+  - Recommendation: Specify a ten-boot KVM check that requires a valid independent PM measurement on every counted boot and compares the logged rates against 1%. Keep the broader regression tolerance separate if needed.
+  - Done 2026-12-26 on KVM at load 8 to 16: ten boots, each with its own PM timer measurement, 0.02% to 0.37% apart. The suite's own check is 3%.
+
+> **Test runner:** `bash scripts/test.sh SUITE=x86`: the `irq_timer` calibration suites pass on KVM and TCG. `LAPIC rate holds` compares the hardware on KVM only: on TCG the PIT ticks, and it skips.
+
+> **Notes:**
+> - Shipped: one measurement, `lapic_cal_rate()`, for the HPET, the PM timer, the PIT and the TSC, tested over a simulated clock.
+> - The HPET driver starts in Phase 1, as a counter only: legacy routing left on by firmware would take IRQ 0 from the PIT.
+> - `counter_advances()` keeps a dead HPET or PM timer out of the calibration and the clock.
+> - With the better ones switched off in turn, the PM timer and the PIT measured a KVM boot within 0.2%; the TSC, the last resort, within 1.1%.
+> - Docs: [Interrupt Architecture and Timers](../../docs/boot/interrupt-timer-architecture.md).
+> - Scope: the TSC's own rate is section 25's.
 
 ---
 
@@ -796,13 +817,13 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 
 > **Spawned-by:** section 22 (review)
 
-> **User impact:** None left here: the one finding still in the code is section 23's.
+> **User impact:** None left here: the one finding still in the code is section 25's.
 
 Section 22 (Every Processor Starts) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] Replayed PIT interrupts can shorten both protocol minimums
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:445-456`
-  - Answered: the tick is the PIT only where the LAPIC timer would not calibrate; [section 23](#23-accurate-timer-calibration) removes the measurement, the one sound fix (item: "`smp_init()` takes its rate from the same snapshots").
+  - Answered: the tick is the PIT only where the LAPIC timer would not calibrate; [section 25](#25-one-tsc-rate-from-two-boot-snapshots) removes the measurement, the one sound fix (item: "`smp_init()` takes its rate from the same snapshots").
 - [x] The header says a measured rate reads at most a quarter high; with the PIT margin it is a quarter and a thousandth
   - P3, reconciliation pass at `efc04c177`, `include/kernel/smp.h:154-156`
 - [x] A legal low reading revokes a responsive AP before its deadline
@@ -815,6 +836,32 @@ Section 22 (Every Processor Starts) stopped its review chain (the spiral detecto
 > **Verified:** 2026-12-10 | all section items [x] | code changed here: one header comment; build OK | section 22's suite and matrix stand
 
 > **Quality reviewed:** 2026-12-10 | no Codex pass: a comment, and findings section 22's passes read fixed (performance and reconciliation at `efc04c177`) or section 23 owns
+
+---
+
+## 25. One TSC Rate From Two Boot Snapshots
+
+**Release:** 1
+
+> **Spawned-by:** §23 (split)
+
+> **User impact:** The clock is right on every machine and costs no boot time (operator, 2026-12-10).
+
+The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the reference clock together once early in boot and once at the end of Phase 2. The boot work in between, 300 ms or more, is the measuring time. Windows waits for its calibration and Linux corrects its clock a second after boot; this does neither, and the published rate never changes afterwards. [Section 23](#23-accurate-timer-calibration) has the LAPIC timer and starts the HPET early.
+
+**Files:** `src/kernel/time/mono_clock.c`, `src/kernel/boot_timing.c`, `src/kernel/smp/smp.c`
+
+- [ ] Measure the TSC from the two snapshots and publish it once, before `mono_clock_init()`; every user of the rate reads that one value
+  - A snapshot whose reads are not tight is taken again; under 200 ms between them waits for the rest; longer than 2 s uses HPET, or the last snapshot that cannot have wrapped
+- [ ] Use a rate the hypervisor or CPUID declares only where it is exact, and check that the leaf exists (`cpuid15_tsc_freq()` does not)
+  - Order: hypervisor, then the two snapshots, then CPUID `0x15`, then the loader; log any two that differ by more than 0.1%
+- [ ] `smp_init()` takes its rate from the same snapshots, and `smp_measure_tick_rate()` goes: ticks a hypervisor replays after a pause read it low -> XREF: section 24
+- [ ] The boot matrix keeps `map:late-ap` and `map:abandon-ap` green on a busy host with the bound as it is, and the boot log prints both rates
+  - Seen in the boot matrix on a busy host (2026-12-26): `map:late-ap` read 120 ms and `map:abandon-ap` 130 ms for 150 polls of 1 ms, where 140 is the least; other boots of the same image read 160 to 230 ms.
+  - A stalled host only makes that window longer, so one of the two rates was wrong.
+- [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
+
+**Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
 
 ---
 

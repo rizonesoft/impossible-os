@@ -11,6 +11,7 @@
 #include "kernel/boot_timing.h"
 #include "kernel/drivers/lapic.h"
 #include "kernel/drivers/hpet.h"
+#include "kernel/timer.h"
 #include "kernel/acpi.h"
 #include "kernel/smp.h"
 #include "kernel/klog.h"
@@ -203,6 +204,11 @@ uint64_t mono_tsc_hz(void)
     return s_desc[MONO_SRC_TSC].freq_hz;
 }
 
+static uint32_t mono_hpet_low(void)
+{
+    return (uint32_t)hpet_read_counter();
+}
+
 void mono_clock_init(void)
 {
     static const uint32_t k_priority[] = {
@@ -230,8 +236,9 @@ void mono_clock_init(void)
             mono_desc_set(MONO_SRC_TSC, freq, 1000000000ULL, freq);
     }
 
-    /* HPET main counter. */
-    if (hpet_available()) {
+    /* HPET main counter. Looked at again, as is the PM timer: one that stopped
+     * since its driver started would stop the time. */
+    if (hpet_available() && counter_advances(mono_hpet_low)) {
         uint64_t freq = hpet_frequency_hz();
         if (freq > 0)
             mono_desc_set(MONO_SRC_HPET, freq, 1000000000ULL, freq);
@@ -244,7 +251,7 @@ void mono_clock_init(void)
      * fully initialize the epoch snapshot under the seqlock + a release fence
      * BEFORE s_active_src is published below, so a concurrent ISR/AP reader
      * never observes a BSS-zero epoch. */
-    if (acpi_get_pmtimer_port() != 0) {
+    if (acpi_get_pmtimer_port() != 0 && counter_advances(acpi_pmtimer_read_value)) {
         extern uint64_t uptime_ns(void);
         uint64_t base_ns = uptime_ns();
         uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : PMTMR_24BIT_MASK;

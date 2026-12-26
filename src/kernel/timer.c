@@ -598,6 +598,16 @@ void timer_hal_resume(void)
     spin_unlock_irqrestore(&s_timer_mode_lock, irqf);
 }
 
+int counter_advances(uint32_t (*read)(void))
+{
+    uint32_t first = read(), i;
+
+    for (i = 0; i < COUNTER_STILL_READS; i++)
+        if (read() != first)
+            return 1;
+    return 0;
+}
+
 void timer_hal_init(void)
 {
     platform_detect();
@@ -631,8 +641,10 @@ void timer_hal_init(void)
                      g_system_timer->name);
                 return;
             }
-            boot_halt("timer: LAPIC calibration failed and no usable PIT "
-                      "fallback -- no trustworthy tick source");
+            /* A tick that may run slow boots; the halt is for no rate at all. */
+            if (!lapic_timer_calibrate_tsc())
+                boot_halt("timer: LAPIC calibration failed and no usable PIT "
+                          "fallback -- no trustworthy tick source");
         }
 
         lapic_timer_init(100);     /* 100 Hz periodic mode */

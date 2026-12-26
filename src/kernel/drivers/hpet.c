@@ -9,6 +9,7 @@
 #include "kernel/acpi.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/klog.h"
+#include "kernel/timer.h"
 
 /* HPET register offsets */
 #define HPET_CAP_REG    0x000   /* General Capabilities (64-bit) */
@@ -20,6 +21,9 @@
 
 /* Configuration bits */
 #define HPET_ENABLE_CNF 0x01    /* Enable main counter */
+#define HPET_LEG_RT_CNF 0x02    /* timers 0 and 1 take over IRQ 0 and 8 */
+#define HPET_TIMER_CFG(n)  (0x100u + 0x20u * (n))
+#define HPET_TN_INT_ENB 0x04    /* the comparator raises its interrupt */
 
 #define HPET_EPOCH_STALE (1ull << 24)    /* counts: 1/256 of a 32-bit wrap, 0.17 s at 100 MHz */
 
@@ -45,6 +49,21 @@ static inline uint64_t hpet_rd64(uint32_t offset)
 static inline void hpet_wr32(uint32_t offset, uint32_t val)
 {
     *(volatile uint32_t *)(s_base + offset) = val;
+}
+
+static uint32_t hpet_raw32(void)
+{
+    return hpet_rd32(HPET_COUNTER);
+}
+
+void hpet_counter_only(volatile uint8_t *regs)
+{
+    volatile uint32_t *cfg = (volatile uint32_t *)(regs + HPET_CFG_REG);
+    uint32_t timers = ((*(volatile uint32_t *)(regs + HPET_CAP_REG) >> 8) & 0x1Fu) + 1u, i;
+
+    *cfg &= ~(uint32_t)(HPET_ENABLE_CNF | HPET_LEG_RT_CNF);
+    for (i = 0; i < timers; i++)
+        *(volatile uint32_t *)(regs + HPET_TIMER_CFG(i)) &= ~(uint32_t)HPET_TN_INT_ENB;
 }
 
 /* ---- Init ---------------------------------------------------------------- */
@@ -104,7 +123,16 @@ int hpet_init(void)
     s_freq_hz = 1000000000000000ULL / s_period_fs;
 
     /* Enable the main counter */
+    hpet_counter_only(s_base);
     hpet_wr32(HPET_CFG_REG, hpet_rd32(HPET_CFG_REG) | HPET_ENABLE_CNF);
+
+    if (!counter_advances(hpet_raw32)) {
+        klog(LOG_WARN, "hpet", "HPET: the counter stands still, not used");
+        hpet_counter_only(s_base);
+        vmm_unmap_mmio((void *)s_base, 4096);
+        s_base = (volatile uint8_t *)0;
+        return -1;
+    }
 
     s_wide = (cap & HPET_CAP_64BIT) != 0;
     s_extended = hpet_rd32(HPET_COUNTER);
@@ -130,6 +158,11 @@ uint64_t hpet_frequency_hz(void)
     return s_available ? s_freq_hz : 0;
 }
 
+uint64_t hpet_counter_mask(void)
+{
+    return s_wide ? ~0ull : 0xFFFFFFFFull;
+}
+
 uint64_t hpet_extend(uint64_t last, uint32_t raw)
 {
     return last + (uint32_t)(raw - (uint32_t)last);
@@ -152,11 +185,6 @@ uint64_t hpet_count_from(uint64_t *epoch, uint32_t (*raw)(void), int publish)
         /* The epoch moved while the counter was read. A reader held up there for a whole wrap
          * has a count that is one short, so it reads again. */
     }
-}
-
-static uint32_t hpet_raw32(void)
-{
-    return hpet_rd32(HPET_COUNTER);
 }
 
 uint64_t hpet_read_counter(void)

@@ -28,6 +28,7 @@
 #include "kernel/printk.h"
 #include "kernel/fs/fat32.h"
 #include "kernel/irq.h"
+#include "kernel/timer.h"      /* counter_advances */
 #include "kernel/drivers/pic.h"
 #include "kernel/drivers/ioapic.h"
 #include "kernel/smp.h"
@@ -1300,6 +1301,11 @@ static int acpi_init_inner(void)
     /* The loader's own rule, X_PM_TMR_BLK first: both ends then use one timer or none. */
     if (!boot_fadt_pm_timer((const unsigned char *)fadt, fadt->header.length, &s_pmtimer_port, &s_pmtimer_bits))
         s_pmtimer_port = s_pmtimer_bits = 0;
+    /* A clock on a timer that stands still would never move. */
+    if (s_pmtimer_port != 0 && !counter_advances(acpi_pmtimer_read_value)) {
+        klog(LOG_WARN, "acpi", "PM timer at port 0x%x stands still, not used", (uint64_t)s_pmtimer_port);
+        s_pmtimer_port = s_pmtimer_bits = 0;
+    }
 
     /* Extract PM1a control block port. A legacy System-I/O address must fit in
      * 16 bits: narrowing a malformed value such as 0x10000 to uint16_t yields

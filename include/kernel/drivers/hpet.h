@@ -10,15 +10,23 @@
 
 #include "kernel/types.h"
 
-/* Initialize HPET: map MMIO, read capabilities, enable counter.
- * Returns 0 on success, -1 if HPET is absent or non-functional. */
+/* Initialize HPET: map MMIO, read capabilities, enable counter. Phase 1, once,
+ * after acpi_init(). Returns 0 on success, -1 if HPET is absent or its counter
+ * does not work. */
 int hpet_init(void);
+
+/* Stop the HPET at `regs` and take every interrupt from it. Firmware may leave
+ * legacy routing on, and the PIT then has no IRQ 0. */
+void hpet_counter_only(volatile uint8_t *regs);
 
 /* Returns 1 if HPET was successfully initialized. */
 int hpet_available(void);
 
 /* Returns HPET frequency in Hz (0 if not available). */
 uint64_t hpet_frequency_hz(void);
+
+/* The bits the hardware counter has: 32 or 64. */
+uint64_t hpet_counter_mask(void);
 
 /* Read the HPET main counter value (64-bit, monotonically increasing). A 32-bit
  * counter wraps in 43 s at 100 MHz; its wraps are counted as long as
