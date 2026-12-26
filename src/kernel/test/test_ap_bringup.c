@@ -191,15 +191,26 @@ static void test_cross_cpu_wait_always_ends(void)
     {
         int was = mono_clock_source_stopped(MONO_SRC_TSC);
 
-        /* The TSC is refused long after smp_init(), which measured nothing. */
+        uint64_t rate;
+
+        /* The TSC is refused after the start, also where smp_init() had measured its rate
+         * against the tick. */
         mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+        rate = smp_test_set_tick_rate(2000000000ull);
+        TEST_ASSERT_EQ(smp_ticks(1000u), 0ull, "a refused TSC has no rate, one from the tick included");
         smp_wait_begin(&w, 2u);
         TEST_ASSERT(!smp_wait_over(&w), "a TSC refused after the start does not end a wait at its first look");
         TEST_ASSERT_EQ(tlb_shootdown(MM_HHDM_BASE, 1u), 0, "and a shootdown still reaches the other CPUs");
+        (void)smp_test_set_tick_rate(rate);
         mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
     }
-    smp_wait_begin(&w, 2000u);
-    TEST_ASSERT_EQ(w.budget, smp_ticks(2000u), "a wait lasts the time asked");
+    /* A counter that steps back behind the start of the wait. */
+    s_wait_tsc = 5u;
+    s_wait_step = 0;
+    w = (smp_wait_t){ wait_fake_tsc, 10u, 100u, 10u, 0, 50u };
+    TEST_ASSERT_EQ(wait_looks(&w), 50u, "a counter that steps back does not end it at once");
+    smp_wait_set(&w, 2000u, 3000000000ull);
+    TEST_ASSERT_EQ(w.budget, 6000000ull, "a wait lasts the time asked");
     TEST_ASSERT_EQ(w.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");
 }
 
@@ -219,7 +230,7 @@ static void test_pick_tsc_hz(void)
     TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0), 0ull, "nothing measured: no guess");
     TEST_ASSERT_EQ(smp_delay_hz(0, 3 * g, 1), 3 * g, "a delay trusts the loader on an invariant TSC");
     TEST_ASSERT_EQ(smp_delay_hz(0, 3 * g, 0), 0ull, "and no rate on one that may speed up");
-    if (smp_cpu_count() > 1)
+    if (smp_cpu_count() > 1 && !mono_clock_source_stopped(MONO_SRC_TSC))
         TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
 }
 

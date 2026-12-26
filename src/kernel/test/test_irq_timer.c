@@ -327,11 +327,20 @@ static uint64_t test_stopped_counter(void)
     return 12345u;
 }
 
+static uint64_t s_back_tsc;
+static uint64_t test_backward_counter(void)
+{
+    return --s_back_tsc;
+}
+
 /* A counter that stops unnoticed does not hold an interrupts-off sleep. */
 static void test_sleep_poll_span_is_bounded(void)
 {
     TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_stopped_counter, 1000u, 5000u),
                    (uint64_t)(int64_t)-1, "a stopped counter ends the wait after its reads");
+    s_back_tsc = 100000u;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_backward_counter, 1000u, 5000u),
+                   (uint64_t)(int64_t)-1, "and one that steps back does not end it at once");
     TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_stopped_counter, 0u, 0u), 0ull, "nothing to wait for");
 }
 

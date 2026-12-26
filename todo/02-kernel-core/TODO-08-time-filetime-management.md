@@ -917,6 +917,10 @@ Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a cou
   - P1, plan pass at `b1dd7e180`, `src/kernel/smp/smp.c:478-504`
   - Fixed: a wait that has no rate counts looks alone (`smp_wait_set()`); before, its budget was 0 cycles and it was over at the first look. The test refuses the TSC after the start: without the fix a shootdown to the second CPU timed out, with it the CPU answers
 
+- [x] SMP resurrects a refused TSC through its tick-derived rate
+  - P2, plan pass at `28f23b3d4`, `src/kernel/smp/smp.c:450-455`
+  - Fixed: a refused TSC has no rate for a wait, the one measured against the tick included, and `smp_init()` does not measure it. A wait takes the signed time since its start, so a counter that steps back ends neither a processor wait nor an interrupts-off sleep early. A boot with the TSC refused from the start brings both processors up
+
 ---
 
 ## 24. Review follow-up: Every Processor Starts

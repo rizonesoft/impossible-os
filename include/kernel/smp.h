@@ -200,6 +200,8 @@ int smp_wait_over(smp_wait_t *w);       /* stays over */
 /* Waits begun on `cpu` read a stopped counter and end after `looks` of it;
  * looks 0 ends that. */
 void smp_wait_test_freeze(uint32_t cpu, uint32_t looks);
+/* The rate smp_init() measured against the tick; returns the one before. */
+uint64_t smp_test_set_tick_rate(uint64_t hz);
 #endif
 
 #define AP_CANARY_MAGIC        0xDEADC0DE

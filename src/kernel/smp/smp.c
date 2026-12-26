@@ -449,8 +449,12 @@ static uint64_t s_tick_tsc_hz;
 
 static uint64_t smp_tsc_hz(void)
 {
-    uint64_t hz = smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq());
+    uint64_t hz;
 
+    /* Refused for this boot: the rate measured against the tick is no way back. */
+    if (mono_clock_source_stopped(MONO_SRC_TSC))
+        return 0;
+    hz = smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq());
     return hz ? hz : s_tick_tsc_hz;
 }
 
@@ -466,6 +470,14 @@ static uint32_t s_test_still_looks;
 static uint64_t smp_test_still_tsc(void)
 {
     return 1u;
+}
+
+uint64_t smp_test_set_tick_rate(uint64_t hz)
+{
+    uint64_t was = s_tick_tsc_hz;
+
+    s_tick_tsc_hz = hz;
+    return was;
 }
 
 void smp_wait_test_freeze(uint32_t cpu, uint32_t looks)
@@ -509,18 +521,20 @@ void smp_wait_begin(smp_wait_t *w, uint32_t us)
 int smp_wait_over(smp_wait_t *w)
 {
     uint64_t now;
+    int64_t elapsed;
 
     if (w->still >= w->still_max)       /* given up already: a counter that runs again reopens nothing */
         return 1;
     now = w->now();
-    /* An elapsed difference, so that a counter wrap ends nothing early. */
-    if (now - w->start >= w->budget) {
+    /* A signed difference: neither a wrap nor a step back ends the wait early. */
+    elapsed = (int64_t)(now - w->start);
+    if (elapsed >= 0 && (uint64_t)elapsed >= w->budget) {
         w->still = w->still_max;
         return 1;
     }
     /* Only a counter that gets further is running: one that jumps between two
      * values changes at every look and would never end the wait. */
-    if (now - w->start > w->last - w->start) {
+    if (elapsed > (int64_t)(w->last - w->start)) {
         w->last = now;
         w->still = 0;
         return 0;
@@ -1075,8 +1089,9 @@ void smp_init(void)
 #endif
 
     cpu_count = acpi_get_cpu_count();
-    /* Every cross-CPU wait needs a rate. Interrupts are on and the tick runs. */
-    if (cpu_count > 1 && smp_tsc_hz() == 0) {
+    /* A cross-CPU wait ends by time only with a rate. Interrupts are on and the
+     * tick runs. A refused TSC gets none: those waits count their looks. */
+    if (cpu_count > 1 && smp_tsc_hz() == 0 && !mono_clock_source_stopped(MONO_SRC_TSC)) {
         s_tick_tsc_hz = smp_measure_tick_rate(mono_tsc_raw, SMP_TICK_BUDGET);
         klog(LOG_INFO, "smp", "TSC rate measured against the tick: %u MHz at most, 1 ms is %u cycles",
              s_tick_tsc_hz / 1000000u, smp_ticks(1000));

@@ -85,7 +85,8 @@ int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads)
 {
     uint64_t start = now();
 
-    while (now() - start < span) {
+    /* Signed: a counter that steps back has not passed the span. */
+    while ((int64_t)(now() - start) < (int64_t)span) {
         if (reads-- == 0)
             return -1;
         __asm__ volatile("pause");
@@ -97,7 +98,10 @@ static void sleep_ms_polled(uint32_t ms)
 {
     uint64_t span = (uint64_t)ms * 1000000ULL;
 
-    switch (sleep_poll_counter_now()) {
+    /* One reading of the rate: refused between two, it would end the sleep at once. */
+    uint64_t tsc_hz = boot_timing_tsc_freq();
+
+    switch (sleep_poll_counter(mono_clock_source_id(), pm_timer_usable(), tsc_hz)) {
     case SLEEP_POLL_MONO_TSC:
         (void)sleep_poll_span(mono_ns, span, (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
         return;
@@ -122,7 +126,7 @@ static void sleep_ms_polled(uint32_t ms)
         return;
     }
     case SLEEP_POLL_TSC:
-        (void)sleep_poll_span(sleep_rdtsc, (uint64_t)ms * (boot_timing_tsc_freq() / 1000u),
+        (void)sleep_poll_span(sleep_rdtsc, (uint64_t)ms * (tsc_hz / 1000u),
                               (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
         return;
     default:
