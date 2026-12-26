@@ -440,7 +440,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive                                              | none       |     5 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals                                                | none       |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                                                    | none       |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |   102 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums                                                | none       |   104 |
 | [ ]  | `D05 T06 §16` | File Data Moves in Runs                                                                              | none       |     9 |
 | [ ]  | `D00 T02 §10` | CLAUDE.md and the Run's Skills Keep the Rules, History Moves                                         | none       |     7 |
 | [ ]  | `D00 T12 §17` | A Completion Review Compares With the Strongest Competitor                                           | none       |     5 |
@@ -526,7 +526,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                                            | operator   |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                                             | none       |     4 |
 | [ ]  | `D08 T01 §12` | Art Import Kind, Five Sources                                                                        | none       |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                                        | none       |    12 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                                        | none       |    13 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                                    | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Pinned Art                                                        | none       |    12 |
 | [ ]  | `D08 T01 §23` | The Sound Sets in the Image                                                                          | none       |     5 |

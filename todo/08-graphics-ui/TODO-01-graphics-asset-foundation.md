@@ -504,6 +504,11 @@ The art left this repository at OS commit `75c468c32` on 2026-11-25 ([brand spli
 - [ ] Pull the five sources (`--pull <source>`, §12) so the mapped destinations become the imported copies
   - A hand edit of OS art then fails Check 42 and is made in the repository that owns the file
   - `resources/logo.svg` and `gh-pages/logo.svg` are derived from the imported logo by the site build, never copied by hand
+- [ ] The image carries the icons of 20, 40, 60 and 80 px, so a 16 px icon is sharp at 125 and 250 percent: the one picked there is the 20 and the 40
+  - **Requested-by:** impossible/icons 1798252597441798-02f2d0 (commit `91043215cd56`: a drawing of its own at 20 px for each of the 129 icons, and `icons/color/{20,40,60,80}/`)
+  - The size list is fixed in four places without them: `tools/irespack.c:98`, `scripts/convert-icons.sh:21`, `scripts/site/build.py:2269` and `docs/design/icons.md`; `icon_store.c` holds 16 sizes, so 13 fit
+  - Ask lane `impossible/icons` to add the four sizes to the pack list of `contract/os.json`; the pin that has them is the one to take
+  - Test: the packed file holds the 13 sizes, and the icon store gives the 20 px picture for 20 and the 40 px one for 40, not a scaled 24 or 48
 - [ ] Split `docs/design/icons.md` into the interface half, which stays, and links to Impossible Icons' `docs/` for the art
   - Stays: names, provider, the SVG profile, tokens, sizes, rendering, and how a name is wired into the shell
   - Goes: the grid, light, small-size rules and drawings to Impossible Icons; the palette and the drawing rules every product shares to Impossible Brand

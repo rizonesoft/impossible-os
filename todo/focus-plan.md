@@ -76,7 +76,7 @@ The registry, IXFS and FAT32 sections that keep the last good state through a cu
 | [ ]  | `D02 T35 §12` | Review follow-up: The Cost of Saving and Loading a Hive           | none  |     5 |
 | [ ]  | `D02 T35 §11` | Review follow-up 2: Two Alternating Registry Journals             | none  |     7 |
 | [ ]  | `D02 T35 §8`  | One-Shot Entropy Values Leave No Copy on the Disk                 | none  |     5 |
-| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |   102 |
+| [/]  | `D05 T06 §1`  | Crash Safety: the Redo Journal and Metadata Checksums             | none  |   104 |
 | [ ]  | `D05 T06 §16` | File Data Moves in Runs                                           | none  |     9 |
 | [ ]  | `D00 T02 §10` | CLAUDE.md and the Run's Skills Keep the Rules, History Moves      | none  |     7 |
 | [ ]  | `D00 T12 §17` | A Completion Review Compares With the Strongest Competitor        | none  |     5 |
@@ -208,7 +208,7 @@ The shell modelled on Windows 11 (Q122). Its art comes from five repositories, e
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                           | operator   |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                            | none       |     4 |
 | [ ]  | `D08 T01 §12` | Art Import Kind, Five Sources                                                       | none       |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    12 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    13 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                   | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Pinned Art                                       | none       |    12 |
 | [ ]  | `D08 T01 §23` | The Sound Sets in the Image                                                         | none       |     5 |
@@ -530,4 +530,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=e8b376d8fa18c15145c324045100934c31f88c098b17fac8d04ec4fb4b63a4d4 -->
+<!-- track: end sha256=1c7484e83f246738ed2277a505eadea8e9f88ca1e947940998588145c9ea3f33 -->

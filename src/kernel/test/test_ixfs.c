@@ -5120,6 +5120,69 @@ static void test_ixfs_one_bad_block(void)
     TEST_ASSERT(refused >= 12u && refused < 40u, "and only what stands on the disk once stops a mount");
 }
 
+/* The test disk with sectors of a whole block. */
+static int ixfs_mc_read_wide(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    return ixfs_mc_read(lba * 8u, count * 8u, buf, data);
+}
+
+static int ixfs_mc_write_wide(uint64_t lba, uint32_t count, const void *buf, void *data)
+{
+    return ixfs_mc_write(lba * 8u, count * 8u, buf, data);
+}
+
+/* A damaged journal is judged in few requests, on disks with sectors of 512 bytes and of a block: a record that
+ * does not read is asked for four times and not again, and the descriptor only when the record does not tell. */
+static void test_ixfs_damaged_journal_is_judged_once(void)
+{
+    static const struct { uint32_t owed, block, bad, asks; int says; } row[] = {
+        { 1u, 0u, 1u, 6u, IXFS_JR_WAITS },      /* the record does not read: four, and the descriptor twice */
+        { 1u, 1u, 1u, 8u, IXFS_JR_WAITS },      /* its descriptor: both records, and the transaction four times */
+        { 1u, 0u, 0u, 6u, IXFS_JR_WAITS },      /* the record is damaged: both, and the descriptor */
+        { 0u, 1u, 1u, 8u, IXFS_JR_REFUSED },    /* the same with the commit in its place: the older record tells */
+    };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_faults f = { .vol = (struct ixfs_volume *)vol_mem, .disk = (uint8_t *)disk,
+                             .before = (uint8_t *)before, .after = (uint8_t *)after };
+    const struct ixfs_superblock *sb = (const struct ixfs_superblock *)after;
+    uint32_t wide, i, at;
+    int ok;
+
+    __builtin_memset(vol_mem, 0, sizeof(struct ixfs_volume));
+    TEST_KLOG_SUPPRESS("ixfs");
+    ok = ixfs_faults_begin(&f);
+    TEST_ASSERT(ok, "a volume, and one more commit");
+    if (!ok)
+        return;
+    for (wide = 0; wide < 2u; wide++)
+        for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+            f.owed = row[i].owed;
+            ixfs_faults_reset(&f);
+            f.d.sector_size = wide ? IXFS_BLOCK_SIZE : 512u;
+            f.d.sector_count = (uint64_t)f.m.blocks * (wide ? 1u : 8u);
+            f.d.read = wide ? ixfs_mc_read_wide : ixfs_mc_read;
+            f.d.write = wide ? ixfs_mc_write_wide : ixfs_mc_write;
+            f.vol->dev = &f.d;
+            __builtin_memcpy(&f.vol->sb, f.disk, sizeof(f.vol->sb));
+            at = ixfs_journal_area(sb, sb->s_journal_seq) + row[i].block;
+            if (row[i].bad)
+                f.m.bad_block = at;
+            else
+                f.disk[(uint64_t)at * IXFS_BLOCK_SIZE + 12u] ^= 1u;
+            TEST_ASSERT_EQ(ixfs_journal_recover(f.vol, 1, (struct ixfs_superblock *)0), row[i].says,
+                           "whether a commit may be there alone");
+            TEST_ASSERT_EQ(f.m.asks, row[i].asks, "in no more requests than that takes");
+            TEST_ASSERT_EQ(f.m.writes, 0u, "and nothing is written");
+        }
+    f.owed = 0;
+    ixfs_faults_reset(&f);
+    f.vol->dev = (struct blkdev *)0;
+    ixfs_mc_release(f.vol);
+}
+
 /* One wrong bit anywhere in the superblock, its version and its label included: it is not mounted, by a check that
  * wrote nothing, so no commit is hidden behind a version without a journal. */
 static void test_ixfs_damaged_superblock_is_refused(void)
@@ -12498,6 +12561,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: the checksum table is read in runs",
                             test_ixfs_checksum_table_read_in_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: one bad block costs no commit", test_ixfs_one_bad_block, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a damaged journal is judged in few requests",
+                            test_ixfs_damaged_journal_is_judged_once, TEST_CAT_FS);
     test_suite_register_cat("IXFS: two faults at once break no promise", test_ixfs_two_faults_at_once, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a failed read hides no damage", test_ixfs_a_failed_read_hides_no_damage,
                             TEST_CAT_FS);

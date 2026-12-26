@@ -510,14 +510,18 @@ static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_
     return IXFS_JR_REPLAYED;
 }
 
-/* ixfs_commit_waits, of the disk. */
-static int ixfs_journal_waits(struct ixfs_volume *vol, uint8_t *rec, uint8_t *desc, uint8_t *again)
+/* Whether a commit may be in the damaged journal alone. REC is the record of the waiting area, or null; BUF
+ * and AGAIN take a block each: a read fills whole sectors of the device. */
+static int ixfs_journal_waits(struct ixfs_volume *vol, const struct ixfs_journal_record *rec, uint8_t *buf,
+                              uint8_t *again)
 {
-    const uint32_t at = ixfs_journal_area(&vol->sb, vol->sb.s_journal_seq + 1u);
-    const int r = ixfs_disk_read_twice(vol, at, rec, again), d = ixfs_disk_read_twice(vol, at + 1u, desc, again);
+    const uint32_t at = ixfs_journal_area(&vol->sb, ixfs_waiting_area(&vol->sb)) + 1u;
+    const int waits = ixfs_record_waits(&vol->sb, rec, ixfs_crc32c);
 
-    return ixfs_commit_waits(&vol->sb, r == 0 ? (const struct ixfs_journal_record *)rec : 0,
-                             d == 0 ? (const struct ixfs_journal_desc *)desc : 0, ixfs_crc32c);
+    if (waits >= 0)
+        return waits;
+    return ixfs_desc_waits(&vol->sb, ixfs_disk_read_twice(vol, at, buf, again) == 0 ?
+                                         (const struct ixfs_journal_desc *)buf : 0);
 }
 
 /* Find the last commit and finish it (with `replay`; without, only say whether
@@ -530,17 +534,21 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
     uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *again = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *mem;
-    uint32_t area;
+    const uint32_t first = ixfs_waiting_area(&vol->sb);
+    uint32_t i, area, got = 0;
     int rc = IXFS_JR_WAITS;
 
     if (!buf || !again)
         goto out;
     rc = IXFS_JR_REFUSED;
-    for (area = 0; area < 2u; area++) {
+    /* The area a commit may wait in first: after a failure its record decides, and is not asked for again. */
+    for (i = 0; i < 2u; i++) {
+        area = first ^ i;
         /* A record read once as it was two commits ago would hide the last commit. */
         if (ixfs_disk_read_twice(vol, ixfs_journal_area(&vol->sb, area), buf, again) != 0)
             goto out;
         __builtin_memcpy(&rec[area], buf, sizeof(rec[area]));
+        got++;
     }
     if (ixfs_journal_last(&vol->sb, rec, ixfs_crc32c, &last) != 0)
         goto out;
@@ -557,7 +565,7 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
         __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
     pmm_free_run(mem, last->jr_count + 1u);
 out:
-    if (rc == IXFS_JR_REFUSED && ixfs_journal_waits(vol, buf, (uint8_t *)rec, again))
+    if (rc == IXFS_JR_REFUSED && ixfs_journal_waits(vol, got ? &rec[first] : 0, buf, again))
         rc = IXFS_JR_WAITS;
     if (again)
         kfree(again);

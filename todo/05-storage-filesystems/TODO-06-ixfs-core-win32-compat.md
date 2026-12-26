@@ -84,7 +84,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - **Two journal areas in turn.** Transaction `n` uses area `n & 1`: a commit record in one 512-byte sector, a descriptor (volume serial, number, each target and its CRC32C), then the whole blocks. The order is new data, descriptor and blocks, device flush, commit record, device flush, blocks in place. The superblock is in every transaction.
 - **An area's size** is every bitmap block of the volume, their checksum block, and 64 more (16 on a volume under 32 MiB). No single operation needs more, and neither does a mount repair that touches every group.
 - **Recovery** runs before the bitmap is read, and never guesses. A sector is written whole or not at all, so a commit record that fails its checksum is damage and not a cut. The higher of the two numbers is the last commit, because the area it is not in is the only one ever written over. Its descriptor and blocks must all agree, and are written where they differ.
-- **When recovery refuses.** A read error in either area, a damaged record, a damaged last transaction, or a superblock with a higher number than both: nothing is replayed or written. The mount is refused when a commit may be in the journal alone (Q189), and is read-only when none waits there (`ixfs_commit_waits`). The older transaction is never used instead.
+- **When recovery refuses.** A read error in either area, a damaged record, a damaged last transaction, or a superblock with a higher number than both: nothing is replayed or written. The mount is refused when a commit may be in the journal alone (Q189), and is read-only when none waits there (`ixfs_record_waits`, `ixfs_desc_waits`). The older transaction is never used instead.
 - **Failures.** A write that fails before the commit record leaves everything owed, for the next try. A device flush that fails makes the volume read-only: the device may have dropped earlier writes, and a later flush that works says nothing about those. A failure of the commit record or its flush makes the volume read-only. A failure in place after the commit makes it read-only too, with nothing lost: the journal holds it.
 - **Room.** A commit runs before an operation that might not fit, before one that needs blocks the last commit still calls used, at a flush, at shutdown, and about every 5 seconds. Every write is split into parts that fit, new data and overwrites alike; each part is whole or absent after a crash.
 - **Mount repairs commit first.** The bitmap rule holds only when the committed bitmap covers every block a file owns, so what the mount check marks used is committed before the volume is writable; if that fails it stays read-only.
@@ -311,6 +311,8 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
   - P3, reconciliation pass at `3678338e5`, `src/kernel/test/test_ixfs.c:5020-5135`
 - [x] Fault-model documentation and TODO record contradict earlier paragraphs in the same files
   - P3, reconciliation pass at `3678338e5`, `docs/storage/ixfs-core.md:11-26`
+- [x] The refusal check read a whole device sector into a buffer of 1 KiB on a disk with sectors of 4,096 bytes (performance pass at `0d9d3e628`, P1)
+- [x] A journal record that does not read is asked for four times in a recovery, not eight, and the descriptor only when the record does not tell (performance pass at `0d9d3e628`, P2; `IXFS: a damaged journal is judged in few requests`)
 
 ---
 

@@ -170,19 +170,33 @@ static int proof_transaction(const ixfs_vol_t *vol, uint32_t block, void *buf, v
     return ixfs_transaction_sound(&vol->sb, arg, buf, crc32c);
 }
 
+/* Whether a commit may be in the damaged journal alone. REC is the record of the waiting area, or null. */
+static int commit_waits(const ixfs_vol_t *vol, const struct ixfs_journal_record *rec)
+{
+    const int waits = ixfs_record_waits(&vol->sb, rec, crc32c);
+    struct ixfs_journal_desc desc = {0};
+
+    if (waits >= 0)
+        return waits;
+    return ixfs_desc_waits(&vol->sb, read_head(vol, ixfs_journal_area(&vol->sb, ixfs_waiting_area(&vol->sb)) + 1u,
+                                               &desc) == 0 ? &desc : NULL);
+}
+
 /* Load the last recorded transaction, by the kernel's rules (ixfs_disk.h). 0 when there is none or
- * it is loaded, -1 when the journal is damaged: then nothing of it is used. */
+ * it is loaded, 1 when the journal is damaged and no commit waits in it, -1 when one may: then nothing of it
+ * is used. */
 static int load_last_transaction(ixfs_vol_t *vol)
 {
+    const uint32_t first = ixfs_waiting_area(&vol->sb);
     struct ixfs_journal_record rec[2];
     const struct ixfs_journal_record *last;
     uint8_t *mem;
 
-    for (uint32_t i = 0; i < 2u; i++)
-        if (read_head(vol, ixfs_journal_area(&vol->sb, i), &rec[i]) != 0)
-            return -1;
+    for (uint32_t i = 0; i < 2u; i++)       /* the area a commit may wait in first: its record decides */
+        if (read_head(vol, ixfs_journal_area(&vol->sb, first ^ i), &rec[first ^ i]) != 0)
+            return commit_waits(vol, i ? &rec[first] : NULL) ? -1 : 1;
     if (ixfs_journal_last(&vol->sb, rec, crc32c, &last) != 0)
-        return -1;
+        return commit_waits(vol, &rec[first]) ? -1 : 1;
     if (!last)
         return 0;
     mem = malloc((size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE);
@@ -192,23 +206,12 @@ static int load_last_transaction(ixfs_vol_t *vol)
                     (size_t)(last->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, 0, proof_transaction,
                     &rec[last - rec]) != 0) {
         free(mem);
-        return -1;
+        return commit_waits(vol, &rec[first]) ? -1 : 1;
     }
     vol->txn = mem;
     vol->txn_count = last->jr_count;
     memcpy(&vol->sb, mem + (size_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(vol->sb));
     return 0;
-}
-
-/* ixfs_commit_waits, of the disk. */
-static int commit_waits(const ixfs_vol_t *vol)
-{
-    const uint32_t at = ixfs_journal_area(&vol->sb, vol->sb.s_journal_seq + 1u);
-    struct ixfs_journal_record rec;
-    struct ixfs_journal_desc desc = {0};
-    const int r = read_head(vol, at, &rec), d = read_head(vol, at + 1u, &desc);
-
-    return ixfs_commit_waits(&vol->sb, r == 0 ? &rec : NULL, d == 0 ? &desc : NULL, crc32c);
 }
 
 /* A load of the checksum table: what is known of each of its blocks. */
@@ -361,7 +364,7 @@ ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk)
         const int journal = load_last_transaction(vol);
         int sums;
 
-        if (journal != 0 && commit_waits(vol)) {
+        if (journal < 0) {
             fprintf(stderr, "ixfs: the journal is damaged, and a commit may be in it alone: the volume is not read\n");
             ixfs_close(vol);
             return NULL;

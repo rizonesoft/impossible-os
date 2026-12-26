@@ -419,20 +419,29 @@ static inline int ixfs_journal_last(const struct ixfs_superblock *sb, const stru
 }
 
 /* Of a journal whose last transaction cannot be used: whether a commit may be in it that is not in its place.
- * A commit's superblock goes to its place last and carries its number, so only a higher one can wait, in the
- * area of the number after sb's. REC and DESC are that area's record and the start of its descriptor, null when
- * they do not read. The descriptor is on the disk before the record is written, so an older one says that no
- * newer record ever was; so does an empty record in an area no commit was in yet (each has one from commit 2
- * on). What cannot be told counts as waiting. */
-static inline int ixfs_commit_waits(const struct ixfs_superblock *sb, const struct ixfs_journal_record *rec,
-                                    const struct ixfs_journal_desc *desc, ixfs_crc_fn crc)
+ * A commit's superblock goes to its place last and carries its number, so only a higher one can wait, in this
+ * area. REC is the area's record, or null when it does not read. -1: the record does not tell, and the start
+ * of the descriptor, the block after it, has to (ixfs_desc_waits). */
+static inline uint32_t ixfs_waiting_area(const struct ixfs_superblock *sb)
 {
-    const int state = rec ? ixfs_record_state(sb, rec, (sb->s_journal_seq + 1u) & 1u, crc) : IXFS_REC_BAD;
+    return (sb->s_journal_seq + 1u) & 1u;
+}
+
+static inline int ixfs_record_waits(const struct ixfs_superblock *sb, const struct ixfs_journal_record *rec,
+                                    ixfs_crc_fn crc)
+{
+    const int state = rec ? ixfs_record_state(sb, rec, ixfs_waiting_area(sb), crc) : IXFS_REC_BAD;
 
     if (state == IXFS_REC_OK)
         return rec->jr_seq > sb->s_journal_seq;
-    if (state == IXFS_REC_NONE && sb->s_journal_seq < 2u)
-        return 0;
+    /* No commit was in this area yet: each has one from commit 2 on. */
+    return state == IXFS_REC_NONE && sb->s_journal_seq < 2u ? 0 : -1;
+}
+
+/* The descriptor is on the disk before the record is written, so an older one says that no newer record ever
+ * was. DESC is null when it does not read; what cannot be told counts as waiting. */
+static inline int ixfs_desc_waits(const struct ixfs_superblock *sb, const struct ixfs_journal_desc *desc)
+{
     if (!desc)
         return 1;
     if (desc->jd_magic == IXFS_JOURNAL_DESC_MAGIC)
