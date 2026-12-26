@@ -81,9 +81,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - **One running transaction for each volume.** An operation changes memory only and joins the running transaction when it ends, under the volume lock, so a commit never holds half an operation. What it changes is its own until then: on success its blocks replace the transaction's copies, on a failure they are dropped and the transaction holds what it held before, an earlier operation's write to the same block included.
 - **What goes where.** A block is written in place before the commit only by the operation that allocated it, because nothing on the disk or in the transaction names it yet. Every other write goes into the transaction's own store and reaches its place only after the commit, an overwrite of a block allocated earlier in the same transaction too. The volume keeps the bitmap as of its last commit, and a block that map calls used is not handed out until the next one.
 - **The store is not the cache.** It has 64 slots (16 on a volume under 32 MiB) and one for each block a single operation may change, allocated at mount, and a read looks there first. Bitmap and checksum blocks and the superblock need none: the commit makes them from memory. The 64-block cache then holds only clean blocks and new data written in place, so an eviction can never put uncommitted metadata on the disk.
-- **Two journal areas in turn.** Transaction `n` uses area `n & 1`: a commit record in one 512-byte sector, a descriptor (volume serial, number, each target and its CRC32C), then the whole blocks. The order is new data, descriptor and blocks, device flush, commit record, device flush, blocks in place. The superblock is in every transaction.
+- **Two journal areas in turn.** Transaction `n` uses area `n & 1`: a commit record in one 512-byte sector, a descriptor (volume serial, number, each target and its CRC32C), then the whole blocks. The order is new data, descriptor and blocks, device flush, commit record, device flush, blocks in place, device flush, superblock. The superblock is in every transaction, as its last block.
 - **An area's size** is every bitmap block of the volume, their checksum block, and 64 more (16 on a volume under 32 MiB). No single operation needs more, and neither does a mount repair that touches every group.
-- **Recovery** runs before the bitmap is read, and never guesses. A sector is written whole or not at all, so a commit record that fails its checksum is damage and not a cut. The higher of the two numbers is the last commit, because the area it is not in is the only one ever written over. Its descriptor and blocks must all agree, and are written where they differ.
+- **Recovery** runs before the bitmap is read, and never guesses. A sector is written whole or not at all, so a commit record that fails its checksum is damage and not a cut. The higher of the two numbers is the last commit, because the area it is not in is the only one ever written over. It is owed when the superblock has a lower number, because that block goes to its place last. Then its descriptor and blocks must all agree in two reads in a row, and are written whole.
 - **When recovery refuses.** A read error in either area, a damaged record, a damaged last transaction, or a superblock with a higher number than both: nothing is replayed or written. The mount is refused when a commit may be in the journal alone (Q189), and is read-only when none waits there (`ixfs_record_waits`, `ixfs_desc_waits`). The older transaction is never used instead.
 - **Failures.** A write that fails before the commit record leaves everything owed, for the next try. A device flush that fails makes the volume read-only: the device may have dropped earlier writes, and a later flush that works says nothing about those. A failure of the commit record or its flush makes the volume read-only. A failure in place after the commit makes it read-only too, with nothing lost: the journal holds it.
 - **Room.** A commit runs before an operation that might not fit, before one that needs blocks the last commit still calls used, at a flush, at shutdown, and about every 5 seconds. Every write is split into parts that fit, new data and overwrites alike; each part is whole or absent after a crash.
@@ -322,7 +322,19 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] The superblock's number alone says whether the last commit is owed; no block is compared with its place any more (passes at `f402f9cfd` and `c04aa0e31`, P2 and P3)
   - The superblock is written after a flush of all the others, so an equal number proves them placed. Comparing them made one old read of the journal write a finished commit again, or refuse a device that takes no writes.
   - Tests: `IXFS: an old read of the journal replays nothing`, `IXFS: an owed commit is written whole`; the sweeps of faults leave the superblock for last, as a cut does.
-- [x] Rejected: a commit record that reads as zeros every time (same pass, P1). It is wrong content twice from one place, outside Q189, and the disk of a power cut before that record looks the same
+- [x] Rejected: a commit record that reads as zeros every time (pass at `780df4916`, P1). It is wrong content twice from one place, outside Q189, and the disk of a power cut before that record looks the same
+
+- [x] Host reader overlays the journal over an already-placed commit, hiding worn or corrupted on-disk blocks
+  - P2, reconciliation pass at `2b1b4e41f`, `tools/ixfs-mount/ixfs-core.c:205-239`
+  - Now: a commit in its places is read from there (`test_one_bad_block_costs_what_stands_in_it`).
+- [x] Kernel formatter leaves journal descriptor blocks uncleared, causing false mount refusals on reused disks
+  - P2, reconciliation pass at `2b1b4e41f`, `src/kernel/fs/ixfs/ixfs_format.c:168-174`
+  - Now: a format clears the record and the descriptor of both areas (`IXFS: a format empties the journal`).
+- [x] `ixfs_desc_waits` classifies damaged or erased descriptors as "no commit waiting" instead of waiting
+  - P2, reconciliation pass at `2b1b4e41f`, `include/kernel/fs/ixfs_disk.h:443-451`
+  - Now: only the descriptor of the commit before the last, or none before commit 2, says that nothing waits; the same test holds each case.
+- [x] Section 1 Approach text and rejection bullet in TODO-06 contradict the newest repairs
+  - P3, reconciliation pass at `2b1b4e41f`, `todo/05-storage-filesystems/TODO-06-ixfs-core-win32-compat.md:97-99`
 
 ---
 
@@ -623,6 +635,7 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
   - An append of a whole block clears the buffer just before it replaces every byte of it (`src/kernel/fs/ixfs/ixfs_ops.c:253`).
   - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
 - [ ] Mount reads the allocation bitmap in groups and clears the checksum table only where a block of it does not load
+- [ ] A commit counts and visits changed bitmap blocks by word, not block by block three times (`ixfs_count_owed`, `ixfs_stage`, `ixfs_commit`; performance pass of section 1 at `2b1b4e41f`, P3)
 - [ ] A journal read whose last request fails asks only for that run again, not for the whole transaction (`ixfs_load_transaction`; performance pass of section 1 at `780df4916`, P3)
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 

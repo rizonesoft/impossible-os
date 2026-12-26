@@ -168,10 +168,13 @@ static int ixfs_format_blocks(struct ixfs_volume *vol)
     uint32_t i;
 
     __builtin_memset(vol->blk_buf, 0, IXFS_BLOCK_SIZE);
-    if (ixfs_disk_write(vol, 0, vol->blk_buf) != 0 ||
-        ixfs_disk_write(vol, sb->s_journal_start, vol->blk_buf) != 0 ||
-        ixfs_disk_write(vol, sb->s_journal_start + sb->s_journal_blocks / 2u, vol->blk_buf) != 0 ||
-        blkdev_sync(vol->dev) != 0)
+    if (ixfs_disk_write(vol, 0, vol->blk_buf) != 0)
+        return -1;
+    for (i = 0; i < 2u; i++)        /* each area's record and descriptor: what the disk held before is no commit */
+        if (ixfs_disk_write(vol, ixfs_journal_area(sb, i), vol->blk_buf) != 0 ||
+            ixfs_disk_write(vol, ixfs_journal_area(sb, i) + 1u, vol->blk_buf) != 0)
+            return -1;
+    if (blkdev_sync(vol->dev) != 0)
         return -1;
     for (i = 0; i < sb->s_inode_blocks; i++)
         if (ixfs_zero_block(vol, sb->s_inode_start + i) != 0)

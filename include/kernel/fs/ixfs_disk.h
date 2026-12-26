@@ -438,15 +438,16 @@ static inline int ixfs_record_waits(const struct ixfs_superblock *sb, const stru
     return state == IXFS_REC_NONE && sb->s_journal_seq < 2u ? 0 : -1;
 }
 
-/* The descriptor is on the disk before the record is written, so an older one says that no newer record ever
- * was. DESC is null when it does not read; what cannot be told counts as waiting. */
+/* The descriptor is on the disk before the record is written, so the one of two commits before the next, or none
+ * while no commit was in this area, says that no newer record ever was. DESC is null when it does not read; what
+ * cannot be told counts as waiting. */
 static inline int ixfs_desc_waits(const struct ixfs_superblock *sb, const struct ixfs_journal_desc *desc)
 {
     if (!desc)
         return 1;
     if (desc->jd_magic == IXFS_JOURNAL_DESC_MAGIC)
-        return desc->jd_serial == sb->s_serial && desc->jd_seq > sb->s_journal_seq;
-    return (desc->jd_magic | desc->jd_serial | desc->jd_seq | desc->jd_count) != 0;
+        return desc->jd_serial != sb->s_serial || desc->jd_seq + 1u != sb->s_journal_seq;
+    return sb->s_journal_seq >= 2u || (desc->jd_magic | desc->jd_serial | desc->jd_seq | desc->jd_count) != 0;
 }
 
 /* The superblock in image is this volume's after transaction seq: only what a commit changes may

@@ -34,8 +34,8 @@ typedef int (*ixfs_readdir_cb)(const struct ixfs_dir_entry *de,
 /* --- Volume operations --- */
 
 /* Open and validate an IXFS volume. Returns NULL on failure. Version 3 opens
- * read-only, as its last commit left it: a block the last transaction holds is
- * read from the journal, whether or not it reached its place. */
+ * read-only, as its last commit left it: while the last transaction is
+ * not in its places, its blocks are read from the journal. */
 ixfs_vol_t *ixfs_open(ixfs_disk_ctx_t *disk);
 
 /* Close a volume (frees the vol struct, does NOT close the disk ctx) */

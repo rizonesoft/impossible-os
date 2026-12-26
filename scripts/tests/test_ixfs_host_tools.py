@@ -423,6 +423,11 @@ class HostReader(unittest.TestCase):
         self.assertGreater(ended, 3)
         self.assertEqual(waits, 6)      # both records, the descriptor and three blocks
         self.assertEqual(path.read_bytes(), bytes(image))
+        path.write_bytes(self.placed(self.committed()))
+        for block in (self.sb[TABLE], self.sb[INODE_START], root):
+            with self.subTest(placed=block):    # the journal has a copy, and does not hide it
+                _, r = self.judged(path, EIO=f"{block * BLOCK}+{BLOCK}")
+                self.assertTrue(r.returncode or r.stderr)
 
     def test_two_faults_at_once_are_said_or_cost_nothing(self):
         """Two reads that go wrong, or one and a block that never reads. A place that gives the same wrong content twice

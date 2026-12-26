@@ -199,9 +199,9 @@ static int commit_waits(const ixfs_vol_t *vol, const struct ixfs_journal_record 
                                                &desc) == 0 ? &desc : NULL);
 }
 
-/* Load the last recorded transaction, by the kernel's rules (ixfs_disk.h). 0 when there is none or
- * it is loaded, 1 when the journal is damaged and no commit waits in it, -1 when one may: then nothing of it
- * is used. */
+/* Load the last recorded transaction while it is owed, by the kernel's rules (ixfs_disk.h): in its places it is
+ * read from there, so that a block which is damaged there shows. 0 when none is owed or it is loaded, 1 when the
+ * journal is damaged and no commit waits in it, -1 when one may: then nothing of it is used. */
 static int load_last_transaction(ixfs_vol_t *vol)
 {
     const uint32_t first = ixfs_waiting_area(&vol->sb);
@@ -228,7 +228,7 @@ static int load_last_transaction(ixfs_vol_t *vol)
                                &t) != 0)
         rc = commit_waits(vol, &rec[first]) ? -1 : 1;
     free(t.held);
-    if (rc != 0) {
+    if (rc != 0 || last->jr_seq == vol->sb.s_journal_seq) {
         free(mem);
         return rc;
     }
