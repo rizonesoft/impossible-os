@@ -9,6 +9,7 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "kernel/boot_info.h"
 
 /* Initialize HPET: map MMIO, read capabilities, enable counter. Phase 1, once,
  * after acpi_init(). Returns 0 on success, -1 if HPET is absent or its counter
@@ -18,6 +19,12 @@ int hpet_init(void);
 /* Stop the HPET at `regs` and take every interrupt from it. Firmware may leave
  * legacy routing on, and the PIT then has no IRQ 0. */
 void hpet_counter_only(volatile uint8_t *regs);
+
+/* 1 when the page at `phys` overlaps memory in the boot memory map. */
+int hpet_addr_in_ram(uint64_t phys, const struct boot_mmap_entry *map, uint32_t count);
+
+/* 1 when the first register read is that of an HPET. */
+int hpet_id_valid(uint32_t id);
 
 /* Returns 1 if HPET was successfully initialized. */
 int hpet_available(void);

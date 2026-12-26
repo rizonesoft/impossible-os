@@ -570,6 +570,27 @@ static void test_mono_stopped_clock_is_replaced(void)
     TEST_ASSERT_EQ(mono_clock_source_id(), first, "and the test leaves the clock as it was");
 }
 
+static uint32_t dead_counter(void)
+{
+    return 7u;
+}
+
+/* A PM timer that stops during calibration is out of the waits at once, not
+ * only when the clock starts. */
+static void test_mono_dead_counter_not_waited_on(void)
+{
+    int had = mono_clock_source_stopped(MONO_SRC_PMTMR), found;
+
+    mono_clock_test_mark_stopped(MONO_SRC_PMTMR, 0);
+    mono_clock_check_counter(MONO_SRC_PMTMR, dead_counter);
+    found = mono_clock_source_stopped(MONO_SRC_PMTMR);
+    TEST_ASSERT(sleep_poll_counter_now() != SLEEP_POLL_PM, "no wait reads a dead PM timer");
+    mono_clock_test_mark_stopped(MONO_SRC_PMTMR, had);
+    TEST_ASSERT_EQ(found, 1, "a counter that stands still is marked");
+    mono_clock_refuse(MONO_SRC_NONE);
+    TEST_ASSERT_EQ(mono_clock_source_stopped(MONO_SRC_NONE), 0, "a reference that is no clock refuses none");
+}
+
 /* A counter found dead before the clock starts is never picked, and with all of
  * them dead the timer tick is the clock, also where that tick is the PIT's. */
 static void test_mono_pick_skips_dead_counters(void)
@@ -985,6 +1006,8 @@ void test_register_time(void)
                             test_set_system_time_invalidates_ntp, TEST_CAT_SCHED);
     test_suite_register_cat("time: a clock that stops is replaced",
                             test_mono_stopped_clock_is_replaced, TEST_CAT_SCHED);
+    test_suite_register_cat("time: a dead counter is not waited on",
+                            test_mono_dead_counter_not_waited_on, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not the clock",
                             test_mono_pick_skips_dead_counters, TEST_CAT_SCHED);
     test_suite_register_cat("time: clocksource watchdog drift ppm classify",

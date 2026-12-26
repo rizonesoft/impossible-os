@@ -139,8 +139,8 @@ int lapic_send_sipi(uint8_t target_apic_id, uint8_t vector_page, struct smp_wait
 /* Calibrate the LAPIC timer via a 3-tier waterfall:
  *   Tier 1: MSR/CPUID (instant, no PIT) -- Hyper-V MSR, VMware/KVM
  *           CPUID 0x40000010, Intel CPUID 0x15 core-crystal rate
- *   Tier 2: HPET / ACPI PM Timer measurement (three 5 ms readings, no PIT)
- *   Tier 3: PIT channel 2 (three 5 ms readings, only if PCAT_COMPAT && !HW_REDUCED)
+ *   Tier 2: HPET / ACPI PM Timer measurement (five 3 ms readings, no PIT)
+ *   Tier 3: PIT channel 2 (five 3 ms readings, only if PCAT_COMPAT && !HW_REDUCED)
  * Every tier's value passes a plausibility range check before success.
  * On total failure ticks_per_ms stays 0 and the timer HAL halts or
  * falls back to the PIT -- no guessed frequency ever drives the tick. */
@@ -166,11 +166,20 @@ struct lapic_cal_source {
     void      *ctx;
     uint64_t   ref_hz;
     uint64_t   ref_mask;
+    int        dead;                        /* out: the reference stands still */
 };
 
-/* LAPIC timer counts per ms: the median of three tight readings in a row that agree,
- * 0 = no rate. A pause of the host only has a reading taken again. */
-uint32_t lapic_cal_rate(const struct lapic_cal_source *src);
+/* LAPIC timer counts per ms, 0 = no rate: the median of five readings, right
+ * within 1% with any two of them wrong. A pause of the host only has a reading
+ * taken again. */
+uint32_t lapic_cal_rate(struct lapic_cal_source *src);
+
+/* 1 once `status` of PIT channel 2 shows its count loaded, 0 when it never does. */
+int lapic_cal_pit_loaded(uint8_t (*status)(void));
+
+/* Let the PIC's interrupts through this CPU's LAPIC, for a machine whose IOAPIC
+ * does not work: lapic_init() masked the pin they arrive on. */
+void lapic_accept_pic(void);
 
 /* Start the LAPIC timer in periodic mode at the given frequency (Hz)
  * on LAPIC_TIMER_VECTOR. Uses the calibrated frequency from

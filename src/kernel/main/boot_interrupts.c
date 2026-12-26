@@ -37,6 +37,7 @@
 #include "kernel/mm/boot_stack.h"
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/klog.h"
 #include "kernel/gdt.h"
 #include "kernel/idt.h"
@@ -410,6 +411,7 @@ void boot_phase1(void)
     if (!ioapic_available()) {
         if (!g_boot_info.acpi_available || acpi_pcat_compat()) {
             pic_init();
+            lapic_accept_pic();
         } else {
             /* APIC-only platform (PCAT_COMPAT=0) with no working IOAPIC:
              * no controller can route external IRQs and the PIC is
@@ -568,6 +570,7 @@ void boot_phase1(void)
     BOOT_ASSERT(kernel_subsystem_ready(SUBSYS_GDT), "GDT must be ready before timer");
     POST16(POST16_TIMER);
     timer_hal_init();
+    mono_clock_check_counters();
     POST16(POST16_TIMER_OK);
     kernel_subsystem_set_ready(SUBSYS_TIMER, true);
     boot_progress(1, "TIMER", POST16_TIMER_OK);

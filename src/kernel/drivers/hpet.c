@@ -66,6 +66,29 @@ void hpet_counter_only(volatile uint8_t *regs)
         *(volatile uint32_t *)(regs + HPET_TIMER_CFG(i)) &= ~(uint32_t)HPET_TN_INT_ENB;
 }
 
+/* The table's address is firmware's word, and the setup writes there. */
+int hpet_addr_in_ram(uint64_t phys, const struct boot_mmap_entry *map, uint32_t count)
+{
+    uint32_t i;
+
+    for (i = 0; i < count; i++) {
+        uint32_t type = map[i].uefi_memory_type;
+
+        if (type == UEFI_MMAP_RESERVED || type == UEFI_MMAP_MMIO || type == UEFI_MMAP_MMIO_PORT)
+            continue;
+        if (map[i].base_addr >= phys ? map[i].base_addr - phys < 4096u && map[i].length != 0
+                                     : phys - map[i].base_addr < map[i].length)
+            return 1;
+    }
+    return 0;
+}
+
+/* The specification never gives revision 0; an absent device reads all ones. */
+int hpet_id_valid(uint32_t id)
+{
+    return id != 0xFFFFFFFFu && (id & 0xFFu) != 0;
+}
+
 /* ---- Init ---------------------------------------------------------------- */
 
 int hpet_init(void)
@@ -89,6 +112,11 @@ int hpet_init(void)
         return -1;
     }
 
+    if (hpet_addr_in_ram(hpet_phys, g_boot_info.mmap, g_boot_info.mmap_count)) {
+        klog(LOG_WARN, "hpet", "HPET: address 0x%p is memory, not a device", hpet_phys);
+        return -1;
+    }
+
     /* Map 4 KiB as UC -- HPET MMIO through WB pages causes MCE */
     s_base = (volatile uint8_t *)vmm_map_mmio_uc(hpet_phys, 4096);
     if (!s_base) {
@@ -99,7 +127,7 @@ int hpet_init(void)
     /* Probe: reject non-functional hardware */
     {
         uint32_t probe = hpet_rd32(HPET_CAP_REG);
-        if (probe == 0xFFFFFFFF || probe == 0x00000000) {
+        if (!hpet_id_valid(probe)) {
             klog(LOG_WARN, "hpet", "HPET: non-functional (probe=0x%x)",
                  (uint64_t)probe);
             vmm_unmap_mmio((void *)s_base, 4096);

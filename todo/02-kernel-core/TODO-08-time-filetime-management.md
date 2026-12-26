@@ -768,11 +768,24 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-boot-snapshots), which has the TSC. This section has the LAPIC timer, which drives the tick, and the reference clocks it is measured with. One sample used to be divided by a nominal 10 ms, so a paused virtual machine skewed the tick; one host reported 4939, 5000 and 7056 MHz on three boots (`01-boot-platform/TODO-29` section 16). An earlier repair inside another section added case after case until it could halt the boot, so this one removes cases instead.
 
+The measurement survives these faults, and `irq_timer: calibration` runs the whole table over eight references and three LAPIC rates:
+
+| #   | Fault                                                           | How long, how many                                                                           | Outcome                                                                 |
+| --- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 1   | The host takes the CPU                                          | 1 ms to 43 s (each reference's wrap included), at any read, in up to 11 of 16 readings       | Right within 1%                                                         |
+| 2   | One counter stands still or jumps                               | 20 us to 300 ms, the LAPIC timer or the reference, in any 2 of 5 readings, a pause beside it | Right within 1%                                                         |
+| 3   | The reference dies                                              | From the start or at any later time, for good                                                | No rate within 25 ms, and no user of the clock reads it again this boot |
+| 4   | The reference wraps                                             | Anywhere in a reading                                                                        | Right within 1%                                                         |
+| 5   | Registers are slow                                              | Up to 70 us a read                                                                           | Right within 1%; slower gives no rate, within 350 ms                    |
+| 6   | The reference has no usable rate, or the LAPIC timer cannot run | Always                                                                                       | No rate; the next reference runs                                        |
+
+Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a counter that runs steadily at another rate than firmware names (the suite compares the HPET with the PM timer); registers that are slow on a reference that is also dead cost more time, never a wrong rate.
+
 **Files:** `src/kernel/acpi.c`, `src/kernel/cpuid_platform.c`, `src/kernel/drivers/hpet.c`, `src/kernel/drivers/lapic.c`, `src/kernel/main/boot_interrupts.c`, `src/kernel/main/boot_storage.c`, `src/kernel/time/mono_clock.c`, `src/kernel/timer.c`
 
 - [x] Start HPET right after `acpi_init()` in Phase 1 and use that one driver everywhere; remove the private mapping in `cal_try_hpet()`, which leaks
   - Refuse an HPET or PM timer that does not advance, and mask by its real width (32-bit HPET, 24-bit PM timer)
-- [x] Measure the LAPIC timer over the time that really passed; take a sample again when its two ends are not tight, and keep the median of three that agree
+- [x] Measure the LAPIC timer over the time that really passed; take a sample again when its two ends are not tight, and keep the median of five
   - Seen 2026-12-22 on a busy host: one boot calibrated to 1070 MHz where others gave 1001 and 1004, its tick ran about 7% slow, and `ap_bringup: TSC rate from the tick` failed
   - `ap_bringup: TSC rate from the tick` refused two of four pushes that day, but not for this: under TCG the loader's rate was within 0.06% of the PM timer's, and the host delivered ticks late. The test now judges a reading by the PM timer.
   - Under KVM the rate itself was wrong (2026-12-26, load 20): one boot took 5261 MHz for a 1000 MHz timer, its tick ran five times slow and `pressure_timer_res` failed. `cal_try_hpet()` divides by the 10 ms it asked for, not the time that passed.
@@ -791,7 +804,7 @@ The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-
 - [x] The tightest rejected sample can still have an arbitrarily large endpoint error
   - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:775-778`
   - Recommendation: Make endpoint uncertainty a hard acceptance bound. Return no rate when the required good samples cannot be collected, then try the next reference. Test all 16 attempts with loose endpoints and assert that no rejected rate is published.
-  - Fixed: the end gap is a hard bound of 16/1024. After eight readings without a rate they get longer, and with no three good readings the next reference runs.
+  - Fixed: the open ends are at most 1/64 of a reading, which puts its rate within 0.8%. With no five good readings of sixteen the next reference runs.
 - [x] The last-resort TSC measurement inherits systematic loader error
   - P2, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:781`
   - Recommendation: Define which loader rate sources and TSC stability guarantees qualify for LAPIC calibration. Carry or obtain that qualification at the fallback boundary and test a plausible but systematically inflated loader rate. Explicitly define the degraded boot outcome when no trustworthy rate remains.
@@ -799,21 +812,33 @@ The one owner of timer calibration, with [section 25](#25-one-tsc-rate-from-two-
 - [x] The proposed regression threshold does not establish the section's 1% checkpoint
   - P3, plan pass at `1c5786a78`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:784`
   - Recommendation: Specify a ten-boot KVM check that requires a valid independent PM measurement on every counted boot and compares the logged rates against 1%. Keep the broader regression tolerance separate if needed.
-  - Done 2026-12-26 on KVM at load 8 to 16: ten boots, each with its own PM timer measurement, 0.02% to 0.37% apart. The suite's own check is 3%.
+  - Done 2026-12-26 on KVM at load 4 to 13: ten boots, each with its own PM timer measurement, 0.02% to 0.29% apart. The suite's own check is 3%.
+  - Counts per ms at boot and by the PM timer: 999958/999385, 1000014/1002771, 1001066/1003980, 999826/1000384, 999985/999422, 999866/999696, 999986/1001435, 1000086/1000891, 999846/999335, 999894/1001202.
 - [x] Round on `2c2ddc612`: the calibrator trusts nothing but the TSC's range
   - A window that had grown could lose a healthy PM timer, an inflated loader rate hid wraps, and a slow dead counter cost 320 ms. The TSC now only has to run between 100 MHz and 10 GHz, and a dead reference costs one reading.
-  - Three readings have to agree within 0.8%, not 3%: two that were 2.5% low won the vote.
+  - Two readings that were 2.5% low won the vote; the next round replaced the vote.
   - A pause before the first reference read no longer passes for a dead reference (found by the widened sweep).
 - [x] Round on `2c2ddc612`: a machine without the better clocks keeps its time
   - With the PIT as the tick and no counter, the clock had no source and waits never ended; the tick count is now picked (`mono_clock_pick()`), and a dead HPET or PM timer is marked stopped for every wait.
   - The HPET gives IRQ 0 back before anything can refuse it, and a PIT that stands still is not taken as the tick.
+- [x] Round on `90a675a62`: the reading rule is replaced, not repaired
+  - Agreement of three, long readings and a time limit are gone. Each LAPIC read lies between two reads of the reference, and the median of five is right with any two wrong, whichever way.
+  - A dead reference is one that gives the same value 1000 times, not one that is late. The new table found one more fault: a reference that jumps back divided by zero.
+- [x] Round on `90a675a62`: one place refuses a clock
+  - `mono_clock_refuse()`: the calibration, the clock, its fallbacks and every wait ask it. A boot with a dead HPET calibrates by the PM timer and keeps its time by it.
+  - On a PIT tick with no counter the clock started 1.2 s behind and stood still until it caught up; the elapsed time is now read before the tick epoch starts.
+- [x] Round on `90a675a62`: a machine without an IOAPIC gets its tick
+  - The LAPIC setup masks LINT0, the pin of the 8259, and nothing opened it again: such a boot hung. `lapic_accept_pic()` does.
+  - One function takes the PIT, on all three paths, and only when its count moves. The PIT's loading protocol has its own test.
+- [x] Round on `90a675a62`: the HPET setup writes to an HPET only
+  - An address the boot memory map calls memory, or a device without a revision, is refused before the first write.
 
 > **Test runner:** `bash scripts/test.sh SUITE=x86`: the `irq_timer` calibration suites pass on KVM and TCG. `LAPIC rate holds` compares the hardware on KVM only: on TCG the PIT ticks, and it skips.
 
 > **Notes:**
 > - Shipped: one measurement, `lapic_cal_rate()`, for the HPET, the PM timer, the PIT and the TSC, tested over a simulated clock.
 > - The HPET driver starts in Phase 1, as a counter only: legacy routing left on by firmware would take IRQ 0 from the PIT.
-> - `counter_advances()` keeps a dead HPET, PM timer or PIT out of the calibration, the clock and the tick.
+> - `counter_advances()` finds a dead counter, and `mono_clock_refuse()` takes it from the calibration, the clock and every wait.
 > - With the better ones switched off in turn, the PM timer and the PIT measured a KVM boot within 0.2%; the TSC, the last resort, within 1.1%.
 > - Docs: [Interrupt Architecture and Timers](../../docs/boot/interrupt-timer-architecture.md).
 > - Scope: the TSC's own rate is section 25's.

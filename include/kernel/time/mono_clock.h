@@ -26,6 +26,16 @@ void mono_clock_init(void);
  * whichever timer that is. */
 uint32_t mono_clock_pick(void);
 
+/* The one place that takes a clock out of use: the clock, its fallbacks, the
+ * calibration and every wait ask mono_clock_source_stopped(). */
+void mono_clock_refuse(uint32_t src);
+
+/* Mark the HPET and the PM timer stopped if they stand still, for the clock and
+ * for the waits that read them. Boot looks after the calibration, before any
+ * driver waits, and again when the clock starts. */
+void mono_clock_check_counters(void);
+void mono_clock_check_counter(uint32_t src, uint32_t (*read)(void));
+
 /* Read current monotonic time in nanoseconds since boot.
  * Never wraps for ~584 years. */
 uint64_t mono_ns(void);

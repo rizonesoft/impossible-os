@@ -213,6 +213,12 @@ void lapic_eoi(void)
         lapic_write(LAPIC_REG_EOI, 0);
 }
 
+void lapic_accept_pic(void)
+{
+    if (lapic_base)
+        lapic_write(LAPIC_REG_LVT_LINT0, 0x700);    /* ExtINT, not masked */
+}
+
 uint32_t lapic_id(void)
 {
     if (!lapic_base)
@@ -403,15 +409,17 @@ static uint32_t cal_ticks_per_ms = 0;
  * tickless policy). ISR + arm path both touch it: atomic accesses. */
 static volatile uint32_t s_oneshot_armed;
 
-/* A reading covers CAL_MS, and CAL_LONG_MS once CAL_LONG_AFTER of them did not
- * give a rate: a longer one has room for the slower ends of a busy host. */
-#define CAL_MS          5u
-#define CAL_LONG_MS     20u
-#define CAL_LONG_AFTER  8u
-#define CAL_READINGS    3u
+/* The roadmap section "Accurate Timer Calibration" has the table of the faults
+ * this survives. A reading covers CAL_MS, and up to CAL_MOST_MS while its open
+ * ends are over one CAL_OPEN-th of it, which puts its rate within half of that,
+ * 0.8%. With any CAL_READINGS / 2 of the readings wrong the median still lies
+ * between two right ones. */
+#define CAL_MS          3u
+#define CAL_MOST_MS     20u
+#define CAL_VOID_MS     10000u
+#define CAL_READINGS    5u
 #define CAL_TRIES       16u
-#define CAL_LOOSE_MAX   16u             /* of 1024: a rate within 0.8% */
-#define CAL_AGREE       128u            /* and three readings within 0.8% of each other */
+#define CAL_OPEN        64u
 #define CAL_REF_HZ_MIN  1000000ull
 #define CAL_REF_HZ_MAX  4000000000ull   /* a 32-bit count times it fits 64 bits */
 /* The TSC runs somewhere between these. A loader rate outside them is refused. */
@@ -591,91 +599,81 @@ static int cal_try_cpuid_15h(void)
 #include "kernel/boot_init.h"
 #include "kernel/drivers/hpet.h"
 
-/* One reading of the LAPIC timer against a reference counter. The rate is taken
- * over the reference time that really passed, never over the window asked for: a
- * busy host can hold this CPU for 50 ms inside a 5 ms window, and dividing by
- * the window then gave a timer five times its rate and a tick five times slow
- * (2026-12-26). Each end reads the LAPIC before and after the reference,
- * and a reading whose two gaps leave too much of the span open is refused.
+/* One reading of the LAPIC timer against a reference counter. Every read of the
+ * LAPIC lies between two of the reference, so a pause of the host widens a
+ * reading and never falsifies it: dividing by the time asked for once gave a
+ * timer five times its rate (2026-12-26).
  *
- * The TSC only has to run within its bounds. At its slowest it shows every wrap
- * of the reference, and at its fastest that twice the window went by, in which
- * a reference that works has moved.
- * Returns 0 for no reading, -1 for a reference that does not work. */
-static int cal_read_once(const struct lapic_cal_source *src, uint32_t ms, uint32_t *rate)
+ * The TSC only has to run within its bounds: at its slowest it still shows that
+ * the reference may have wrapped, and such a reading is void.
+ * Returns 0 for a void reading, -1 for a reference that stands still. */
+static int cal_read_once(const struct lapic_cal_source *src, uint32_t *rate)
 {
-    uint64_t window = src->ref_hz * ms / 1000u, wrap_ms = src->ref_mask / src->ref_hz * 1000u;
-    uint64_t r0, begun, passed, gaps, span, hz;
-    uint32_t c0a, c0b, c1a, c1b;
-    int late;
+    uint64_t mask = src->ref_mask, wrap_ms = mask / src->ref_hz * 1000u;
+    uint64_t r0a, r0b, ra, rb, passed, gap0, gap, mid2, hz;
+    uint32_t c0, c, still = 0;
 
-    if (!src->restart(src->ctx))
-        return -1;
-    c0a = src->count(src->ctx);
-    r0  = src->ref(src->ctx);
-    c0b = src->count(src->ctx);
-    begun = src->cycles(src->ctx);          /* after r0: a pause before it is no time of the reference */
-    do {
-        /* Looked at before the reference: a pause that outlasts the limit
-         * still ends in a read that shows the time it took. */
-        late = src->cycles(src->ctx) - begun >= CAL_TSC_HZ_MAX / 1000u * ms * 2u;
-        c1a = src->count(src->ctx);
-        passed = (src->ref(src->ctx) - r0) & src->ref_mask;
-        c1b = src->count(src->ctx);
-    } while (passed < window && !late);
-
-    /* Past a wrap the time that passed is not known. */
-    if (src->wrapped ? src->wrapped(src->ctx)
-                     : src->cycles(src->ctx) / (CAL_TSC_HZ_MIN / 1000u) >= wrap_ms)
+    if (src->wrapped || wrap_ms > CAL_VOID_MS)
+        wrap_ms = CAL_VOID_MS;
+    r0a = src->ref(src->ctx);
+    c0  = src->count(src->ctx);
+    r0b = rb = src->ref(src->ctx);
+    gap0 = (r0b - r0a) & mask;
+    for (;;) {
+        ra = rb;
+        c  = src->count(src->ctx);
+        rb = src->ref(src->ctx);
+        still = rb == ra ? still + 1u : 0;
+        if (still >= COUNTER_STILL_READS)
+            return -1;
+        if (src->cycles(src->ctx) / (CAL_TSC_HZ_MIN / 1000u) >= wrap_ms)
+            return 0;
+        passed = (ra - r0b) & mask;
+        gap    = (rb - ra) & mask;
+        /* Over half its range on is a step back. */
+        if (gap0 > mask / 2u || gap > mask / 2u || passed > mask / 2u)
+            return 0;
+        if (passed >= src->ref_hz * CAL_MS / 1000u && gap0 + gap <= passed / CAL_OPEN)
+            break;
+        if (passed >= src->ref_hz * CAL_MOST_MS / 1000u)
+            return 0;
+    }
+    if (src->wrapped && src->wrapped(src->ctx))
         return 0;
-    if (passed < window)
-        return -1;
-    if (passed > ~0ull / 1000u || c1b == 0 || c0b > c0a || c1a >= c0b || c1b > c1a)
+    if (passed > ~0ull / 2000u || c == 0 || c >= c0)
         return 0;                           /* the LAPIC count ran out */
-    span = c0a - c1b;
-    gaps = (uint64_t)(c0a - c0b) + (c1a - c1b);
-    if (gaps * 1024u > span * CAL_LOOSE_MAX)
-        return 0;
-    /* From the middle of one gap to the middle of the other. */
-    hz = (span - gaps / 2u) * src->ref_hz / (passed * 1000u);
+    /* From the middle of one gap to the middle of the other, twice. */
+    mid2 = ((ra - r0a) & mask) + ((rb - r0b) & mask);
+    hz = (uint64_t)(c0 - c) * src->ref_hz / (mid2 * 500u);
     if (hz > CAL_TICKS_PER_MS_MAX || !cal_value_plausible((uint32_t)hz))
         return 0;
     *rate = (uint32_t)hz;
     return 1;
 }
 
-uint32_t lapic_cal_rate(const struct lapic_cal_source *src)
+uint32_t lapic_cal_rate(struct lapic_cal_source *src)
 {
-    uint32_t last[CAL_READINGS], n = 0, try, i;
+    uint32_t sorted[CAL_READINGS], n = 0, try, i;
 
+    src->dead = 0;
     if (src->ref_hz < CAL_REF_HZ_MIN || src->ref_hz > CAL_REF_HZ_MAX)
         return 0;
-    for (try = 0; try < CAL_TRIES; try++) {
-        uint32_t rate = 0, lo, hi, sum;
-        int got = cal_read_once(src, try < CAL_LONG_AFTER ? CAL_MS : CAL_LONG_MS, &rate);
+    for (try = 0; try < CAL_TRIES && n < CAL_READINGS; try++) {
+        uint32_t rate = 0;
+        int got = src->restart(src->ctx) ? cal_read_once(src, &rate) : -1;
 
-        if (got < 0)
+        if (got < 0) {
+            src->dead = 1;
             return 0;
+        }
         if (got == 0)
             continue;
-        /* The newest three have to agree, so that a wrong one passes by
-         * whichever way it is wrong. */
-        last[n++ % CAL_READINGS] = rate;
-        if (n < CAL_READINGS)
-            continue;
-        lo = hi = sum = last[0];
-        for (i = 1; i < CAL_READINGS; i++) {
-            lo = last[i] < lo ? last[i] : lo;
-            hi = last[i] > hi ? last[i] : hi;
-            sum += last[i];
-        }
-        if (hi - lo <= lo / CAL_AGREE)
-            return sum - lo - hi;           /* the median of three */
+        for (i = n++; i > 0 && sorted[i - 1u] > rate; i--)
+            sorted[i] = sorted[i - 1u];
+        sorted[i] = rate;
     }
-    return 0;
+    return n == CAL_READINGS ? sorted[CAL_READINGS / 2u] : 0;
 }
-
-_Static_assert(CAL_READINGS == 3u, "lapic_cal_rate() takes the median of three");
 
 /* The TSC when the reading in progress began. Only the boot CPU calibrates,
  * before the others start. */
@@ -713,15 +711,21 @@ static uint32_t cal_lapic_count(void *ctx)
 }
 
 /* Measure with `src`, whose reference the caller filled in, and store the rate;
- * 0 when there is none. */
-static int cal_measure(struct lapic_cal_source src)
+ * 0 when there is none. `clock` is the clock the reference is, if it is one:
+ * one refused before is not read, and one that stands still is refused. */
+static int cal_measure(struct lapic_cal_source src, uint32_t clock)
 {
+    cal_ticks_per_ms = 0;
+    if (mono_clock_source_stopped(clock))
+        return 0;
     if (!src.restart)
         src.restart = cal_lapic_restart;
     src.count = cal_lapic_count;
     src.cycles = cal_lapic_cycles;
     cal_ticks_per_ms = lapic_cal_rate(&src);
     lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
+    if (src.dead)
+        mono_clock_refuse(clock);
     return cal_ticks_per_ms != 0;
 }
 
@@ -739,7 +743,7 @@ static int cal_try_hpet(void)
 
     if (!hpet_available())
         return 0;
-    if (!cal_measure(src)) {
+    if (!cal_measure(src, MONO_SRC_HPET)) {
         klog(LOG_WARN, "lapic", "Tier 2: HPET gave no LAPIC rate");
         return 0;
     }
@@ -774,7 +778,7 @@ static int cal_try_pmtimer(void)
 
     if (port == 0)
         return 0;
-    if (!cal_measure(src)) {
+    if (!cal_measure(src, MONO_SRC_PMTMR)) {
         klog(LOG_WARN, "lapic", "Tier 2: PM Timer gave no LAPIC rate");
         return 0;
     }
@@ -893,20 +897,29 @@ static int cal_pit_wrapped(void *ctx)
     return (cal_inb(0x61) & 0x20) != 0;
 }
 
-static int cal_pit_restart(void *ctx)
+static uint8_t cal_pit_status(void)
+{
+    cal_outb(0x43, 0xE8);                   /* read back the status of channel 2 */
+    return cal_inb(0x42);
+}
+
+int lapic_cal_pit_loaded(uint8_t (*status)(void))
 {
     uint32_t i;
 
+    for (i = 0; i < COUNTER_STILL_READS; i++)
+        if (!(status() & 0x40))             /* NULL COUNT */
+            return 1;
+    return 0;
+}
+
+static int cal_pit_restart(void *ctx)
+{
     cal_outb(0x43, 0xB0);  /* 10110000: ch2, lobyte/hibyte, mode 0, binary */
     cal_outb(0x42, 0);     /* 0 = 65536 counts */
     cal_outb(0x42, 0);
     /* The count loads on the next clock; until then a latch gives the old one. */
-    for (i = 0; i < COUNTER_STILL_READS; i++) {
-        cal_outb(0x43, 0xE8);               /* read back the status of channel 2 */
-        if (!(cal_inb(0x42) & 0x40))        /* NULL COUNT */
-            return cal_lapic_restart(ctx);
-    }
-    return 0;
+    return lapic_cal_pit_loaded(cal_pit_status) && cal_lapic_restart(ctx);
 }
 
 static int cal_try_pit(void)
@@ -925,7 +938,7 @@ static int cal_try_pit(void)
     /* Speaker output off (bit 1), gate on (bit 0) */
     gate = (uint8_t)((cal_inb(0x61) & 0xFC) | 0x01);
     cal_outb(0x61, gate);
-    ok = cal_measure(src);
+    ok = cal_measure(src, MONO_SRC_NONE);
     cal_outb(0x61, gate & (uint8_t)~0x01);
     if (!ok) {
         klog(LOG_WARN, "lapic", "Tier 3: PIT gave no LAPIC rate");
@@ -951,7 +964,7 @@ int lapic_timer_calibrate_tsc(void)
         .ref = cal_tsc_read, .ref_hz = cal_loader_tsc_hz() / 4u, .ref_mask = ~0ull >> 2,
     };
 
-    if (!lapic_base || !cal_measure(src))
+    if (!lapic_base || !cal_measure(src, MONO_SRC_TSC))
         return 0;
     cal_succeeded = 1;
     klog(LOG_WARN, "lapic",

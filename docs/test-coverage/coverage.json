@@ -1,6 +1,6 @@
 {
-  "total_suites": 4681,
-  "total_assertions": 28818,
+  "total_suites": 4685,
+  "total_assertions": 28826,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -60,7 +60,7 @@
     {"file": "test_highhalf.c", "suites": 17, "assertions": 133},
     {"file": "test_idt.c", "suites": 4, "assertions": 19},
     {"file": "test_ipc.c", "suites": 9, "assertions": 34},
-    {"file": "test_irq_timer.c", "suites": 36, "assertions": 176},
+    {"file": "test_irq_timer.c", "suites": 39, "assertions": 181},
     {"file": "test_ixfs.c", "suites": 150, "assertions": 1738},
     {"file": "test_ixfs_fsck.c", "suites": 18, "assertions": 29},
     {"file": "test_json_builder.c", "suites": 10, "assertions": 23},
@@ -114,7 +114,7 @@
     {"file": "test_storage.c", "suites": 56, "assertions": 376},
     {"file": "test_swap.c", "suites": 1, "assertions": 4},
     {"file": "test_syscall_filter.c", "suites": 8, "assertions": 42},
-    {"file": "test_time.c", "suites": 27, "assertions": 149},
+    {"file": "test_time.c", "suites": 28, "assertions": 152},
     {"file": "test_timer_tick_cb.c", "suites": 5, "assertions": 12},
     {"file": "test_tpm_attest.c", "suites": 17, "assertions": 154},
     {"file": "test_tpm_attest_report.c", "suites": 9, "assertions": 160},

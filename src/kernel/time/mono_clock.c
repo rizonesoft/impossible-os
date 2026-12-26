@@ -225,10 +225,27 @@ static uint32_t mono_hpet_low(void)
     return (uint32_t)hpet_read_counter();
 }
 
+void mono_clock_check_counter(uint32_t src, uint32_t (*read)(void))
+{
+    if (!counter_advances(read))
+        mono_clock_refuse(src);
+}
+
+void mono_clock_check_counters(void)
+{
+    if (hpet_available())
+        mono_clock_check_counter(MONO_SRC_HPET, mono_hpet_low);
+    if (acpi_get_pmtimer_port() != 0)
+        mono_clock_check_counter(MONO_SRC_PMTMR, acpi_pmtimer_read_value);
+}
+
 void mono_clock_init(void)
 {
     extern uint32_t system_get_freq(void);
+    extern uint64_t uptime_ns(void);
     uint32_t tick_hz = system_get_freq();
+    /* Before the tick epoch starts, which begins at 0 on a PIT tick. */
+    uint64_t elapsed = mono_floor(uptime_ns());
     uint32_t chosen;
 
     /* Seed the tick-fallback epoch with the live tick frequency: the
@@ -262,15 +279,12 @@ void mono_clock_init(void)
      * BEFORE s_active_src is published below, so a concurrent ISR/AP reader
      * never observes a BSS-zero epoch. */
     if (acpi_get_pmtimer_port() != 0) {
-        extern uint64_t uptime_ns(void);
-        uint64_t base_ns = uptime_ns();
         uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : PMTMR_24BIT_MASK;
         seqlock_write_lock(&s_pmtmr_lock);
         s_pmtmr_mask     = mask;
-        s_pmtmr_epoch_ns = base_ns;
+        s_pmtmr_epoch_ns = elapsed;
         s_pmtmr_last_raw = acpi_pmtimer_read_value() & mask;
         seqlock_write_unlock(&s_pmtmr_lock);
-        __atomic_store_n(&s_mono_floor, base_ns, __ATOMIC_RELAXED);
         mono_desc_set(MONO_SRC_PMTMR, PMTMR_FREQ_HZ, 1000000000ULL, PMTMR_FREQ_HZ);
     }
 
@@ -282,27 +296,18 @@ void mono_clock_init(void)
                           1000000ULL, (uint64_t)ticks_per_ms);
     }
 
-    /* One that stopped since its driver started would stop the time, and every
-     * wait that reads it. */
-    if (hpet_available() && !counter_advances(mono_hpet_low))
-        __atomic_store_n(&s_src_stopped[MONO_SRC_HPET], 1u, __ATOMIC_RELEASE);
-    if (acpi_get_pmtimer_port() != 0 && !counter_advances(acpi_pmtimer_read_value))
-        __atomic_store_n(&s_src_stopped[MONO_SRC_PMTMR], 1u, __ATOMIC_RELEASE);
-
+    mono_clock_check_counters();
     chosen = mono_clock_pick();
     if (chosen == MONO_SRC_NONE) {
         klog(LOG_WARN, "time", "Monotonic clock: no source available");
         return;
     }
 
-    /* The HPET counts from when it was enabled, so it too goes on from the time
-     * elapsed on the tick fallback: behind the floor, the clock would stand
-     * still until the counter caught up, and every wait on it would end early. */
-    if (chosen == MONO_SRC_HPET) {
-        extern uint64_t uptime_ns(void);
-
-        mono_source_reanchor(MONO_SRC_HPET, mono_floor(uptime_ns()));
-    }
+    /* The HPET counts from when it was enabled and the tick epoch starts here, so
+     * they too go on from the time already elapsed: behind the floor the clock
+     * would stand still until they caught up, and every wait on it would end early. */
+    if (chosen == MONO_SRC_HPET || chosen == MONO_SRC_LAPIC)
+        mono_source_reanchor(chosen, elapsed);
 #ifdef KERNEL_TESTS
     {
         uint64_t raw = mono_raw_ns(chosen), at = __atomic_load_n(&s_mono_floor, __ATOMIC_RELAXED);
@@ -484,6 +489,12 @@ void mono_clock_tick_rebase(uint32_t new_freq_hz)
  * Boot qualification judges a source once, by its rate. A source found
  * standing still later is marked here and not used again this boot, by the
  * clock or by a wait that reads the counter itself. */
+
+void mono_clock_refuse(uint32_t src)
+{
+    if (src != MONO_SRC_NONE && src <= MONO_SRC_PMTMR)
+        __atomic_store_n(&s_src_stopped[src], 1u, __ATOMIC_RELEASE);
+}
 
 int mono_clock_source_stopped(uint32_t src)
 {
@@ -882,13 +893,13 @@ static void mono_source_replace(uint32_t src)
     static const uint32_t k_fallback[] = { MONO_SRC_HPET, MONO_SRC_PMTMR, MONO_SRC_LAPIC };
     uint32_t i, to;
 
-    __atomic_store_n(&s_src_stopped[src], 1u, __ATOMIC_RELEASE);
+    mono_clock_refuse(src);
     for (i = 0; i < sizeof(k_fallback) / sizeof(k_fallback[0]); i++) {
         to = k_fallback[i];
         if (!mono_source_usable(to))
             continue;
         if (!mono_source_moves(to)) {
-            __atomic_store_n(&s_src_stopped[to], 1u, __ATOMIC_RELEASE);
+            mono_clock_refuse(to);
             continue;
         }
         if (mono_clock_switch(src, to))

@@ -608,6 +608,22 @@ int counter_advances(uint32_t (*read)(void))
     return 0;
 }
 
+/* Make the PIT the tick, if there is one, its interrupt has a way to the CPU
+ * and it counts: ACPI promises one that chipsets can gate off. */
+static int pit_take(const char *why)
+{
+    if (!pit_present() || !(ioapic_available() || pic_available()))
+        return 0;
+    pit_init();
+    if (!counter_advances(pit_read_count)) {
+        klog(LOG_WARN, "timer", "UTS: the PIT stands still, not used");
+        return 0;
+    }
+    g_system_timer = &pit_driver;
+    klog(LOG_INFO, "timer", "UTS: %s selected (%s)", g_system_timer->name, why);
+    return 1;
+}
+
 void timer_hal_init(void)
 {
     platform_detect();
@@ -616,35 +632,22 @@ void timer_hal_init(void)
      * CPUs without SMAP CPUID support) in isr_common_stub, fixed 2026-03-29.
      * Hardware interrupts now work on bare metal. */
 
-    if (platform_is_tcg()) {
-        pit_init();
-        g_system_timer = &pit_driver;
-        klog(LOG_INFO, "timer",
-             "UTS: %s selected (QEMU TCG -- PIT is wall-clock accurate)",
-             g_system_timer->name);
-    } else if (lapic_available()) {
+    /* QEMU TCG: the LAPIC timer there runs on counted instructions. */
+    if (platform_is_tcg() && pit_take("QEMU TCG, where the PIT is wall-clock accurate"))
+        return;
+
+    if (lapic_available()) {
         /* Real HW, Hyper-V, VMware, VBox, KVM: LAPIC is the best timer.
          * The calibration waterfall finds the freq without assuming PIT. */
         lapic_timer_calibrate();   /* waterfall: MSR, CPUID, HPET, PM timer, PIT */
 
         if (!lapic_timer_calibrated()) {
             /* All calibration tiers failed: the hardcoded estimate must
-             * never drive the system tick. Degrade to a routable PIT or
+             * never drive the system tick. Degrade to a PIT that works or
              * fail loud -- a guessed LAPIC frequency is a silent-skew boot. */
-            if (pit_present() && (ioapic_available() || pic_available())) {
-                klog(LOG_WARN, "timer",
-                     "UTS: LAPIC calibration failed -- falling back to PIT");
-                pit_init();
-                if (counter_advances(pit_read_count)) {
-                    g_system_timer = &pit_driver;
-                    klog(LOG_INFO, "timer",
-                         "UTS: %s selected (calibration-fallback)",
-                         g_system_timer->name);
-                    return;
-                }
-                /* ACPI promises one that chipsets can gate off. */
-                klog(LOG_WARN, "timer", "UTS: the PIT stands still, not used");
-            }
+            klog(LOG_WARN, "timer", "UTS: LAPIC calibration failed");
+            if (pit_take("calibration-fallback"))
+                return;
             /* A tick that may run slow boots; the halt is for no rate at all. */
             if (!lapic_timer_calibrate_tsc())
                 boot_halt("timer: LAPIC calibration failed and no usable PIT "
@@ -667,19 +670,9 @@ void timer_hal_init(void)
              platform_name(),
              (uint64_t)lapic_timer_ticks_per_ms(),
              (uint64_t)(lapic_timer_ticks_per_ms() / 1000));
-    } else if (pit_present() && (ioapic_available() || pic_available())) {
-        /* LAPIC bring-up failed but the platform has a PIT and an external
-         * controller can route it: degrade to the PIT tick instead of
-         * booting timer-less. */
-        klog(LOG_WARN, "timer",
-             "UTS: LAPIC unavailable -- falling back to PIT");
-        pit_init();
-        g_system_timer = &pit_driver;
-        klog(LOG_INFO, "timer", "UTS: %s selected (LAPIC-fallback)",
-             g_system_timer->name);
-    } else {
-        /* No LAPIC timer and no usable PIT (absent or unroutable): a
-         * silent timer-less boot hangs later with no diagnostic. */
-        boot_halt("timer: no usable tick source (LAPIC failed, PIT absent or unroutable)");
+    } else if (!pit_take("LAPIC-fallback")) {
+        /* No LAPIC timer and no usable PIT: a silent timer-less boot hangs
+         * later with no diagnostic. */
+        boot_halt("timer: no usable tick source (LAPIC failed, PIT absent, unroutable or still)");
     }
 }
