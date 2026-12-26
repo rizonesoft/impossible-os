@@ -471,43 +471,15 @@ static int ixfs_load_transaction(struct ixfs_volume *vol, struct ixfs_journal_re
     return -1;
 }
 
-struct ixfs_same {
-    const uint8_t *want;
-    int            seen;
-};
-
-static int ixfs_proof_same(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
-{
-    struct ixfs_same *s = (struct ixfs_same *)arg;
-
-    (void)vol;
-    if (__builtin_memcmp(buf, s->want, block == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE) == 0)
-        return ++s->seen == 2;
-    s->seen = 0;
-    return 0;
-}
-
-/* Block `t` on the disk is `b`; of the superblock's block, what it holds. Two reads in a row have to say
- * so: one wrong read that did would lose the block. Asked again when it does not look so: a finished
- * transaction would pass for an owed one, and be written again. */
-static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_t *buf)
-{
-    struct ixfs_same s = { b, 0 };
-
-    return ixfs_read_proved(vol, t, t == 0 ? IXFS_HEAD_SIZE : IXFS_BLOCK_SIZE, buf, ixfs_proof_same, &s,
-                            IXFS_READS_MAX) == 0;
-}
-
 /* The read before gave the same transaction, every byte. */
 struct ixfs_agree {
     struct ixfs_journal_record *r;
     uint8_t                    *held;
-    int                         changed;    /* a read gave another one than was held at first */
 };
 
 static int ixfs_proof_agree(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
 {
-    struct ixfs_agree *a = (struct ixfs_agree *)arg;
+    const struct ixfs_agree *a = (const struct ixfs_agree *)arg;
     const uint64_t len = (uint64_t)(a->r->jr_count + 1u) * IXFS_BLOCK_SIZE;
 
     if (!ixfs_proof_transaction(vol, block, buf, a->r))
@@ -515,17 +487,15 @@ static int ixfs_proof_agree(struct ixfs_volume *vol, uint32_t block, void *buf, 
     if (__builtin_memcmp(a->held, buf, len) == 0)
         return 1;
     __builtin_memcpy(a->held, buf, len);
-    a->changed = 1;
     return 0;
 }
 
 /* Before the transaction in MEM is written over anything: two reads of it in a row agree, and MEM holds what they
  * gave. The sums alone do not do: any two blocks that end in their own CRC32C have the same one, so a read that
- * gives what the journal held before can meet them. 1 when MEM is another one now, 0 when not, -1 when no two
- * reads agree. */
+ * gives what the journal held before can meet them. */
 static int ixfs_load_again(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem, uint32_t *tries)
 {
-    struct ixfs_agree a = { r, mem, 0 };
+    struct ixfs_agree a = { r, mem };
     uint8_t *buf = (uint8_t *)pmm_alloc_run(r->jr_count + 1u);
     int rc;
 
@@ -533,47 +503,26 @@ static int ixfs_load_again(struct ixfs_volume *vol, struct ixfs_journal_record *
         return -1;
     rc = ixfs_load_transaction(vol, r, buf, ixfs_proof_agree, &a, tries);
     pmm_free_run(buf, r->jr_count + 1u);
-    return rc == 0 ? a.changed : -1;
+    return rc;
 }
 
-/* Whether a block of the transaction in MEM is not in its place. A superblock with a lower number says so at once. */
-static int ixfs_owed(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_t *buf)
+/* Finish the loaded transaction. The superblock's number alone says whether it is owed: ixfs_write_places flushes
+ * the other blocks before it writes that one, so the same number means that all of them are in their places. No
+ * read of a place is asked. An owed one is written whole, which is what a second mount after another cut does too. */
+static int ixfs_replay(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem, int replay,
+                       uint32_t *tries)
 {
-    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
-    uint32_t i;
-
-    if (d->jd_seq != vol->sb.s_journal_seq)
-        return 1;
-    for (i = 0; i < n; i++)
-        if (!ixfs_in_place(vol, d->jd_target[i].jt_block, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, buf))
-            return 1;
-    return 0;
-}
-
-/* Finish the loaded transaction. One block that is not in its place shows that it is owed, and then all of
- * them are written: no read of a place decides about that place. The comparison before it cannot go: a
- * device that reported a flush it did not do may have kept the superblock and not the others, and a mount
- * that always wrote them would write to a volume that owes nothing, and lose it over a sector that still
- * reads but takes no write. */
-static int ixfs_replay(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem, uint8_t *buf,
-                       int replay, uint32_t *tries)
-{
-    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
     const uint32_t n = r->jr_count;
-    int again;
 
-    if (!ixfs_owed(vol, n, mem, buf))
+    if (r->jr_seq == vol->sb.s_journal_seq)
         return IXFS_JR_CLEAN;
     if (!replay)
         return IXFS_JR_PENDING;
-    again = ixfs_load_again(vol, r, mem, tries);
-    if (again < 0)
+    if (ixfs_load_again(vol, r, mem, tries) != 0)
         return IXFS_JR_REFUSED;
-    if (again && !ixfs_owed(vol, n, mem, buf))      /* only the first read of the journal differed */
-        return IXFS_JR_CLEAN;
     if (ixfs_write_places(vol, n, mem) != 0 || blkdev_sync(vol->dev) != 0)
         return IXFS_JR_PENDING;
-    klog(LOG_INFO, "ixfs", "journal: transaction %u replayed, %u blocks", (uint64_t)d->jd_seq, (uint64_t)n);
+    klog(LOG_INFO, "ixfs", "journal: transaction %u replayed, %u blocks", (uint64_t)r->jr_seq, (uint64_t)n);
     return IXFS_JR_REPLAYED;
 }
 
@@ -627,8 +576,8 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     if (!mem)
         goto out;
     if (ixfs_load_transaction(vol, &rec[last - rec], mem, ixfs_proof_transaction, &rec[last - rec], &tries) == 0)
-        rc = ixfs_replay(vol, &rec[last - rec], mem, buf, replay, &tries);
-    if (sb && (rc == IXFS_JR_CLEAN || rc == IXFS_JR_REPLAYED))
+        rc = ixfs_replay(vol, &rec[last - rec], mem, replay, &tries);
+    if (sb && rc == IXFS_JR_REPLAYED)
         __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
     pmm_free_run(mem, last->jr_count + 1u);
 out:

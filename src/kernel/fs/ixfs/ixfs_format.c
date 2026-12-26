@@ -443,9 +443,8 @@ static int ixfs_mount_identity(struct ixfs_volume *vol)
  * mounted: it has blocks to replay and takes no write. */
 static int ixfs_mount_journal(struct ixfs_volume *vol)
 {
-    /* The superblock goes on from the transaction, which its checksums prove, never from another
-     * read of block 0: an older one, whole but one commit behind, would have the next commit
-     * write over the journal area the last one is in. */
+    /* After a replay the superblock is the transaction's, never another read of block 0: an older one, whole
+     * but one commit behind, would have the next commit write over the journal area the last one is in. */
     switch (ixfs_journal_recover(vol, blkdev_writable(vol->dev), &vol->sb)) {
     case IXFS_JR_CLEAN:
     case IXFS_JR_REPLAYED:

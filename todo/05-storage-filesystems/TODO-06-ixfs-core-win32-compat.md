@@ -272,7 +272,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 - [x] A false match during replay loses a committed overwrite
   - P1, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_journal.c:471-491`
-  - Now: a commit counts as finished when two reads in a row say so of every block; with one block not in place all are written without another look (`IXFS: one right read of a block is no proof to a replay`).
+  - Now: the superblock's number alone says whether a commit is owed, and an owed one is written whole (`IXFS: an owed commit is written whole`).
 - [x] Recovery still writes unused superblock sectors
   - P1, reconciliation pass at `afc8b8d0f`, `src/kernel/fs/ixfs/ixfs_journal.c:488-491`
   - Now: the superblock is written as it is read, by the sectors it fills, in a commit and in a replay (`IXFS: a bad sector behind a record` commits and replays with one).
@@ -319,7 +319,9 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] A replay writes only a transaction that two reads in a row gave alike, and the host reader uses no other (reconciliation pass at `226fb505d`, ended by the provider's filter before a verdict)
   - Any two blocks that end in their own CRC32C have one and the same IXFS checksum, so a single read of what the journal held before met the sums, and the replay wrote it over the newer page
   - Tests: `IXFS: an old read of the journal replays nothing`, `test_one_old_read_of_the_journal_is_told_by_a_second`
-- [x] An old read of the journal over a volume that owes nothing writes nothing, both reads share four attempts, and a superblock one commit behind goes to the replay at once (performance pass at `f402f9cfd`, P2 and P3)
+- [x] The superblock's number alone says whether the last commit is owed; no block is compared with its place any more (passes at `f402f9cfd` and `c04aa0e31`, P2 and P3)
+  - The superblock is written after a flush of all the others, so an equal number proves them placed. Comparing them made one old read of the journal write a finished commit again, or refuse a device that takes no writes.
+  - Tests: `IXFS: an old read of the journal replays nothing`, `IXFS: an owed commit is written whole`; the sweeps of faults leave the superblock for last, as a cut does.
 - [x] Rejected: a commit record that reads as zeros every time (same pass, P1). It is wrong content twice from one place, outside Q189, and the disk of a power cut before that record looks the same
 
 ---
@@ -622,7 +624,6 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
   - From the performance pass on 34624b1e5: a commit looks at every checksum-dirty entry and sums the whole 32 KiB aggregate; the host reader checks the same inode block for each entry of a listing, and loads the checksum table one block at a time.
 - [ ] Mount reads the allocation bitmap in groups and clears the checksum table only where a block of it does not load
 - [ ] A journal read whose last request fails asks only for that run again, not for the whole transaction (`ixfs_load_transaction`; performance pass of section 1 at `780df4916`, P3)
-- [ ] A mount that asks whether the last transaction is in its place reads neighbouring blocks together (`ixfs_replay`; performance pass of section 1 at `b77e98b26`, P3)
 - [ ] Commit: `"ixfs: file data, listings and scrubs move in runs"`
 
 **Test checkpoint:** the device requests of a 1 MiB read, a 1 MiB append and a listing of 254 files on a RAM volume are counted and bounded; a cut at each write of the append still mounts as before or after a commit. Test on: QEMU TCG, QEMU KVM, bare metal.
