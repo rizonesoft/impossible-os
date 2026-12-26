@@ -160,6 +160,31 @@ def test_an_id_that_never_became_a_conversation_starts_fresh():
         assert "--session-id" in calls and "--resume" not in calls, calls
 
 
+def test_a_transcript_past_the_resume_limit_starts_fresh_from_the_disk():
+    # A resumed session brings its whole last window back; past the limit the cursor and git are the memory.
+    for size, fresh in ((200 << 20, False), ((200 << 20) + 1, True)):
+        with tempfile.TemporaryDirectory() as d:
+            root, log, env = _fixture(d, alive=False)
+            transcript = pathlib.Path(d) / "transcripts/abc.jsonl"
+            before = transcript.stat()
+            os.truncate(transcript, size)   # sparse: no real 200 MB
+            os.utime(transcript, (before.st_atime, before.st_mtime))
+            _once(root, env)
+            calls = log.read_text()
+            assert ("--session-id" in calls) is fresh and ("--resume abc" in calls) is not fresh, calls
+            assert transcript.exists(), "the old conversation is kept"
+            assert ((root / ".claude/state/run-session-id").read_text().strip() == "abc") is not fresh
+
+
+def test_the_run_starts_without_the_operators_connectors():
+    with tempfile.TemporaryDirectory() as d:
+        root, log, env = _fixture(d, alive=False)
+        _once(root, env)
+        # The project's own MCP servers only; --mcp-config takes a list, so an option has to follow it.
+        assert ('--settings {"disableClaudeAiConnectors":true} --strict-mcp-config --mcp-config .mcp.json '
+                '--dangerously-skip-permissions') in log.read_text(), log.read_text()
+
+
 def test_refusal_undo_is_not_offered_while_someone_is_attached():
     with tempfile.TemporaryDirectory() as d:
         root, log, env = _fixture(d, idle=4000)

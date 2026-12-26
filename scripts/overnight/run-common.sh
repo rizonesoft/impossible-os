@@ -287,6 +287,9 @@ run_release_main_lock() {
 }
 RUN_MARKER=".claude/state/sequencer-armed"
 RUN_COMPACT_AT="${RUN_COMPACT_AT:-400000}"
+# A Claude transcript over this many bytes is not resumed: the run starts a fresh session from the cursor and git.
+# It grows about 50 MB a day, and a resume brings the whole last window back (1.1 GB on 2026-12-26).
+RUN_RESUME_MAX_BYTES="${RUN_RESUME_MAX_BYTES:-209715200}"
 RUN_ENGINE_FILE=".claude/state/run-engine"
 RUN_USER_MODEL="${RUN_MODEL:-}"
 RUN_USER_EFFORT="${RUN_EFFORT:-}"
@@ -451,9 +454,10 @@ run_launch() {
     return 0
   fi
   # An id with no transcript never became a conversation, and --resume would fail on
-  # it every time, so it starts fresh instead.
+  # it every time, so it starts fresh instead. So does one past RUN_RESUME_MAX_BYTES.
   argv=(claude)
-  if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript "$id" "$tpath")" ]; then
+  if [ "$1" = resume ] && [ -n "$id" ] && [ -f "$(run_transcript "$id" "$tpath")" ] \
+     && [ "$(stat -Lc %s "$(run_transcript "$id" "$tpath")" || echo 0)" -le "$RUN_RESUME_MAX_BYTES" ]; then
     argv+=(--resume "$id")
     prompt="$RUN_RESUME_PROMPT"
   else
@@ -463,6 +467,8 @@ run_launch() {
     prompt="$RUN_PROMPT"
   fi
   prompt="$prompt$(run_limit_note)"
+  # The project's own MCP servers only: the operator's connectors cost about 45,000 tokens in every context.
+  argv+=(--settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config --mcp-config .mcp.json)
   argv+=(--dangerously-skip-permissions --model "$RUN_MODEL" --effort "$RUN_EFFORT" "$prompt")
   tmux set-option -g history-limit 50000 \; \
     new-session -d -s "$RUN_SESSION" -x 200 -y 50 -c "$PWD" -e PATH="$PATH" \
