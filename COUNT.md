@@ -15,10 +15,10 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     544 |     527120 |
+| **C sources** (`.c`)  |     544 |     527143 |
 | **Headers** (`.h`)    |     395 |      96566 |
 | **Assembly** (`.asm`) |      12 |       1595 |
-| **Subtotal**          | **951** | **625281** |
+| **Subtotal**          | **951** | **625304** |
 
 ## Host Tools
 
@@ -81,7 +81,7 @@
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 24 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,002,905 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 1,002,928 lines
 > written here imply **124 developers** working for **9 month(s), 24 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*

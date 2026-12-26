@@ -5185,6 +5185,7 @@ static void test_ixfs_old_journal_read_replays_nothing(void)
     TEST_ASSERT(m.was == (const uint8_t *)0, "which was given");
     TEST_ASSERT_EQ(__builtin_memcmp(m.data + (uint64_t)place * IXFS_BLOCK_SIZE, n, IXFS_BLOCK_SIZE), 0,
                    "leaves the new page in its place");
+    TEST_ASSERT_EQ(writes, 0u, "and writes nothing, for nothing is owed");
     ixfs_mc_release(vol);
 }
 

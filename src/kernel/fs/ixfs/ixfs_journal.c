@@ -458,12 +458,17 @@ static int ixfs_proof_transaction(struct ixfs_volume *vol, uint32_t block, void 
     return ixfs_transaction_sound(&vol->sb, (const struct ixfs_journal_record *)arg, (const uint8_t *)buf, ixfs_crc32c);
 }
 
-/* Read the transaction `r` records and hold every block of it to its CRC. */
-static int ixfs_load_transaction(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem)
+/* Read the transaction `r` records into MEM until PROOF takes it, while there are TRIES left. */
+static int ixfs_load_transaction(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem,
+                                 ixfs_proof_fn proof, void *arg, uint32_t *tries)
 {
-    return ixfs_read_proved(vol, ixfs_journal_area(&vol->sb, r->jr_seq) + 1u,
-                            (uint64_t)(r->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, ixfs_proof_transaction, r,
-                            IXFS_READS_MAX) == 0 ? 0 : -1;
+    while (*tries != 0) {
+        --*tries;
+        if (ixfs_read_proved(vol, ixfs_journal_area(&vol->sb, r->jr_seq) + 1u,
+                             (uint64_t)(r->jr_count + 1u) * IXFS_BLOCK_SIZE, mem, proof, arg, 1u) == 0)
+            return 0;
+    }
+    return -1;
 }
 
 struct ixfs_same {
@@ -497,11 +502,12 @@ static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_
 struct ixfs_agree {
     struct ixfs_journal_record *r;
     uint8_t                    *held;
+    int                         changed;    /* a read gave another one than was held at first */
 };
 
 static int ixfs_proof_agree(struct ixfs_volume *vol, uint32_t block, void *buf, void *arg)
 {
-    const struct ixfs_agree *a = (const struct ixfs_agree *)arg;
+    struct ixfs_agree *a = (struct ixfs_agree *)arg;
     const uint64_t len = (uint64_t)(a->r->jr_count + 1u) * IXFS_BLOCK_SIZE;
 
     if (!ixfs_proof_transaction(vol, block, buf, a->r))
@@ -509,25 +515,39 @@ static int ixfs_proof_agree(struct ixfs_volume *vol, uint32_t block, void *buf, 
     if (__builtin_memcmp(a->held, buf, len) == 0)
         return 1;
     __builtin_memcpy(a->held, buf, len);
+    a->changed = 1;
     return 0;
 }
 
 /* Before the transaction in MEM is written over anything: two reads of it in a row agree, and MEM holds what they
  * gave. The sums alone do not do: any two blocks that end in their own CRC32C have the same one, so a read that
- * gives what the journal held before can meet them. */
-static int ixfs_load_again(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem)
+ * gives what the journal held before can meet them. 1 when MEM is another one now, 0 when not, -1 when no two
+ * reads agree. */
+static int ixfs_load_again(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem, uint32_t *tries)
 {
-    struct ixfs_agree a = { r, mem };
+    struct ixfs_agree a = { r, mem, 0 };
     uint8_t *buf = (uint8_t *)pmm_alloc_run(r->jr_count + 1u);
     int rc;
 
     if (!buf)
         return -1;
-    rc = ixfs_read_proved(vol, ixfs_journal_area(&vol->sb, r->jr_seq) + 1u,
-                          (uint64_t)(r->jr_count + 1u) * IXFS_BLOCK_SIZE, buf, ixfs_proof_agree, &a,
-                          IXFS_READS_MAX - 1u);
+    rc = ixfs_load_transaction(vol, r, buf, ixfs_proof_agree, &a, tries);
     pmm_free_run(buf, r->jr_count + 1u);
-    return rc == 0 ? 0 : -1;
+    return rc == 0 ? a.changed : -1;
+}
+
+/* Whether a block of the transaction in MEM is not in its place. A superblock with a lower number says so at once. */
+static int ixfs_owed(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_t *buf)
+{
+    const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
+    uint32_t i;
+
+    if (d->jd_seq != vol->sb.s_journal_seq)
+        return 1;
+    for (i = 0; i < n; i++)
+        if (!ixfs_in_place(vol, d->jd_target[i].jt_block, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, buf))
+            return 1;
+    return 0;
 }
 
 /* Finish the loaded transaction. One block that is not in its place shows that it is owed, and then all of
@@ -536,20 +556,22 @@ static int ixfs_load_again(struct ixfs_volume *vol, struct ixfs_journal_record *
  * that always wrote them would write to a volume that owes nothing, and lose it over a sector that still
  * reads but takes no write. */
 static int ixfs_replay(struct ixfs_volume *vol, struct ixfs_journal_record *r, uint8_t *mem, uint8_t *buf,
-                       int replay)
+                       int replay, uint32_t *tries)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
     const uint32_t n = r->jr_count;
-    uint32_t i;
+    int again;
 
-    for (i = 0; i < n; i++)
-        if (!ixfs_in_place(vol, d->jd_target[i].jt_block, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE, buf))
-            break;
-    if (i == n)
+    if (!ixfs_owed(vol, n, mem, buf))
         return IXFS_JR_CLEAN;
-    if (replay && ixfs_load_again(vol, r, mem) != 0)
+    if (!replay)
+        return IXFS_JR_PENDING;
+    again = ixfs_load_again(vol, r, mem, tries);
+    if (again < 0)
         return IXFS_JR_REFUSED;
-    if (!replay || ixfs_write_places(vol, n, mem) != 0 || blkdev_sync(vol->dev) != 0)
+    if (again && !ixfs_owed(vol, n, mem, buf))      /* only the first read of the journal differed */
+        return IXFS_JR_CLEAN;
+    if (ixfs_write_places(vol, n, mem) != 0 || blkdev_sync(vol->dev) != 0)
         return IXFS_JR_PENDING;
     klog(LOG_INFO, "ixfs", "journal: transaction %u replayed, %u blocks", (uint64_t)d->jd_seq, (uint64_t)n);
     return IXFS_JR_REPLAYED;
@@ -580,7 +602,7 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     const struct ixfs_journal_record *last;
     uint8_t *buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *again = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE), *mem;
     const uint32_t first = ixfs_waiting_area(&vol->sb);
-    uint32_t i, area, got = 0;
+    uint32_t i, area, got = 0, tries = IXFS_READS_MAX;
     int rc = IXFS_JR_WAITS;
 
     if (!buf || !again)
@@ -604,8 +626,8 @@ int ixfs_journal_recover(struct ixfs_volume *vol, int replay, struct ixfs_superb
     mem = (uint8_t *)pmm_alloc_run(last->jr_count + 1u);
     if (!mem)
         goto out;
-    if (ixfs_load_transaction(vol, &rec[last - rec], mem) == 0)
-        rc = ixfs_replay(vol, &rec[last - rec], mem, buf, replay);
+    if (ixfs_load_transaction(vol, &rec[last - rec], mem, ixfs_proof_transaction, &rec[last - rec], &tries) == 0)
+        rc = ixfs_replay(vol, &rec[last - rec], mem, buf, replay, &tries);
     if (sb && (rc == IXFS_JR_CLEAN || rc == IXFS_JR_REPLAYED))
         __builtin_memcpy(sb, mem + (uint64_t)last->jr_count * IXFS_BLOCK_SIZE, sizeof(*sb));
     pmm_free_run(mem, last->jr_count + 1u);
