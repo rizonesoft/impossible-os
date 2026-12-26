@@ -10,6 +10,7 @@
  * ============================================================================ */
 
 #include "kernel/boot_timing.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/boot_perf_budget.h"
 #include "kernel/boot_init.h"
 #include "kernel/boot_info.h"
@@ -311,7 +312,9 @@ void boot_timing_init(void)
 
 uint64_t boot_timing_tsc_freq(void)
 {
-    return s_tsc_freq;
+    /* Every wait that counts TSC cycles takes its rate here, and has a bound of
+     * its own for 0: on a TSC that stands still it would never end. */
+    return mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : s_tsc_freq;
 }
 
 /* ---- Boot profile log writer --------------------------------------------- */

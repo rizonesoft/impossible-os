@@ -78,9 +78,7 @@ static int pm_timer_usable(void)
 
 int sleep_poll_counter_now(void)
 {
-    uint64_t tsc_hz = mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : boot_timing_tsc_freq();
-
-    return sleep_poll_counter(mono_clock_source_id(), pm_timer_usable(), tsc_hz);
+    return sleep_poll_counter(mono_clock_source_id(), pm_timer_usable(), boot_timing_tsc_freq());
 }
 
 int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads)
@@ -602,7 +600,7 @@ int counter_advances(uint32_t (*read)(void))
 {
     uint32_t first = read(), i;
 
-    for (i = 0; i < COUNTER_STILL_READS; i++)
+    for (i = 1; i < COUNTER_STILL_READS; i++)
         if (read() != first)
             return 1;
     return 0;

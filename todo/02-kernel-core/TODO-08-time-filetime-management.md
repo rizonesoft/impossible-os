@@ -887,6 +887,15 @@ Outside: three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a cou
   - Recommendation: Skip PM timer epoch initialization for a refused source and make remaining consumers observe the same refusal state. Extend the physical-read regression through mono_clock_init() and subsequent consumers.
   - Fixed: the clock checks its counters first and seeds only one that runs. The random generator goes on mixing the raw value in: it keeps no time by it, and the source is never credited.
 
+- [x] A refused TSC can still hang TPM initialization
+  - P1, plan pass at `803fdb753`, `src/kernel/tpm_transport.c:1644-1650`
+  - Recommendation: Make TPM deadline selection honor mono_clock_source_stopped(MONO_SRC_TSC), including initialization before the cumulative budget is armed. Exercise a refused TSC with a nonzero loader rate and a TIS device that withholds locality, and verify that boot continues after bounded failure.
+  - Fixed: the function that hands out the TSC rate gives 0 for a refused TSC. The TPM, the processor startup, the panic wait, the deadline timer and the sleeps all take the rate there and have a counted bound for 0.
+- [x] The post-calibration probe accepts exactly 1000 identical readings
+  - P2, plan pass at `803fdb753`, `src/kernel/timer.c:601-608`
+  - Recommendation: Count the initial observation toward COUNTER_STILL_READS and use identical threshold semantics throughout qualification. Add boundary tests for movement on reads 1000 and 1001, including verification of the resulting refusal state and clock selection.
+  - Fixed: the first read counts, as in the calibrator. A counter that moves on the 1000th read runs, one that moves on the 1001st is refused.
+
 ---
 
 ## 24. Review follow-up: Every Processor Starts

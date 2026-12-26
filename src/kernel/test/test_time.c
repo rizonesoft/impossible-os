@@ -13,6 +13,7 @@
 #include "kernel/test/test.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/time/mono_clock.h"
+#include "kernel/boot_timing.h"
 #include "kernel/time/timer_resolution.h"
 #include "kernel/sched/task.h"
 #include "kernel/sched/dpc.h"
@@ -584,6 +585,7 @@ static void test_mono_dead_counter_not_waited_on(void)
 {
     int had = mono_clock_source_stopped(MONO_SRC_PMTMR), found, synced;
     uint32_t reads;
+    uint64_t rate;
 
     mono_clock_test_mark_stopped(MONO_SRC_PMTMR, 0);
     mono_clock_check_counter(MONO_SRC_PMTMR, dead_counter);
@@ -599,6 +601,11 @@ static void test_mono_dead_counter_not_waited_on(void)
     synced = mono_clock_hpet_sync();
     mono_clock_test_mark_stopped(MONO_SRC_HPET, had);
     TEST_ASSERT_EQ(synced, 0, "the tick leaves a refused HPET alone");
+    had = mono_clock_source_stopped(MONO_SRC_TSC);
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    rate = boot_timing_tsc_freq();
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
+    TEST_ASSERT_EQ(rate, 0u, "a refused TSC has no rate, so no wait counts its cycles");
     mono_clock_refuse(MONO_SRC_NONE);
     TEST_ASSERT_EQ(mono_clock_source_stopped(MONO_SRC_NONE), 0, "a reference that is no clock refuses none");
 }

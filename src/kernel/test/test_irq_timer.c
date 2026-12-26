@@ -1084,7 +1084,13 @@ static void test_counter_advances(void)
     s_still_reads = 0;
     s_moves_at = 1000000u;
     TEST_ASSERT_EQ(counter_advances(late_counter), 0, "one that stands still is not");
-    TEST_ASSERT(s_still_reads <= COUNTER_STILL_READS + 1u, "after a bounded number of reads");
+    TEST_ASSERT_EQ(s_still_reads, COUNTER_STILL_READS, "after the reads that call it dead, and no more");
+    s_still_reads = 0;
+    s_moves_at = COUNTER_STILL_READS;
+    TEST_ASSERT_EQ(counter_advances(late_counter), 1, "one that moves on the last of them does");
+    s_still_reads = 0;
+    s_moves_at = COUNTER_STILL_READS + 1u;
+    TEST_ASSERT_EQ(counter_advances(late_counter), 0, "one that moves after them is refused");
 }
 
 /* The most TSC cycles a sample may span: over 8 ms up to 12 GHz, and under the
