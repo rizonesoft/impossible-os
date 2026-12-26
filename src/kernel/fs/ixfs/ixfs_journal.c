@@ -335,7 +335,9 @@ static int ixfs_write_record(struct ixfs_volume *vol, uint32_t seq, uint32_t n)
                         vol->blk_buf);
 }
 
-/* The `n` blocks of the transaction in `mem` to their places, neighbours together. */
+/* The `n` blocks of the transaction in `mem` to their places, neighbours together. The superblock, the last of
+ * them, goes only when the device has the others for good: its number then says that they are in their places,
+ * also after a power cut and with a journal that no longer reads (ixfs_record_waits). */
 static int ixfs_write_places(struct ixfs_volume *vol, uint32_t n, const uint8_t *mem)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;
@@ -344,6 +346,8 @@ static int ixfs_write_places(struct ixfs_volume *vol, uint32_t n, const uint8_t 
     for (i = 0; i < n; i += k) {
         for (k = 1; i + k < n && d->jd_target[i + k].jt_block == d->jd_target[i].jt_block + k; k++)
             ;
+        if (d->jd_target[i].jt_block == 0 && blkdev_sync(vol->dev) != 0)
+            return -1;
         if (ixfs_run_write(vol, d->jd_target[i].jt_block, k, mem + (uint64_t)(i + 1u) * IXFS_BLOCK_SIZE) != 0)
             return -1;
     }
@@ -490,10 +494,10 @@ static int ixfs_in_place(struct ixfs_volume *vol, uint32_t t, uint8_t *b, uint8_
 }
 
 /* Finish the loaded transaction. One block that is not in its place shows that it is owed, and then all of
- * them are written: no read of a place decides about that place. The comparison before it cannot go: the
- * superblock may reach its place before the others, so its number does not say that they are there, and a
- * mount that always wrote them would write to a volume that owes nothing, and lose it over a sector that
- * still reads but takes no write. */
+ * them are written: no read of a place decides about that place. The comparison before it cannot go: a
+ * device that reported a flush it did not do may have kept the superblock and not the others, and a mount
+ * that always wrote them would write to a volume that owes nothing, and lose it over a sector that still
+ * reads but takes no write. */
 static int ixfs_replay(struct ixfs_volume *vol, uint32_t n, uint8_t *mem, uint8_t *buf, int replay)
 {
     const struct ixfs_journal_desc *d = (const struct ixfs_journal_desc *)mem;

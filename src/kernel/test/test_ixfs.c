@@ -2228,6 +2228,9 @@ struct ixfs_mc_disk {
     const uint8_t *old_sb;       /* what every read of the superblock's block gives: an older one */
     uint8_t   old_sb_turns;      /* just every second read, so no two in a row agree */
     uint32_t  syncs;             /* times the device was asked to write its cache out */
+    uint32_t  sb_writes;         /* writes of the superblock */
+    uint32_t  sb_early;          /* those with an earlier write not yet flushed */
+    uint8_t   loose;             /* something was written since the last flush */
     uint32_t  bad_block;         /* reads of this block fail; 0 = none */
     uint64_t  bad_lba;           /* reads and writes that take in this sector fail; 0 = none */
     const uint8_t *mark;         /* a hive's dirty mark, and the writes made while it read clean */
@@ -2394,6 +2397,10 @@ static int ixfs_mc_write(uint64_t lba, uint32_t count, const void *buf, void *da
 {
     struct ixfs_mc_disk *m = (struct ixfs_mc_disk *)data;
 
+    m->sb_writes += lba < 8u;
+    m->sb_early += lba < 8u && m->loose;
+    m->loose = 1;
+
     if (m->stall) {
         void (*stall)(void) = m->stall;
 
@@ -2471,6 +2478,7 @@ static int ixfs_mc_flush(void *data)
         return -1;
     }
     m->syncs++;
+    m->loose = 0;
     if (m->synced && m->cut && m->cut_after != 0) {
         if (m->changed)
             ixfs_mc_copy(m->synced, m->data, m->changed);
@@ -3012,7 +3020,7 @@ static void test_ixfs_hive_save_after_failed_flush(void)
     struct ixfs_mc_disk m = {0};
     struct blkdev d;
     char path[] = "Z:\\A.HIV";
-    uint32_t writes = 0, flush, flushes, cut, bad = 0, refused = 0, late = 0, lost = 0, uncut = 0,
+    uint32_t writes = 0, flush, flushes, cut, bad = 0, refused = 0, late = 0, placing = 0, lost = 0, uncut = 0,
              half;
     int first, second;
     uint8_t got;
@@ -3060,7 +3068,8 @@ static void test_ixfs_hive_save_after_failed_flush(void)
                 first = ixfs_hv_save(path, 'P');
                 m.fail_flush_in = 0;
                 refused += first != 0 ? 1u : 0u;
-                late += flush == flushes && first == 0 ? 1u : 0u;
+                late += flush == flushes - 1u && first == 0 ? 1u : 0u;
+                placing += flush == flushes && first != 0 ? 1u : 0u;
                 m.cut_after = cut;
                 second = ixfs_hv_save(path, 'Q');
                 m.cut = 0;
@@ -3082,7 +3091,8 @@ static void test_ixfs_hive_save_after_failed_flush(void)
     }
     s_hv_half = 0;
     TEST_ASSERT(refused != 0u, "a save whose flush fails says so");
-    TEST_ASSERT_EQ(late, 0u, "the last one too, of the mark that the journal is done with");
+    TEST_ASSERT_EQ(late, 0u, "the one that records its last commit too, the mark that the journal is done with");
+    TEST_ASSERT_EQ(placing, 0u, "the one after it, before the superblock, fails no save: the journal has it all");
     TEST_ASSERT_EQ(lost, 0u, "a save that says it is done is not lost");
     TEST_ASSERT_EQ(uncut, 0u, "each run goes on until no cut is left");
     TEST_ASSERT_EQ(bad, 0u, "and the save after it, cut anywhere, leaves a whole hive");
@@ -5118,6 +5128,38 @@ static void test_ixfs_one_bad_block(void)
     TEST_ASSERT_EQ(lost, 0u, "a volume that mounts has its last commit");
     TEST_ASSERT(held > 3u, "and one whose journal alone holds it, and does not read, is refused and not written");
     TEST_ASSERT(refused >= 12u && refused < 40u, "and only what stands on the disk once stops a mount");
+}
+
+/* The superblock is written only when the device has every other block of the transaction for good, by a commit
+ * and by a replay, so its number proves that they are in their places. */
+static void test_ixfs_superblock_goes_last(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(disk, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(before, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    TEST_SCRATCH_KBUF(after, IXFS_HV_BLOCKS * IXFS_BLOCK_SIZE);
+    struct ixfs_faults f = { .vol = (struct ixfs_volume *)vol_mem, .disk = (uint8_t *)disk,
+                             .before = (uint8_t *)before, .after = (uint8_t *)after };
+    int ok, err = 0;
+
+    __builtin_memset(vol_mem, 0, sizeof(struct ixfs_volume));
+    TEST_KLOG_SUPPRESS("ixfs");
+    ok = ixfs_faults_begin(&f);
+    TEST_ASSERT(ok, "a volume, and one more commit");
+    if (!ok)
+        return;
+    f.owed = 1u;
+    ixfs_faults_reset(&f);
+    f.m.sb_writes = f.m.sb_early = 0;
+    f.m.loose = 0;
+    TEST_ASSERT(ixfs_faults_run(&f) && f.mounted && f.found, "the commit in the journal is finished");
+    TEST_ASSERT_EQ(f.m.sb_writes, 1u, "with the superblock written once");
+    TEST_ASSERT_EQ(f.m.sb_early, 0u, "after a flush of the others");
+    ok = f.mounted && ixfs_dir_ops.create_node(ixfs_mc_root(f.vol), "z", VFS_FILE, &err) && ixfs_commit(f.vol) == 0;
+    TEST_ASSERT(ok, "and the next commit");
+    TEST_ASSERT_EQ(f.m.sb_writes, 2u, "writes it once more");
+    TEST_ASSERT_EQ(f.m.sb_early, 0u, "after a flush of the others too");
+    ixfs_mc_release(f.vol);
 }
 
 /* The test disk with sectors of a whole block. */
@@ -12561,6 +12603,7 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: the checksum table is read in runs",
                             test_ixfs_checksum_table_read_in_runs, TEST_CAT_FS);
     test_suite_register_cat("IXFS: one bad block costs no commit", test_ixfs_one_bad_block, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: the superblock goes to its place last", test_ixfs_superblock_goes_last, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a damaged journal is judged in few requests",
                             test_ixfs_damaged_journal_is_judged_once, TEST_CAT_FS);
     test_suite_register_cat("IXFS: two faults at once break no promise", test_ixfs_two_faults_at_once, TEST_CAT_FS);
