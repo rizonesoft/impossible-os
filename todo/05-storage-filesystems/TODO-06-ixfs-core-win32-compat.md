@@ -41,7 +41,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 
 | ⭐  | Order | Deliverable                                                                            | Depends On                                                     | Status |
 | --- | :---: | -------------------------------------------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Crash safety -- one redo journal for all metadata, every block read checked (Q172)  | Working v2 foundation                                          |  [/]   |
+| 💎  |   1   | §1 Crash safety -- one redo journal for all metadata, every block read checked (Q172)  | Working v2 foundation                                          |  [x]   |
 | ⭐  |   2   | §2 Extended inode v3 -- 256B, 10 new fields, older volumes read-only, `IXFS_VERSION=4`      | §1 (subsystems verified before on-disk format change)          |  [ ]   |
 | ⭐  |   3   | §3 Case-insensitive paths -- `ixfs_name_cmp()`, FNV1a fold-to-lower, per-mount override | §1 (crash safety before any new IXFS feature, Q164)            |  [ ]   |
 | 💎  |   4   | §4 Alternate Data Streams -- `i_ads_first` chain, `filename:stream` syntax, `FindFirstStreamW` | §2 (`i_ads_first` in v3 inode)                          |  [ ]   |
@@ -57,7 +57,7 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 | ⭐  |  14   | §14 Block reference counts and snapshots                                               | §1                                                             |  [ ]   |
 | ⭐  |  15   | §15 Space a crash leaked is given back                                                 | §1                                                             |  [ ]   |
 | ⭐  |  16   | §16 File data moves in runs: one request for sixteen blocks, and a scrub that lets others in| §1                                                             |  [ ]   |
-| 💎 | 17 | §17 Review follow-up: Crash Safety: the Redo Journal and Metadata Checksums -- 8 left at the review cap | §1 | [ ] |
+| 💎 | 17 | §17 Review follow-up: Crash Safety: the Redo Journal and Metadata Checksums -- 13 left at the review cap | §1 | [ ] |
 
 > §2 (v3 inode), §3 (case-insensitive paths in-filesystem), §9 (object IDs), and §10 (v3 format tool) are `⭐` exclusive: no Linux native filesystem offers an in-kernel, casefold-at-lookup, Win32-compatible ADS+SD+EA+ObjectID-aware filesystem that is also the system volume. NTFS on Windows comes closest, but is closed-source and not redesignable. IXFS v3 is purpose-built for the Win32 semantic surface.
 
@@ -68,8 +68,6 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 **Release:** 1
 
 > **Spawned-by:** root
-
-> **State (2026-12-23):** built and pushed; its suites pass. Still to run: a round over the fixes of round 1 and of the later plan pass, performance, completion, then the stamp.
 
 > **Order (2026-12-18, `todo/answers.md` Q164):** IXFS stays the system file system and crash safety comes first: this section is built before any new IXFS feature (sections 2 to 10 depend on it).
 
@@ -150,9 +148,29 @@ title: "TODO-06 -- IXFS Core Foundation & Win32 Compatibility"
 - [x] Performance pass: a commit copies only the bitmap blocks that changed, and stops at the last changed table block
 - [x] Performance pass: the checksum table is read and formatted sixteen blocks to a request (`IXFS: the checksum table is read in runs`)
 - [x] Performance pass: the host reader sums by table, reads a folder block once, and a mounted file is found once, at its open; `mkfs-ixfs` does not search again for its next free block
-- [ ] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
+- [x] Commit: `"ixfs: one redo journal for all metadata, and every block read is checked"`
 
 **Test checkpoint:** a RAM volume loses power at each device write of a create, a growth, a shrink, an unlink, a rename and a write over existing data (a rename that replaces is section 12), with the unsynced writes before the cut kept, lost, reordered and torn at a sector. The same cuts are made after a failed and retried write into a journal area, during a recovery and during a mount repair. After each cut the volume mounts writable, the mount check finds nothing, and the tree is the one before the change or the one after it: the one before for every cut before the commit record is written, the one after for every cut past that record's flush, and between the two whichever the disk kept, whichever area is in use. A second overwrite of a new block that fails, with its cache slot evicted first, leaves the first overwrite's bytes after a flush and a remount. A mount after a finished commit replays nothing. One wrong byte in each kind of block fails the read and the next read of it, and what was owed is on the disk. An older copy of a checksum block mounts read-only, and a read error or a damaged record in the journal replays nothing. A version 2 volume mounts read-only, a volume `mkfs-ixfs` made passes the kernel's check, and the host tool reads one the kernel wrote. Test on: QEMU TCG, QEMU KVM, bare metal.
+
+> **Test runner:** `scripts/debug/kernel/run-fs-tests.bat`; all PASS. Host tools: `python3 -m pytest scripts/tests/test_ixfs_host_tools.py`; 42 PASS, 1 skipped.
+> **Notes:**
+> - Every change to metadata is one transaction in a redo journal of two areas; the superblock goes to its place last, so its number alone says whether a commit is owed.
+> - Every metadata block has a checksum and is read again when it does not meet it; a replay needs two reads that agree.
+> - Which disk faults cost nothing, which make the volume read-only and which refuse the mount is written in Q189; no fault writes over good data.
+> - The host reader and `mkfs-ixfs` follow the same rules, and every smoke boot has the reader open `C:` as the kernel left it.
+> - Docs: `docs/storage/ixfs-core.md` and `docs/host-tools/ixfs-mount.md`.
+> - Open: 13 review findings are section 17's, one of them P1 (two contents with one CRC32C and one old read); the costs of single blocks are section 16's.
+> **Verified:** 2026-12-26 | commit `fc47bed37` | 120/120 items | build OK | tests 122150 kernel PASS, CI parity 122118 PASS on its second run: in the first the 48 ms bound of the timed-wait test failed on a busy host (03-memory-concurrency/TODO-03 owns it) | boot matrix 51/53 legs PASS; `map:tcg-96M` fails its wallpaper decode for want of one 14 MiB run (03-memory-concurrency/TODO-03 section 3), and `map:abandon-ap` read its 150 ms window as 130 ms once and passed when booted again (timer calibration, 02-kernel-core/TODO-08 section 23)
+> **Fallback review:** gemini-4-neon-high read the plan on `f4f945315`: the provider refused it by its content rules; no plan pass followed.
+> **Fallback review:** gemini-4-neon-high read the round on `8a0785ed1`: the provider refused it by its content rules; the next one was the fallback's too.
+> **Fallback review:** gemini-4-neon-high read the round on `6fb5c9edd`: the provider refused it by its content rules; the next one was the fallback's too.
+> **Fallback review:** gemini-4-neon-high read the round on `912083d52`: the provider refused it by its content rules; the next one was the fallback's too.
+> **Fallback review:** gemini-4-neon-high read the round on `889c168eb`: the provider refused it by its content rules; the next one was the fallback's too.
+> **Fallback review:** gemini-4-neon-high read the round on `c812eb4f1`: the provider refused it by its content rules; the next one was the fallback's too.
+> **Fallback review:** gemini-4-neon-high read the round on `3f92a7a0a`: the provider refused it by its content rules; no later round ran.
+> **Fallback review:** gemini-4-neon-high read the reconciliation on `3678338e5`: the provider refused it by its content rules; every later reconciliation but the one on `2b1b4e41f` is Astra's.
+> **Fallback review:** gemini-4-neon-high read the reconciliation on `2b1b4e41f`: the provider refused it by its content rules; every later reconciliation is Astra's.
+> **Quality reviewed:** 2026-12-26 | Astra, 58 passes with a verdict (3 plan, 8 round, 28 performance, 1 completion, 18 reconciliation; nine of them the fallback's) | pass cap 55 and 3 closing passes spent; the last performance and reconciliation passes, both on `fc47bed37`, ended at P2 | what is open is section 17 | scope: kernel-code-quality
 
 - [x] [plan-delivery] One stale host read can hide a durable transaction
   - P2, completion pass at `34624b1e5`, `tools/ixfs-mount/ixfs-core.c:116-124`
@@ -675,7 +693,7 @@ The performance pass of section 1 at `c35456bbf` counted these; the journal alre
 
 **Release:** 1
 
-> **User impact:** Checksum, refcount, and bitmap tables use kmalloc, refusing to format or mount healthy 16 to 32 GiB IXFS v3 volumes, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** One old read from a failing disk can bring back an older copy of a file or folder whose data carries its own CRC32C, and the Linux reader can miss files behind a bad block in the root folder.
 
 Section 1 (Crash Safety: the Redo Journal and Metadata Checksums) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
@@ -690,7 +708,7 @@ Section 1 (Crash Safety: the Redo Journal and Metadata Checksums) reached its re
   - Built since, in section 1: a superblock without two agreeing reads fails the mount. A round confirms it, then it is ticked.
 - [ ] A directory hole forces a scan of every logical block
   - P2, performance pass at `d1145ca43`, `tools/ixfs-mount/ixfs-core.c:537-547`
-  - Built since, in section 1: a listing ends at a hole (`test_the_longest_folder_ends`). A round confirms it, then it is ticked.
+  - Built since, in section 1, as an end at the hole; the item below about later entries asks for a step over it instead.
   - Recommendation: Skip the entire remaining hole extent while retaining the error verdict and continuing with subsequent readable extents. Extend test_the_longest_folder_ends to bound the number of extent visits.
 - [ ] One stale directory read still permanently undoes a committed rename
   - P1, reconciliation pass at `d1145ca43`, `src/kernel/fs/ixfs/ixfs_core.c:96-106`
@@ -702,12 +720,30 @@ Section 1 (Crash Safety: the Redo Journal and Metadata Checksums) reached its re
   - Recommendation: Pass the volume geometry into inode_sound and reject every non-hole extent outside the data region using overflow-safe bounds. Test mappings into the bitmap and inode table as well as runs crossing the volume end.
 - [ ] A truncated root inode silently hides the entire volume
   - P2, reconciliation pass at `d1145ca43`, `tools/ixfs-mount/ixfs-core.c:435-441`
-  - Built since, in section 1: the root has two entries or more and opens with its own (`root_lists`). A round confirms it, then it is ticked.
+  - Built in part, in section 1: the root has two entries or more and opens with its own (`root_lists`). The item below about a shortened root has the rest.
   - Recommendation: Validate the root's minimum listing size and entry alignment before publishing it. Verify the first listing identifies inode 1 as its own directory, and add a regression for a populated root whose recorded size becomes zero.
 - [ ] The formatter silently aliases distinct host filenames
   - P2, reconciliation pass at `d1145ca43`, `tools/mkfs-ixfs.c:462-470`
-  - Built since, in section 1: `mkfs-ixfs` refuses such a name and makes no image (`test_mkfs_makes_no_two_names_one`). A round confirms it, then it is ticked.
+  - Built since, in section 1: `mkfs-ixfs` refuses such a name and makes no image (`test_mkfs_makes_no_two_names_one`). The item below about names the kernel cannot address has the rest.
   - Recommendation: Reject unrepresentable filename components and duplicate names under IXFS case folding during population, before writing the image. Cover two 252-byte siblings with a shared 251-byte prefix and verify that the existing output remains intact on refusal.
+- [ ] mkfs reads and copies an entire file before rejecting its name
+  - P2, performance pass at `fc47bed37`, `tools/mkfs-ixfs.c:282-321`
+  - Recommendation: Validate the name and locate its insertion slot before reading the source file. Reuse that slot when inserting the completed inode so validation does not add another directory scan.
+- [ ] A shortened root still silently hides populated files
+  - P2, reconciliation pass at `fc47bed37`, `tools/ixfs-mount/ixfs-core.c:381-384`
+  - Recommendation: Reject misaligned root sizes and detect live entries beyond the recorded end using the kernel's directory-tail rules. Test both partial and complete truncation of the final populated entry.
+- [ ] One worn root block prevents retrieval of files in later sound blocks
+  - P2, reconciliation pass at `fc47bed37`, `tools/ixfs-mount/ixfs-core.c:617-619`
+  - Recommendation: Continue searching readable directory blocks after an I/O failure. Return a matching inode when found and preserve the error verdict for an unsuccessful incomplete search. Test resolution and reading of a file beyond a permanently unreadable first block.
+- [ ] The directory-hole optimization discards later recoverable entries
+  - P2, reconciliation pass at `fc47bed37`, `tools/ixfs-mount/ixfs-core.c:565-567`
+  - Recommendation: Advance directly past the hole extent, retain the error verdict and resume enumeration at the next mapped extent. Extend the long-hole test with a readable final extent and assert its callback is delivered.
+- [ ] The formatter still imports names the kernel cannot address
+  - P2, reconciliation pass at `fc47bed37`, `tools/mkfs-ixfs.c:282-285`
+  - Recommendation: Apply the kernel's component character restrictions to imported host names before image publication, preserving the formatter's internally generated dot entries. Add a regression with the literal backslash name and nested path, verifying refusal leaves the existing output intact.
+- [ ] Commit: `"ixfs: a block checksum that tells every two contents apart, and host tools that lose no name"`
+
+**Test checkpoint:** one old read of a block whose data ends in its own CRC32C is told from the new one, in the kernel and in the host reader; every file behind a bad root block opens from Linux; `mkfs-ixfs` refuses each name the kernel cannot open.
 
 ---
 
