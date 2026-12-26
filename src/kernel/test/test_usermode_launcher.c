@@ -6878,6 +6878,39 @@ static void test_wait_reports_timeout_on_a_live_clock(void)
                    "and it left at the deadline rather than past it");
 }
 
+/* A program that writes a line in every period until `s_uwait_writes_until`. */
+static uint32_t s_uwait_writes_until;
+static uint64_t uwait_written(void)
+{
+    uint32_t at = s_uwait_ms < s_uwait_writes_until ? (uint32_t)s_uwait_ms : s_uwait_writes_until;
+
+    return at / (UWAIT_TIMEOUT_MS / 2u);
+}
+
+static void test_wait_goes_on_while_the_program_writes(void)
+{
+    uwait_reset();
+    s_uwait_writes_until = 3u * UWAIT_TIMEOUT_MS;
+    s_uwait_ready_at_wait = 3u * UWAIT_TIMEOUT_MS;
+    TEST_ASSERT_EQ((uint64_t)test_usermode_wait_while_writing(uwait_ready_after, (void *)0, UWAIT_TIMEOUT_MS,
+                                                              &s_uwait_ops, uwait_written),
+                   (uint64_t)UTEST_WAIT_READY, "a slow program that goes on writing is not stopped");
+
+    uwait_reset();
+    s_uwait_writes_until = 0;
+    TEST_ASSERT_EQ((uint64_t)test_usermode_wait_while_writing(uwait_never, (void *)0, UWAIT_TIMEOUT_MS,
+                                                              &s_uwait_ops, uwait_written),
+                   (uint64_t)UTEST_WAIT_TIMEOUT, "a silent one is");
+    TEST_ASSERT_EQ((uint64_t)s_uwait_ms, (uint64_t)UWAIT_TIMEOUT_MS, "after one period");
+
+    uwait_reset();
+    s_uwait_writes_until = 0xFFFFFFFFu;
+    TEST_ASSERT_EQ((uint64_t)test_usermode_wait_while_writing(uwait_never, (void *)0, UWAIT_TIMEOUT_MS,
+                                                              &s_uwait_ops, uwait_written),
+                   (uint64_t)UTEST_WAIT_TIMEOUT, "and so is one that writes for ever");
+    TEST_ASSERT_EQ((uint64_t)s_uwait_ms, (uint64_t)UTEST_WRITING_PERIODS * UWAIT_TIMEOUT_MS, "after six");
+}
+
 static void test_wait_escapes_a_frozen_millisecond_clock(void)
 {
     uwait_reset();
@@ -9068,6 +9101,9 @@ void test_register_usermode_launcher(void)
                             TEST_CAT_EXEC);
     test_suite_register_cat("UTEST: a live clock ends a wait as a timeout",
                             test_wait_reports_timeout_on_a_live_clock,
+                            TEST_CAT_EXEC);
+    test_suite_register_cat("UTEST: a wait goes on while the program writes",
+                            test_wait_goes_on_while_the_program_writes,
                             TEST_CAT_EXEC);
     test_suite_register_cat("UTEST: a frozen clock ends a wait on the watchdog",
                             test_wait_escapes_a_frozen_millisecond_clock,

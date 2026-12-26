@@ -559,6 +559,14 @@ int test_usermode_bounded_wait(int (*ready)(void *ctx), void *ctx,
                                uint32_t timeout_ms,
                                const struct utest_wait_ops *ops);
 
+/* The wait for a program: test_usermode_bounded_wait() again for as long as
+ * `written` moved in the last one, UTEST_WRITING_PERIODS times at most. */
+#define UTEST_WRITING_PERIODS 6u
+int test_usermode_wait_while_writing(int (*ready)(void *ctx), void *ctx,
+                                     uint32_t timeout_ms,
+                                     const struct utest_wait_ops *ops,
+                                     uint64_t (*written)(void));
+
 /* The watchdog's budget in ticks, exposed so the CONVERSION is assertable
  * without a wait around it. The floor, the cap and the measured-versus-fallback
  * rate are four decisions whose product is one number, and a wrong one is

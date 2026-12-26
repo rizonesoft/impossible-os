@@ -475,19 +475,35 @@ void smp_wait_test_freeze(uint32_t cpu, uint32_t looks)
 }
 #endif
 
-void smp_wait_begin(smp_wait_t *w, uint32_t us)
+/* The counter of a wait that has no rate: it reads the TSC, so that a look
+ * costs what it does with one, and shows no progress whatever that does. */
+static uint64_t smp_uncounted_tsc(void)
 {
-    w->now = mono_tsc_raw;
-    w->budget = smp_ticks(us);
+    (void)mono_tsc_raw();
+    return 0;
+}
+
+void smp_wait_set(smp_wait_t *w, uint32_t us, uint64_t tsc_hz)
+{
+    /* No rate: the clock refused the TSC after the start, or nothing measured
+     * it. A budget of 0 cycles would be over at the first look. */
+    w->now = tsc_hz ? mono_tsc_raw : smp_uncounted_tsc;
+    w->budget = tsc_hz ? smp_us_to_tsc(us, tsc_hz) : ~0ull;
     w->still = 0;
     w->still_max = (uint64_t)us * SMP_WAIT_STILL_PER_US;
+    w->start = w->last = w->now();
+}
+
+void smp_wait_begin(smp_wait_t *w, uint32_t us)
+{
+    smp_wait_set(w, us, smp_tsc_hz());
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_still_cpu, __ATOMIC_ACQUIRE) == smp_cpu_id() + 1u) {
         w->now = smp_test_still_tsc;
         w->still_max = s_test_still_looks;
+        w->start = w->last = w->now();
     }
 #endif
-    w->start = w->last = w->now();
 }
 
 int smp_wait_over(smp_wait_t *w)

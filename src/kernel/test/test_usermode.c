@@ -233,9 +233,8 @@ int test_usermode_color_active(void)
     return s_utest_color_active;
 }
 
-/* Defaults matching the test checkpoint: 10s wall clock is long
- * enough for a trivial test_*.exe on WHPX TCG (launch overhead plus
- * ELF load plus a few syscalls is <2s), short enough that a genuine
+/* The default: 10 s in which the program wrote nothing (u_wait_while_writing).
+ * Long enough for a silent test_*.exe on TCG, short enough that a genuine
  * hang is caught in one boot cycle. */
 #define UTEST_DEFAULT_TIMEOUT_MS 10000u
 /* Grace period after SIGKILL before we force state=DEAD. */
@@ -2657,6 +2656,39 @@ static int u_task_is_dead(void *ctx)
  * whole run in scheduler_enable/disable so this function is safe.
  * ------------------------------------------------------------------ */
 
+/* Records the capture channel has taken from user-mode programs so far. */
+static uint64_t u_capture_written(void);
+
+/* A wait of `timeout_ms` that starts again while the program writes, at most
+ * UTEST_WRITING_PERIODS times in all. The limit is there to end a hang. Each
+ * line goes out over an emulated serial port, so on a busy host a program that
+ * works all the time took more than 10 s for 540 of them and was stopped. */
+static int u_wait_while_writing(int (*ready)(void *ctx), void *ctx,
+                                uint32_t timeout_ms,
+                                const struct utest_wait_ops *ops,
+                                uint64_t (*written)(void))
+{
+    uint32_t period;
+    int ended = UTEST_WAIT_TIMEOUT;
+
+    for (period = 0; period < UTEST_WRITING_PERIODS; period++) {
+        uint64_t before = written();
+
+        ended = u_bounded_wait(ready, ctx, timeout_ms, ops);
+        if (ended != UTEST_WAIT_TIMEOUT || written() == before)
+            break;
+    }
+    return ended;
+}
+
+int test_usermode_wait_while_writing(int (*ready)(void *ctx), void *ctx,
+                                     uint32_t timeout_ms,
+                                     const struct utest_wait_ops *ops,
+                                     uint64_t (*written)(void))
+{
+    return u_wait_while_writing(ready, ctx, timeout_ms, ops, written);
+}
+
 static int32_t u_wait_with_timeout(uint32_t pid, uint32_t timeout_ms,
                                    int *out_timed_out, int *out_stalled)
 {
@@ -2672,7 +2704,8 @@ static int32_t u_wait_with_timeout(uint32_t pid, uint32_t timeout_ms,
     if (timeout_ms == 0)
         timeout_ms = UTEST_DEFAULT_TIMEOUT_MS;
 
-    ended = u_bounded_wait(u_task_is_dead, t, timeout_ms, &u_wait_ops_live);
+    ended = u_wait_while_writing(u_task_is_dead, t, timeout_ms,
+                                 &u_wait_ops_live, u_capture_written);
     /* A STALL TAKES THE TIMEOUT'S SAFETY ACTIONS AND KEEPS ITS OWN NAME, and
      * splitting the two is what makes the outcome reportable at all.
      *
@@ -4915,6 +4948,11 @@ static uint8_t  s_capture_terminal_over;
 static uint64_t s_capture_admitted;
 static uint64_t s_capture_completed;
 static uint64_t s_capture_forgiven;
+
+static uint64_t u_capture_written(void)
+{
+    return __atomic_load_n(&s_capture_admitted, __ATOMIC_RELAXED);
+}
 
 /* Records THIS run settled that klog declined to put on the wire. Run-scoped
  * and lock-guarded like its siblings, and separate from `completed` on

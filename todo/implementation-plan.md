@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1133 of 3110 sections complete (36%).** 126 more are shipped or in progress and still owed work or review. **The first release:** 932 of its 935 sections left, 3 done and 50 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1133 of 3110 sections complete (36%).** 127 more are shipped or in progress and still owed work or review. **The first release:** 932 of its 935 sections left, 3 done and 50 in progress. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -118,7 +118,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T03 §12` | Assert or Fix the 55 Test-Phase [FAIL] Lines                                                                          | none        |     5 |
 | [x]  | `D00 T03 §13` | Expect or Attribute Kernel Errors per User-Mode Binary                                                                | none        |     8 |
 | [ ]  | `D00 T03 §14` | Run Every New Regression Test Red First                                                                               | none        |     5 |
-| [ ]  | `D00 T03 §15` | A User-Mode Test Is Stopped for Silence, Not for Slowness                                                             | none        |     5 |
+| [/]  | `D00 T03 §15` | A User-Mode Test Is Stopped for Silence, Not for Slowness                                                             | none        |     5 |
 | [x]  | `D00 T04 §1`  | User-Mode Test Assertion Macro                                                                                        | none        |     6 |
 | [x]  | `D00 T04 §2`  | Userland syscall.h Parity with Kernel INT 0x80 ABI                                                                    | none        |     6 |
 | [x]  | `D00 T04 §3`  | Kernel Test Launcher                                                                                                  | none        |     9 |
@@ -473,7 +473,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D03 T06 §17` | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue                                     | none       |     9 |
 | [ ]  | `D03 T06 §18` | Review follow-up: Cancellation-Safe Last-Handle Close and Process Termination Lifecycle              | none       |    16 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                               | none       |     6 |
-| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                                           | none       |    31 |
+| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                                           | none       |    32 |
 | [ ]  | `D02 T08 §25` | One TSC Rate From Two Boot Snapshots                                                                 | none       |     5 |
 | [ ]  | `D02 T08 §26` | Review follow-up: Accurate Timer Calibration                                                         | none       |     3 |
 | [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                                           | none       |     5 |

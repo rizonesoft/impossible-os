@@ -23,6 +23,7 @@
 #include "kernel/acpi.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/tlb.h"
 #include "boot/boot_recovery_helpers.h"   /* the loader's own PM-timer arithmetic */
 
 static void rec_set(struct ap_rec *r, uint32_t apic, uint32_t state)
@@ -184,6 +185,19 @@ static void test_cross_cpu_wait_always_ends(void)
     s_wait_tsc = 10u;
     w = (smp_wait_t){ wait_swinging_tsc, 10u, 100u, 10u, 0, 50u };
     TEST_ASSERT_EQ(wait_looks(&w), 51u, "one that swings between two values ends it after the limit too");
+    /* No rate: only the looks count, whatever the TSC does, and never none. */
+    smp_wait_set(&w, 2u, 0);
+    TEST_ASSERT_EQ(wait_looks(&w), 2u * SMP_WAIT_STILL_PER_US, "without a rate the looks alone end it");
+    {
+        int was = mono_clock_source_stopped(MONO_SRC_TSC);
+
+        /* The TSC is refused long after smp_init(), which measured nothing. */
+        mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+        smp_wait_begin(&w, 2u);
+        TEST_ASSERT(!smp_wait_over(&w), "a TSC refused after the start does not end a wait at its first look");
+        TEST_ASSERT_EQ(tlb_shootdown(MM_HHDM_BASE, 1u), 0, "and a shootdown still reaches the other CPUs");
+        mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
+    }
     smp_wait_begin(&w, 2000u);
     TEST_ASSERT_EQ(w.budget, smp_ticks(2000u), "a wait lasts the time asked");
     TEST_ASSERT_EQ(w.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");

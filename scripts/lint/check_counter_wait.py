@@ -29,6 +29,8 @@ COUNTERS = {"mono_tsc_raw", "hpet_read_counter", "acpi_pmtimer_read_value"}
 ALLOWED = {
     # The helper and its peers: each ends by a count of its own when the counter does not get further.
     ("src/kernel/smp/smp.c", "smp_wait_begin"): "the helper",
+    ("src/kernel/smp/smp.c", "smp_wait_set"): "the helper",
+    ("src/kernel/smp/smp.c", "smp_uncounted_tsc"): "a constant beside a read",
     ("src/kernel/smp/smp.c", "smp_wait_over"): "the helper",
     ("src/kernel/smp/smp.c", "smp_measure_tick_rate"): "waits for ticks by smp_wait_over()",
     ("src/kernel/timer.c", "sleep_poll_span"): "sleeps by any counter, at most `reads` reads",

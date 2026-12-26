@@ -182,7 +182,8 @@ uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz);
 
 /* A wait for another CPU or its interrupt controller, usable with interrupts
  * off. It is over after `us` microseconds of the TSC, or once that has not got further
- * for SMP_WAIT_STILL_PER_US looks in a row for each of them: nothing else runs on
+ * for SMP_WAIT_STILL_PER_US looks in a row for each of them; without a rate (a TSC that the
+ * clock refused) the looks alone end it: nothing else runs on
  * this CPU then to notice that the counter has stopped. A look costs a fenced
  * TSC read and the caller's pause, 10 to 60 ns, so a wait on a stopped counter is
  * never shorter than asked and at most about eight times as long. */
@@ -193,6 +194,7 @@ typedef struct smp_wait {
     uint64_t last, still, still_max;
 } smp_wait_t;
 void smp_wait_begin(smp_wait_t *w, uint32_t us);
+void smp_wait_set(smp_wait_t *w, uint32_t us, uint64_t tsc_hz);     /* tsc_hz 0 = no rate */
 int smp_wait_over(smp_wait_t *w);       /* stays over */
 #ifdef KERNEL_TESTS
 /* Waits begun on `cpu` read a stopped counter and end after `looks` of it;
