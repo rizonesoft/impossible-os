@@ -1,6 +1,6 @@
 {
-  "total_suites": 4688,
-  "total_assertions": 28860,
+  "total_suites": 4690,
+  "total_assertions": 28865,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -101,7 +101,7 @@
     {"file": "test_quota_syscall.c", "suites": 16, "assertions": 106},
     {"file": "test_registry.c", "suites": 61, "assertions": 300},
     {"file": "test_registry_smp.c", "suites": 13, "assertions": 52},
-    {"file": "test_sched.c", "suites": 109, "assertions": 811},
+    {"file": "test_sched.c", "suites": 110, "assertions": 814},
     {"file": "test_security.c", "suites": 32, "assertions": 271},
     {"file": "test_serial_emergency.c", "suites": 74, "assertions": 400},
     {"file": "test_sha1.c", "suites": 3, "assertions": 7},
@@ -111,7 +111,7 @@
     {"file": "test_smbios_parse.c", "suites": 11, "assertions": 20},
     {"file": "test_smp_lifecycle.c", "suites": 35, "assertions": 138},
     {"file": "test_smp_rendezvous.c", "suites": 28, "assertions": 131},
-    {"file": "test_storage.c", "suites": 56, "assertions": 376},
+    {"file": "test_storage.c", "suites": 57, "assertions": 378},
     {"file": "test_swap.c", "suites": 1, "assertions": 4},
     {"file": "test_syscall_filter.c", "suites": 8, "assertions": 42},
     {"file": "test_time.c", "suites": 28, "assertions": 155},

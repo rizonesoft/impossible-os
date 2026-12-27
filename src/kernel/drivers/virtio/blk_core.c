@@ -3,20 +3,6 @@
 #define BLK_DEFINE_GLOBALS
 #include "kernel/drivers/virtio/blk_internal.h"
 
-void calibrate_tsc(void)
-{
-    uint64_t start, end;
-    uint32_t i;
-    start = rdtsc_read();
-    for (i = 0; i < 1000; i++)
-        __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
-    end = rdtsc_read();
-    /* 1000 port reads ≈ 1000 µs ≈ 1 ms */
-    tsc_per_us = (end - start) / 1000;
-    if (tsc_per_us == 0)
-        tsc_per_us = 2000;  /* Fallback */
-}
-
 /* ---- MSI-X IRQ handlers ---- */
 
 /* Queue completion interrupt -- device placed buffers in the used ring.

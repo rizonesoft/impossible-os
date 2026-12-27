@@ -164,8 +164,11 @@ int merge_try_coalesce(uint32_t type, uint64_t sector, uint32_t count,
     }
 
     /* Check merge window: was the last I/O within delay_us? */
-    if (tsc_per_us > 0) {
-        delta_us = (now_tsc - mg.last_tsc) / tsc_per_us;
+    {
+        uint64_t per_us = blk_tsc_per_us();
+
+        /* Without a rate nothing shows that the last request is recent. */
+        delta_us = per_us ? (now_tsc - mg.last_tsc) / per_us : ~0ull;
         if (delta_us > mg.delay_us) {
             /* Outside merge window -- reset and submit normally */
             mg.last_sector = sector;

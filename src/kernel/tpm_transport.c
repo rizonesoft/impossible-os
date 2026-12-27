@@ -118,7 +118,7 @@ static int s_busy;             /* transaction in flight (s_state_lock) */
 static int s_failed;           /* sticky wedge flag (s_state_lock) */
 static int s_fast_timeouts;    /* unit tests only */
 static uint32_t s_test_busy_ticks; /* unit tests: report the gate busy for N waiting-acquire ticks */
-static uint64_t s_tsc_per_ms;  /* 0 = unknown frequency */
+static int      s_count_only;  /* waits end by their looks: the TSC may change under them */
 /* Whether the MOST RECENT tpm2_submit_seq() call actually reached the true
  * dispatch point -- TIS GO or CRB START -- inside tis_submit()/crb_submit().
  * Everything before that point (the Ready handshake, FIFO writes, waiting for
@@ -282,13 +282,13 @@ static int      s_seq_closing;
  * sentence a maintainer would rely on to conclude the unlocked reads in
  * tpm_t_wait_tick are safe -- and it had stopped being true. */
 
-/* The clock may refuse the TSC long after the transport took its rate. Every
- * deadline is armed by tpm_t_rate() and read by tpm_t_deadline_over(), so from
+/* The clock may refuse the TSC at any time, so its rate is asked for at each
+ * use and never kept. Every deadline is armed by tpm_t_rate() and read by tpm_t_deadline_over(), so from
  * then on none counts, one armed or saved before the refusal included, and the
  * iteration limits armed beside them end the waits. */
 static uint64_t tpm_t_rate(void)
 {
-    return mono_clock_source_stopped(MONO_SRC_TSC) ? 0 : s_tsc_per_ms;
+    return s_count_only ? 0 : boot_timing_tsc_freq() / 1000u;
 }
 
 static int tpm_t_deadline_over(uint64_t deadline)
@@ -918,11 +918,11 @@ static int tpm_t_quiesce(void)
      * no-frequency (CPU-local iteration) path for the duration of this one
      * poll gives it the same migration-immune property without re-enabling
      * the cumulative budget the abort is specifically exempt from. */
-    uint64_t saved_tsc_per_ms = s_tsc_per_ms;
+    int saved_count_only = s_count_only;
     int rc = 0;
 
     s_budget_active = 0;
-    s_tsc_per_ms = 0;
+    s_count_only = 1;
     if (s_iface == TPM_T_IFACE_CRB) {
         s_io->w32(TPM_CRB_REG_CANCEL, 1u);
         if (tpm_t_poll32(TPM_CRB_REG_START, TPM_CRB_START_START, 0,
@@ -938,7 +938,7 @@ static int tpm_t_quiesce(void)
                          TPM_T_TIMEOUT_B_MS) != 0)
             rc = -1;
     }
-    s_tsc_per_ms = saved_tsc_per_ms;
+    s_count_only = saved_count_only;
     s_budget_active = saved_active;
     return rc;
 }
@@ -1678,8 +1678,6 @@ void tpm_transport_init(void)
     const uint8_t *tbl = 0;
     uint32_t tbl_size = 0;
     int up = 0;
-
-    s_tsc_per_ms = boot_timing_tsc_freq() / 1000u;
 
     if (acpi_is_ready() &&
         acpi_get_raw_table(TPM_T_ACPI_SIG_TPM2, &tbl, &tbl_size)) {

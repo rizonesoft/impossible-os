@@ -42,7 +42,6 @@
 
 static hw_profile_t s_profile;              /* BSP-only; published after init  */
 static int          s_profile_ready;        /* set once at end of init         */
-static uint64_t     s_tsc_hz;               /* TSC frequency (Hz), set at init  */
 
 /* ctx-switch benchmark coordination (BSP main + one worker, Phase 3 only) */
 static volatile int s_ctx_stop;
@@ -62,17 +61,19 @@ static inline uint64_t hwp_rdtsc(void)
 
 static uint64_t hwp_delta_ns(uint64_t t0, uint64_t t1)
 {
-    if (t1 <= t0 || s_tsc_hz == 0)
+    uint64_t hz = boot_timing_tsc_freq();   /* 0 once the clock refused the TSC */
+
+    if (t1 <= t0 || hz == 0)
         return 0;
     uint64_t delta = t1 - t0;
     /* Outlier guard: a bounded micro-benchmark never spans > ~0.5s of TSC; a
      * larger delta means a VM pause / SMI storm -> treat as unmeasured (0) so
      * the caller leaves the validity bit clear rather than persisting garbage. */
-    if (delta > s_tsc_hz / 2u)
+    if (delta > hz / 2u)
         return 0;
     /* Divide-first to avoid overflow in delta * 1e9 on long deltas. */
-    return (delta / s_tsc_hz) * 1000000000ull
-         + (delta % s_tsc_hz) * 1000000000ull / s_tsc_hz;
+    return (delta / hz) * 1000000000ull
+         + (delta % hz) * 1000000000ull / hz;
 }
 
 /* ---- low-level CPUID (arch-specific file, raw cpuid is fine here) ---- */
@@ -477,8 +478,7 @@ void hw_profile_init(void)
     hw_profile_t *p = &s_profile;
     for (uint32_t i = 0; i < sizeof(*p); i++) ((uint8_t *)p)[i] = 0;
 
-    s_tsc_hz = boot_timing_tsc_freq();
-    p->tsc_mhz = (uint32_t)(s_tsc_hz / 1000000u);
+    p->tsc_mhz = (uint32_t)(boot_timing_tsc_freq() / 1000000u);
 
     hwp_measure_cache(p);                 /* CPUID, no scratch needed */
 

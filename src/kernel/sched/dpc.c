@@ -232,9 +232,16 @@ static struct dpc_wd_offender_table s_wd_off[MAX_CPUS];
 
 /* 0 = warn-only (default), 1 = escalate a single-DPC overrun to KeBugCheckEx. */
 static int s_dpc_wd_strict;
-/* Precomputed 100us threshold in TSC cycles; 0 = invariant TSC freq unavailable
- * (the single-DPC timing watchdog then stays OFF -- depth/budget still run). */
-static uint64_t s_dpc_single_threshold_cycles;
+/* 1 when every CPU can time a DPC by an invariant TSC. */
+static int s_dpc_single_timed;
+
+/* 100 us in TSC cycles, asked for at each use because the clock may refuse the
+ * TSC at any time; 0 = the single-DPC timing watchdog is off (depth and budget
+ * still run). */
+uint64_t dpc_watchdog_threshold(int timed)
+{
+    return timed ? boot_timing_tsc_freq() / 1000000ULL * (uint64_t)DPC_WATCHDOG_SINGLE_DPC_US : 0;
+}
 
 /* Last APC-starvation event count reported by the watchdog tick (BSP-only). */
 static uint32_t s_apc_starv_reported;
@@ -246,7 +253,6 @@ int  dpc_watchdog_strict_enabled(void) { return s_dpc_wd_strict; }
  * calibration (dpc_init, post-Phase-3). Safe to call again (idempotent). */
 void dpc_watchdog_init(void)
 {
-    uint64_t hz = boot_timing_tsc_freq();   /* 0 if not calibrated */
     uint32_t i;
 
     /* Arm the single-DPC timing watchdog ONLY when ALL of: a calibrated TSC freq,
@@ -259,11 +265,7 @@ void dpc_watchdog_init(void)
      * BSP cpu_has() read is representative -- without it the cycle threshold
      * would drift and produce false WARN/bugchecks. Depth + budget watchdogs
      * still run when timing is off (no TSC needed). */
-    s_dpc_single_threshold_cycles =
-        (hz && cpu_feature_global_has(CPU_FEATURE_RDTSCP)
-             && cpu_has(CPU_FEATURE_TSC_INV))
-            ? (hz / 1000000ULL) * (uint64_t)DPC_WATCHDOG_SINGLE_DPC_US
-            : 0;
+    s_dpc_single_timed = cpu_feature_global_has(CPU_FEATURE_RDTSCP) && cpu_has(CPU_FEATURE_TSC_INV);
     for (i = 0; i < MAX_CPUS; i++) {
         __atomic_store_n(&s_wd[i].budget_state, DPC_BUDGET_PER_TICK, __ATOMIC_RELAXED);
         __atomic_store_n(&s_wd[i].tick_dpcs, 0u, __ATOMIC_RELAXED);
@@ -275,7 +277,7 @@ void dpc_watchdog_init(void)
     }
     klog(LOG_INFO, "dpc", "watchdog: single-DPC threshold %u us (%s), budget %u/tick",
          (uint64_t)DPC_WATCHDOG_SINGLE_DPC_US,
-         s_dpc_single_threshold_cycles ? "TSC" : "no TSC -- timing off",
+         dpc_watchdog_threshold(s_dpc_single_timed) ? "TSC" : "no TSC -- timing off",
          (uint64_t)DPC_BUDGET_PER_TICK);
 }
 
@@ -1222,14 +1224,15 @@ static uint32_t drain_queue(uint32_t cpu_id)
         if (routine) {
             uint64_t t0 = 0;
             uint32_t aux;
-            if (s_dpc_single_threshold_cycles)
+            if (s_dpc_single_timed)
                 t0 = rdtscp_read(&aux);
             DPC_RUNNING_ENTER(cpu_id);
             routine(dpc, ctx, a1, a2);
             DPC_RUNNING_LEAVE(cpu_id);
-            if (s_dpc_single_threshold_cycles) {
+            if (s_dpc_single_timed) {
                 uint64_t dt = rdtscp_read(&aux) - t0;
-                if (dt > s_dpc_single_threshold_cycles)
+                uint64_t most = dpc_watchdog_threshold(1);
+                if (most && dt > most)
                     dpc_watchdog_single_overrun(cpu_id, dt, (void *)(uintptr_t)routine);
             }
         }

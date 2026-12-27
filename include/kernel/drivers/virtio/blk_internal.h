@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "kernel/boot_timing.h"
 #include "kernel/mm/kimage.h"   /* mm_virt_to_dma: every descriptor address */
 #include "kernel/drivers/virtio/blk.h"
 #include "kernel/drivers/virtio/virtio.h"
@@ -116,7 +117,11 @@ struct blk_queue_stats {
 BLK_GLOBAL struct blk_queue_stats queue_stats[VIRTIO_BLK_MAX_QUEUES];
 
 /* ---- TSC Infrastructure ---- */
-BLK_GLOBAL uint64_t tsc_per_us BLK_GLOBAL_INIT(2000);
+/* Asked for at each use: 0 once the clock refused the TSC. */
+static inline uint64_t blk_tsc_per_us(void)
+{
+    return boot_timing_tsc_freq() / 1000000u;
+}
 
 static inline uint64_t rdtsc_read(void)
 {
@@ -124,8 +129,6 @@ static inline uint64_t rdtsc_read(void)
     __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
 }
-
-void calibrate_tsc(void);
 
 /* ---- Latency Telemetry ---- */
 #define LAT_BUCKET_COUNT  7

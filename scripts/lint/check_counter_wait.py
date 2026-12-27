@@ -16,6 +16,12 @@ Not judged: the LAPIC calibrator, which reaches its counters through a table and
 (the "irq_timer: calibration" suites run its faults); waits by uptime_ns() or mono_ns() (the clock behind them changes its source when that
 stops) and a reader of another file that is not in COUNTERS.
 
+THE RATE IS JUDGED TOO: the clock may refuse the TSC at any time, and from then on its owner
+(boot_timing_tsc_freq(), mono_tsc_hz()) answers 0. A copy kept elsewhere brings the refused counter
+back; five reviews found five copies. So nobody but the owner keeps the rate in a variable of file
+scope or in a structure, under a rate's name or by assignment, and nobody else reads the loader's
+number (`timing.tsc_freq`). Exceptions stand in ALLOWED_RATE with their reason.
+
 Usage: check_counter_wait.py [--selftest] [--staged] [ROOT]
 Exit 0 clean, 1 findings (file:line: text), 2 selftest failure, 3 scan failed.
 """
@@ -51,6 +57,19 @@ ALLOWED = {
     ("src/kernel/drivers/virtio/blk_discard.c", "virtio_blk_do_write_zeroes"): "times one request",
     ("src/kernel/drivers/virtio/blk_discard.c", "virtio_blk_do_secure_erase"): "times one request",
 }
+ALLOWED_RATE = {
+    ("src/kernel/boot_timing.c", "*"): "the owner",
+    ("src/kernel/time/mono_clock.c", "*"): "the owner",
+    ("src/kernel/smp/smp.c", "s_tick_tsc_hz"): "measured only when the owner has none; read by smp_tsc_hz(), which asks for the refusal first",
+    ("src/kernel/hw_profile.c", "p->tsc_mhz"): "a figure in the report on the machine",
+    ("src/kernel/drivers/lapic.c", "cal_loader_tsc_hz"): "the calibration, which decides the refusal",
+    ("src/kernel/main/boot_progress.c", "e->elapsed_ms"): "a duration, computed by a helper",
+    ("src/kernel/vpd.c", "vpd_render_info_header"): "a figure on the screen before the owner starts",
+    ("src/kernel/vpd.c", "vpd_stage_elapsed_ms"): "a figure on the screen before the owner starts",
+}
+RATE_CALL = r"\b(?:boot_timing_tsc_freq|mono_tsc_hz|smp_tsc_hz)\s*\("
+RATE_NAME_RE = re.compile(r"\b(\w*tsc\w*(?:hz|freq|rate|per_[mun]s))\b\s*(?:=|;|\[|BLK_GLOBAL_INIT)", re.I)
+ASSIGN_RE = re.compile(r"(\b[\w.\[\]]+(?:->[\w.\[\]]+)*)\s*=(?!=)([^;]*);")
 ASM_RE = re.compile(r'"\s*rdtscp?\b|\b(?:__rdtscp?|_rdtsc|__builtin_ia32_rdtscp?)\s*\(')
 NOW_RE = re.compile(r"\bnow\s*\(\s*\)")
 NOT_FUNCS = {"if", "while", "for", "switch", "return", "sizeof", "do", "else"}
@@ -130,6 +149,52 @@ def scan(name: str, text: str, allowed: dict, shared: set[str]) -> tuple[list[st
     return out, used
 
 
+def rates(name: str, text: str, allowed: dict) -> tuple[list[str], set]:
+    """Copies of the TSC's rate, and reads of the loader's number, outside the owner."""
+    t = blank(text)
+    if (name, "*") in allowed:
+        return [], {(name, "*")}
+    lines, out, used = text.splitlines(), [], set()
+
+    def hit(at: int, keys: tuple, what: str) -> None:
+        ok = [k for k in keys if (name, k) in allowed]
+        if ok:
+            used.update((name, k) for k in ok)
+            return
+        n = t.count("\n", 0, at) + 1
+        out.append(f"{name}:{n}: {what}: {lines[n - 1].strip()}")
+
+    funcs = functions(t)
+    outside = list(t)
+    for _, a, b in funcs:
+        outside[a:b] = re.sub(r"[^\n]", " ", t[a:b])
+    outside = "".join(outside)
+    # The fields of a record are judged where one is filled in.
+    while (inner := re.sub(r"\{([^{}]*)\}", lambda m: " " + re.sub(r"[^\n]", " ", m.group(1)) + " ", outside)) != outside:
+        outside = inner
+    for m in RATE_NAME_RE.finditer(outside):
+        if outside.count("(", 0, m.start()) == outside.count(")", 0, m.start()):
+            hit(m.start(1), (m.group(1),), f"{m.group(1)} keeps the TSC's rate")
+    for f, a, b in funcs:
+        body = t[a:b]
+        for m in re.finditer(r"\btiming\s*\.\s*tsc_freq\b", body):
+            hit(a + m.start(), (f,), f"{f}() reads the loader's rate past the owner")
+        held: set[str] = set()
+        for m in ASSIGN_RE.finditer(body):
+            # A count divided by the rate is a time, and a test of the rate is no copy.
+            to, value = m.group(1), re.sub(r"[/%]\s*\w+\b(?!\s*\()|\b\w+\s*\?", " ", m.group(2))
+            if not re.search(RATE_CALL, value) and not (held & set(re.findall(r"\w+", value))):
+                continue
+            base = re.match(r"\w+", to)
+            own = base and "->" not in to and re.search(
+                rf"\b(?:u?int\w*|int|\w+_t|struct\s+\w+)\s+(?:[^;{{}}]*,\s*)?{base.group(0)}\b", body[:m.end(1)])
+            if own:
+                held.add(base.group(0))
+            else:
+                hit(a + m.start(1), (to, f), f"{f}() keeps the TSC's rate in {to}")
+    return out, used
+
+
 def sources(root: Path, staged: bool) -> dict[str, str]:
     if staged:
         ls = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "--", "src/kernel", "include/kernel"],
@@ -150,6 +215,18 @@ def sources(root: Path, staged: bool) -> dict[str, str]:
     if not files:
         raise OSError(f"no kernel sources under {root}")
     return {str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace") for p in files}
+
+
+def check_rates(files: dict[str, str], allowed: dict) -> list[str]:
+    out, used = [], set()
+    for path, text in files.items():
+        if "/test/" in path or "tsc" not in text:
+            continue
+        found, u = rates(path, text, allowed)
+        out += found
+        used |= u
+    return out + [f"{p}: {k} keeps no rate any more: take it out of ALLOWED_RATE"
+                  for p, k in allowed if p in files and (p, k) not in used]
 
 
 def check(files: dict[str, str], allowed: dict) -> list[str]:
@@ -200,6 +277,24 @@ def selftest() -> int:
         fails.append("an allowed helper still counts")
     if not check({"src/kernel/t.c": good["the helper"]}, {("src/kernel/t.c", "f"): "gone"}):
         fails.append("a dead exception passes")
+    kept = {
+        "the copy of the TPM": "static uint64_t s_tsc_per_ms;\nvoid i(void)\n{\n    s_tsc_per_ms = boot_timing_tsc_freq() / 1000u;\n}\n",
+        "a rate of its own": "BLK_GLOBAL uint64_t tsc_per_us BLK_GLOBAL_INIT(2000);\n",
+        "a limit made of the rate": "static uint64_t s_most;\nvoid i(void)\n{\n    uint64_t hz = mono_tsc_hz();\n    s_most = hz / 10000u;\n}\n",
+        "a copy in a structure": "void i(struct w *w)\n{\n    w->rate = boot_timing_tsc_freq();\n}\n",
+        "the loader's number": "void i(void)\n{\n    uint64_t f = g_boot_info.timing.tsc_freq;\n    log(f);\n}\n",
+    }
+    asked = {
+        "a local": "void i(void)\n{\n    uint64_t hz = boot_timing_tsc_freq(), us;\n    us = d / hz;\n    log(us);\n}\n",
+        "a parameter": "uint64_t f(uint32_t us, uint64_t tsc_hz);\nuint64_t f(uint32_t us, uint64_t tsc_hz)\n{\n    return us * tsc_hz;\n}\n",
+        "a comparison": "static int s_on;\nvoid i(void)\n{\n    if (boot_timing_tsc_freq() == 0)\n        s_on = 0;\n}\n",
+    }
+    fails += [f"missed: {k}" for k, v in kept.items() if not check_rates({"src/kernel/t.c": v}, {})]
+    fails += [f"false hit: {k}" for k, v in asked.items() if check_rates({"src/kernel/t.c": v}, {})]
+    if check_rates({"src/kernel/t.c": kept["the copy of the TPM"]}, {("src/kernel/t.c", "s_tsc_per_ms"): "x"}):
+        fails.append("an allowed copy still counts")
+    if not check_rates({"src/kernel/t.c": asked["a local"] + "/* tsc */"}, {("src/kernel/t.c", "gone"): "x"}):
+        fails.append("a dead rate exception passes")
     for f in fails:
         print("selftest: " + f)
     return 2 if fails else 0
@@ -210,7 +305,8 @@ def main(argv: list[str]) -> int:
         return selftest()
     rest = [a for a in argv if not a.startswith("--")]
     try:
-        out = check(sources(Path(rest[0] if rest else "."), "--staged" in argv), ALLOWED)
+        files = sources(Path(rest[0] if rest else "."), "--staged" in argv)
+        out = check(files, ALLOWED) + check_rates(files, ALLOWED_RATE)
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
         print(f"scan failed: {e}")
         return 3

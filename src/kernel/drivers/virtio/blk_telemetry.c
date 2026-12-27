@@ -17,20 +17,16 @@ const char *lat_type_names[LAT_TYPE_COUNT] = {
  * type: LAT_TYPE_READ, LAT_TYPE_WRITE, etc. */
 void latency_record(uint64_t submit_tsc, int type)
 {
-    uint64_t delta_tsc, latency_ns;
+    uint64_t delta_tsc, latency_ns, per_us = blk_tsc_per_us();
     struct latency_hist *h;
     int bucket;
 
-    if (!latency_tracking_enabled || type >= LAT_TYPE_COUNT)
+    if (!latency_tracking_enabled || type >= LAT_TYPE_COUNT || per_us == 0)
         return;
 
     delta_tsc = rdtsc_read() - submit_tsc;
 
-    /* Convert TSC ticks to nanoseconds: ns = ticks * 1000 / tsc_per_us */
-    if (tsc_per_us > 0)
-        latency_ns = delta_tsc * 1000 / tsc_per_us;
-    else
-        latency_ns = delta_tsc;  /* Fallback: raw ticks */
+    latency_ns = delta_tsc * 1000 / per_us;
 
     h = &lat_hists[type];
 

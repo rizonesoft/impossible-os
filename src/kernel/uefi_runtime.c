@@ -11,6 +11,7 @@
  * uses mutex_trylock to avoid blocking.
  * ============================================================================ */
 
+#include "kernel/boot_timing.h"
 #include "kernel/uefi_runtime.h"
 #include "kernel/uefi_vars.h"
 #include "boot/crash_log.h"
@@ -952,7 +953,7 @@ static inline uint64_t rt_rdtsc(void)
 }
 
 /* Latency warning threshold: 50ms at ~3 GHz = 150M cycles.
- * Use boot_info.timing.tsc_freq for accurate conversion. */
+ * Use boot_timing_tsc_freq() for accurate conversion. */
 #define RT_LATENCY_WARN_MS 50
 
 struct rt_call_state {
@@ -1021,7 +1022,7 @@ static void rt_call_exit(struct rt_call_state *state, const char *svc_name)
     mutex_unlock(&s_rt_mutex);
 
     /* Log latency warning if RT call took > 50ms */
-    uint64_t freq = g_boot_info.timing.tsc_freq;
+    uint64_t freq = boot_timing_tsc_freq();
     if (freq > 0) {
         uint64_t ms = (elapsed * 1000) / freq;
         if (ms >= RT_LATENCY_WARN_MS) {

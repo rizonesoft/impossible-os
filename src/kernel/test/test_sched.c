@@ -25,6 +25,8 @@
 #include "kernel/sched/irql.h"
 #include "kernel/sched/irql_store.h"
 #include "kernel/sched/dpc.h"
+#include "kernel/boot_timing.h"
+#include "kernel/time/mono_clock.h"   /* a TSC the clock refuses */
 #include "kernel/sched/dpc_config.h" /* DPC_BUDGET_* (watchdog sweep test) */
 #include "kernel/sched/spinlock.h"   /* local_irq_save -- remote DPC IF check */
 #include "kernel/sched/ktimer.h"
@@ -2542,6 +2544,24 @@ static void test_apc_kernel_depth(void)
     fake.state = THREAD_DEAD;
     apc_rundown_thread(&fake);
     TEST_ASSERT_EQ((uint64_t)fake.apc_state.kernel_apc_depth, 0u, "depth 0 after rundown");
+}
+
+/* The clock may refuse the TSC long after dpc_init(): the 100 us limit goes with it. */
+static void test_dpc_watchdog_limit_follows_clock(void)
+{
+    int had = mono_clock_source_stopped(MONO_SRC_TSC);
+    uint64_t hz, with, without, untimed;
+
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
+    hz = boot_timing_tsc_freq();
+    with = dpc_watchdog_threshold(1);
+    untimed = dpc_watchdog_threshold(0);
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    without = dpc_watchdog_threshold(1);
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
+    TEST_ASSERT_EQ(with, hz / 1000000u * DPC_WATCHDOG_SINGLE_DPC_US, "a DPC is timed at the TSC's rate");
+    TEST_ASSERT_EQ(untimed, 0u, "a CPU without RDTSCP times none");
+    TEST_ASSERT_EQ(without, 0u, "a refused TSC times none");
 }
 
 /* Test: DPC watchdog strict-mode toggle (default off). */
@@ -6272,6 +6292,8 @@ void test_register_sched(void)
                             test_irql_monotonic_violation_counted, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: kernel_apc_depth tracks insert/remove/rundown",
                             test_apc_kernel_depth, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: DPC watchdog limit follows the clock",
+                            test_dpc_watchdog_limit_follows_clock, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: DPC watchdog strict-mode toggle",
                             test_dpc_watchdog_strict_toggle, TEST_CAT_SCHED);
     test_suite_register_cat("dpc remote target: AP leaves the BSP thread's APC",

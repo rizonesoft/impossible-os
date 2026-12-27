@@ -3493,7 +3493,8 @@ fi
 # ============================================================================
 # A counter that stops or swings never reaches a deadline, so a loop with its own arithmetic can
 # hang a boot. The script names the loops that may read one and why. Under the commit gate it
-# reads the index (--staged). Skip via SKIP_LINT_COUNTER_WAIT=1.
+# reads the index (--staged). It also refuses a copy of the TSC's rate outside its owner, which
+# would outlive a refusal by the clock. Skip via SKIP_LINT_COUNTER_WAIT=1.
 if [ "${SKIP_LINT_COUNTER_WAIT:-0}" = "1" ]; then
     echo -e "${YELLOW}warn${NC}: Check 49 (counter waits) skipped via SKIP_LINT_COUNTER_WAIT=1"
     WARNINGS=$((WARNINGS + 1))
@@ -3506,7 +3507,7 @@ else
     CWT_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_counter_wait.py" "${CWT_SCOPE[@]}" "$REPO_ROOT" 2>&1) || CWT_RC=$?
     if [ "$CWT_RC" -eq 1 ] && [ -n "$CWT_OUT" ]; then
         printf '%s\n' "$CWT_OUT" | head -20 | sed 's/^/  /'
-        echo -e "${RED}error${NC}: Check 49 (counter waits) -- wait by smp_wait_begin() and smp_wait_over(), or name the loop with its own bound in ALLOWED"
+        echo -e "${RED}error${NC}: Check 49 (counter waits) -- wait by smp_wait_begin() and smp_wait_over(), or name the loop with its own bound in ALLOWED; ask boot_timing_tsc_freq() for a rate at each use"
         ERRORS=$((ERRORS + 1))
     elif [ "$CWT_RC" -ne 0 ]; then
         printf '%s\n' "$CWT_OUT" | head -20 | sed 's/^/  /'

@@ -321,6 +321,8 @@ int dpc_routine_running(void);
 /* Compute the single-DPC TSC cycle threshold + seed per-CPU token budgets.
  * Called from dpc_init() after TSC calibration; idempotent. */
 void dpc_watchdog_init(void);
+/* The single-DPC limit in TSC cycles, 0 for none (exposed for its test). */
+uint64_t dpc_watchdog_threshold(int timed);
 /* One-shot summary of DPC threshold overruns seen so far: one line per
  * offending routine with its count and worst case. The per-occurrence
  * warning is burst-limited, so this is what makes a chronic offender

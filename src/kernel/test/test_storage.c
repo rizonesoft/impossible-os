@@ -2453,6 +2453,26 @@ static void test_virtio_blk_piece(void)
     TEST_ASSERT_EQ(virtio_blk_piece(100u, 512u, 2u), 2u, "a limit below one block leaves the driver to refuse it");
 }
 
+/* A disk request is timed by the clock's TSC rate and by no other. */
+static void test_virtio_latency_follows_clock(void)
+{
+    const struct latency_hist *h = &lat_hists[LAT_TYPE_DISCARD];
+    int had = mono_clock_source_stopped(MONO_SRC_TSC);
+    uint64_t per_us, rate;
+    uint32_t before, after;
+
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
+    rate = boot_timing_tsc_freq() / 1000000u;
+    per_us = blk_tsc_per_us();
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    before = h->total_requests;
+    latency_record(rdtsc_read(), LAT_TYPE_DISCARD);
+    after = h->total_requests;
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
+    TEST_ASSERT_EQ(per_us, rate, "the disk driver has no rate of its own");
+    TEST_ASSERT_EQ(after, before, "a refused TSC records no latency");
+}
+
 void test_register_storage(void)
 {
     test_suite_register_cat("VirtIO: a request is cut to the device's limit", test_virtio_blk_piece, TEST_CAT_STORAGE);
@@ -2560,6 +2580,8 @@ void test_register_storage(void)
                             test_ahci_link_storage_attempt, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI read", test_ahci_read, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO read", test_virtio_read, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: VirtIO latency follows the clock",
+                            test_virtio_latency_follows_clock, TEST_CAT_STORAGE);
 }
 
 #endif /* KERNEL_TESTS */

@@ -644,8 +644,6 @@ int virtio_blk_init(void)
     }
 
     /* ---- Initialize Adaptive Hybrid Polling Engine ---- */
-    calibrate_tsc();
-
     /* Read adaptive polling config from Registry (if available) */
     {
         HKEY hKey = (HKEY)0;
@@ -714,7 +712,7 @@ int virtio_blk_init(void)
            (uint64_t)adaptive.low_threshold,
            (uint64_t)adaptive.high_threshold,
            (uint64_t)adaptive.spin_us,
-           (uint64_t)tsc_per_us);
+           blk_tsc_per_us());
 
     /* ---- I/O Priority Queue Activation ---- */
     if (has_mq && num_queues >= IO_QUEUE_TIERS) {
@@ -849,8 +847,8 @@ int virtio_blk_init(void)
     klog(LOG_DEBUG, "virtio",
            "Latency telemetry: %s (tsc/us=%u, ns/tick=%u)",
            latency_tracking_enabled ? "enabled" : "disabled",
-           (uint64_t)tsc_per_us,
-           (uint64_t)(tsc_per_us > 0 ? 1000 / tsc_per_us : 0));
+           blk_tsc_per_us(),
+           (uint64_t)(blk_tsc_per_us() ? 1000 / blk_tsc_per_us() : 0));
 
     /* ---- Sequential Prefetch Init ---- */
     prefetch_init();
