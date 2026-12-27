@@ -136,20 +136,21 @@ static void test_confirm_wait_ends(void)
     uint32_t i;
 
     boot_confirm_wait_open(&w, 45000000000ull);
-    TEST_ASSERT_EQ(w.budget, 45000000000ull, "a running TSC gives the prompt its time");
+    TEST_ASSERT_EQ(w.span.left, 45000000000ull, "a running TSC gives the prompt its time");
     TEST_ASSERT_EQ(smp_wait_over(&w), 0, "which has not passed at once");
-    TEST_ASSERT(w.still_max > 0u && w.still_max <= 100000000u, "a stopped one ends it after so many looks");
+    TEST_ASSERT(w.span.still_max > 0u && w.span.still_max <= 100000000u, "a stopped one ends it after so many looks");
     w.now = confirm_swinging_tsc;
-    w.start = w.last = 5000u;
+    w.last = 5000u;
+    w.span.held = 0;
     for (i = 0; i < 4u; i++)
         (void)smp_wait_over(&w);
-    w.still += w.still_max - 1000u;
+    w.span.still += w.span.still_max - 1000u;
     for (i = 0; i < 2000u && !smp_wait_over(&w); i++)
         ;
     TEST_ASSERT(i < 1001u, "and so does one that swings");
     boot_confirm_wait_open(&w, 0u);
     TEST_ASSERT_EQ(smp_wait_over(&w), 0, "without a rate the looks alone count");
-    TEST_ASSERT_EQ(w.still, 1u, "from the first");
+    TEST_ASSERT_EQ(w.span.still, 1u, "from the first");
 }
 
 void test_register_boot_confirm(void)

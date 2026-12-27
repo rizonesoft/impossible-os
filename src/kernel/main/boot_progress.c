@@ -380,6 +380,11 @@ close:
             for (tj = 0; fn[tj]; tj++) tl_path[tp++] = fn[tj];
         }
         tl_path[tp] = '\0';
+        if (!boot_perf_timed()) {
+            klog(LOG_INFO, "boot", "boot-timeline.json: the clock was refused meanwhile; the file stays as it is");
+            pmm_free_run(buf, BOOT_TIMELINE_BUF_PAGES);
+            return 0;
+        }
         /* Single-open create + truncate (same pattern as boot_version.c /
          * boot_trend.c / boot_health.c). Truncation matters: a later boot
          * with fewer records would otherwise leave stale tail bytes from

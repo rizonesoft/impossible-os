@@ -425,7 +425,7 @@ uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz)
 uint64_t smp_measure_tick_rate(uint64_t (*now)(void), uint64_t budget)
 {
     uint64_t first = now();
-    smp_wait_t w = { now, first, budget, first, 0, SMP_TICK_STILL };
+    smp_wait_t w = { now, first, { .left = budget, .still_max = SMP_TICK_STILL }, 1 };
     uint32_t i;
 
     for (i = 0; i <= SMP_TICK_SPAN; i++) {
@@ -508,10 +508,10 @@ void smp_wait_set(smp_wait_t *w, uint32_t us, uint64_t tsc_hz)
     /* No rate: the clock refused the TSC after the start, or nothing measured
      * it. A budget of 0 cycles would be over at the first look. */
     w->now = tsc_hz ? mono_tsc_raw : smp_uncounted_tsc;
-    w->budget = tsc_hz ? smp_us_to_tsc(us, tsc_hz) : ~0ull;
-    w->still = 0;
-    w->still_max = (uint64_t)us * SMP_WAIT_STILL_PER_US;
-    w->start = w->last = w->now();
+    w->timed = tsc_hz != 0;
+    w->span = (timer_span_t){ .left = tsc_hz ? smp_us_to_tsc(us, tsc_hz) : ~0ull,
+                              .still_max = (uint64_t)us * SMP_WAIT_STILL_PER_US };
+    w->last = w->now();
 }
 
 void smp_wait_begin(smp_wait_t *w, uint32_t us)
@@ -520,8 +520,8 @@ void smp_wait_begin(smp_wait_t *w, uint32_t us)
 #ifdef KERNEL_TESTS
     if (__atomic_load_n(&s_test_still_cpu, __ATOMIC_ACQUIRE) == smp_cpu_id() + 1u) {
         w->now = smp_test_still_tsc;
-        w->still_max = s_test_still_looks;
-        w->start = w->last = w->now();
+        w->span.still_max = s_test_still_looks;
+        w->last = w->now();
     }
 #endif
 }
@@ -529,25 +529,16 @@ void smp_wait_begin(smp_wait_t *w, uint32_t us)
 int smp_wait_over(smp_wait_t *w)
 {
     uint64_t now;
-    int64_t elapsed;
+    int64_t step;
 
-    if (w->still >= w->still_max)       /* given up already: a counter that runs again reopens nothing */
+    /* Over already: a counter that runs again reopens nothing. */
+    if (w->span.left == 0 || w->span.still >= w->span.still_max)
         return 1;
     now = w->now();
-    /* A signed difference: neither a wrap nor a step back ends the wait early. */
-    elapsed = (int64_t)(now - w->start);
-    if (elapsed >= 0 && (uint64_t)elapsed >= w->budget) {
-        w->still = w->still_max;
-        return 1;
-    }
-    /* Only a counter that gets further is running: one that jumps between two
-     * values changes at every look and would never end the wait. */
-    if (elapsed > (int64_t)(w->last - w->start)) {
+    step = (int64_t)(now - w->last);    /* signed: neither a wrap nor a step back is time */
+    if (step > 0)
         w->last = now;
-        w->still = 0;
-        return 0;
-    }
-    return ++w->still >= w->still_max;
+    return timer_span_look(&w->span, step > 0 ? (uint64_t)step : 0, step < 0) != 0;
 }
 
 uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz)
@@ -572,8 +563,8 @@ static void smp_delay_us(uint32_t us)
     if (timer_stall_us(us) == 0)
         return;
     smp_wait_begin(&w, us);
-    w.budget = smp_min_ticks(us, smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq(),
-                                              cpu_has(CPU_FEATURE_TSC_INV)));
+    w.span.left = smp_min_ticks(us, smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq(),
+                                                 cpu_has(CPU_FEATURE_TSC_INV)));
     while (!smp_wait_over(&w))
         __asm__ volatile("pause");
 }

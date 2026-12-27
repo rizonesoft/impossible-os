@@ -23,6 +23,7 @@
 #include "kernel/sched/irql.h"
 #include "kernel/acpi.h"    /* MAX_CPUS */
 #include "kernel/cpuid.h"   /* cpu_feature_mask_t */
+#include "kernel/timer.h"   /* timer_span_t */
 
 /* ---- AP trampoline data area layout ----
  * Shared data lives INSIDE the trampoline page at offset 0xE00 (phys 0x8E00).
@@ -190,8 +191,9 @@ uint64_t smp_min_ticks(uint32_t us, uint64_t known_hz);
 #define SMP_WAIT_STILL_PER_US 128u
 typedef struct smp_wait {
     uint64_t (*now)(void);
-    uint64_t start, budget;
-    uint64_t last, still, still_max;
+    uint64_t last;
+    timer_span_t span;
+    int timed;                  /* time can end it */
 } smp_wait_t;
 void smp_wait_begin(smp_wait_t *w, uint32_t us);
 void smp_wait_set(smp_wait_t *w, uint32_t us, uint64_t tsc_hz);     /* tsc_hz 0 = no rate */
@@ -199,7 +201,7 @@ int smp_wait_over(smp_wait_t *w);       /* stays over */
 /* Does time end it? A wait that is only worth its few microseconds is left out otherwise. */
 static inline int smp_wait_timed(const smp_wait_t *w)
 {
-    return w->budget != ~0ull;
+    return w->timed;
 }
 #ifdef KERNEL_TESTS
 /* Waits begun on `cpu` read a stopped counter and end after `looks` of it;

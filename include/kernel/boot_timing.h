@@ -36,7 +36,7 @@ uint32_t boot_timing_print_steps(void);
 uint32_t boot_timing_write_report(void);
 
 /* Write POST code history to X:\Diag\postcode.log (or C:\ fallback). */
-void boot_postcode_write_log(void);
+uint32_t boot_postcode_write_log(void);
 
 /* Step entry for debug bar rendering */
 typedef struct {
@@ -172,7 +172,9 @@ _Static_assert(sizeof(boot_perf_record_t) == 24, "perf record size pinned (bump 
  * Call early in boot (after uefi_runtime_init). */
 void boot_perf_read_prev(void);
 
-/* 1 when the steps of this boot were timed by a TSC that is still believed. */
+/* 1 when the steps of this boot were timed by a TSC that is still believed. Whoever replaces a
+ * record that was saved asks once more right before the write, so only a refusal during the write
+ * itself comes too late. */
 int boot_perf_timed(void);
 
 /* A step of this boot: when it was, in ms since the first, and how long until the next one (0 for
@@ -188,12 +190,17 @@ typedef struct {
  * number of steps that they had, 0 for none. */
 uint32_t boot_perf_times(boot_step_time_t t[BOOT_TIMING_MAX_STEPS], int (*timed)(void));
 
+/* A line of the POST code log, of a step whose time is `time`, or NULL for none (exposed for its test). */
+int boot_postcode_line(char *line, uint32_t size, const boot_step_time_t *time, const boot_timing_step_t *step);
+
 #ifdef KERNEL_TESTS
 /* One more step, whose TSC is `tsc`, until boot_timing_test_unstep(). 0 when there is no room. */
 int boot_timing_test_step(uint64_t tsc);
 void boot_timing_test_unstep(void);
 /* The TSC of the last step. */
 uint64_t boot_timing_test_last(void);
+/* boot_perf_timed() says no from the given ask on, 1 for the next; 0 ends it. */
+void boot_timing_test_refuse_from(uint32_t ask);
 #endif
 
 /* Compare current boot timings against previous and log regressions.

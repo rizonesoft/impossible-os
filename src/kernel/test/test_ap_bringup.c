@@ -170,21 +170,24 @@ static uint32_t wait_looks(smp_wait_t *w)
  * end it: by time while that moves, by looks once it has stopped. */
 static void test_cross_cpu_wait_always_ends(void)
 {
-    smp_wait_t w = { wait_fake_tsc, 0, 100u, 0, 0, 50u };
+    smp_wait_t w = { wait_fake_tsc, 0, { .left = 100u, .still_max = 50u }, 1 };
 
     s_wait_tsc = 0;
     s_wait_step = 1u;
-    TEST_ASSERT_EQ(wait_looks(&w), 100u, "a counter that moves ends it by time, past the limit of looks");
-    w.start = w.last = s_wait_tsc;
-    w.still = 0;
+    TEST_ASSERT_EQ(wait_looks(&w), 101u, "a counter that moves ends it by time, past the limit of looks");
+    w.last = s_wait_tsc;
+    w.span = (timer_span_t){ .left = 100u, .still_max = 50u };
     s_wait_step = 0;
     TEST_ASSERT_EQ(wait_looks(&w), 50u, "one that has stopped ends it after the limit");
     TEST_ASSERT(smp_wait_over(&w), "and it stays over");
     s_wait_step = 1u;
     TEST_ASSERT_EQ(wait_looks(&w), 1u, "also when the counter runs again");
     s_wait_tsc = 10u;
-    w = (smp_wait_t){ wait_swinging_tsc, 10u, 100u, 10u, 0, 50u };
-    TEST_ASSERT_EQ(wait_looks(&w), 51u, "one that swings between two values ends it after the limit too");
+    w = (smp_wait_t){ wait_swinging_tsc, 10u, { .left = 100u, .still_max = 50u }, 1 };
+    TEST_ASSERT_EQ(wait_looks(&w), 50u, "one that swings between two values ends it after the limit too");
+    s_wait_tsc = 10u;
+    w = (smp_wait_t){ wait_swinging_tsc, 10u, { .left = 5u, .still_max = 50u }, 1 };
+    TEST_ASSERT_EQ(wait_looks(&w), 50u, "also when it swings by more than the whole wait");
     /* No rate: only the looks count, whatever the TSC does, and never none. */
     smp_wait_set(&w, 2u, 0);
     TEST_ASSERT_EQ(wait_looks(&w), 2u * SMP_WAIT_STILL_PER_US, "without a rate the looks alone end it");
@@ -207,11 +210,11 @@ static void test_cross_cpu_wait_always_ends(void)
     /* A counter that steps back behind the start of the wait. */
     s_wait_tsc = 5u;
     s_wait_step = 0;
-    w = (smp_wait_t){ wait_fake_tsc, 10u, 100u, 10u, 0, 50u };
+    w = (smp_wait_t){ wait_fake_tsc, 10u, { .left = 100u, .still_max = 50u }, 1 };
     TEST_ASSERT_EQ(wait_looks(&w), 50u, "a counter that steps back does not end it at once");
     smp_wait_set(&w, 2000u, 3000000000ull);
-    TEST_ASSERT_EQ(w.budget, 6000000ull, "a wait lasts the time asked");
-    TEST_ASSERT_EQ(w.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");
+    TEST_ASSERT_EQ(w.span.left, 6000000ull, "a wait lasts the time asked");
+    TEST_ASSERT_EQ(w.span.still_max, 2000ull * SMP_WAIT_STILL_PER_US, "or that many looks at a stopped counter");
 }
 
 /* One rate for every cross-CPU wait: the qualified clock, then the loader;

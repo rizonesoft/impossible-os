@@ -239,7 +239,7 @@ static int trend_emit_existing_entry(struct json_builder *jb,
     return 1;
 }
 
-void boot_trend_publish_json(void)
+uint32_t boot_trend_publish_json(void)
 {
     /* Every path below is hardcoded to X:\\Perf\\ (BOOT_TREND_PATH and its two
      * siblings). Without BlackBox mounted, X: does not exist, so the writer
@@ -260,14 +260,14 @@ void boot_trend_publish_json(void)
         if (!klog_using_blackbox) {
             klog(LOG_INFO, "boot_trend",
                  "BlackBox not mounted; no trend file (no C: fallback yet)");
-            return;
+            return 0;
         }
     }
 
     /* Asked again once this boot's times are made: the tick may refuse the TSC meanwhile. */
     if (!boot_perf_timed()) {
         klog(LOG_INFO, "boot_trend", "no trusted times this boot; the file stays as it is");
-        return;
+        return 0;
     }
 
     /* Separate input + output buffers, each at full BOOT_TREND_BUF_SIZE.
@@ -277,7 +277,7 @@ void boot_trend_publish_json(void)
     if (!in_phys) {
         klog(LOG_WARN, "boot_trend",
              "PMM alloc failed for input buffer; skipping");
-        return;
+        return 0;
     }
     uintptr_t out_phys = pmm_alloc_contiguous(BOOT_TREND_BUF_PAGES);
     if (!out_phys) {
@@ -285,7 +285,7 @@ void boot_trend_publish_json(void)
              "PMM alloc failed for output buffer; skipping");
         for (uint32_t pp = 0; pp < BOOT_TREND_BUF_PAGES; pp++)
             pmm_free_frame(in_phys + pp * 4096u);
-        return;
+        return 0;
     }
     char *buf = (char *)mm_phys_to_hhdm(in_phys);
 
@@ -314,7 +314,7 @@ void boot_trend_publish_json(void)
         klog(LOG_INFO, "boot_trend", "no trusted times this boot; the file stays as it is");
         pmm_free_run(buf, BOOT_TREND_BUF_PAGES);
         pmm_free_run(out_buf, BOOT_TREND_BUF_PAGES);
-        return;
+        return 0;
     }
 
     uint32_t in_len = 0;
@@ -395,7 +395,7 @@ void boot_trend_publish_json(void)
             pmm_free_frame(in_phys + pp * 4096u);
             pmm_free_frame(out_phys + pp * 4096u);
         }
-        return;
+        return 0;
     }
 
     /* json_builder never writes a trailing NUL; cJSON's strlen-based
@@ -424,7 +424,7 @@ void boot_trend_publish_json(void)
             pmm_free_frame(in_phys + pp * 4096u);
             pmm_free_frame(out_phys + pp * 4096u);
         }
-        return;
+        return 0;
     }
     int wrote = vfs_write(f, 0, (uint32_t)jb_pos(&jb),
                            (uint8_t *)jb_buf(&jb));
@@ -438,12 +438,16 @@ void boot_trend_publish_json(void)
             pmm_free_frame(in_phys + pp * 4096u);
             pmm_free_frame(out_phys + pp * 4096u);
         }
-        return;
+        return 0;
     }
 
-    int rc = vfs_rename_ex(BOOT_TREND_TMP_PATH, BOOT_TREND_PATH,
-                            VFS_RENAME_REPLACE_EXISTING);
-    if (rc != 0) {
+    int trusted = boot_perf_timed();
+    int rc = trusted ? vfs_rename_ex(BOOT_TREND_TMP_PATH, BOOT_TREND_PATH,
+                                     VFS_RENAME_REPLACE_EXISTING) : -1;
+    if (!trusted) {
+        klog(LOG_INFO, "boot_trend", "the clock was refused meanwhile; the file stays as it is");
+        (void)vfs_unlink(BOOT_TREND_TMP_PATH);
+    } else if (rc != 0) {
         klog(LOG_WARN, "boot_trend",
              "atomic rename failed (rc=%d); .tmp left in place",
              (uint64_t)rc);
@@ -457,4 +461,5 @@ void boot_trend_publish_json(void)
         pmm_free_frame(in_phys + pp * 4096u);
         pmm_free_frame(out_phys + pp * 4096u);
     }
+    return rc == 0 ? kept : 0;
 }

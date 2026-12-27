@@ -59,7 +59,7 @@ boot_trend_scan_action(uint32_t seen, uint32_t kept)
 uint32_t boot_trend_compute_growth_pct(uint32_t prior_median,
                                         uint32_t newest_median);
 uint32_t boot_trend_median3(uint32_t a, uint32_t b, uint32_t c);
-void boot_trend_publish_json(void);
+uint32_t boot_trend_publish_json(void);     /* the boots in the file it wrote, 0 for none */
 
 /* This boot's entry of the file; 0, and nothing written, when `timed` refuses its times. */
 struct json_builder;

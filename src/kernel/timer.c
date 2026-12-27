@@ -44,7 +44,7 @@ static uint64_t sleep_rdtsc(void)
 /* A sleep with interrupts off. The backends wait for timer ticks with hlt,
  * and with interrupts off no tick arrives to end it, so this one is timed by
  * a counter that advances on its own, read in a tight loop that nothing
- * preempts: the monotonic clock when it reads the TSC or the HPET, else the
+ * preempts: the TSC or the HPET when the monotonic clock reads it, else the
  * ACPI PM timer read directly (the monotonic clock's PM and LAPIC sources are
  * extended by the timer interrupt, which cannot run here), else the TSC at
  * the rate the loader calibrated, else an uncalibrated spin. This is the case
@@ -83,53 +83,21 @@ int sleep_poll_counter_now(void)
 
 int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads)
 {
-    uint64_t start = now();
+    uint64_t last = now();
+    timer_span_t w = { .left = span, .still_max = ~0ull };
 
-    /* Signed: a counter that steps back has not passed the span. */
-    while ((int64_t)(now() - start) < (int64_t)span) {
+    while (w.left) {
+        uint64_t t = now();
+        int64_t step = (int64_t)(t - last);     /* signed: one that steps back is no further */
+
+        (void)timer_span_look(&w, step > 0 ? (uint64_t)step : 0, step < 0);
+        if (step > 0)
+            last = t;
         if (reads-- == 0)
             return -1;
         __asm__ volatile("pause");
     }
     return 0;
-}
-
-static void sleep_ms_polled(uint32_t ms)
-{
-    uint64_t span = (uint64_t)ms * 1000000ULL;
-
-    /* One reading of the rate: refused between two, it would end the sleep at once. */
-    uint64_t tsc_hz = boot_timing_tsc_freq();
-
-    switch (sleep_poll_counter(mono_clock_source_id(), pm_timer_usable(), tsc_hz)) {
-    case SLEEP_POLL_MONO_TSC:
-        (void)sleep_poll_span(mono_ns, span, (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
-        return;
-    case SLEEP_POLL_MONO_HPET:
-        (void)sleep_poll_span(mono_ns, span, (uint64_t)ms * SLEEP_POLL_HPET_READS_PER_MS);
-        return;
-    case SLEEP_POLL_PM: {
-        /* Each delta spans less than one wrap (4.69 s for a 24-bit counter):
-         * the loop reads it every microsecond or so. */
-        uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
-        timer_step_t s = { .last = 0 };
-        uint64_t elapsed = timer_pm_step(&s, acpi_pmtimer_read_value(), mask);
-        uint64_t cap = (uint64_t)ms * SLEEP_POLL_PM_READS_PER_MS;
-
-        while (elapsed < span && cap--) {
-            elapsed += timer_pm_step(&s, acpi_pmtimer_read_value(), mask);
-            __asm__ volatile("pause");
-        }
-        return;
-    }
-    case SLEEP_POLL_TSC:
-        (void)sleep_poll_span(sleep_rdtsc, (uint64_t)ms * (tsc_hz / 1000u),
-                              (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
-        return;
-    default:
-        for (uint64_t i = (uint64_t)ms * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
-            __asm__ volatile("pause");
-    }
 }
 
 /* Two reads of the TSC say how much time passed only when the same CPU took
@@ -145,6 +113,7 @@ uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz
     int same = s->primed && cpu == s->cpu;
     uint64_t d = same && tsc > s->last ? tsc - s->last : 0;
 
+    s->back = !same || tsc < s->last;
     if (!same || d)
         s->last = tsc;
     s->cpu = cpu;
@@ -166,15 +135,20 @@ static uint64_t stall_step_tsc(timer_step_t *s)
     return timer_tsc_step(s, cpu, tsc, mono_tsc_hz());
 }
 
-static uint64_t stall_step_hpet(timer_step_t *s)
+uint64_t timer_ns_step(timer_step_t *s, uint64_t now)
 {
-    uint64_t now = hpet_ns();
     uint64_t d = (s->primed && now > s->last) ? now - s->last : 0;
 
+    s->back = now < s->last;
     if (!s->primed || d)
         s->last = now;
     s->primed = 1;
     return d;
+}
+
+static uint64_t stall_step_hpet(timer_step_t *s)
+{
+    return timer_ns_step(s, hpet_ns());
 }
 
 /* A wait reads the counter every microsecond or so, and half its range is 2.3 s
@@ -187,6 +161,7 @@ uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask)
     uint32_t last = (uint32_t)s->last;
     int forward = s->primed && ((raw - last) & mask) <= mask / 2u;
 
+    s->back = !forward;
     s->behind = !s->primed || forward ? 0 : s->behind + 1u;
     if (s->behind == 0 || s->behind >= TIMER_PM_BEHIND_READS) {
         s->last = raw & mask;
@@ -201,29 +176,64 @@ static uint64_t stall_step_pm(timer_step_t *s)
     return timer_pm_step(s, acpi_pmtimer_read_value(), acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu);
 }
 
-/* The counter itself and never mono_ns(), whose value another CPU's reading
- * can push ahead in the middle of the wait. */
+/* Every wait below reads the counter itself and never mono_ns(): that one hides a step back, another
+ * CPU's reading can push it ahead, and it goes on from its last value when the clock is moved to
+ * another counter. 1 when the time has passed, 0 after `looks`, -1 when the counter is dead. */
+static int wait_on(timer_step_fn step_ns, uint64_t ns, uint64_t still_max, uint64_t looks)
+{
+    timer_span_t w = { .left = ns, .still_max = still_max };
+    timer_step_t s = { .last = 0 };
+    int over = ns == 0;
+
+    (void)step_ns(&s);
+    while (over == 0 && looks-- != 0) {
+        uint64_t step = step_ns(&s);
+
+        over = s.revoked ? -1 : timer_span_look(&w, step, s.back);
+        __asm__ volatile("pause");
+    }
+    return over;
+}
+
 int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
 {
     /* The first and last reads can each be up to one count late; a count of
      * the slowest counter (the PM timer) is 280 ns. */
-    uint64_t need = (uint64_t)us * 1000u + 1000u;
-    uint64_t gone = 0;
-    uint32_t still = 0;
-    timer_step_t s = { .last = 0 };
+    return wait_on(step_ns, (uint64_t)us * 1000u + 1000u, (uint64_t)dead_reads + 1u, ~0ull) > 0 ? 0 : -1;
+}
 
-    (void)step_ns(&s);
-    while (gone < need) {
-        uint64_t d = step_ns(&s);
+int sleep_poll_on(timer_step_fn step_ns, uint32_t ms, uint32_t reads_per_ms)
+{
+    return wait_on(step_ns, (uint64_t)ms * 1000000u, ~0ull, (uint64_t)ms * reads_per_ms);
+}
 
-        gone += d;
-        if (d != 0)
-            still = 0;
-        else if (s.revoked || ++still > dead_reads)
-            return -1;
-        __asm__ volatile("pause");
+static void sleep_ms_polled(uint32_t ms)
+{
+    uint32_t src = mono_clock_source_id();
+    uint64_t tsc_hz = boot_timing_tsc_freq();   /* once: refused between two, it would end the sleep at once */
+
+    if (sleep_poll_counter(src, pm_timer_usable(), tsc_hz) == SLEEP_POLL_MONO_TSC) {
+        if (sleep_poll_on(stall_step_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS) >= 0)
+            return;
+        /* The TSC was refused during the sleep: all of it again, by another counter. */
+        src = hpet_available() && !mono_clock_source_stopped(MONO_SRC_HPET) ? MONO_SRC_HPET : MONO_SRC_NONE;
+        tsc_hz = 0;
     }
-    return 0;
+    switch (sleep_poll_counter(src, pm_timer_usable(), tsc_hz)) {
+    case SLEEP_POLL_MONO_HPET:
+        (void)sleep_poll_on(stall_step_hpet, ms, SLEEP_POLL_HPET_READS_PER_MS);
+        return;
+    case SLEEP_POLL_PM:
+        (void)sleep_poll_on(stall_step_pm, ms, SLEEP_POLL_PM_READS_PER_MS);
+        return;
+    case SLEEP_POLL_TSC:
+        (void)sleep_poll_span(sleep_rdtsc, (uint64_t)ms * (tsc_hz / 1000u),
+                              (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
+        return;
+    default:
+        for (uint64_t i = (uint64_t)ms * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
+            __asm__ volatile("pause");
+    }
 }
 
 static int timer_stall_by(uint32_t src, uint32_t us)

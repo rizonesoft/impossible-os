@@ -43,6 +43,7 @@
 #include "kernel/etw.h"
 #include "kernel/boot_splash.h"
 #include "kernel/boot_timing.h"
+#include "kernel/boot_trend.h"
 #include "kernel/sched/dpc.h"
 #include "kernel/hw_dump.h"
 #include "kernel/boot_init.h"
@@ -997,8 +998,7 @@ void boot_phase3(void)
      * WARN when a phase's 3-run median grew >15%.  Atomic via
      * vfs_rename_ex.  Failure is LOG_WARN only. */
     {
-        extern void boot_trend_publish_json(void);
-        boot_trend_publish_json();
+        (void)boot_trend_publish_json();
     }
 
     /* Forced final log flush -- the LAST pre-userland point: AFTER all Phase-3

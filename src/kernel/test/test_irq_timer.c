@@ -411,7 +411,7 @@ static void test_timer_stall_is_measured_or_fails(void)
     s_stall_live = 100u;
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), 0ull,
                    "a running counter ends the wait");
-    TEST_ASSERT_EQ(s_stall_reads, 51u, "after its 50 us and the one its reads may be late by");
+    TEST_ASSERT_EQ(s_stall_reads, 52u, "after its 50 us, the one its reads may be late by and one more look");
     s_stall_reads = 0;
     s_stall_live = 10u;
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(stall_fake_step, 50u, 500u), (uint64_t)(int64_t)-1,
@@ -462,7 +462,7 @@ static void test_timer_stall_starts_again_on_the_next_counter(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_across(stall_fake_source, stall_fake_by, 50u), 0ull,
                    "a wait whose counter is replaced is measured on the new one");
     TEST_ASSERT_EQ(s_stall_waits, 2u, "in a second wait");
-    TEST_ASSERT_EQ(s_stall_reads, 51u, "of its full time");
+    TEST_ASSERT_EQ(s_stall_reads, 52u, "of its full time");
     s_stall_waits = 0;
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_across(stall_fake_source, stall_fake_by_dead, 50u),
                    (uint64_t)(int64_t)-1, "one that fails with no replacement");
@@ -488,27 +488,104 @@ static void test_timer_stall_ignores_another_cpus_tsc(void)
     TEST_ASSERT(s.revoked, "and says the counter was given up");
 }
 
-static uint32_t s_swing;
-static uint64_t swing_tsc_step(timer_step_t *s)
+/* A counter that runs, a us a look, then swings: `s_swing_low` looks at the lower value and one at
+ * the upper, `s_swing_us` away. */
+static uint32_t s_swing, s_swing_from, s_swing_low;
+static uint64_t s_swing_us;
+static uint64_t swing_us(void)
 {
-    return timer_tsc_step(s, 0u, 1000000ull + (s_swing++ & 1u) * 20000u, 1000000000ull);
+    uint32_t n = s_swing++;
+
+    if (n < s_swing_from)
+        return 5000u + n;
+    n = (n - s_swing_from) % (s_swing_low + 1u);
+    return 5000u + s_swing_from + (n == s_swing_low ? s_swing_us : 0);
 }
 
+static uint64_t swing_tsc_step(timer_step_t *s) { return timer_tsc_step(s, 0u, swing_us() * 1000u, 1000000000ull); }
+static uint64_t swing_ns_step(timer_step_t *s) { return timer_ns_step(s, swing_us() * 1000u); }
 static uint64_t swing_pm_step(timer_step_t *s)
 {
-    return timer_pm_step(s, 1000u + (s_swing++ & 1u) * 72u, 0x00FFFFFFu);
+    return timer_pm_step(s, (uint32_t)(swing_us() * 3579545ull / 1000000u), 0x00FFFFFFu);
+}
+static uint64_t swing_ns(void) { return swing_us() * 1000u; }
+
+static int swing_smp_wait(void)            /* 0 when time ended it, as the others */
+{
+    smp_wait_t w = { swing_ns, 5000000u, { .left = 2000000u, .still_max = 1025u }, 1 };
+
+    while (!smp_wait_over(&w))
+        ;
+    return w.span.left == 0 ? 0 : -1;
 }
 
-/* A drive or a bus must not be used before its time because a counter swung. */
+/* A drive or a bus must not be used before its time because a counter swung: from the first look, after
+ * half of the wait or just before its end, by a part of it or far past it, now and then or at each look. */
 static void test_timer_stall_is_not_ended_by_a_swing(void)
 {
+    static const uint32_t from[4] = { 0, 1u, 1200u, 1990u }, low[4] = { 1u, 2u, 100u, 0 }, by[2] = { 20u, 300000u };
+    timer_step_fn step[3] = { swing_tsc_step, swing_ns_step, swing_pm_step };
+    uint32_t f, l, b, i, early = 0, late = 0;
+
+    for (f = 0; f < 4u; f++)
+        for (l = 0; l < 4u; l++)
+            for (b = 0; b < 2u; b++) {
+                s_swing_from = from[f];
+                s_swing_low = low[l];       /* 0: it only jumps, once, and stands there */
+                s_swing_us = by[b];
+                for (i = 0; i < 3u; i++) {
+                    s_swing = 0;
+                    early += timer_stall_on(step[i], 2000u, 1024u) == 0;
+                    late += s_swing > from[f] + 2100u;
+                    s_swing = 0;
+                    early += sleep_poll_on(step[i], 2u, 2048u) != 0;
+                }
+                s_swing = 0;
+                early += sleep_poll_span(swing_ns, 2000000u, 4096u) == 0;
+                s_swing = 0;
+                early += swing_smp_wait() == 0;
+                late += s_swing > from[f] + 2100u;
+            }
+    TEST_ASSERT_EQ(early, 0u, "a counter that swings never proves 2 ms, in any of the waits");
+    TEST_ASSERT_EQ(late, 0u, "and is dead after its thousand looks");
+}
+
+/* The host has the CPU for 300 ms at the tenth look: that is time, and all of it counts. */
+static uint64_t paused_tsc_step(timer_step_t *s)
+{
+    uint32_t n = s_swing++;
+
+    return timer_tsc_step(s, 0u, 5000000u + n * 1000u + (n >= 10u ? 300000000u : 0), 1000000000ull);
+}
+
+static uint64_t refused_tsc_step(timer_step_t *s) { return timer_tsc_step(s, 0u, 5000000u, 0); }
+
+static void test_timer_span_look(void)
+{
+    timer_span_t w = { .left = ~0ull, .still_max = ~0ull };
+    uint32_t i, looks = 1;
+
     s_swing = 0;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(swing_tsc_step, 2000u, 1024u), (uint64_t)(int64_t)-1,
-                   "a TSC that swings by 20 us never proves 2 ms");
-    TEST_ASSERT(s_swing < 1100u, "and is dead after its thousand reads");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(paused_tsc_step, 2000u, 1024u), 0ull, "a pause is time");
+    TEST_ASSERT_EQ(s_swing, 12u, "known at the look after it");
+    for (i = 0; i < 4u; i++)
+        TEST_ASSERT_EQ((uint64_t)(int64_t)timer_span_look(&w, 1ull << 62, 0), 0ull, "the longest wait goes on");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_span_look(&w, 1ull << 62, 0), 1ull, "and ends");
+    w = (timer_span_t){ .left = 9u, .still_max = 3u };
+    (void)timer_span_look(&w, 5u, 0);
+    (void)timer_span_look(&w, 0, 1);
+    TEST_ASSERT_EQ(w.held, 0ull, "a look behind drops the step before it");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_span_look(&w, 7u, 0), (uint64_t)(int64_t)-1,
+                   "and the third look for nothing ends it");
+    TEST_ASSERT_EQ(w.left, 9ull, "with nothing counted");
+    w = (timer_span_t){ .left = 1u, .still_max = 3u };
+    while (looks < 9u && timer_span_look(&w, 1u, 0) == 0)
+        looks++;
+    TEST_ASSERT_EQ(looks, 2u, "one tick takes a second look");
     s_swing = 0;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(swing_pm_step, 2000u, 1024u), (uint64_t)(int64_t)-1,
-                   "nor does a PM timer");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_on(paused_tsc_step, 2u, 2048u), 1ull, "a sleep lasts its time");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_on(refused_tsc_step, 2u, 2048u), (uint64_t)(int64_t)-1,
+                   "and says when its TSC was refused, to begin again");
 }
 
 static uint32_t s_pm_raw, s_pm_reads;
@@ -608,18 +685,11 @@ static void test_hpet_narrow_counter_goes_on(void)
     TEST_ASSERT_EQ(hpet_count_from(&s_fake_epoch, fake_hpet_raw, 1), 0x100000032ull, "nor a late writer");
 }
 
-/* Swings by s_swing_by counts, from the upper value; the tick publishes every other look. */
-static uint32_t s_swing_by;
-static uint32_t swing_hpet_raw(void) { return 0x100u + (~s_swing++ & 1u) * s_swing_by; }
+/* The tick publishes every other look. */
+static uint32_t swing_hpet_raw(void) { return (uint32_t)(swing_us() - 5000u + 0x100u); }
 static uint64_t swing_hpet_step(timer_step_t *s)
 {
-    uint64_t now = hpet_count_from(&s_fake_epoch, swing_hpet_raw, (int)(s_swing >> 1 & 1u));
-    uint64_t d = s->primed && now > s->last ? (now - s->last) * 10u : 0u;
-
-    if (!s->primed || d)
-        s->last = now;
-    s->primed = 1;
-    return d;
+    return timer_ns_step(s, hpet_count_from(&s_fake_epoch, swing_hpet_raw, (int)(s_swing >> 1 & 1u)) * 10u);
 }
 
 static void test_hpet_narrow_swing_is_no_time(void)
@@ -627,10 +697,15 @@ static void test_hpet_narrow_swing_is_no_time(void)
     mono_stall_t st = { 0 };
     uint32_t i, found = 0;
 
-    /* 20 us at 100 MHz, and the most that is a counter gone back. */
-    for (i = 0; i < 2u; i++) {
-        s_swing_by = i ? 1u << 29 : 2000u;
-        s_swing = 0;
+    /* 20 us and 3 ms at 100 MHz, and the most that is a counter gone back, from the lower value
+     * and from the upper one. */
+    static const uint32_t by[3] = { 2000u, 300000u, 1u << 29 };
+
+    for (i = 0; i < 6u; i++) {
+        s_swing_us = by[i / 2u];
+        s_swing_from = 0;
+        s_swing_low = 1u;
+        s_swing = i & 1u;
         s_fake_epoch = 0x100ull;
         TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(swing_hpet_step, 2000u, 1024u), (uint64_t)(int64_t)-1,
                        "a 32-bit HPET that swings never proves 2 ms");
@@ -1516,6 +1591,7 @@ void test_register_irq_timer(void)
     test_suite_register_cat("irq_timer: a refused PIT has no interrupt",
                             test_refused_pit_has_no_interrupt, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: a swing ends no delay", test_timer_stall_is_not_ended_by_a_swing, TEST_CAT_X86);
+    test_suite_register_cat("timer: a step counts once a later look is further", test_timer_span_look, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: a counter that stands still", test_counter_advances, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: HPET address in memory", test_hpet_addr_in_ram, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: PIT count loads", test_pit_count_loads, TEST_CAT_X86);

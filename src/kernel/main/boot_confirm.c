@@ -315,8 +315,8 @@ void boot_confirm_wait_open(smp_wait_t *w, uint64_t budget_ticks)
     /* With a budget the rate only says that there is one: the budget is known. */
     smp_wait_set(w, 1u, budget_ticks ? MONO_TSC_HZ_MAX : 0);
     if (budget_ticks)
-        w->budget = budget_ticks;
-    w->still_max = CONFIRM_SPIN_CEILING;
+        w->span.left = budget_ticks;
+    w->span.still_max = CONFIRM_SPIN_CEILING;
 }
 
 static char confirm_poll_key(const char *accept, uint64_t budget_ticks)

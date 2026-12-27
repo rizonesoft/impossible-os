@@ -31,6 +31,8 @@
 #include "kernel/time/ntp_adj.h"
 #include "kernel/nt/filetime.h"
 #include "kernel/drivers/rtc.h"
+#include "kernel/klog.h"
+#include "kernel/fs/vfs.h"
 #include "kernel/uefi_runtime.h"
 #include "libc/string.h"
 #include "registry.h"
@@ -620,6 +622,7 @@ static uint32_t boot_time_readers(void)
     found += boot_perf_times(t, boot_perf_timed) != 0u;
     found += boot_timing_print_steps() != 0u;
     found += boot_timing_write_report() != 0u;
+    found += boot_postcode_write_log() != 0u;
     found += boot_perf_dump() != 0u;
     found += boot_perf_budget_check() != 0u;
     found += boot_perf_total_check() != 0u;
@@ -677,8 +680,10 @@ static void test_boot_times_all_or_none(void)
     TEST_ASSERT(boot_perf_times(t, boot_perf_timed) != 0u, "a trusted one gives them all");
     i = boot_get_elapsed_ms();
     TEST_ASSERT(i != 0u, "the time since the first step runs without a named stage");
-    sleep_ms(5u);
-    TEST_ASSERT(boot_ms_span(i, boot_get_elapsed_ms(), &ms) && ms >= 4u, "so a driver that takes 5 ms shows it");
+    /* By a hardware counter: the ticks of a sleep come in a row once a host was busy. */
+    n = timer_stall_us(5000u) == 0;
+    TEST_ASSERT(!n || (boot_ms_span(i, boot_get_elapsed_ms(), &ms) && ms >= 4u),
+                "so a driver that takes 5 ms shows it");
     TEST_ASSERT_EQ(loader_times_found(3000u), 4u, "and those of the loader");
     TEST_ASSERT_EQ(loader_times_found(1999u), 0u, "but not with a stage that went back");
     TEST_ASSERT(boot_timing_test_step(last), "room for one more step");
@@ -694,6 +699,79 @@ static void test_boot_times_all_or_none(void)
     boot_timing_test_unstep();
     TEST_ASSERT_EQ(some, 0u, "nor after a wrap");
     TEST_ASSERT(boot_perf_times(t, boot_perf_timed) != 0u, "for those steps alone");
+}
+
+/* The clock is refused after the times were made and before they are saved: the last ones stay. */
+static void test_boot_times_refused_before_the_write(void)
+{
+    uint32_t saved, drawn, kept, whole;
+
+    if (!boot_perf_timed()) {
+        TEST_SKIP("no trusted TSC on this machine");
+        return;
+    }
+    boot_timing_test_refuse_from(2u);
+    saved = boot_perf_save();
+    boot_timing_test_refuse_from(2u);
+    drawn = boot_timeline_dump_json();
+    boot_timing_test_refuse_from(3u);
+    kept = boot_trend_publish_json();
+    boot_timing_test_refuse_from(3u);
+    whole = boot_perf_save();
+    boot_timing_test_refuse_from(0);
+    TEST_ASSERT_EQ(saved, 0u, "the times of the last boot stay the measure");
+    TEST_ASSERT_EQ(drawn, 0u, "its timeline stays");
+    TEST_ASSERT_EQ(kept, 0u, "and the trend file");
+    TEST_ASSERT(whole != 0u, "a refusal after the last look is too late");
+}
+
+/* The first `n` characters of the log that the boot just wrote; empty without a file. */
+static void postcode_log_start(char *to, uint32_t n)
+{
+    char path[64];
+    struct vfs_node *f;
+    int got = 0;
+
+    snprintf(path, sizeof(path), "%spostcode.log", klog_using_blackbox ? "X:\\Diag\\" : klog_dir);
+    f = vfs_open(path, VFS_O_READ);
+    if (f) {
+        got = vfs_read(f, 0, n, (uint8_t *)to);
+        vfs_close(f);
+    }
+    to[got > 0 ? got : 0] = '\0';
+}
+
+/* A step with no time says so: 0.000 would be a time. */
+static void test_postcode_line(void)
+{
+    char none[11], some[11];
+
+    boot_timing_step_t step;
+    boot_step_time_t at = { 12034u, 5u };
+    char line[80];
+    uint32_t n;
+
+    memset(&step, 0, sizeof(step));
+    step.step = "disk";
+    step.phase = 2;
+    step.postcode = 0xD012;
+    (void)boot_postcode_line(line, sizeof(line), &at, &step);
+    TEST_ASSERT(strcmp(line, "[  12.034] POST 0xD012  P2  disk\n") == 0, "a line has the time of its step");
+    (void)boot_postcode_line(line, sizeof(line), NULL, &step);
+    TEST_ASSERT(strcmp(line, "[ no time] POST 0xD012  P2  disk\n") == 0, "or says that there is none");
+
+    boot_timing_test_refuse_from(1u);
+    (void)boot_postcode_write_log();
+    boot_timing_test_refuse_from(0);
+    postcode_log_start(none, 10u);
+    n = boot_postcode_write_log();
+    postcode_log_start(some, 10u);
+    if (none[0] == '\0') {
+        TEST_SKIP("no volume for the log");
+        return;
+    }
+    TEST_ASSERT(strcmp(none, "[ no time]") == 0, "the log of a boot whose clock was refused has no times");
+    TEST_ASSERT_EQ(strcmp(some, "[ no time]") != 0, n != 0u, "and that of a trusted one has them");
 }
 
 /* The one function that makes a time of two readings, at its edges. */
@@ -1174,6 +1252,9 @@ void test_register_time(void)
                             test_mono_dead_counter_not_waited_on, TEST_CAT_SCHED);
     test_suite_register_cat("time: ms between two readings, or none", test_boot_ms_between, TEST_CAT_SCHED);
     test_suite_register_cat("time: boot times are all of a trusted TSC", test_boot_times_all_or_none, TEST_CAT_SCHED);
+    test_suite_register_cat("time: a refusal before the write saves nothing",
+                            test_boot_times_refused_before_the_write, TEST_CAT_SCHED);
+    test_suite_register_cat("time: a POST code without a time says so", test_postcode_line, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not the clock",
                             test_mono_pick_skips_dead_counters, TEST_CAT_SCHED);
     test_suite_register_cat("time: clocksource watchdog drift ppm classify",

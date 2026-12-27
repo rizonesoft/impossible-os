@@ -108,7 +108,6 @@ static int s_busy;             /* transaction in flight (s_state_lock) */
 static int s_failed;           /* sticky wedge flag (s_state_lock) */
 static int s_fast_timeouts;    /* unit tests only */
 static uint32_t s_test_busy_ticks; /* unit tests: report the gate busy for N waiting-acquire ticks */
-static int      s_count_only;  /* waits end by their looks: the TSC may change under them */
 /* Whether the MOST RECENT tpm2_submit_seq() call actually reached the true
  * dispatch point -- TIS GO or CRB START -- inside tis_submit()/crb_submit().
  * Everything before that point (the Ready handshake, FIFO writes, waiting for
@@ -299,7 +298,7 @@ static int      s_seq_closing;
  * use and never kept. */
 static uint64_t tpm_t_rate(void)
 {
-    uint64_t hz = s_count_only ? 0 : boot_timing_tsc_freq();
+    uint64_t hz = boot_timing_tsc_freq();
 
 #ifdef KERNEL_TESTS
     if (s_test_clock)
@@ -308,10 +307,11 @@ static uint64_t tpm_t_rate(void)
     return (hz + 999u) / 1000u;      /* up: a limit of the TPM is not cut short */
 }
 
-/* The wait begins at `now`, a reading that the caller took. */
-static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms, uint64_t now)
+/* The wait begins at `now`, a reading that the caller took, before the rate is asked for: time that
+ * passes there is of the wait. `by_looks`: no rate, so it ends by its looks alone. */
+static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms, uint64_t now, int by_looks)
 {
-    uint64_t rate = tpm_t_rate();
+    uint64_t rate = by_looks ? 0 : tpm_t_rate();
 
     w->timed = rate != 0;
     w->poll = rate ? rate : 1u;
@@ -320,14 +320,19 @@ static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms, uint64_t now)
     w->last = now;
 }
 
-static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
+static void tpm_t_wait_begin_at(struct tpm_t_wait *w, uint32_t ms, int by_looks)
 {
-    tpm_t_wait_arm(w, ms, tpm_t_rdtsc());
+    tpm_t_wait_arm(w, ms, tpm_t_rdtsc(), by_looks);
     if (s_fast_timeouts) {
         w->timed = 0;
         w->poll = 1u;
         w->left = TPM_T_FAST_TEST_ITERS;
     }
+}
+
+static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
+{
+    tpm_t_wait_begin_at(w, ms, 0);
 }
 
 /* Does a TSC that is trusted tell what time has passed since the last look? */
@@ -397,16 +402,22 @@ static int tpm_t_poll8(uint32_t off, uint8_t mask, uint8_t want, uint32_t ms)
 }
 
 /* Poll a 32-bit register until (value & mask) == want. 0 ok, -1 timeout. */
-static int tpm_t_poll32(uint32_t off, uint32_t mask, uint32_t want,
-                        uint32_t ms)
+static int tpm_t_poll32_at(uint32_t off, uint32_t mask, uint32_t want,
+                           uint32_t ms, int by_looks)
 {
     struct tpm_t_wait w;
-    tpm_t_wait_begin(&w, ms);
+    tpm_t_wait_begin_at(&w, ms, by_looks);
     do {
         if ((s_io->r32(off) & mask) == want)
             return 0;
     } while (tpm_t_wait_tick(&w));
     return -1;
+}
+
+static int tpm_t_poll32(uint32_t off, uint32_t mask, uint32_t want,
+                        uint32_t ms)
+{
+    return tpm_t_poll32_at(off, mask, want, ms, 0);
 }
 
 /* ---- Pure marshaling helpers ---- */
@@ -933,27 +944,24 @@ static int tpm_t_quiesce(void)
     /* The cumulative budget is deliberately off for this poll (the abort exists
      * precisely because it is gone), and the poll goes by its count alone, so
      * its length does not depend on the CPU the thread runs on. */
-    int saved_count_only = s_count_only;
     int rc = 0;
 
     s_budget_active = 0;
-    s_count_only = 1;
     if (s_iface == TPM_T_IFACE_CRB) {
         s_io->w32(TPM_CRB_REG_CANCEL, 1u);
-        if (tpm_t_poll32(TPM_CRB_REG_START, TPM_CRB_START_START, 0,
-                         TPM_T_TIMEOUT_B_MS) != 0)
+        if (tpm_t_poll32_at(TPM_CRB_REG_START, TPM_CRB_START_START, 0,
+                            TPM_T_TIMEOUT_B_MS, 1) != 0)
             rc = -1;
         s_io->w32(TPM_CRB_REG_CANCEL, 0u);
         s_io->w32(TPM_CRB_REG_REQ, TPM_CRB_REQ_GO_IDLE);
     } else {
         s_io->w32(TPM_TIS_REG_STS, TPM_TIS_STS_COMMAND_READY);
-        if (tpm_t_poll32(TPM_TIS_REG_STS,
-                         TPM_TIS_STS_VALID | TPM_TIS_STS_COMMAND_READY,
-                         TPM_TIS_STS_VALID | TPM_TIS_STS_COMMAND_READY,
-                         TPM_T_TIMEOUT_B_MS) != 0)
+        if (tpm_t_poll32_at(TPM_TIS_REG_STS,
+                            TPM_TIS_STS_VALID | TPM_TIS_STS_COMMAND_READY,
+                            TPM_TIS_STS_VALID | TPM_TIS_STS_COMMAND_READY,
+                            TPM_T_TIMEOUT_B_MS, 1) != 0)
             rc = -1;
     }
-    s_count_only = saved_count_only;
     s_budget_active = saved_active;
     return rc;
 }
@@ -1005,7 +1013,7 @@ static void tpm_t_budget_arm(uint32_t ms, uint64_t now)
 {
     s_budget_active = 1;
     s_budget_expired = 0;
-    tpm_t_wait_arm(&s_budget, ms, now);
+    tpm_t_wait_arm(&s_budget, ms, now, 0);
 }
 
 /* Atomically reserve the busy gate AND the cumulative budget for a

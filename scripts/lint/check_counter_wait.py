@@ -9,12 +9,15 @@ of a person.
 
 WHAT THIS CHECK JUDGES: every `while`, `for` and `do` loop in src/kernel whose text reads a raw
 counter: an rdtsc instruction, one of COUNTERS, a header function that wraps rdtsc, a function of
-no argument handed in by the caller, or a function of the same file that does any of these. A loop that may do so stands in ALLOWED with its reason, and a call of such a
-function is no read either. An entry that matches nothing any more is an error too.
+no argument handed in by the caller, a local that is set to one of these by its name, or a function
+of the same file that does any of these. A loop that may do so stands in ALLOWED with its reason,
+and a call of such a function is no read either. An entry that matches nothing any more is an error too.
 
 Not judged: the LAPIC calibrator, which reaches its counters through a table and counts every read
 (the "irq_timer: calibration" suites run its faults); waits by uptime_ns() or mono_ns() (the clock behind them changes its source when that
 stops) and a reader of another file that is not in COUNTERS.
+This is a check of text and not of data flow: a counter that reaches a loop through a cast, a
+conditional, a table, a member or another file is not seen, and is left to the review.
 
 THE RATE IS JUDGED TOO: the clock may refuse the TSC at any time, and from then on its owner
 (boot_timing_tsc_freq(), mono_tsc_hz()) answers 0. A copy kept elsewhere brings the refused counter
@@ -37,7 +40,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-COUNTERS = {"mono_tsc_raw", "hpet_read_counter", "acpi_pmtimer_read_value"}
+COUNTERS = {"mono_tsc_raw", "hpet_read_counter", "hpet_device_count", "hpet_ns", "acpi_pmtimer_read_value"}
 ALLOWED = {
     # The helper and its peers: each ends by a count of its own when the counter does not get further.
     ("src/kernel/smp/smp.c", "smp_wait_begin"): "the helper",
@@ -46,8 +49,7 @@ ALLOWED = {
     ("src/kernel/smp/smp.c", "smp_wait_over"): "the helper",
     ("src/kernel/smp/smp.c", "smp_measure_tick_rate"): "waits for ticks by smp_wait_over()",
     ("src/kernel/timer.c", "sleep_poll_span"): "sleeps by any counter, at most `reads` reads",
-    ("src/kernel/timer.c", "sleep_ms_polled"): "sleeps by the PM timer, at most `cap` reads",
-    ("src/kernel/tpm_transport.c", "tpm_t_wait_begin"): "opens a wait that may change CPU",
+    ("src/kernel/tpm_transport.c", "tpm_t_wait_begin_at"): "opens a wait that may change CPU",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick"): "ends by tpm_t_wait_look(), which counts",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick_nobudget"): "ends by tpm_t_wait_look(), which counts",
     ("src/kernel/tpm_transport.c", "tpm_t_test_wait"): "a test seam, ends by tpm_t_wait_look() or its test",
@@ -88,6 +90,10 @@ ASM_RE = re.compile(r'"(?:(?:[^"\\\n]|\\[nt])*(?:;|\\n|\\t))?\s*rdtscp?\b[^"\n]*
 NOW_RE = re.compile(r"\bnow\s*\(\s*\)")
 # A function handed in that takes nothing and gives a number of 32 or 64 bits.
 HANDED_RE = re.compile(r"\bu?int(?:32|64)_t\s*\(\s*\*\s*(\w+)\s*\)\s*\(\s*void\s*\)")
+# The same behind a name: typedef uint64_t (*clock_fn)(void), then a parameter `clock_fn name`.
+HANDED_TYPE_RE = re.compile(r"\btypedef\s+u?int(?:32|64)_t\s*\(\s*\*\s*(\w+)\s*\)\s*\(\s*void\s*\)\s*;")
+# What gives a time of the boot or a reading, for a local that keeps one.
+READER_RE = re.compile(r"\b(?:boot_get_elapsed_ms|boot_ms_since_start|mono_tsc_raw|\w*rdtscp?)\s*\(")
 NOT_FUNCS = {"if", "while", "for", "switch", "return", "sizeof", "do", "else"}
 
 
@@ -141,14 +147,23 @@ def reads(text: str, readers: set[str]) -> bool:
     return bool(ASM_RE.search(text) or NOW_RE.search(text) or names & readers)
 
 
-def scan(name: str, text: str, allowed: dict, shared: set[str]) -> tuple[list[str], set]:
+def local_readers(body: str, known: set[str]) -> set[str]:
+    """The locals of a function that are set to a reader, or to such a local."""
+    found: set[str] = set()
+    pairs = re.findall(r"\b(\w+)\s*=\s*&?\s*(\w+)\s*[;,]", body)
+    while more := {to for to, by in pairs if by in known | found} - found:
+        found |= more
+    return found
+
+
+def scan(name: str, text: str, allowed: dict, shared: set[str], types: set[str] = frozenset()) -> tuple[list[str], set]:
     t = blank(text)
     funcs = functions(t)
     readers, used, grew = set(shared), set(), True
     while grew:
         grew = False
         for f, a, b in funcs:
-            if f not in readers and reads(t[a:b], readers):
+            if f not in readers and reads(t[a:b], readers | local_readers(t[a:b], readers)):
                 if (name, f) in allowed:
                     used.add((name, f))
                 else:
@@ -156,7 +171,9 @@ def scan(name: str, text: str, allowed: dict, shared: set[str]) -> tuple[list[st
                     grew = True
     lines, out = text.splitlines(), []
     for f, a, b in funcs:
-        handed = set(HANDED_RE.findall(t[max(t.rfind("}", 0, a), t.rfind(";", 0, a), 0):a]))
+        head = t[max(t.rfind("}", 0, a), t.rfind(";", 0, a), 0):a]
+        handed = set(HANDED_RE.findall(head)) | {n for ty, n in re.findall(r"\b(\w+)\s+(\w+)\s*[,)]", head) if ty in types}
+        handed |= local_readers(t[a:b], readers | handed)
         hits = [at for at, loop in loops(t, a, b) if reads(loop, readers | handed)]
         if (name, f) in allowed:
             used.update({(name, f)} if hits else set())
@@ -225,6 +242,9 @@ def check_spans(files: dict[str, str], owners: set) -> list[str]:
         t = blank(files[path])
         lines, own = files[path].splitlines(), [(a, b) for f, a, b in functions(t) if (path, f) in owners]
         hits = [m.start() for m in MINUS_RE.finditer(t) if is_reading(m.group(1)) or is_reading(m.group(2))]
+        for _, a, b in functions(t):
+            held = {m.group(1) for m in ASSIGN_RE.finditer(t[a:b]) if READER_RE.search(m.group(2))}
+            hits += [m.start() for m in MINUS_RE.finditer(t, a, b) if {m.group(1), m.group(2)} & held and m.start() not in hits]
         for at in hits + [m.start() for m in PER_RATE_RE.finditer(t)]:
             if not any(a <= at < b for a, b in own):
                 n = t.count("\n", 0, at) + 1
@@ -268,6 +288,7 @@ def check_rates(files: dict[str, str], allowed: dict) -> list[str]:
 
 def check(files: dict[str, str], allowed: dict) -> list[str]:
     shared = set(COUNTERS)
+    types = {n for text in files.values() if "typedef" in text for n in HANDED_TYPE_RE.findall(blank(text))}
     for path, text in files.items():
         if path.endswith(".h") and "rdtsc" in text:
             t = blank(text)
@@ -277,9 +298,9 @@ def check(files: dict[str, str], allowed: dict) -> list[str]:
         if "/test/" in path or not path.startswith("src/kernel/"):
             continue
         # Cheap first look: most files read no counter at all.
-        if not (ASM_RE.search(text) or NOW_RE.search(text) or HANDED_RE.search(text) or any(c in text for c in shared)):
+        if not (ASM_RE.search(text) or NOW_RE.search(text) or HANDED_RE.search(text) or any(c in text for c in shared | types)):
             continue
-        found, u = scan(path, text, allowed, shared)
+        found, u = scan(path, text, allowed, shared, types)
         out += found
         used |= u
     out += [f"{p}: {f}() reads no raw counter any more: take it out of ALLOWED"
@@ -300,6 +321,11 @@ def selftest() -> int:
         "a fence before the instruction": 'void f(void)\n{\n    do {\n        __asm__ volatile("lfence; rdtsc" : "=a"(lo) :: "memory");\n    } while (lo < e);\n}\n',
         "a fence and a new line before it": 'void f(void)\n{\n    do {\n        __asm__ volatile("lfence\\n\\trdtsc" : "=a"(lo));\n    } while (lo < e);\n}\n',
         "a counter handed on": asm + "void f(void)\n{\n    while (left(my_tsc, 5)) { }\n}\n",
+        "a counter handed in by a type": "typedef uint64_t (*clock_fn)(void);\nint f(clock_fn read_clock, uint64_t s)\n{\n    while (read_clock() - s < 5) { }\n    return 0;\n}\n",
+        "a local that holds one": "typedef uint64_t (*clock_fn)(void);\nvoid f(clock_fn read_clock)\n{\n    clock_fn sample = read_clock;\n    while (sample() < 500) { }\n}\n",
+        "a function that reads by a local": "typedef uint64_t (*clock_fn)(void);\nstatic uint64_t sample(void)\n{\n    clock_fn read = mono_tsc_raw;\n    return read();\n}\nvoid f(void)\n{\n    while (sample() < 500) { }\n}\n",
+        "the HPET of a device": "void f(void)\n{\n    while (hpet_device_count(0) < end) { }\n}\n",
+        "the HPET in ns": "void f(void)\n{\n    while (hpet_ns() < end) { }\n}\n",
         "the PM timer": "void f(void)\n{\n    while (acpi_pmtimer_read_value() != v) { }\n}\n",
         "a wrapper in a header": "void f(void)\n{\n    while (hdr_tsc() < e) { }\n}\n",
     }
@@ -344,6 +370,7 @@ def selftest() -> int:
         "a time behind a cast": "void f(void)\n{\n    d = (uint64_t)(now - (uint64_t)t0);\n}\n",
         "a difference on two lines": "void f(void)\n{\n    d = t.kernel_load_end -\n        t.kernel_load_start;\n}\n",
         "a conversion": "void f(void)\n{\n    d = ticks * 1000u / s_tsc_freq;\n}\n",
+        "two locals": "void f(void)\n{\n    uint32_t before = boot_get_elapsed_ms(), after;\n    probe();\n    after = boot_get_elapsed_ms();\n    d = after - before;\n}\n",
         "a mark that is taken off": "void f(void)\n{\n    d -= start;\n}\n",
     }
     fails += [f"missed: {k}" for k, v in spans.items() if not check_spans({own: v}, set())]

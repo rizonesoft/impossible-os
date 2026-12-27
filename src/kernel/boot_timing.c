@@ -138,8 +138,23 @@ uint32_t boot_ms_since_start(uint64_t now)
 
 /* A TSC that was refused has stood still or swung for part of this boot, so none
  * of the times it stamped are shown, compared or kept as the next boot's measure. */
+#ifdef KERNEL_TESTS
+static uint32_t s_test_refuse_from;     /* the ask that is the first to be refused, 0 for none */
+
+void boot_timing_test_refuse_from(uint32_t ask)
+{
+    s_test_refuse_from = ask;
+}
+#endif
+
 int boot_perf_timed(void)
 {
+#ifdef KERNEL_TESTS
+    if (s_test_refuse_from == 1u)
+        return 0;
+    if (s_test_refuse_from)
+        s_test_refuse_from--;
+#endif
     return boot_timing_tsc_freq() != 0 && s_step_count != 0;
 }
 
@@ -477,9 +492,19 @@ uint32_t boot_timing_write_report(void)
 
 /* ---- POST code history log ----------------------------------------------- */
 
-void boot_postcode_write_log(void)
+int boot_postcode_line(char *line, uint32_t size, const boot_step_time_t *time, const boot_timing_step_t *step)
 {
-    if (s_step_count == 0) return;
+    const char *name = step->step ? step->step : "?";
+
+    if (!time)
+        return snprintf(line, size, "[ no time] POST 0x%04X  P%u  %s\n", step->postcode, step->phase, name);
+    return snprintf(line, size, "[%4u.%03u] POST 0x%04X  P%u  %s\n",
+                    time->at_ms / 1000u, time->at_ms % 1000u, step->postcode, step->phase, name);
+}
+
+uint32_t boot_postcode_write_log(void)
+{
+    if (s_step_count == 0) return 0;
 
     const char *diag_dir = klog_using_blackbox ? "X:\\Diag\\" : klog_dir;
     char path[64];
@@ -493,7 +518,7 @@ void boot_postcode_write_log(void)
                                   VFS_O_WRITE | VFS_O_CREATE | VFS_O_TRUNC);
     if (!f) {
         klog(LOG_WARN, "BOOT", "postcode.log: cannot open %s for write", path);
-        return;
+        return 0;
     }
 
     char line[80];
@@ -501,14 +526,11 @@ void boot_postcode_write_log(void)
     boot_step_time_t times[BOOT_TIMING_MAX_STEPS];
     int write_ok = 1;
 
-    (void)boot_perf_times(times, boot_perf_timed);      /* the codes count without a time too */
+    uint32_t timed = boot_perf_times(times, boot_perf_timed);   /* the codes count without one too */
 
     for (uint32_t i = 0; i < s_step_count; i++) {
-        uint64_t ms = times[i].at_ms;
-        int pos = snprintf(line, sizeof(line), "[%4u.%03u] POST 0x%04X  P%u  %s\n",
-                           (uint32_t)(ms / 1000), (uint32_t)(ms % 1000),
-                           s_steps[i].postcode, s_steps[i].phase,
-                           s_steps[i].step ? s_steps[i].step : "?");
+        boot_timing_step_t step = { s_steps[i].phase, s_steps[i].postcode, s_steps[i].step };
+        int pos = boot_postcode_line(line, sizeof(line), timed ? &times[i] : NULL, &step);
         if (pos > 0) {
             /* snprintf returns the would-be length; on truncation only
              * sizeof(line)-1 bytes are actually resident in `line`. Clamp so
@@ -537,6 +559,7 @@ void boot_postcode_write_log(void)
     if (write_ok)
         klog(LOG_INFO, "BOOT", "POST code history: %u entries written to %s",
              (uint64_t)s_step_count, path);
+    return timed;
 }
 
 /* ---- Boot performance regression detection ------------------------------- */
@@ -779,10 +802,6 @@ uint32_t boot_perf_save(void)
 
     if (!count)
         return 0;       /* the last boot's times stay the measure */
-    if (!boot_perf_enabled()) {
-        klog(LOG_INFO, "PERF", "Boot perf save skipped in test/debug mode");
-        return count;
-    }
 
     /* Build the NVRAM payload: header + records */
     static uint8_t buf[sizeof(boot_perf_header_t) +
@@ -814,6 +833,13 @@ uint32_t boot_perf_save(void)
     }
 
     uint64_t total_sz = sizeof(boot_perf_header_t) + count * sizeof(boot_perf_record_t);
+
+    if (!boot_perf_timed())
+        return 0;       /* refused while the record was made */
+    if (!boot_perf_enabled()) {
+        klog(LOG_INFO, "PERF", "Boot perf save skipped in test/debug mode");
+        return count;
+    }
 
     uint64_t status = uefi_set_variable(&s_perf_guid, s_perf_name,
                                         PERF_ATTRS, total_sz, buf);

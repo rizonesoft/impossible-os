@@ -56,6 +56,33 @@ void sleep_ms(uint32_t ms);
 int sleep_poll_counter(uint32_t mono_src, int pm_present, uint64_t tsc_hz);
 /* The one such a sleep would use now. */
 int sleep_poll_counter_now(void);
+/* What is left of a wait by a counter, in the counter's own unit. A step counts once a later look
+ * gets further still, and is dropped when a look before that stands behind it: a counter that swings
+ * between two values makes a step up, and never one after it, whenever the swing begins. A step that
+ * was long because the host had the CPU counts in full, one look later. */
+typedef struct timer_span {
+    uint64_t left;
+    uint64_t held;              /* the last step, not counted yet */
+    uint64_t still, still_max;  /* looks in a row that counted nothing, and how many end the wait */
+} timer_span_t;
+
+/* One look, which got `step` further than the furthest, or stood behind it (`back`). 1 when the time
+ * has passed, 0 while it has not, -1 when the counter gets nowhere. */
+static inline int timer_span_look(timer_span_t *w, uint64_t step, int back)
+{
+    if (step != 0 && w->held != 0) {
+        w->left -= w->held < w->left ? w->held : w->left;
+        w->still = 0;
+        if (w->left == 0)
+            return 1;
+    } else if (++w->still >= w->still_max) {
+        return -1;
+    }
+    if (step != 0 || back)
+        w->held = step;
+    return 0;
+}
+
 /* Wait until now() has moved by `span`; -1 when it had not after `reads`. */
 int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads);
 
@@ -73,7 +100,8 @@ typedef struct timer_step {
     uint32_t cpu;
     int      primed;
     int      revoked;   /* the kernel no longer believes this counter */
-    uint32_t behind;    /* reads in a row that stood behind `last` */
+    uint32_t behind;    /* PM timer: reads in a row that stood behind `last` */
+    int      back;      /* this read says nothing for the step before it: behind, or another CPU's */
 } timer_step_t;
 typedef uint64_t (*timer_step_fn)(timer_step_t *s);
 
@@ -81,9 +109,13 @@ typedef uint64_t (*timer_step_fn)(timer_step_t *s);
  * a row have proved nothing, and the step of a TSC that reads `tsc`
  * on `cpu` (exposed for their tests). */
 int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
+/* A sleep with interrupts off: 1 when it lasted its time, 0 when it ended by its reads, -1 when the
+ * counter was refused during it (exposed for its test). */
+int sleep_poll_on(timer_step_fn step_ns, uint32_t ms, uint32_t reads_per_ms);
 /* The wait by the current source, again in full if that changes during it
  * (exposed for its test). */
 int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us);
+uint64_t timer_ns_step(timer_step_t *s, uint64_t now);     /* of a counter read in ns */
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
 /* The step of a PM timer that reads `raw` (exposed for its test). One that
  * stands behind for this many reads in a row goes on from there. */

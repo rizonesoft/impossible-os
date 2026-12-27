@@ -58,13 +58,16 @@ static int trend_trusted(void) { return 1; }
 static void test_trend_entry_needs_times(void)
 {
     static char out[8192];
+    static boot_step_time_t t[BOOT_TIMING_MAX_STEPS];
     struct json_builder jb;
+    /* A machine whose TSC has no rate has no times, whoever trusts them. */
+    int have = boot_perf_times(t, trend_trusted) != 0u;
 
     jb_init(&jb, out, sizeof(out));
     TEST_ASSERT_EQ(boot_trend_emit_current(&jb, 7u, 8u, trend_refused), 0, "no entry without trusted times");
     TEST_ASSERT_EQ(jb_pos(&jb), 0u, "and nothing written");
-    TEST_ASSERT_EQ(boot_trend_emit_current(&jb, 7u, 8u, trend_trusted), 1, "a boot with them has one");
-    TEST_ASSERT(jb_pos(&jb) > 0u && out[0] == '{', "of its steps");
+    TEST_ASSERT_EQ(boot_trend_emit_current(&jb, 7u, 8u, trend_trusted), have, "a boot with them has one");
+    TEST_ASSERT_EQ(jb_pos(&jb) > 0u && out[0] == '{', have, "of its steps");
 }
 
 void test_register_boot_trend(void)

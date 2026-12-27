@@ -67,7 +67,7 @@ def find_loop(text):
 
 def enclosing_function(text):
     """Body of boot_trend_publish_json, brace-matched from its opening `{`."""
-    m = re.search(r"void\s+boot_trend_publish_json\s*\([^)]*\)\s*\{", text)
+    m = re.search(r"\w+\s+boot_trend_publish_json\s*\([^)]*\)\s*\{", text)
     if not m:
         return None
     depth, i = 1, m.end()
