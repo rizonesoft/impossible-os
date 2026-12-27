@@ -1143,7 +1143,7 @@ static void test_wait_survives_a_dead_tsc(void)
 
     /* The last ones: a command whose TSC is not refused, at rates that no poll divides. */
     for (cell = 0; cell < cells + 2u * CLK_COUNT; cell++) {
-        uint64_t took, slack = WAIT_NS / 50u;
+        uint64_t took, slack = WAIT_NS / 100u;    /* what a calibrated rate may be off */
         uint32_t odd = cell < cells ? 0 : cell - cells, name;
 
         clk = cell < cells ? cell / (REF_COUNT * TPM_T_TEST_KINDS) : odd % CLK_COUNT;
