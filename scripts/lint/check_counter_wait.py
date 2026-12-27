@@ -44,10 +44,10 @@ ALLOWED = {
     ("src/kernel/tpm_transport.c", "tpm_t_wait_arm"): "opens a wait that may change CPU",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick"): "ends by tpm_t_wait_look(), which counts",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick_nobudget"): "ends by tpm_t_wait_look(), which counts",
+    ("src/kernel/tpm_transport.c", "tpm_t_test_wait"): "a test seam, ends by tpm_t_wait_look() or its test",
     # No wait: the loop ends by something else and only notes a time.
     ("src/kernel/time/mono_clock.c", "mono_raw_ns"): "one reading, again only when another CPU published one",
     ("src/kernel/time/mono_clock.c", "mono_source_replace"): "tries each source once",
-    ("src/kernel/tpm_transport.c", "tpm_t_test_wait_looks"): "a test seam, at most `most` looks",
     ("src/kernel/main/boot_interrupts.c", "entropy_collect_jitter"): "a fixed number of samples",
     ("src/kernel/sched/dpc.c", "drain_queue"): "at most DPC_BATCH_LIMIT calls, each timed",
     ("src/kernel/smbios.c", "walk_structures"): "ends with the table, times a structure",

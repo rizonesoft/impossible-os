@@ -1012,102 +1012,129 @@ static void test_tpm_t_restore_full_state(void)
     tpm_t_test_restore(base);
 }
 
-static uint64_t s_look_tsc, s_look_step;
-static uint64_t look_tsc(void)
+/* The table of TPM waits in section 23 of the time roadmap: every clock, by the
+ * moment it is refused, by the kind of wait. A look takes 20 ns here, the time
+ * one poll stands for, so time and polls are one measure. */
+enum { CLK_STEADY, CLK_STOPS, CLK_CRAWLS, CLK_SWINGS_HIGH, CLK_SWINGS_LOW, CLK_SET_BACK, CLK_PAUSE, CLK_COUNT };
+enum { REF_NEVER, REF_BEFORE_ARMING, REF_BEFORE_DISPATCH, REF_AFTER_TRUST, REF_NEAR_END, REF_COUNT };
+static const struct { uint32_t least, most; } s_wait_error[CLK_COUNT] = {   /* % of the time asked for */
+    [CLK_STEADY] = { 100, 100 }, [CLK_STOPS] = { 100, 100 },      [CLK_CRAWLS] = { 100, 200 },
+    [CLK_SWINGS_HIGH] = { 100, 100 }, [CLK_SWINGS_LOW] = { 50, 100 }, [CLK_SET_BACK] = { 100, 100 },
+    [CLK_PAUSE] = { 50, 100 },
+};
+#define WAIT_MS   2u
+#define WAIT_NS   (WAIT_MS * 1000000u)
+#define WAIT_IDLE (WAIT_NS / 5u)
+static struct {
+    int clock, refuse, kind;
+    int refused, idled, event, upper;
+    uint32_t reads;
+    uint64_t value, high;    /* the last reading, and the furthest before it */
+    uint64_t polled;     /* ns of looks */
+    uint64_t passed;     /* ns, with the idle time */
+    uint64_t idle;       /* since the last question */
+    uint64_t seen;       /* idle time that a trusted clock told */
+} s_sim;
+
+static uint64_t sim_value(void)
 {
-    s_look_tsc += s_look_step;
-    return s_look_tsc;
+    uint64_t base = 1000000000000ull, swing = 100000000u;
+
+    s_sim.polled += 20u;
+    s_sim.passed += 20u;
+    if (s_sim.polled >= WAIT_NS / 4u)
+        s_sim.event = 1;
+    if (s_sim.refuse == REF_NEAR_END && s_sim.polled + s_sim.seen >= WAIT_NS / 10u * 9u)
+        s_sim.refused = 1;
+    switch (s_sim.clock) {
+    case CLK_STOPS:
+        return base + (s_sim.event ? WAIT_NS / 4u : s_sim.passed);
+    case CLK_CRAWLS:
+        return base + s_sim.passed / 20u;    /* a tick a look */
+    case CLK_SWINGS_HIGH:
+    case CLK_SWINGS_LOW:
+        if (++s_sim.reads % 999u != 0)       /* twice at the same one, now and then */
+            s_sim.upper = !s_sim.upper;
+        return base + (s_sim.upper ? swing : 0);
+    case CLK_SET_BACK:
+        return base + s_sim.passed - (s_sim.event ? WAIT_NS / 2u : 0);
+    case CLK_PAUSE:
+        return base + s_sim.passed + (s_sim.event ? swing : 0);
+    default:
+        return base + s_sim.passed;
+    }
 }
 
-/* Stops 1000 ticks before the end of a wait of 1 ms. */
-static uint64_t look_tsc_dies_late(void)
+static uint64_t sim_now(void)
 {
-    if (s_look_tsc < 999000u)
-        s_look_tsc += 1000u;
-    return s_look_tsc;
+    if (s_sim.value > s_sim.high)
+        s_sim.high = s_sim.value;
+    s_sim.value = sim_value();
+    return s_sim.value;
 }
 
-/* Refused 1000 ticks before that, and it runs on. */
-static uint64_t look_tsc_refused_late(void)
+static int sim_trusted(void)
 {
-    s_look_tsc += 1000u;
-    if (s_look_tsc == 999000u)
-        mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
-    return s_look_tsc;
+    int asked = s_sim.idled || (s_sim.kind == TPM_T_TEST_COMMAND &&
+                                (s_sim.refuse == REF_BEFORE_DISPATCH || s_sim.polled >= WAIT_NS / 2u));
+    int swings = s_sim.clock == CLK_SWINGS_HIGH || s_sim.clock == CLK_SWINGS_LOW;
+    uint64_t told = s_sim.value > s_sim.high && !swings ? s_sim.value - s_sim.high : 0;
+    int trusted;
+
+    if (s_sim.refuse == REF_BEFORE_DISPATCH && asked)
+        s_sim.refused = 1;
+    trusted = !s_sim.refused;
+    if (s_sim.refuse == REF_AFTER_TRUST && asked)
+        s_sim.refused = 1;
+    if (trusted)
+        s_sim.seen += s_sim.idle < told ? s_sim.idle : told;
+    s_sim.idle = 0;
+    return trusted;
 }
 
-/* Goes back 2 ms after 2 ms, once, and runs on. */
-static uint64_t look_tsc_set_back(void)
+/* Asked when a wait is armed, so the next reading is the first of it. */
+static uint64_t sim_rate(void)
 {
-    s_look_tsc += 1000u;
-    if (++s_look_step == 2000u)
-        s_look_tsc -= 2000000u;
-    return s_look_tsc;
+    s_sim.reads = 0;
+    s_sim.upper = s_sim.clock == CLK_SWINGS_LOW;
+    return s_sim.refused ? 0 : 1000000u;
 }
 
-/* One tick a look. */
-static uint64_t look_tsc_crawls(void)
+static void sim_idle(void)
 {
-    return ++s_look_tsc;
+    s_sim.idled = 1;
+    s_sim.idle += WAIT_IDLE;
+    s_sim.passed += WAIT_IDLE;
 }
 
-/* Between two values `s_look_step` apart, now and then twice at the same one. */
-static uint64_t look_swinging_tsc(void)
-{
-    static uint32_t n;
+static int sim_enough(void) { return s_sim.polled > 4ull * WAIT_NS; }
 
-    if (++n % 999u != 0)
-        s_look_tsc = s_look_tsc == 10u ? 10u + s_look_step : 10u;
-    return s_look_tsc;
-}
-
-/* Whatever the TSC does, a wait lasts what is left of its time: by the TSC, or
- * by polls at 50000 for 1 ms. A look of these takes 1 us when it runs. */
 static void test_wait_survives_a_dead_tsc(void)
 {
-    int was = mono_clock_source_stopped(MONO_SRC_TSC);
+    static const struct tpm_t_test_clock clock = { sim_now, sim_rate, sim_trusted, sim_idle, sim_enough };
+    uint32_t early = 0, late = 0, cell, clk, ref, kind;
 
-    mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
-    s_look_tsc = 10u;
-    s_look_step = 1000u;
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc, 200000u), 1000u, "a running TSC ends it by time");
-    s_look_step = 0;
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc, 200000u), 50000u, "one that stands still, by polls");
-    for (uint32_t i = 0; i < 2u; i++) {
-        uint32_t looks;
+    for (cell = 0; cell < CLK_COUNT * REF_COUNT * TPM_T_TEST_KINDS; cell++) {
+        uint64_t took, slack = WAIT_NS / 50u;
 
-        s_look_step = i ? 30000000u : 10u;
-        s_look_tsc = 10u;                   /* it begins at the upper value */
-        looks = tpm_t_test_wait_looks(40u, 0, look_swinging_tsc, 4000000u);
-        TEST_ASSERT(looks >= 1000000u && looks <= 2020000u,
-                    i ? "nor does one that swings by 30 ms end it early" : "and one that swings by 10 ns too");
+        clk = cell / (REF_COUNT * TPM_T_TEST_KINDS);
+        ref = cell / TPM_T_TEST_KINDS % REF_COUNT;
+        kind = cell % TPM_T_TEST_KINDS;
+        memset(&s_sim, 0, sizeof(s_sim));
+        s_sim.clock = (int)clk;
+        s_sim.refuse = (int)ref;
+        s_sim.kind = (int)kind;
+        s_sim.refused = ref == REF_BEFORE_ARMING;
+        tpm_t_test_wait(&clock, (int)kind, WAIT_MS);
+        took = s_sim.polled + s_sim.seen;
+        if (took + slack < (uint64_t)WAIT_NS * s_wait_error[clk].least / 100u && !early)
+            early = 1000u + clk * 100u + ref * 10u + kind;
+        if (took > (uint64_t)WAIT_NS * s_wait_error[clk].most / 100u + slack && !late)
+            late = 1000u + clk * 100u + ref * 10u + kind;
     }
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc_crawls, 200000u), 100000u,
-                   "one that crawls, after twice the polls");
-    s_look_tsc = 0;
-    TEST_ASSERT(tpm_t_test_wait_looks(1u, 0, look_tsc_dies_late, 200000u) <= 1100u,
-                "one that stops near the end, after the time that was left");
-    s_look_tsc = 0;
-    s_look_step = 0;
-    TEST_ASSERT(tpm_t_test_wait_looks(4u, 0, look_tsc_set_back, 200000u) <= 5000u,
-                "one that is set back once keeps the time from there on");
-    s_look_tsc = 0;
-    TEST_ASSERT(tpm_t_test_wait_looks(4u, 1u, look_tsc_dies_late, 200000u) <= 1100u,
-                "a sequence whose TSC stops near its end has only the rest of its budget");
-    s_look_tsc = 0;
-    /* 997 looks by the TSC, and the 3 us that are left by polls of 20 ns. */
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(4u, 1u, look_tsc_refused_late, 200000u), 997u + 150u,
-                   "and one whose TSC is refused there");
-
-    /* Refused after the transport took its rate: a jump of it ends nothing. */
-    mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
-    TEST_ASSERT_EQ(tpm_t_test_budget_polls(2000000u), 0u, "a budget whose time has passed is spent");
-    TEST_ASSERT_EQ(tpm_t_test_budget_polls(900000u), 5000u, "what the check before a command sees is taken");
-    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
-    s_look_step = 1000000000u;
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc, 200000u), 50000u, "a refused TSC that jumps ends no wait");
-    TEST_ASSERT_EQ(tpm_t_test_budget_polls(2000000u), 50000u, "nor a budget armed before");
-    mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
+    /* A cell that fails is 1000 + its clock, moment and kind, a digit each. */
+    TEST_ASSERT_EQ(early, 0u, "no TPM wait ends before its least time");
+    TEST_ASSERT_EQ(late, 0u, "nor after its most");
 }
 
 void test_register_tpm_transport(void)

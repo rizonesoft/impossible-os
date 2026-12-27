@@ -362,12 +362,18 @@ void tpm_t_test_last_seq(uint32_t *out_work_ms, uint64_t *out_generation);
  * teardown instead of re-installing with forced (NONE, 0) args. */
 void tpm_t_test_restore(struct tpm_t_test_state st);
 
-/* How many looks a wait of `ms` at a 1 GHz counter lasts, at most `most`, in a
- * sequence with a budget of `budget_ms` (0 = none). */
-uint32_t tpm_t_test_wait_looks(uint32_t ms, uint32_t budget_ms, uint64_t (*now)(void), uint32_t most);
-/* The polls that are left of a budget of 1 ms, asked after `now` ns whether it is
- * spent, when the TSC is refused right after. */
-uint32_t tpm_t_test_budget_polls(uint64_t now);
+/* A clock in place of the TSC, and one wait for a TPM that never answers: a
+ * command of `ms`, commands of half of it under one budget of `ms`, or the same
+ * under a cleanup allowance. `idle` passes the time between two commands. */
+struct tpm_t_test_clock {
+    uint64_t (*now)(void);
+    uint64_t (*rate)(void);      /* ticks a ms, 0 once refused */
+    int      (*trusted)(void);
+    void     (*idle)(void);
+    int      (*enough)(void);    /* stop a wait that does not end */
+};
+enum { TPM_T_TEST_COMMAND, TPM_T_TEST_SEQUENCE, TPM_T_TEST_CLEANUP, TPM_T_TEST_KINDS };
+void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms);
 
 /* Opaque view of the live sequence budget (kernel unit tests only), so the
  * cleanup-reserve invariants are OBSERVABLE rather than asserted indirectly.
