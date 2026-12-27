@@ -1029,8 +1029,8 @@ static struct {
     int clock, refuse, kind;
     uint32_t mhz;
     int refused, idled, asides, event, upper;
-    uint32_t reads;
-    uint64_t value, high;    /* the last reading, and the furthest before it */
+    uint32_t reads, arms;
+    uint64_t value, high;    /* the last reading, and the furthest that was put to use */
     uint64_t polled;     /* ns of looks */
     uint64_t passed;     /* ns, with the idle time */
     uint64_t idle;       /* since the last question */
@@ -1072,12 +1072,13 @@ static uint64_t sim_value(void)
     return base + ns * s_sim.mhz / 1000u;
 }
 
-static uint64_t sim_now(void)
+static uint64_t sim_now(void) { return s_sim.value = sim_value(); }
+
+/* What the last reading tells is known now: only a later one tells more. */
+static void sim_told(void)
 {
     if (s_sim.value > s_sim.high)
         s_sim.high = s_sim.value;
-    s_sim.value = sim_value();
-    return s_sim.value;
 }
 
 static int sim_trusted(void)
@@ -1085,7 +1086,7 @@ static int sim_trusted(void)
     int asked = s_sim.idled || (s_sim.kind == TPM_T_TEST_COMMAND &&
                                 (s_sim.refuse == REF_BEFORE_DISPATCH || s_sim.polled >= WAIT_NS / 2u));
     int swings = s_sim.clock == CLK_SWINGS_HIGH || s_sim.clock == CLK_SWINGS_LOW;
-    uint64_t told = s_sim.value > s_sim.high && !swings ? s_sim.value - s_sim.high : 0;
+    uint64_t told = s_sim.value > s_sim.high && !swings ? (s_sim.value - s_sim.high) * 1000u / s_sim.mhz : 0;
     int trusted;
 
     if (s_sim.refuse == REF_BEFORE_DISPATCH && asked)
@@ -1096,14 +1097,21 @@ static int sim_trusted(void)
     if (trusted)
         s_sim.seen += s_sim.idle < told ? s_sim.idle : told;
     s_sim.idle = 0;
+    sim_told();
     return trusted;
 }
 
-/* Asked when a wait is armed, so the next reading is the first of it. */
+/* Asked while a wait is armed, after the reading that it begins at: time that
+ * passes here is of that wait. The other budget is armed second in a sequence,
+ * and first in a cleanup. */
 static uint64_t sim_rate(void)
 {
-    s_sim.reads = 0;
-    s_sim.upper = s_sim.clock == CLK_SWINGS_LOW;
+    uint32_t other = s_sim.kind == TPM_T_TEST_SEQUENCE ? 2u : s_sim.kind == TPM_T_TEST_CLEANUP ? 1u : 0u;
+
+    sim_told();
+    s_sim.passed += WAIT_IDLE;
+    if (++s_sim.arms != other)
+        s_sim.idle += WAIT_IDLE;
     return s_sim.refused ? 0 : s_sim.mhz * 1000u;
 }
 
@@ -1144,6 +1152,8 @@ static void test_wait_survives_a_dead_tsc(void)
         s_sim.refuse = (int)ref;
         s_sim.kind = (int)kind;
         s_sim.refused = ref == REF_BEFORE_ARMING;
+        /* A swing turns at each reading; a cleanup begins at the second one. */
+        s_sim.upper = (clk == CLK_SWINGS_LOW) != (kind == TPM_T_TEST_CLEANUP);
         tpm_t_test_wait(&clock, (int)kind, WAIT_MS);
         took = s_sim.polled + s_sim.seen;
         name = s_sim.mhz * 1000u + clk * 100u + ref * 10u + kind;

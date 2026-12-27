@@ -306,7 +306,8 @@ static uint64_t tpm_t_rate(void)
     return s_count_only ? 0 : boot_timing_tsc_freq() / 1000u;
 }
 
-static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms)
+/* The wait begins at `now`, a reading that the caller took. */
+static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms, uint64_t now)
 {
     uint64_t rate = tpm_t_rate();
 
@@ -314,12 +315,12 @@ static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms)
     w->poll = rate ? rate : 1u;
     w->left = (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS * w->poll;
     w->once = w->left / 2u;
-    w->last = tpm_t_rdtsc();
+    w->last = now;
 }
 
 static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
 {
-    tpm_t_wait_arm(w, ms);
+    tpm_t_wait_arm(w, ms, tpm_t_rdtsc());
     if (s_fast_timeouts) {
         w->timed = 0;
         w->poll = 1u;
@@ -996,13 +997,13 @@ static int tpm_t_submit_txn(const uint8_t *cmd, uint32_t cmd_len,
     return rc;
 }
 
-/* Arm the cumulative budget for `ms`. Caller holds s_state_lock, or owns the
+/* Arm the cumulative budget for `ms` from `now` on. Caller holds s_state_lock, or owns the
  * gate (the teardown path swaps it in and back out under the gate). */
-static void tpm_t_budget_arm(uint32_t ms)
+static void tpm_t_budget_arm(uint32_t ms, uint64_t now)
 {
     s_budget_active = 1;
     s_budget_expired = 0;
-    tpm_t_wait_arm(&s_budget, ms);
+    tpm_t_wait_arm(&s_budget, ms, now);
 }
 
 /* Atomically reserve the busy gate AND the cumulative budget for a
@@ -1051,7 +1052,7 @@ static int tpm_t_seq_begin(uint32_t budget_ms)
         return TPM_T_ERR_BUSY;
     }
     s_busy = 1;
-    tpm_t_budget_arm(budget_ms);
+    tpm_t_budget_arm(budget_ms, tpm_t_rdtsc());
     spin_unlock_irqrestore(&s_state_lock, irqf);
     return 0;
 }
@@ -1213,7 +1214,7 @@ static void tpm_t_cleanup_enter(struct tpm_t_budget_state *work)
 
     *work = (struct tpm_t_budget_state){ s_budget, s_budget_active, s_budget_expired };
     if (!s_seq_cleanup_armed) {
-        tpm_t_budget_arm(s_seq_cleanup_ms);
+        tpm_t_budget_arm(s_seq_cleanup_ms, now);
         s_seq_cleanup_armed = 1;
     } else {
         s_budget_active  = 1;
@@ -1770,7 +1771,7 @@ void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms
     } else {
         s_seq_cleanup_ms = ms;
         s_seq_cleanup_armed = 0;
-        tpm_t_budget_arm(kind == TPM_T_TEST_CLEANUP ? 100u * ms : ms);
+        tpm_t_budget_arm(kind == TPM_T_TEST_CLEANUP ? 100u * ms : ms, tpm_t_rdtsc());
         do {
             if (kind != TPM_T_TEST_CLEANUP)
                 clock->idle();
