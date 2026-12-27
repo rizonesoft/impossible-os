@@ -72,9 +72,16 @@ void boot_timing_record_step(uint8_t phase, const char *step, uint16_t postcode)
     s_steps[idx].step     = step;
 }
 
+/* A TSC that was refused has stood still or swung for part of this boot, so none
+ * of the times it stamped are shown, compared or kept as the next boot's measure. */
+int boot_perf_timed(void)
+{
+    return boot_timing_tsc_freq() != 0 && s_step_count != 0;
+}
+
 void boot_timing_print_steps(void)
 {
-    if (s_tsc_freq == 0 || s_step_count == 0) return;
+    if (!boot_perf_timed()) return;
     klog(LOG_INFO, "BOOT", "--- Boot step timing (%u steps, base=step0) ---",
          s_step_count);
     uint64_t base = s_steps[0].tsc;
@@ -94,11 +101,12 @@ void boot_timing_print_steps(void)
  * pre-multiply bound check instead. */
 static uint32_t tsc_to_ms(uint64_t ticks)
 {
-    if (s_tsc_freq == 0) return 0;
+    uint64_t hz = boot_timing_tsc_freq();
+    if (hz == 0) return 0;
     /* Saturating bound: if ticks > UINT64_MAX/1000, the multiply wraps. */
     if (ticks > (uint64_t)0xFFFFFFFFFFFFFFFFULL / 1000ULL)
         return 0xFFFFFFFFu;
-    uint64_t ms = ticks * 1000ULL / s_tsc_freq;
+    uint64_t ms = ticks * 1000ULL / hz;
     if (ms > 0xFFFFFFFFu) return 0xFFFFFFFFu;
     return (uint32_t)ms;
 }
@@ -342,7 +350,7 @@ static uint32_t u16_to_hex4(char *buf, uint16_t val)
 
 void boot_timing_write_report(void)
 {
-    if (s_tsc_freq == 0 || s_step_count == 0) return;
+    if (!boot_perf_timed()) return;
 
     /* Write to X:\Perf\ (BlackBox) or C:\Impossible\System\Logs\ (fallback) */
     const char *bp_dir = klog_using_blackbox ? "X:\\Perf\\" : klog_dir;
@@ -433,7 +441,7 @@ void boot_postcode_write_log(void)
     int write_ok = 1;
 
     for (uint32_t i = 0; i < s_step_count; i++) {
-        uint64_t ms = (s_tsc_freq > 0) ? tsc_to_ms(s_steps[i].tsc - base) : 0;
+        uint64_t ms = tsc_to_ms(s_steps[i].tsc - base);
         int pos = snprintf(line, sizeof(line), "[%4u.%03u] POST 0x%04X  P%u  %s\n",
                            (uint32_t)(ms / 1000), (uint32_t)(ms % 1000),
                            s_steps[i].postcode, s_steps[i].phase,
@@ -589,7 +597,7 @@ void boot_perf_read_prev(void)
 
 void boot_perf_compare(void)
 {
-    if (s_tsc_freq == 0 || s_step_count == 0 || s_prev_count == 0)
+    if (!boot_perf_timed() || s_prev_count == 0)
         return;
     if (!boot_perf_enabled()) {
         klog(LOG_INFO, "PERF", "Boot perf comparison skipped in test/debug mode");
@@ -614,7 +622,7 @@ void boot_perf_compare(void)
          * two comparable boots of the same machine as different configurations
          * on the strength of one recovered async fault. */
         uint32_t cur_cpus = smp_cpu_present_count();
-        uint32_t cur_khz  = (uint32_t)(s_tsc_freq / 1000ULL);
+        uint32_t cur_khz  = (uint32_t)(boot_timing_tsc_freq() / 1000ULL);
         /* TSC frequency is compared with a tolerance: calibration jitters by a
          * few kHz between boots on the same host, which is not a config change.
          * 1% is far tighter than the gap between any two real configurations
@@ -705,7 +713,7 @@ void boot_perf_compare(void)
 
 void boot_perf_save(void)
 {
-    if (s_tsc_freq == 0 || s_step_count == 0)
+    if (!boot_perf_timed())
         return;
     if (!boot_perf_enabled()) {
         klog(LOG_INFO, "PERF", "Boot perf save skipped in test/debug mode");
@@ -726,7 +734,7 @@ void boot_perf_save(void)
     /* Stamp the machine configuration alongside the timings so the next boot
      * can tell whether they are comparable at all (see boot_perf_read_prev). */
     hdr->cpu_count = smp_cpu_present_count();   /* configuration, not live (S21) */
-    hdr->tsc_khz   = (uint32_t)(s_tsc_freq / 1000ULL);
+    hdr->tsc_khz   = (uint32_t)(boot_timing_tsc_freq() / 1000ULL);
 
     boot_perf_record_t *recs = (boot_perf_record_t *)(buf + sizeof(boot_perf_header_t));
     uint64_t base = s_steps[0].tsc;
@@ -769,7 +777,7 @@ static void pad_right(char *buf, const char *src, uint32_t width)
 
 void boot_perf_dump(void)
 {
-    if (s_tsc_freq == 0 || s_step_count == 0) return;
+    if (!boot_perf_timed()) return;
 
     uint64_t base = s_steps[0].tsc;
 

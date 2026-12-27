@@ -11,6 +11,8 @@
  * ============================================================================ */
 
 #include "kernel/boot_confirm.h"
+#include "kernel/smp.h"
+#include "kernel/time/mono_clock.h"
 #include "kernel/acpi.h"
 #include "kernel/drivers/i8042.h"
 #include "kernel/boot_splash.h"
@@ -58,8 +60,8 @@
  * past any operator's patience.
  *
  * COARSE on purpose: faster under emulation, slower on sluggish hardware. It
- * is a liveness bound for a path that has no clock, not a timing mechanism,
- * and it is only ever reached when the real time budget is unavailable. */
+ * is a liveness bound for a wait that has no running clock, not a timing
+ * mechanism: a TSC that gets further starts the count again. */
 #define CONFIRM_SPIN_CEILING 60000000ULL
 
 static inline uint8_t confirm_inb(uint16_t port)
@@ -67,13 +69,6 @@ static inline uint8_t confirm_inb(uint16_t port)
     uint8_t val;
     __asm__ volatile ("inb %1, %0" : "=a"(val) : "Nd"(port));
     return val;
-}
-
-static inline uint64_t confirm_rdtsc(void)
-{
-    uint32_t lo, hi;
-    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t)hi << 32) | lo;
 }
 
 /* ---- PS/2 scancode to ASCII (make codes only, US QWERTY) ----------------
@@ -312,17 +307,25 @@ char boot_confirm_key_step(char *pending, uint8_t sc, const char *accept)
  * forever). "Forever" is the dangerous one here, because this loop pets the
  * watchdog and would therefore suppress the very recovery a hang needs.
  *
- * `spin_ceiling` is the backstop for a TSC that is frozen or steps
- * backwards, where NO elapsed computation can ever expire. It is a coarse
- * "this cannot be a real wait any more" bound, not a timing mechanism. */
-static char confirm_poll_key(const char *accept, uint64_t budget_ticks,
-                             uint64_t spin_ceiling)
+ * A TSC that is frozen, or swings between two values, never expires. So the
+ * wait also ends after CONFIRM_SPIN_CEILING looks in a row at which the TSC
+ * had not got further: a running one is never cut short by it. */
+void boot_confirm_wait_open(smp_wait_t *w, uint64_t budget_ticks)
 {
-    uint64_t start = confirm_rdtsc();
-    uint64_t spins = 0;
+    /* With a budget the rate only says that there is one: the budget is known. */
+    smp_wait_set(w, 1u, budget_ticks ? MONO_TSC_HZ_MAX : 0);
+    if (budget_ticks)
+        w->budget = budget_ticks;
+    w->still_max = CONFIRM_SPIN_CEILING;
+}
+
+static char confirm_poll_key(const char *accept, uint64_t budget_ticks)
+{
+    smp_wait_t w;
     uint32_t pet = 0;
     char pending = 0;   /* key whose MAKE we have seen since polling began */
 
+    boot_confirm_wait_open(&w, budget_ticks);
     for (;;) {
         uint8_t sc;
         if (confirm_read_kbd_byte(&sc)) {
@@ -336,13 +339,8 @@ static char confirm_poll_key(const char *accept, uint64_t budget_ticks,
             hw_watchdog_pet();
         }
 
-        /* The two bounds are INDEPENDENT. An earlier version nested the spin
-         * ceiling inside `if (budget_ticks)`, which left the best-effort
-         * caller (no tick budget, ceiling only) with no bound at all. */
-        if (budget_ticks && (confirm_rdtsc() - start) >= budget_ticks)
+        if (smp_wait_over(&w))
             return 0;
-        if (spin_ceiling && ++spins >= spin_ceiling)
-            return 0;  /* budget unavailable, or TSC frozen / non-monotonic */
 
         __asm__ volatile ("pause");
     }
@@ -434,15 +432,7 @@ boot_confirm_result_t boot_confirm_wait_keys(const char *keys,
 
     confirm_irq_begin(&st, irq_mode);
     confirm_drain();
-    /* The iteration ceiling applies ONLY when there is no time budget. An
-     * earlier version passed it unconditionally, which (once the two bounds
-     * were made independent) truncated CALIBRATED waits too: a 120-second
-     * recovery menu could expire after ~60 million iterations regardless of
-     * the clock. The ceiling is a substitute for a clock, not a companion to
-     * one, and the per-iteration cost it would have to be calibrated against
-     * is not knowable here -- the no-key path is a single status read, so
-     * any fixed conversion is a guess. */
-    ch = confirm_poll_key(keys, budget, budget ? 0ULL : CONFIRM_SPIN_CEILING);
+    ch = confirm_poll_key(keys, budget);
     confirm_irq_end(&st);
 
     if (ch == 0)

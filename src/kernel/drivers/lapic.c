@@ -415,7 +415,7 @@ static volatile uint32_t s_oneshot_armed;
  * 0.8%. With any CAL_READINGS / 2 of the readings wrong the median still lies
  * between two right ones. */
 #define CAL_MS          3u
-#define CAL_MOST_MS     20u
+#define CAL_MOST_MS     25u
 #define CAL_VOID_MS     10000u
 #define CAL_READINGS    5u
 #define CAL_TRIES       16u
@@ -643,7 +643,7 @@ static int cal_read_once(const struct lapic_cal_source *src, struct cal_seen *se
         rb = cal_ref(src, seen);
         if (seen->dead)
             return -1;
-        if (src->cycles(src->ctx) / (CAL_TSC_HZ_MIN / 1000u) >= wrap_ms)
+        if (src->cycles && src->cycles(src->ctx) / (CAL_TSC_HZ_MIN / 1000u) >= wrap_ms)
             return 0;
         passed = (ra - r0b) & mask;
         gap    = (rb - ra) & mask;
@@ -712,20 +712,35 @@ static uint64_t cal_lapic_cycles(void *ctx)
 }
 
 /* The real LAPIC timer: one-shot, masked, from the top. */
-static int cal_lapic_restart(void *ctx)
+static int cal_lapic_start(void *ctx)
 {
     (void)ctx;
-    s_cal_start = cal_rdtsc();
     lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
     lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED | LVT_TIMER_ONESHOT | 0xFF);
     lapic_write(LAPIC_REG_TIMER_ICR, 0xFFFFFFFF);
     return 1;
 }
 
+static int cal_lapic_restart(void *ctx)
+{
+    s_cal_start = cal_rdtsc();
+    return cal_lapic_start(ctx);
+}
+
 static uint32_t cal_lapic_count(void *ctx)
 {
     (void)ctx;
     return lapic_read(LAPIC_REG_TIMER_CCR);
+}
+
+void lapic_cal_use_timer(struct lapic_cal_source *src, int ref_is_tsc)
+{
+    src->count = cal_lapic_count;
+    /* As the reference, the TSC is read by nothing else: a read that is not
+     * counted would hide how long it holds its value. */
+    src->cycles = ref_is_tsc ? (uint64_t (*)(void *))0 : cal_lapic_cycles;
+    if (!src->restart)
+        src->restart = ref_is_tsc ? cal_lapic_start : cal_lapic_restart;
 }
 
 /* Measure with `src`, whose reference the caller filled in, and store the rate;
@@ -736,10 +751,7 @@ static int cal_measure(struct lapic_cal_source src, uint32_t clock)
     cal_ticks_per_ms = 0;
     if (mono_clock_source_stopped(clock))
         return 0;
-    if (!src.restart)
-        src.restart = cal_lapic_restart;
-    src.count = cal_lapic_count;
-    src.cycles = cal_lapic_cycles;
+    lapic_cal_use_timer(&src, clock == MONO_SRC_TSC);
     cal_ticks_per_ms = lapic_cal_rate(&src);
     lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
     if (src.dead)

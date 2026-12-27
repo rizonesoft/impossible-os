@@ -23,6 +23,9 @@ typedef struct timer_driver timer_driver_t;
 /* Initialize PIT channel 0 at the target frequency */
 void pit_init(void);
 
+/* The counter alone, without its interrupt. */
+void pit_program(void);
+
 /* The count of channel 0. It is for a PIT that no tick needs yet. */
 uint32_t pit_read_count(void);
 

@@ -22,6 +22,8 @@
 /* Configuration bits */
 #define HPET_ENABLE_CNF 0x01    /* Enable main counter */
 #define HPET_LEG_RT_CNF 0x02    /* timers 0 and 1 take over IRQ 0 and 8 */
+#define HPET_CFG_RESERVED 0xFFFF00FCu   /* bits 8 to 15 are firmware's */
+#define HPET_PERIOD_MAX_FS 100000000u   /* 10 MHz, the slowest allowed */
 #define HPET_TIMER_CFG(n)  (0x100u + 0x20u * (n))
 #define HPET_TN_INT_ENB 0x04    /* the comparator raises its interrupt */
 
@@ -64,6 +66,25 @@ void hpet_counter_only(volatile uint8_t *regs)
     *cfg &= ~(uint32_t)(HPET_ENABLE_CNF | HPET_LEG_RT_CNF);
     for (i = 0; i < timers; i++)
         *(volatile uint32_t *)(regs + HPET_TIMER_CFG(i)) &= ~(uint32_t)HPET_TN_INT_ENB;
+}
+
+/* The address may be wrong, so nothing is written before the page has said that
+ * it is an HPET: the loader's page tables are reserved memory as well, and none
+ * of their entries reads as a period. A device whose period is out of range may
+ * hold IRQ 0 all the same: it gives that up when its configuration register has
+ * no bit set that the specification reserves, which an entry of a table has. */
+uint32_t hpet_take(volatile uint8_t *regs)
+{
+    volatile uint32_t *cfg = (volatile uint32_t *)(regs + HPET_CFG_REG);
+    uint32_t period = *(volatile uint32_t *)(regs + HPET_CAP_REG + 4u);
+
+    if (period != 0 && period <= HPET_PERIOD_MAX_FS) {
+        hpet_counter_only(regs);
+        return period;
+    }
+    if ((*cfg & HPET_CFG_RESERVED) == 0)
+        *cfg &= ~(uint32_t)(HPET_ENABLE_CNF | HPET_LEG_RT_CNF);
+    return 0;
 }
 
 /* The table's address is firmware's word, and the setup writes there. */
@@ -136,15 +157,10 @@ int hpet_init(void)
         }
     }
 
-    /* Before anything can refuse it: the PIT needs its IRQ 0 either way. */
-    hpet_counter_only(s_base);
-
-    /* Read capabilities: upper 32 bits = period in femtoseconds */
     cap = hpet_rd64(HPET_CAP_REG);
-    period = (uint32_t)(cap >> 32);
-    if (period == 0 || period > 100000000) {
-        klog(LOG_WARN, "hpet", "HPET: invalid period %u fs",
-             (uint64_t)period);
+    period = hpet_take(s_base);
+    if (period == 0) {
+        klog(LOG_WARN, "hpet", "HPET: invalid period %u fs", cap >> 32);
         vmm_unmap_mmio((void *)s_base, 4096);
         s_base = (volatile uint8_t *)0;
         return -1;

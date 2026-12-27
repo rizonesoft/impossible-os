@@ -135,12 +135,18 @@ static void sleep_ms_polled(uint32_t ms)
 /* Two reads of the TSC say how much time passed only when the same CPU took
  * both: the counters of two CPUs need not agree, and nothing here corrects
  * them. A step across a migration counts for nothing, which lengthens the
- * wait and never shortens it. */
+ * wait and never shortens it.
+ *
+ * This and the two steps below keep the furthest value: time a counter takes
+ * back is not counted again, and one that swings between two values proves
+ * nothing and ends the wait as a dead one does. */
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz)
 {
-    uint64_t d = (s->primed && cpu == s->cpu && tsc > s->last) ? tsc - s->last : 0;
+    int same = s->primed && cpu == s->cpu;
+    uint64_t d = same && tsc > s->last ? tsc - s->last : 0;
 
-    s->last = tsc;
+    if (!same || d)
+        s->last = tsc;
     s->cpu = cpu;
     s->primed = 1;
     if (hz == 0) {
@@ -165,7 +171,8 @@ static uint64_t stall_step_hpet(timer_step_t *s)
     uint64_t now = hpet_ns();
     uint64_t d = (s->primed && now > s->last) ? now - s->last : 0;
 
-    s->last = now;
+    if (!s->primed || d)
+        s->last = now;
     s->primed = 1;
     return d;
 }
@@ -177,7 +184,8 @@ uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask)
     uint32_t last = (uint32_t)s->last;
     int forward = s->primed && ((raw - last) & mask) <= mask / 2u;
 
-    s->last = raw & mask;
+    if (!s->primed || forward)
+        s->last = raw & mask;
     s->primed = 1;
     return forward ? mono_pmtmr_delta_ns(last, raw & mask, mask) : 0;
 }
@@ -613,14 +621,22 @@ int counter_advances(uint32_t (*read)(void))
     return 0;
 }
 
+int timer_pit_start(void (*program)(void), uint32_t (*read)(void), void (*tick)(void))
+{
+    program();
+    if (!counter_advances(read))
+        return 0;
+    tick();
+    return 1;
+}
+
 /* Make the PIT the tick, if there is one, its interrupt has a way to the CPU
  * and it counts: ACPI promises one that chipsets can gate off. */
 static int pit_take(const char *why)
 {
     if (!pit_present() || !(ioapic_available() || pic_available()))
         return 0;
-    pit_init();
-    if (!counter_advances(pit_read_count)) {
+    if (!timer_pit_start(pit_program, pit_read_count, pit_init)) {
         klog(LOG_WARN, "timer", "UTS: the PIT stands still, not used");
         return 0;
     }

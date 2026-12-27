@@ -185,3 +185,9 @@ char boot_confirm_key_step(char *pending, uint8_t sc, const char *accept);
  * success; 0 with *out untouched for timeout_ms == 0, freq below 1 kHz, or
  * an overflowing product. */
 int boot_confirm_budget_ticks(uint32_t timeout_ms, uint64_t freq, uint64_t *out);
+
+/* Begin the wait for a key: over after `budget_ticks` of the TSC, or once that
+ * has stopped getting further for a bounded number of looks. A budget of 0, no
+ * rate, leaves the looks alone. */
+struct smp_wait;
+void boot_confirm_wait_open(struct smp_wait *w, uint64_t budget_ticks);

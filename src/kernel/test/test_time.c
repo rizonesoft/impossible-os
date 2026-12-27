@@ -571,6 +571,23 @@ static void test_mono_stopped_clock_is_replaced(void)
     TEST_ASSERT_EQ(mono_clock_source_id(), first, "and the test leaves the clock as it was");
 }
 
+/* The clock never goes back, so a counter that swings below where it has been
+ * stands still for every timer. */
+static void test_mono_swinging_clock_has_stopped(void)
+{
+    mono_stall_t st = { 0, MONO_SRC_NONE, 0 };
+    uint32_t i, found = 0, ran = 0;
+
+    for (i = 0; i < 100u; i++)
+        ran += (uint32_t)mono_stall_step(&st, MONO_SRC_TSC, 1000000u + i);
+    TEST_ASSERT_EQ(ran, 0u, "a clock that gets further runs");
+    for (i = 0; i < 6u && !found; i++)
+        found = (uint32_t)mono_stall_step(&st, MONO_SRC_TSC, 1000000u + (i & 1u) * 20000u);
+    TEST_ASSERT_EQ(found, 1u, "one that swings is replaced");
+    TEST_ASSERT_EQ(i, 4u, "at the second look that finds it no further");
+    TEST_ASSERT_EQ(mono_stall_step(&st, MONO_SRC_HPET, 5u), 0, "the next source starts afresh");
+}
+
 static uint32_t s_dead_reads;
 
 static uint32_t dead_counter(void)
@@ -604,8 +621,10 @@ static void test_mono_dead_counter_not_waited_on(void)
     had = mono_clock_source_stopped(MONO_SRC_TSC);
     mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
     rate = boot_timing_tsc_freq();
+    synced = boot_perf_timed() || boot_timing_tsc_delta_ms(1ull << 40) != 0u;
     mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
     TEST_ASSERT_EQ(rate, 0u, "a refused TSC has no rate, so no wait counts its cycles");
+    TEST_ASSERT_EQ(synced, 0, "and no boot step it stamped is shown or saved");
     mono_clock_refuse(MONO_SRC_NONE);
     TEST_ASSERT_EQ(mono_clock_source_stopped(MONO_SRC_NONE), 0, "a reference that is no clock refuses none");
 }
@@ -1025,6 +1044,8 @@ void test_register_time(void)
                             test_set_system_time_invalidates_ntp, TEST_CAT_SCHED);
     test_suite_register_cat("time: a clock that stops is replaced",
                             test_mono_stopped_clock_is_replaced, TEST_CAT_SCHED);
+    test_suite_register_cat("time: a swinging clock has stopped",
+                            test_mono_swinging_clock_has_stopped, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not waited on",
                             test_mono_dead_counter_not_waited_on, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not the clock",

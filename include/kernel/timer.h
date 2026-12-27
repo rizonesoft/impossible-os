@@ -87,6 +87,10 @@ uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz
 /* The step of a PM timer that reads `raw` (exposed for its test). */
 uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask);
 
+/* Program a PIT, and let its interrupt in by tick() only when it counts: a
+ * refused one that wakes up later must not be a second tick. */
+int timer_pit_start(void (*program)(void), uint32_t (*read)(void), void (*tick)(void));
+
 /* Reads in a row that prove nothing and so mean the counter has stopped. A
  * running one moves on every read or nearly so: the slowest, the PM timer,
  * counts every 280 ns and its sample is three port reads. That sample is also

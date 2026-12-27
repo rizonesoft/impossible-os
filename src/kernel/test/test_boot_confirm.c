@@ -10,6 +10,7 @@
 #include "kernel/types.h"
 #include "kernel/test/test.h"
 #include "kernel/boot_confirm.h"
+#include "kernel/smp.h"
 #include "kernel/drivers/i8042.h"
 #include "kernel/drivers/keyboard.h"
 
@@ -121,8 +122,39 @@ static void test_confirm_budget(void)
     TEST_ASSERT_EQ(out, 0xFFFFFFFFFFFFFFFFULL / 1000ULL, "1 ms is freq / 1000 ticks");
 }
 
+static uint64_t s_confirm_looks;
+static uint64_t confirm_swinging_tsc(void)
+{
+    return 5000u + (s_confirm_looks++ & 1u) * 1000u;
+}
+
+/* The loop feeds the hardware watchdog, so a prompt that never ended would hang
+ * the boot for good. */
+static void test_confirm_wait_ends(void)
+{
+    smp_wait_t w;
+    uint32_t i;
+
+    boot_confirm_wait_open(&w, 45000000000ull);
+    TEST_ASSERT_EQ(w.budget, 45000000000ull, "a running TSC gives the prompt its time");
+    TEST_ASSERT_EQ(smp_wait_over(&w), 0, "which has not passed at once");
+    TEST_ASSERT(w.still_max > 0u && w.still_max <= 100000000u, "a stopped one ends it after so many looks");
+    w.now = confirm_swinging_tsc;
+    w.start = w.last = 5000u;
+    for (i = 0; i < 4u; i++)
+        (void)smp_wait_over(&w);
+    w.still += w.still_max - 1000u;
+    for (i = 0; i < 2000u && !smp_wait_over(&w); i++)
+        ;
+    TEST_ASSERT(i < 1001u, "and so does one that swings");
+    boot_confirm_wait_open(&w, 0u);
+    TEST_ASSERT_EQ(smp_wait_over(&w), 0, "without a rate the looks alone count");
+    TEST_ASSERT_EQ(w.still, 1u, "from the first");
+}
+
 void test_register_boot_confirm(void)
 {
+    test_suite_register_cat("boot_confirm wait ends on a dead TSC", test_confirm_wait_ends, TEST_CAT_BOOT);
     test_suite_register_cat("boot_confirm scancode decode", test_confirm_decode, TEST_CAT_BOOT);
     test_suite_register_cat("boot_confirm accept set", test_confirm_accept_set, TEST_CAT_BOOT);
     test_suite_register_cat("boot_confirm answers on release", test_confirm_key_step, TEST_CAT_BOOT);

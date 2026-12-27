@@ -884,7 +884,7 @@ void mono_clock_demote(uint32_t from_src, uint32_t to_src, uint32_t drift_ppm)
  * interrupt does not depend on the source, so it is what notices. Only the BSP
  * ticks, so the state below has one writer. */
 #define MONO_STALL_CHECK_TICKS PMTMR_ADVANCE_TICKS
-#define MONO_STALL_STRIKES     2u   /* checks in a row that found it where it was */
+#define MONO_STALL_STRIKES     2u   /* checks in a row that found it no further */
 
 /* What replaced a stopped source, for the watchdog job to log: the serial
  * port is too slow for the timer interrupt. */
@@ -898,7 +898,7 @@ static int mono_source_moves(uint32_t src)
     if (src == MONO_SRC_LAPIC)
         return 1;                   /* the tick this is called from */
     for (i = 0; i < 64u; i++)
-        if (mono_raw_ns(src) != first)
+        if (mono_raw_ns(src) > first)
             return 1;
     return 0;
 }
@@ -923,10 +923,26 @@ static void mono_source_replace(uint32_t src)
     }
 }
 
+/* Only a clock that gets further runs: mono_ns() never goes back, so one that
+ * swings between two values stands still for everyone who reads it. */
+int mono_stall_step(mono_stall_t *st, uint32_t src, uint64_t now)
+{
+    if (src != st->src || now > st->furthest) {
+        st->src = src;
+        st->furthest = now;
+        st->strikes = 0;
+        return 0;
+    }
+    if (++st->strikes < MONO_STALL_STRIKES)
+        return 0;
+    st->strikes = 0;
+    return 1;
+}
+
 void mono_clock_stall_check(void)
 {
-    static uint32_t s_ticks, s_strikes, s_src = MONO_SRC_NONE;
-    static uint64_t s_last;
+    static mono_stall_t s_stall;
+    static uint32_t s_ticks;
     uint32_t src;
     uint64_t now;
 
@@ -940,16 +956,8 @@ void mono_clock_stall_check(void)
      * check, on this CPU: what it banked says whether the counter moved,
      * without another slow read. */
     now = src == MONO_SRC_PMTMR ? __atomic_load_n(&s_pmtmr_epoch_ns, __ATOMIC_RELAXED) : mono_raw_ns(src);
-    if (src != s_src || now != s_last) {
-        s_src = src;
-        s_last = now;
-        s_strikes = 0;
-        return;
-    }
-    if (++s_strikes < MONO_STALL_STRIKES)
-        return;
-    s_strikes = 0;
-    mono_source_replace(src);
+    if (mono_stall_step(&s_stall, src, now))
+        mono_source_replace(src);
 }
 
 static void mono_log_stopped(void)

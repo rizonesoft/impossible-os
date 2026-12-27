@@ -156,6 +156,9 @@ _Static_assert(sizeof(boot_perf_record_t) == 24, "perf record size pinned (bump 
  * Call early in boot (after uefi_runtime_init). */
 void boot_perf_read_prev(void);
 
+/* 1 when the steps of this boot were timed by a TSC that is still believed. */
+int boot_perf_timed(void);
+
 /* Compare current boot timings against previous and log regressions.
  * Call after boot_timing_print_steps() when all timings are finalized. */
 void boot_perf_compare(void);

@@ -45,7 +45,6 @@ ALLOWED = {
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick"): "ends by tpm_t_wait_look(), which counts",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick_nobudget"): "ends by tpm_t_wait_look(), which counts",
     ("src/kernel/tpm_transport.c", "tpm_t_budget_arm"): "arms a count beside the deadline",
-    ("src/kernel/main/boot_confirm.c", "confirm_poll_key"): "ends at `spin_ceiling` looks whatever the TSC does",
     # No wait: the loop ends by something else and only notes a time.
     ("src/kernel/time/mono_clock.c", "mono_raw_ns"): "one reading, again only when another CPU published one",
     ("src/kernel/time/mono_clock.c", "mono_source_replace"): "tries each source once",

@@ -20,6 +20,10 @@ int hpet_init(void);
  * legacy routing on, and the PIT then has no IRQ 0. */
 void hpet_counter_only(volatile uint8_t *regs);
 
+/* The same for a page that may be no HPET, which is then left as it is.
+ * Returns the period in femtoseconds, 0 when there is no valid one. */
+uint32_t hpet_take(volatile uint8_t *regs);
+
 /* 1 when the page at `phys` overlaps memory in the boot memory map. */
 int hpet_addr_in_ram(uint64_t phys, const struct boot_mmap_entry *map, uint32_t count);
 

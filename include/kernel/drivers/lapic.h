@@ -155,7 +155,8 @@ int lapic_timer_calibrate_tsc(void);
 /* What a LAPIC rate is measured with. `restart` starts the LAPIC timer from
  * 0xFFFFFFFF, 0 = it could not. `count` reads it counting down, and `ref` reads
  * a counter that counts up at `ref_hz` within `ref_mask`. `cycles` are those of
- * the TSC since the restart; its rate need not be known. `wrapped` is for a
+ * the TSC since the restart; its rate need not be known, and it is null where the
+ * reference is the TSC, which does not wrap. `wrapped` is for a
  * reference too short for the TSC to tell its wrap, which knows it itself. */
 struct lapic_cal_source {
     int      (*restart)(void *ctx);
@@ -173,6 +174,10 @@ struct lapic_cal_source {
  * within 1% with any two of them wrong. A pause of the host only has a reading
  * taken again. */
 uint32_t lapic_cal_rate(struct lapic_cal_source *src);
+
+/* Fill in the real LAPIC timer beside the reference that `src` holds. Touches
+ * no device. */
+void lapic_cal_use_timer(struct lapic_cal_source *src, int ref_is_tsc);
 
 /* 1 once `status` of PIT channel 2 shows its count loaded, 0 when it never does. */
 int lapic_cal_pit_loaded(uint8_t (*status)(void));

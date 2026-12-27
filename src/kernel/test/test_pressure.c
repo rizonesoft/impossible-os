@@ -929,7 +929,7 @@ static void test_pressure_blocking_alloc_and_psi(void)
         if (rtid >= 0)
             __atomic_store_n(&s_res_go, 1, __ATOMIC_RELEASE);
         int ind_ok = 0;
-        uint64_t tick0, tick1;
+        uint64_t tick0, tick1, woken;
         uint32_t tick_hz;
 
         /* From a tick on: the ticks counted below are then whole periods. */
@@ -972,8 +972,18 @@ static void test_pressure_blocking_alloc_and_psi(void)
                  (uint64_t)actual_res);
         }
         /* A busy host delivers ticks late, and no kernel wakes on a tick it has
-         * not had: the wait is judged by the time its ticks stand for. */
-        TEST_ASSERT((tick1 - tick0) <= wait_40ms_tick_ns(tick_hz),
+         * not had: the wait is judged by the time its ticks stand for, up to the
+         * wake. The disk flush that the wait started may have the CPU then, and
+         * the woken thread its turn a tick later (1 of 10 boots at load 24). */
+        woken = mm_pressure_test_timeout_tick_ns();
+        if (woken <= tick0)
+            woken = tick1;
+        if ((tick1 - tick0) > wait_40ms_tick_ns(tick_hz))
+            klog(LOG_INFO, "TEST",
+                 "pressure: woken after %u us of ticks, ran after %u us; the slowdown came after %u us",
+                 (woken - tick0) / 1000u, (tick1 - tick0) / 1000u,
+                 (__atomic_load_n(&s_res_release_ns, __ATOMIC_ACQUIRE) - t0) / 1000u);
+        TEST_ASSERT((woken - tick0) <= wait_40ms_tick_ns(tick_hz),
                     "40 ms blocked wait across 2000->64 Hz slowdown did not wake a 64 Hz period late");
         if (ind_ok) {
             TEST_ASSERT((ind1 - ind0) <= (t1 - t0) + 1000000ULL,

@@ -193,6 +193,12 @@ uint32_t mono_drift_ppm(uint64_t ref_ns, uint64_t src_ns);
 /* Called by the timer interrupt: notices an active source that has stopped and
  * moves the clock to the next one that runs, from where it stood. */
 void mono_clock_stall_check(void);
+/* One look of it at `src`, which reads `now`: 1 = it no longer runs. Pure. */
+typedef struct mono_stall {
+    uint64_t furthest;
+    uint32_t src, strikes;          /* src 0 is MONO_SRC_NONE */
+} mono_stall_t;
+int mono_stall_step(mono_stall_t *st, uint32_t src, uint64_t now);
 
 /* Whether the clock found this source standing still: what a wait that reads
  * the counter itself asks first. */

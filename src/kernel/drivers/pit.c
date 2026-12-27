@@ -134,7 +134,7 @@ int pit_present(void)
     return acpi_pcat_compat() && !acpi_hw_reduced();
 }
 
-void pit_init(void)
+void pit_program(void)
 {
     /* Calculate the PIT divisor for the target frequency */
     pit_divisor = PIT_BASE_FREQ / PIT_TARGET_FREQ;
@@ -144,6 +144,11 @@ void pit_init(void)
     outb(PIT_CMD, PIT_CMD_CH0_RATE);
     outb(PIT_CHANNEL0, (uint8_t)(pit_divisor & 0xFF));        /* Low byte */
     outb(PIT_CHANNEL0, (uint8_t)((pit_divisor >> 8) & 0xFF)); /* High byte */
+}
+
+void pit_init(void)
+{
+    pit_program();
 
     /* Register our IRQ 0 handler (interrupt vector 32 after PIC remap) */
     idt_register_handler(32, pit_irq_handler);

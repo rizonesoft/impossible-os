@@ -200,4 +200,6 @@ uint64_t mm_pressure_test_waitq_ticks_for_ms(uint64_t rem_ms);
 int      mm_pressure_test_wait_gen_once(uint64_t observed_gen, uint32_t timeout_ms);
 void     mm_pressure_test_waiters_add(uint32_t delta);
 void     mm_pressure_test_waiters_sub(uint32_t delta);
+/* The tick time (mono_clock_test_tick_ns) at which a deadline last woke a waiter. */
+uint64_t mm_pressure_test_timeout_tick_ns(void);
 #endif /* KERNEL_TESTS */

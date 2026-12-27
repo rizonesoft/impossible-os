@@ -601,6 +601,15 @@ static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns)
     }
 }
 
+#ifdef KERNEL_TESTS
+static uint64_t s_test_timeout_tick_ns;     /* tick time of the last wake by the deadline */
+
+uint64_t mm_pressure_test_timeout_tick_ns(void)
+{
+    return __atomic_load_n(&s_test_timeout_tick_ns, __ATOMIC_ACQUIRE);
+}
+#endif
+
 static void mm_pressure_waitq_sweep_locked(uint64_t now_ns)
 {
     uint32_t i;
@@ -615,6 +624,9 @@ static void mm_pressure_waitq_sweep_locked(uint64_t now_ns)
             if (t && s_waitq[i].tid < t->num_threads)
                 task_wake_thread(t, s_waitq[i].tid);
             s_waitq[i].active = 0;
+#ifdef KERNEL_TESTS
+            __atomic_store_n(&s_test_timeout_tick_ns, mono_clock_test_tick_ns(), __ATOMIC_RELEASE);
+#endif
         }
     }
     mm_pressure_arm_waitq_timer_locked(now_ns);
