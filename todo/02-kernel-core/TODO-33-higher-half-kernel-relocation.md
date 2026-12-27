@@ -1070,6 +1070,8 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 
 With user space owning the lower half, drop the hardcoded ceiling and all the bookkeeping that defended it.
 
+A draft of 2026-12-24, unreviewed and never on main, is kept on the build PC as `.claude/state/draft-2026-12-24-todo33-s7.patch` (on `7f1e2dcd7`; with section 19's on top, `draft-2026-12-24-todo33-s7-and-s19.patch`): read it before starting.
+
 - [ ] Widen `KERNEL_UBSAN_CHECKS` with `bounds`, `alignment` and `null` once the guard is gone (root `Makefile`; `null` costs 36 KiB, `bounds` about 122 KiB) ← XREF: `00-infrastructure/TODO-01-developer-tooling-stack.md` §14
 - [ ] `test_highhalf.c` (shipped in §3, `TEST_CAT_MM`) gains the retired-ceiling case: `user_range.h` no longer bounds the kernel image, and an image past `0x800000` builds
 - [/] `test_highhalf.c` also covers the §9 identity-map-disabled walker exercise + absent-PML4/PDPT/PD `vmm_set_user_page`/`_remap` no-crash cases → XREF: §9
@@ -1808,6 +1810,8 @@ The unit-test suite table (`g_test_state.suites`, 4,096 slots of 24 bytes, 98,35
 
 > **Spawned-by:** section 7 (review)
 > **User impact:** none visible; a physical address used as a pointer becomes a compile error instead of a fault that only appears once the identity map is gone (§5).
+
+A draft of 2026-12-24, unreviewed and never on main, is kept on the build PC as `.claude/state/draft-2026-12-24-todo33-s19.patch` (on `186abe9f1`): read it before starting.
 
 A text lint cannot tell an entry from a pointer without types: nine review rounds of §7's Check 45 each found a new spelling (todo/answers.md Q103). The owner of "this value is a physical address" is the type system. `pte_t` is `typedef uint64_t pte_t` today (`include/kernel/mm/vmm.h:58`), so `(void *)entry` compiles. This section makes an entry and a CR3 value distinct one-member struct types, read only through inline accessors, so a pointer cast of either is refused by the compiler on every spelling.
 

@@ -53,6 +53,7 @@ title: "TODO-09 -- Desktop Shell Features"
 | 💎  |   8   | §8 Quick settings flyout -- anchored 360 px, six toggles, brightness/volume sliders, footer       | §6, §7 night light + focus (tiles must be wired); §1 context menu (for panel) |  [ ]   |
 | ⭐  |   9   | §9 Virtual desktops -- 8 desktops, per-desktop Z-order, Win+Ctrl keys, Task View overlay           | §8 quick settings (task view is another overlay; patterns established)      |  [ ]   |
 | 💎  |  10   | §10 Quick settings pages, pager, tile menu and edit mode                                          | §8 quick settings flyout                                                    |  [ ]   |
+| ⭐  |  11   | §11 Wallpaper pair file -- a page hands over both lights of a design in one download | §3, 09-desktop-shell/TODO-02 §1 |  [ ]   |
 
 ---
 
@@ -317,21 +318,47 @@ What the flyout of section 8 needs past its first six tiles, measured in `docs/d
 - [ ] Edit mode from the footer: pin and unpin tiles, drag to reorder, an Add list of the tiles not shown, and Done; the layout is kept per user
 - [ ] Commit: `"desktop: quick settings pages, pager, tile menu and edit mode"`
 
+## 11. Wallpaper Pair File
+
+**Release:** later
+
+> **Spawned-by:** root
+> **Requested-by:** impossible/wallpapers 1798378737683973-ab410e (send them a request with the commit when it ships: their page then offers the file)
+
+**Design:** [`shell.md#desktop`](../../docs/design/shell.md#desktop)
+
+A web page gives a design as one file, and opening that file sets both of its pictures, so the desktop changes with light and dark mode. It is a file and not an address of its own kind: a file is saved and opened by the person, works without a network, and no program has to fetch what a page names.
+
+**Files:** `src/desktop/wallpaper_pair.c` (new), `include/desktop/wallpaper_pair.h` (new), `tools/fuzz/` (a target and a seed)
+
+- [ ] The format is written down in `docs/`: a ZIP archive named `.wallpaperpair` with `pair.json`, one picture for light and one for dark
+  - `pair.json` holds the schema version, id, title, author, licence, and for each light the file name, its size in pixels and its SHA-256
+- [ ] One reader checks the file before anything is written: both pictures, their digests, JPEG or PNG only, names without a path, and a limit on the unpacked size and the pixels
+  - A file that fails is refused whole, with a message that says what is wrong; the reader has a fuzz target and a seed
+- [ ] Opening the file shows both pictures with the title, author and licence, and two buttons: Set as background, and Cancel
+  - Nothing changes before the button is pressed; then both pictures are kept in the user's profile and the pair is in the wallpaper list of Settings
+- [ ] The background follows light and dark mode with the pair, as the default silk pair does (`08-graphics-ui/TODO-03` §9)
+- [ ] Unit tests: a sound pair sets both; a missing picture, a wrong digest, a name with a path, and an archive that unpacks past the limit are each refused and change nothing
+- [ ] Commit: `"desktop: a wallpaper pair is one file"`
+
+**Test checkpoint:** a `.wallpaperpair` file made from Impossible Wallpapers' Aurora opens, sets the background, and the picture changes when the mode does; a file with one changed byte in a picture is refused and the old background stays. Test on: QEMU TCG.
+
 ---
 
 ## OS Comparison
 
 
-| ⭐  | Feature              | 🪟 Win11                                                                      | 🐧 Linux                                                            | 🚀 Impossible OS                                                        |
-| --- | -------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| 💎  | Context menu engine  | ✅ Win32 `CreatePopupMenu`; WinUI3 `MenuFlyout`; Acrylic                      | ✅ GTK `GtkMenu`; Qt `QMenu`; cascading                             | ⬜ §1 -- z_order=25000 overlay; 300 ms hover                            |
-| 💎  | Wallpaper engine     | ✅ `SystemParametersInfo(SPI_SETDESKWALLPAPER)`; fill/fit/stretch/tile/center | ✅ GNOME `gsettings org.gnome.desktop.background`; feh/nitrogen for | ⬜ §3 -- `image_scale(mode)` + `pmm_alloc_contiguous` cache; 5          |
-| 💎  | DPI scaling          | ✅ `SetProcessDpiAwareness`; `WM_DPICHANGED`; GDI/WinUI3 auto-scale           | ✅ Wayland logical pixels; GDK `GDK_DPI_SCALE`;                     | ⬜ §4 -- single `g_dpi_pct` global; `DPI_SCALE(x)` applied              |
-| 💎  | Screenshot           | ✅ PrintScreen to clipboard; Win+PrintScreen →                                | ✅ `scrot`/`gnome-screenshot`; KDE Spectacle; PrtSc to              | ⬜ §5 -- `rtc_read()` timestamp filename; `image_save_png()` to         |
-| 💎  | Night light          | ✅ Settings → System → Night                                                  | ✅ `redshift`/`gammastep`; GNOME built-in night light;              | ⬜ §6 -- integer `g_nl_g_scale/b_scale` per-pixel LUT in                |
-| 💎  | Focus / DND          | ✅ Windows Focus Assist; priority-only; alarms-only;                          | ✅ GNOME DND (`org.gnome.desktop.notifications`); KDE DND           | ⬜ §7 -- `FOCUS_OFF/PRIORITY/ALARMS` enum; compositor fullscreen detect |
-| 💎  | Quick settings panel | ✅ Win+A; Fluent slide-in panel; tiles                                        | ✅ GNOME quick settings (since 43);                                 | ⬜ §8 -- anchored 360 px flyout; 6 tiles; sliders                       |
-| ⭐  | Virtual desktops     | ✅ Win+Ctrl+D/F4/←/→; Task View (Win+Tab); per-desktop                        | ✅ GNOME workspaces; KDE virtual desktops;                          | ⬜ §9 -- `⭐` fade composited in kernel                                 |
+| ⭐  | Feature                    | 🪟 Win11                                                                      | 🐧 Linux                                                             | 🚀 Impossible OS                                                        |
+| --- | -------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 💎  | Context menu engine        | ✅ Win32 `CreatePopupMenu`; WinUI3 `MenuFlyout`; Acrylic                      | ✅ GTK `GtkMenu`; Qt `QMenu`; cascading                              | ⬜ §1 -- z_order=25000 overlay; 300 ms hover                            |
+| 💎  | Wallpaper engine           | ✅ `SystemParametersInfo(SPI_SETDESKWALLPAPER)`; fill/fit/stretch/tile/center | ✅ GNOME `gsettings org.gnome.desktop.background`; feh/nitrogen for  | ⬜ §3 -- `image_scale(mode)` + `pmm_alloc_contiguous` cache; 5          |
+| 💎  | DPI scaling                | ✅ `SetProcessDpiAwareness`; `WM_DPICHANGED`; GDI/WinUI3 auto-scale           | ✅ Wayland logical pixels; GDK `GDK_DPI_SCALE`;                      | ⬜ §4 -- single `g_dpi_pct` global; `DPI_SCALE(x)` applied              |
+| 💎  | Screenshot                 | ✅ PrintScreen to clipboard; Win+PrintScreen →                                | ✅ `scrot`/`gnome-screenshot`; KDE Spectacle; PrtSc to               | ⬜ §5 -- `rtc_read()` timestamp filename; `image_save_png()` to         |
+| 💎  | Night light                | ✅ Settings → System → Night                                                  | ✅ `redshift`/`gammastep`; GNOME built-in night light;               | ⬜ §6 -- integer `g_nl_g_scale/b_scale` per-pixel LUT in                |
+| 💎  | Focus / DND                | ✅ Windows Focus Assist; priority-only; alarms-only;                          | ✅ GNOME DND (`org.gnome.desktop.notifications`); KDE DND            | ⬜ §7 -- `FOCUS_OFF/PRIORITY/ALARMS` enum; compositor fullscreen detect |
+| 💎  | Quick settings panel       | ✅ Win+A; Fluent slide-in panel; tiles                                        | ✅ GNOME quick settings (since 43);                                  | ⬜ §8 -- anchored 360 px flyout; 6 tiles; sliders                       |
+| ⭐  | Virtual desktops           | ✅ Win+Ctrl+D/F4/←/→; Task View (Win+Tab); per-desktop                        | ✅ GNOME workspaces; KDE virtual desktops;                           | ⬜ §9 -- `⭐` fade composited in kernel                                 |
+| ⭐  | Wallpaper pair in one file | ⬜ `.deskthemepack` holds pictures for one mode                               | ⬜ GNOME reads a light and dark pair from an XML file placed by hand | ⬜ §11 -- `.wallpaperpair`, opened from a download                      |
 
 > **After §1–§9:** Impossible OS matches Windows 11 on every desktop shell feature. The `⭐` virtual desktop fade is composited in the kernel's software renderer -- a single `gfx_fill_rect_alpha` pass over the already-composited frame buffer -- meaning the transition is frame-perfect with no GPU needed and no per-window alpha manipulation.
 

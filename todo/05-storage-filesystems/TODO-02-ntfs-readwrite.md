@@ -242,6 +242,7 @@ The review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 47 led into th
 - [ ] `bitmap_set_range()` changes all of a range or none: a failed disk write leaves the bits before it set in memory, and those clusters are lost until the next mount
 - [ ] `$MFT`'s grown `$BITMAP` size is written to its record: it is kept in memory only, so after a mount the new records are not found; a test that mounts again and allocates one
 - [ ] `$MFT` grows under one lock, and a reader never follows a map that growth has freed (`ntfs_mft_extend()` frees the old one at once)
+  - A draft of 2026-12-24 for this item and the two above, unreviewed and never on main, is kept on the build PC as `.claude/state/draft-2026-12-24-ntfs-bitmaps.patch` (on `7f1e2dcd7`)
 - [ ] Commit: `"fs/ntfs: damage, growth and recovery reviewed as one"`
 
 **Test checkpoint:** the `ntfs:` tests of the FS suite pass, and each named one fails with its fix removed. The files in more than 64 runs and the emptied log are section 2's, the volume image for whole-mount tests is section 3's, and the lock around the restart pages is section 5's.

@@ -617,6 +617,7 @@ Section 9 (Review follow-up: Two Alternating Registry Journals) stopped its revi
   - P1, section 10 round 1 at `82a4c76ff`; `hive_write_over` skips pages read as unchanged, and `hive_open` shares write and delete as every VFS open does
   - Recommendation: Hold the files through retained VFS handles (as Windows holds hive files open exclusively), and test a second writer between compare and write.
   - The same holds for the journal a save writes over: `hive_set_writable` checks it, and a writer replacing or creating it after the check is refused only once the files are held (section 10 reconciliation at `552e3afa5`)
+  - Drafts of 2026-12-24, unreviewed and never on main, are kept on the build PC in `.claude/state/`: `draft-2026-12-24-hive-holds.patch` and `draft-2026-12-24-hive-holds-s8.patch` (both on `160c05383`), and the file claims under them, `draft-2026-12-24-todo35-s8-s11.patch` (on `342ca7a88`)
 - [x] A legacy partial entry pending over main can lose the last save if the other journal is rewritten and main is then lost: `hive_write_new`, layout `HV_ENTRY_PENDING`
   - P1, section 10 round 2 at `d120a8479`; `hive_set_alone` returns once the newer entry makes a hive with main, and the save reuses the journal that also held the last save; the same materialize step as the item below closes it
 - [x] The registry reads its hive files without noting their access time (`vfs_read_quiet`, as Linux's O_NOATIME; built in section 10), so an unchanged save writes nothing on any day but a mark a cut save left out

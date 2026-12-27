@@ -135,12 +135,14 @@ Show correct icon based on file extension.
 **Files:** `src/kernel/icon_store.c`, `include/icon_store.h`
 
 - [ ] Icons by extension from the closed set in `docs/design/icons.md#system-icons`: `.exe` = `exe_default`, `.dll` = `dll_default`, `.txt`/`.md` = `text_file`, `.jpg`/`.png`/`.bmp` = `file_image`, `.zip` = `file_archive`
-- [ ] The nineteen kinds of file that Impossible Icons drew each get their icon
+- [ ] The twenty kinds of file that Impossible Icons drew each get their icon
   - **Requested-by:** impossible/icons 1798290031785202-01fdc5; the pictures come with the [switch-over to the pinned art](../08-graphics-ui/TODO-01-graphics-asset-foundation.md#13-switch-over-to-the-pinned-art), until then these extensions keep `text_file` or `file_default`
-  - Documents: `file_spreadsheet` .xlsx .ods .xls; `file_presentation` .pptx .odp .ppt; `file_database` .db .sqlite .mdb; `file_data` .csv .json .xml; `file_web` .html .htm; `file_ebook` .epub .mobi
+  - **Requested-by:** impossible/icons 1798377673262079-1a7720 (`file_csv`, a kind of its own; commit `5beea48`)
+  - Documents: `file_spreadsheet` .xlsx .ods .xls; `file_presentation` .pptx .odp .ppt; `file_database` .db .sqlite .mdb; `file_csv` .csv .tsv; `file_data` .json .xml .yaml .yml; `file_web` .html .htm; `file_ebook` .epub .mobi
   - Media: `file_vector` .svg .eps; `file_3d` .stl .obj .gltf; `file_subtitle` .srt .vtt .ass; `file_playlist` .m3u .pls .xspf; `file_icon` .ico .icns; `file_cursor` .cur .ani
   - System: `file_script` .sh .bat .ps1 .cmd; `file_settings` .ini .conf .cfg .toml; `file_log` .log; `file_certificate` .crt .cer .pem; `file_key` .key .ppk; `file_shortcut` .lnk .url; `file_torrent` .torrent
-  - Test: each extension gives its own icon, in capitals too, and none of them gives the default one
+  - Test: each extension gives its own icon, in capitals too, and none of them gives the default one; `.csv` and `.tsv` give `file_csv`, `.json` gives `file_data`
+  - `.toml` stays with `file_settings`: programs keep their settings in it, and one extension has one icon
 - [ ] Directories use `folder_closed`
 - [ ] Unknown extension: `file_default`; never invent an icon outside the set (a new type needs a new icon in `resources/icons/src/` first)
 - [ ] Extend the shipped `icon_for_extension(ext)` (`icon_store.c`, returns `system_icon_t`) rather than adding a second lookup
