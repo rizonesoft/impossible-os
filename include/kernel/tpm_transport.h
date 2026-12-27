@@ -369,7 +369,7 @@ void tpm_t_test_restore(struct tpm_t_test_state st);
  * `aside` time it does not. */
 struct tpm_t_test_clock {
     uint64_t (*now)(void);
-    uint64_t (*rate)(void);      /* ticks a ms, 0 once refused */
+    uint64_t (*rate)(void);      /* Hz, 0 once refused */
     int      (*trusted)(void);
     void     (*idle)(void);
     void     (*aside)(void);
@@ -377,6 +377,7 @@ struct tpm_t_test_clock {
 };
 enum { TPM_T_TEST_COMMAND, TPM_T_TEST_SEQUENCE, TPM_T_TEST_CLEANUP, TPM_T_TEST_KINDS };
 void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms);
+uint64_t tpm_t_test_ticks_per_ms(const struct tpm_t_test_clock *clock);
 
 /* Opaque view of the live sequence budget (kernel unit tests only), so the
  * cleanup-reserve invariants are OBSERVABLE rather than asserted indirectly.

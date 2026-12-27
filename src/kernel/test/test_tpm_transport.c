@@ -1112,7 +1112,7 @@ static uint64_t sim_rate(void)
     s_sim.passed += WAIT_IDLE;
     if (++s_sim.arms != other)
         s_sim.idle += WAIT_IDLE;
-    return s_sim.refused ? 0 : s_sim.mhz * 1000u;
+    return s_sim.refused ? 0 : s_sim.mhz * 1000000u;
 }
 
 static void sim_idle(void)
@@ -1132,8 +1132,11 @@ static void sim_aside(void)
 
 static int sim_enough(void) { return s_sim.polled > 4ull * WAIT_NS; }
 
+static uint64_t rate_uneven(void) { return 2000000642u; }
+
 static void test_wait_survives_a_dead_tsc(void)
 {
+    static const struct tpm_t_test_clock uneven = { .rate = rate_uneven };
     static const struct tpm_t_test_clock clock = { sim_now, sim_rate, sim_trusted, sim_idle, sim_aside, sim_enough };
     const uint32_t cells = CLK_COUNT * REF_COUNT * TPM_T_TEST_KINDS;
     uint32_t early = 0, late = 0, cell, clk, ref, kind;
@@ -1165,6 +1168,7 @@ static void test_wait_survives_a_dead_tsc(void)
     /* A cell that fails is its MHz, then its clock, moment and kind, a digit each. */
     TEST_ASSERT_EQ(early, 0u, "no TPM wait ends before its least time");
     TEST_ASSERT_EQ(late, 0u, "nor after its most");
+    TEST_ASSERT_EQ(tpm_t_test_ticks_per_ms(&uneven), 2000001u, "a rate of no whole kHz cuts no wait short");
 }
 
 void test_register_tpm_transport(void)

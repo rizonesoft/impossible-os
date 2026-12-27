@@ -299,11 +299,13 @@ static int      s_seq_closing;
  * use and never kept. */
 static uint64_t tpm_t_rate(void)
 {
+    uint64_t hz = s_count_only ? 0 : boot_timing_tsc_freq();
+
 #ifdef KERNEL_TESTS
     if (s_test_clock)
-        return s_test_clock->rate();
+        hz = s_test_clock->rate();
 #endif
-    return s_count_only ? 0 : boot_timing_tsc_freq() / 1000u;
+    return (hz + 999u) / 1000u;      /* up: a limit of the TPM is not cut short */
 }
 
 /* The wait begins at `now`, a reading that the caller took. */
@@ -1802,6 +1804,16 @@ void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms
     s_cleanup_expired = cleanup_expired;
     s_seq_cleanup_armed = armed;
     s_seq_cleanup_ms = cleanup_ms;
+}
+
+uint64_t tpm_t_test_ticks_per_ms(const struct tpm_t_test_clock *clock)
+{
+    uint64_t rate;
+
+    s_test_clock = clock;
+    rate = tpm_t_rate();
+    s_test_clock = NULL;
+    return rate;
 }
 
 struct tpm_t_test_state tpm_t_test_install(const struct tpm_t_io *io,
