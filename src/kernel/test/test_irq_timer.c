@@ -583,8 +583,8 @@ static void test_hpet_narrow_counter_goes_on(void)
     TEST_ASSERT_EQ(c, 0x100000010ull, "and past a wrap");
     TEST_ASSERT_EQ(hpet_extend(c, 0x10u), c, "and stays while the counter does");
     TEST_ASSERT_EQ(hpet_extend(c, 0x0Fu), c, "one count back is no wrap");
-    TEST_ASSERT_EQ(hpet_extend(0x10F000000ull, 0x0B000001u), 0x10F000000ull, "nor is just under 1/64 of one");
-    TEST_ASSERT_EQ(hpet_extend(0x10F000000ull, 0x0B000000u), 0x20B000000ull, "a pause of the rest is counted");
+    TEST_ASSERT_EQ(hpet_extend(0x130000000ull, 0x10000000u), 0x130000000ull, "nor is 1/8 of one");
+    TEST_ASSERT_EQ(hpet_extend(0x130000000ull, 0x0FFFFFFFu), 0x20FFFFFFFull, "a pause of the rest is counted");
 
     s_fake_epoch = 0x100ull;
     s_fake_raw = 0x010000FFu;
@@ -608,8 +608,9 @@ static void test_hpet_narrow_counter_goes_on(void)
     TEST_ASSERT_EQ(hpet_count_from(&s_fake_epoch, fake_hpet_raw, 1), 0x100000032ull, "nor a late writer");
 }
 
-/* 20 us at 100 MHz, from the upper value; the tick publishes every other look. */
-static uint32_t swing_hpet_raw(void) { return 0x100u + (~s_swing++ & 1u) * 2000u; }
+/* Swings by s_swing_by counts, from the upper value; the tick publishes every other look. */
+static uint32_t s_swing_by;
+static uint32_t swing_hpet_raw(void) { return 0x100u + (~s_swing++ & 1u) * s_swing_by; }
 static uint64_t swing_hpet_step(timer_step_t *s)
 {
     uint64_t now = hpet_count_from(&s_fake_epoch, swing_hpet_raw, (int)(s_swing >> 1 & 1u));
@@ -626,11 +627,15 @@ static void test_hpet_narrow_swing_is_no_time(void)
     mono_stall_t st = { 0 };
     uint32_t i, found = 0;
 
-    s_swing = 0;
-    s_fake_epoch = 0x100ull;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(swing_hpet_step, 2000u, 1024u), (uint64_t)(int64_t)-1,
-                   "a 32-bit HPET that swings never proves 2 ms");
-    TEST_ASSERT(s_fake_epoch < 0x10000ull, "and counts no wrap");
+    /* 20 us at 100 MHz, and the most that is a counter gone back. */
+    for (i = 0; i < 2u; i++) {
+        s_swing_by = i ? 1u << 29 : 2000u;
+        s_swing = 0;
+        s_fake_epoch = 0x100ull;
+        TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(swing_hpet_step, 2000u, 1024u), (uint64_t)(int64_t)-1,
+                       "a 32-bit HPET that swings never proves 2 ms");
+        TEST_ASSERT(s_fake_epoch < 0x100000000ull, "and counts no wrap");
+    }
     for (i = 0; i < 8u && !found; i++)
         found = (uint32_t)mono_stall_step(&st, MONO_SRC_HPET, hpet_count_from(&s_fake_epoch, swing_hpet_raw, 1));
     TEST_ASSERT_EQ(found, 1u, "the clock replaces it");

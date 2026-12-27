@@ -28,7 +28,7 @@
 #define HPET_TIMER_CFG(n)  (0x100u + 0x20u * (n))
 #define HPET_TN_INT_ENB 0x04    /* the comparator raises its interrupt */
 
-#define HPET_BACK_MOST   (1u << 26)      /* counts: 1/64 of a 32-bit wrap, 0.67 s at 100 MHz */
+#define HPET_BACK_MOST   (1u << 29)      /* counts: 1/8 of a 32-bit wrap, 5.4 s at 100 MHz */
 #define HPET_EPOCH_STALE (1ull << 24)    /* counts: 1/256 of a 32-bit wrap, 0.17 s at 100 MHz */
 
 /* State */
@@ -217,7 +217,7 @@ uint64_t hpet_extend(uint64_t last, uint32_t raw)
 
     /* The last bit of a wrap is a counter that went back: taken for a wrap, one count back
      * would be 43 s that passed. */
-    return on > 0u - HPET_BACK_MOST ? last : last + on;
+    return on >= 0u - HPET_BACK_MOST ? last : last + on;
 }
 
 uint64_t hpet_count_from(uint64_t *epoch, uint32_t (*raw)(void), int publish)

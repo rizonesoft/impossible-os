@@ -71,7 +71,7 @@ ALLOWED_RATE = {
 RATE_CALL = r"\b(?:boot_timing_tsc_freq|mono_tsc_hz|smp_tsc_hz)\s*\("
 RATE_NAME_RE = re.compile(r"\b(\w*tsc\w*(?:hz|freq|rate|per_[mun]s))\b\s*(?:=|;|\[|BLK_GLOBAL_INIT)", re.I)
 ASSIGN_RE = re.compile(r"(\b[\w.\[\]]+(?:->[\w.\[\]]+)*)\s*=(?!=)([^;]*);")
-ASM_RE = re.compile(r'"(?:[^"\\\n]*(?:;|\\n|\\t))?\s*rdtscp?\b[^"\n]*"\s*[:);"]|\b(?:__rdtscp?|_rdtsc|__builtin_ia32_rdtscp?)\s*\(')
+ASM_RE = re.compile(r'"(?:(?:[^"\\\n]|\\[nt])*(?:;|\\n|\\t))?\s*rdtscp?\b[^"\n]*"\s*[:);"]|\b(?:__rdtscp?|_rdtsc|__builtin_ia32_rdtscp?)\s*\(')
 NOW_RE = re.compile(r"\bnow\s*\(\s*\)")
 # A function handed in that takes nothing and gives a number of 32 or 64 bits.
 HANDED_RE = re.compile(r"\bu?int(?:32|64)_t\s*\(\s*\*\s*(\w+)\s*\)\s*\(\s*void\s*\)")
@@ -266,6 +266,7 @@ def selftest() -> int:
         "a counter handed in": "int f(uint64_t (*now)(void))\n{\n    while (now() - s < span) { }\n    return 0;\n}\n",
         "a counter handed in by another name": "int f(uint64_t (*read_clock)(void))\n{\n    while (read_clock() - s < span) { }\n    return 0;\n}\n",
         "a fence before the instruction": 'void f(void)\n{\n    do {\n        __asm__ volatile("lfence; rdtsc" : "=a"(lo) :: "memory");\n    } while (lo < e);\n}\n',
+        "a fence and a new line before it": 'void f(void)\n{\n    do {\n        __asm__ volatile("lfence\\n\\trdtsc" : "=a"(lo));\n    } while (lo < e);\n}\n',
         "a counter handed on": asm + "void f(void)\n{\n    while (left(my_tsc, 5)) { }\n}\n",
         "the PM timer": "void f(void)\n{\n    while (acpi_pmtimer_read_value() != v) { }\n}\n",
         "a wrapper in a header": "void f(void)\n{\n    while (hdr_tsc() < e) { }\n}\n",
