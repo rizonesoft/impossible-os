@@ -82,7 +82,7 @@ title: "TODO-08 -- Time & FILETIME Management"
 | 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)                              | §5, §11             |  [ ]   |
 | 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                     | §5                  |  [ ]   |
 | 💎  |  22   | Every processor starts when the loader measured no TSC rate                          | §2                  |  [x]   |
-| ⭐  |  23   | Accurate timer calibration: the LAPIC timer, measured over the time that passed      | §2, §4, §22         |  [/]   |
+| ⭐  |  23   | Accurate timer calibration: the LAPIC timer, measured over the time that passed      | §2, §4, §22         |  [x]   |
 | 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped     | §22                 |  [x]   |
 | ⭐  |  25   | Accurate timer calibration: one TSC rate from two boot snapshots                     | §23                 |  [ ]   |
 | ⭐  |  26   | Review follow-up: Accurate Timer Calibration -- 3 left when its review chain stopped | §23                 |  [ ]   |
@@ -805,7 +805,7 @@ The boot reports times too, and each is made of two readings of the TSC. One fun
 
 Outside that table: the hardware profile, which counts in ns and has the same three checks of its own; the times of firmware (the FPDT), which firmware makes and one function judges as a whole; the difference of two durations, as in the trend and the comparison; the waits and the calibration, which the other tables hold.
 
-A wait for the TPM has a table of its own, since a sequence of commands arms, checks and swaps its time in several places. There is no deadline and no count beside it: a command, a sequence and its cleanup each have one amount of time, and every look takes from it what the TSC says has passed since the last one, or one poll when the TSC is refused or no further than it has been. `tpm: a wait outlives no dead TSC` runs all 105 cells: each clock below, refused never, before the wait is armed, before the first check of what is left, right after that check trusted a reading, and near the end; for one command, a sequence with a cleanup before each command, and a cleanup with work between its attempts. The first check is a look in the middle of the wait for one command, the check before the command for a sequence, and the moment a cleanup hands its time back for a cleanup. A command also runs with each clock at 125 and 150 MHz, where a poll is no whole number of ticks. The moment of the refusal and the kind of wait change no outcome.
+A wait for the TPM has a table of its own, since a sequence of commands arms, checks and swaps its time in several places. There is no deadline and no count beside it: a command, a sequence and its cleanup each have one amount of time, and every look takes from it what the TSC says has passed since the last one, or one poll when the TSC is refused or no further than it has been. `tpm: a wait outlives no dead TSC` runs all 105 cells: each clock below, refused never, before the wait is armed, before the first check of what is left, right after that check trusted a reading, and near the end; for one command, a sequence with a cleanup before each command, and a cleanup with work between its attempts. What the first check is depends on the kind. For a sequence it is the check before its command, and for a cleanup the moment it hands its time back. One command has no check of its own before its looks: "before" is then the first look of all, and "right after" the first trusted look past half of the wait. A refusal near the end does not come in a cell whose wait has ended by then, which is the clock that swings from its lower value. A command also runs with each clock at 125 and 150 MHz, where a poll is no whole number of ticks. The moment of the refusal and the kind of wait change no outcome.
 
 | Clock                                             | The wait lasts, of the time asked for | Why not exactly                                                                                        |
 | ------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -911,6 +911,9 @@ What the limits need of that, on a TSC that runs and a host that does not pause.
 > - With the better ones switched off in turn, the PM timer and the PIT measured a KVM boot within 0.2%; the TSC, the last resort, within 1.1%.
 > - Docs: [Interrupt Architecture and Timers](../../docs/boot/interrupt-timer-architecture.md).
 > - Scope: the TSC's own rate is section 25's.
+> **Verified:** 2026-12-27 | commit `7a5714d10` | 68/68 items | build OK | suite 122352+17 PASS on KVM; sched, boot, security, x86 PASS on TCG; boot and x86 PASS with the TSC refused | smoke matrix 51/53: `map:tcg-96M` is red since 2026-12-21 (`03-memory-concurrency/TODO-03` section 3), `store:recovered-tmp` ran out of its 30 s on a full host and passed in 3 of 4 more boots, the fourth ran out too | WHPX boots to the desktop | bare metal not run
+> **Accepted:** [L] Lint Check 49 misses a function whose attribute stands before its type -> XREF: 02-kernel-core/TODO-08 §25 (item: "Lint Check 49 sees a function whose attribute stands before its type, or has brackets inside its arguments" at line 1150)
+> **Quality reviewed:** 2026-12-27 | Astra from base `1c5786a78`: plan, rounds until the spiral stop (section 26), performance at `7a5714d10` (approve, 2 P3), completion at `8943848a2` (1 P2 and 2 P3, fixed), reconciliation at `7a5714d10` (2 P3: one in the record, fixed; one in section 25) | scope: kernel-code-quality
 
 - [x] Tier 1 accepts a LAPIC timer that cannot count
   - P1, plan pass at `1358ee917`, `src/kernel/drivers/lapic.c:819-825`
@@ -1077,7 +1080,7 @@ What the limits need of that, on a TSC that runs and a host that does not pause.
 - [x] Minimum delays can still use a refused clock before replacement
   - P2, completion pass at `8943848a2`, `src/kernel/timer.c:252-279`
   - Recommendation: Make minimum-delay selection and measurement honor the permanent refusal flag, including the interval before the replacement is published. Make mono_tsc_hz() return zero for a stopped TSC. Exercise a delay begun with the active source already marked stopped and its replacement still pending.
-  - Fixed: The refusal is asked for in the step of each counter, so a delay and a sleep cannot differ: a refused counter is not read, the wait begins again by the next one, and a refused TSC has no rate from that moment. This also ends the few reads that a sleep made of a counter refused at its first look.
+  - Fixed: The refusal is asked for in the step of each counter, so a delay and a sleep cannot differ: a refused counter gives no time (the HPET and the PM timer are not read at all; the TSC may be, once), the wait begins again by the next one, and a refused TSC has no rate from that moment. This also ends the few reads that a sleep made of a counter refused at its first look.
 - [x] Check 49 skips functions carrying ordinary GCC attributes
   - P3, completion pass at `8943848a2`, `scripts/lint/check_counter_wait.py:118-125`
   - Recommendation: Recognize balanced GCC attribute groups in function declarations before identifying function bodies. Add a control using the kernel's existing attribute placement and a raw counter loop.
@@ -1086,6 +1089,15 @@ What the limits need of that, on a TSC that runs and a host that does not pause.
   - P3, completion pass at `8943848a2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:808`
   - Recommendation: Describe the actual refusal point for each wait kind, or inject refusal explicitly at the applicable pre-command check and verify which production boundary consumed it.
   - Fixed: The text above the table names what the first check is for each kind of wait.
+
+- [x] Check 49 still skips ordinary attributed function definitions
+  - P3, reconciliation pass at `7a5714d10`, `scripts/lint/check_counter_wait.py:104-125`
+  - Recommendation: Use the existing balanced-parenthesis scanner to consume attribute groups and permit horizontal whitespace before the declaration. Add controls for leading attributes and nested arguments.
+  - Moved: open as an item of section 25, whose rates the same check judges. No function of the kernel that reads a counter in a loop has such an attribute today.
+- [x] The TPM record still conflates two different command refusal points
+  - P3, reconciliation pass at `7a5714d10`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:808`
+  - Recommendation: Describe the command cases separately as refusal before the first poll's trust decision and refusal after a trusted poll at the halfway threshold. Preserve the distinct sequence and cleanup boundaries.
+  - Fixed: the text above the table names the two moments of a single command apart.
 
 ---
 
@@ -1135,6 +1147,8 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 - [ ] The boot matrix keeps `map:late-ap` and `map:abandon-ap` green on a busy host with the bound as it is, and the boot log prints both rates
   - Seen in the boot matrix on a busy host (2026-12-26): `map:late-ap` read 120 ms and `map:abandon-ap` 130 ms for 150 polls of 1 ms, where 140 is the least; other boots of the same image read 160 to 230 ms.
   - A stalled host only makes that window longer, so one of the two rates was wrong.
+- [ ] Lint Check 49 sees a function whose attribute stands before its type, or has brackets inside its arguments
+  - `scripts/lint/check_counter_wait.py`: `functions()` wants the first word at the start of the line, and the attribute leaves blanks there; `aligned(sizeof(void *))` is not taken out. Found by the reconciliation pass of section 23 at `7a5714d10` (P3). Add a control for each.
 - [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
 
 **Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
@@ -1147,7 +1161,7 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 
 **Release:** 1
 
-> **User impact:** HPET discovery writes through an unverified firmware address, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** HPET discovery writes through an unverified firmware address, and the other findings below, are fixed: nothing is left here.
 
 Section 23 (Accurate Timer Calibration) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
