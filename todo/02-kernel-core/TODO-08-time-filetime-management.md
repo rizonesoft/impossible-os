@@ -801,6 +801,22 @@ A wait for the TPM has a table of its own, since a sequence of commands arms, ch
 
 Work and cleanup each have their own time, and neither pays for the other: at each change between them one reading of the TSC parts the two, so the one in use pays up to it and the next from it on, and a sequence lasts no longer than both together. What is allowed there: the test takes one look for 20 ns, the time a poll stands for. On a machine whose TPM registers answer in 1 us, the part of a wait that goes by polls lasts 50 times as long, as it always did without a TSC. Outside: the time between the last look and a refusal, which nothing tells, so it is not counted; a second rise or a second pause in one wait, which may end it; a TSC set back by more than the rest of the wait, which ends by polls.
 
+Every place that reads the TSC for a TPM wait, or arms, puts aside or takes up a budget (`src/kernel/tpm_transport.c`). In each, the time up to the reading goes to one budget, and the next look begins there:
+
+| Place                                                           | The time up to its reading goes to                                                                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| A wait begins (`tpm_t_wait_begin`)                              | Nothing yet: the wait begins there. The budget keeps its own last look, so its next look still takes the time in between           |
+| A poll (`tpm_t_wait_tick`)                                      | The budget in use, and the limit of the one command beside it, from the same reading                                               |
+| The check before a command (`tpm_t_budget_spent`)               | The budget in use                                                                                                                  |
+| A sequence begins (`tpm_t_seq_begin`)                           | Nothing: the work budget begins there                                                                                              |
+| Work to cleanup (`tpm_t_cleanup_enter`)                         | The work budget; cleanup begins at the same reading, whether it is armed or taken up again                                         |
+| Cleanup to work (`tpm_t_cleanup_leave`)                         | The cleanup allowance; work goes on from the same reading                                                                          |
+| The abort of a command (`tpm_t_quiesce`)                        | Itself: 2 s at most, by polls, with the budget off, once after work and once after cleanup. The budget it follows is spent by then |
+| Waiting for the gate outside a sequence (`tpm2_submit_waiting`) | Its own limit; no sequence runs in that context, so no budget is touched                                                           |
+| A sequence ends (`tpm_t_seq_end`)                               | Nothing: it reads no clock, and no wait follows that could use the rest                                                            |
+
+How far a wait may be off in total, on a TSC that runs and a host that does not pause. One command: never short by more than one poll, since the limits of the TCG PC Client specification (750 ms, 2 s, 200 ms and 30 ms) are the longest that a working TPM may take, and a TPM that is given up too early is marked failed until the next boot. Longer does no harm but the time: a tenth is allowed. A sequence or a cleanup: a tenth of its time either way, 300 ms of 3 s and 200 ms of 2 s, over all its commands together. Those two are a choice of this system and no limit of the specification, a sequence may already last 4 s longer by its two aborts, and a tenth less of the 3 s still leaves room for the longest single wait. The test holds both to 2%. So a gap of a few instructions between two readings, even one in which the thread loses the CPU for a turn, is inside the bound. A gap that grows with the number of commands or polls is not.
+
 **Files:** `src/kernel/acpi.c`, `src/kernel/cpuid_platform.c`, `src/kernel/drivers/hpet.c`, `src/kernel/drivers/lapic.c`, `src/kernel/main/boot_interrupts.c`, `src/kernel/main/boot_storage.c`, `src/kernel/time/mono_clock.c`, `src/kernel/timer.c`
 
 - [x] Start HPET right after `acpi_init()` in Phase 1 and use that one driver everywhere; remove the private mapping in `cal_try_hpet()`, which leaks
