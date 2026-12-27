@@ -58,7 +58,6 @@ static int trend_trusted(void) { return 1; }
 static void test_trend_entry_needs_times(void)
 {
     static char out[8192];
-    static const uint32_t ms[5] = { 0u, 40u, 30u, 0xFFFFFFFFu, 50u };
     struct json_builder jb;
 
     jb_init(&jb, out, sizeof(out));
@@ -66,10 +65,6 @@ static void test_trend_entry_needs_times(void)
     TEST_ASSERT_EQ(jb_pos(&jb), 0u, "and nothing written");
     TEST_ASSERT_EQ(boot_trend_emit_current(&jb, 7u, 8u, trend_trusted), 1, "a boot with them has one");
     TEST_ASSERT(jb_pos(&jb) > 0u && out[0] == '{', "of its steps");
-    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 0u), 40u, "a step lasts until the next one");
-    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 1u), 0u, "one that went back lasted no time");
-    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 2u), 0u, "nor does one before the first");
-    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 3u), 0u, "nor the way back from it");
 }
 
 void test_register_boot_trend(void)

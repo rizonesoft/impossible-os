@@ -333,18 +333,11 @@ void boot_timeline_dump_json(void)
     for (i = 0; i < count; i++) {
         if (pos + BOOT_TIMELINE_RECORD_MAX >= BOOT_TIMELINE_BUF_SIZE)
             goto close;
-        /* Detect reverse-ordered TSC samples explicitly: silent clamping
-         * to 0 in boot_perf_step_ms() would otherwise emit a plausible
-         * `unreliable:false` record from corrupt timing data. Once a
-         * reverse step is seen, this and every subsequent record is
-         * stamped unreliable. */
-        if (i + 1 < count && (times[i + 1] < times[i] || times[i + 1] == 0xFFFFFFFFu))
-            tsc_unreliable = 1;
         uint32_t step_off = times[i];
         uint32_t start_ms = sat_add_u32(tsc_anchor_ms, step_off);
         uint32_t dur_ms = 0;
         if (i + 1 < count)
-            dur_ms = boot_perf_step_ms(times, i);
+            dur_ms = times[i + 1] - times[i];
         /* Saturation marks this record and the rest unreliable. */
         if (start_ms == 0xFFFFFFFFu || step_off == 0xFFFFFFFFu)
             tsc_unreliable = 1;

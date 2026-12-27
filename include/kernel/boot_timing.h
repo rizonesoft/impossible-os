@@ -158,16 +158,18 @@ _Static_assert(sizeof(boot_perf_record_t) == 24, "perf record size pinned (bump 
  * Call early in boot (after uefi_runtime_init). */
 void boot_perf_read_prev(void);
 
-/* 1 when the steps of this boot were timed by a TSC that is still believed. */
+/* 1 when the steps of this boot were timed by a TSC that is still believed and never went
+ * back from one step to the next. */
 int boot_perf_timed(void);
+#ifdef KERNEL_TESTS
+/* boot_perf_timed() after one more step `by` ticks behind the last, which is taken out again. */
+int boot_timing_test_step_back(uint64_t by);
+#endif
 
-/* The ms of every step since the first, and how many there are. 0, and no times, when
+/* The ms of every step since the first, none less than the one before, and how many there are. 0, and no times, when
  * `timed` (boot_perf_timed, asked after the last one) says that the TSC was refused:
  * it may be at any time, and a time made after that is 0. */
 uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void));
-
-/* From step `i` to the next in those times; 0 when the next one is not after it. */
-uint32_t boot_perf_step_ms(const uint32_t *ms, uint32_t i);
 
 /* Compare current boot timings against previous and log regressions.
  * Call after boot_timing_print_steps() when all timings are finalized. */

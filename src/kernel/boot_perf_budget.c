@@ -115,7 +115,7 @@ void boot_perf_budget_check(void)
         const struct boot_phase_budget *b = boot_perf_budget_lookup(steps[i].step);
         if (!b) continue;
 
-        uint32_t observed_ms = boot_perf_step_ms(times, i);
+        uint32_t observed_ms = times[i + 1] - times[i];
 
         enum boot_perf_budget_class cls =
             boot_perf_budget_classify(observed_ms, b->target_ms);

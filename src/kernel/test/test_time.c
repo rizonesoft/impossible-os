@@ -617,7 +617,12 @@ static void test_boot_times_all_or_none(void)
     TEST_ASSERT_EQ(n, 0u, "a TSC refused while the times are made gives none to save");
     TEST_ASSERT_EQ(some, 0u, "nor some of them");
     if (boot_perf_timed())
+    {
         TEST_ASSERT(boot_perf_times(ms, boot_perf_timed) != 0u, "a trusted one gives them all");
+        TEST_ASSERT_EQ(boot_timing_test_step_back(0u), 1, "a step at the time of the last is no step back");
+        TEST_ASSERT_EQ(boot_timing_test_step_back(1u), 0, "one tick back and there are none");
+        TEST_ASSERT(boot_perf_timed(), "for that step alone");
+    }
 }
 
 /* A PM timer that stops during calibration is out of the waits at once, not

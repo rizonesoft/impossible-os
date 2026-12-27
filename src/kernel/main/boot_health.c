@@ -187,7 +187,7 @@ static void emit_perf_breaches(struct json_builder *jb)
                 boot_perf_budget_lookup(steps[i].step);
             if (!b)
                 continue;
-            uint32_t elapsed_ms = boot_perf_step_ms(times, i);
+            uint32_t elapsed_ms = times[i + 1] - times[i];
             enum boot_perf_budget_class cls =
                 boot_perf_budget_classify(elapsed_ms, b->target_ms);
             if (cls == BUDGET_OK)

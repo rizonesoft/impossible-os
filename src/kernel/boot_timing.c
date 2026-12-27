@@ -36,6 +36,7 @@ static struct {
 } s_steps[BOOT_TIMING_MAX_STEPS];
 
 static uint32_t s_step_count;
+static int      s_went_back;            /* a step whose TSC was behind the one before */
 
 static inline uint64_t rdtsc(void)
 {
@@ -63,22 +64,45 @@ uint64_t boot_timing_first_tsc(void)
     return s_step_count ? s_steps[0].tsc : 0;
 }
 
-void boot_timing_record_step(uint8_t phase, const char *step, uint16_t postcode)
+static void record_step_at(uint8_t phase, const char *step, uint16_t postcode, uint64_t tsc)
 {
     if (!step || !step[0]) return;
     if (s_step_count >= BOOT_TIMING_MAX_STEPS) return;
     uint32_t idx          = s_step_count++;
-    s_steps[idx].tsc      = rdtsc();
+    s_steps[idx].tsc      = tsc;
+    if (idx && tsc < s_steps[idx - 1u].tsc)
+        s_went_back = 1;
     s_steps[idx].phase    = phase;
     s_steps[idx].postcode = postcode;
     s_steps[idx].step     = step;
 }
 
-/* A TSC that was refused has stood still or swung for part of this boot, so none
- * of the times it stamped are shown, compared or kept as the next boot's measure. */
+void boot_timing_record_step(uint8_t phase, const char *step, uint16_t postcode)
+{
+    record_step_at(phase, step, postcode, rdtsc());
+}
+
+#ifdef KERNEL_TESTS
+int boot_timing_test_step_back(uint64_t by)
+{
+    uint32_t n = s_step_count;
+    int had = s_went_back, timed;
+
+    if (n == 0 || n == BOOT_TIMING_MAX_STEPS)
+        return -1;
+    record_step_at(0, "test", 0, s_steps[n - 1u].tsc - by);
+    timed = boot_perf_timed();
+    s_step_count = n;
+    s_went_back = had;
+    return timed;
+}
+#endif
+
+/* A TSC that was refused has stood still or swung for part of this boot, and one that
+ * went back did it there: none of the times they stamped are shown, compared or kept as the next boot's measure. */
 int boot_perf_timed(void)
 {
-    return boot_timing_tsc_freq() != 0 && s_step_count != 0;
+    return boot_timing_tsc_freq() != 0 && s_step_count != 0 && !s_went_back;
 }
 
 uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void))
@@ -91,12 +115,6 @@ uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void))
         return n;
     memset(ms, 0, BOOT_TIMING_MAX_STEPS * sizeof(ms[0]));
     return 0;
-}
-
-uint32_t boot_perf_step_ms(const uint32_t *ms, uint32_t i)
-{
-    /* All ones is a step before the first one. */
-    return ms[i + 1u] > ms[i] && ms[i + 1u] != 0xFFFFFFFFu ? ms[i + 1u] - ms[i] : 0;
 }
 
 void boot_timing_print_steps(void)
@@ -692,8 +710,6 @@ void boot_perf_compare(void)
     for (uint32_t i = 0; i + 1 < n; i++) {
         uint32_t cur_start = times[i];
         uint32_t cur_next  = times[i + 1];
-        if (cur_next < cur_start)
-            continue;                   /* non-monotonic clock: unusable */
         uint64_t cur_dur = (uint64_t)(cur_next - cur_start);
         if (cur_dur > BOOT_PERF_MS_SANITY_CAP)
             cur_dur = BOOT_PERF_MS_SANITY_CAP;  /* ceiling save/read enforce */

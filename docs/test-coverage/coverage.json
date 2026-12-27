@@ -1,6 +1,6 @@
 {
   "total_suites": 4701,
-  "total_assertions": 28916,
+  "total_assertions": 28915,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -30,7 +30,7 @@
     {"file": "test_boot_rollback.c", "suites": 28, "assertions": 85},
     {"file": "test_boot_seed.c", "suites": 1, "assertions": 5},
     {"file": "test_boot_timing.c", "suites": 10, "assertions": 13},
-    {"file": "test_boot_trend.c", "suites": 6, "assertions": 20},
+    {"file": "test_boot_trend.c", "suites": 6, "assertions": 16},
     {"file": "test_boot_version.c", "suites": 15, "assertions": 57},
     {"file": "test_boot_warm_update.c", "suites": 14, "assertions": 30},
     {"file": "test_bulletproof.c", "suites": 8, "assertions": 27},
@@ -114,7 +114,7 @@
     {"file": "test_storage.c", "suites": 58, "assertions": 381},
     {"file": "test_swap.c", "suites": 1, "assertions": 4},
     {"file": "test_syscall_filter.c", "suites": 8, "assertions": 42},
-    {"file": "test_time.c", "suites": 30, "assertions": 163},
+    {"file": "test_time.c", "suites": 30, "assertions": 166},
     {"file": "test_timer_tick_cb.c", "suites": 5, "assertions": 12},
     {"file": "test_tpm_attest.c", "suites": 17, "assertions": 154},
     {"file": "test_tpm_attest_report.c", "suites": 9, "assertions": 160},

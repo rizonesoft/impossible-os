@@ -177,7 +177,7 @@ int boot_trend_emit_current(struct json_builder *jb, uint32_t boot_seq, uint32_t
     for (uint32_t i = 0; i + 1 < step_count; i++) {
         const char *name = steps[i].step;
         if (!name) continue;
-        uint32_t elapsed_ms = boot_perf_step_ms(times, i);
+        uint32_t elapsed_ms = times[i + 1] - times[i];
         if (!first) jb_putc(jb, ',');
         first = 0;
         jb_str(jb, name);
@@ -296,6 +296,21 @@ void boot_trend_publish_json(void)
         }
     }
 
+    /* This boot first: without its times the old file is not read, and not moved either. */
+    char *out_buf = (char *)mm_phys_to_hhdm(out_phys);
+    uint32_t out_cap = BOOT_TREND_BUF_SIZE;
+    struct json_builder jb;
+    jb_init(&jb, out_buf, out_cap);
+
+    jb_putc(&jb, '{');
+    jb_puts(&jb, "\"schema_version\":1,\"boots\":[");
+    if (!boot_trend_emit_current(&jb, cur_seq, cur_unix, boot_perf_timed)) {
+        klog(LOG_INFO, "boot_trend", "no trusted times this boot; the file stays as it is");
+        pmm_free_run(buf, BOOT_TREND_BUF_PAGES);
+        pmm_free_run(out_buf, BOOT_TREND_BUF_PAGES);
+        return;
+    }
+
     uint32_t in_len = 0;
     /* Pass BOOT_TREND_BUF_SIZE so trend_read_file accepts files up to
      * BOOT_TREND_BUF_SIZE - 1 bytes (writer can emit exactly that
@@ -326,21 +341,6 @@ void boot_trend_publish_json(void)
                  "existing file unparseable; quarantining");
             trend_quarantine_corrupt(cur_seq);
         }
-    }
-
-    char *out_buf = (char *)mm_phys_to_hhdm(out_phys);
-    uint32_t out_cap = BOOT_TREND_BUF_SIZE;
-    struct json_builder jb;
-    jb_init(&jb, out_buf, out_cap);
-
-    jb_putc(&jb, '{');
-    jb_puts(&jb, "\"schema_version\":1,\"boots\":[");
-    if (!boot_trend_emit_current(&jb, cur_seq, cur_unix, boot_perf_timed)) {
-        klog(LOG_INFO, "boot_trend", "no trusted times this boot; the file stays as it is");
-        if (root) json_free(root);
-        pmm_free_run(buf, BOOT_TREND_BUF_PAGES);
-        pmm_free_run(out_buf, BOOT_TREND_BUF_PAGES);
-        return;
     }
 
     uint32_t kept = 1;
