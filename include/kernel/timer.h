@@ -73,6 +73,7 @@ typedef struct timer_step {
     uint32_t cpu;
     int      primed;
     int      revoked;   /* the kernel no longer believes this counter */
+    uint32_t behind;    /* reads in a row that stood behind `last` */
 } timer_step_t;
 typedef uint64_t (*timer_step_fn)(timer_step_t *s);
 
@@ -84,7 +85,9 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
  * (exposed for its test). */
 int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us);
 uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz);
-/* The step of a PM timer that reads `raw` (exposed for its test). */
+/* The step of a PM timer that reads `raw` (exposed for its test). One that
+ * stands behind for this many reads in a row goes on from there. */
+#define TIMER_PM_BEHIND_READS    64u
 uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask);
 
 /* Program a PIT, and let its interrupt in by tick() only when it counts: a

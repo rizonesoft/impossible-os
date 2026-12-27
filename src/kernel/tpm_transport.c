@@ -229,6 +229,7 @@ struct tpm_t_wait {
     uint64_t iters_left; /* iteration budget when no TSC keeps the time */
     uint64_t last;       /* the furthest the TSC got */
     uint32_t still;      /* looks in a row at which it got no further */
+    uint64_t start;      /* the TSC when it began */
 };
 
 /* Cumulative budget shared by every wait inside one bounded sequence
@@ -304,9 +305,25 @@ static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
     w->iters_left = s_fast_timeouts ? TPM_T_FAST_TEST_ITERS
                                     : (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS;
     w->still = 0;
-    w->last = tpm_t_rdtsc();
+    w->last = w->start = tpm_t_rdtsc();
     if (!s_fast_timeouts && rate)
         w->deadline = w->last + (uint64_t)ms * rate;
+}
+
+/* The TSC keeps no time any more: the count goes on for the share of the wait
+ * that is left. From the full count, a 2 s wait refused near its end would take
+ * 100 million more polls. */
+static void tpm_t_wait_by_count(struct tpm_t_wait *w)
+{
+    uint64_t left = w->deadline - w->last, all = w->deadline - w->start;
+
+    while (w->iters_left != 0 && left > ~0ull / w->iters_left) {
+        left >>= 1;
+        all >>= 1;
+    }
+    if (all != 0)
+        w->iters_left = w->iters_left * left / all;
+    w->deadline = 0;
 }
 
 /* One look at the wait's own limit, with the TSC at `now`: 1 while it may go
@@ -316,7 +333,7 @@ static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
 static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
 {
     if (w->deadline && mono_clock_source_stopped(MONO_SRC_TSC))
-        w->deadline = 0;
+        tpm_t_wait_by_count(w);
     if (w->deadline) {
         if (now >= w->deadline)
             return 0;
@@ -327,7 +344,7 @@ static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
         }
         if (++w->still < COUNTER_STILL_READS)
             return 1;
-        w->deadline = 0;
+        tpm_t_wait_by_count(w);
     }
     if (w->iters_left == 0)
         return 0;
@@ -1750,8 +1767,10 @@ void tpm_transport_init(void)
 uint32_t tpm_t_test_wait_looks(uint32_t ms, uint64_t (*now)(void), uint32_t most)
 {
     struct tpm_t_wait w = { now() + (uint64_t)ms * 1000000u,
-                            (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS, now(), 0 };
+                            (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS, now(), 0, 0 };
     uint32_t n = 0;
+
+    w.start = w.last;
 
     while (n < most && tpm_t_wait_look(&w, now()))
         n++;

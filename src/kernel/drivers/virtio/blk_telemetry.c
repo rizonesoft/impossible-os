@@ -237,6 +237,12 @@ int hybrid_spin_poll(struct virtqueue *vq, uint32_t spin_us)
     smp_wait_t w;
 
     smp_wait_begin(&w, spin_us);
+    /* Without a rate the wait ends by its looks, which take several times the
+     * window: the interrupt is cheaper then. */
+    if (!smp_wait_timed(&w)) {
+        mb();
+        return vq->used->idx != vq->last_used;
+    }
     while (!smp_wait_over(&w)) {
         mb();
         if (vq->used->idx != vq->last_used)

@@ -783,7 +783,7 @@ The measurement survives these faults, and `irq_timer: calibration` runs the who
 
 When a clock can still be refused: any of them by the calibration in Phase 1, by the check right after it, and by `mono_clock_init()` in Phase 2; from then on only the clock in use, by the tick, when two checks in a row find it no further than it was, for the rest of the boot. A refusal is final. So nobody keeps the rate: each user asks the owner at each use and gets 0 after a refusal, and Check 49 refuses a kept copy. The times of the boot steps go with the TSC that stamped them: after a refusal none is shown, compared or saved.
 
-What counts as running: only a counter that gets further than it has been. One that swings between two values has stopped, for the clock, for a wait and for a minimum delay, and the time a counter takes back is not counted twice.
+What counts as running: only a counter that gets further than it has been. One that swings between two values has stopped, for the clock, for a wait and for a minimum delay, and the time a counter takes back is not counted twice. A PM timer that stands behind for 64 reads in a row was not read for more than half its range, because the host had the CPU: the time goes on from where it stands.
 
 Outside: a clock that is not in use and stops after Phase 2 (nothing keeps time by it, and a wait that reads the TSC ends by its looks); an ACPI PM timer that steps back (the chipsets known for it give one wrong read, which the median of three drops; a step back that gets through proves no time); what a refused TSC does afterwards, since nothing waits by it; three wrong readings of five; a TSC under 100 MHz or over 10 GHz; a counter that runs steadily at another rate than firmware names (the suite compares the HPET with the PM timer); the time that slow registers add on a reference that is also dead; a hold that spans the last reading and the check that follows it, and ends before either has counted 1000 equal reads: that clock runs again and stays in use. A clock that once held its value for 1000 reads is refused for good on purpose: nothing tells it from a dead one, and a clock that stops keeps no time.
 
@@ -807,6 +807,10 @@ Outside: a clock that is not in use and stops after Phase 2 (nothing keeps time 
 - [x] The TSC as the reference is read as the reference only, so a hold of 1000 reads is seen
 - [x] Nothing is written at the HPET's address before the page there reads as an HPET, and a refused PIT keeps its interrupt masked
 - [x] After a refused TSC no time of a boot step is shown, compared or saved for the next boot
+- [x] A host pause of 2.4 s or more does not hold a sleep by the PM timer until the counter comes round
+  - A sleep of 1 ms with interrupts off read on for about 250 ms more, and a device delay ended as not measured
+- [x] A TPM wait whose TSC is refused near its end goes on for the share that was left, not for its whole count again
+- [x] Without a rate a disk request waits for its interrupt at once, and the DPC watchdog takes no timestamps
 - [x] Commit: `"time: the LAPIC timer is measured over the time that passed"`
 
 **Test checkpoint:** Unit tests over a simulated clock cover a pause at any read, the wraps of all three references and a stopped one. On KVM with a busy host, ten boots calibrate within 1% of the PM timer's rate.

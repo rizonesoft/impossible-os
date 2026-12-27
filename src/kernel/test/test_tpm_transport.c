@@ -1019,6 +1019,14 @@ static uint64_t look_tsc(void)
     return s_look_tsc;
 }
 
+/* Stops 1000 ticks before the end of a wait of 1 ms. */
+static uint64_t look_tsc_dies_late(void)
+{
+    if (s_look_tsc < 999000u)
+        s_look_tsc += 1000u;
+    return s_look_tsc;
+}
+
 static uint64_t look_swinging_tsc(void)
 {
     s_look_tsc = s_look_tsc == 10u ? 20u : 10u;
@@ -1036,6 +1044,9 @@ static void test_wait_survives_a_dead_tsc(void)
     TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 50999u, "one that stands still, by the count");
     TEST_ASSERT(tpm_t_test_wait_looks(1u, look_swinging_tsc, 200000u) <= 51001u,
                 "and one that swings between two values too");
+    s_look_tsc = 0;
+    TEST_ASSERT(tpm_t_test_wait_looks(1u, look_tsc_dies_late, 200000u) <= 2100u,
+                "one that stops near the end, by the count for the time that was left");
     {
         int was = mono_clock_source_stopped(MONO_SRC_TSC);
 

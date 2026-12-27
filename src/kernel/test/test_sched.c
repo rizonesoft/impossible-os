@@ -5164,6 +5164,15 @@ struct simd_preempt_ctx {
     volatile uint32_t *workers_done;
 };
 
+/* Have `ms` passed, by the clock and by the tick? A busy host stops the CPU for
+ * longer than these waits last: the clock counts that, but no tick came that
+ * could have run the other thread (1 of 12 suites at load 20, 2026-12-27). */
+static int simd_wait_over(uint64_t deadline_ns, uint64_t tick0, uint32_t ms)
+{
+    return uptime_ns() >= deadline_ns &&
+           system_get_ticks() - tick0 >= (uint64_t)ms * system_get_freq() / 1000u;
+}
+
 static void test_simd_preempt_worker(void *arg)
 {
     struct simd_preempt_ctx *ctx = (struct simd_preempt_ctx *)arg;
@@ -5191,14 +5200,15 @@ static void test_simd_preempt_worker(void *arg)
         test_fpu_load_xmm16(want_xmm);
 
     __atomic_fetch_add(ctx->both_ready, 1u, __ATOMIC_ACQ_REL);
-    /* Wait until both siblings are loaded: bounded by BOTH a 500 ms monotonic
+    /* Wait until both siblings are loaded: bounded by BOTH a 500 ms
      * deadline AND an interrupt-independent spin cap so a stalled timer cannot
      * hang the boot test runner. */
     deadline_ns = uptime_ns() + 500000000ULL;
+    start_tick = system_get_ticks();
     {
         uint32_t bspins = 0;
         while (__atomic_load_n(ctx->both_ready, __ATOMIC_ACQUIRE) < 2u) {
-            if (uptime_ns() >= deadline_ns || ++bspins >= 16000000u) {
+            if (simd_wait_over(deadline_ns, start_tick, 500u) || ++bspins >= 16000000u) {
                 ctx->timed_out = 1u;
                 __atomic_fetch_add(ctx->workers_done, 1u, __ATOMIC_ACQ_REL);
                 thread_exit(0);
@@ -5254,7 +5264,7 @@ static void test_simd_preempt_worker(void *arg)
                 ctx->ticks_seen = (uint32_t)(now_ticks - start_tick);
                 break;
             }
-            if (uptime_ns() >= deadline_ns || ++mspins >= 16000000u) {
+            if (simd_wait_over(deadline_ns, start_tick, 1000u) || ++mspins >= 16000000u) {
                 ctx->ticks_seen = (uint32_t)(now_ticks - start_tick);
                 ctx->timed_out = 1u;
                 break;
@@ -5299,9 +5309,10 @@ static void test_sched_per_thread_simd_isolation_preempt(void)
 
     if (tid_a > 0 && tid_b > 0) {
         uint32_t rspins = 0;
+        uint64_t wait_tick = system_get_ticks();
         wait_deadline = uptime_ns() + 2000000000ULL;
         while (__atomic_load_n(&workers_done, __ATOMIC_ACQUIRE) < 2u &&
-               uptime_ns() < wait_deadline && ++rspins < 32000000u)
+               !simd_wait_over(wait_deadline, wait_tick, 2000u) && ++rspins < 32000000u)
             __asm__ volatile ("pause");
     }
     scheduler_disable();

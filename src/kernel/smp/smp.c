@@ -467,8 +467,16 @@ uint64_t smp_ticks(uint32_t us)
 static uint32_t s_test_still_cpu;       /* CPU + 1 */
 static uint32_t s_test_still_looks;
 
+static uint32_t s_test_still_reads;
+
+uint32_t smp_wait_test_reads(void)
+{
+    return __atomic_load_n(&s_test_still_reads, __ATOMIC_RELAXED);
+}
+
 static uint64_t smp_test_still_tsc(void)
 {
+    __atomic_fetch_add(&s_test_still_reads, 1u, __ATOMIC_RELAXED);
     return 1u;
 }
 

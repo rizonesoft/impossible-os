@@ -473,7 +473,7 @@ static void test_timer_stall_starts_again_on_the_next_counter(void)
  * time that passed. */
 static void test_timer_stall_ignores_another_cpus_tsc(void)
 {
-    timer_step_t s = { 0, 0, 0, 0 };
+    timer_step_t s = { .last = 0 };
     const uint64_t hz = 2000000000ull;
 
     TEST_ASSERT_EQ(timer_tsc_step(&s, 0u, 1000000ull, hz), 0ull, "the first read proves nothing");
@@ -522,7 +522,7 @@ static uint64_t pm_step_back_once(timer_step_t *s)
 
 static void test_pm_step(void)
 {
-    timer_step_t s = { 0, 0, 0, 0 };
+    timer_step_t s = { .last = 0 };
 
     TEST_ASSERT_EQ(timer_pm_step(&s, 0x00FFFFFEu, 0x00FFFFFFu), 0ull, "the first read proves nothing");
     TEST_ASSERT_EQ(timer_pm_step(&s, 1u, 0x00FFFFFFu), 838ull, "a wrap is three counts of 279 ns");
@@ -534,6 +534,24 @@ static void test_pm_step(void)
     TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(pm_step_back_once, 200u, 128u), 0ull,
                    "a startup delay is measured");
     TEST_ASSERT(s_pm_reads >= 700u, "and lasts its 200 us across the step back");
+}
+
+/* One count a read, and the host has the CPU for 2.4 s at the tenth. */
+static uint64_t pm_step_paused(timer_step_t *s)
+{
+    s_pm_raw += s_pm_reads++ == 9u ? 0x00830000u : 1u;
+    return timer_pm_step(s, s_pm_raw, 0x00FFFFFFu);
+}
+
+/* A pause of more than half the counter's range looks like a step back. */
+static void test_pm_step_long_pause(void)
+{
+    s_pm_raw = 0x00001000u;
+    s_pm_reads = 0;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(pm_step_paused, 1000u, TIMER_STALL_DEAD_READS), 0ull,
+                   "a delay of 1 ms is still measured after a long pause");
+    TEST_ASSERT(s_pm_reads >= 3580u && s_pm_reads <= 3580u + 2u * TIMER_PM_BEHIND_READS,
+                "and takes its own time and little more");
 }
 
 static void test_uptime_ns_monotonic(void)
@@ -1415,6 +1433,7 @@ void test_register_irq_timer(void)
                             test_lapic_calibration_dead_reference, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: calibration, limits", test_lapic_calibration_limits, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: HPET as a counter only", test_hpet_counter_only, TEST_CAT_X86);
+    test_suite_register_cat("irq_timer: a long pause ends no PM timer", test_pm_step_long_pause, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: a page table is no HPET", test_hpet_take_leaves_a_page_table, TEST_CAT_X86);
     test_suite_register_cat("irq_timer: a refused PIT has no interrupt",
                             test_refused_pit_has_no_interrupt, TEST_CAT_X86);

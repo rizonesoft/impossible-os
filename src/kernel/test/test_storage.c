@@ -2473,6 +2473,33 @@ static void test_virtio_latency_follows_clock(void)
     TEST_ASSERT_EQ(after, before, "a refused TSC records no latency");
 }
 
+/* The spin saves an interrupt of a few microseconds. Without a rate it would end
+ * by its looks, and take longer than the interrupt. */
+static void test_hybrid_spin_needs_a_rate(void)
+{
+    static struct virtq_used used;
+    struct virtqueue vq = { .size = 0 };
+    int was = mono_clock_source_stopped(MONO_SRC_TSC), empty, done;
+    unsigned long flags = local_irq_save();
+    uint32_t reads, cpu = smp_cpu_id();
+
+    vq.used = &used;
+    used.idx = 0;
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    smp_wait_test_freeze(cpu, 1000u);
+    reads = smp_wait_test_reads();
+    empty = hybrid_spin_poll(&vq, 4u);
+    reads = smp_wait_test_reads() - reads;
+    used.idx = 1u;
+    done = hybrid_spin_poll(&vq, 4u);
+    smp_wait_test_freeze(cpu, 0);
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
+    local_irq_restore(flags);
+    TEST_ASSERT_EQ(empty, 0, "a request that is not done waits for its interrupt");
+    TEST_ASSERT(reads <= 1u, "at once, without a spin");
+    TEST_ASSERT_EQ(done, 1, "one that is done is seen");
+}
+
 void test_register_storage(void)
 {
     test_suite_register_cat("VirtIO: a request is cut to the device's limit", test_virtio_blk_piece, TEST_CAT_STORAGE);
@@ -2580,6 +2607,8 @@ void test_register_storage(void)
                             test_ahci_link_storage_attempt, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI read", test_ahci_read, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO read", test_virtio_read, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: no disk spin without a rate",
+                            test_hybrid_spin_needs_a_rate, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: VirtIO latency follows the clock",
                             test_virtio_latency_follows_clock, TEST_CAT_STORAGE);
 }

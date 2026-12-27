@@ -196,10 +196,16 @@ typedef struct smp_wait {
 void smp_wait_begin(smp_wait_t *w, uint32_t us);
 void smp_wait_set(smp_wait_t *w, uint32_t us, uint64_t tsc_hz);     /* tsc_hz 0 = no rate */
 int smp_wait_over(smp_wait_t *w);       /* stays over */
+/* Does time end it? A wait that is only worth its few microseconds is left out otherwise. */
+static inline int smp_wait_timed(const smp_wait_t *w)
+{
+    return w->budget != ~0ull;
+}
 #ifdef KERNEL_TESTS
 /* Waits begun on `cpu` read a stopped counter and end after `looks` of it;
  * looks 0 ends that. */
 void smp_wait_test_freeze(uint32_t cpu, uint32_t looks);
+uint32_t smp_wait_test_reads(void);     /* of that counter, ever */
 /* The rate smp_init() measured against the tick; returns the one before. */
 uint64_t smp_test_set_tick_rate(uint64_t hz);
 #endif

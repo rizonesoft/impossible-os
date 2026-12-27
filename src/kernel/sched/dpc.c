@@ -1224,12 +1224,13 @@ static uint32_t drain_queue(uint32_t cpu_id)
         if (routine) {
             uint64_t t0 = 0;
             uint32_t aux;
-            if (s_dpc_single_timed)
+            int timed = s_dpc_single_timed && boot_timing_tsc_freq() != 0;
+            if (timed)
                 t0 = rdtscp_read(&aux);
             DPC_RUNNING_ENTER(cpu_id);
             routine(dpc, ctx, a1, a2);
             DPC_RUNNING_LEAVE(cpu_id);
-            if (s_dpc_single_timed) {
+            if (timed) {
                 uint64_t dt = rdtscp_read(&aux) - t0;
                 uint64_t most = dpc_watchdog_threshold(1);
                 if (most && dt > most)

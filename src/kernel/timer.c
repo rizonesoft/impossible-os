@@ -112,7 +112,7 @@ static void sleep_ms_polled(uint32_t ms)
         /* Each delta spans less than one wrap (4.69 s for a 24-bit counter):
          * the loop reads it every microsecond or so. */
         uint32_t mask = acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu;
-        timer_step_t s = { 0, 0, 0, 0 };
+        timer_step_t s = { .last = 0 };
         uint64_t elapsed = timer_pm_step(&s, acpi_pmtimer_read_value(), mask);
         uint64_t cap = (uint64_t)ms * SLEEP_POLL_PM_READS_PER_MS;
 
@@ -178,14 +178,20 @@ static uint64_t stall_step_hpet(timer_step_t *s)
 }
 
 /* A wait reads the counter every microsecond or so, and half its range is 2.3 s
- * or more: a larger step is one back, which proves nothing, and not a wrap. */
+ * or more: a larger step is one back, which proves nothing, and not a wrap. Or
+ * the host held the CPU for that long: the counter then stays there, and the
+ * time goes on from where it is, or a sleep of 1 ms would read on until the
+ * counter came round. One that swings is not behind at every read. */
 uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask)
 {
     uint32_t last = (uint32_t)s->last;
     int forward = s->primed && ((raw - last) & mask) <= mask / 2u;
 
-    if (!s->primed || forward)
+    s->behind = !s->primed || forward ? 0 : s->behind + 1u;
+    if (s->behind == 0 || s->behind >= TIMER_PM_BEHIND_READS) {
         s->last = raw & mask;
+        s->behind = 0;
+    }
     s->primed = 1;
     return forward ? mono_pmtmr_delta_ns(last, raw & mask, mask) : 0;
 }
@@ -204,7 +210,7 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads)
     uint64_t need = (uint64_t)us * 1000u + 1000u;
     uint64_t gone = 0;
     uint32_t still = 0;
-    timer_step_t s = { 0, 0, 0, 0 };
+    timer_step_t s = { .last = 0 };
 
     (void)step_ns(&s);
     while (gone < need) {
