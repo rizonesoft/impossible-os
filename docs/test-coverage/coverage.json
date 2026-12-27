@@ -1,6 +1,6 @@
 {
   "total_suites": 4697,
-  "total_assertions": 28905,
+  "total_assertions": 28906,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -128,7 +128,7 @@
     {"file": "test_tpm_replay.c", "suites": 12, "assertions": 92},
     {"file": "test_tpm_sb_reconcile.c", "suites": 2, "assertions": 30},
     {"file": "test_tpm_seal.c", "suites": 11, "assertions": 122},
-    {"file": "test_tpm_transport.c", "suites": 9, "assertions": 147},
+    {"file": "test_tpm_transport.c", "suites": 9, "assertions": 148},
     {"file": "test_uefi_advanced.c", "suites": 13, "assertions": 42},
     {"file": "test_uefi_boot.c", "suites": 71, "assertions": 284},
     {"file": "test_ui_access.c", "suites": 15, "assertions": 614},

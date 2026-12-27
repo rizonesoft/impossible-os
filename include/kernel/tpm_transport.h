@@ -365,7 +365,9 @@ void tpm_t_test_restore(struct tpm_t_test_state st);
 /* How many looks a wait of `ms` at a 1 GHz counter lasts, at most `most`, in a
  * sequence with a budget of `budget_ms` (0 = none). */
 uint32_t tpm_t_test_wait_looks(uint32_t ms, uint32_t budget_ms, uint64_t (*now)(void), uint32_t most);
-int tpm_t_test_late_budget_spent(void);
+/* The polls that are left of a budget of 1 ms, asked after `now` ns whether it is
+ * spent, when the TSC is refused right after. */
+uint32_t tpm_t_test_budget_polls(uint64_t now);
 
 /* Opaque view of the live sequence budget (kernel unit tests only), so the
  * cleanup-reserve invariants are OBSERVABLE rather than asserted indirectly.

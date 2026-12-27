@@ -223,7 +223,8 @@ static inline uint64_t tpm_t_rdtsc(void)
 struct tpm_t_wait {
     uint64_t left;       /* in TSC ticks, or in polls when armed without a rate */
     uint64_t poll;       /* what one poll takes of it */
-    uint64_t last;       /* the furthest the TSC got */
+    uint64_t last;       /* where the time is counted from */
+    uint64_t top;        /* the furthest the TSC got: `last`, but after a set-back */
     uint32_t still;      /* looks in a row at which it got no further */
     int      timed;      /* armed with a rate */
 };
@@ -291,7 +292,7 @@ static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms)
     w->timed = rate != 0;
     w->left = (uint64_t)ms * (rate ? rate : TPM_T_NOFREQ_ITERS_PER_MS);
     w->poll = rate ? (rate + TPM_T_NOFREQ_ITERS_PER_MS - 1u) / TPM_T_NOFREQ_ITERS_PER_MS : 1u;
-    w->last = tpm_t_rdtsc();
+    w->last = w->top = tpm_t_rdtsc();
     w->still = 0;
 }
 
@@ -305,14 +306,26 @@ static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
     }
 }
 
-/* What a look with the TSC at `now` takes. */
+/* Does the TSC tell what time has passed since the last look? */
+static int tpm_t_wait_told(const struct tpm_t_wait *w, uint64_t now)
+{
+    return w->timed && now > w->last && !mono_clock_source_stopped(MONO_SRC_TSC);
+}
+
+/* What a look with the TSC at `now` takes. Below where the TSC has been, the
+ * time may have been counted already: a TSC that runs on after a set-back gets
+ * there in small steps, and one that swings between two values in one, which
+ * counts for no more than the looks it took to see that it swings. */
 static uint64_t tpm_t_wait_used(const struct tpm_t_wait *w, uint64_t now)
 {
-    uint64_t least = w->poll / TPM_T_POLL_LEAST_PART;
+    uint64_t least = w->poll / TPM_T_POLL_LEAST_PART, most = w->poll * COUNTER_STILL_READS;
+    uint64_t again, used;
 
-    if (!w->timed || now <= w->last || mono_clock_source_stopped(MONO_SRC_TSC))
+    if (!tpm_t_wait_told(w, now))
         return w->poll;
-    return now - w->last > least ? now - w->last : least;
+    again = (now < w->top ? now : w->top) - w->last;
+    used = (again < most ? again : most) + (now > w->top ? now - w->top : 0);
+    return used > least ? used : least;
 }
 
 /* One look at the limit, with the TSC at `now`: 1 while the wait may go on. A
@@ -325,6 +338,8 @@ static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
     if (now > w->last || ++w->still >= COUNTER_STILL_READS) {
         w->last = now;
         w->still = 0;
+        if (now > w->top)
+            w->top = now;
     }
     if (w->left < used) {
         w->left = 0;
@@ -988,14 +1003,22 @@ static void tpm_t_budget_arm(uint32_t ms)
  * value it had BEFORE. Checking the deadline makes the latch a cache rather
  * than the authority, and closes the window where an ordinary command started
  * after its budget had elapsed. */
-static int tpm_t_budget_spent(void)
+static int tpm_t_budget_spent_at(uint64_t now)
 {
     if (!s_budget_active)
         return 0;
     if (s_budget_expired)
         return 1;
-    /* What the next look would find. A pure query: it takes nothing. */
-    return s_budget.left < tpm_t_wait_used(&s_budget, tpm_t_rdtsc());
+    /* Time that is seen here is taken here: the TSC may be refused before the
+     * next look. Nothing was polled, so without a TSC nothing is taken. */
+    if (tpm_t_wait_told(&s_budget, now))
+        return !tpm_t_wait_look(&s_budget, now);
+    return s_budget.left < s_budget.poll;
+}
+
+static int tpm_t_budget_spent(void)
+{
+    return tpm_t_budget_spent_at(tpm_t_rdtsc());
 }
 
 static int tpm_t_seq_begin(uint32_t budget_ms)
@@ -1684,7 +1707,7 @@ void tpm_transport_init(void)
 /* A limit of `ms` at a TSC of 1 GHz, which stands at `last`. */
 static struct tpm_t_wait tpm_t_test_limit(uint32_t ms, uint64_t last)
 {
-    struct tpm_t_wait w = { (uint64_t)ms * 1000000u, 1000000u / TPM_T_NOFREQ_ITERS_PER_MS, last, 0, 1 };
+    struct tpm_t_wait w = { (uint64_t)ms * 1000000u, 1000000u / TPM_T_NOFREQ_ITERS_PER_MS, last, last, 0, 1 };
 
     return w;
 }
@@ -1705,20 +1728,23 @@ uint32_t tpm_t_test_wait_looks(uint32_t ms, uint32_t budget_ms, uint64_t (*now)(
     return n;
 }
 
-/* Is a budget whose time has passed since the last look spent? */
-int tpm_t_test_late_budget_spent(void)
+/* A budget of 1 ms is asked at `now` ns whether it is spent; the polls that are
+ * left if the TSC is refused then. */
+uint32_t tpm_t_test_budget_polls(uint64_t now)
 {
     struct tpm_t_wait budget = s_budget;
     int active = s_budget_active, expired = s_budget_expired, spent;
+    uint32_t polls;
 
     s_budget = tpm_t_test_limit(1u, 0);
     s_budget_active = 1;
     s_budget_expired = 0;
-    spent = tpm_t_budget_spent();
+    spent = tpm_t_budget_spent_at(now);
+    polls = spent ? 0 : (uint32_t)(s_budget.left / s_budget.poll);
     s_budget = budget;
     s_budget_active = active;
     s_budget_expired = expired;
-    return spent;
+    return polls;
 }
 
 struct tpm_t_test_state tpm_t_test_install(const struct tpm_t_io *io,
@@ -1814,7 +1840,7 @@ void tpm_t_test_budget_iters(uint64_t iters)
     uint64_t irqf;
     spin_lock_irqsave(&s_state_lock, &irqf);
     s_budget_active = iters ? 1 : 0;
-    s_budget = (struct tpm_t_wait){ iters, 1u, 0, 0, 0 };
+    s_budget = (struct tpm_t_wait){ iters, 1u, 0, 0, 0, 0 };
     spin_unlock_irqrestore(&s_state_lock, irqf);
 }
 
