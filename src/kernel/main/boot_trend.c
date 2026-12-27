@@ -264,6 +264,12 @@ void boot_trend_publish_json(void)
         }
     }
 
+    /* Asked again once this boot's times are made: the tick may refuse the TSC meanwhile. */
+    if (!boot_perf_timed()) {
+        klog(LOG_INFO, "boot_trend", "no trusted times this boot; the file stays as it is");
+        return;
+    }
+
     /* Separate input + output buffers, each at full BOOT_TREND_BUF_SIZE.
      * Splitting one allocation into halves caps each at 8 KiB and
      * silently truncates once the 16-boot ring fills up. */

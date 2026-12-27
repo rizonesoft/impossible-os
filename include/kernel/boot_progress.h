@@ -50,8 +50,7 @@ typedef struct {
  * forwards to boot_splash_status() if splash is active. */
 void boot_stage_report(boot_stage_t stage, const char *msg);
 
-/* Returns milliseconds since BOOT_STAGE_KERNEL_ENTRY was reported.
- * Returns 0 if TSC frequency is unknown or kernel entry not yet reported. */
+/* Milliseconds since the first boot step; 0 before it and without a trusted TSC. */
 uint32_t boot_get_elapsed_ms(void);
 
 /* Get the stage history array. *out_count = number of valid entries (<=32). */

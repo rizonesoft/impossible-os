@@ -127,6 +127,15 @@ int boot_ms_between(uint64_t earlier, uint64_t later, uint32_t *ms)
                       earlier, later, ms);
 }
 
+uint32_t boot_ms_since_start(uint64_t now)
+{
+    uint32_t ms = 0;
+
+    if (s_step_count != 0)
+        (void)boot_ms_between(s_steps[0].tsc, now, &ms);
+    return ms;
+}
+
 /* A TSC that was refused has stood still or swung for part of this boot, so none
  * of the times it stamped are shown, compared or kept as the next boot's measure. */
 int boot_perf_timed(void)

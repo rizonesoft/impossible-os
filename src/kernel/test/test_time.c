@@ -675,6 +675,10 @@ static void test_boot_times_all_or_none(void)
         return;
     }
     TEST_ASSERT(boot_perf_times(t, boot_perf_timed) != 0u, "a trusted one gives them all");
+    i = boot_get_elapsed_ms();
+    TEST_ASSERT(i != 0u, "the time since the first step runs without a named stage");
+    sleep_ms(5u);
+    TEST_ASSERT(boot_ms_span(i, boot_get_elapsed_ms(), &ms) && ms >= 4u, "so a driver that takes 5 ms shows it");
     TEST_ASSERT_EQ(loader_times_found(3000u), 4u, "and those of the loader");
     TEST_ASSERT_EQ(loader_times_found(1999u), 0u, "but not with a stage that went back");
     TEST_ASSERT(boot_timing_test_step(last), "room for one more step");

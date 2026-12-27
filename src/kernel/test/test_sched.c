@@ -1826,6 +1826,14 @@ static void ktimer_dpc_routine(struct _KDPC *dpc, void *ctx, void *a1, void *a2)
     (void)dpc; (void)ctx; (void)a1; (void)a2;
 }
 
+/* One scan, and how often it fired `t`: a timer of the system may be due at the same tick. */
+static uint32_t ktimer_expire_counting(kernel_timer_t *t)
+{
+    (void)ktimer_test_watch(t);
+    (void)ktimer_expire_current_cpu();
+    return ktimer_test_watch((kernel_timer_t *)0);
+}
+
 /* Test: KeInitializeTimer field defaults. */
 static void test_ktimer_init_fields(void)
 {
@@ -1872,18 +1880,20 @@ static void test_ktimer_set_cancel(void)
  * Drives expiry deterministically (due == now) instead of waiting for ticks. */
 static void test_ktimer_single_shot_fires(void)
 {
-    kernel_timer_t t;
+    kernel_timer_t t, other;
     KDPC dpc;
     KIRQL old;
     uint32_t fired, queued_after, active_after;
     void *arg1_after, *arg2_after;
 
+    KeInitializeTimer(&other);
     KeInitializeTimer(&t);
     KeInitializeDpc(&dpc, ktimer_dpc_routine, (void *)0);
 
     KeRaiseIrql(HIGH_LEVEL, &old);
+    KeSetTimerEx(&other, system_get_ticks(), 0, (KDPC *)0);   /* due in the same scan */
     KeSetTimerEx(&t, system_get_ticks(), 0, &dpc);   /* due now */
-    fired        = ktimer_expire_current_cpu();
+    fired        = ktimer_expire_counting(&t);
     queued_after = dpc.queued;
     active_after = t.active;
     arg1_after   = dpc.system_arg1;                   /* must be the timer */
@@ -1914,7 +1924,7 @@ static void test_ktimer_periodic_rearm(void)
     KeRaiseIrql(HIGH_LEVEL, &old);
     now          = system_get_ticks();
     KeSetTimerEx(&t, now, 5, &dpc);   /* due now, 5-tick period */
-    fired        = ktimer_expire_current_cpu();
+    fired        = ktimer_expire_counting(&t);
     active_after = t.active;
     due_after    = t.due_time_ticks;
     KeRemoveQueueDpc(&dpc);
@@ -1937,7 +1947,7 @@ static void test_ktimer_null_dpc_fires(void)
 
     KeRaiseIrql(HIGH_LEVEL, &old);
     KeSetTimerEx(&t, system_get_ticks(), 0, (KDPC *)0);  /* due now, no DPC */
-    fired        = ktimer_expire_current_cpu();
+    fired        = ktimer_expire_counting(&t);
     active_after = t.active;
     KeLowerIrql(old);
 
@@ -1959,7 +1969,7 @@ static void test_ktimer_future_no_fire(void)
 
     KeRaiseIrql(HIGH_LEVEL, &old);
     KeSetTimerEx(&t, system_get_ticks() + 1000000ull, 0, &dpc);  /* far future */
-    fired        = ktimer_expire_current_cpu();
+    fired        = ktimer_expire_counting(&t);
     queued_after = dpc.queued;
     active_after = t.active;
     KeCancelTimer(&t);                                /* clean up */
@@ -1987,7 +1997,7 @@ static void test_ktimer_rearm_replaces_dpc(void)
     KeRaiseIrql(HIGH_LEVEL, &old);
     KeSetTimerEx(&t, system_get_ticks() + 1000000ull, 0, &dpc_a);  /* future, DPC A */
     KeSetTimerEx(&t, system_get_ticks(), 0, &dpc_b);               /* re-arm due-now, DPC B */
-    fired        = ktimer_expire_current_cpu();
+    fired        = ktimer_expire_counting(&t);
     a_queued     = dpc_a.queued;
     b_queued     = dpc_b.queued;
     active_after = t.active;
@@ -2019,7 +2029,7 @@ static void test_ktimer_overdue_periodic_bounded(void)
     /* Far overdue with period 1: the old do/while would spin `now` times under
      * the lock; the O(1) re-arm advances once to now+1. */
     KeSetTimerEx(&t, (now > 100000ull) ? (now - 100000ull) : 0, 1, &dpc);
-    fired        = ktimer_expire_current_cpu();
+    fired        = ktimer_expire_counting(&t);
     active_after = t.active;
     due_after    = t.due_time_ticks;
     KeRemoveQueueDpc(&dpc);
@@ -2047,7 +2057,7 @@ static void test_ktimer_dpc_target_normalized(void)
 
     KeRaiseIrql(HIGH_LEVEL, &old);
     KeSetTimerEx(&t, system_get_ticks(), 0, &dpc);   /* due now */
-    fired            = ktimer_expire_current_cpu();
+    fired            = ktimer_expire_counting(&t);
     queued_cpu_after = dpc.queued_cpu;
     target_after     = dpc.cpu_target;               /* must be UNMUTATED */
     KeRemoveQueueDpc(&dpc);

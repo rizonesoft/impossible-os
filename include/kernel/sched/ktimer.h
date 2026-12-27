@@ -114,3 +114,8 @@ void ktimer_init_lists(void);
  * KeCancelTimer. Returns the number of timers fired. Caller is in ISR
  * context (interrupts already off). */
 uint32_t ktimer_expire_current_cpu(void);
+
+#ifdef KERNEL_TESTS
+/* Count how often `timer` fires from here on; returns the count of the one before. */
+uint32_t ktimer_test_watch(kernel_timer_t *timer);
+#endif

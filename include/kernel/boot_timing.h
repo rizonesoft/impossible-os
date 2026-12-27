@@ -83,6 +83,8 @@ int boot_ms_between(uint64_t earlier, uint64_t later, uint32_t *ms);
 /* The same at a rate of the caller, and for two times in ms. */
 int boot_ms_at(uint64_t hz, uint64_t earlier, uint64_t later, uint32_t *ms);
 int boot_ms_span(uint32_t earlier, uint32_t later, uint32_t *ms);
+/* From the first boot step to a reading of the TSC; 0 before that step and when there is no time. */
+uint32_t boot_ms_since_start(uint64_t now);
 
 /* The times of the loader's stages: all of them, or 0 when one went back or is missing. */
 struct boot_loader_times {

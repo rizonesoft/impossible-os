@@ -797,7 +797,7 @@ The boot reports times too, and each is made of two readings of the TSC. One fun
 | Comparison with the last boot, and saving it | Two saved times of the last boot                  | No comparison; the saved times stay                        |
 | Stages of the loader                         | The end of each from its begin                    | None of them is shown                                      |
 | Step 0 on the timeline                       | The first step from the start of the loader       | The records say unreliable                                 |
-| Named stages, on the serial port             | Now from the entry of the kernel                  | 0 ms                                                       |
+| Named stages, on the serial port             | Now from the first step                           | 0 ms                                                       |
 | Drivers of the disks                         | The end of a probe from its begin, both in ms     | 0 ms                                                       |
 | The stages on the screen                     | The end from the begin                            | No number                                                  |
 | Mouse, SMBIOS, calls of the firmware         | The end from the begin                            | 0 ms, 0 ms, no warning                                     |
@@ -1038,6 +1038,12 @@ What the limits need of that, on a TSC that runs and a host that does not pause.
   - P3, completion pass at `df480f708`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:772`
   - Recommendation: Make the record distinguish sampled combinations, dedicated boundary tests and hardware evidence. Add the missing 71 us control and explicit wrap-position coverage for the promised references, or identify separately recorded evidence for those claims.
   - Fixed: 71 us and the wrap of every reference that can wrap in a reading are tested, and each is seen to be crossed, and the text says what is a sample
+- [x] The time a disk driver takes was always 0 ms
+  - P2, performance pass at `3c4469a89`, `src/kernel/main/boot_progress.c:484-490`
+  - Fixed: the clock of the named stages started at a stage that nothing reports. It starts at the first boot step now, so the status file of the drivers shows when each began and how long it took.
+- [x] Without trusted times the trend file is not prepared either
+  - P3, performance pass at `3c4469a89`, `src/kernel/main/boot_trend.c:267-307`
+  - Fixed: the boot asks before it takes memory and reads the firmware's history, and once more when the times are made.
 
 ---
 

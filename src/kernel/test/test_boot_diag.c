@@ -299,12 +299,8 @@ static void test_boot_load_status(void)
 
     /* finish_ex stores the caller-measured duration as given, zero included: a
      * sub-millisecond probe must not inherit the time its dispatcher spent
-     * waiting on the rest of the group. STRUCTURAL PIN while the boot clock is
-     * not running (boot_get_elapsed_ms() stays 0 until the named-stage API
-     * records KERNEL_ENTRY): a "measure it here" fallback would also yield 0,
-     * so only the explicit non-zero case discriminates today. The start is
-     * rewound through the snapshot seam so the pin turns into a guard the
-     * moment the clock moves. */
+     * waiting on the rest of the group. The start is rewound to 0 through the
+     * snapshot seam, so a duration measured here would be the whole boot. */
     boot_load_status_test_restore(&empty);
     {
         int tz = boot_load_begin("fastprobe", BOOT_LOAD_CLASS_STORAGE);

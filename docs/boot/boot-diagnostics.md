@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/01-boot-platform/TODO-14-boot-diagnostics.md sources=include/kernel/boot_progress.h,src/kernel/main/boot_progress.c,include/kernel/panic.h,src/kernel/panic.c,include/kernel/boot_load_status.h,src/kernel/main/boot_load_status.c,src/kernel/main.c,src/kernel/main/boot_desktop.c,src/kernel/main/boot_version.c,src/kernel/test/test_boot_diag.c,include/kernel/boot_probe.h,src/kernel/main/boot_storage.c reviewed=2026-11-09 order=14 -->
+<!-- docs: covers=todo/01-boot-platform/TODO-14-boot-diagnostics.md sources=include/kernel/boot_progress.h,src/kernel/main/boot_progress.c,include/kernel/panic.h,src/kernel/panic.c,include/kernel/boot_load_status.h,src/kernel/main/boot_load_status.c,src/kernel/main.c,src/kernel/main/boot_desktop.c,src/kernel/main/boot_version.c,src/kernel/test/test_boot_diag.c,include/kernel/boot_probe.h,src/kernel/main/boot_storage.c reviewed=2026-12-27 order=14 -->
 # Boot Diagnostics
 
 ## What is it?
@@ -33,7 +33,7 @@ sequenceDiagram
 | Interface | Purpose |
 | --------- | ------- |
 | `boot_stage_report(stage, msg)` | Named-stage report: history, serial line, POST code, splash forward ([`boot_progress.c`](../../src/kernel/main/boot_progress.c)) |
-| `boot_get_elapsed_ms()` / `boot_stage_history_get()` | Milliseconds since kernel entry, and the stage history panic forensics read ([`boot_progress.h`](../../include/kernel/boot_progress.h)) |
+| `boot_get_elapsed_ms()` / `boot_stage_history_get()` | Milliseconds since the first boot step, and the stage history panic forensics read ([`boot_progress.h`](../../include/kernel/boot_progress.h)) |
 | `post_display16(code)` | Draws the four-digit POST code and writes port 0x80 ([`boot_progress.c`](../../src/kernel/main/boot_progress.c)) |
 | `boot_timeline_dump_json()` | Writes `boot-timeline.json` ([`boot_progress.c`](../../src/kernel/main/boot_progress.c)); format in [`boot-timeline.json` Wire Format](boot-timeline-schema.md) |
 | `panic_collect_evidence()` | Fault-time capture into `struct panic_evidence` at `0x80000` ([`panic.c`](../../src/kernel/panic.c), [`panic.h`](../../include/kernel/panic.h)) |
@@ -61,7 +61,7 @@ On every boot the top-right corner of the screen shows the current POST code unt
 - The panic-screen QR code has no code yet; it needs a larger QR encoder and phone-scan validation: [Panic QR Code](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#6-panic-qr-code-deferred----multi-version-qr-encoder-needs-segno-module-diff--phone-scan-validation-unavailable-in-the-autonomous-env-bootloader-v3-encoder-is-the-reuse-seed).
 - The multi-instance spinner pool is not in the tree: [System-Wide Multi-Instance Spinner](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#7-system-wide-multi-instance-spinner-deferred----desktop-polish-single-spinner-works).
 - The always-on vital-signs strip has no code yet: [Runtime Vital Signs Strip](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#8-runtime-vital-signs-strip-deferred----developer-tool-needs-scheduler-stats-first).
-- `boot_stage_report()` and `boot_progress_poll()` have no boot-path callers yet, so no `[+NNNms]` stage lines are printed and `boot_get_elapsed_ms()` stays 0, which leaves every `start=` and `dur=` value in `boot-load-status.txt` at 0: [Boot Progress Named-Stage API](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#2-boot-progress-named-stage-api).
+- `boot_stage_report()` and `boot_progress_poll()` have no boot-path callers yet, so no `[+NNNms]` stage lines are printed: [Boot Progress Named-Stage API](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#2-boot-progress-named-stage-api).
 - `klog` reads every numeric format argument as 64-bit regardless of its width: [klog Format-Width Contract](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#13-klog-format-width-contract-compiler-checked).
 - The anti-rollback terminal give-up leaves no durable cross-boot record: [Anti-Rollback Terminal Give-Up](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#15-anti-rollback-terminal-give-up-durable-record).
 - A panic during `boot_phase0()`, before the restore runs, still overwrites the previous boot's unread record: [Restore Panic Evidence Before Phase 0 Can Overwrite It](../../todo/01-boot-platform/TODO-14-boot-diagnostics.md#17-restore-panic-evidence-before-phase-0-can-overwrite-it).

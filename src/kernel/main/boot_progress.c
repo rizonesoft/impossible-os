@@ -48,9 +48,6 @@ static const stage_meta_t s_meta[BOOT_STAGE_COUNT] = {
 static boot_stage_entry_t s_history[BOOT_STAGE_HISTORY_MAX];
 static uint32_t           s_history_count;
 
-/* TSC at kernel entry -- used as elapsed-ms baseline */
-static uint64_t s_kernel_entry_tsc;
-
 /* ---- Inline TSC read ---------------------------------------------------- */
 
 static inline uint64_t rdtsc(void)
@@ -437,13 +434,8 @@ void boot_stage_report(boot_stage_t stage, const char *msg)
 
     m = &s_meta[stage];
 
-    /* Record kernel entry baseline */
-    if (stage == BOOT_STAGE_KERNEL_ENTRY)
-        s_kernel_entry_tsc = now;
-
     /* 0 when there is none: the line and the history have no other way to say so. */
-    if (s_kernel_entry_tsc > 0)
-        (void)boot_ms_between(s_kernel_entry_tsc, now, &elapsed);
+    elapsed = boot_ms_since_start(now);
 
     /* Record in stage history (drops when buffer full) */
     if (s_history_count < BOOT_STAGE_HISTORY_MAX) {
@@ -483,11 +475,7 @@ void boot_stage_report(boot_stage_t stage, const char *msg)
 
 uint32_t boot_get_elapsed_ms(void)
 {
-    uint32_t ms = 0;
-
-    if (s_kernel_entry_tsc != 0)
-        (void)boot_ms_between(s_kernel_entry_tsc, rdtsc(), &ms);
-    return ms;
+    return boot_ms_since_start(rdtsc());
 }
 
 const boot_stage_entry_t *boot_stage_history_get(uint32_t *out_count)

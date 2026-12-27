@@ -203,6 +203,25 @@ void KeSetTimerNs(kernel_timer_t *timer, uint64_t due_time_ns, KDPC *dpc)
     spin_unlock_irqrestore(KTIMER_LOCK(cpu), irq_flags);
 }
 
+#ifdef KERNEL_TESTS
+/* Both under the service CPU's KTIMER_LOCK. */
+static kernel_timer_t *s_test_watched;
+static uint32_t        s_test_fires;
+
+uint32_t ktimer_test_watch(kernel_timer_t *timer)
+{
+    uint64_t irq_flags;
+    uint32_t fires;
+
+    spin_lock_irqsave(KTIMER_LOCK(KTIMER_SERVICE_CPU), &irq_flags);
+    fires          = s_test_fires;
+    s_test_fires   = 0;
+    s_test_watched = timer;
+    spin_unlock_irqrestore(KTIMER_LOCK(KTIMER_SERVICE_CPU), irq_flags);
+    return fires;
+}
+#endif
+
 /* ---- ktimer_expire_current_cpu ------------------------------------------- */
 
 uint32_t ktimer_expire_current_cpu(void)
@@ -303,6 +322,10 @@ uint32_t ktimer_expire_current_cpu(void)
         if (!keep)
             t->active = 0;                    /* terminal publish (after queue) */
         fired++;
+#ifdef KERNEL_TESTS
+        if (t == s_test_watched)
+            s_test_fires++;
+#endif
     }
     spin_unlock_irqrestore(KTIMER_LOCK(cpu), irq_flags);
 
