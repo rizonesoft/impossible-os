@@ -170,8 +170,10 @@ static void emit_missing_capabilities(struct json_builder *jb)
 static void emit_perf_breaches(struct json_builder *jb)
 {
     const boot_timing_step_t *steps = (const boot_timing_step_t *)0;
-    uint32_t step_count = boot_timing_get_steps(&steps);
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    uint32_t step_count = boot_perf_times(times, boot_perf_timed);
 
+    (void)boot_timing_get_steps(&steps);
     jb_puts(jb, ",\"perf_breaches\":[");
     int first = 1;
 
@@ -185,9 +187,7 @@ static void emit_perf_breaches(struct json_builder *jb)
                 boot_perf_budget_lookup(steps[i].step);
             if (!b)
                 continue;
-            uint64_t delta_ticks = (steps[i + 1].tsc > steps[i].tsc)
-                                 ? steps[i + 1].tsc - steps[i].tsc : 0;
-            uint32_t elapsed_ms = boot_timing_tsc_delta_ms(delta_ticks);
+            uint32_t elapsed_ms = boot_perf_step_ms(times, i);
             enum boot_perf_budget_class cls =
                 boot_perf_budget_classify(elapsed_ms, b->target_ms);
             if (cls == BUDGET_OK)

@@ -46,19 +46,21 @@ static inline uint64_t rdtsc(void)
 
 uint32_t boot_timing_get_steps(const boot_timing_step_t **out)
 {
-    /* The internal struct is layout-compatible with boot_timing_step_t
-     * (same fields, possibly different order). Copy to a static array
-     * to guarantee the public layout. */
+    /* The raw TSC stays here, so nobody makes a time of it past boot_perf_times(). */
     static boot_timing_step_t s_pub[BOOT_TIMING_MAX_STEPS];
     uint32_t i;
     for (i = 0; i < s_step_count; i++) {
-        s_pub[i].tsc      = s_steps[i].tsc;
         s_pub[i].phase    = s_steps[i].phase;
         s_pub[i].postcode = s_steps[i].postcode;
         s_pub[i].step     = s_steps[i].step;
     }
     if (out) *out = s_pub;
     return s_step_count;
+}
+
+uint64_t boot_timing_first_tsc(void)
+{
+    return s_step_count ? s_steps[0].tsc : 0;
 }
 
 void boot_timing_record_step(uint8_t phase, const char *step, uint16_t postcode)
@@ -91,17 +93,23 @@ uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void))
     return 0;
 }
 
+uint32_t boot_perf_step_ms(const uint32_t *ms, uint32_t i)
+{
+    /* All ones is a step before the first one. */
+    return ms[i + 1u] > ms[i] && ms[i + 1u] != 0xFFFFFFFFu ? ms[i + 1u] - ms[i] : 0;
+}
+
 void boot_timing_print_steps(void)
 {
     uint32_t ms[BOOT_TIMING_MAX_STEPS];
     uint32_t n = boot_perf_times(ms, boot_perf_timed);
 
     if (!n) return;
-    klog(LOG_INFO, "BOOT", "--- Boot step timing (%u steps, base=step0) ---", n);
+    klog(LOG_INFO, "BOOT", "--- Boot step timing (%u steps, base=step0) ---", (uint64_t)n);
     for (uint32_t i = 0; i < n; i++) {
         klog(LOG_INFO, "BOOT", "  [PHASE%u] +%ums 0x%04x %s",
-             (uint32_t)s_steps[i].phase, ms[i],
-             (uint32_t)s_steps[i].postcode, s_steps[i].step);
+             (uint64_t)s_steps[i].phase, (uint64_t)ms[i],
+             (uint64_t)s_steps[i].postcode, s_steps[i].step);
     }
 }
 
@@ -299,7 +307,8 @@ void boot_timing_init(void)
 
     klog(LOG_INFO, "BOOT", "Bootloader: GOP %ums, Config %ums, "
          "Kernel Load %ums, ExitBS %ums, Total %ums",
-         gop_ms, conf_ms, kload_ms, exit_bs_ms, total_bl_ms);
+         (uint64_t)gop_ms, (uint64_t)conf_ms, (uint64_t)kload_ms, (uint64_t)exit_bs_ms,
+         (uint64_t)total_bl_ms);
 
     /* --- FPDT firmware phase timings (nanosecond-based) ---
      * Only print if the FPDT record passes sanity checks; VirtualBox EFI
@@ -313,7 +322,7 @@ void boot_timing_init(void)
 
         klog(LOG_INFO, "BOOT", "Firmware: Reset %ums, "
              "Loader Load @%ums, Loader Start @%ums",
-             fw_init_ms, loader_load_ms, loader_start_ms);
+             (uint64_t)fw_init_ms, (uint64_t)loader_load_ms, (uint64_t)loader_start_ms);
 
         /* Total firmware + bootloader time */
         uint64_t total_ns =
@@ -321,7 +330,7 @@ void boot_timing_init(void)
         uint32_t fw_total_ms = ns_to_ms(total_ns);
 
         klog(LOG_INFO, "BOOT", "Total: Firmware %ums + Bootloader %ums = %ums",
-             fw_total_ms, total_bl_ms, fw_total_ms + total_bl_ms);
+             (uint64_t)fw_total_ms, (uint64_t)total_bl_ms, (uint64_t)fw_total_ms + total_bl_ms);
     } else if (g_boot_info.timing.fpdt_available) {
         klog(LOG_WARN, "BOOT",
              "FPDT present but unreliable (zero/garbage record)");
@@ -424,7 +433,7 @@ void boot_timing_write_report(void)
     }
 
     vfs_close(file);
-    klog(LOG_INFO, "BOOT", "Boot profile: %u steps written", n);
+    klog(LOG_INFO, "BOOT", "Boot profile: %u steps written", (uint64_t)n);
 }
 
 /* ---- POST code history log ----------------------------------------------- */
@@ -712,13 +721,13 @@ void boot_perf_compare(void)
             if (prev_dur > 0 && cur_dur > prev_dur * 2) {
                 klog(LOG_WARN, "PERF",
                      "[PERF] WARNING: %s step regressed: %ums -> %ums (+%ums, %u%%)",
-                     name, (uint32_t)prev_dur, (uint32_t)cur_dur,
-                     (uint32_t)delta,
-                     (uint32_t)(cur_dur * 100 / prev_dur));
+                     name, (uint64_t)prev_dur, (uint64_t)cur_dur,
+                     (uint64_t)delta,
+                     (uint64_t)(cur_dur * 100 / prev_dur));
             } else if (delta > BOOT_PERF_ABS_REGRESS_MS) {
                 klog(LOG_WARN, "PERF",
                      "[PERF] WARNING: %s step regressed: %ums -> %ums (+%ums)",
-                     name, (uint32_t)prev_dur, (uint32_t)cur_dur, (uint32_t)delta);
+                     name, (uint64_t)prev_dur, (uint64_t)cur_dur, (uint64_t)delta);
             }
             break;
         }
@@ -830,8 +839,8 @@ void boot_perf_dump(void)
         char padded[20];
         pad_right(padded, s_steps[idx].step, 18);
         klog(LOG_INFO, "PERF", "  %s %5ums  %5ums  P%u",
-             padded, ms_vals[idx], durations[idx],
-             (uint32_t)s_steps[idx].phase);
+             padded, (uint64_t)ms_vals[idx], (uint64_t)durations[idx],
+             (uint64_t)s_steps[idx].phase);
     }
 
     boot_perf_budget_check();

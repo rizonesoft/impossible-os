@@ -45,7 +45,7 @@ const struct boot_phase_budget *boot_perf_budget_lookup(const char *step);
  * side effects, no halts. */
 void boot_perf_budget_check(void);
 
-/* Compare total boot time (steps[last].tsc - steps[0].tsc) against a
+/* Compare total boot time (first step to last) against a
  * 4-second total target. Same soft/hard cap thresholds as per-step.
  * Called from boot_perf_dump after boot_perf_budget_check. */
 void boot_perf_total_check(void);

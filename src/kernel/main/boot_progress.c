@@ -259,16 +259,10 @@ void boot_timeline_dump_json(void)
     struct vfs_node *f;
     uint8_t *buf;
     uint32_t pos = 0;
-    uint64_t freq, base;
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    uint64_t first = boot_timing_first_tsc();
 
-    count = boot_timing_get_steps(&steps);
-    if (count < 2) return;
-
-    freq = boot_timing_tsc_freq();
-    if (freq < 1000)
-        return;
-    (void)freq;  /* delta math now goes through boot_timing_tsc_delta_ms */
-    base = steps[0].tsc;
+    if (boot_timing_get_steps(&steps) < 2) return;
 
     buf = (uint8_t *)pmm_alloc_run(BOOT_TIMELINE_BUF_PAGES);
     if (!buf) return;
@@ -284,16 +278,23 @@ void boot_timeline_dump_json(void)
      * this, fallback boots looked like absolute timelines.  */
     uint32_t reset_anchor_ms = boot_timing_bl_entry_ms_since_reset();
     uint64_t bl_entry = g_boot_info.timing.bl_entry;
-    uint32_t step0_offset_ms = safe_tsc_delta_ms(steps[0].tsc, bl_entry);
+    uint32_t step0_offset_ms = safe_tsc_delta_ms(first, bl_entry);
     uint32_t tsc_anchor_ms = sat_add_u32(reset_anchor_ms, step0_offset_ms);
     /* TSC entries are absolute ms-since-reset only when the FPDT firmware
      * anchor AND the bootloader bl_entry sample are valid AND none of the
      * arithmetic saturated. step0_offset_ms == UINT32_MAX or the anchor
      * sum at UINT32_MAX both signal an overflowed base. */
     int tsc_unreliable = (reset_anchor_ms == 0) || (bl_entry == 0)
-                         || (steps[0].tsc < bl_entry)
+                         || (first < bl_entry)
                          || (step0_offset_ms == 0xFFFFFFFFu)
                          || (tsc_anchor_ms == 0xFFFFFFFFu);
+
+    /* Last, since it answers for every time made of the TSC up to here. */
+    count = boot_perf_times(times, boot_perf_timed);
+    if (count < 2) {
+        pmm_free_run(buf, BOOT_TIMELINE_BUF_PAGES);
+        return;
+    }
 
     /* Prepend up to 5 FPDT phase entries so the timeline starts at firmware
      * reset (or all-zero with unreliable=true on VirtualBox-style firmware
@@ -333,24 +334,19 @@ void boot_timeline_dump_json(void)
         if (pos + BOOT_TIMELINE_RECORD_MAX >= BOOT_TIMELINE_BUF_SIZE)
             goto close;
         /* Detect reverse-ordered TSC samples explicitly: silent clamping
-         * to 0 in safe_tsc_delta_ms() would otherwise emit a plausible
+         * to 0 in boot_perf_step_ms() would otherwise emit a plausible
          * `unreliable:false` record from corrupt timing data. Once a
          * reverse step is seen, this and every subsequent record is
          * stamped unreliable. */
-        if (steps[i].tsc < base) tsc_unreliable = 1;
-        if (i + 1 < count && steps[i + 1].tsc < steps[i].tsc)
+        if (i + 1 < count && (times[i + 1] < times[i] || times[i + 1] == 0xFFFFFFFFu))
             tsc_unreliable = 1;
-        uint32_t step_off = safe_tsc_delta_ms(steps[i].tsc, base);
+        uint32_t step_off = times[i];
         uint32_t start_ms = sat_add_u32(tsc_anchor_ms, step_off);
         uint32_t dur_ms = 0;
         if (i + 1 < count)
-            dur_ms = safe_tsc_delta_ms(steps[i + 1].tsc, steps[i].tsc);
-        /* Per-record saturation marks this and the rest unreliable.
-         * dur_ms saturation is the same class -- a forward TSC delta
-         * large enough to saturate is corrupt timing data, not a real
-         * boot duration. */
-        if (start_ms == 0xFFFFFFFFu || step_off == 0xFFFFFFFFu ||
-            dur_ms == 0xFFFFFFFFu)
+            dur_ms = boot_perf_step_ms(times, i);
+        /* Saturation marks this record and the rest unreliable. */
+        if (start_ms == 0xFFFFFFFFu || step_off == 0xFFFFFFFFu)
             tsc_unreliable = 1;
 
         /* Truncate step name to 32 chars max for JSON safety */

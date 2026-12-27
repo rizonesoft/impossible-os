@@ -5,6 +5,8 @@
 
 #include "kernel/test/test.h"
 #include "kernel/boot_trend.h"
+#include "kernel/boot_timing.h"
+#include "kernel/util/json_builder.h"
 
 static void test_median3_basic(void)
 {
@@ -49,8 +51,31 @@ static void test_growth_pct_threshold_boundary(void)
                    "100 -> 116 yields 16%% (warns)");
 }
 
+static int trend_refused(void) { return 0; }
+static int trend_trusted(void) { return 1; }
+
+/* A boot whose TSC was refused adds nothing: zeros would be the measure of the next ones. */
+static void test_trend_entry_needs_times(void)
+{
+    static char out[8192];
+    static const uint32_t ms[5] = { 0u, 40u, 30u, 0xFFFFFFFFu, 50u };
+    struct json_builder jb;
+
+    jb_init(&jb, out, sizeof(out));
+    TEST_ASSERT_EQ(boot_trend_emit_current(&jb, 7u, 8u, trend_refused), 0, "no entry without trusted times");
+    TEST_ASSERT_EQ(jb_pos(&jb), 0u, "and nothing written");
+    TEST_ASSERT_EQ(boot_trend_emit_current(&jb, 7u, 8u, trend_trusted), 1, "a boot with them has one");
+    TEST_ASSERT(jb_pos(&jb) > 0u && out[0] == '{', "of its steps");
+    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 0u), 40u, "a step lasts until the next one");
+    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 1u), 0u, "one that went back lasted no time");
+    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 2u), 0u, "nor does one before the first");
+    TEST_ASSERT_EQ(boot_perf_step_ms(ms, 3u), 0u, "nor the way back from it");
+}
+
 void test_register_boot_trend(void)
 {
+    test_suite_register_cat("Boot trend: no entry without trusted times",
+        test_trend_entry_needs_times, TEST_CAT_BOOT);
     test_suite_register_cat("Boot trend: median3 truth table",
         test_median3_basic, TEST_CAT_BOOT);
     test_suite_register_cat("Boot trend: growth-pct prior=0 returns 0",

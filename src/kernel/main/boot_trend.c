@@ -156,26 +156,28 @@ static void trend_check_regressions(struct cJSON *boots_arr)
     }
 }
 
-static void trend_emit_current_entry(struct json_builder *jb,
-                                      uint32_t boot_seq, uint32_t unix_time)
+int boot_trend_emit_current(struct json_builder *jb, uint32_t boot_seq, uint32_t unix_time,
+                            int (*timed)(void))
 {
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    uint32_t step_count = boot_perf_times(times, timed);
+
+    if (!step_count)
+        return 0;
     jb_putc(jb, '{');
     jb_puts(jb, "\"boot_seq\":");  jb_u32_dec(jb, boot_seq);
     jb_puts(jb, ",\"unix_time\":"); jb_u32_dec(jb, unix_time);
     jb_puts(jb, ",\"phase_durations_ms\":{");
 
     const boot_timing_step_t *steps = (const boot_timing_step_t *)0;
-    uint32_t step_count = boot_timing_get_steps(&steps);
+    (void)boot_timing_get_steps(&steps);
     int first = 1;
-    /* Mirrors boot_perf_budget_check + boot_health perf_breaches: for
-     * each step i (i+1 < step_count), elapsed = steps[i+1].tsc -
-     * steps[i].tsc, labeled with steps[i].step. */
+    /* Mirrors boot_perf_budget_check + boot_health perf_breaches: each step's
+     * name with the time from it to the next one. */
     for (uint32_t i = 0; i + 1 < step_count; i++) {
         const char *name = steps[i].step;
         if (!name) continue;
-        uint64_t delta_ticks = (steps[i + 1].tsc > steps[i].tsc)
-                             ? steps[i + 1].tsc - steps[i].tsc : 0;
-        uint32_t elapsed_ms = boot_timing_tsc_delta_ms(delta_ticks);
+        uint32_t elapsed_ms = boot_perf_step_ms(times, i);
         if (!first) jb_putc(jb, ',');
         first = 0;
         jb_str(jb, name);
@@ -183,6 +185,7 @@ static void trend_emit_current_entry(struct json_builder *jb,
         jb_u32_dec(jb, elapsed_ms);
     }
     jb_puts(jb, "}}");
+    return 1;
 }
 
 /* Probe whether a parsed boots[] entry has the required fields without
@@ -332,7 +335,13 @@ void boot_trend_publish_json(void)
 
     jb_putc(&jb, '{');
     jb_puts(&jb, "\"schema_version\":1,\"boots\":[");
-    trend_emit_current_entry(&jb, cur_seq, cur_unix);
+    if (!boot_trend_emit_current(&jb, cur_seq, cur_unix, boot_perf_timed)) {
+        klog(LOG_INFO, "boot_trend", "no trusted times this boot; the file stays as it is");
+        if (root) json_free(root);
+        pmm_free_run(buf, BOOT_TREND_BUF_PAGES);
+        pmm_free_run(out_buf, BOOT_TREND_BUF_PAGES);
+        return;
+    }
 
     uint32_t kept = 1;
     if (existing_valid && boots_arr) {

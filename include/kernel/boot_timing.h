@@ -40,14 +40,16 @@ void boot_postcode_write_log(void);
 
 /* Step entry for debug bar rendering */
 typedef struct {
-    uint64_t    tsc;
     uint8_t     phase;
     uint16_t    postcode;
     const char *step;
-} boot_timing_step_t;
+} boot_timing_step_t;           /* its time comes from boot_perf_times() alone */
 
 /* Get the recorded step array. Returns count. */
 uint32_t boot_timing_get_steps(const boot_timing_step_t **out);
+
+/* The TSC at the first step, 0 before there is one. */
+uint64_t boot_timing_first_tsc(void);
 
 /* ---- FPDT + TSC normalization (firmware + bootloader unified timeline) ---- */
 
@@ -163,6 +165,9 @@ int boot_perf_timed(void);
  * `timed` (boot_perf_timed, asked after the last one) says that the TSC was refused:
  * it may be at any time, and a time made after that is 0. */
 uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void));
+
+/* From step `i` to the next in those times; 0 when the next one is not after it. */
+uint32_t boot_perf_step_ms(const uint32_t *ms, uint32_t i);
 
 /* Compare current boot timings against previous and log regressions.
  * Call after boot_timing_print_steps() when all timings are finalized. */

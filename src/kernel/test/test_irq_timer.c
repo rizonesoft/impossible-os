@@ -1068,6 +1068,7 @@ static void test_lapic_calibration_limits(void)
     static const uint32_t slow_us[] = { 40u, 71u, 75u, 100u, 1000u };
     struct cal_sim s;
     uint32_t m, i;
+    uint32_t wrapped = 0;
     int none = 1, wrap = 1, slow = 1, slower = 1, late = 1;
 
     for (m = 0; m < 300u; m++) {
@@ -1076,13 +1077,18 @@ static void test_lapic_calibration_limits(void)
         wrap &= sim_rate_right(&s) && s.readings == 5u;
     }
     for (m = 0; m < SIM_REFS * SIM_LAPICS; m++) {
-        /* Each reference that wraps, at 60 places of the first 30 ms. */
+        /* Each reference that wraps, at 60 places of the 15 ms that five readings take
+         * at least. The PIT starts anew at every reading and never does. */
         for (i = 1; i <= 60u; i++) {
+            uint64_t at;
+
             s = sim_machine(m);
-            if (s.ref_mask > 0xFFFFFFFFull)
+            if (s.ref_mask > 0xFFFFFFFFull || s.pit)
                 break;
-            s.now = (s.ref_mask + 1u) * 1000000000ull / s.ref_hz - i * 500000u;
-            wrap &= sim_rate_right(&s);
+            at = (s.ref_mask + 1u) * 1000000000ull / s.ref_hz;
+            s.now = at - i * 250000u;
+            wrap &= sim_rate_right(&s) && s.now > at && s.readings == 5u;
+            wrapped++;
         }
         s = sim_machine(m);
         s.read_ns = s.ref_regs == 1u ? 70000u : 35000u;
@@ -1114,6 +1120,7 @@ static void test_lapic_calibration_limits(void)
     s.read_ns = 70000u;
     slow &= sim_rate_right(&s);
     TEST_ASSERT(wrap, "a wrap anywhere in a reading is counted through");
+    TEST_ASSERT_EQ(wrapped, 4u * SIM_LAPICS * 60u, "by the 32-bit HPET and all three PM timers");
     TEST_ASSERT(slow, "registers of 70 us give the rate, a reference of 35 us where a read takes three");
     s = sim_machine(5u);
     s.read_ns = 100u;
