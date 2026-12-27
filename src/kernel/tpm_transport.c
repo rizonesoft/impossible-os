@@ -1177,12 +1177,21 @@ static int tpm_t_seq_claim(tpm2_seq_t seq)
     return rc;
 }
 
-/* The time a budget was put aside is not its own: work and cleanup each have
- * their time, and a sequence lasts no longer than both together. */
-static void tpm_t_budget_resume(void)
+/* Work and cleanup each have their time, and a sequence lasts no longer than
+ * both together. One reading parts them: the budget in use pays up to it, and
+ * the next one from it on. */
+static uint64_t tpm_t_budget_pay(void)
 {
     uint64_t now = tpm_t_rdtsc();
+    int trusted = tpm_t_trusted();
 
+    if (s_budget_active && tpm_t_wait_told(&s_budget, now, trusted))
+        (void)tpm_t_wait_look(&s_budget, now, trusted);
+    return now;
+}
+
+static void tpm_t_budget_resume(uint64_t now)
+{
     if (now > s_budget.last)
         s_budget.last = now;
 }
@@ -1200,6 +1209,8 @@ struct tpm_t_budget_state {
  * so N retries debit one allowance instead of taking N fresh reserves. */
 static void tpm_t_cleanup_enter(struct tpm_t_budget_state *work)
 {
+    uint64_t now = tpm_t_budget_pay();
+
     *work = (struct tpm_t_budget_state){ s_budget, s_budget_active, s_budget_expired };
     if (!s_seq_cleanup_armed) {
         tpm_t_budget_arm(s_seq_cleanup_ms);
@@ -1208,19 +1219,21 @@ static void tpm_t_cleanup_enter(struct tpm_t_budget_state *work)
         s_budget_active  = 1;
         s_budget         = s_cleanup;
         s_budget_expired = s_cleanup_expired;
-        tpm_t_budget_resume();
+        tpm_t_budget_resume(now);
     }
 }
 
 /* Keep what this attempt left of the cleanup allowance, for the next one. */
 static void tpm_t_cleanup_leave(const struct tpm_t_budget_state *work)
 {
+    uint64_t now = tpm_t_budget_pay();
+
     s_cleanup         = s_budget;
     s_cleanup_expired = s_budget_expired;
     s_budget         = work->budget;
     s_budget_active  = work->active;
     s_budget_expired = work->expired;
-    tpm_t_budget_resume();
+    tpm_t_budget_resume(now);
 }
 
 static void tpm_t_seq_release(void)
@@ -1759,6 +1772,8 @@ void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms
         s_seq_cleanup_armed = 0;
         tpm_t_budget_arm(kind == TPM_T_TEST_CLEANUP ? 100u * ms : ms);
         do {
+            if (kind != TPM_T_TEST_CLEANUP)
+                clock->idle();
             tpm_t_cleanup_enter(&work);
             if (kind != TPM_T_TEST_CLEANUP) {
                 clock->aside();
@@ -1770,6 +1785,8 @@ void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms
                 tpm_t_test_command(ms / 2u);
             spent |= s_budget_expired;
             if (kind == TPM_T_TEST_CLEANUP) {
+                if (!spent)     /* what comes after the end is not of the wait */
+                    clock->idle();
                 tpm_t_cleanup_leave(&work);
                 clock->aside();
             }

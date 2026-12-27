@@ -1024,11 +1024,11 @@ static const struct { uint32_t least, most; } s_wait_error[CLK_COUNT] = {   /* %
 };
 #define WAIT_MS   2u
 #define WAIT_NS   (WAIT_MS * 1000000u)
-#define WAIT_IDLE (WAIT_NS / 5u)
+#define WAIT_IDLE (WAIT_NS / 20u)
 static struct {
     int clock, refuse, kind;
     uint32_t mhz;
-    int refused, idled, event, upper;
+    int refused, idled, asides, event, upper;
     uint32_t reads;
     uint64_t value, high;    /* the last reading, and the furthest before it */
     uint64_t polled;     /* ns of looks */
@@ -1109,7 +1109,8 @@ static uint64_t sim_rate(void)
 
 static void sim_idle(void)
 {
-    s_sim.idled = 1;
+    /* So the refusal finds the check in a sequence, and the swap in a cleanup. */
+    s_sim.idled |= s_sim.kind != TPM_T_TEST_SEQUENCE || s_sim.asides;
     s_sim.idle += WAIT_IDLE;
     s_sim.passed += WAIT_IDLE;
 }
@@ -1117,7 +1118,7 @@ static void sim_idle(void)
 /* 60% of the time asked for. */
 static void sim_aside(void)
 {
-    s_sim.idled = 1;
+    s_sim.asides = 1;
     s_sim.passed += WAIT_NS / 5u * 3u;
 }
 

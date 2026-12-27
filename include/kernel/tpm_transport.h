@@ -365,7 +365,8 @@ void tpm_t_test_restore(struct tpm_t_test_state st);
 /* A clock in place of the TSC, and one wait for a TPM that never answers: a
  * command of `ms`; commands of half of it under one budget of `ms`, with a
  * cleanup before each; or the same under a cleanup allowance, with work after
- * each. `idle` passes time that the budget pays for, `aside` time it does not. */
+ * each. `idle` passes time that the budget pays for, before and after the swap,
+ * `aside` time it does not. */
 struct tpm_t_test_clock {
     uint64_t (*now)(void);
     uint64_t (*rate)(void);      /* ticks a ms, 0 once refused */
