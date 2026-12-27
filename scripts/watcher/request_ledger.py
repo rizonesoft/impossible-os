@@ -20,6 +20,7 @@ A request that is still open or taken is followed whatever its age; --since leav
   request_ledger.py --stale                           what needs a follow-up, one line each, nothing when all is well
 """
 import argparse
+import concurrent.futures
 import datetime
 import functools
 import json
@@ -210,21 +211,26 @@ def ledger(base, since, store=None):
 
 
 def stale(reqs, now, view=inbox):
-    views = {}
+    def hours(stamp):
+        return (now - datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() / 3600
+
+    def unread(r):
+        return r["served"] and r["stage"] == "delivered" and hours(r["sent"]) > OPEN_H
+
+    # One helio start for each lane, a few beside each other: 35 in a row took most of the recorder's minute on a busy PC,
+    # and twice on 2026-12-27 the check ended with no answer.
+    lanes = sorted({r["to"] for r in reqs if unread(r)})
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        views = dict(zip(lanes, pool.map(view, lanes)))
 
     def hidden(r):
         """Whether the lane's own inbox leaves the request out: old notes fill the view, and its session never sees it."""
-        if r["to"] not in views:
-            views[r["to"]] = view(r["to"])
         return views[r["to"]] is not None and r["id"] not in views[r["to"]]
-
-    def hours(stamp):
-        return (now - datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() / 3600
     for r in reqs:
         what = f"{r['to']}: {r['subject'][:70]} ({r['id']})"
         if r["state"] in ("open", "taken") and not r["served"]:
             yield f"no repository has the lane it was sent to, so nobody will read it: {what}"
-        elif r["stage"] == "delivered" and hours(r["sent"]) > OPEN_H:
+        elif unread(r):
             yield f"unread {hours(r['sent']):.0f} h{', and its inbox does not show it behind old notes' if hidden(r) else ''}: {what}"
         elif r["stage"] == "shipped":
             yield f"its row shipped and it was never closed: {what}"

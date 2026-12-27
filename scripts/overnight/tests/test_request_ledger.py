@@ -4,6 +4,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -261,3 +262,16 @@ def test_a_roadmap_file_that_names_no_followed_request_is_not_taken_apart(world,
 
 def test_an_id_is_found_at_a_line_start_and_never_inside_a_longer_number():
     assert rl.ID.findall(f"{ID}\n({ID}) 9{ID} x{ID} {ID}0") == [ID, ID]
+
+
+def test_the_inboxes_are_asked_beside_each_other():
+    """35 helio starts in a row outlasted the recorder's minute on a busy PC, and the check gave no answer (2026-12-27)."""
+    both = threading.Barrier(2, timeout=10)            # passes only while two views are open at the same time
+
+    def view(lane):
+        both.wait()
+        return ID if lane == "impossible/a" else "| old notes only"
+
+    reqs = [{"id": ID, "to": lane, "subject": "a symbol", "sent": "2026-12-16T12:00:00Z", "state": "open", "stage": "delivered",
+             "served": True} for lane in ("impossible/a", "impossible/b")]
+    assert ["does not show it" in line for line in rl.stale(reqs, NOW, view)] == [False, True]
