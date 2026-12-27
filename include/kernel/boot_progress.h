@@ -82,7 +82,7 @@ void boot_progress_poll(void);
  * so consumers cannot mistake fallback for absolute time).
  * Contract pinned by 01-boot-platform/TODO-04 firmware-table-platform-inventory
  * (item: "Export JSON to X:\Perf\boot-timeline.json"). */
-void boot_timeline_dump_json(void);
+uint32_t boot_timeline_dump_json(void);
 
 /* Render 4-digit hex POST code at native 8 px scale in top-right corner.
  * Writes I/O port 0x80 (high byte) for hardware POST cards.

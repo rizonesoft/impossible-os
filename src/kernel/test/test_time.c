@@ -14,6 +14,12 @@
 #include "kernel/test/klog_suppress.h"
 #include "kernel/time/mono_clock.h"
 #include "kernel/boot_timing.h"
+#include "kernel/boot_perf_budget.h"
+#include "kernel/boot_progress.h"
+#include "kernel/boot_health.h"
+#include "kernel/boot_trend.h"
+#include "kernel/boot_info.h"
+#include "kernel/util/json_builder.h"
 #include "kernel/time/timer_resolution.h"
 #include "kernel/sched/task.h"
 #include "kernel/sched/dpc.h"
@@ -603,26 +609,111 @@ static int refused_meanwhile(void)
     return boot_perf_timed();
 }
 
+/* How many of the readers of a boot step's time found one: each returns the steps that it had. */
+static uint32_t boot_time_readers(void)
+{
+    static char out[2048];
+    boot_step_time_t t[BOOT_TIMING_MAX_STEPS];
+    struct json_builder jb;
+    uint32_t found = 0;
+
+    found += boot_perf_times(t, boot_perf_timed) != 0u;
+    found += boot_timing_print_steps() != 0u;
+    found += boot_timing_write_report() != 0u;
+    found += boot_perf_dump() != 0u;
+    found += boot_perf_budget_check() != 0u;
+    found += boot_perf_total_check() != 0u;
+    found += boot_perf_compare() != 0u;
+    found += boot_perf_save() != 0u;
+    found += boot_timeline_dump_json() != 0u;
+    jb_init(&jb, out, sizeof(out));
+    found += boot_health_emit_breaches(&jb) != 0u;
+    jb_init(&jb, out, sizeof(out));
+    found += boot_trend_emit_current(&jb, 1u, 2u, boot_perf_timed) != 0;
+    return found;
+}
+
+/* The loader's stages with one reading set to `to`: every one of them must matter. */
+static uint32_t loader_times_found(uint64_t to)
+{
+    __typeof__(g_boot_info.timing) *t = &g_boot_info.timing, had = *t;
+    uint64_t *ends[] = { &t->gop_end, &t->conf_end, &t->kernel_load_end, &t->kernel_jump };
+    struct boot_loader_times lt;
+    uint32_t i, found = 0;
+
+    for (i = 0; i < 4u; i++) {
+        t->bl_entry = 1000u;
+        t->gop_start = t->conf_start = t->kernel_load_start = t->exit_bs = 2000u;
+        t->gop_end = t->conf_end = t->kernel_load_end = t->kernel_jump = 3000u;
+        *ends[i] = to;
+        found += boot_loader_times(&lt) != 0;
+    }
+    *t = had;
+    return found;
+}
+
+/* A TSC that went back, wrapped or was refused gives no reader a time. */
 static void test_boot_times_all_or_none(void)
 {
-    uint32_t ms[BOOT_TIMING_MAX_STEPS];
+    boot_step_time_t t[BOOT_TIMING_MAX_STEPS];
     int had = mono_clock_source_stopped(MONO_SRC_TSC);
-    uint32_t n, some = 0, i;
+    uint32_t n, some = 0, i, ms;
+    uint64_t last = boot_timing_test_last();
 
-    memset(ms, 0xFF, sizeof(ms));
-    n = boot_perf_times(ms, refused_meanwhile);
+    memset(t, 0xFF, sizeof(t));
+    n = boot_perf_times(t, refused_meanwhile);
+    TEST_ASSERT_EQ(boot_time_readers(), 0u, "no reader has a time of a refused TSC");
+    TEST_ASSERT_EQ(boot_get_elapsed_ms() + (uint32_t)boot_ms_between(1u, 2u, &ms), 0u, "nor the time since the entry");
+    TEST_ASSERT_EQ(loader_times_found(3000u), 0u, "nor the loader's stages");
     mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
     for (i = 0; i < BOOT_TIMING_MAX_STEPS; i++)
-        some |= ms[i];
+        some |= t[i].at_ms | t[i].took_ms;
     TEST_ASSERT_EQ(n, 0u, "a TSC refused while the times are made gives none to save");
     TEST_ASSERT_EQ(some, 0u, "nor some of them");
-    if (boot_perf_timed())
-    {
-        TEST_ASSERT(boot_perf_times(ms, boot_perf_timed) != 0u, "a trusted one gives them all");
-        TEST_ASSERT_EQ(boot_timing_test_step_back(0u), 1, "a step at the time of the last is no step back");
-        TEST_ASSERT_EQ(boot_timing_test_step_back(1u), 0, "one tick back and there are none");
-        TEST_ASSERT(boot_perf_timed(), "for that step alone");
+    if (!boot_perf_timed()) {
+        TEST_SKIP("no trusted TSC on this machine");
+        return;
     }
+    TEST_ASSERT(boot_perf_times(t, boot_perf_timed) != 0u, "a trusted one gives them all");
+    TEST_ASSERT_EQ(loader_times_found(3000u), 4u, "and those of the loader");
+    TEST_ASSERT_EQ(loader_times_found(1999u), 0u, "but not with a stage that went back");
+    TEST_ASSERT(boot_timing_test_step(last), "room for one more step");
+    n = boot_perf_times(t, boot_perf_timed);
+    boot_timing_test_unstep();
+    TEST_ASSERT(n != 0u, "a step at the time of the last is no step back");
+    TEST_ASSERT(boot_timing_test_step(last - 1u), "room for a step back");
+    some = boot_time_readers();
+    boot_timing_test_unstep();
+    TEST_ASSERT_EQ(some, 0u, "one tick back and no reader has a time");
+    TEST_ASSERT(boot_timing_test_step(5u), "room for a wrap");
+    some = boot_time_readers();
+    boot_timing_test_unstep();
+    TEST_ASSERT_EQ(some, 0u, "nor after a wrap");
+    TEST_ASSERT(boot_perf_times(t, boot_perf_timed) != 0u, "for those steps alone");
+}
+
+/* The one function that makes a time of two readings, at its edges. */
+static void test_boot_ms_between(void)
+{
+    uint32_t ms = 9u;
+
+    TEST_ASSERT_EQ(boot_ms_at(1000000u, 5000u, 7999u, &ms), 1, "a later reading gives a time");
+    TEST_ASSERT_EQ(ms, 2u, "in whole ms");
+    TEST_ASSERT_EQ(boot_ms_at(1000000u, 5000u, 5000u, &ms), 1, "the same reading twice too");
+    TEST_ASSERT_EQ(ms, 0u, "of 0 ms");
+    ms = 9u;
+    TEST_ASSERT_EQ(boot_ms_at(1000000u, 5000u, 4999u, &ms), 0, "one tick back is no time");
+    TEST_ASSERT_EQ(ms, 0u, "and leaves none");
+    TEST_ASSERT_EQ(boot_ms_at(1000000u, ~0ull, 5u, &ms), 0, "nor is a wrap");
+    TEST_ASSERT_EQ(boot_ms_at(0u, 1u, 2u, &ms), 0, "nor one with no rate");
+    TEST_ASSERT_EQ(boot_ms_at(999u, 1u, 2u, &ms), 0, "or under 1 kHz");
+    TEST_ASSERT_EQ(boot_ms_at(1000u, 0u, 0xFFFFFFFFull, &ms), 1, "the longest that fits");
+    TEST_ASSERT_EQ(ms, 0xFFFFFFFFu, "is right");
+    TEST_ASSERT_EQ(boot_ms_at(1000u, 0u, 0x100000000ull, &ms), 0, "one more does not fit");
+    TEST_ASSERT_EQ(boot_ms_at(1000u, 0u, ~0ull, &ms), 0, "nor the longest of all");
+    TEST_ASSERT_EQ(boot_ms_span(30u, 40u, &ms), 1, "two times in ms");
+    TEST_ASSERT_EQ(ms, 10u, "have one between them");
+    TEST_ASSERT_EQ(boot_ms_span(40u, 30u, &ms) + (int)ms, 0, "unless the later is less");
 }
 
 /* A PM timer that stops during calibration is out of the waits at once, not
@@ -650,7 +741,7 @@ static void test_mono_dead_counter_not_waited_on(void)
     had = mono_clock_source_stopped(MONO_SRC_TSC);
     mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
     rate = boot_timing_tsc_freq();
-    synced = boot_perf_timed() || boot_timing_tsc_delta_ms(1ull << 40) != 0u;
+    synced = boot_perf_timed() || boot_get_elapsed_ms() != 0u;
     mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
     TEST_ASSERT_EQ(rate, 0u, "a refused TSC has no rate, so no wait counts its cycles");
     TEST_ASSERT_EQ(synced, 0, "and no boot step it stamped is shown or saved");
@@ -1077,6 +1168,7 @@ void test_register_time(void)
                             test_mono_swinging_clock_has_stopped, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not waited on",
                             test_mono_dead_counter_not_waited_on, TEST_CAT_SCHED);
+    test_suite_register_cat("time: ms between two readings, or none", test_boot_ms_between, TEST_CAT_SCHED);
     test_suite_register_cat("time: boot times are all of a trusted TSC", test_boot_times_all_or_none, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not the clock",
                             test_mono_pick_skips_dead_counters, TEST_CAT_SCHED);

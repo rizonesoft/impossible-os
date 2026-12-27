@@ -43,12 +43,12 @@ const struct boot_phase_budget *boot_perf_budget_lookup(const char *step);
  * next is always 0). Steps without a budget stay silent. Called from
  * boot_perf_dump after the existing PERF table emits. Data-only -- no
  * side effects, no halts. */
-void boot_perf_budget_check(void);
+uint32_t boot_perf_budget_check(void);
 
 /* Compare total boot time (first step to last) against a
  * 4-second total target. Same soft/hard cap thresholds as per-step.
  * Called from boot_perf_dump after boot_perf_budget_check. */
-void boot_perf_total_check(void);
+uint32_t boot_perf_total_check(void);
 
 /* Test-only accessors -- pure data reads, no live boot infrastructure. */
 uint32_t boot_perf_budget_count(void);

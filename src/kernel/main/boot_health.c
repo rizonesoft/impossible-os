@@ -167,10 +167,10 @@ static void emit_missing_capabilities(struct json_builder *jb)
 /* Walk live boot timeline + per-step budgets, emit only entries that breach
  * SOFT or HARD.  Mirrors boot_perf_budget_check() output but as machine-
  * readable JSON. */
-static void emit_perf_breaches(struct json_builder *jb)
+uint32_t boot_health_emit_breaches(struct json_builder *jb)
 {
     const boot_timing_step_t *steps = (const boot_timing_step_t *)0;
-    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    boot_step_time_t times[BOOT_TIMING_MAX_STEPS];
     uint32_t step_count = boot_perf_times(times, boot_perf_timed);
 
     (void)boot_timing_get_steps(&steps);
@@ -187,7 +187,7 @@ static void emit_perf_breaches(struct json_builder *jb)
                 boot_perf_budget_lookup(steps[i].step);
             if (!b)
                 continue;
-            uint32_t elapsed_ms = times[i + 1] - times[i];
+            uint32_t elapsed_ms = times[i].took_ms;
             enum boot_perf_budget_class cls =
                 boot_perf_budget_classify(elapsed_ms, b->target_ms);
             if (cls == BUDGET_OK)
@@ -204,6 +204,7 @@ static void emit_perf_breaches(struct json_builder *jb)
         }
     }
     jb_putc(jb, ']');
+    return step_count;
 }
 
 /* Map mat_class_t enum values to short stable strings consumers can match
@@ -388,7 +389,7 @@ void boot_health_publish_json(void)
     emit_degraded_caps(&jb);
     emit_degraded_subsystems(&jb);
     emit_missing_capabilities(&jb);
-    emit_perf_breaches(&jb);
+    (void)boot_health_emit_breaches(&jb);
     emit_mat_wx_violations(&jb);
     emit_firmware_quirks_active(&jb);
     emit_recent_boot_times(&jb);

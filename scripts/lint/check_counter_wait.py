@@ -22,6 +22,12 @@ back; five reviews found five copies. So nobody but the owner keeps the rate in 
 scope or in a structure, under a rate's name or by assignment, and nobody else reads the loader's
 number (`timing.tsc_freq`). Exceptions stand in ALLOWED_RATE with their reason.
 
+A TIME MADE OF TWO READINGS IS JUDGED IN THE BOOT'S OWN CODE: one of the two may have gone back or
+come from a refused TSC, and seven findings were each one more place that subtracted for itself. So
+in SPAN_FILES only the functions in SPAN_OWNERS take one reading or time from another, or divide by
+a rate; everyone else asks them, and they say when there is no time. An operand is a reading by its
+last name (READING_RE), so a difference of two durations or two counts is none.
+
 Usage: check_counter_wait.py [--selftest] [--staged] [ROOT]
 Exit 0 clean, 1 findings (file:line: text), 2 selftest failure, 3 scan failed.
 """
@@ -64,10 +70,17 @@ ALLOWED_RATE = {
     ("src/kernel/smp/smp.c", "s_tick_tsc_hz"): "measured only when the owner has none; read by smp_tsc_hz(), which asks for the refusal first",
     ("src/kernel/hw_profile.c", "p->tsc_mhz"): "a figure in the report on the machine",
     ("src/kernel/drivers/lapic.c", "cal_loader_tsc_hz"): "the calibration, which decides the refusal",
-    ("src/kernel/main/boot_progress.c", "e->elapsed_ms"): "a duration, computed by a helper",
     ("src/kernel/vpd.c", "vpd_render_info_header"): "a figure on the screen before the owner starts",
-    ("src/kernel/vpd.c", "vpd_stage_elapsed_ms"): "a figure on the screen before the owner starts",
 }
+SPAN_FILES = {f"src/kernel/{f}" for f in (
+    "boot_timing.c", "boot_perf_budget.c", "vpd.c", "main/boot_progress.c", "main/boot_trend.c",
+    "main/boot_health.c", "main/boot_load_status.c", "main/boot_storage.c", "main/boot_desktop.c")}
+SPAN_OWNERS = {("src/kernel/boot_timing.c", "boot_ms_at"), ("src/kernel/boot_timing.c", "boot_ms_span")}
+READING_RE = re.compile(r"(?:^|_)(?:tsc|now|then|start|started|next|end|entry|jump|earlier|later|begin|mark|time|times|ms|at|t0|t1|bs)$")
+# A name with its fields, indexes and an empty call: a.b[i + 1].c, rdtsc().
+OPERAND = r"[A-Za-z_]\w*(?:\[[^\]]*\]|\(\s*\)|(?:\.|->)\w+)*"
+MINUS_RE = re.compile(rf"({OPERAND})\s*\)*\s*-=?(?![->])\s*(?:\(\s*\w+\s*\)\s*)?\(*\s*({OPERAND})")
+PER_RATE_RE = re.compile(r"/\s*\(*\s*(?:\w+(?:\.|->))*\w*(?:hz|freq)\b")
 RATE_CALL = r"\b(?:boot_timing_tsc_freq|mono_tsc_hz|smp_tsc_hz)\s*\("
 RATE_NAME_RE = re.compile(r"\b(\w*tsc\w*(?:hz|freq|rate|per_[mun]s))\b\s*(?:=|;|\[|BLK_GLOBAL_INIT)", re.I)
 ASSIGN_RE = re.compile(r"(\b[\w.\[\]]+(?:->[\w.\[\]]+)*)\s*=(?!=)([^;]*);")
@@ -200,6 +213,25 @@ def rates(name: str, text: str, allowed: dict) -> tuple[list[str], set]:
     return out, used
 
 
+def is_reading(operand: str) -> bool:
+    bare = re.sub(r"\[[^\]]*\]|\(\s*\)", "", operand)
+    return bool(READING_RE.search(re.split(r"\.|->", bare)[-1]) or bare.endswith("tsc"))
+
+
+def check_spans(files: dict[str, str], owners: set) -> list[str]:
+    """Times made of two readings outside the one place that says when there is none."""
+    out = []
+    for path in sorted(SPAN_FILES & set(files)):
+        t = blank(files[path])
+        lines, own = files[path].splitlines(), [(a, b) for f, a, b in functions(t) if (path, f) in owners]
+        hits = [m.start() for m in MINUS_RE.finditer(t) if is_reading(m.group(1)) or is_reading(m.group(2))]
+        for at in hits + [m.start() for m in PER_RATE_RE.finditer(t)]:
+            if not any(a <= at < b for a, b in own):
+                n = t.count("\n", 0, at) + 1
+                out.append(f"{path}:{n}: makes a time of its own, ask boot_ms_between(): {lines[n - 1].strip()}")
+    return out + [f"{p}: gone, take it out of SPAN_FILES" for p in SPAN_FILES - set(files) if len(files) > 50]
+
+
 def sources(root: Path, staged: bool) -> dict[str, str]:
     if staged:
         ls = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "--", "src/kernel", "include/kernel"],
@@ -304,6 +336,20 @@ def selftest() -> int:
         fails.append("an allowed copy still counts")
     if not check_rates({"src/kernel/t.c": asked["a local"] + "/* tsc */"}, {("src/kernel/t.c", "gone"): "x"}):
         fails.append("a dead rate exception passes")
+    own = "src/kernel/boot_timing.c"
+    spans = {
+        "the loader's stages": "void f(void)\n{\n    x = g.timing.gop_end - g.timing.gop_start;\n}\n",
+        "the steps of the dump": "void f(void)\n{\n    d[i] = ms_vals[i + 1] - ms_vals[i], t = times[i + 1] - times[i];\n}\n",
+        "the stage report": "void f(void)\n{\n    d = rdtsc() - s_entry_tsc;\n}\n",
+        "a time behind a cast": "void f(void)\n{\n    d = (uint64_t)(now - (uint64_t)t0);\n}\n",
+        "a difference on two lines": "void f(void)\n{\n    d = t.kernel_load_end -\n        t.kernel_load_start;\n}\n",
+        "a conversion": "void f(void)\n{\n    d = ticks * 1000u / s_tsc_freq;\n}\n",
+        "a mark that is taken off": "void f(void)\n{\n    d -= start;\n}\n",
+    }
+    fails += [f"missed: {k}" for k, v in spans.items() if not check_spans({own: v}, set())]
+    fails += [f"false hit: an owner, {k}" for k, v in spans.items() if check_spans({own: v}, {(own, "f")})]
+    if check_spans({own: "void f(void)\n{\n    d = cur_dur - prev_dur + (n - 1) + SIZE - pos + p->x - 1;\n}\n"}, set()):
+        fails.append("false hit: durations, counts and sizes")
     for f in fails:
         print("selftest: " + f)
     return 2 if fails else 0
@@ -315,7 +361,7 @@ def main(argv: list[str]) -> int:
     rest = [a for a in argv if not a.startswith("--")]
     try:
         files = sources(Path(rest[0] if rest else "."), "--staged" in argv)
-        out = check(files, ALLOWED) + check_rates(files, ALLOWED_RATE)
+        out = check(files, ALLOWED) + check_rates(files, ALLOWED_RATE) + check_spans(files, SPAN_OWNERS)
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
         print(f"scan failed: {e}")
         return 3

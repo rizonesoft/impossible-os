@@ -47,4 +47,8 @@ const char *boot_health_secureboot_name(enum boot_health_secureboot_state s);
  * never blocks userland entry. */
 void boot_health_publish_json(void);
 
+/* The steps over their budget, as the report lists them. Returns the number of steps with a time. */
+struct json_builder;
+uint32_t boot_health_emit_breaches(struct json_builder *jb);
+
 #endif /* KERNEL_BOOT_HEALTH_H */

@@ -736,10 +736,11 @@ report:
      * exit path -- success and the three early-return cases -- emits
      * the same TSC/timeout-hit data and a structured reason string. */
     {
-        uint64_t elapsed_ms = boot_timing_tsc_delta_ms(mouse_rdtsc() - t_start);
+        uint32_t elapsed_ms;
+        (void)boot_ms_between(t_start, mouse_rdtsc(), &elapsed_ms);
         klog(LOG_INFO, "input",
              "PS/2 mouse: init %ums, timeouts=%u, exit=%s",
-             elapsed_ms, (uint64_t)s_timeout_hits, exit_reason);
+             (uint64_t)elapsed_ms, (uint64_t)s_timeout_hits, exit_reason);
     }
     return probe_rc;
 }

@@ -18,6 +18,7 @@
 #include "kernel/boot_load_status.h"
 #include "kernel/boot_probe.h"
 #include "kernel/boot_progress.h"   /* boot_get_elapsed_ms */
+#include "kernel/boot_timing.h"     /* boot_ms_span */
 #include "kernel/boot_splash.h"     /* boot_splash_diag */
 #include "kernel/klog.h"
 #include "kernel/fs/vfs.h"
@@ -109,9 +110,7 @@ void boot_load_finish(int token, uint8_t state, uint16_t err_code,
     uint32_t dur = 0u;
 
     if (token >= 0 && token < (int)BOOT_LOAD_MAX) {
-        uint32_t now   = boot_get_elapsed_ms();
-        uint32_t start = s_pool[token].start_ms;
-        dur = (now >= start) ? (now - start) : 0u;
+        (void)boot_ms_span(s_pool[token].start_ms, boot_get_elapsed_ms(), &dur);
     }
     boot_load_finish_ex(token, state, err_code, post_code, dur);
 }
@@ -161,7 +160,7 @@ void boot_probe_slot_publish(struct boot_probe_slot *slot, uint8_t state,
         return;
     slot->state       = state;
     slot->err         = err;
-    slot->duration_ms = (now >= t0) ? (now - t0) : 0u;
+    (void)boot_ms_span(t0, now, &slot->duration_ms);
     __atomic_store_n(&slot->done, 1u, __ATOMIC_RELEASE);
 }
 

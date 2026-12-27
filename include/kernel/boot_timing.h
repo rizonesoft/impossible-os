@@ -26,14 +26,14 @@ void boot_timing_record_step(uint8_t phase, const char *step, uint16_t postcode)
 
 /* Print all recorded step timings relative to the first step.
  * Call after boot_timing_init() so TSC frequency is calibrated. */
-void boot_timing_print_steps(void);
+uint32_t boot_timing_print_steps(void);
 
 /* Write the boot step timing report. Path resolution (codified at
  * src/kernel/boot_timing.c:188-207): primary is `X:\Perf\boot-profile
  * .log` when the BlackBox partition is mounted (klog_using_blackbox);
  * fallback is `C:\Impossible\System\Logs\boot-profile.log` if BlackBox
  * is unavailable. */
-void boot_timing_write_report(void);
+uint32_t boot_timing_write_report(void);
 
 /* Write POST code history to X:\Diag\postcode.log (or C:\ fallback). */
 void boot_postcode_write_log(void);
@@ -74,9 +74,21 @@ int boot_timing_fpdt_unreliable_eval(int available,
  * cannot drift. */
 uint32_t boot_timing_uefi_total_ms(void);
 
-/* Convert a TSC tick delta to milliseconds using the calibrated tsc_freq.
- * Returns 0 if tsc_freq is 0. Used by JSON exporter and VPD. */
-uint32_t boot_timing_tsc_delta_ms(uint64_t ticks);
+/* The ms from one reading of the TSC to a later one. Every time that the boot reports is made here,
+ * and lint Check 49 refuses a subtraction of its own in the files that report one. 0, and *ms is 0,
+ * when there is none: the TSC was refused or has no rate, the later reading is behind the earlier
+ * one (after a wrap as after a step back), or it does not fit. Take both readings first: the
+ * refusal is asked for here. */
+int boot_ms_between(uint64_t earlier, uint64_t later, uint32_t *ms);
+/* The same at a rate of the caller, and for two times in ms. */
+int boot_ms_at(uint64_t hz, uint64_t earlier, uint64_t later, uint32_t *ms);
+int boot_ms_span(uint32_t earlier, uint32_t later, uint32_t *ms);
+
+/* The times of the loader's stages: all of them, or 0 when one went back or is missing. */
+struct boot_loader_times {
+    uint32_t gop, config, kernel_load, exit_bs, total;
+};
+int boot_loader_times(struct boot_loader_times *t);
 
 /* Anchor for unified timeline: ms-since-firmware-reset of the bootloader
  * `bl_entry` TSC sample. Returns 0 when FPDT is unreliable, in which case
@@ -112,7 +124,7 @@ uint32_t boot_timing_get_fpdt_entries(boot_timing_fpdt_entry_t *out, uint32_t ca
  * step with an already-large baseline is not invisible. */
 #define BOOT_PERF_ABS_REGRESS_MS 500
 /* Sanity ceiling for a per-step elapsed_ms (10 minutes). Applied identically on
- * save, compare, and read so a corrupt/saturated tsc_to_ms() value cannot make
+ * save, compare, and read so a corrupt value cannot make
  * the NVRAM record non-round-trippable or overflow the regression math. */
 #define BOOT_PERF_MS_SANITY_CAP 600000u
 
@@ -158,26 +170,37 @@ _Static_assert(sizeof(boot_perf_record_t) == 24, "perf record size pinned (bump 
  * Call early in boot (after uefi_runtime_init). */
 void boot_perf_read_prev(void);
 
-/* 1 when the steps of this boot were timed by a TSC that is still believed and never went
- * back from one step to the next. */
+/* 1 when the steps of this boot were timed by a TSC that is still believed. */
 int boot_perf_timed(void);
-#ifdef KERNEL_TESTS
-/* boot_perf_timed() after one more step `by` ticks behind the last, which is taken out again. */
-int boot_timing_test_step_back(uint64_t by);
-#endif
 
-/* The ms of every step since the first, none less than the one before, and how many there are. 0, and no times, when
- * `timed` (boot_perf_timed, asked after the last one) says that the TSC was refused:
- * it may be at any time, and a time made after that is 0. */
-uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void));
+/* A step of this boot: when it was, in ms since the first, and how long until the next one (0 for
+ * the last). */
+typedef struct {
+    uint32_t at_ms;
+    uint32_t took_ms;
+} boot_step_time_t;
+
+/* The times of all steps, and their number. All or none: 0 and only zeros when the TSC was refused
+ * by the time the last was made (`timed`, which is boot_perf_timed), or went back from one step to
+ * the next. Every reader of a step's time takes it here, and those that report one return the
+ * number of steps that they had, 0 for none. */
+uint32_t boot_perf_times(boot_step_time_t t[BOOT_TIMING_MAX_STEPS], int (*timed)(void));
+
+#ifdef KERNEL_TESTS
+/* One more step, whose TSC is `tsc`, until boot_timing_test_unstep(). 0 when there is no room. */
+int boot_timing_test_step(uint64_t tsc);
+void boot_timing_test_unstep(void);
+/* The TSC of the last step. */
+uint64_t boot_timing_test_last(void);
+#endif
 
 /* Compare current boot timings against previous and log regressions.
  * Call after boot_timing_print_steps() when all timings are finalized. */
-void boot_perf_compare(void);
+uint32_t boot_perf_compare(void);
 
 /* Write current boot timings to NVRAM for next-boot comparison.
  * Call once at end of Phase 3 (one NVRAM write per boot). */
-void boot_perf_save(void);
+uint32_t boot_perf_save(void);
 
 /* Print all subsystem timings as a sorted table to serial. */
-void boot_perf_dump(void);
+uint32_t boot_perf_dump(void);

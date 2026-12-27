@@ -159,7 +159,7 @@ static void trend_check_regressions(struct cJSON *boots_arr)
 int boot_trend_emit_current(struct json_builder *jb, uint32_t boot_seq, uint32_t unix_time,
                             int (*timed)(void))
 {
-    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    boot_step_time_t times[BOOT_TIMING_MAX_STEPS];
     uint32_t step_count = boot_perf_times(times, timed);
 
     if (!step_count)
@@ -177,7 +177,7 @@ int boot_trend_emit_current(struct json_builder *jb, uint32_t boot_seq, uint32_t
     for (uint32_t i = 0; i + 1 < step_count; i++) {
         const char *name = steps[i].step;
         if (!name) continue;
-        uint32_t elapsed_ms = times[i + 1] - times[i];
+        uint32_t elapsed_ms = times[i].took_ms;
         if (!first) jb_putc(jb, ',');
         first = 0;
         jb_str(jb, name);
