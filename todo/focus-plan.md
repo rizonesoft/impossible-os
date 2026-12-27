@@ -124,9 +124,9 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [/]  | `D03 T06 §17` | Review follow-up: 40-Level Priority Queues + O(1) Bitmap Dequeue                         | none  |     9 |
 | [ ]  | `D03 T06 §18` | Review follow-up: Cancellation-Safe Last-Handle Close and Process Termination Lifecycle  | none  |    16 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                   | none  |     6 |
-| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                               | none  |    43 |
+| [/]  | `D02 T08 §23` | Accurate Timer Calibration                                                               | none  |    47 |
 | [ ]  | `D02 T08 §25` | One TSC Rate From Two Boot Snapshots                                                     | none  |     5 |
-| [ ]  | `D02 T08 §26` | Review follow-up: Accurate Timer Calibration                                             | none  |     3 |
+| [ ]  | `D02 T08 §26` | Review follow-up: Accurate Timer Calibration                                             | none  |    11 |
 | [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                               | none  |     5 |
 | [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                                                    | none  |     9 |
 | [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                                        | none  |    12 |
@@ -533,4 +533,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=f571d8e693db8ff91ad29aaa6257c91e40a90dace5da2f5e54e6f843eaba0e79 -->
+<!-- track: end sha256=44f388aff3f9fec50558eb0f027a9fdd1b41692b4469ea36ab3fe610e44fa18e -->

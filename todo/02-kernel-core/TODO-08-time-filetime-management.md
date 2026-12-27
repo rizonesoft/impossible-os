@@ -951,6 +951,23 @@ Outside: a clock that is not in use and stops after Phase 2 (nothing keeps time 
   - P3, plan pass at `47b58c344`, `src/kernel/smp/smp.c:498-542`
   - Recommendation: Make an in-flight wait transition permanently to counted observations when refusal becomes visible. Test refusal between smp_wait_begin and smp_wait_over while the counter continues advancing, including a cross-CPU wait.
 
+- [x] Two LAPIC stalls and one loose endpoint still publish a biased rate
+  - P2, round pass at `90a675a62`, `src/kernel/drivers/lapic.c:637-673`
+  - Recommendation: Account for endpoint uncertainty in the agreement decision and require additional independent readings when the combined error can exceed the accuracy target. Add the reproduced combined-stall case to the simulator.
+  - Fixed: the ends of a reading that counts are within 1/64 of its length, so two bad readings of five leave a median within 1%. The simulator runs two losses beside a pause that leaves every reading at its loosest.
+- [x] The tick fallback discards time accumulated before clock initialization
+  - P2, round pass at `90a675a62`, `src/kernel/time/mono_clock.c:292-305`
+  - Recommendation: Initialize the tick epoch with the already elapsed boot time or re-anchor MONO_SRC_LAPIC before publishing it. Assert continuity and immediate progress with nonzero initial PIT ticks, both with and without a stopped PM timer.
+  - Fixed: the tick clock starts from the time already passed, as the HPET does.
+- [x] The wrap check defeats dead-reference termination on long readings
+  - P2, round pass at `90a675a62`, `src/kernel/drivers/lapic.c:617-632`
+  - Recommendation: Track sustained lack of counter progress independently of wrap ambiguity and preserve that evidence across attempts. Bound the total work spent on a stopped source. Test a stop after window growth and at the minimum supported TSC rate.
+  - Fixed: equal reads are counted through all readings of one calibration and looked at before the wrap check, so a dead reference ends it after 1000 reads.
+- [x] Stopped PM timers remain eligible during early storage probes
+  - P2, round pass at `90a675a62`, `src/kernel/time/mono_clock.c:285-292`
+  - Recommendation: Publish confirmed reference failure during calibration, before storage dispatch, or requalify the PM timer at that boundary. Keep ambiguous sample rejection separate from confirmed stoppage. Test sleep_poll_counter_now() before mono_clock_init() after a simulated calibration-time stop.
+  - Fixed: the calibration refuses the clock at once, and every wait asks. The test marks a dead PM timer and sees no wait take it.
+
 ---
 
 ## 24. Review follow-up: Every Processor Starts
@@ -1027,6 +1044,39 @@ Section 23 (Accurate Timer Calibration) stopped its review chain (the spiral det
   - P1, round pass at `90a675a62`, `src/kernel/timer.c:619-624`
   - Recommendation: Use one PIT qualification and selection function on every branch. Require counter movement and usable IRQ routing before publishing the driver, then use an available alternative or fail explicitly.
   - Fixed: done in section 23: one function takes the PIT on all three paths, and only when its count moves.
+
+- [x] HPET discovery can corrupt live page tables
+  - P1, round pass at `366b6712b`, `src/kernel/drivers/hpet.c:77-89`
+  - Recommendation: Exclude live direct-map and page-table frames even when tagged reserved. Validate the device against the ACPI HPET block identity before writing registers. Add a regression using a loader-retagged page directory.
+  - Fixed: done in section 23: nothing is written before the page gives a period of 0.1 to 100 ns (the limits Linux has). The upper half of a page table entry is far below that for all memory under 400 TiB, so a table reads as no HPET. The test puts five kinds of table there, the loader's own leaves among them.
+- [x] Check 49 exempts an unbounded boot confirmation wait
+  - P1, round pass at `366b6712b`, `scripts/lint/check_counter_wait.py:48`
+  - Recommendation: Give calibrated confirmation waits an independent no-progress bound that preserves the requested timeout on a running clock. Remove the exception or restrict it to the corrected implementation. Exercise a frozen and oscillating TSC with no keyboard input.
+  - Fixed: done in section 23: the questions at boot wait by the shared wait with a bound of looks, and the check has no exception for them.
+- [x] Supported mixed register latencies exhaust every calibration attempt
+  - P1, round pass at `366b6712b`, `src/kernel/drivers/lapic.c:653-656`
+  - Recommendation: Reconcile the endpoint uncertainty rule and measurement budget with independently timed LAPIC and reference accesses. Test mixed latencies through the complete selection waterfall, including the zero-loader-rate case.
+  - Fixed: done in section 23: a reading may take 25 ms, so a LAPIC timer of 70 us beside a reference of 35 us gives a rate.
+- [x] An oscillating active TSC can freeze every monotonic deadline
+  - P1, round pass at `366b6712b`, `src/kernel/time/mono_clock.c:942-952`
+  - Recommendation: Track the furthest valid observation for the active source and count consecutive checks without forward progress. Exercise an alternating TSC through actual source replacement and a nanosecond deadline with HPET unavailable.
+  - Fixed: done in section 23: the tick keeps the furthest value of the clock in use, and replaces it when two checks in a row find it no further.
+- [x] Oscillating TSC values falsely satisfy minimum device delays
+  - P2, round pass at `366b6712b`, `src/kernel/timer.c:139-150`
+  - Recommendation: Retain the furthest observation on the same CPU or invalidate the measurement after a backward step. Preserve migration handling and test repeated oscillation through timer_stall_on with a real device-delay duration.
+  - Fixed: done in section 23: a delay counts only what gets further than before on the same CPU.
+- [x] TSC calibration misses a finite hold of 1,000 physical reads
+  - P2, round pass at `366b6712b`, `src/kernel/drivers/lapic.c:636-646`
+  - Recommendation: Route observations of a TSC reference through one liveness tracker, or derive the elapsed-cycle bound from the same observed counter. Test finite holds using one shared TSC model for restart, reference and elapsed-cycle reads.
+  - Fixed: done in section 23: as the reference, the TSC is read by the counted read alone.
+- [x] A rejected PIT remains armed on the PIC fallback path
+  - P2, round pass at `366b6712b`, `src/kernel/timer.c:622-626`
+  - Recommendation: Keep IRQ0 masked until PIT qualification succeeds, or explicitly undo the registration and routing on failure. Test PIT recovery after rejection with PIC routing and a working LAPIC.
+  - Fixed: done in section 23: its interrupt is let in only once it counts.
+- [x] Boot timing persists measurements from a refused TSC
+  - P2, round pass at `366b6712b`, `src/kernel/boot_timing.c:706-739`
+  - Recommendation: Invalidate the current boot timing series on refusal and suppress comparison and baseline replacement when its timestamps are unreliable. Verify that refusal preserves the previous valid NVRAM baseline.
+  - Fixed: done in section 23: the times go with the TSC: none is shown, compared or saved, so the last good record stays.
 
 ---
 

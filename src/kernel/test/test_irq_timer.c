@@ -1107,10 +1107,14 @@ static void test_hpet_take_leaves_a_page_table(void)
     volatile uint32_t *regs = (volatile uint32_t *)page;
     uint32_t i, k, touched = 0, period = 0;
 
-    for (k = 0; k < 3u; k++) {
-        /* 2 MiB leaves, 4 KiB leaves above 4 GiB, and a table of tables with a gap where an HPET is set up. */
-        const uint64_t first = k == 0 ? 0x8000000040000083ull : k == 1 ? 0x8000000140000063ull : 0x40000003ull;
-        const uint64_t step = k == 0 ? 0x200000u : 0x1000u;
+    for (k = 0; k < 5u; k++) {
+        /* 2 MiB leaves, 4 KiB leaves above 4 GiB, a table of tables with a gap where an HPET is set up, and
+         * the loader's own leaves, which allow execution: at 4 GiB and at 256 TiB. */
+        static const uint64_t firsts[5] = {
+            0x8000000040000083ull, 0x8000000140000063ull, 0x40000003ull, 0x100000083ull, 0x1000000000083ull
+        };
+        const uint64_t first = firsts[k];
+        const uint64_t step = k == 1u || k == 2u ? 0x1000u : 0x200000u;
 
         for (i = 0; i < 512u; i++)
             page[i] = k == 2u && i == 2u ? 0 : first + i * step;
