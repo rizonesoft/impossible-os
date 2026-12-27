@@ -805,7 +805,7 @@ The boot reports times too, and each is made of two readings of the TSC. One fun
 
 Outside that table: the hardware profile, which counts in ns and has the same three checks of its own; the times of firmware (the FPDT), which firmware makes and one function judges as a whole; the difference of two durations, as in the trend and the comparison; the waits and the calibration, which the other tables hold.
 
-A wait for the TPM has a table of its own, since a sequence of commands arms, checks and swaps its time in several places. There is no deadline and no count beside it: a command, a sequence and its cleanup each have one amount of time, and every look takes from it what the TSC says has passed since the last one, or one poll when the TSC is refused or no further than it has been. `tpm: a wait outlives no dead TSC` runs all 105 cells: each clock below, refused never, before the wait is armed, before the check that comes before a command, right after that check trusted a reading, and near the end; for one command, a sequence with a cleanup before each command, and a cleanup with work between its attempts. A command also runs with each clock at 125 and 150 MHz, where a poll is no whole number of ticks. The moment of the refusal and the kind of wait change no outcome.
+A wait for the TPM has a table of its own, since a sequence of commands arms, checks and swaps its time in several places. There is no deadline and no count beside it: a command, a sequence and its cleanup each have one amount of time, and every look takes from it what the TSC says has passed since the last one, or one poll when the TSC is refused or no further than it has been. `tpm: a wait outlives no dead TSC` runs all 105 cells: each clock below, refused never, before the wait is armed, before the first check of what is left, right after that check trusted a reading, and near the end; for one command, a sequence with a cleanup before each command, and a cleanup with work between its attempts. The first check is a look in the middle of the wait for one command, the check before the command for a sequence, and the moment a cleanup hands its time back for a cleanup. A command also runs with each clock at 125 and 150 MHz, where a poll is no whole number of ticks. The moment of the refusal and the kind of wait change no outcome.
 
 | Clock                                             | The wait lasts, of the time asked for | Why not exactly                                                                                        |
 | ------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -1073,6 +1073,19 @@ What the limits need of that, on a TSC that runs and a host that does not pause.
   - P3, reconciliation pass at `dac763b53`, `src/kernel/tpm_transport.c:298-306`
   - Recommendation: Pass count-only mode explicitly to the abort's own wait initialization so it cannot alter deadline selection for other callers. Add a gate-wait control during an abort.
   - Fixed: The state is gone: the abort arms its own waits without a rate, so there is nothing for another caller to read.
+
+- [x] Minimum delays can still use a refused clock before replacement
+  - P2, completion pass at `8943848a2`, `src/kernel/timer.c:252-279`
+  - Recommendation: Make minimum-delay selection and measurement honor the permanent refusal flag, including the interval before the replacement is published. Make mono_tsc_hz() return zero for a stopped TSC. Exercise a delay begun with the active source already marked stopped and its replacement still pending.
+  - Fixed: The refusal is asked for in the step of each counter, so a delay and a sleep cannot differ: a refused counter is not read, the wait begins again by the next one, and a refused TSC has no rate from that moment. This also ends the few reads that a sleep made of a counter refused at its first look.
+- [x] Check 49 skips functions carrying ordinary GCC attributes
+  - P3, completion pass at `8943848a2`, `scripts/lint/check_counter_wait.py:118-125`
+  - Recommendation: Recognize balanced GCC attribute groups in function declarations before identifying function bodies. Add a control using the kernel's existing attribute placement and a raw counter loop.
+  - Fixed: An attribute is taken out of the text before the functions are found, with a control that has one.
+- [x] The TPM matrix does not inject every claimed refusal at the pre-command check
+  - P3, completion pass at `8943848a2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:808`
+  - Recommendation: Describe the actual refusal point for each wait kind, or inject refusal explicitly at the applicable pre-command check and verify which production boundary consumed it.
+  - Fixed: The text above the table names what the first check is for each kind of wait.
 
 ---
 

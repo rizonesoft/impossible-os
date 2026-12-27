@@ -355,13 +355,14 @@ static int by_refused(int counter, uint32_t ms)
     return ms == 7u && s_refusals-- > 0 ? -1 : 1;
 }
 
-/* The clock marks a counter before it has another, and a sleep with interrupts off would read a dead
- * one 65 times as long as it was asked for. */
+/* The clock marks a counter before it has another. A sleep with interrupts off would read a dead one
+ * 65 times as long as it was asked for, and a device delay would believe one that runs again. */
 static void test_sleep_leaves_a_refused_counter(void)
 {
     static const uint32_t src[3] = { MONO_SRC_TSC, MONO_SRC_HPET, MONO_SRC_PMTMR };
     static const int kind[3] = { SLEEP_POLL_MONO_TSC, SLEEP_POLL_MONO_HPET, SLEEP_POLL_PM };
-    uint32_t i, picked = 0, stayed = 0;
+    uint32_t i, picked = 0, stayed = 0, rate = 0, unmeasured = 0;
+    int next;
     uint64_t flags;
 
     for (i = 0; i < 3u; i++) {
@@ -371,12 +372,18 @@ static void test_sleep_leaves_a_refused_counter(void)
         mono_clock_test_mark_stopped(src[i], 1);
         picked += sleep_poll_counter_now() == kind[i];
         if (kind[i] != SLEEP_POLL_MONO_HPET || hpet_available())
-            stayed += sleep_poll_by(kind[i], 1u) != -1;
+            stayed += sleep_poll_by(kind[i], 1u) != -1 || timer_stall_by(src[i], 100u) != -1;
+        rate += src[i] == MONO_SRC_TSC && mono_tsc_hz() != 0u;
+        next = sleep_poll_counter_now();
+        if (next != SLEEP_POLL_TSC && next != SLEEP_POLL_SPIN)
+            unmeasured += timer_stall_us(100u) != 0;
         mono_clock_test_mark_stopped(src[i], had);
         local_irq_restore(flags);
     }
     TEST_ASSERT_EQ(picked, 0u, "no sleep begins by a refused counter");
-    TEST_ASSERT_EQ(stayed, 0u, "and none goes on by one");
+    TEST_ASSERT_EQ(stayed, 0u, "and none goes on by one, nor does a device delay");
+    TEST_ASSERT_EQ(rate, 0u, "a refused TSC has no rate before it is replaced");
+    TEST_ASSERT_EQ(unmeasured, 0u, "and the next counter measures the delay");
     s_picks = 0;
     s_refusals = 2;
     sleep_poll_across(pick_next, by_refused, 7u);

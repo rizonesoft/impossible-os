@@ -112,6 +112,8 @@ int sleep_poll_on(timer_step_fn step_ns, uint32_t ms, uint32_t reads_per_ms);
 /* By one of SLEEP_POLL_*, and by the one that `pick` names until none is refused on the way. */
 int sleep_poll_by(int counter, uint32_t ms);
 void sleep_poll_across(int (*pick)(void), int (*by)(int counter, uint32_t ms), uint32_t ms);
+/* The wait by one source; -1 for one that is refused (exposed for its test). */
+int timer_stall_by(uint32_t src, uint32_t us);
 /* The wait by the current source, again in full if that changes during it
  * (exposed for its test). */
 int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us);

@@ -76,14 +76,20 @@ static int pm_timer_usable(void)
     return acpi_get_pmtimer_port() != 0 && !mono_clock_source_stopped(MONO_SRC_PMTMR);
 }
 
-/* The clock refuses a counter before it has another: until then the next one is picked here. */
-int sleep_poll_counter_now(void)
+/* The counter that a wait below reads. The clock refuses one before it has another: until then the
+ * next one is picked here. */
+static uint32_t wait_source(void)
 {
     uint32_t src = mono_clock_source_id();
 
-    if (mono_clock_source_stopped(src))
-        src = hpet_available() && !mono_clock_source_stopped(MONO_SRC_HPET) ? MONO_SRC_HPET : MONO_SRC_NONE;
-    return sleep_poll_counter(src, pm_timer_usable(), boot_timing_tsc_freq());
+    if (!mono_clock_source_stopped(src))
+        return src;
+    return hpet_available() && !mono_clock_source_stopped(MONO_SRC_HPET) ? MONO_SRC_HPET : MONO_SRC_NONE;
+}
+
+int sleep_poll_counter_now(void)
+{
+    return sleep_poll_counter(wait_source(), pm_timer_usable(), boot_timing_tsc_freq());
 }
 
 /* Two reads of the TSC say how much time passed only when the same CPU took
@@ -111,6 +117,8 @@ uint64_t timer_tsc_step(timer_step_t *s, uint32_t cpu, uint64_t tsc, uint64_t hz
     return d / hz * NSEC_PER_SEC + d % hz * NSEC_PER_SEC / hz;
 }
 
+/* The steps of the counters. One that the clock has refused is not read, whoever waits by it: the
+ * TSC of the clock and that of the loader have no rate from then on. */
 static uint64_t stall_step_tsc(timer_step_t *s)
 {
     unsigned long flags = local_irq_save();
@@ -134,7 +142,8 @@ uint64_t timer_ns_step(timer_step_t *s, uint64_t now)
 
 static uint64_t stall_step_hpet(timer_step_t *s)
 {
-    return timer_ns_step(s, hpet_ns());
+    s->revoked = mono_clock_source_stopped(MONO_SRC_HPET);
+    return s->revoked ? 0 : timer_ns_step(s, hpet_ns());
 }
 
 /* A wait reads the counter every microsecond or so, and half its range is 2.3 s
@@ -159,7 +168,9 @@ uint64_t timer_pm_step(timer_step_t *s, uint32_t raw, uint32_t mask)
 
 static uint64_t stall_step_pm(timer_step_t *s)
 {
-    return timer_pm_step(s, acpi_pmtimer_read_value(), acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu);
+    s->revoked = mono_clock_source_stopped(MONO_SRC_PMTMR);
+    return s->revoked ? 0 :
+           timer_pm_step(s, acpi_pmtimer_read_value(), acpi_pmtimer_is_32bit() ? 0xFFFFFFFFu : 0x00FFFFFFu);
 }
 
 /* Every wait below reads the counter itself and never mono_ns(): that one hides a step back, another
@@ -169,9 +180,10 @@ static int wait_on(timer_step_fn step_ns, uint64_t ns, uint64_t still_max, uint6
 {
     timer_span_t w = { .left = ns, .still_max = still_max };
     timer_step_t s = { .last = 0 };
-    int over = ns == 0;
+    int over;
 
     (void)step_ns(&s);
+    over = ns == 0 ? 1 : s.revoked ? -1 : 0;
     while (over == 0 && looks-- != 0) {
         uint64_t step = step_ns(&s);
 
@@ -193,27 +205,6 @@ int sleep_poll_on(timer_step_fn step_ns, uint32_t ms, uint32_t reads_per_ms)
     return wait_on(step_ns, (uint64_t)ms * 1000000u, ~0ull, (uint64_t)ms * reads_per_ms);
 }
 
-/* The same steps for a sleep, which ends when its counter is refused. */
-static uint64_t sleep_step_clock_tsc(timer_step_t *s)
-{
-    uint64_t step = stall_step_tsc(s);
-
-    s->revoked |= mono_clock_source_stopped(MONO_SRC_TSC);
-    return step;
-}
-
-static uint64_t sleep_step_hpet(timer_step_t *s)
-{
-    s->revoked = mono_clock_source_stopped(MONO_SRC_HPET);
-    return stall_step_hpet(s);
-}
-
-static uint64_t sleep_step_pm(timer_step_t *s)
-{
-    s->revoked = mono_clock_source_stopped(MONO_SRC_PMTMR);
-    return stall_step_pm(s);
-}
-
 static uint64_t sleep_step_tsc(timer_step_t *s)
 {
     return timer_tsc_step(s, smp_cpu_id(), sleep_rdtsc(), boot_timing_tsc_freq());
@@ -223,11 +214,11 @@ int sleep_poll_by(int counter, uint32_t ms)
 {
     switch (counter) {
     case SLEEP_POLL_MONO_TSC:
-        return sleep_poll_on(sleep_step_clock_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS);
+        return sleep_poll_on(stall_step_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS);
     case SLEEP_POLL_MONO_HPET:
-        return sleep_poll_on(sleep_step_hpet, ms, SLEEP_POLL_HPET_READS_PER_MS);
+        return sleep_poll_on(stall_step_hpet, ms, SLEEP_POLL_HPET_READS_PER_MS);
     case SLEEP_POLL_PM:
-        return sleep_poll_on(sleep_step_pm, ms, SLEEP_POLL_PM_READS_PER_MS);
+        return sleep_poll_on(stall_step_pm, ms, SLEEP_POLL_PM_READS_PER_MS);
     case SLEEP_POLL_TSC:
         return sleep_poll_on(sleep_step_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS);
     default:
@@ -249,7 +240,7 @@ void sleep_poll_across(int (*pick)(void), int (*by)(int counter, uint32_t ms), u
     (void)by(SLEEP_POLL_SPIN, ms);
 }
 
-static int timer_stall_by(uint32_t src, uint32_t us)
+int timer_stall_by(uint32_t src, uint32_t us)
 {
     if (src == MONO_SRC_TSC)
         return timer_stall_on(stall_step_tsc, us, TIMER_STALL_DEAD_READS);
@@ -265,8 +256,8 @@ int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_
     uint32_t src = source();
     int rc = us == 0 ? 0 : by(src, us);
 
-    /* The clock was moved to another counter during the wait: the whole wait
-     * again, on that one. It moves only to a lesser source, so this ends. */
+    /* The counter was refused or the clock moved to another during the wait: the whole wait again, on
+     * the next one. That is always a lesser source, so this ends. */
     while (rc != 0 && source() != src) {
         src = source();
         rc = by(src, us);
@@ -276,7 +267,7 @@ int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_
 
 int timer_stall_us(uint32_t us)
 {
-    return timer_stall_across(mono_clock_source_id, timer_stall_by, us);
+    return timer_stall_across(wait_source, timer_stall_by, us);
 }
 
 void sleep_ms(uint32_t ms)

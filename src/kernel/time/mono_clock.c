@@ -200,7 +200,8 @@ uint64_t mono_tsc_hz(void)
      * alike. Same gate rdtsc_ns() uses, for the same reason. */
     if (__atomic_load_n(&s_active_src, __ATOMIC_ACQUIRE) != MONO_SRC_TSC)
         return 0;
-    if (!mono_source_qualify(MONO_SRC_TSC))
+    /* Refused, and not replaced yet: the clock looks for another source first. */
+    if (mono_clock_source_stopped(MONO_SRC_TSC) || !mono_source_qualify(MONO_SRC_TSC))
         return 0;
     return s_desc[MONO_SRC_TSC].freq_hz;
 }

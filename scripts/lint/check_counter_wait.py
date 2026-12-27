@@ -101,7 +101,9 @@ def blank(text: str) -> str:
     def gone(m: re.Match) -> str:
         s = m.group(0)
         return s if s[0] == '"' and ASM_RE.match(s + ":") else re.sub(r"[^\n]", " ", s)
-    return re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', gone, text, flags=re.S)
+    text = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', gone, text, flags=re.S)
+    # An attribute stands between a function's type and its name.
+    return re.sub(r"\b__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)", gone, text)
 
 
 def closing(t: str, i: int) -> int:
@@ -322,6 +324,7 @@ def selftest() -> int:
         "a counter handed on": asm + "void f(void)\n{\n    while (left(my_tsc, 5)) { }\n}\n",
         "a counter handed in by a type": "typedef uint64_t (*clock_fn)(void);\nint f(clock_fn read_clock, uint64_t s)\n{\n    while (read_clock() - s < 5) { }\n    return 0;\n}\n",
         "a local that holds one": "typedef uint64_t (*clock_fn)(void);\nvoid f(clock_fn read_clock)\n{\n    clock_fn sample = read_clock;\n    while (sample() < 500) { }\n}\n",
+        "a function with an attribute": "static void __attribute__((noinline, section(\".x\"))) f(void)\n{\n    while (hpet_ns() < 500) { }\n}\n",
         "a function that reads by a local": "typedef uint64_t (*clock_fn)(void);\nstatic uint64_t sample(void)\n{\n    clock_fn read = mono_tsc_raw;\n    return read();\n}\nvoid f(void)\n{\n    while (sample() < 500) { }\n}\n",
         "the HPET of a device": "void f(void)\n{\n    while (hpet_device_count(0) < end) { }\n}\n",
         "the HPET in ns": "void f(void)\n{\n    while (hpet_ns() < end) { }\n}\n",
