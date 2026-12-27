@@ -363,13 +363,15 @@ void tpm_t_test_last_seq(uint32_t *out_work_ms, uint64_t *out_generation);
 void tpm_t_test_restore(struct tpm_t_test_state st);
 
 /* A clock in place of the TSC, and one wait for a TPM that never answers: a
- * command of `ms`, commands of half of it under one budget of `ms`, or the same
- * under a cleanup allowance. `idle` passes the time between two commands. */
+ * command of `ms`; commands of half of it under one budget of `ms`, with a
+ * cleanup before each; or the same under a cleanup allowance, with work after
+ * each. `idle` passes time that the budget pays for, `aside` time it does not. */
 struct tpm_t_test_clock {
     uint64_t (*now)(void);
     uint64_t (*rate)(void);      /* ticks a ms, 0 once refused */
     int      (*trusted)(void);
     void     (*idle)(void);
+    void     (*aside)(void);
     int      (*enough)(void);    /* stop a wait that does not end */
 };
 enum { TPM_T_TEST_COMMAND, TPM_T_TEST_SEQUENCE, TPM_T_TEST_CLEANUP, TPM_T_TEST_KINDS };

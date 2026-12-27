@@ -1027,6 +1027,7 @@ static const struct { uint32_t least, most; } s_wait_error[CLK_COUNT] = {   /* %
 #define WAIT_IDLE (WAIT_NS / 5u)
 static struct {
     int clock, refuse, kind;
+    uint32_t mhz;
     int refused, idled, event, upper;
     uint32_t reads;
     uint64_t value, high;    /* the last reading, and the furthest before it */
@@ -1038,7 +1039,7 @@ static struct {
 
 static uint64_t sim_value(void)
 {
-    uint64_t base = 1000000000000ull, swing = 100000000u;
+    uint64_t base = 1000000000000ull, swing = 100000000u, ns = 0;
 
     s_sim.polled += 20u;
     s_sim.passed += 20u;
@@ -1048,21 +1049,27 @@ static uint64_t sim_value(void)
         s_sim.refused = 1;
     switch (s_sim.clock) {
     case CLK_STOPS:
-        return base + (s_sim.event ? WAIT_NS / 4u : s_sim.passed);
+        ns = s_sim.event ? WAIT_NS / 4u : s_sim.passed;
+        break;
     case CLK_CRAWLS:
         return base + s_sim.passed / 20u;    /* a tick a look */
     case CLK_SWINGS_HIGH:
     case CLK_SWINGS_LOW:
         if (++s_sim.reads % 999u != 0)       /* twice at the same one, now and then */
             s_sim.upper = !s_sim.upper;
-        return base + (s_sim.upper ? swing : 0);
+        ns = s_sim.upper ? swing : 0;
+        break;
     case CLK_SET_BACK:
-        return base + s_sim.passed - (s_sim.event ? WAIT_NS / 2u : 0);
+        ns = swing + s_sim.passed - (s_sim.event ? WAIT_NS / 2u : 0);
+        break;
     case CLK_PAUSE:
-        return base + s_sim.passed + (s_sim.event ? swing : 0);
+        ns = s_sim.passed + (s_sim.event ? swing : 0);
+        break;
     default:
-        return base + s_sim.passed;
+        ns = s_sim.passed;
+        break;
     }
+    return base + ns * s_sim.mhz / 1000u;
 }
 
 static uint64_t sim_now(void)
@@ -1097,7 +1104,7 @@ static uint64_t sim_rate(void)
 {
     s_sim.reads = 0;
     s_sim.upper = s_sim.clock == CLK_SWINGS_LOW;
-    return s_sim.refused ? 0 : 1000000u;
+    return s_sim.refused ? 0 : s_sim.mhz * 1000u;
 }
 
 static void sim_idle(void)
@@ -1107,32 +1114,44 @@ static void sim_idle(void)
     s_sim.passed += WAIT_IDLE;
 }
 
+/* 60% of the time asked for. */
+static void sim_aside(void)
+{
+    s_sim.idled = 1;
+    s_sim.passed += WAIT_NS / 5u * 3u;
+}
+
 static int sim_enough(void) { return s_sim.polled > 4ull * WAIT_NS; }
 
 static void test_wait_survives_a_dead_tsc(void)
 {
-    static const struct tpm_t_test_clock clock = { sim_now, sim_rate, sim_trusted, sim_idle, sim_enough };
+    static const struct tpm_t_test_clock clock = { sim_now, sim_rate, sim_trusted, sim_idle, sim_aside, sim_enough };
+    const uint32_t cells = CLK_COUNT * REF_COUNT * TPM_T_TEST_KINDS;
     uint32_t early = 0, late = 0, cell, clk, ref, kind;
 
-    for (cell = 0; cell < CLK_COUNT * REF_COUNT * TPM_T_TEST_KINDS; cell++) {
+    /* The last ones: a command whose TSC is not refused, at rates that no poll divides. */
+    for (cell = 0; cell < cells + 2u * CLK_COUNT; cell++) {
         uint64_t took, slack = WAIT_NS / 50u;
+        uint32_t odd = cell < cells ? 0 : cell - cells, name;
 
-        clk = cell / (REF_COUNT * TPM_T_TEST_KINDS);
-        ref = cell / TPM_T_TEST_KINDS % REF_COUNT;
-        kind = cell % TPM_T_TEST_KINDS;
+        clk = cell < cells ? cell / (REF_COUNT * TPM_T_TEST_KINDS) : odd % CLK_COUNT;
+        ref = cell < cells ? cell / TPM_T_TEST_KINDS % REF_COUNT : REF_NEVER;
+        kind = cell < cells ? cell % TPM_T_TEST_KINDS : TPM_T_TEST_COMMAND;
         memset(&s_sim, 0, sizeof(s_sim));
+        s_sim.mhz = cell < cells ? 1000u : odd < CLK_COUNT ? 125u : 150u;
         s_sim.clock = (int)clk;
         s_sim.refuse = (int)ref;
         s_sim.kind = (int)kind;
         s_sim.refused = ref == REF_BEFORE_ARMING;
         tpm_t_test_wait(&clock, (int)kind, WAIT_MS);
         took = s_sim.polled + s_sim.seen;
+        name = s_sim.mhz * 1000u + clk * 100u + ref * 10u + kind;
         if (took + slack < (uint64_t)WAIT_NS * s_wait_error[clk].least / 100u && !early)
-            early = 1000u + clk * 100u + ref * 10u + kind;
+            early = name;
         if (took > (uint64_t)WAIT_NS * s_wait_error[clk].most / 100u + slack && !late)
-            late = 1000u + clk * 100u + ref * 10u + kind;
+            late = name;
     }
-    /* A cell that fails is 1000 + its clock, moment and kind, a digit each. */
+    /* A cell that fails is its MHz, then its clock, moment and kind, a digit each. */
     TEST_ASSERT_EQ(early, 0u, "no TPM wait ends before its least time");
     TEST_ASSERT_EQ(late, 0u, "nor after its most");
 }

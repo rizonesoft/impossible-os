@@ -239,7 +239,7 @@ static inline int tpm_t_trusted(void)
  * whatever the TSC does and whenever it is refused, what is left is what is
  * left of the time asked for. */
 struct tpm_t_wait {
-    uint64_t left;       /* in TSC ticks, or in polls when armed without a rate */
+    uint64_t left;       /* 50000 for a tick of the TSC, so a poll is whole too */
     uint64_t poll;       /* what one poll takes of it */
     uint64_t once;       /* the most that one look takes: half of the whole */
     uint64_t last;       /* the furthest the TSC got */
@@ -311,8 +311,8 @@ static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms)
     uint64_t rate = tpm_t_rate();
 
     w->timed = rate != 0;
-    w->left = (uint64_t)ms * (rate ? rate : TPM_T_NOFREQ_ITERS_PER_MS);
-    w->poll = rate ? (rate + TPM_T_NOFREQ_ITERS_PER_MS - 1u) / TPM_T_NOFREQ_ITERS_PER_MS : 1u;
+    w->poll = rate ? rate : 1u;
+    w->left = (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS * w->poll;
     w->once = w->left / 2u;
     w->last = tpm_t_rdtsc();
 }
@@ -339,7 +339,8 @@ static int tpm_t_wait_told(const struct tpm_t_wait *w, uint64_t now, int trusted
 static uint64_t tpm_t_wait_used(const struct tpm_t_wait *w, uint64_t now)
 {
     uint64_t least = w->poll / TPM_T_POLL_LEAST_PART;
-    uint64_t used = now - w->last < w->once ? now - w->last : w->once;
+    uint64_t ticks = now - w->last;
+    uint64_t used = ticks < w->once / TPM_T_NOFREQ_ITERS_PER_MS ? ticks * TPM_T_NOFREQ_ITERS_PER_MS : w->once;
 
     return used > least ? used : least;
 }
@@ -1176,6 +1177,16 @@ static int tpm_t_seq_claim(tpm2_seq_t seq)
     return rc;
 }
 
+/* The time a budget was put aside is not its own: work and cleanup each have
+ * their time, and a sequence lasts no longer than both together. */
+static void tpm_t_budget_resume(void)
+{
+    uint64_t now = tpm_t_rdtsc();
+
+    if (now > s_budget.last)
+        s_budget.last = now;
+}
+
 struct tpm_t_budget_state {
     struct tpm_t_wait budget;
     int active, expired;
@@ -1197,6 +1208,7 @@ static void tpm_t_cleanup_enter(struct tpm_t_budget_state *work)
         s_budget_active  = 1;
         s_budget         = s_cleanup;
         s_budget_expired = s_cleanup_expired;
+        tpm_t_budget_resume();
     }
 }
 
@@ -1208,6 +1220,7 @@ static void tpm_t_cleanup_leave(const struct tpm_t_budget_state *work)
     s_budget         = work->budget;
     s_budget_active  = work->active;
     s_budget_expired = work->expired;
+    tpm_t_budget_resume();
 }
 
 static void tpm_t_seq_release(void)
@@ -1746,17 +1759,19 @@ void tpm_t_test_wait(const struct tpm_t_test_clock *clock, int kind, uint32_t ms
         s_seq_cleanup_armed = 0;
         tpm_t_budget_arm(kind == TPM_T_TEST_CLEANUP ? 100u * ms : ms);
         do {
-            if (kind == TPM_T_TEST_CLEANUP)
-                tpm_t_cleanup_enter(&work);
-            else
+            tpm_t_cleanup_enter(&work);
+            if (kind != TPM_T_TEST_CLEANUP) {
+                clock->aside();
+                tpm_t_cleanup_leave(&work);
                 clock->idle();
+            }
             spent = tpm_t_budget_spent();
             if (!spent)
                 tpm_t_test_command(ms / 2u);
             spent |= s_budget_expired;
             if (kind == TPM_T_TEST_CLEANUP) {
                 tpm_t_cleanup_leave(&work);
-                clock->idle();
+                clock->aside();
             }
         } while (!spent && !clock->enough());
     }
