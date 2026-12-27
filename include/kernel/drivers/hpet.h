@@ -41,12 +41,13 @@ uint64_t hpet_counter_mask(void);
 
 /* Read the HPET main counter value (64-bit, monotonically increasing). A 32-bit
  * counter wraps in 43 s at 100 MHz; its wraps are counted as long as
- * something reads it every 255/256 of one: the timer tick does, through the clock
+ * something reads it every 31/32 of one: the timer tick does, through the clock
  * when that is the HPET and through hpet_sync() when it is not. */
 uint64_t hpet_read_counter(void);
 void hpet_sync(void);
 
-/* The first count at or after `last` whose low 32 bits are `raw`. */
+/* The first count at or after `last` whose low 32 bits are `raw`, or `last` where `raw`
+ * is up to 1/64 of a wrap behind it: a counter that went back tells no time. */
 uint64_t hpet_extend(uint64_t last, uint32_t raw);
 
 /* The count of a 32-bit counter read by `raw`, going on from `*epoch`. It is written back

@@ -8,8 +8,8 @@ with its own arithmetic (the TPM, the processor startup, the TPM again), so a sc
 of a person.
 
 WHAT THIS CHECK JUDGES: every `while`, `for` and `do` loop in src/kernel whose text reads a raw
-counter: an rdtsc instruction, one of COUNTERS, a header function that wraps rdtsc, a `now()`
-handed in by the caller, or a function of the same file that does any of these. A loop that may do so stands in ALLOWED with its reason, and a call of such a
+counter: an rdtsc instruction, one of COUNTERS, a header function that wraps rdtsc, a function of
+no argument handed in by the caller, or a function of the same file that does any of these. A loop that may do so stands in ALLOWED with its reason, and a call of such a
 function is no read either. An entry that matches nothing any more is an error too.
 
 Not judged: the LAPIC calibrator, which reaches its counters through a table and counts every read
@@ -48,6 +48,9 @@ ALLOWED = {
     # No wait: the loop ends by something else and only notes a time.
     ("src/kernel/time/mono_clock.c", "mono_raw_ns"): "one reading, again only when another CPU published one",
     ("src/kernel/time/mono_clock.c", "mono_source_replace"): "tries each source once",
+    ("src/kernel/drivers/hpet.c", "hpet_count_from"): "one reading, again only when another CPU moved the epoch",
+    ("src/kernel/timer.c", "timer_stall_across"): "asks which clock is in use, again only when that changed",
+    ("src/kernel/timer.c", "counter_advances"): "at most COUNTER_STILL_READS reads",
     ("src/kernel/main/boot_interrupts.c", "entropy_collect_jitter"): "a fixed number of samples",
     ("src/kernel/sched/dpc.c", "drain_queue"): "at most DPC_BATCH_LIMIT calls, each timed",
     ("src/kernel/smbios.c", "walk_structures"): "ends with the table, times a structure",
@@ -68,8 +71,10 @@ ALLOWED_RATE = {
 RATE_CALL = r"\b(?:boot_timing_tsc_freq|mono_tsc_hz|smp_tsc_hz)\s*\("
 RATE_NAME_RE = re.compile(r"\b(\w*tsc\w*(?:hz|freq|rate|per_[mun]s))\b\s*(?:=|;|\[|BLK_GLOBAL_INIT)", re.I)
 ASSIGN_RE = re.compile(r"(\b[\w.\[\]]+(?:->[\w.\[\]]+)*)\s*=(?!=)([^;]*);")
-ASM_RE = re.compile(r'"\s*rdtscp?\b|\b(?:__rdtscp?|_rdtsc|__builtin_ia32_rdtscp?)\s*\(')
+ASM_RE = re.compile(r'"(?:[^"\\\n]*(?:;|\\n|\\t))?\s*rdtscp?\b[^"\n]*"\s*[:);"]|\b(?:__rdtscp?|_rdtsc|__builtin_ia32_rdtscp?)\s*\(')
 NOW_RE = re.compile(r"\bnow\s*\(\s*\)")
+# A function handed in that takes nothing and gives a number of 32 or 64 bits.
+HANDED_RE = re.compile(r"\bu?int(?:32|64)_t\s*\(\s*\*\s*(\w+)\s*\)\s*\(\s*void\s*\)")
 NOT_FUNCS = {"if", "while", "for", "switch", "return", "sizeof", "do", "else"}
 
 
@@ -77,7 +82,7 @@ def blank(text: str) -> str:
     """Comments, and strings that hold no instruction, become spaces; lines stay."""
     def gone(m: re.Match) -> str:
         s = m.group(0)
-        return s if s[0] == '"' and ASM_RE.match(s) else re.sub(r"[^\n]", " ", s)
+        return s if s[0] == '"' and ASM_RE.match(s + ":") else re.sub(r"[^\n]", " ", s)
     return re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', gone, text, flags=re.S)
 
 
@@ -138,12 +143,14 @@ def scan(name: str, text: str, allowed: dict, shared: set[str]) -> tuple[list[st
                     grew = True
     lines, out = text.splitlines(), []
     for f, a, b in funcs:
+        handed = set(HANDED_RE.findall(t[max(t.rfind("}", 0, a), t.rfind(";", 0, a), 0):a]))
+        hits = [at for at, loop in loops(t, a, b) if reads(loop, readers | handed)]
         if (name, f) in allowed:
+            used.update({(name, f)} if hits else set())
             continue
-        for at, loop in loops(t, a, b):
-            if reads(loop, readers):
-                n = t.count("\n", 0, at) + 1
-                out.append(f"{name}:{n}: {f}(): {lines[n - 1].strip()}")
+        for at in hits:
+            n = t.count("\n", 0, at) + 1
+            out.append(f"{name}:{n}: {f}(): {lines[n - 1].strip()}")
     return out, used
 
 
@@ -184,7 +191,7 @@ def rates(name: str, text: str, allowed: dict) -> tuple[list[str], set]:
             if not re.search(RATE_CALL, value) and not (held & set(re.findall(r"\w+", value))):
                 continue
             base = re.match(r"\w+", to)
-            own = base and "->" not in to and re.search(
+            own = base and "->" not in to and not re.search(rf"\bstatic\b[^;{{}}]*\b{base.group(0)}\b", body) and re.search(
                 rf"\b(?:u?int\w*|int|\w+_t|struct\s+\w+)\s+(?:[^;{{}}]*,\s*)?{base.group(0)}\b", body[:m.end(1)])
             if own:
                 held.add(base.group(0))
@@ -238,7 +245,7 @@ def check(files: dict[str, str], allowed: dict) -> list[str]:
         if "/test/" in path or not path.startswith("src/kernel/"):
             continue
         # Cheap first look: most files read no counter at all.
-        if not (ASM_RE.search(text) or NOW_RE.search(text) or any(c in text for c in shared)):
+        if not (ASM_RE.search(text) or NOW_RE.search(text) or HANDED_RE.search(text) or any(c in text for c in shared)):
             continue
         found, u = scan(path, text, allowed, shared)
         out += found
@@ -257,6 +264,8 @@ def selftest() -> int:
         "a while on a shared counter": "void f(void)\n{\n    while (mono_tsc_raw() < end)\n        pause();\n}\n",
         "a for with the instruction in it": 'void f(void)\n{\n    for (;;) {\n        __asm__ volatile("rdtscp" : "=a"(lo));\n        if (lo > e) break;\n    }\n}\n',
         "a counter handed in": "int f(uint64_t (*now)(void))\n{\n    while (now() - s < span) { }\n    return 0;\n}\n",
+        "a counter handed in by another name": "int f(uint64_t (*read_clock)(void))\n{\n    while (read_clock() - s < span) { }\n    return 0;\n}\n",
+        "a fence before the instruction": 'void f(void)\n{\n    do {\n        __asm__ volatile("lfence; rdtsc" : "=a"(lo) :: "memory");\n    } while (lo < e);\n}\n',
         "a counter handed on": asm + "void f(void)\n{\n    while (left(my_tsc, 5)) { }\n}\n",
         "the PM timer": "void f(void)\n{\n    while (acpi_pmtimer_read_value() != v) { }\n}\n",
         "a wrapper in a header": "void f(void)\n{\n    while (hdr_tsc() < e) { }\n}\n",
@@ -279,6 +288,7 @@ def selftest() -> int:
         "the copy of the TPM": "static uint64_t s_tsc_per_ms;\nvoid i(void)\n{\n    s_tsc_per_ms = boot_timing_tsc_freq() / 1000u;\n}\n",
         "a rate of its own": "BLK_GLOBAL uint64_t tsc_per_us BLK_GLOBAL_INIT(2000);\n",
         "a limit made of the rate": "static uint64_t s_most;\nvoid i(void)\n{\n    uint64_t hz = mono_tsc_hz();\n    s_most = hz / 10000u;\n}\n",
+        "a copy that a function keeps": "void i(void)\n{\n    static uint64_t rate;\n    rate = mono_tsc_hz(); /* tsc */\n}\n",
         "a copy in a structure": "void i(struct w *w)\n{\n    w->rate = boot_timing_tsc_freq();\n}\n",
         "the loader's number": "void i(void)\n{\n    uint64_t f = g_boot_info.timing.tsc_freq;\n    log(f);\n}\n",
     }

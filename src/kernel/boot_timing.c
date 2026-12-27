@@ -79,16 +79,28 @@ int boot_perf_timed(void)
     return boot_timing_tsc_freq() != 0 && s_step_count != 0;
 }
 
+uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void))
+{
+    uint32_t n = s_step_count;
+
+    for (uint32_t i = 0; i < n; i++)
+        ms[i] = tsc_to_ms(s_steps[i].tsc - s_steps[0].tsc);
+    if (timed())
+        return n;
+    memset(ms, 0, BOOT_TIMING_MAX_STEPS * sizeof(ms[0]));
+    return 0;
+}
+
 void boot_timing_print_steps(void)
 {
-    if (!boot_perf_timed()) return;
-    klog(LOG_INFO, "BOOT", "--- Boot step timing (%u steps, base=step0) ---",
-         s_step_count);
-    uint64_t base = s_steps[0].tsc;
-    for (uint32_t i = 0; i < s_step_count; i++) {
-        uint32_t ms = tsc_to_ms(s_steps[i].tsc - base);
+    uint32_t ms[BOOT_TIMING_MAX_STEPS];
+    uint32_t n = boot_perf_times(ms, boot_perf_timed);
+
+    if (!n) return;
+    klog(LOG_INFO, "BOOT", "--- Boot step timing (%u steps, base=step0) ---", n);
+    for (uint32_t i = 0; i < n; i++) {
         klog(LOG_INFO, "BOOT", "  [PHASE%u] +%ums 0x%04x %s",
-             (uint32_t)s_steps[i].phase, ms,
+             (uint32_t)s_steps[i].phase, ms[i],
              (uint32_t)s_steps[i].postcode, s_steps[i].step);
     }
 }
@@ -350,7 +362,10 @@ static uint32_t u16_to_hex4(char *buf, uint16_t val)
 
 void boot_timing_write_report(void)
 {
-    if (!boot_perf_timed()) return;
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    uint32_t n = boot_perf_times(times, boot_perf_timed);
+
+    if (!n) return;     /* the last boot's report stays */
 
     /* Write to X:\Perf\ (BlackBox) or C:\Impossible\System\Logs\ (fallback) */
     const char *bp_dir = klog_using_blackbox ? "X:\\Perf\\" : klog_dir;
@@ -371,7 +386,6 @@ void boot_timing_write_report(void)
 
     char line[128];
     uint32_t offset = 0;
-    uint64_t base = s_steps[0].tsc;
 
     /* Header */
     static const char hdr[] = "# Impossible OS Boot Profile\n"
@@ -379,8 +393,8 @@ void boot_timing_write_report(void)
     vfs_write(file, offset, sizeof(hdr) - 1, (const uint8_t *)hdr);
     offset += sizeof(hdr) - 1;
 
-    for (uint32_t i = 0; i < s_step_count; i++) {
-        uint32_t ms  = tsc_to_ms(s_steps[i].tsc - base);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t ms  = times[i];
         uint32_t pos = 0;
 
         line[pos++] = '+';
@@ -410,8 +424,7 @@ void boot_timing_write_report(void)
     }
 
     vfs_close(file);
-    klog(LOG_INFO, "BOOT", "Boot profile: %u steps written",
-         (uint64_t)s_step_count);
+    klog(LOG_INFO, "BOOT", "Boot profile: %u steps written", n);
 }
 
 /* ---- POST code history log ----------------------------------------------- */
@@ -437,11 +450,13 @@ void boot_postcode_write_log(void)
 
     char line[80];
     uint32_t offset = 0;
-    uint64_t base = s_steps[0].tsc;
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
     int write_ok = 1;
 
+    (void)boot_perf_times(times, boot_perf_timed);      /* the codes count without a time too */
+
     for (uint32_t i = 0; i < s_step_count; i++) {
-        uint64_t ms = tsc_to_ms(s_steps[i].tsc - base);
+        uint64_t ms = times[i];
         int pos = snprintf(line, sizeof(line), "[%4u.%03u] POST 0x%04X  P%u  %s\n",
                            (uint32_t)(ms / 1000), (uint32_t)(ms % 1000),
                            s_steps[i].postcode, s_steps[i].phase,
@@ -597,14 +612,15 @@ void boot_perf_read_prev(void)
 
 void boot_perf_compare(void)
 {
-    if (!boot_perf_timed() || s_prev_count == 0)
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    uint32_t n = boot_perf_times(times, boot_perf_timed);
+
+    if (!n || s_prev_count == 0)
         return;
     if (!boot_perf_enabled()) {
         klog(LOG_INFO, "PERF", "Boot perf comparison skipped in test/debug mode");
         return;
     }
-
-    uint64_t base = s_steps[0].tsc;
 
     /* Decline the comparison outright when the baseline came from a different
      * machine configuration. Differencing timings across accelerators is what
@@ -664,9 +680,9 @@ void boot_perf_compare(void)
      * durations" report below already uses. The final entry of each array has
      * no successor and therefore no derivable duration; it is skipped rather
      * than guessed at. */
-    for (uint32_t i = 0; i + 1 < s_step_count; i++) {
-        uint32_t cur_start = tsc_to_ms(s_steps[i].tsc - base);
-        uint32_t cur_next  = tsc_to_ms(s_steps[i + 1].tsc - base);
+    for (uint32_t i = 0; i + 1 < n; i++) {
+        uint32_t cur_start = times[i];
+        uint32_t cur_next  = times[i + 1];
         if (cur_next < cur_start)
             continue;                   /* non-monotonic clock: unusable */
         uint64_t cur_dur = (uint64_t)(cur_next - cur_start);
@@ -713,8 +729,12 @@ void boot_perf_compare(void)
 
 void boot_perf_save(void)
 {
-    if (!boot_perf_timed())
-        return;
+    uint32_t times[BOOT_TIMING_MAX_STEPS];
+    uint32_t khz   = (uint32_t)(boot_timing_tsc_freq() / 1000ULL);
+    uint32_t count = boot_perf_times(times, boot_perf_timed);
+
+    if (!count)
+        return;         /* the last boot's times stay the measure */
     if (!boot_perf_enabled()) {
         klog(LOG_INFO, "PERF", "Boot perf save skipped in test/debug mode");
         return;
@@ -724,7 +744,6 @@ void boot_perf_save(void)
     static uint8_t buf[sizeof(boot_perf_header_t) +
                        BOOT_PERF_MAX_RECORDS * sizeof(boot_perf_record_t)];
 
-    uint32_t count = s_step_count;
     if (count > BOOT_PERF_MAX_RECORDS)
         count = BOOT_PERF_MAX_RECORDS;
 
@@ -734,13 +753,12 @@ void boot_perf_save(void)
     /* Stamp the machine configuration alongside the timings so the next boot
      * can tell whether they are comparable at all (see boot_perf_read_prev). */
     hdr->cpu_count = smp_cpu_present_count();   /* configuration, not live (S21) */
-    hdr->tsc_khz   = (uint32_t)(boot_timing_tsc_freq() / 1000ULL);
+    hdr->tsc_khz   = khz;
 
     boot_perf_record_t *recs = (boot_perf_record_t *)(buf + sizeof(boot_perf_header_t));
-    uint64_t base = s_steps[0].tsc;
 
     for (uint32_t i = 0; i < count; i++) {
-        uint32_t ms = tsc_to_ms(s_steps[i].tsc - base);
+        uint32_t ms = times[i];
         if (ms > BOOT_PERF_MS_SANITY_CAP)
             ms = BOOT_PERF_MS_SANITY_CAP;   /* same ceiling the reader enforces */
         str_copy_trunc(recs[i].name, s_steps[i].step, BOOT_PERF_NAME_LEN);
@@ -777,19 +795,14 @@ static void pad_right(char *buf, const char *src, uint32_t width)
 
 void boot_perf_dump(void)
 {
-    if (!boot_perf_timed()) return;
-
-    uint64_t base = s_steps[0].tsc;
-
     /* Simple insertion sort by elapsed time (descending) for the dump */
     uint32_t indices[BOOT_TIMING_MAX_STEPS];
     uint32_t ms_vals[BOOT_TIMING_MAX_STEPS];
-    uint32_t n = s_step_count;
+    uint32_t n = boot_perf_times(ms_vals, boot_perf_timed);
 
-    for (uint32_t i = 0; i < n; i++) {
+    if (!n) return;
+    for (uint32_t i = 0; i < n; i++)
         indices[i] = i;
-        ms_vals[i] = tsc_to_ms(s_steps[i].tsc - base);
-    }
 
     /* Compute per-step durations (delta between consecutive steps) */
     uint32_t durations[BOOT_TIMING_MAX_STEPS];

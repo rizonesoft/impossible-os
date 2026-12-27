@@ -159,6 +159,11 @@ void boot_perf_read_prev(void);
 /* 1 when the steps of this boot were timed by a TSC that is still believed. */
 int boot_perf_timed(void);
 
+/* The ms of every step since the first, and how many there are. 0, and no times, when
+ * `timed` (boot_perf_timed, asked after the last one) says that the TSC was refused:
+ * it may be at any time, and a time made after that is 0. */
+uint32_t boot_perf_times(uint32_t ms[BOOT_TIMING_MAX_STEPS], int (*timed)(void));
+
 /* Compare current boot timings against previous and log regressions.
  * Call after boot_timing_print_steps() when all timings are finalized. */
 void boot_perf_compare(void);

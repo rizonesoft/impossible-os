@@ -582,14 +582,14 @@ static void test_hpet_narrow_counter_goes_on(void)
     c = hpet_extend(c, 0x10u);
     TEST_ASSERT_EQ(c, 0x100000010ull, "and past a wrap");
     TEST_ASSERT_EQ(hpet_extend(c, 0x10u), c, "and stays while the counter does");
-    TEST_ASSERT_EQ(hpet_extend(c, 0x0Fu), 0x20000000Full, "to the next one");
+    TEST_ASSERT_EQ(hpet_extend(c, 0x0Fu), c, "one count back is no wrap");
+    TEST_ASSERT_EQ(hpet_extend(0x10F000000ull, 0x0B000001u), 0x10F000000ull, "nor is just under 1/64 of one");
+    TEST_ASSERT_EQ(hpet_extend(0x10F000000ull, 0x0B000000u), 0x20B000000ull, "a pause of the rest is counted");
 
     s_fake_epoch = 0x100ull;
     s_fake_raw = 0x010000FFu;
     TEST_ASSERT_EQ(hpet_count_from(&s_fake_epoch, fake_hpet_raw, 0), 0x010000FFull, "a reader has the count");
     TEST_ASSERT_EQ(s_fake_epoch, 0x100ull, "and leaves a fresh epoch alone");
-    s_fake_raw = 0x000000FFu;                   /* the longest gap a reader may leave: 255/256 of a wrap on */
-    TEST_ASSERT_EQ(hpet_extend(s_fake_epoch, s_fake_raw), 0x1000000FFull, "a wrap is counted after a long gap");
     s_fake_raw = 0x01000100u;
     (void)hpet_count_from(&s_fake_epoch, fake_hpet_raw, 0);
     TEST_ASSERT_EQ(s_fake_epoch, 0x01000100ull, "but renews one 1/256 of a wrap old");
@@ -606,6 +606,34 @@ static void test_hpet_narrow_counter_goes_on(void)
     s_fake_epoch = 0ull;
     s_fake_moves_to = 0x100000010ull;
     TEST_ASSERT_EQ(hpet_count_from(&s_fake_epoch, fake_hpet_raw, 1), 0x100000032ull, "nor a late writer");
+}
+
+/* 20 us at 100 MHz, from the upper value; the tick publishes every other look. */
+static uint32_t swing_hpet_raw(void) { return 0x100u + (~s_swing++ & 1u) * 2000u; }
+static uint64_t swing_hpet_step(timer_step_t *s)
+{
+    uint64_t now = hpet_count_from(&s_fake_epoch, swing_hpet_raw, (int)(s_swing >> 1 & 1u));
+    uint64_t d = s->primed && now > s->last ? (now - s->last) * 10u : 0u;
+
+    if (!s->primed || d)
+        s->last = now;
+    s->primed = 1;
+    return d;
+}
+
+static void test_hpet_narrow_swing_is_no_time(void)
+{
+    mono_stall_t st = { 0 };
+    uint32_t i, found = 0;
+
+    s_swing = 0;
+    s_fake_epoch = 0x100ull;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)timer_stall_on(swing_hpet_step, 2000u, 1024u), (uint64_t)(int64_t)-1,
+                   "a 32-bit HPET that swings never proves 2 ms");
+    TEST_ASSERT(s_fake_epoch < 0x10000ull, "and counts no wrap");
+    for (i = 0; i < 8u && !found; i++)
+        found = (uint32_t)mono_stall_step(&st, MONO_SRC_HPET, hpet_count_from(&s_fake_epoch, swing_hpet_raw, 1));
+    TEST_ASSERT_EQ(found, 1u, "the clock replaces it");
 }
 
 static void test_hpet_consistency(void)
@@ -1032,7 +1060,7 @@ static void test_lapic_calibration_dead_reference(void)
 /* Rows 4 to 6: a wrap inside a reading, slow registers, an unusable reference. */
 static void test_lapic_calibration_limits(void)
 {
-    static const uint32_t slow_us[] = { 40u, 75u, 100u, 1000u };
+    static const uint32_t slow_us[] = { 40u, 71u, 75u, 100u, 1000u };
     struct cal_sim s;
     uint32_t m, i;
     int none = 1, wrap = 1, slow = 1, slower = 1, late = 1;
@@ -1042,8 +1070,15 @@ static void test_lapic_calibration_limits(void)
         s.now = (PMTMR_24BIT_MASK + 1u) * 1000000000ull / PMTMR_FREQ_HZ - m * 10000u;
         wrap &= sim_rate_right(&s) && s.readings == 5u;
     }
-    TEST_ASSERT(wrap, "a wrap anywhere in a reading is counted through");
     for (m = 0; m < SIM_REFS * SIM_LAPICS; m++) {
+        /* Each reference that wraps, at 60 places of the first 30 ms. */
+        for (i = 1; i <= 60u; i++) {
+            s = sim_machine(m);
+            if (s.ref_mask > 0xFFFFFFFFull)
+                break;
+            s.now = (s.ref_mask + 1u) * 1000000000ull / s.ref_hz - i * 500000u;
+            wrap &= sim_rate_right(&s);
+        }
         s = sim_machine(m);
         s.read_ns = s.ref_regs == 1u ? 70000u : 35000u;
         slow &= sim_rate_right(&s);
@@ -1051,7 +1086,7 @@ static void test_lapic_calibration_limits(void)
         s.read_ns = s.ref_regs == 1u ? 70000u : 35000u;
         s.lapic_more_ns = 70000u - s.read_ns;
         slow &= sim_rate_right(&s);
-        for (i = 0; i < 4u; i++) {
+        for (i = 0; i < 5u; i++) {
             uint32_t rate;
 
             s = sim_machine(m);
@@ -1060,7 +1095,7 @@ static void test_lapic_calibration_limits(void)
             slower &= !s.dead && s.now - 1000000000u <= 16u * (25000000u + 16u * s.read_ns) &&
                       (rate == 0u || (rate >= s.lapic_hz / 1000u * 99u / 100u &&
                                       rate <= s.lapic_hz / 1000u * 101u / 100u));
-            none &= i < 2u || rate == 0u;
+            none &= i < 3u || rate == 0u;
         }
         s = sim_machine(m);
         s.slow_ns = 400000u;
@@ -1073,6 +1108,7 @@ static void test_lapic_calibration_limits(void)
     s.tsc_hz = 10000000000u;
     s.read_ns = 70000u;
     slow &= sim_rate_right(&s);
+    TEST_ASSERT(wrap, "a wrap anywhere in a reading is counted through");
     TEST_ASSERT(slow, "registers of 70 us give the rate, a reference of 35 us where a read takes three");
     s = sim_machine(5u);
     s.read_ns = 100u;
@@ -1397,6 +1433,7 @@ void test_register_irq_timer(void)
     test_suite_register_cat("irq_timer: system timer selected",
         test_system_timer_selected, TEST_CAT_BOOT);
     test_suite_register_cat("HPET: a 32-bit counter goes on", test_hpet_narrow_counter_goes_on, TEST_CAT_BOOT);
+    test_suite_register_cat("HPET: a 32-bit counter that swings", test_hpet_narrow_swing_is_no_time, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: the clock starts running", test_mono_clock_starts_running, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);

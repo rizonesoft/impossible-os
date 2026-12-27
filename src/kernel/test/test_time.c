@@ -596,6 +596,30 @@ static uint32_t dead_counter(void)
     return 7u;
 }
 
+/* The tick refuses the TSC while the times of the boot are made. */
+static int refused_meanwhile(void)
+{
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    return boot_perf_timed();
+}
+
+static void test_boot_times_all_or_none(void)
+{
+    uint32_t ms[BOOT_TIMING_MAX_STEPS];
+    int had = mono_clock_source_stopped(MONO_SRC_TSC);
+    uint32_t n, some = 0, i;
+
+    memset(ms, 0xFF, sizeof(ms));
+    n = boot_perf_times(ms, refused_meanwhile);
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, had);
+    for (i = 0; i < BOOT_TIMING_MAX_STEPS; i++)
+        some |= ms[i];
+    TEST_ASSERT_EQ(n, 0u, "a TSC refused while the times are made gives none to save");
+    TEST_ASSERT_EQ(some, 0u, "nor some of them");
+    if (boot_perf_timed())
+        TEST_ASSERT(boot_perf_times(ms, boot_perf_timed) != 0u, "a trusted one gives them all");
+}
+
 /* A PM timer that stops during calibration is out of the waits at once, not
  * only when the clock starts. */
 static void test_mono_dead_counter_not_waited_on(void)
@@ -1048,6 +1072,7 @@ void test_register_time(void)
                             test_mono_swinging_clock_has_stopped, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not waited on",
                             test_mono_dead_counter_not_waited_on, TEST_CAT_SCHED);
+    test_suite_register_cat("time: boot times are all of a trusted TSC", test_boot_times_all_or_none, TEST_CAT_SCHED);
     test_suite_register_cat("time: a dead counter is not the clock",
                             test_mono_pick_skips_dead_counters, TEST_CAT_SCHED);
     test_suite_register_cat("time: clocksource watchdog drift ppm classify",
