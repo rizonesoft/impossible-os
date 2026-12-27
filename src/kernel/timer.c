@@ -76,28 +76,14 @@ static int pm_timer_usable(void)
     return acpi_get_pmtimer_port() != 0 && !mono_clock_source_stopped(MONO_SRC_PMTMR);
 }
 
+/* The clock refuses a counter before it has another: until then the next one is picked here. */
 int sleep_poll_counter_now(void)
 {
-    return sleep_poll_counter(mono_clock_source_id(), pm_timer_usable(), boot_timing_tsc_freq());
-}
+    uint32_t src = mono_clock_source_id();
 
-int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads)
-{
-    uint64_t last = now();
-    timer_span_t w = { .left = span, .still_max = ~0ull };
-
-    while (w.left) {
-        uint64_t t = now();
-        int64_t step = (int64_t)(t - last);     /* signed: one that steps back is no further */
-
-        (void)timer_span_look(&w, step > 0 ? (uint64_t)step : 0, step < 0);
-        if (step > 0)
-            last = t;
-        if (reads-- == 0)
-            return -1;
-        __asm__ volatile("pause");
-    }
-    return 0;
+    if (mono_clock_source_stopped(src))
+        src = hpet_available() && !mono_clock_source_stopped(MONO_SRC_HPET) ? MONO_SRC_HPET : MONO_SRC_NONE;
+    return sleep_poll_counter(src, pm_timer_usable(), boot_timing_tsc_freq());
 }
 
 /* Two reads of the TSC say how much time passed only when the same CPU took
@@ -207,33 +193,60 @@ int sleep_poll_on(timer_step_fn step_ns, uint32_t ms, uint32_t reads_per_ms)
     return wait_on(step_ns, (uint64_t)ms * 1000000u, ~0ull, (uint64_t)ms * reads_per_ms);
 }
 
-static void sleep_ms_polled(uint32_t ms)
+/* The same steps for a sleep, which ends when its counter is refused. */
+static uint64_t sleep_step_clock_tsc(timer_step_t *s)
 {
-    uint32_t src = mono_clock_source_id();
-    uint64_t tsc_hz = boot_timing_tsc_freq();   /* once: refused between two, it would end the sleep at once */
+    uint64_t step = stall_step_tsc(s);
 
-    if (sleep_poll_counter(src, pm_timer_usable(), tsc_hz) == SLEEP_POLL_MONO_TSC) {
-        if (sleep_poll_on(stall_step_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS) >= 0)
-            return;
-        /* The TSC was refused during the sleep: all of it again, by another counter. */
-        src = hpet_available() && !mono_clock_source_stopped(MONO_SRC_HPET) ? MONO_SRC_HPET : MONO_SRC_NONE;
-        tsc_hz = 0;
-    }
-    switch (sleep_poll_counter(src, pm_timer_usable(), tsc_hz)) {
+    s->revoked |= mono_clock_source_stopped(MONO_SRC_TSC);
+    return step;
+}
+
+static uint64_t sleep_step_hpet(timer_step_t *s)
+{
+    s->revoked = mono_clock_source_stopped(MONO_SRC_HPET);
+    return stall_step_hpet(s);
+}
+
+static uint64_t sleep_step_pm(timer_step_t *s)
+{
+    s->revoked = mono_clock_source_stopped(MONO_SRC_PMTMR);
+    return stall_step_pm(s);
+}
+
+static uint64_t sleep_step_tsc(timer_step_t *s)
+{
+    return timer_tsc_step(s, smp_cpu_id(), sleep_rdtsc(), boot_timing_tsc_freq());
+}
+
+int sleep_poll_by(int counter, uint32_t ms)
+{
+    switch (counter) {
+    case SLEEP_POLL_MONO_TSC:
+        return sleep_poll_on(sleep_step_clock_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS);
     case SLEEP_POLL_MONO_HPET:
-        (void)sleep_poll_on(stall_step_hpet, ms, SLEEP_POLL_HPET_READS_PER_MS);
-        return;
+        return sleep_poll_on(sleep_step_hpet, ms, SLEEP_POLL_HPET_READS_PER_MS);
     case SLEEP_POLL_PM:
-        (void)sleep_poll_on(stall_step_pm, ms, SLEEP_POLL_PM_READS_PER_MS);
-        return;
+        return sleep_poll_on(sleep_step_pm, ms, SLEEP_POLL_PM_READS_PER_MS);
     case SLEEP_POLL_TSC:
-        (void)sleep_poll_span(sleep_rdtsc, (uint64_t)ms * (tsc_hz / 1000u),
-                              (uint64_t)ms * SLEEP_POLL_TSC_READS_PER_MS);
-        return;
+        return sleep_poll_on(sleep_step_tsc, ms, SLEEP_POLL_TSC_READS_PER_MS);
     default:
         for (uint64_t i = (uint64_t)ms * SLEEP_POLL_UNCALIBRATED_SPINS_PER_MS; i; i--)
             __asm__ volatile("pause");
+        return 0;
     }
+}
+
+void sleep_poll_across(int (*pick)(void), int (*by)(int counter, uint32_t ms), uint32_t ms)
+{
+    uint32_t i;
+
+    /* All of it again by the next counter when one is refused during it. That is for good, so there
+     * are never more turns than counters. */
+    for (i = 0; i < SLEEP_POLL_TSC; i++)
+        if (by(pick(), ms) >= 0)
+            return;
+    (void)by(SLEEP_POLL_SPIN, ms);
 }
 
 static int timer_stall_by(uint32_t src, uint32_t us)
@@ -271,7 +284,7 @@ void sleep_ms(uint32_t ms)
     if (!g_system_timer || !g_system_timer->sleep_ms)
         return;
     if (!irqs_enabled()) {
-        sleep_ms_polled(ms);
+        sleep_poll_across(sleep_poll_counter_now, sleep_poll_by, ms);
         return;
     }
     g_system_timer->sleep_ms(ms);

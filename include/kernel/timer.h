@@ -83,9 +83,6 @@ static inline int timer_span_look(timer_span_t *w, uint64_t step, int back)
     return 0;
 }
 
-/* Wait until now() has moved by `span`; -1 when it had not after `reads`. */
-int sleep_poll_span(uint64_t (*now)(void), uint64_t span, uint64_t reads);
-
 /* Busy-wait a minimum time a device's specification demands, and say whether
  * it was measured: 0 when at least `us` microseconds passed on a hardware
  * counter (or `us` is 0), -1 when that could not be shown (the counter stopped, or at once when there is none).
@@ -112,6 +109,9 @@ int timer_stall_on(timer_step_fn step_ns, uint32_t us, uint32_t dead_reads);
 /* A sleep with interrupts off: 1 when it lasted its time, 0 when it ended by its reads, -1 when the
  * counter was refused during it (exposed for its test). */
 int sleep_poll_on(timer_step_fn step_ns, uint32_t ms, uint32_t reads_per_ms);
+/* By one of SLEEP_POLL_*, and by the one that `pick` names until none is refused on the way. */
+int sleep_poll_by(int counter, uint32_t ms);
+void sleep_poll_across(int (*pick)(void), int (*by)(int counter, uint32_t ms), uint32_t ms);
 /* The wait by the current source, again in full if that changes during it
  * (exposed for its test). */
 int timer_stall_across(uint32_t (*source)(void), int (*by)(uint32_t src, uint32_t us), uint32_t us);

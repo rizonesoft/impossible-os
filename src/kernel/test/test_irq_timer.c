@@ -334,14 +334,56 @@ static uint64_t test_backward_counter(void)
 }
 
 /* A counter that stops unnoticed does not hold an interrupts-off sleep. */
-static void test_sleep_poll_span_is_bounded(void)
+static uint64_t stopped_step(timer_step_t *s) { return timer_ns_step(s, test_stopped_counter()); }
+static uint64_t backward_step(timer_step_t *s) { return timer_ns_step(s, test_backward_counter()); }
+
+static void test_sleep_poll_is_bounded(void)
 {
-    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_stopped_counter, 1000u, 5000u),
-                   (uint64_t)(int64_t)-1, "a stopped counter ends the wait after its reads");
-    s_back_tsc = 100000u;
-    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_backward_counter, 1000u, 5000u),
-                   (uint64_t)(int64_t)-1, "and one that steps back does not end it at once");
-    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_span(test_stopped_counter, 0u, 0u), 0ull, "nothing to wait for");
+    s_back_tsc = 1000000u;
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_on(stopped_step, 1u, 5000u), 0ull,
+                   "a counter that stands still cannot hold an interrupts-off sleep");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_on(backward_step, 1u, 5000u), 0ull, "nor one that steps back");
+    TEST_ASSERT_EQ(s_back_tsc, 994999ull, "after its reads");
+    TEST_ASSERT_EQ((uint64_t)(int64_t)sleep_poll_on(stopped_step, 0u, 5000u), 1ull, "nothing to wait for");
+}
+
+static int s_picks, s_slept_by, s_refusals;
+static int pick_next(void) { return SLEEP_POLL_MONO_TSC + s_picks++; }
+static int by_refused(int counter, uint32_t ms)
+{
+    s_slept_by = counter;
+    return ms == 7u && s_refusals-- > 0 ? -1 : 1;
+}
+
+/* The clock marks a counter before it has another, and a sleep with interrupts off would read a dead
+ * one 65 times as long as it was asked for. */
+static void test_sleep_leaves_a_refused_counter(void)
+{
+    static const uint32_t src[3] = { MONO_SRC_TSC, MONO_SRC_HPET, MONO_SRC_PMTMR };
+    static const int kind[3] = { SLEEP_POLL_MONO_TSC, SLEEP_POLL_MONO_HPET, SLEEP_POLL_PM };
+    uint32_t i, picked = 0, stayed = 0;
+    uint64_t flags;
+
+    for (i = 0; i < 3u; i++) {
+        int had = mono_clock_source_stopped(src[i]);
+
+        flags = local_irq_save();
+        mono_clock_test_mark_stopped(src[i], 1);
+        picked += sleep_poll_counter_now() == kind[i];
+        if (kind[i] != SLEEP_POLL_MONO_HPET || hpet_available())
+            stayed += sleep_poll_by(kind[i], 1u) != -1;
+        mono_clock_test_mark_stopped(src[i], had);
+        local_irq_restore(flags);
+    }
+    TEST_ASSERT_EQ(picked, 0u, "no sleep begins by a refused counter");
+    TEST_ASSERT_EQ(stayed, 0u, "and none goes on by one");
+    s_picks = 0;
+    s_refusals = 2;
+    sleep_poll_across(pick_next, by_refused, 7u);
+    TEST_ASSERT_EQ(s_slept_by, SLEEP_POLL_PM, "it begins again by the next one");
+    s_refusals = 99;
+    sleep_poll_across(pick_next, by_refused, 7u);
+    TEST_ASSERT_EQ(s_slept_by, SLEEP_POLL_SPIN, "and by none when all are refused");
 }
 
 /* A PIT sleep waits at least what it was asked: at 100 Hz a 1 ms sleep is one
@@ -540,8 +582,6 @@ static void test_timer_stall_is_not_ended_by_a_swing(void)
                     s_swing = 0;
                     early += sleep_poll_on(step[i], 2u, 2048u) != 0;
                 }
-                s_swing = 0;
-                early += sleep_poll_span(swing_ns, 2000000u, 4096u) == 0;
                 s_swing = 0;
                 early += swing_smp_wait() == 0;
                 late += s_swing > from[f] + 2100u;
@@ -1555,7 +1595,9 @@ void test_register_irq_timer(void)
         test_sleep_ms_with_irqs_off, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a PM timer that steps back proves no time", test_pm_step, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep ends when its counter stops",
-        test_sleep_poll_span_is_bounded, TEST_CAT_BOOT);
+        test_sleep_poll_is_bounded, TEST_CAT_BOOT);
+    test_suite_register_cat("timer: a sleep leaves a refused counter",
+        test_sleep_leaves_a_refused_counter, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: an interrupts-off sleep reads the PM timer before the loader TSC",
         test_sleep_poll_counter_order, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: a device stall is measured or fails",

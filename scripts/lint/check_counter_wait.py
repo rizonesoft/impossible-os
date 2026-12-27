@@ -48,7 +48,6 @@ ALLOWED = {
     ("src/kernel/smp/smp.c", "smp_uncounted_tsc"): "a constant beside a read",
     ("src/kernel/smp/smp.c", "smp_wait_over"): "the helper",
     ("src/kernel/smp/smp.c", "smp_measure_tick_rate"): "waits for ticks by smp_wait_over()",
-    ("src/kernel/timer.c", "sleep_poll_span"): "sleeps by any counter, at most `reads` reads",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_begin_at"): "opens a wait that may change CPU",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick"): "ends by tpm_t_wait_look(), which counts",
     ("src/kernel/tpm_transport.c", "tpm_t_wait_tick_nobudget"): "ends by tpm_t_wait_look(), which counts",
