@@ -179,6 +179,9 @@ uint32_t lapic_cal_rate(struct lapic_cal_source *src);
  * no device. */
 void lapic_cal_use_timer(struct lapic_cal_source *src, int ref_is_tsc);
 
+/* The HPET as the reference; its `ctx` may name the registers of another. */
+struct lapic_cal_source lapic_cal_hpet(void);
+
 /* 1 once `status` of PIT channel 2 shows its count loaded, 0 when it never does. */
 int lapic_cal_pit_loaded(uint8_t (*status)(void));
 

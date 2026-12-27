@@ -759,17 +759,18 @@ static int cal_measure(struct lapic_cal_source src, uint32_t clock)
     return cal_ticks_per_ms != 0;
 }
 
-static uint64_t cal_hpet_read(void *ctx)
+struct lapic_cal_source lapic_cal_hpet(void)
 {
-    (void)ctx;
-    return hpet_read_counter();
+    struct lapic_cal_source src = {
+        .ref = hpet_device_count, .ref_hz = hpet_frequency_hz(), .ref_mask = hpet_counter_mask(),
+    };
+
+    return src;
 }
 
 static int cal_try_hpet(void)
 {
-    struct lapic_cal_source src = {
-        .ref = cal_hpet_read, .ref_hz = hpet_frequency_hz(), .ref_mask = hpet_counter_mask(),
-    };
+    struct lapic_cal_source src = lapic_cal_hpet();
 
     if (!hpet_available())
         return 0;

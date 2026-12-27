@@ -235,7 +235,7 @@ int mono_clock_hpet_sync(void)
 
 static uint32_t mono_hpet_low(void)
 {
-    return (uint32_t)hpet_read_counter();
+    return (uint32_t)hpet_device_count(0);
 }
 
 void mono_clock_check_counter(uint32_t src, uint32_t (*read)(void))

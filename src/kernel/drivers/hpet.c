@@ -239,6 +239,13 @@ uint64_t hpet_count_from(uint64_t *epoch, uint32_t (*raw)(void), int publish)
     }
 }
 
+uint64_t hpet_device_count(void *regs)
+{
+    volatile uint8_t *count = (regs ? (volatile uint8_t *)regs : s_base) + HPET_COUNTER;
+
+    return s_wide ? *(volatile uint64_t *)count : *(volatile uint32_t *)count;
+}
+
 uint64_t hpet_read_counter(void)
 {
     if (!s_available) return 0;

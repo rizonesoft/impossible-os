@@ -46,6 +46,11 @@ uint64_t hpet_counter_mask(void);
 uint64_t hpet_read_counter(void);
 void hpet_sync(void);
 
+/* What the counter of the HPET at `regs` holds now, 0 for the machine's own, which must be
+ * available: for a caller that asks whether the device runs. One set back runs, while the
+ * count above stands until it is where it was. */
+uint64_t hpet_device_count(void *regs);
+
 /* The first count at or after `last` whose low 32 bits are `raw`, or `last` where `raw`
  * is up to 1/8 of a wrap behind it: a counter that went back tells no time. */
 uint64_t hpet_extend(uint64_t last, uint32_t raw);

@@ -1196,6 +1196,34 @@ static void test_hpet_take_leaves_a_page_table(void)
     TEST_ASSERT(regs[0x10 / 4] == 0u && regs[0x100 / 4] == 0x38u, "and stopped");
 }
 
+/* 200 ms back at 500 MHz: the count that never goes back stands, and the device runs. */
+static void test_hpet_set_back_still_runs(void)
+{
+    static uint64_t regs[32];
+    struct lapic_cal_source src = lapic_cal_hpet();
+    uint32_t i, moved = 0;
+    uint64_t was;
+
+    src.ctx = regs;
+    regs[0xF0 / 8] = was = 200000000u;
+    TEST_ASSERT_EQ(src.ref(src.ctx), was, "the calibration reads the device");
+    for (i = 0; i < 1000u; i++) {
+        uint64_t now;
+
+        regs[0xF0 / 8] = 100000000u + i * 5000u;
+        now = src.ref(src.ctx);
+        moved += now != was && hpet_extend(200000000u, (uint32_t)now) == 200000000u;
+        was = now;
+    }
+    TEST_ASSERT_EQ(moved, 1000u, "and sees it run after a step back");
+    if (hpet_available() && !mono_clock_source_stopped(MONO_SRC_HPET)) {
+        was = hpet_device_count(0);
+        for (i = 0; i < 1000u && hpet_device_count(0) == was; i++)
+            ;
+        TEST_ASSERT(i < 1000u, "as the machine's own does");
+    }
+}
+
 static uint32_t s_pit_programmed, s_pit_ticking, s_pit_count, s_pit_runs;
 
 static void fake_pit_program(void)
@@ -1438,6 +1466,7 @@ void test_register_irq_timer(void)
     test_suite_register_cat("irq_timer: system timer selected",
         test_system_timer_selected, TEST_CAT_BOOT);
     test_suite_register_cat("HPET: a 32-bit counter goes on", test_hpet_narrow_counter_goes_on, TEST_CAT_BOOT);
+    test_suite_register_cat("HPET: one set back still runs", test_hpet_set_back_still_runs, TEST_CAT_BOOT);
     test_suite_register_cat("HPET: a 32-bit counter that swings", test_hpet_narrow_swing_is_no_time, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: the clock starts running", test_mono_clock_starts_running, TEST_CAT_BOOT);
     test_suite_register_cat("Timer: sleep_ms with interrupts off returns",
