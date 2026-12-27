@@ -1027,38 +1027,75 @@ static uint64_t look_tsc_dies_late(void)
     return s_look_tsc;
 }
 
+/* Refused 1000 ticks before that, and it runs on. */
+static uint64_t look_tsc_refused_late(void)
+{
+    s_look_tsc += 1000u;
+    if (s_look_tsc == 999000u)
+        mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    return s_look_tsc;
+}
+
+/* Goes back 2 ms after 2 ms, once, and runs on. */
+static uint64_t look_tsc_set_back(void)
+{
+    s_look_tsc += 1000u;
+    if (++s_look_step == 2000u)
+        s_look_tsc -= 2000000u;
+    return s_look_tsc;
+}
+
+/* One tick a look. */
+static uint64_t look_tsc_crawls(void)
+{
+    return ++s_look_tsc;
+}
+
 static uint64_t look_swinging_tsc(void)
 {
     s_look_tsc = s_look_tsc == 10u ? 20u : 10u;
     return s_look_tsc;
 }
 
-/* A TSC that stops after the transport came up is refused by nobody, so the
- * wait itself has to notice. 50000 looks are the budget for 1 ms without one. */
+/* Whatever the TSC does, a wait lasts what is left of its time: by the TSC, or
+ * by polls at 50000 for 1 ms. A look of these takes 1 us when it runs. */
 static void test_wait_survives_a_dead_tsc(void)
 {
+    int was = mono_clock_source_stopped(MONO_SRC_TSC);
+
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
     s_look_tsc = 10u;
     s_look_step = 1000u;
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 998u, "a running TSC ends it by time");
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc, 200000u), 1000u, "a running TSC ends it by time");
     s_look_step = 0;
-    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 50999u, "one that stands still, by the count");
-    TEST_ASSERT(tpm_t_test_wait_looks(1u, look_swinging_tsc, 200000u) <= 51001u,
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc, 200000u), 50000u, "one that stands still, by polls");
+    TEST_ASSERT(tpm_t_test_wait_looks(1u, 0, look_swinging_tsc, 200000u) <= 50100u,
                 "and one that swings between two values too");
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc_crawls, 200000u), 100000u,
+                   "one that crawls, after twice the polls");
     s_look_tsc = 0;
-    TEST_ASSERT(tpm_t_test_wait_looks(1u, look_tsc_dies_late, 200000u) <= 2100u,
-                "one that stops near the end, by the count for the time that was left");
-    {
-        int was = mono_clock_source_stopped(MONO_SRC_TSC);
+    TEST_ASSERT(tpm_t_test_wait_looks(1u, 0, look_tsc_dies_late, 200000u) <= 1100u,
+                "one that stops near the end, after the time that was left");
+    s_look_tsc = 0;
+    s_look_step = 0;
+    TEST_ASSERT(tpm_t_test_wait_looks(4u, 0, look_tsc_set_back, 200000u) <= 5000u,
+                "one that is set back once keeps the time from there on");
+    s_look_tsc = 0;
+    TEST_ASSERT(tpm_t_test_wait_looks(4u, 1u, look_tsc_dies_late, 200000u) <= 1100u,
+                "a sequence whose TSC stops near its end has only the rest of its budget");
+    s_look_tsc = 0;
+    /* 997 looks by the TSC, and the 3 us that are left by polls of 20 ns. */
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(4u, 1u, look_tsc_refused_late, 200000u), 997u + 150u,
+                   "and one whose TSC is refused there");
 
-        /* Refused after the transport took its rate: a jump of it ends nothing. */
-        mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
-        TEST_ASSERT(tpm_t_test_late_budget_spent(), "a budget past its deadline is spent");
-        mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
-        s_look_step = 1000000000u;
-        TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, look_tsc, 200000u), 50000u, "a refused TSC that jumps ends no wait");
-        TEST_ASSERT(!tpm_t_test_late_budget_spent(), "nor a budget armed before");
-        mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
-    }
+    /* Refused after the transport took its rate: a jump of it ends nothing. */
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 0);
+    TEST_ASSERT(tpm_t_test_late_budget_spent(), "a budget whose time has passed is spent");
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, 1);
+    s_look_step = 1000000000u;
+    TEST_ASSERT_EQ(tpm_t_test_wait_looks(1u, 0, look_tsc, 200000u), 50000u, "a refused TSC that jumps ends no wait");
+    TEST_ASSERT(!tpm_t_test_late_budget_spent(), "nor a budget armed before");
+    mono_clock_test_mark_stopped(MONO_SRC_TSC, was);
 }
 
 void test_register_tpm_transport(void)

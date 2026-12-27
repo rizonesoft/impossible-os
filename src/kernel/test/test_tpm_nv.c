@@ -1642,9 +1642,9 @@ static int seq_probe_teardown_expiry(tpm2_seq_t seq, void *ctx)
     uint32_t n = tpm2_build_nv_increment(cmd, sizeof cmd, TPM_RH_OWNER,
                                          TPM_NV_INDEX_OS_DATA, TPM_RS_PW);
     uint32_t fn = tpm2_build_flush_context(fcmd, sizeof fcmd, 0x03000000u);
-    uint64_t before = tpm_t_test_budget_deadline();
+    uint64_t before = tpm_t_test_budget_left();
     rc[0] = tpm2_submit_seq_teardown(seq, fcmd, fn, frsp, sizeof frsp);
-    rc[1] = (tpm_t_test_budget_deadline() == before) ? 1 : 0;
+    rc[1] = (tpm_t_test_budget_left() == before) ? 1 : 0;
     rc[2] = tpm2_submit_seq(seq, cmd, n, rsp, sizeof rsp);
     return 0;
 }
@@ -1697,15 +1697,15 @@ static int seq_probe_stale_latch(tpm2_seq_t seq, void *ctx)
 }
 
 /* The work budget is saved and restored around a teardown, so a mid-sequence
- * flush leaves the deadline exactly where it found it. */
+ * flush leaves the budget exactly where it found it. */
 static int seq_probe_teardown_restores(tpm2_seq_t seq, void *ctx)
 {
     uint64_t *out = (uint64_t *)ctx;
     uint8_t fcmd[16], frsp[16];
     uint32_t fn = tpm2_build_flush_context(fcmd, sizeof fcmd, 0x03000000u);
-    out[0] = tpm_t_test_budget_deadline();
+    out[0] = tpm_t_test_budget_left();
     (void)tpm2_submit_seq_teardown(seq, fcmd, fn, frsp, sizeof frsp);
-    out[1] = tpm_t_test_budget_deadline();
+    out[1] = tpm_t_test_budget_left();
     return 0;
 }
 
@@ -2004,12 +2004,8 @@ static void test_nv_sequence_budget(void)
     dl[0] = dl[1] = 0;
     (void)tpm2_seq_run(60000u, 1000u, seq_probe_teardown_restores, dl);
     tpm_t_test_restore(prev);
-    if (dl[0] == 0u) {
-        TEST_SKIP("budget in iteration mode: no deadline to compare");
-    } else {
-        TEST_ASSERT(dl[1] == dl[0],
-                    "a teardown restores the work deadline it borrowed against");
-    }
+    TEST_ASSERT(dl[0] != 0u && dl[1] == dl[0],
+                "a teardown restores the work budget it borrowed against");
 
     /* Ownership is the token, so a stale or absent one cannot drive the gate. */
     nvf_reset(0u, 0u);

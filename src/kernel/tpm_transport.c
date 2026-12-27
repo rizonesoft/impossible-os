@@ -84,19 +84,10 @@
  * (boot_timing reported 0); keeps deadlines bounded without a clock. */
 #define TPM_T_NOFREQ_ITERS_PER_MS 50000u
 
-/* Multiplier applied to the iteration count when it serves as the MIGRATION
- * BACKSTOP beside a TSC deadline (tpm_t_budget_arm).
- *
- * A larger multiplier defeats the bounded-sequence promise it sits beside: for
- * the 3000ms work budget every seal/attest sequence arms, a 10x slack lets a
- * migrated sequence poll for ~30 real seconds before the backstop -- not the
- * TSC deadline -- finally ends it, which is a caller-visible stall a "bounded
- * sequence" is supposed to rule out, not merely an edge case. 2x keeps a
- * safety margin over the SAME calibration TPM_T_NOFREQ_ITERS_PER_MS already
- * uses, unconditionally, for the "no TSC frequency known at all" fallback -- a
- * bound this codebase already ships and trusts not to fire early on real
- * hardware -- while cutting the worst case to ~6 seconds instead of ~30. */
-#define TPM_T_MIGRATION_BACKSTOP_SLACK 2u
+/* While the TSC runs, a look is charged at least this part of a poll. A TSC
+ * that crawls then ends a wait after twice the polls the time stands for, and
+ * a TPM that answers faster than expected does not end it early. */
+#define TPM_T_POLL_LEAST_PART 2u
 /* Fast-timeout iteration cap for unit tests (whole wait, not per ms). */
 #define TPM_T_FAST_TEST_ITERS 64u
 
@@ -224,19 +215,23 @@ static inline uint64_t tpm_t_rdtsc(void)
     return ((uint64_t)hi << 32) | lo;
 }
 
+/* How long a wait, or all waits of a sequence together, may still last. There
+ * is no deadline and no second limit beside it: every look takes the time that
+ * passed since the look before, or that of one poll when the TSC tells none. So
+ * whatever the TSC does and whenever it is refused, what is left is what is
+ * left of the time asked for. */
 struct tpm_t_wait {
-    uint64_t deadline;   /* TSC deadline (0 = iteration mode) */
-    uint64_t iters_left; /* iteration budget when no TSC keeps the time */
+    uint64_t left;       /* in TSC ticks, or in polls when armed without a rate */
+    uint64_t poll;       /* what one poll takes of it */
     uint64_t last;       /* the furthest the TSC got */
     uint32_t still;      /* looks in a row at which it got no further */
-    uint64_t start;      /* the TSC when it began */
+    int      timed;      /* armed with a rate */
 };
 
 /* Cumulative budget shared by every wait inside one bounded sequence
- * (the boot startup probe). 0/0 = inactive. Only touched from the
- * single thread running the bounded sequence. */
-static uint64_t s_budget_deadline;  /* TSC mode */
-static uint64_t s_budget_iters;     /* iteration mode */
+ * (the boot startup probe). Only touched from the single thread running the
+ * bounded sequence. */
+static struct tpm_t_wait s_budget;
 static int      s_budget_active;
 /* Latched by tpm_t_wait_tick when the CUMULATIVE budget (not the per-command
  * PTP deadline) is what ended a wait. Without it a budget expiry is
@@ -256,8 +251,7 @@ static uint64_t s_seq_generation;   /* only ever increases; 0 stays "no sequence
  * for ~17s. These fields hold that allowance between attempts so the retries
  * DEBIT one deadline instead of resetting it. */
 static int      s_seq_cleanup_armed;
-static uint64_t s_cleanup_deadline;
-static uint64_t s_cleanup_iters;
+static struct tpm_t_wait s_cleanup;
 static int      s_cleanup_expired;
 /* Serializes submissions made with the SAME live sequence token, and keeps the
  * gate alive until every one of them has finished. s_busy keeps unrelated
@@ -284,71 +278,59 @@ static int      s_seq_closing;
  * tpm_t_wait_tick are safe -- and it had stopped being true. */
 
 /* The clock may refuse the TSC at any time, so its rate is asked for at each
- * use and never kept. Every deadline is armed by tpm_t_rate() and read by tpm_t_deadline_over(), so from
- * then on none counts, one armed or saved before the refusal included, and the
- * iteration limits armed beside them end the waits. */
+ * use and never kept. */
 static uint64_t tpm_t_rate(void)
 {
     return s_count_only ? 0 : boot_timing_tsc_freq() / 1000u;
 }
 
-static int tpm_t_deadline_over(uint64_t deadline)
+static void tpm_t_wait_arm(struct tpm_t_wait *w, uint32_t ms)
 {
-    return deadline != 0 && !mono_clock_source_stopped(MONO_SRC_TSC) && tpm_t_rdtsc() >= deadline;
+    uint64_t rate = tpm_t_rate();
+
+    w->timed = rate != 0;
+    w->left = (uint64_t)ms * (rate ? rate : TPM_T_NOFREQ_ITERS_PER_MS);
+    w->poll = rate ? (rate + TPM_T_NOFREQ_ITERS_PER_MS - 1u) / TPM_T_NOFREQ_ITERS_PER_MS : 1u;
+    w->last = tpm_t_rdtsc();
+    w->still = 0;
 }
 
 static void tpm_t_wait_begin(struct tpm_t_wait *w, uint32_t ms)
 {
-    uint64_t rate = tpm_t_rate();
-
-    w->deadline = 0;
-    w->iters_left = s_fast_timeouts ? TPM_T_FAST_TEST_ITERS
-                                    : (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS;
-    w->still = 0;
-    w->last = w->start = tpm_t_rdtsc();
-    if (!s_fast_timeouts && rate)
-        w->deadline = w->last + (uint64_t)ms * rate;
-}
-
-/* The TSC keeps no time any more: the count goes on for the share of the wait
- * that is left. From the full count, a 2 s wait refused near its end would take
- * 100 million more polls. */
-static void tpm_t_wait_by_count(struct tpm_t_wait *w)
-{
-    uint64_t left = w->deadline - w->last, all = w->deadline - w->start;
-
-    while (w->iters_left != 0 && left > ~0ull / w->iters_left) {
-        left >>= 1;
-        all >>= 1;
+    tpm_t_wait_arm(w, ms);
+    if (s_fast_timeouts) {
+        w->timed = 0;
+        w->poll = 1u;
+        w->left = TPM_T_FAST_TEST_ITERS;
     }
-    if (all != 0)
-        w->iters_left = w->iters_left * left / all;
-    w->deadline = 0;
 }
 
-/* One look at the wait's own limit, with the TSC at `now`: 1 while it may go
- * on. A TSC that gets no further for COUNTER_STILL_READS looks keeps no time,
- * and the iteration budget takes over. That is not the end of the wait: a
- * caller that moved to a CPU whose TSC lags is still owed its time. */
+/* What a look with the TSC at `now` takes. */
+static uint64_t tpm_t_wait_used(const struct tpm_t_wait *w, uint64_t now)
+{
+    uint64_t least = w->poll / TPM_T_POLL_LEAST_PART;
+
+    if (!w->timed || now <= w->last || mono_clock_source_stopped(MONO_SRC_TSC))
+        return w->poll;
+    return now - w->last > least ? now - w->last : least;
+}
+
+/* One look at the limit, with the TSC at `now`: 1 while the wait may go on. A
+ * TSC behind where it was is counted from there again after COUNTER_STILL_READS
+ * looks: the thread moved to a CPU whose TSC lags, or the TSC was set back. */
 static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
 {
-    if (w->deadline && mono_clock_source_stopped(MONO_SRC_TSC))
-        tpm_t_wait_by_count(w);
-    if (w->deadline) {
-        if (now >= w->deadline)
-            return 0;
-        if (now > w->last) {
-            w->last = now;
-            w->still = 0;
-            return 1;
-        }
-        if (++w->still < COUNTER_STILL_READS)
-            return 1;
-        tpm_t_wait_by_count(w);
+    uint64_t used = tpm_t_wait_used(w, now);
+
+    if (now > w->last || ++w->still >= COUNTER_STILL_READS) {
+        w->last = now;
+        w->still = 0;
     }
-    if (w->iters_left == 0)
+    if (w->left < used) {
+        w->left = 0;
         return 0;
-    w->iters_left--;
+    }
+    w->left -= used;
     return 1;
 }
 
@@ -356,28 +338,19 @@ static int tpm_t_wait_look(struct tpm_t_wait *w, uint64_t now)
  * budget (when active) caps the SUM of all waits in the sequence --
  * per-step PTP timeouts reset on every burst and would otherwise
  * accumulate unboundedly against a slow device. */
+static int tpm_t_wait_tick_at(struct tpm_t_wait *w, uint64_t now)
+{
+    if (s_budget_active && !tpm_t_wait_look(&s_budget, now)) {
+        s_budget_expired = 1;
+        return 0;
+    }
+    return tpm_t_wait_look(w, now);
+}
+
 static int tpm_t_wait_tick(struct tpm_t_wait *w)
 {
     __asm__ volatile ("pause");
-    if (s_budget_active) {
-        /* BOTH limits bind, and the iteration counter is decremented in either
-         * mode. In TSC mode it is the migration backstop described in
-         * tpm_t_budget_arm: the deadline is a raw cross-CPU TSC comparison that
-         * a migration can invalidate, so a CPU-local iteration count is what
-         * keeps the sequence bounded when it does. Previously the two modes were
-         * exclusive and TSC mode armed no iteration limit at all, leaving the
-         * bound resting entirely on a comparison that migration can break. */
-        if (s_budget_iters == 0u) {
-            s_budget_expired = 1;
-            return 0;
-        }
-        s_budget_iters--;
-        if (tpm_t_deadline_over(s_budget_deadline)) {
-            s_budget_expired = 1;
-            return 0;
-        }
-    }
-    return tpm_t_wait_look(w, tpm_t_rdtsc());
+    return tpm_t_wait_tick_at(w, tpm_t_rdtsc());
 }
 
 /* Poll an 8-bit register until (value & mask) == want. 0 ok, -1 timeout. */
@@ -926,15 +899,9 @@ static int tpm_t_check_args(const uint8_t *cmd, uint32_t cmd_len,
 static int tpm_t_quiesce(void)
 {
     int saved_active = s_budget_active;
-    /* The cumulative budget is deliberately disabled for this poll (the abort
-     * exists precisely because it is gone), which also means the migration
-     * backstop -- s_budget_iters, only consulted when s_budget_active -- does
-     * NOT cover this wait either. tpm_t_wait_begin's TSC-deadline mode is a
-     * raw cross-CPU comparison, so a migration during THIS specific poll could
-     * stretch it by as much as the two TSCs differ. Forcing the
-     * no-frequency (CPU-local iteration) path for the duration of this one
-     * poll gives it the same migration-immune property without re-enabling
-     * the cumulative budget the abort is specifically exempt from. */
+    /* The cumulative budget is deliberately off for this poll (the abort exists
+     * precisely because it is gone), and the poll goes by its count alone, so
+     * its length does not depend on the CPU the thread runs on. */
     int saved_count_only = s_count_only;
     int rc = 0;
 
@@ -1005,45 +972,9 @@ static int tpm_t_submit_txn(const uint8_t *cmd, uint32_t cmd_len,
  * gate (the teardown path swaps it in and back out under the gate). */
 static void tpm_t_budget_arm(uint32_t ms)
 {
-    uint64_t rate = tpm_t_rate();
-
     s_budget_active = 1;
     s_budget_expired = 0;
-    if (rate) {
-        s_budget_deadline = tpm_t_rdtsc() + (uint64_t)ms * rate;
-        /* A BACKSTOP, not a second budget -- and the reason it exists is thread
-         * migration.
-         *
-         * tpm2_seq_run explicitly permits its owner to migrate, and the deadline
-         * above is a RAW RDTSC value compared later against whatever CPU the
-         * owner is running on then. Nothing in this tree makes those comparable:
-         * `per_cpu_data.tsc_offset` exists for exactly this correction and is
-         * READ by rdtsc_ns() (mono_clock.c) but is never ASSIGNED anywhere, so
-         * the only "corrected" reader in the tree corrects by zero. Computing a
-         * real offset is cross-CPU TSC synchronization, which belongs to the
-         * bare-metal hardening roadmap and not to a TPM module.
-         *
-         * The DANGEROUS direction is migrating onto a CPU whose TSC lags: the
-         * deadline then sits further in the future than it should and the
-         * sequence over-runs its bound, which is the one property the whole
-         * bounded-sequence design exists to guarantee. (Migrating onto a leading
-         * TSC merely expires early, which is already reported as BUDGET and is
-         * safe.)
-         *
-         * So the deadline does NOT have to survive migration; the BOUND does.
-         * Arming the iteration counter alongside it gives a second, entirely
-         * CPU-LOCAL limit on the number of poll iterations the sequence may
-         * spend, and whichever limit is reached first ends the wait. The count
-         * is deliberately generous (an order of magnitude above what the
-         * deadline should allow) so it never pre-empts the deadline on a healthy
-         * machine and binds only when TSC comparison has stopped being
-         * meaningful. */
-        s_budget_iters = (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS
-                                      * TPM_T_MIGRATION_BACKSTOP_SLACK;
-    } else {
-        s_budget_deadline = 0;
-        s_budget_iters = (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS;
-    }
+    tpm_t_wait_arm(&s_budget, ms);
 }
 
 /* Atomically reserve the busy gate AND the cumulative budget for a
@@ -1063,13 +994,8 @@ static int tpm_t_budget_spent(void)
         return 0;
     if (s_budget_expired)
         return 1;
-    /* Same both-limits rule as tpm_t_wait_tick: a spent iteration backstop is a
-     * spent budget whether or not the deadline has been reached, because in TSC
-     * mode reaching it means the deadline comparison has stopped bounding
-     * anything. This is a pure query, so it never decrements. */
-    if (s_budget_iters == 0u)
-        return 1;
-    return tpm_t_deadline_over(s_budget_deadline);
+    /* What the next look would find. A pure query: it takes nothing. */
+    return s_budget.left < tpm_t_wait_used(&s_budget, tpm_t_rdtsc());
 }
 
 static int tpm_t_seq_begin(uint32_t budget_ms)
@@ -1100,14 +1026,10 @@ static void tpm_t_seq_end(void)
     spin_lock_irqsave(&s_state_lock, &irqf);
     s_busy = 0;
     s_budget_active = 0;
-    s_budget_deadline = 0;
-    s_budget_iters = 0;
     s_budget_expired = 0;
     s_seq_token = 0;
     s_seq_cleanup_ms = 0;
     s_seq_cleanup_armed = 0;
-    s_cleanup_deadline = 0;
-    s_cleanup_iters = 0;
     s_cleanup_expired = 0;
     s_seq_inflight = 0;
     s_seq_closing = 0;
@@ -1223,9 +1145,8 @@ static int tpm_t_seq_claim(tpm2_seq_t seq)
  * teardown resumes from there rather than starting over. */
 static void tpm_t_seq_save_cleanup(void)
 {
-    s_cleanup_deadline = s_budget_deadline;
-    s_cleanup_iters    = s_budget_iters;
-    s_cleanup_expired  = s_budget_expired;
+    s_cleanup         = s_budget;
+    s_cleanup_expired = s_budget_expired;
 }
 
 static void tpm_t_seq_release(void)
@@ -1287,9 +1208,9 @@ int tpm2_seq_last_submit_dispatched(void)
 }
 
 #ifdef KERNEL_TESTS
-uint64_t tpm_t_test_budget_deadline(void)
+uint64_t tpm_t_test_budget_left(void)
 {
-    return s_budget_deadline;
+    return s_budget.left;
 }
 
 int tpm_t_test_seq_cleanup_pending(void)
@@ -1301,7 +1222,7 @@ int tpm_t_test_seq_cleanup_pending(void)
 int tpm2_submit_seq_teardown(tpm2_seq_t seq, const uint8_t *cmd, uint32_t cmd_len,
                              uint8_t *rsp, uint32_t rsp_cap)
 {
-    uint64_t saved_deadline, saved_iters;
+    struct tpm_t_wait saved_budget;
     int saved_active, saved_expired;
     int rc = tpm_t_check_args(cmd, cmd_len, rsp, rsp_cap);
 
@@ -1335,10 +1256,9 @@ int tpm2_submit_seq_teardown(tpm2_seq_t seq, const uint8_t *cmd, uint32_t cmd_le
      * All teardowns in one sequence SHARE that allowance (see the swap below),
      * so the total stays work + cleanup plus up to two bounded aborts,
      * regardless of how many retries a teardown needs. */
-    saved_deadline = s_budget_deadline;
-    saved_iters    = s_budget_iters;
-    saved_active   = s_budget_active;
-    saved_expired  = s_budget_expired;
+    saved_budget  = s_budget;
+    saved_active  = s_budget_active;
+    saved_expired = s_budget_expired;
 
     /* Swap in the sequence's ONE cleanup allowance. The first teardown arms it
      * (including a ZERO one -- a sequence created with no reserve means exactly
@@ -1350,10 +1270,9 @@ int tpm2_submit_seq_teardown(tpm2_seq_t seq, const uint8_t *cmd, uint32_t cmd_le
         tpm_t_budget_arm(s_seq_cleanup_ms);
         s_seq_cleanup_armed = 1;
     } else {
-        s_budget_active   = 1;
-        s_budget_deadline = s_cleanup_deadline;
-        s_budget_iters    = s_cleanup_iters;
-        s_budget_expired  = s_cleanup_expired;
+        s_budget_active  = 1;
+        s_budget         = s_cleanup;
+        s_budget_expired = s_cleanup_expired;
     }
 
     /* PREFLIGHT, before touching the interface. Arming alone does not stop a
@@ -1364,10 +1283,9 @@ int tpm2_submit_seq_teardown(tpm2_seq_t seq, const uint8_t *cmd, uint32_t cmd_le
      * refusal free of any TPM state change. */
     if (tpm_t_budget_spent()) {
         tpm_t_seq_save_cleanup();
-        s_budget_deadline = saved_deadline;
-        s_budget_iters    = saved_iters;
-        s_budget_active   = saved_active;
-        s_budget_expired  = saved_expired;
+        s_budget         = saved_budget;
+        s_budget_active  = saved_active;
+        s_budget_expired = saved_expired;
         tpm_t_seq_release();
         return TPM_T_ERR_BUDGET;
     }
@@ -1376,10 +1294,9 @@ int tpm2_submit_seq_teardown(tpm2_seq_t seq, const uint8_t *cmd, uint32_t cmd_le
 
     /* Carry whatever the attempt did NOT spend forward to the next one. */
     tpm_t_seq_save_cleanup();
-    s_budget_deadline = saved_deadline;
-    s_budget_iters    = saved_iters;
-    s_budget_active   = saved_active;
-    s_budget_expired  = saved_expired;
+    s_budget         = saved_budget;
+    s_budget_active  = saved_active;
+    s_budget_expired = saved_expired;
     tpm_t_seq_release();
     return rc;
 }
@@ -1764,32 +1681,41 @@ void tpm_transport_init(void)
  * though this TU (production TPM transport code) stays in the link. */
 #ifdef KERNEL_TESTS
 
-uint32_t tpm_t_test_wait_looks(uint32_t ms, uint64_t (*now)(void), uint32_t most)
+/* A limit of `ms` at a TSC of 1 GHz, which stands at `last`. */
+static struct tpm_t_wait tpm_t_test_limit(uint32_t ms, uint64_t last)
 {
-    struct tpm_t_wait w = { now() + (uint64_t)ms * 1000000u,
-                            (uint64_t)ms * TPM_T_NOFREQ_ITERS_PER_MS, now(), 0, 0 };
+    struct tpm_t_wait w = { (uint64_t)ms * 1000000u, 1000000u / TPM_T_NOFREQ_ITERS_PER_MS, last, 0, 1 };
+
+    return w;
+}
+
+uint32_t tpm_t_test_wait_looks(uint32_t ms, uint32_t budget_ms, uint64_t (*now)(void), uint32_t most)
+{
+    struct tpm_t_wait w = tpm_t_test_limit(ms, now()), budget = s_budget;
+    int active = s_budget_active, expired = s_budget_expired;
     uint32_t n = 0;
 
-    w.start = w.last;
-
-    while (n < most && tpm_t_wait_look(&w, now()))
+    s_budget = tpm_t_test_limit(budget_ms, w.last);
+    s_budget_active = budget_ms != 0;
+    while (n < most && tpm_t_wait_tick_at(&w, now()))
         n++;
+    s_budget = budget;
+    s_budget_active = active;
+    s_budget_expired = expired;
     return n;
 }
 
-/* Is a budget whose deadline has passed, with looks left, spent? */
+/* Is a budget whose time has passed since the last look spent? */
 int tpm_t_test_late_budget_spent(void)
 {
-    uint64_t deadline = s_budget_deadline, iters = s_budget_iters;
+    struct tpm_t_wait budget = s_budget;
     int active = s_budget_active, expired = s_budget_expired, spent;
 
-    s_budget_deadline = 1u;
-    s_budget_iters = 10u;
+    s_budget = tpm_t_test_limit(1u, 0);
     s_budget_active = 1;
     s_budget_expired = 0;
     spent = tpm_t_budget_spent();
-    s_budget_deadline = deadline;
-    s_budget_iters = iters;
+    s_budget = budget;
     s_budget_active = active;
     s_budget_expired = expired;
     return spent;
@@ -1888,8 +1814,7 @@ void tpm_t_test_budget_iters(uint64_t iters)
     uint64_t irqf;
     spin_lock_irqsave(&s_state_lock, &irqf);
     s_budget_active = iters ? 1 : 0;
-    s_budget_deadline = 0;
-    s_budget_iters = iters;
+    s_budget = (struct tpm_t_wait){ iters, 1u, 0, 0, 0 };
     spin_unlock_irqrestore(&s_state_lock, irqf);
 }
 
