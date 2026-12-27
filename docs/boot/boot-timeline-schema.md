@@ -59,7 +59,7 @@ Up to 5 FPDT phase records are prepended (firmware reset through bootloader hand
 
 ## Reliability (`unreliable`)
 
-A record is stamped `unreliable: true` when any of these hold: the FPDT firmware anchor was missing, the `bl_entry` sample was `0`, a TSC sample ran backwards (reverse-ordered relative to the previous step), or the anchor / delta arithmetic saturated (`UINT32_MAX`). For such a record, `start_ms` / `duration_ms` are relative or suspect, not absolute. **Consumers MUST preserve this flag through any conversion** so the boot-blame and regression surfaces are not silently misled by fallback-anchored timings.
+A record is stamped `unreliable: true` when any of these hold: the FPDT firmware anchor was missing, the `bl_entry` sample was `0`, the first step lies before the `bl_entry` sample, or the sum of the anchor and the step saturated (`UINT32_MAX`). A boot whose TSC was refused by the clock, or went back from one step to the next, has no trustworthy time for any step: it writes no timeline, says so in the log, and the file of the boot before it stays. For such a record, `start_ms` / `duration_ms` are relative or suspect, not absolute. **Consumers MUST preserve this flag through any conversion** so the boot-blame and regression surfaces are not silently misled by fallback-anchored timings.
 
 ## Consumers
 

@@ -341,10 +341,12 @@ def test_matches_kernel_emitter():
         return
     with open(EMITTER, "r", encoding="utf-8") as fh:
         src = fh.read()
-    start = src.find("void boot_timeline_dump_json(void)")
-    check("emitter function found in boot_progress.c", start >= 0)
-    if start < 0:
+    # By name and body, whatever it returns.
+    found = re.search(r"^\w[\w \t*]*\bboot_timeline_dump_json\(void\)\s*\{", src, re.M)
+    check("emitter function found in boot_progress.c", found is not None)
+    if found is None:
         return
+    start = found.start()
     body = src[start:start + 8000]
 
     fmts = _format_literals(body)

@@ -274,6 +274,7 @@ uint32_t boot_timeline_dump_json(void)
     /* Last, since it answers for every time made of the TSC up to here. */
     count = boot_perf_times(times, boot_perf_timed);
     if (count < 2) {
+        klog(LOG_INFO, "boot", "boot-timeline.json: no trusted times this boot; the file stays as it is");
         pmm_free_run(buf, BOOT_TIMELINE_BUF_PAGES);
         return 0;
     }
