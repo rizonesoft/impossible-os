@@ -575,7 +575,35 @@ static void mm_pressure_timer_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 
 /* ---- Scheduler-backed generation wait & timeout DPC ---------------------- */
 
-static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns)
+#ifdef KERNEL_TESTS
+static uint64_t s_test_armed_past_ns;
+
+uint64_t mm_pressure_test_armed_past_ns(int reset)
+{
+    return reset ? __atomic_exchange_n(&s_test_armed_past_ns, 0ULL, __ATOMIC_ACQ_REL)
+                 : __atomic_load_n(&s_test_armed_past_ns, __ATOMIC_ACQUIRE);
+}
+
+/* By how much `ticks` ticks at 64 Hz last longer than `rem_ns`, rounded up. Exact, as the
+ * conversion to ticks is: MM_PRESSURE_MIN_TICK_NS has a nanosecond to spare. */
+uint64_t mm_pressure_test_ticks_past_ns(uint64_t ticks, uint64_t rem_ns)
+{
+    uint64_t span = ticks * 1000000000ULL, rem = rem_ns * (uint64_t)MM_PRESSURE_MIN_HZ;
+
+    return span > rem ? (span - rem + MM_PRESSURE_MIN_HZ - 1u) / MM_PRESSURE_MIN_HZ : 0ULL;
+}
+
+static void mm_pressure_test_note_arm(uint64_t ticks, uint64_t rem_ns)
+{
+    uint64_t past = mm_pressure_test_ticks_past_ns(ticks, rem_ns);
+
+    if (past > s_test_armed_past_ns)
+        __atomic_store_n(&s_test_armed_past_ns, past, __ATOMIC_RELEASE);
+}
+#endif
+
+/* `swept`: the waiters that are due have just been woken, so each one left has a tick or more. */
+static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns, int swept)
 {
     uint32_t i;
     uint64_t min_rem_ns = ~0ULL;
@@ -597,18 +625,15 @@ static void mm_pressure_arm_waitq_timer_locked(uint64_t now_ns)
         uint64_t ticks = mm_pressure_waitq_ticks_for_ns(min_rem_ns);
         if (ticks == 0ULL)
             ticks = 1ULL;
+#ifdef KERNEL_TESTS
+        if (swept || ticks > 1ULL)
+            mm_pressure_test_note_arm(ticks, min_rem_ns);
+#else
+        (void)swept;
+#endif
         KeSetTimer(&s_waitq_timer, system_get_ticks() + ticks, &s_waitq_dpc);
     }
 }
-
-#ifdef KERNEL_TESTS
-static uint64_t s_test_timeout_tick_ns;     /* tick time of the last wake by the deadline */
-
-uint64_t mm_pressure_test_timeout_tick_ns(void)
-{
-    return __atomic_load_n(&s_test_timeout_tick_ns, __ATOMIC_ACQUIRE);
-}
-#endif
 
 static void mm_pressure_waitq_sweep_locked(uint64_t now_ns)
 {
@@ -624,13 +649,36 @@ static void mm_pressure_waitq_sweep_locked(uint64_t now_ns)
             if (t && s_waitq[i].tid < t->num_threads)
                 task_wake_thread(t, s_waitq[i].tid);
             s_waitq[i].active = 0;
-#ifdef KERNEL_TESTS
-            __atomic_store_n(&s_test_timeout_tick_ns, mono_clock_test_tick_ns(), __ATOMIC_RELEASE);
-#endif
         }
     }
-    mm_pressure_arm_waitq_timer_locked(now_ns);
+    mm_pressure_arm_waitq_timer_locked(now_ns, 1);
 }
+
+#ifdef KERNEL_TESTS
+/* 1 when a sweep wakes a waiter with `rem_ns` left, 0 when it leaves it, -1 with no slot free.
+ * The waiter names no task, so nothing is woken. */
+int mm_pressure_test_sweep_wakes(uint64_t rem_ns)
+{
+    uint64_t flags, now_ns = mono_ns();
+    uint32_t i;
+    int woken = -1;
+
+    spin_lock_irqsave(&s_waitq_lock, &flags);
+    for (i = 0; i < MM_PRESSURE_MAX_WAITERS && s_waitq[i].active; i++)
+        ;
+    if (i < MM_PRESSURE_MAX_WAITERS) {
+        s_waitq[i].pid = ~0u;
+        s_waitq[i].tid = 0;
+        s_waitq[i].deadline_ns = now_ns + rem_ns;
+        s_waitq[i].active = 1;
+        mm_pressure_waitq_sweep_locked(now_ns);
+        woken = s_waitq[i].active ? 0 : 1;
+        s_waitq[i].active = 0;
+    }
+    spin_unlock_irqrestore(&s_waitq_lock, flags);
+    return woken;
+}
+#endif
 
 static void mm_pressure_waitq_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
 {
@@ -739,7 +787,7 @@ static int mm_pressure_wait_gen_until(uint64_t observed_gen, uint64_t deadline_n
 #ifdef KERNEL_TESTS
         __atomic_fetch_add(&s_test_blocked_entries, 1ULL, __ATOMIC_RELAXED);
 #endif
-        mm_pressure_arm_waitq_timer_locked(now_ns);
+        mm_pressure_arm_waitq_timer_locked(now_ns, 0);
         spin_unlock_irqrestore(&s_waitq_lock, flags);
 
         yield();
