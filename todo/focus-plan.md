@@ -211,7 +211,7 @@ The shell modelled on Windows 11 (Q122). Its art comes from five repositories, e
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract                           | operator   |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                            | none       |     4 |
 | [ ]  | `D08 T01 §12` | Art Import Kind, Five Sources                                                       | none       |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    14 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Pinned Art                                                       | none       |    15 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                   | none       |     9 |
 | [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Pinned Art                                       | none       |    12 |
 | [ ]  | `D08 T01 §23` | The Sound Sets in the Image                                                         | none       |     5 |
@@ -533,4 +533,4 @@ The ARM64 port, then the boards, one image for all of them: the Pi 4 and 5 fully
 | [ ]  | `D16 T04 §28` | Pages for Pi Owners                       | none       |     6 |
 | [ ]  | `D16 T04 §29` | The Pi 3, Basic                           | none       |     8 |
 
-<!-- track: end sha256=a8a56bf010d8edf768b48f2988971b0f772127e7eda57e8c70870bad38be1810 -->
+<!-- track: end sha256=15d7c22fb5d1d6524d49876c79aa9b722ebc207064d200485edf51276ead769e -->

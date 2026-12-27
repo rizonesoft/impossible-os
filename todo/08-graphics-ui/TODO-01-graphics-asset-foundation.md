@@ -218,7 +218,8 @@ Unify the current image, icon, and cursor code into one size-selection and theme
   - `icons.ires` is 4.2 MB with 10 icons x 9 sizes; pack only the sizes the shell draws (16, 24, 32, 48, 96) before adding 16 more
 - [ ] SVG-first (decided 2026-09-28): system icons, cursors and shell glyphs ship as SVG and are rasterised on demand at the exact size, scale and theme through §7
   - `icons.ires` shrinks to a small PNG fallback for contexts that run before the SVG renderer (boot splash, BSOD, early desktop); PNG, ICO, BMP and JPEG stay fully supported for Win32 apps and user images
-- [ ] Runtime theming: icon colours are `var(--<token>)` names from `docs/design/tokens.json` (§11 profile), so light, dark, accent and high contrast re-tint one source instead of shipping separate files
+- [ ] Runtime theming: icon colours are `var(--<token>)` names from `docs/design/tokens.json` (§11 profile), so light, dark and accent re-tint one source instead of shipping separate files
+  - High contrast takes the drawn set of Impossible Icons (§13): a tint cannot promise that the parts of one picture stay apart. A glyph of one colour is still tinted.
 - [ ] Verify themed cursors retain the per-shape ownership and 48x48 saved-area bound delivered in §1. Keep the 32 px-only and 48 px cases in the theme-selection tests.
   - §1 replaced the fixed pool with a target sized to the selected image. The temporary file buffer is a PMM run. §15 exercises its short-read lifetime.
 - [ ] Bounds-check the ICO and `icons.ires` parsers against the file size: `ico.c:242` computes `offset + dsize` in 32 bits (wraps), and `icon_store.c:186-195` trusts `icon_count` and `name_offset`
@@ -514,6 +515,11 @@ The art left this repository at OS commit `75c468c32` on 2026-11-25 ([brand spli
   - **Requested-by:** impossible/icons 1798290031785202-01fdc5 (commit `c2a617b`) and impossible/icons 1798302788435867-a42fda (commit `11ae366`): the pin is that commit or a later one
   - 26 icons are in the pack now and 26 come, so 52 of the 64 that `irespack` and the loader allow; the other fourteen `device_*` icons come with the sections that show them, which raise the limit
   - Shown by: [file type icon association](../06-desktop-foundation/TODO-06-desktop-icons.md#6-file-type-icon-association) and the file manager's [sidebar](../09-desktop-shell/TODO-09-file-manager.md#2-sidebar) and [context menus](../09-desktop-shell/TODO-09-file-manager.md#5-context-menus)
+- [ ] The image carries the high contrast icons of the pinned Impossible Icons, and the icon store gives them while high contrast is on
+  - **Requested-by:** impossible/icons 1798331033225065-357572 (commit `c4b9537`, release 1.2.0): `icons/contrast/index.json`, 127 icons under the keys of the colour set, each for a black and for a white ground at 16, 24, 32 and 48 px, at least 7:1
+  - They go into a pack of their own, read when high contrast is turned on: the pack of the colour icons holds 64
+  - The ground is the darker or the lighter one by the luminance of the theme's window colour; a key that the set lacks, and a program's own icon, keep the colour icon
+  - Test: with high contrast on, `icon_store` gives the black-ground picture of a folder on a black window and the white-ground one on a white window, and the colour one after it is turned off
 - [ ] Split `docs/design/icons.md` into the interface half, which stays, and links to Impossible Icons' `docs/` for the art
   - Stays: names, provider, the SVG profile, tokens, sizes, rendering, and how a name is wired into the shell
   - Goes: the grid, light, small-size rules and drawings to Impossible Icons; the palette and the drawing rules every product shares to Impossible Brand
