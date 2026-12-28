@@ -139,15 +139,15 @@ screen=$(capture) && [ -n "$screen" ] || { echo "the screen of $NAME ($SESS $PAN
 before=$(box "$screen")
 [ "$before" = empty ] || { echo "the input box of $NAME ($PANE) is ${before:-not checkable} (a draft or a dialog?); nothing typed, not delivered" >&2; exit 1; }
 type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
-# A busy PC draws a long steer in parts, so the box is read again each second until it holds all of it, for up to
-# 8 s (2026-12-24: one read after a second did not see all of 680 characters and left the steer unsent). Reading sends no key.
-drawn=$((SECONDS + 8))
+# A busy PC draws a long steer in parts or late, so the box is read again each second until it holds all of it, up to the
+# delivery deadline less 10 s, which Enter and its checks need (2026-12-24: one read after a second did not see all of 680
+# characters; 2026-12-27: the box stayed empty for 8 s and the steer then stood there unsent). Reading sends no key.
 while sleep 1; do
   screen=$(capture) && [ -n "$screen" ] || { echo "steer typed into $NAME ($SESS $PANE) but its screen cannot be read; not delivered" >&2; exit 1; }
   typed=$(box "$screen")
   # Typed into a box seen empty just before, a lone paste chip is this steer folded by Claude Code: nothing else was typed.
   [ "$typed" = pasted ] && typed=held
-  [ "$typed" = held ] || [ "$SECONDS" -ge "$drawn" ] && break
+  [ "$typed" = held ] || [ "$(left)" -le 10 ] && break
 done
 if [ "$typed" != held ]; then
   log "(typed, not submitted) "

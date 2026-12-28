@@ -398,6 +398,8 @@ while True:
         buf = "" if c in "\\r\\n" else buf + c
     draw()
 """
+# The 27 December case: the box shows nothing of what was typed for 12 s, then all of it.
+FAKE_BOX_DRAWS_LAST = FAKE_BOX_DRAWS_LATE.replace("buf[:12]", '""', 1).replace("time.time() + 3 ", "time.time() + 12", 1)
 FAKE_MENU = """import os, sys, tty
 tty.setraw(0)
 sys.stdout.write({rule!r} + "\\r\\n\\u276f 1. Yes\\r\\n  2. No\\r\\n" + {rule!r} + "\\r\\n")
@@ -417,9 +419,9 @@ def _fake_claude(tmp_path, sock, source, session="w10"):
                                       "repository": "../m", "session": session, "server": sock}])
 
 
-def _steer(tmp_path, root, target="mechanics", message="hello"):
+def _steer(tmp_path, root, target="mechanics", message="hello", **env):
     return subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), target, message],
-                          env=_steer_env(tmp_path, root), capture_output=True, text=True, timeout=60)
+                          env={**_steer_env(tmp_path, root), **env}, capture_output=True, text=True, timeout=60)
 
 
 def test_steer_to_a_claude_writer_is_delivered_when_seen_in_its_box_then_gone(tmp_path, servers):
@@ -580,9 +582,21 @@ def test_a_steer_drawn_in_parts_is_submitted_once_it_stands_whole(tmp_path, serv
     assert r.returncode == 0 and "delivered to mechanics" in r.stdout, r.stderr + r.stdout
 
 
+def test_a_steer_drawn_only_after_twelve_seconds_is_still_submitted(tmp_path, servers):
+    """2026-12-27: the box read empty for 8 s, the steer was given up, and its whole text then stood there unsent."""
+    import time
+    root = _fake_claude(tmp_path, servers("steerw"), FAKE_BOX_DRAWS_LAST)
+    t = time.monotonic()
+    r = _steer(tmp_path, root, message="a steer that is drawn last",
+               PATH=f"{_shim(tmp_path, 99)}:{tmp_path / 'bin'}:{os.environ['PATH']}")
+    assert r.returncode == 0 and "delivered to mechanics" in r.stdout, r.stderr + r.stdout
+    assert time.monotonic() - t >= 12                                 # no Enter while the box still read empty
+    assert sum(k.rstrip().endswith("Enter") for k in _keys(tmp_path)) == 1, _keys(tmp_path)
+
+
 def test_a_steer_that_does_not_land_whole_is_left_unsubmitted(tmp_path, servers):
     root = _fake_claude(tmp_path, servers("steert"), FAKE_BOX_TRUNCATING)
-    r = _steer(tmp_path, root)
+    r = _steer(tmp_path, root, STEER_DEADLINE_SECS="15")              # the full 45 s would only wait longer
     assert r.returncode == 3 and "left unsubmitted" in r.stderr, r.stderr + r.stdout
     assert "mechanics: (typed, not submitted) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
 
