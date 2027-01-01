@@ -2075,6 +2075,21 @@ def search_files(pages: dict[str, Page], layout: str, errors: list[str]) -> dict
     return out
 
 
+def landing_facts(facts: dict, errors: list[str]) -> dict:
+    """``facts`` plus what only the landing site's templates take; build() and
+    linkcheck.py both fill from here, so the check reads the pages as published."""
+    facts = dict(facts, design_tokens_css=design_tokens_css())
+    # The first page names the commit it is built from, the one site.json records (releases.py).
+    facts["commit"] = git("rev-parse", "HEAD").strip()
+    facts["commit_short"] = facts["commit"][:7]
+    facts["analytics_head"] = analytics_head(gtm_container(facts, errors))
+    # Only when a template uses it: a snapshot of an older tree has no features.json.
+    if any("{{feature_cards}}" in f.read_text(encoding="utf-8", errors="replace")
+           for f in SITE_SRC.rglob("*.html")):
+        facts["feature_cards"] = feature_cards(facts, errors)
+    return facts
+
+
 def build(facts: dict, errors: list[str]) -> dict[str, bytes]:
     """Return {site-relative path: bytes} for the whole site."""
     files: dict[str, bytes] = {}
@@ -2082,17 +2097,8 @@ def build(facts: dict, errors: list[str]) -> dict[str, bytes]:
     # A release build publishes its docs tree only; the landing pages, assets,
     # sitemap and robots.txt belong to the main site.
     landing = RELEASE is None
-    facts = dict(facts, design_tokens_css=design_tokens_css()) if landing else dict(facts)
-    if landing:
-        # The first page names the commit it is built from, the one site.json records (releases.py).
-        facts["commit"] = git("rev-parse", "HEAD").strip()
-        facts["commit_short"] = facts["commit"][:7]
     # A retained release is frozen, so analytics in it could never be switched off.
-    facts["analytics_head"] = analytics_head(gtm_container(facts, errors)) if landing else ""
-    # Only when a template uses it: a snapshot of an older tree has no features.json.
-    if landing and any("{{feature_cards}}" in f.read_text(encoding="utf-8", errors="replace")
-                       for f in SITE_SRC.rglob("*.html")):
-        facts["feature_cards"] = feature_cards(facts, errors)
+    facts = landing_facts(facts, errors) if landing else dict(facts, analytics_head="")
     for src_dir, dest, exts in (ASSET_DIRS if landing else ()):
         base = ROOT / src_dir
         if base.is_dir():

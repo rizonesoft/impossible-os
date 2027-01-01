@@ -138,19 +138,26 @@ def markdown_links(text: str, where: str, out: dict[str, list[str]]) -> None:
                 out.setdefault(url.split("#", 1)[0], []).append(f"{where}:{line}")
 
 
+class TemplateError(Exception):
+    """A page cannot be filled as it is published, so its links are not known."""
+
+
 def collect() -> dict[str, list[str]]:
     """{url without fragment: [file:line, ...]} over docs/ and the rendered gh-pages/."""
     out: dict[str, list[str]] = {}
     for path in B.tracked_files("docs/*.md"):
         markdown_links(path.read_text(encoding="utf-8"), path.relative_to(B.ROOT).as_posix(), out)
-    facts = B.load_project()
+    errors: list[str] = []
+    facts = B.landing_facts(B.load_project(), errors)
     for path in B.tracked_files("gh-pages/*.html"):
         rel = path.relative_to(B.ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
         # Templates are checked as published: {{repo_url}} resolved. %ROOT%-style
         # docs-template placeholders are relative and never match http(s).
-        text = B.render_template(text, dict(facts, feature_cards="", design_tokens_css=""), rel, [])
+        text = B.render_template(text, facts, rel, errors)
         html_links(text, rel, 1, out)
+    if errors:
+        raise TemplateError("; ".join(dict.fromkeys(errors)))
     return out
 
 
@@ -599,7 +606,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--list", action="store_true", help="print the collected links and exit")
     args = ap.parse_args(argv)
 
-    links = collect()
+    try:
+        links = collect()
+    except TemplateError as e:
+        print(f"ERROR: linkcheck cannot run: {e}", file=sys.stderr)
+        return 2
     allow, errors = load_allowlist(ALLOWLIST)
     if args.list:
         for url in sorted(links):

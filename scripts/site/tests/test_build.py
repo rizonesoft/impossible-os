@@ -3780,6 +3780,26 @@ class LinkCheck(unittest.TestCase):
         self.assertEqual(got[f"{self.base}/slow"][0], "UNVERIFIED")
         self.assertIn("budget", got[f"{self.base}/slow"][1])
 
+    def test_the_landing_pages_are_filled_as_the_build_fills_them(self):
+        """An unfilled {{commit}} was fetched as an address and reported dead."""
+        links = self.L.collect()
+        self.assertEqual([u for u in links if "{{" in u], [])
+        head = self.L.B.git("rev-parse", "HEAD").strip()
+        self.assertTrue(any(u.endswith(f"/commit/{head}") for u in links))
+
+    def test_an_unknown_template_key_stops_the_check(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        import io
+        facts = self.L.B.load_project()
+        del facts["donate_url"]
+        with patch.object(self.L.B, "load_project", lambda: facts):
+            with self.assertRaisesRegex(self.L.TemplateError, "unknown template key .*donate_url"):
+                self.L.collect()
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(self.L.main(["--list"]), 2)
+        self.assertIn("linkcheck cannot run", err.getvalue())
+
     def test_main_exit_codes_allowlist_and_list(self):
         from contextlib import redirect_stdout, redirect_stderr
         import io
